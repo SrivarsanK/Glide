@@ -29,16 +29,17 @@ const generate = (_generate as any).default || _generate;
 
 /** Print an edited file. Edits are spliced into the source where possible, so nothing else changes. */
 export function printEdited(source: string, ast: any): string {
-  const spliced = spliceChanges(source, ast, code => tsxParser.parse(code));
-  if (spliced !== null) return spliced;
   // Recast prints every changed string with one quote style. Keep single quotes when every changed string had them.
   const quotes = new Set<string>();
   traverse(ast, { StringLiteral(p: { node: t.StringLiteral }) {
     const raw = p.node.extra?.raw;
     if (typeof raw === 'string' && p.node.extra?.rawValue !== p.node.value) quotes.add(raw[0]);
   } });
-  return recastPrint(ast, { lineTerminator: source.includes('\r\n') ? '\r\n' : '\n',
-    ...(quotes.size === 1 && quotes.has("'") ? { quote: 'single' as const } : {}) }).code;
+  const options = { lineTerminator: source.includes('\r\n') ? '\r\n' : '\n',
+    ...(quotes.size === 1 && quotes.has("'") ? { quote: 'single' as const } : {}) };
+  const spliced = spliceChanges(source, ast, code => tsxParser.parse(code), node => recastPrint(node, options).code);
+  if (spliced !== null) return spliced;
+  return recastPrint(ast, options).code;
 }
 
 export function computeNodeHash(sourceCodeSlice: string): string {

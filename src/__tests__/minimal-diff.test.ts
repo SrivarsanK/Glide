@@ -47,6 +47,16 @@ describe.each([
     expect(edit(source, marker, change).code).toBe(source.replace(from, to));
   });
 
+  test.each([
+    ['duplicating', { type: 'duplicate' }, 2],
+    ['deleting', { type: 'delete' }, 0],
+  ])('%s an element changes only its parent, not the return around it', (_, change, headings) => {
+    const outside = (code: string) => [code.slice(0, code.indexOf('<section')), code.slice(code.lastIndexOf('</section>'))];
+    const code = edit(source, '<h2', change).code;
+    expect(outside(code)).toEqual(outside(source));
+    expect(code.match(/<h2 className="text-lg">/g) ?? []).toHaveLength(headings);
+  });
+
   test('several edits in one transaction each change only their own text', () => {
     const lines = source.split(/\r?\n/);
     const at = (marker: string) => {

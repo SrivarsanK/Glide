@@ -31,9 +31,9 @@ function spaceBefore(text: string, at: number): string {
   return text.slice(start, at);
 }
 
-export function spliceChanges(source: string, ast: any, parse: Parse): string | null {
+export function spliceChanges(source: string, ast: any, parse: Parse, reprint?: (node: any) => string): string | null {
   try {
-    const printer = new SplicePrinter(source, ast.original, parse(source));
+    const printer = new SplicePrinter(source, ast.original, parse(source), reprint);
     printer.diff(ast, ast.original, null);
     const code = printer.apply();
     return sameTree(parse(code), ast) ? code : null;
@@ -48,7 +48,7 @@ class SplicePrinter {
   private splices: Splice[] = [];
   private quotes = { js: { '"': 0, "'": 0 }, jsx: { '"': 0, "'": 0 } };
 
-  constructor(private source: string, original: any, parsed: any) {
+  constructor(private source: string, original: any, parsed: any, private reprint?: (node: any) => string) {
     this.pair(original, parsed, null);
   }
 
@@ -97,6 +97,25 @@ class SplicePrinter {
 
   /** Compare an edited node with its original. `parent` is the original parent. */
   diff(node: any, old: any, parent: any): void {
+    if (!this.reprint || (old.type !== 'JSXElement' && old.type !== 'JSXFragment')) return this.compare(node, old, parent);
+    // An element the splices cannot express, such as one whose children were grouped or moved, is printed
+    // alone, so the statement around it (a `return (` without a semicolon) stays as written.
+    const mark = this.splices.length;
+    try { this.compare(node, old, parent); } catch (error) {
+      if (!(error instanceof Unsupported)) throw error;
+      this.splices.length = mark;
+      const { start, end } = this.range(old);
+      // Recast prints the element without its line's indent; a template literal's lines cannot take it back.
+      if (this.text(old).includes('`')) fail();
+      const lineStart = this.source.lastIndexOf('\n', start - 1) + 1;
+      const indent = /^[ \t]*/.exec(this.source.slice(lineStart, start))![0];
+      // Alone, a multi-line element comes back in parentheses.
+      const printed = this.reprint(node).replace(/^\(([\s\S]*)\)$/, '$1');
+      this.splice(start, end, printed.replace(/\n/g, '\n' + indent));
+    }
+  }
+
+  private compare(node: any, old: any, parent: any): void {
     if (node.type !== old.type) fail();
     for (const key of new Set([...Object.keys(node), ...Object.keys(old)])) {
       if (SKIPPED.has(key) || key.startsWith('_')) continue;
@@ -303,20 +322,41 @@ function sameValue(a: any, b: any): boolean {
 /** Line endings and the whitespace around them can differ between recast's text values and the source. */
 const lines = (text: unknown) => typeof text === 'string' ? text.replace(/[ \t]*(\r\n|\r|\n)[ \t]*/g, '\n') : text;
 
+/** JSX text as React gets it: each line trimmed where it meets a line break, blank lines dropped, the rest joined by spaces. */
+const jsxText = (text: unknown) => typeof text !== 'string' ? text : text.split(/\r\n|\r|\n/)
+  .map((line, index, all) => {
+    const start = index > 0 ? line.replace(/^[ \t]+/, '') : line;
+    return index < all.length - 1 ? start.replace(/[ \t]+$/, '') : start;
+  })
+  .filter(Boolean).join(' ');
+
+/** Texts left side by side, as removing the element between them leaves them, parse back as one. */
+function joinTexts(list: any[]): any[] {
+  return list.reduce((out: any[], item) => {
+    const last = out[out.length - 1];
+    if (item?.type === 'JSXText' && last?.type === 'JSXText') out[out.length - 1] = { ...last, value: last.value + item.value };
+    else out.push(item);
+    return out;
+  }, []);
+}
+
 /** Whether two trees hold the same code, ignoring locations, comments and raw text. */
 function sameTree(a: any, b: any): boolean {
   if (a === b) return true;
   if (Array.isArray(a) || Array.isArray(b)) {
-    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => sameTree(item, b[index]));
+    if (!Array.isArray(a) || !Array.isArray(b)) return false;
+    [a, b] = [joinTexts(a), joinTexts(b)];
+    return a.length === b.length && a.every((item: any, index: number) => sameTree(item, b[index]));
   }
   if (!isNode(a) || !isNode(b)) return (a ?? null) === (b ?? null);
   if (a.type !== b.type) return false;
   const fields = t.NODE_FIELDS[a.type];
   if (!fields) return false;
   return Object.entries(fields).every(([key, field]: [string, any]) => {
-    if (key === 'comments' || key === 'tokens') return true;
+    // The opening element holds whether a JSX element closes itself.
+    if (key === 'comments' || key === 'tokens' || (a.type === 'JSXElement' && key === 'selfClosing')) return true;
     const x = a[key] ?? field.default ?? null, y = b[key] ?? field.default ?? null;
-    if (a.type === 'JSXText' && key === 'value') return lines(x) === lines(y);
+    if (a.type === 'JSXText' && key === 'value') return jsxText(x) === jsxText(y);
     if (a.type === 'TemplateElement' && key === 'value') return lines(x?.raw) === lines(y?.raw) && lines(x?.cooked) === lines(y?.cooked);
     return sameTree(x, y);
   });
