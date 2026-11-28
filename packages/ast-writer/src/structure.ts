@@ -87,6 +87,33 @@ function inlineStyles(node: t.JSXElement, styles: Record<string, string>): void 
 }
 const workspaceAttributes = ['data-gl-workspace-id', 'data-gl-workspace-x', 'data-gl-workspace-y'];
 
+// A group's wrapper keeps how its parent flows children (flex, direction, gap, alignment, spacing),
+// so they stay where they were; Ungroup drops it again.
+const layoutUtility = /^!?(?:inline-flex|flex|flex-(?:row|col)(?:-reverse)?|flex-(?:wrap|wrap-reverse|nowrap)|gap(?:-[xy])?-\S+|items-\S+|-?space-[xy]-\S+)!?$/;
+const layoutClass = (token: string) => layoutUtility.test(token.slice(token.lastIndexOf(':') + 1));
+function layoutProperty(item: t.Node): item is t.ObjectProperty {
+  if (!t.isObjectProperty(item) || item.computed) return false;
+  const key = t.isIdentifier(item.key) ? item.key.name : t.isStringLiteral(item.key) ? item.key.value : '';
+  if (key === 'display') return t.isStringLiteral(item.value) && /^(?:inline-)?flex$/.test(item.value.value);
+  return ['flexDirection', 'flexWrap', 'gap', 'rowGap', 'columnGap', 'alignItems'].includes(key)
+    && (t.isStringLiteral(item.value) || t.isNumericLiteral(item.value));
+}
+function groupLayout(parent: t.JSXElement | t.JSXFragment): t.JSXAttribute[] {
+  if (!t.isJSXElement(parent)) return [];
+  const className = attributeOf(parent, 'className'), style = attributeOf(parent, 'style');
+  const classes = className && t.isStringLiteral(className.value) ? className.value.value.split(/\s+/).filter(layoutClass) : [];
+  const properties = style && t.isJSXExpressionContainer(style.value) && t.isObjectExpression(style.value.expression)
+    ? style.value.expression.properties.filter(layoutProperty).map(item => t.cloneNode(item)) : [];
+  return [
+    ...(classes.length ? [t.jsxAttribute(t.jsxIdentifier('className'), t.stringLiteral(classes.join(' ')))] : []),
+    ...(properties.length ? [t.jsxAttribute(t.jsxIdentifier('style'), t.jsxExpressionContainer(t.objectExpression(properties)))] : []),
+  ];
+}
+const layoutOnly = (item: t.JSXAttribute | t.JSXSpreadAttribute) => t.isJSXAttribute(item) && (
+  (t.isJSXIdentifier(item.name, { name: 'className' }) && t.isStringLiteral(item.value) && item.value.value.split(/\s+/).filter(Boolean).every(layoutClass))
+  || (t.isJSXIdentifier(item.name, { name: 'style' }) && t.isJSXExpressionContainer(item.value) && t.isObjectExpression(item.value.expression)
+    && item.value.expression.properties.every(layoutProperty)));
+
 export function workspaceAttribute(node: t.JSXElement, name: string): string | undefined {
   const attribute = node.openingElement.attributes.find(item => t.isJSXAttribute(item) && t.isJSXIdentifier(item.name, { name }));
   return t.isJSXAttribute(attribute) && t.isStringLiteral(attribute.value) ? attribute.value.value : undefined;
@@ -486,8 +513,8 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
   if (child !== target) throw new Error('UNSUPPORTED_OPERATION: Attach the workspace object before changing its structure.');
   if (change.type === 'duplicate') { parent.children.splice(index + 1, 0, cloneStatic(target)); return; }
   if (change.type === 'ungroup') {
-    if (!t.isJSXIdentifier(target.openingElement.name, { name: 'div' }) || target.openingElement.attributes.length) {
-      throw new Error('UNSUPPORTED_OPERATION: Ungroup only a plain wrapper without props or styles.');
+    if (!t.isJSXIdentifier(target.openingElement.name, { name: 'div' }) || !target.openingElement.attributes.every(layoutOnly)) {
+      throw new Error('UNSUPPORTED_OPERATION: Ungroup only a wrapper whose props set nothing but its layout.');
     }
     parent.children.splice(index, 1, ...target.children);
     return;
@@ -507,7 +534,7 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     if (children.some(node => !selected.includes(node as t.JSXElement) && !(t.isJSXText(node) && !node.value.trim()))) {
       throw new Error('UNSUPPORTED_OPERATION: Group only adjacent siblings without interleaved expressions or text.');
     }
-    const wrapper = t.jsxElement(t.jsxOpeningElement(t.jsxIdentifier('div'), []), t.jsxClosingElement(t.jsxIdentifier('div')), children, false);
+    const wrapper = t.jsxElement(t.jsxOpeningElement(t.jsxIdentifier('div'), groupLayout(parent)), t.jsxClosingElement(t.jsxIdentifier('div')), children, false);
     parent.children.splice(first, last - first + 1, wrapper);
     return;
   }
