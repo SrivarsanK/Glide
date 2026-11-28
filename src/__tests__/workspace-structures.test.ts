@@ -169,6 +169,15 @@ test('a group keeps its parent\'s display at every breakpoint, from a braced str
   expect(f.read()).not.toContain('<div');
 });
 
+test('a group copies no layout that a spread may replace', async () => {
+  for (const parent of ['<main className="flex gap-4" {...props}>', '<main style={{ display: "flex", ...props.style }}>']) {
+    const f = fixture(`const App = (props: any) => ${parent}<p>One</p><span>Two</span></main>;`);
+    const grouped = await f.run('<p', { type: 'group', sources: [f.ref('<p'), f.ref('<span')] });
+    expect(grouped.success, grouped.error).toBe(true);
+    expect(f.read()).toContain('<div><p>One</p><span>Two</span></div>');
+  }
+});
+
 test('a duplicate reports where its copy is, so the editor can select it', async () => {
   const f = fixture('const App = () => <main><p>One <b>bold</b></p><aside /></main>;');
   const result = await f.run('<p', { type: 'duplicate' });

@@ -103,9 +103,13 @@ function layoutProperty(item: t.Node): item is t.ObjectProperty {
 }
 function groupLayout(parent: t.JSXElement | t.JSXFragment): t.JSXAttribute[] {
   if (!t.isJSXElement(parent)) return [];
-  const className = attributeOf(parent, 'className'), style = attributeOf(parent, 'style');
+  // A spread can replace what is written before it, so the page may not use that value; copy nothing then.
+  const attributes = parent.openingElement.attributes;
+  const settled = (item?: t.JSXAttribute) => item && !attributes.slice(attributes.indexOf(item) + 1).some(next => t.isJSXSpreadAttribute(next)) ? item : undefined;
+  const className = settled(attributeOf(parent, 'className')), style = settled(attributeOf(parent, 'style'));
   const classes = (className && staticClass(className) || '').split(/\s+/).filter(layoutClass);
   const properties = style && t.isJSXExpressionContainer(style.value) && t.isObjectExpression(style.value.expression)
+    && !style.value.expression.properties.some(item => t.isSpreadElement(item))
     ? style.value.expression.properties.filter(layoutProperty).map(item => t.cloneNode(item)) : [];
   return [
     ...(classes.length ? [t.jsxAttribute(t.jsxIdentifier('className'), t.stringLiteral(classes.join(' ')))] : []),
