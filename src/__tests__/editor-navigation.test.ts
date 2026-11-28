@@ -44,7 +44,7 @@ function harness({ zoomMenuOpen = false } = {}) {
     socket: { readyState: 1, send: (value: string) => calls.send(JSON.parse(value)) },
     WebSocket: { OPEN: 1 }, showToast: calls.toast, setTool: calls.tool,
     selectedElement: null, selectedSources: [],
-    spaceHeld: false, canvasContainer: { style: { cursor: 'default' } },
+    spaceHeld: false, isDragging: false, canvasContainer: { style: { cursor: 'default' } },
   });
   return { calls, context, handle: vm.runInContext('(' + mainHandler + ')', context) };
 }
