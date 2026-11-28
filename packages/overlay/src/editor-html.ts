@@ -6579,7 +6579,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   angleEl.value = angleMatch[1];
                 }
               }
-              const colors = bgImg.match(/(#[0-9a-fA-F]{3,8}|rgba?\\(.*?\\))/g);
+              const colors = bgImg.match(/(#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?|oklch|oklab|lch|lab|color)\\(.*?\\))/g);
               if (colors && colors.length >= 2) {
                 const startHex = rgbToHex(colors[0]);
                 const endHex = rgbToHex(colors[1]);
@@ -6665,12 +6665,18 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             document.getElementById('fill-gradient-controls').style.display = mode === 'gradient' ? 'block' : 'none';
           }
 
+          // Any CSS color the browser knows, such as the oklch() Tailwind 4 serves, as #rrggbb: paint one pixel and read it.
+          let colorProbe = null;
           function rgbToHex(rgb) {
             if (!rgb) return '#000000';
             if (rgb.startsWith('#')) return rgb;
-            const m = rgb.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
-            if (!m) return '#000000';
-            return '#' + [m[1],m[2],m[3]].map(x => parseInt(x).toString(16).padStart(2,'0')).join('');
+            colorProbe = colorProbe || document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+            colorProbe.clearRect(0, 0, 1, 1);
+            colorProbe.fillStyle = '#000000';
+            colorProbe.fillStyle = rgb; // a color the browser cannot parse leaves the black
+            colorProbe.fillRect(0, 0, 1, 1);
+            const pixel = colorProbe.getImageData(0, 0, 1, 1).data;
+            return '#' + [pixel[0], pixel[1], pixel[2]].map(x => x.toString(16).padStart(2, '0')).join('');
           }
 
           function updateGradientFill() {
