@@ -455,14 +455,15 @@ describe('Bridge Script Syntax & Integrity', () => {
     sandbox.window.cancelAnimationFrame = sandbox.cancelAnimationFrame;
     new vm.Script(scriptCode).runInContext(vm.createContext(sandbox));
     const send = (data: any) => (winListeners.message || []).forEach(fn => fn({ source: parentWindow, origin: 'http://localhost:5173', data }));
-    const pointer = (type: string, x: number, y: number, buttons: number) =>
-      (docListeners[type] || []).forEach(fn => fn({ target: el, button: 0, buttons, pointerId: 1, clientX: x, clientY: y, preventDefault() {}, stopPropagation() {} }));
+    const pointer = (type: string, x: number, y: number, buttons: number, pointerId = 1) =>
+      (docListeners[type] || []).forEach(fn => fn({ target: el, button: 0, buttons, pointerId, clientX: x, clientY: y, preventDefault() {}, stopPropagation() {} }));
 
     pointer('pointerdown', 20, 20, 1);
     pointer('pointermove', 50, 40, 1);
     expect(messages.some(m => m.type === 'glide:element-drag-start')).toBe(true);
     messages.length = 0;
-    // Another pointer lifting over the editor leaves this drag going.
+    // Another pointer lifting, on the page or over the editor, leaves this drag going.
+    pointer('pointerup', 90, 90, 0, 2);
     send({ type: 'glide:end-drag', pointerId: 2 });
     expect(messages.some(m => m.type === 'glide:element-drag-end')).toBe(false);
     // The release landed on the editor, so the page never saw it: the editor ends the drag where the page last saw the pointer.

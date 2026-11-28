@@ -1300,6 +1300,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   document.addEventListener('pointerup', function(e) {
     if (interactionMode) return;
+    // Only the pointer that started a drag ends it; another finger or pen lifting leaves the drag going.
+    if (isDragging && dragEl && e.pointerId !== dragPointerId) return;
     if (isDragging && dragEl) {
       finishDrag(e.clientX, e.clientY, e.pointerId);
       e.preventDefault();
