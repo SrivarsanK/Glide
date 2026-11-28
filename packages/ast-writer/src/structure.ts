@@ -87,21 +87,24 @@ function inlineStyles(node: t.JSXElement, styles: Record<string, string>): void 
 }
 const workspaceAttributes = ['data-gl-workspace-id', 'data-gl-workspace-x', 'data-gl-workspace-y'];
 
-// A group's wrapper keeps how its parent flows children (flex, direction, gap, alignment, spacing),
-// so they stay where they were; Ungroup drops it again.
-const layoutUtility = /^!?(?:inline-flex|flex|flex-(?:row|col)(?:-reverse)?|flex-(?:wrap|wrap-reverse|nowrap)|gap(?:-[xy])?-\S+|items-\S+|-?space-[xy]-\S+)!?$/;
+// A group's wrapper keeps how its parent flows children (display at every breakpoint, direction, gap,
+// alignment, spacing), so they stay where they were; Ungroup drops it again.
+const layoutUtility = /^!?(?:(?:inline-)?(?:flex|grid|block)|inline|contents|flow-root|hidden|flex-(?:row|col)(?:-reverse)?|flex-(?:wrap|wrap-reverse|nowrap)|gap(?:-[xy])?-\S+|items-\S+|-?space-[xy]-\S+)!?$/;
 const layoutClass = (token: string) => layoutUtility.test(token.slice(token.lastIndexOf(':') + 1));
+/** A className written as "…" or {"…"}; null when it is computed. */
+const staticClass = (item: t.JSXAttribute) => t.isStringLiteral(item.value) ? item.value.value
+  : t.isJSXExpressionContainer(item.value) && t.isStringLiteral(item.value.expression) ? item.value.expression.value : null;
 function layoutProperty(item: t.Node): item is t.ObjectProperty {
   if (!t.isObjectProperty(item) || item.computed) return false;
   const key = t.isIdentifier(item.key) ? item.key.name : t.isStringLiteral(item.key) ? item.key.value : '';
-  if (key === 'display') return t.isStringLiteral(item.value) && /^(?:inline-)?flex$/.test(item.value.value);
+  if (key === 'display') return t.isStringLiteral(item.value);
   return ['flexDirection', 'flexWrap', 'gap', 'rowGap', 'columnGap', 'alignItems'].includes(key)
     && (t.isStringLiteral(item.value) || t.isNumericLiteral(item.value));
 }
 function groupLayout(parent: t.JSXElement | t.JSXFragment): t.JSXAttribute[] {
   if (!t.isJSXElement(parent)) return [];
   const className = attributeOf(parent, 'className'), style = attributeOf(parent, 'style');
-  const classes = className && t.isStringLiteral(className.value) ? className.value.value.split(/\s+/).filter(layoutClass) : [];
+  const classes = (className && staticClass(className) || '').split(/\s+/).filter(layoutClass);
   const properties = style && t.isJSXExpressionContainer(style.value) && t.isObjectExpression(style.value.expression)
     ? style.value.expression.properties.filter(layoutProperty).map(item => t.cloneNode(item)) : [];
   return [
@@ -110,7 +113,7 @@ function groupLayout(parent: t.JSXElement | t.JSXFragment): t.JSXAttribute[] {
   ];
 }
 const layoutOnly = (item: t.JSXAttribute | t.JSXSpreadAttribute) => t.isJSXAttribute(item) && (
-  (t.isJSXIdentifier(item.name, { name: 'className' }) && t.isStringLiteral(item.value) && item.value.value.split(/\s+/).filter(Boolean).every(layoutClass))
+  (t.isJSXIdentifier(item.name, { name: 'className' }) && staticClass(item) !== null && staticClass(item)!.split(/\s+/).filter(Boolean).every(layoutClass))
   || (t.isJSXIdentifier(item.name, { name: 'style' }) && t.isJSXExpressionContainer(item.value) && t.isObjectExpression(item.value.expression)
     && item.value.expression.properties.every(layoutProperty)));
 
