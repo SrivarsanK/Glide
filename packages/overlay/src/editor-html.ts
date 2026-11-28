@@ -4541,7 +4541,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               altPressed = true;
               drawOverlay();
             }
-            if (e.code === 'Space' && !spaceHeld && !(typeof interactionPreview !== 'undefined' && interactionPreview) && !(e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog[open], button'))) {
+            // No pan while the page drags an element: the pan's pointer blocker would take the rest of that drag.
+            if (e.code === 'Space' && !spaceHeld && !isDragging && !(typeof interactionPreview !== 'undefined' && interactionPreview) && !(e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog[open], button'))) {
               spaceHeld = true;
               canvasContainer.style.cursor = 'grab';
               const blocker = document.getElementById('iframe-blocker');
@@ -4552,6 +4553,12 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               e.preventDefault();
             }
           });
+          // A release that lands on the editor, not the page (a tool's pointer blocker covers it), still ends the
+          // page's drag; otherwise the element stays dragged and the editor waits for an end that never comes.
+          document.addEventListener('pointerup', () => {
+            const frame = document.getElementById('app-iframe');
+            if (isDragging && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:end-drag' }, '*');
+          }, true);
           document.addEventListener('keyup', (e) => {
             if (e.key === 'Alt') {
               altPressed = false;
@@ -5442,6 +5449,13 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
             if (data.type === 'glide:element-drag-start') {
               isDragging = true;
+            }
+            if (data.type === 'glide:element-drag-cancel') {
+              isDragging = false;
+              const g = document.getElementById('selection-group');
+              if (g) g.removeAttribute('transform');
+              renderSnapGuides([]);
+              drawOverlay();
             }
 
             if (data.type === 'glide:drag-delta') {

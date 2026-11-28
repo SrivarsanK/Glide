@@ -413,6 +413,69 @@ describe('Bridge Script Syntax & Integrity', () => {
     expect(messages.some(m => m.type === 'glide:element-drag-start')).toBe(false);
   });
 
+  test('a drag ends when the editor takes the release, and a cancelled drag tells the editor', () => {
+    const scriptCode = buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 5);
+    const messages: any[] = [];
+    const docListeners: Record<string, Function[]> = {};
+    const winListeners: Record<string, Function[]> = {};
+    const attrs = new Map<string, string>([['data-gl-source', 'src/App.tsx:1:1']]);
+    const el: any = {
+      nodeType: 1, tagName: 'DIV', className: 'box', isConnected: true,
+      childNodes: [{ nodeType: 3, textContent: 'Box' }], children: [], parentNode: null,
+      contentEditable: 'inherit', style: { setProperty() {}, removeProperty() {}, getPropertyValue: () => '', getPropertyPriority: () => '' },
+      getAttribute: (a: string) => attrs.get(a) ?? null, hasAttribute: (a: string) => attrs.has(a),
+      setAttribute: (a: string, v: string) => attrs.set(a, v), removeAttribute: (a: string) => attrs.delete(a),
+      closest: (s: string) => (s === '[data-gl-source]' ? el : null),
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 110, bottom: 50, width: 100, height: 40 }),
+    };
+    const parentWindow = { postMessage: (d: any) => messages.push(d) };
+    const sandbox: any = {
+      window: {
+        __glide_initialized__: false, get top() { return {}; }, parent: parentWindow,
+        location: { href: 'http://localhost:5173/', ancestorOrigins: ['http://localhost:5173'] },
+        addEventListener: (ev: string, fn: Function) => { (winListeners[ev] ||= []).push(fn); }, removeEventListener: () => {},
+        getComputedStyle: () => ({ position: 'static', marginLeft: '0px', marginTop: '0px', left: 'auto', top: 'auto', transform: 'none' }),
+      },
+      document: {
+        head: { appendChild: () => {} }, referrer: 'http://localhost:5173/',
+        createElement: () => ({ id: '', textContent: '', appendChild: () => {} }),
+        addEventListener: (ev: string, fn: Function) => { (docListeners[ev] ||= []).push(fn); },
+        readyState: 'complete',
+        body: { tagName: 'BODY', children: [el], querySelectorAll: () => [el] },
+        documentElement: { tagName: 'HTML', setAttribute: () => {}, removeAttribute: () => {} },
+        querySelectorAll: () => [el], querySelector: () => el,
+      },
+      URL, Set, Map, setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+      requestAnimationFrame: () => 1, cancelAnimationFrame: () => {}, Math, String, Number, Boolean, Array, Object, parseInt, isFinite, console,
+    };
+    el.parentNode = sandbox.document.body;
+    sandbox.window.window = sandbox.window;
+    sandbox.window.document = sandbox.document;
+    sandbox.window.requestAnimationFrame = sandbox.requestAnimationFrame;
+    sandbox.window.cancelAnimationFrame = sandbox.cancelAnimationFrame;
+    new vm.Script(scriptCode).runInContext(vm.createContext(sandbox));
+    const send = (data: any) => (winListeners.message || []).forEach(fn => fn({ source: parentWindow, origin: 'http://localhost:5173', data }));
+    const pointer = (type: string, x: number, y: number, buttons: number) =>
+      (docListeners[type] || []).forEach(fn => fn({ target: el, button: 0, buttons, pointerId: 1, clientX: x, clientY: y, preventDefault() {}, stopPropagation() {} }));
+
+    pointer('pointerdown', 20, 20, 1);
+    pointer('pointermove', 50, 40, 1);
+    expect(messages.some(m => m.type === 'glide:element-drag-start')).toBe(true);
+    messages.length = 0;
+    // The release landed on the editor, so the page never saw it: the editor ends the drag where the page last saw the pointer.
+    send({ type: 'glide:end-drag' });
+    expect(messages.find(m => m.type === 'glide:element-drag-end')).toMatchObject({ clientX: 50, clientY: 40 });
+    messages.length = 0;
+    send({ type: 'glide:end-drag' });
+    expect(messages.some(m => m.type === 'glide:element-drag-end')).toBe(false);
+
+    pointer('pointerdown', 20, 20, 1);
+    pointer('pointermove', 50, 40, 1);
+    messages.length = 0;
+    (docListeners.pointercancel || []).forEach(fn => fn({}));
+    expect(messages.some(m => m.type === 'glide:element-drag-cancel')).toBe(true);
+  });
+
   test('double-click inline edit cleans up keydown on blur, emits only glide:inline-text-edit, and preview blocks scroll/resize', () => {
     const scriptCode = buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 5);
     const messages: any[] = [];
