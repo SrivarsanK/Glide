@@ -4581,7 +4581,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const isHeader = e.target.closest('header');
             const isToolbar = e.target.closest('#figma-toolbar');
             const isIframe = e.target.closest('#app-iframe');
-            if (e.target.closest('#workspace-objects, #workspace-layers, #btn-move-to-canvas, #editor-zoom-menu, #editor-shortcut-dialog')) return;
+            if (e.target.closest('#workspace-objects, #workspace-layers, #btn-move-to-canvas, #editor-zoom-menu, #editor-shortcut-dialog, #staging-bar')) return;
 
             if (!isSidebar && !isHeader && !isToolbar && !isIframe) {
               selectedSources = [];
