@@ -462,11 +462,14 @@ describe('Bridge Script Syntax & Integrity', () => {
     pointer('pointermove', 50, 40, 1);
     expect(messages.some(m => m.type === 'glide:element-drag-start')).toBe(true);
     messages.length = 0;
+    // Another pointer lifting over the editor leaves this drag going.
+    send({ type: 'glide:end-drag', pointerId: 2 });
+    expect(messages.some(m => m.type === 'glide:element-drag-end')).toBe(false);
     // The release landed on the editor, so the page never saw it: the editor ends the drag where the page last saw the pointer.
-    send({ type: 'glide:end-drag' });
+    send({ type: 'glide:end-drag', pointerId: 1 });
     expect(messages.find(m => m.type === 'glide:element-drag-end')).toMatchObject({ clientX: 50, clientY: 40 });
     messages.length = 0;
-    send({ type: 'glide:end-drag' });
+    send({ type: 'glide:end-drag', pointerId: 1 });
     expect(messages.some(m => m.type === 'glide:element-drag-end')).toBe(false);
 
     pointer('pointerdown', 20, 20, 1);

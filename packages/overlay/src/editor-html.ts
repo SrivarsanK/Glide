@@ -4563,9 +4563,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           });
           // A release that lands on the editor, not the page (a tool's pointer blocker covers it), still ends the
           // page's drag; otherwise the element stays dragged and the editor waits for an end that never comes.
-          document.addEventListener('pointerup', () => {
+          document.addEventListener('pointerup', (e) => {
             const frame = document.getElementById('app-iframe');
-            if (isDragging && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:end-drag' }, '*');
+            if (isDragging && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:end-drag', pointerId: e.pointerId }, '*');
           }, true);
           document.addEventListener('keyup', (e) => {
             if (e.key === 'Alt') {

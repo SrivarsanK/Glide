@@ -1651,7 +1651,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       return;
     }
     if (e.data.type === 'glide:end-drag') {
-      if (isDragging && dragEl) finishDrag(startX + currentDx, startY + currentDy, dragPointerId);
+      // Only the pointer that started the drag ends it; another finger or pen lifting does not.
+      if (isDragging && dragEl && e.data.pointerId === dragPointerId) finishDrag(startX + currentDx, startY + currentDy, dragPointerId);
       return;
     }
     if (e.data.type === 'glide:scroll-by') {
