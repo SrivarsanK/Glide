@@ -4,7 +4,7 @@
 
 
 <p align="center">
-  <a href="https://glidesrc.vercel.app"><img alt="Glide website" src="https://img.shields.io/badge/website-glidesrc.vercel.app-7dd3fc?style=for-the-badge&labelColor=161b26"></a>
+  <a href="https://www.glidesrc.com"><img alt="Glide website" src="https://img.shields.io/badge/website-glidesrc.com-7dd3fc?style=for-the-badge&labelColor=161b26"></a>
   <a href="https://www.npmjs.com/package/@srivarsank/glide"><img alt="npm version" src="https://img.shields.io/npm/v/@srivarsank/glide?style=for-the-badge&label=npm&logo=npm&logoColor=eef1f5&labelColor=161b26&color=7dd3fc"></a>
   <a href="https://github.com/SrivarsanK/Glide/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/SrivarsanK/Glide?style=for-the-badge&label=stars&logo=github&logoColor=eef1f5&labelColor=161b26&color=273042"></a>
   <a href="https://github.com/SrivarsanK/Glide/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/SrivarsanK/Glide/ci.yml?branch=main&style=for-the-badge&label=ci&logo=githubactions&logoColor=eef1f5&labelColor=161b26&color=273042"></a>
@@ -19,9 +19,9 @@
 </p>
 
 <p align="center">
-  <a href="https://glidesrc.vercel.app"><b>Website</b></a>
+  <a href="https://www.glidesrc.com"><b>Website</b></a>
   &nbsp;·&nbsp;
-  <a href="https://glidesrc.vercel.app/docs"><b>Docs</b></a>
+  <a href="https://www.glidesrc.com/docs"><b>Docs</b></a>
   &nbsp;·&nbsp;
   <a href="#quick-start"><b>Quick start</b></a>
   &nbsp;·&nbsp;
@@ -31,7 +31,7 @@
   &nbsp;·&nbsp;
   <a href="#ai-agent-skills"><b>Agent skills</b></a>
   &nbsp;·&nbsp;
-  <a href="https://glidesrc.vercel.app/contact"><b>Contact &amp; Contribute</b></a>
+  <a href="https://www.glidesrc.com/contact"><b>Contact &amp; Contribute</b></a>
 </p>
 
 # Glide: Visual website editor - STOP MAKING MOCKUPS ANYMORE!
