@@ -681,7 +681,10 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
   // Structure-preserving edits retain traversal order, so map every source node.
   return { code, removed: originalNodes.flatMap((node, index) => survivingNodes.includes(nodes[index]) ? [] : [{
     line: node.loc!.start.line, column: node.loc!.start.column + 1,
-  }]), remaps: originalNodes.flatMap((node, index) => {
+  }]),
+  // Elements the edit made, such as a duplicate, in document order, so the outermost comes first.
+  created: survivingNodes.flatMap((node, index) => nodes.includes(node) ? [] : [{ line: locations[index].line, column: locations[index].column }]),
+  remaps: originalNodes.flatMap((node, index) => {
     const next = survivingNodes.indexOf(nodes[index]);
     if (next < 0) return [];
     return [{

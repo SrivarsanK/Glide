@@ -2657,6 +2657,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                     pendingBatch = null;
                     updateStagingBarUI();
                   }
+                  if (message.transactionId && message.transactionId === duplicateTransaction) {
+                    duplicateTransaction = null;
+                    selectOnRender = message.success && message.createdSourceIds ? message.createdSourceIds[0] || null : null;
+                  }
                   if (message.success) {
                     applyTransactionMappings(message);
                     if (selectedElement) sourceProps.request();
@@ -3193,6 +3197,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           /** The page re-rendered, so its stamps are current again. */
           function pageRendered() {
             pendingStampRemaps = [];
+            // A duplicate is selected once the page shows it, as design tools do.
+            const frame = document.getElementById('app-iframe');
+            if (selectOnRender && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender }, '*');
+            selectOnRender = null;
           }
 
           /** Stores a file's digest under this spelling, canonical Windows drive casing, and every alias. */
@@ -5158,6 +5166,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // so a stamp it already moved is not remapped a second time.
           const heldPageMessages = [];
           let holdingPage = false;
+          // The duplicate in flight, then the copy its save made, which the next render selects.
+          let duplicateTransaction = null;
+          let selectOnRender = null;
           function holdPageMessage(event) {
             const data = event.data || {};
             if (!holdingPage && data.type === 'glide:dom-tree' && data.rendered && sourceTransport && sourceTransport.pending() > 0) {
@@ -7704,8 +7715,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (!socket || socket.readyState !== WebSocket.OPEN) return;
             const parsed = parseSource(target.source);
             if (!parsed) return;
+            duplicateTransaction = 'edit:' + crypto.randomUUID();
             socket.send(JSON.stringify({
               type: 'edit',
+              transactionId: duplicateTransaction,
               file: parsed.file,
               line: parsed.line,
               column: parsed.column,

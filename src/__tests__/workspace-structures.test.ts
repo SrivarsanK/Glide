@@ -159,6 +159,14 @@ test('a group keeps the flow of its parent, and Ungroup takes that wrapper apart
   expect(refused.error).toContain('UNSUPPORTED_OPERATION');
 });
 
+test('a duplicate reports where its copy is, so the editor can select it', async () => {
+  const f = fixture('const App = () => <main><p>One <b>bold</b></p><aside /></main>;');
+  const result = await f.run('<p', { type: 'duplicate' });
+  expect(result.success, result.error).toBe(true);
+  const code = f.read(), copy = code.indexOf('<p>', code.indexOf('<p>') + 1);
+  expect(result.createdSourceIds).toEqual([`App.tsx:1:${copy + 1}`, `App.tsx:1:${code.indexOf('<b>', copy) + 1}`]);
+});
+
 test('detaching inside a custom component allows re-attaching back to that same component', async () => {
   const f = fixture('const App = () => <Card><span>Inside</span><OtherCard /></Card>;');
   const detached = await f.run('<span', { type: 'detach', workspaceId: 'card-item', x: 50, y: 60 });

@@ -77,7 +77,7 @@ function writeAttribute(writer: TemplateWriter, code: string, line: number, colu
 }
 
 /** Apply class, style, layout, text, attribute and retag edits to a Vue, Svelte, Astro or HTML template. Other structural edits stay JSX-only. */
-export function transformTemplateBatch(file: string, source: string, edits: Edit[], theme: TailwindTheme): { code: string; removed: never[]; remaps: Remap[] } {
+export function transformTemplateBatch(file: string, source: string, edits: Edit[], theme: TailwindTheme): { code: string; removed: never[]; created: never[]; remaps: Remap[] } {
   const writer = writerFor(file);
   if (!writer) throw new Error('UNSUPPORTED_OPERATION: Glide cannot save edits to this file type yet. Edit it in source.');
   const before = writer.list(source);
@@ -157,6 +157,6 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
   const after = writer.list(code);
   if (after.length !== before.length) throw new Error('INVALID_OUTPUT: The template structure changed unexpectedly.');
   // Template stamps carry no content hash; a constant keeps remapped references parseable and consistent.
-  return { code, removed: [], remaps: before.map((node, index) => ({
+  return { code, removed: [], created: [], remaps: before.map((node, index) => ({
     oldLine: node.line, oldColumn: node.column, oldHash: '00000000', newHash: '00000000', newCoordinates: after[index] })) };
 }
