@@ -52,8 +52,10 @@ export const editorChromeCSS = `
   .layer-item.active .layer-tag, .layer-item.active .layer-text { color: var(--text-secondary) !important; }
   .layer-section-header { padding: 12px 16px 8px; font-size: 11px; letter-spacing: 0; text-transform: none; opacity: 1; }
   .layer-action-btn { min-width: 24px; min-height: 24px; border-radius: 4px; }
-  .layer-actions { display: flex; opacity: 0; }
-  .layer-item:hover .layer-actions, .layer-item:focus-within .layer-actions { opacity: 1; }
+  /* Hidden row actions take no width, which the layer name needs; they stay in the tab order. */
+  .layer-actions { display: flex; opacity: 0; width: 0; overflow: hidden; }
+  .layer-item:hover .layer-actions, .layer-item:focus-within .layer-actions { opacity: 1; width: auto; overflow: visible; }
+  .layer-tag { flex-shrink: 3; min-width: 0; }
   .props-section { padding: 16px; }
   .props-section-title { font-size: 12px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text-primary); margin-bottom: 12px; }
   .props-subheader { margin: 12px 0 8px; font-size: 11px; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--text-secondary); }
