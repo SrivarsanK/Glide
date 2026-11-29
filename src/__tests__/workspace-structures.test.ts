@@ -160,10 +160,10 @@ test('a group keeps the flow of its parent, and Ungroup takes that wrapper apart
 });
 
 test('a group keeps its parent\'s display at every breakpoint, from a braced string too', async () => {
-  const f = fixture('const App = () => <main className={"flex md:block gap-4 p-8"}><p>One</p><span>Two</span><aside>Three</aside></main>;');
+  const f = fixture('const App = () => <main className={"flex md:block lg:table xl:table-row gap-4 p-8"}><p>One</p><span>Two</span><aside>Three</aside></main>;');
   const grouped = await f.run('<p', { type: 'group', sources: [f.ref('<p'), f.ref('<span')] });
   expect(grouped.success, grouped.error).toBe(true);
-  expect(f.read()).toContain('<div className="flex md:block gap-4"><p>One</p><span>Two</span></div>');
+  expect(f.read()).toContain('<div className="flex md:block lg:table xl:table-row gap-4"><p>One</p><span>Two</span></div>');
   expect((await f.run('<div', { type: 'ungroup' })).success).toBe(true);
   expect(f.read()).toContain('<p>One</p><span>Two</span><aside>Three</aside>');
   expect(f.read()).not.toContain('<div');

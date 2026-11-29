@@ -89,7 +89,7 @@ const workspaceAttributes = ['data-gl-workspace-id', 'data-gl-workspace-x', 'dat
 
 // A group's wrapper keeps how its parent flows children (display at every breakpoint, direction, gap,
 // alignment, spacing), so they stay where they were; Ungroup drops it again.
-const layoutUtility = /^!?(?:(?:inline-)?(?:flex|grid|block)|inline|contents|flow-root|hidden|flex-(?:row|col)(?:-reverse)?|flex-(?:wrap|wrap-reverse|nowrap)|gap(?:-[xy])?-\S+|items-\S+|-?space-[xy]-\S+)!?$/;
+const layoutUtility = /^!?(?:(?:inline-)?(?:flex|grid|block|table)|inline|contents|flow-root|list-item|hidden|table-(?:caption|cell|column(?:-group)?|footer-group|header-group|row(?:-group)?)|flex-(?:row|col)(?:-reverse)?|flex-(?:wrap|wrap-reverse|nowrap)|gap(?:-[xy])?-\S+|items-\S+|-?space-[xy]-\S+)!?$/;
 const layoutClass = (token: string) => layoutUtility.test(token.slice(token.lastIndexOf(':') + 1));
 /** A className written as "…" or {"…"}; null when it is computed. */
 const staticClass = (item: t.JSXAttribute) => t.isStringLiteral(item.value) ? item.value.value
