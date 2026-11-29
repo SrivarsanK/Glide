@@ -94,7 +94,7 @@ const layoutClass = (token: string) => layoutUtility.test(token.slice(token.last
 /** A className written as "…" or {"…"}; null when it is computed. */
 const staticClass = (item: t.JSXAttribute) => t.isStringLiteral(item.value) ? item.value.value
   : t.isJSXExpressionContainer(item.value) && t.isStringLiteral(item.value.expression) ? item.value.expression.value : null;
-const layoutKeys = ['display', 'flexDirection', 'flexWrap', 'flexFlow', 'gap', 'rowGap', 'columnGap', 'alignItems'];
+const layoutKeys = ['display', 'flexDirection', 'flexWrap', 'flexFlow', 'gap', 'rowGap', 'columnGap', 'alignItems', 'placeItems'];
 const styleKey = (item: t.Node) => !t.isObjectProperty(item) || item.computed ? null
   : t.isIdentifier(item.key) ? item.key.name : t.isStringLiteral(item.key) ? item.key.value : null;
 /** A layout declaration with a written value, which a group's wrapper can copy. */
@@ -112,9 +112,10 @@ function groupLayout(parent: t.JSXElement | t.JSXFragment): t.JSXAttribute[] {
   const className = attributeOf(parent, 'className'), style = attributeOf(parent, 'style');
   const classText = className ? staticClass(className) : '';
   const object = style && t.isJSXExpressionContainer(style.value) && t.isObjectExpression(style.value.expression) ? style.value.expression : null;
+  // `all` resets every property, display included, so the written layout may not be the one in effect.
   const styleRead = !style || (!!object && object.properties.every(item => {
     const key = styleKey(item);
-    return key !== null && (!layoutKeys.includes(key) || layoutProperty(item));
+    return key !== null && key !== 'all' && (!layoutKeys.includes(key) || layoutProperty(item));
   }));
   if (classText === null || !styleRead) return [];
   const classes = classText.split(/\s+/).filter(layoutClass);

@@ -142,13 +142,14 @@ test('rejects grouping a live sibling with a detached workspace object without m
 });
 
 test('a group keeps the flow of its parent, and Ungroup takes that wrapper apart again', async () => {
-  const f = fixture('const App = () => <main className="flex md:flex-col gap-4 items-center p-8 grid-cols-2" style={{ columnGap: 8, color: "red" }}><p>One</p><span>Two</span><aside>Three</aside></main>;');
+  const f = fixture('const App = () => <main className="flex md:flex-col gap-4 items-center p-8 grid-cols-2" style={{ columnGap: 8, color: "red", placeItems: "start" }}><p>One</p><span>Two</span><aside>Three</aside></main>;');
   const grouped = await f.run('<p', { type: 'group', sources: [f.ref('<p'), f.ref('<span')] });
   expect(grouped.success, grouped.error).toBe(true);
   const source = f.read();
   expect(source).toContain('className="flex md:flex-col gap-4 items-center"');
   expect(source.match(/columnGap: 8/g)).toHaveLength(2);
   expect(source.match(/color: "red"/g)).toHaveLength(1);
+  expect(source.match(/placeItems: "start"/g)).toHaveLength(2);
   const ungrouped = await f.run('<div', { type: 'ungroup' });
   expect(ungrouped.success, ungrouped.error).toBe(true);
   expect(f.read()).not.toContain('<div');
@@ -177,6 +178,7 @@ test('a group copies no layout when the page may lay the parent out otherwise', 
     '<main className="flex gap-4" style={{ ...{}, display: "block" }}>',
     '<main className="flex gap-4" style={{ display: props.row ? "flex" : "block" }}>',
     '<main className={props.row ? "flex" : "block"} style={{ gap: 8 }}>',
+    '<main style={{ display: "flex", all: "revert" }}>',
   ]) {
     const f = fixture(`const App = (props: any) => ${parent}<p>One</p><span>Two</span></main>;`);
     const grouped = await f.run('<p', { type: 'group', sources: [f.ref('<p'), f.ref('<span')] });
