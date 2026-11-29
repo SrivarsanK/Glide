@@ -1223,79 +1223,87 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
   }, true);
 
+  // Ends an element drag where the pointer was released. The editor can take the release instead (its pointer
+  // blocker covers the page), so it ends a drag too, at the last position this page saw.
+  function finishDrag(clientX, clientY, pointerId) {
+    isDragging = false;
+    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    try { dragEl.releasePointerCapture(pointerId); } catch(err) {}
+
+    // Apply snap to get the final snapped deltas.
+    var snapResult = resolveObjectSnap(dragStartRect, currentDx, currentDy, siblingRects);
+    var finalDx = snapResult.dx;
+    var finalDy = snapResult.dy;
+
+    // Pixel-grid snap: separate final pass after object-snap (spec constraint #5).
+    if (!snapDisabledForDrag) {
+      if (gridVisible) {
+        var rawLeft = initialLeft + finalDx;
+        var rawTop = initialTop + finalDy;
+        var snapL = Math.round(rawLeft / 8) * 8;
+        var snapT = Math.round(rawTop / 8) * 8;
+        finalDx = snapL - initialLeft;
+        finalDy = snapT - initialTop;
+      } else if (snapPixelEnabled) {
+        var rawLeft = initialLeft + finalDx;
+        var rawTop = initialTop + finalDy;
+        var snapL = Math.round(rawLeft);
+        var snapT = Math.round(rawTop);
+        finalDx = snapL - initialLeft;
+        finalDy = snapT - initialTop;
+      }
+    }
+
+    var finalLeft = initialLeft + finalDx;
+    var finalTop  = initialTop  + finalDy;
+
+    // Clear guide lines on drag end.
+    window.parent.postMessage({ type: 'glide:snap-guides-clear' }, '*');
+
+    restoreInlineStyles(dragEl, dragOriginalStyles);
+    dragOriginalStyles = null;
+    dragBaseTransform = '';
+
+    // Record pre-drag inline styles in the shared preview snapshot map before applying
+    // optimistic layout offsets (without !important) so Staged Discard/Before and Undo restore cleanly.
+    var nextPosition = initialPosition === 'static' ? 'relative' : initialPosition;
+    if (!dragEl.__glide_original_styles__) dragEl.__glide_original_styles__ = {};
+    if (!('position' in dragEl.__glide_original_styles__)) dragEl.__glide_original_styles__.position = dragEl.style.position || '';
+    if (!('left' in dragEl.__glide_original_styles__)) dragEl.__glide_original_styles__.left = dragEl.style.left || '';
+    if (!('top' in dragEl.__glide_original_styles__)) dragEl.__glide_original_styles__.top = dragEl.style.top || '';
+    dragEl.style.position = nextPosition;
+    dragEl.style.left = finalLeft + 'px';
+    dragEl.style.top = finalTop + 'px';
+
+    var finalR = dragEl.getBoundingClientRect();
+
+    window.parent.postMessage({
+      type: 'glide:element-drag-end',
+      clientX: clientX,
+      clientY: clientY,
+      outsideViewport: clientX < 0 || clientY < 0 || clientX > window.innerWidth || clientY > window.innerHeight,
+      layoutPosition: initialPosition,
+      source: dragEl.getAttribute('__GLIDE_SOURCE_ATTR__'),
+      dx: finalLeft,
+      dy: finalTop,
+      rect: {
+        x: finalR.left,
+        y: finalR.top,
+        width: finalR.width,
+        height: finalR.height
+      }
+    }, '*');
+
+    dragEl = null;
+    dragCandidate = null;
+  }
+
   document.addEventListener('pointerup', function(e) {
     if (interactionMode) return;
+    // Only the pointer that started a drag ends it; another finger or pen lifting leaves the drag going.
+    if (isDragging && dragEl && e.pointerId !== dragPointerId) return;
     if (isDragging && dragEl) {
-      isDragging = false;
-      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
-      try { dragEl.releasePointerCapture(e.pointerId); } catch(err) {}
-
-      // Apply snap to get the final snapped deltas.
-      var snapResult = resolveObjectSnap(dragStartRect, currentDx, currentDy, siblingRects);
-      var finalDx = snapResult.dx;
-      var finalDy = snapResult.dy;
-
-      // Pixel-grid snap: separate final pass after object-snap (spec constraint #5).
-      if (!snapDisabledForDrag) {
-        if (gridVisible) {
-          var rawLeft = initialLeft + finalDx;
-          var rawTop = initialTop + finalDy;
-          var snapL = Math.round(rawLeft / 8) * 8;
-          var snapT = Math.round(rawTop / 8) * 8;
-          finalDx = snapL - initialLeft;
-          finalDy = snapT - initialTop;
-        } else if (snapPixelEnabled) {
-          var rawLeft = initialLeft + finalDx;
-          var rawTop = initialTop + finalDy;
-          var snapL = Math.round(rawLeft);
-          var snapT = Math.round(rawTop);
-          finalDx = snapL - initialLeft;
-          finalDy = snapT - initialTop;
-        }
-      }
-
-      var finalLeft = initialLeft + finalDx;
-      var finalTop  = initialTop  + finalDy;
-
-      // Clear guide lines on drag end.
-      window.parent.postMessage({ type: 'glide:snap-guides-clear' }, '*');
-
-      restoreInlineStyles(dragEl, dragOriginalStyles);
-      dragOriginalStyles = null;
-      dragBaseTransform = '';
-
-      // Record pre-drag inline styles in the shared preview snapshot map before applying
-      // optimistic layout offsets (without !important) so Staged Discard/Before and Undo restore cleanly.
-      var nextPosition = initialPosition === 'static' ? 'relative' : initialPosition;
-      if (!dragEl.__glide_original_styles__) dragEl.__glide_original_styles__ = {};
-      if (!('position' in dragEl.__glide_original_styles__)) dragEl.__glide_original_styles__.position = dragEl.style.position || '';
-      if (!('left' in dragEl.__glide_original_styles__)) dragEl.__glide_original_styles__.left = dragEl.style.left || '';
-      if (!('top' in dragEl.__glide_original_styles__)) dragEl.__glide_original_styles__.top = dragEl.style.top || '';
-      dragEl.style.position = nextPosition;
-      dragEl.style.left = finalLeft + 'px';
-      dragEl.style.top = finalTop + 'px';
-
-      var finalR = dragEl.getBoundingClientRect();
-
-      window.parent.postMessage({
-        type: 'glide:element-drag-end',
-        clientX: e.clientX,
-        clientY: e.clientY,
-        outsideViewport: e.clientX < 0 || e.clientY < 0 || e.clientX > window.innerWidth || e.clientY > window.innerHeight,
-        layoutPosition: initialPosition,
-        source: dragEl.getAttribute('__GLIDE_SOURCE_ATTR__'),
-        dx: finalLeft,
-        dy: finalTop,
-        rect: {
-          x: finalR.left,
-          y: finalR.top,
-          width: finalR.width,
-          height: finalR.height
-        }
-      }, '*');
-
-      dragEl = null;
-      dragCandidate = null;
+      finishDrag(e.clientX, e.clientY, e.pointerId);
       e.preventDefault();
       e.stopPropagation();
     } else if (isMarqueeing) {
@@ -1330,6 +1338,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   document.addEventListener('pointercancel', function() {
     if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    // The editor counts a drag as open until it hears of its end.
+    if (isDragging && dragEl) window.parent.postMessage({ type: 'glide:element-drag-cancel' }, '*');
     if (dragEl) restoreInlineStyles(dragEl, dragOriginalStyles);
     dragOriginalStyles = null;
     dragEl = dragCandidate = null;
@@ -1640,6 +1650,11 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         selected.setAttribute('__GLIDE_SELECTED_ATTR__', '');
         sendMsg('glide:element-selected', selected, false, true);
       }
+      return;
+    }
+    if (e.data.type === 'glide:end-drag') {
+      // Only the pointer that started the drag ends it; another finger or pen lifting does not.
+      if (isDragging && dragEl && e.data.pointerId === dragPointerId) finishDrag(startX + currentDx, startY + currentDy, dragPointerId);
       return;
     }
     if (e.data.type === 'glide:scroll-by') {

@@ -46,6 +46,8 @@ export interface MutationResult {
     newCoordinates: { line: number; column: number } }[];
   error?: string;
   deletedSourceIds?: string[];
+  /** Elements the transaction made, named as the editor sent the file. */
+  createdSourceIds?: string[];
 }
 
 interface BufferState {
@@ -171,6 +173,7 @@ export class MutationService {
       });
       const selectionRemaps: MutationResult['selectionRemaps'] = [];
       const deletedSourceIds: string[] = [];
+      const createdSourceIds: string[] = [];
       for (const buffer of buffers.values()) {
         if (restoration) {
           buffer.after = restoration.contents[targets.indexOf(buffer)];
@@ -198,6 +201,7 @@ export class MutationService {
           : transformJSXBatch(buffer.before, edits, { theme });
         buffer.after = transformed.code;
         const newDigest = contentDigest(buffer.after);
+        createdSourceIds.push(...transformed.created.map(node => `${edits[0].filePath.replace(/\\/g, '/')}:${node.line}:${node.column}`));
         const aliases = new Set([buffer.file, ...edits.map(edit => edit.filePath)].map(file => file.replace(/\\/g, '/')));
         for (const file of aliases) {
           deletedSourceIds.push(...transformed.removed.map(node => `${file}:${node.line}:${node.column}`));
@@ -240,6 +244,7 @@ export class MutationService {
         operationResults: operations.map(op => ({ operationId: op.operationId, ok: true })),
         selectionRemaps,
         deletedSourceIds,
+        createdSourceIds,
       };
       this.completed.set(transactionId, { signature, result });
       // Results are kept only so a retried request gets the same answer; drop the oldest in a long session.

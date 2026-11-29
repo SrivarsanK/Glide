@@ -29,16 +29,17 @@ const generate = (_generate as any).default || _generate;
 
 /** Print an edited file. Edits are spliced into the source where possible, so nothing else changes. */
 export function printEdited(source: string, ast: any): string {
-  const spliced = spliceChanges(source, ast, code => tsxParser.parse(code));
-  if (spliced !== null) return spliced;
   // Recast prints every changed string with one quote style. Keep single quotes when every changed string had them.
   const quotes = new Set<string>();
   traverse(ast, { StringLiteral(p: { node: t.StringLiteral }) {
     const raw = p.node.extra?.raw;
     if (typeof raw === 'string' && p.node.extra?.rawValue !== p.node.value) quotes.add(raw[0]);
   } });
-  return recastPrint(ast, { lineTerminator: source.includes('\r\n') ? '\r\n' : '\n',
-    ...(quotes.size === 1 && quotes.has("'") ? { quote: 'single' as const } : {}) }).code;
+  const options = { lineTerminator: source.includes('\r\n') ? '\r\n' : '\n',
+    ...(quotes.size === 1 && quotes.has("'") ? { quote: 'single' as const } : {}) };
+  const spliced = spliceChanges(source, ast, code => tsxParser.parse(code), node => recastPrint(node, options).code);
+  if (spliced !== null) return spliced;
+  return recastPrint(ast, options).code;
 }
 
 export function computeNodeHash(sourceCodeSlice: string): string {
@@ -680,7 +681,10 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
   // Structure-preserving edits retain traversal order, so map every source node.
   return { code, removed: originalNodes.flatMap((node, index) => survivingNodes.includes(nodes[index]) ? [] : [{
     line: node.loc!.start.line, column: node.loc!.start.column + 1,
-  }]), remaps: originalNodes.flatMap((node, index) => {
+  }]),
+  // Elements the edit made, such as a duplicate, in document order, so the outermost comes first.
+  created: survivingNodes.flatMap((node, index) => nodes.includes(node) ? [] : [{ line: locations[index].line, column: locations[index].column }]),
+  remaps: originalNodes.flatMap((node, index) => {
     const next = survivingNodes.indexOf(nodes[index]);
     if (next < 0) return [];
     return [{

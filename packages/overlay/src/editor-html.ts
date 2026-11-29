@@ -2657,6 +2657,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                     pendingBatch = null;
                     updateStagingBarUI();
                   }
+                  if (message.transactionId && message.transactionId === duplicateTransaction) {
+                    duplicateTransaction = null;
+                    selectOnRender = message.success && message.createdSourceIds ? message.createdSourceIds[0] || null : null;
+                  }
                   if (message.success) {
                     applyTransactionMappings(message);
                     if (selectedElement) sourceProps.request();
@@ -3193,6 +3197,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           /** The page re-rendered, so its stamps are current again. */
           function pageRendered() {
             pendingStampRemaps = [];
+            // A duplicate is selected once the page shows it, as design tools do.
+            const frame = document.getElementById('app-iframe');
+            if (selectOnRender && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender }, '*');
+            selectOnRender = null;
           }
 
           /** Stores a file's digest under this spelling, canonical Windows drive casing, and every alias. */
@@ -4541,7 +4549,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               altPressed = true;
               drawOverlay();
             }
-            if (e.code === 'Space' && !spaceHeld && !(typeof interactionPreview !== 'undefined' && interactionPreview) && !(e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog[open], button'))) {
+            // No pan while the page drags an element: the pan's pointer blocker would take the rest of that drag.
+            if (e.code === 'Space' && !spaceHeld && !isDragging && !(typeof interactionPreview !== 'undefined' && interactionPreview) && !(e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog[open], button'))) {
               spaceHeld = true;
               canvasContainer.style.cursor = 'grab';
               const blocker = document.getElementById('iframe-blocker');
@@ -4552,6 +4561,12 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               e.preventDefault();
             }
           });
+          // A release that lands on the editor, not the page (a tool's pointer blocker covers it), still ends the
+          // page's drag; otherwise the element stays dragged and the editor waits for an end that never comes.
+          document.addEventListener('pointerup', (e) => {
+            const frame = document.getElementById('app-iframe');
+            if (isDragging && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:end-drag', pointerId: e.pointerId }, '*');
+          }, true);
           document.addEventListener('keyup', (e) => {
             if (e.key === 'Alt') {
               altPressed = false;
@@ -4574,7 +4589,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const isHeader = e.target.closest('header');
             const isToolbar = e.target.closest('#figma-toolbar');
             const isIframe = e.target.closest('#app-iframe');
-            if (e.target.closest('#workspace-objects, #workspace-layers, #btn-move-to-canvas, #editor-zoom-menu, #editor-shortcut-dialog')) return;
+            if (e.target.closest('#workspace-objects, #workspace-layers, #btn-move-to-canvas, #editor-zoom-menu, #editor-shortcut-dialog, #staging-bar')) return;
 
             if (!isSidebar && !isHeader && !isToolbar && !isIframe) {
               selectedSources = [];
@@ -5151,6 +5166,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // so a stamp it already moved is not remapped a second time.
           const heldPageMessages = [];
           let holdingPage = false;
+          // The duplicate in flight, then the copy its save made, which the next render selects.
+          let duplicateTransaction = null;
+          let selectOnRender = null;
           function holdPageMessage(event) {
             const data = event.data || {};
             if (!holdingPage && data.type === 'glide:dom-tree' && data.rendered && sourceTransport && sourceTransport.pending() > 0) {
@@ -5442,6 +5460,13 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
             if (data.type === 'glide:element-drag-start') {
               isDragging = true;
+            }
+            if (data.type === 'glide:element-drag-cancel') {
+              isDragging = false;
+              const g = document.getElementById('selection-group');
+              if (g) g.removeAttribute('transform');
+              renderSnapGuides([]);
+              drawOverlay();
             }
 
             if (data.type === 'glide:drag-delta') {
@@ -6565,7 +6590,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   angleEl.value = angleMatch[1];
                 }
               }
-              const colors = bgImg.match(/(#[0-9a-fA-F]{3,8}|rgba?\\(.*?\\))/g);
+              const colors = bgImg.match(/(#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?|oklch|oklab|lch|lab|color)\\(.*?\\))/g);
               if (colors && colors.length >= 2) {
                 const startHex = rgbToHex(colors[0]);
                 const endHex = rgbToHex(colors[1]);
@@ -6651,12 +6676,18 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             document.getElementById('fill-gradient-controls').style.display = mode === 'gradient' ? 'block' : 'none';
           }
 
+          // Any CSS color the browser knows, such as the oklch() Tailwind 4 serves, as #rrggbb: paint one pixel and read it.
+          let colorProbe = null;
           function rgbToHex(rgb) {
             if (!rgb) return '#000000';
             if (rgb.startsWith('#')) return rgb;
-            const m = rgb.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
-            if (!m) return '#000000';
-            return '#' + [m[1],m[2],m[3]].map(x => parseInt(x).toString(16).padStart(2,'0')).join('');
+            colorProbe = colorProbe || document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+            colorProbe.clearRect(0, 0, 1, 1);
+            colorProbe.fillStyle = '#000000';
+            colorProbe.fillStyle = rgb; // a color the browser cannot parse leaves the black
+            colorProbe.fillRect(0, 0, 1, 1);
+            const pixel = colorProbe.getImageData(0, 0, 1, 1).data;
+            return '#' + [pixel[0], pixel[1], pixel[2]].map(x => x.toString(16).padStart(2, '0')).join('');
           }
 
           function updateGradientFill() {
@@ -7684,8 +7715,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (!socket || socket.readyState !== WebSocket.OPEN) return;
             const parsed = parseSource(target.source);
             if (!parsed) return;
+            duplicateTransaction = 'edit:' + crypto.randomUUID();
             socket.send(JSON.stringify({
               type: 'edit',
+              transactionId: duplicateTransaction,
               file: parsed.file,
               line: parsed.line,
               column: parsed.column,

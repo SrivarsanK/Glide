@@ -85,6 +85,7 @@ export function createSourceProps(options: {
     for (const attribute of attributes.filter(item => !present.includes(item))) suggestions.append(new Option(attribute, attribute));
     name.setAttribute('list', suggestions.id);
     const value = document.createElement('input'); value.className = 'props-input'; value.setAttribute('aria-label', 'Attribute value');
+    value.placeholder = 'value';
     const add = document.createElement('button'); add.type = 'button'; add.className = 'icon-btn'; add.textContent = 'Add';
     add.addEventListener('click', () => {
       const key = name.value.trim();

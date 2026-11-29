@@ -119,7 +119,7 @@ describe('editor', () => {
 
   test('a click on the page before it re-renders a save lands on the saved coordinates', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'isSourceMatch', 'isSourceSelected', 'acceptSelection',
-      'pageRendered', ...saved]);
+      'pageRendered', 'selectOnRender', ...saved]);
     const select = (source: string) => {
       vm.runInContext('acceptSelection', context)({ source, isShift: false, rect: {}, computedStyles: {} });
       return vm.runInContext('parseSource(selectedElement.source).column', context);
@@ -135,9 +135,18 @@ describe('editor', () => {
     expect(select('src/App.tsx:3:44')).toBe(44);
   });
 
+  test('a duplicate is selected once the page shows it', () => {
+    const context = editor(['pageRendered', 'pendingStampRemaps', 'selectOnRender']);
+    vm.runInContext(`var posted = [];
+      document.getElementById = () => ({ contentWindow: { postMessage: message => posted.push(message) } });
+      selectOnRender = 'src/App.tsx:3:60';
+      pageRendered(); pageRendered();`, context);
+    expect(vm.runInContext('posted', context)).toEqual([{ type: 'glide:select-element-by-id', id: 'src/App.tsx:3:60' }]);
+  });
+
   test('a save that moves no stamp leaves the page stamps alone', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'isSourceMatch', 'isSourceSelected', 'acceptSelection',
-      'pageRendered', ...saved]);
+      'pageRendered', 'selectOnRender', ...saved]);
     // A class edit on its own line: nothing moves, so the page never re-renders its stamps, and none may be rewritten.
     vm.runInContext(`applyTransactionMappings(${moved([[5, 5], [40, 40]])})`, context);
     vm.runInContext('acceptSelection', context)({ source: 'src/App.tsx:3:40', isShift: false, rect: {}, computedStyles: {} });
