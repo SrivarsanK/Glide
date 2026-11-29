@@ -94,23 +94,31 @@ const layoutClass = (token: string) => layoutUtility.test(token.slice(token.last
 /** A className written as "…" or {"…"}; null when it is computed. */
 const staticClass = (item: t.JSXAttribute) => t.isStringLiteral(item.value) ? item.value.value
   : t.isJSXExpressionContainer(item.value) && t.isStringLiteral(item.value.expression) ? item.value.expression.value : null;
+const layoutKeys = ['display', 'flexDirection', 'flexWrap', 'flexFlow', 'gap', 'rowGap', 'columnGap', 'alignItems'];
+const styleKey = (item: t.Node) => !t.isObjectProperty(item) || item.computed ? null
+  : t.isIdentifier(item.key) ? item.key.name : t.isStringLiteral(item.key) ? item.key.value : null;
+/** A layout declaration with a written value, which a group's wrapper can copy. */
 function layoutProperty(item: t.Node): item is t.ObjectProperty {
-  if (!t.isObjectProperty(item) || item.computed) return false;
-  const key = t.isIdentifier(item.key) ? item.key.name : t.isStringLiteral(item.key) ? item.key.value : '';
-  if (key === 'display') return t.isStringLiteral(item.value);
-  return ['flexDirection', 'flexWrap', 'gap', 'rowGap', 'columnGap', 'alignItems'].includes(key)
-    && (t.isStringLiteral(item.value) || t.isNumericLiteral(item.value));
+  const key = styleKey(item);
+  if (!key || !layoutKeys.includes(key)) return false;
+  const value = (item as t.ObjectProperty).value;
+  return t.isStringLiteral(value) || (key !== 'display' && t.isNumericLiteral(value));
 }
 function groupLayout(parent: t.JSXElement | t.JSXFragment): t.JSXAttribute[] {
   if (!t.isJSXElement(parent)) return [];
-  // A spread can replace what is written before it, so the page may not use that value; copy nothing then.
-  const attributes = parent.openingElement.attributes;
-  const settled = (item?: t.JSXAttribute) => item && !attributes.slice(attributes.indexOf(item) + 1).some(next => t.isJSXSpreadAttribute(next)) ? item : undefined;
-  const className = settled(attributeOf(parent, 'className')), style = settled(attributeOf(parent, 'style'));
-  const classes = (className && staticClass(className) || '').split(/\s+/).filter(layoutClass);
-  const properties = style && t.isJSXExpressionContainer(style.value) && t.isObjectExpression(style.value.expression)
-    && !style.value.expression.properties.some(item => t.isSpreadElement(item))
-    ? style.value.expression.properties.filter(layoutProperty).map(item => t.cloneNode(item)) : [];
+  // Classes and inline style decide the layout together, and inline style wins. When a spread may add or
+  // replace either, or either holds a computed layout value, the page's layout is unknown: copy neither.
+  if (parent.openingElement.attributes.some(item => t.isJSXSpreadAttribute(item))) return [];
+  const className = attributeOf(parent, 'className'), style = attributeOf(parent, 'style');
+  const classText = className ? staticClass(className) : '';
+  const object = style && t.isJSXExpressionContainer(style.value) && t.isObjectExpression(style.value.expression) ? style.value.expression : null;
+  const styleRead = !style || (!!object && object.properties.every(item => {
+    const key = styleKey(item);
+    return key !== null && (!layoutKeys.includes(key) || layoutProperty(item));
+  }));
+  if (classText === null || !styleRead) return [];
+  const classes = classText.split(/\s+/).filter(layoutClass);
+  const properties = object ? object.properties.filter(layoutProperty).map(item => t.cloneNode(item)) : [];
   return [
     ...(classes.length ? [t.jsxAttribute(t.jsxIdentifier('className'), t.stringLiteral(classes.join(' ')))] : []),
     ...(properties.length ? [t.jsxAttribute(t.jsxIdentifier('style'), t.jsxExpressionContainer(t.objectExpression(properties)))] : []),

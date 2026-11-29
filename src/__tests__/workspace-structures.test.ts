@@ -169,8 +169,15 @@ test('a group keeps its parent\'s display at every breakpoint, from a braced str
   expect(f.read()).not.toContain('<div');
 });
 
-test('a group copies no layout that a spread may replace', async () => {
-  for (const parent of ['<main className="flex gap-4" {...props}>', '<main style={{ display: "flex", ...props.style }}>']) {
+test('a group copies no layout when the page may lay the parent out otherwise', async () => {
+  for (const parent of [
+    '<main className="flex gap-4" {...props}>',
+    '<main {...props} className="flex gap-4">', // the spread may bring a style, which beats the classes
+    '<main style={{ display: "flex", ...props.style }}>',
+    '<main className="flex gap-4" style={{ ...{}, display: "block" }}>',
+    '<main className="flex gap-4" style={{ display: props.row ? "flex" : "block" }}>',
+    '<main className={props.row ? "flex" : "block"} style={{ gap: 8 }}>',
+  ]) {
     const f = fixture(`const App = (props: any) => ${parent}<p>One</p><span>Two</span></main>;`);
     const grouped = await f.run('<p', { type: 'group', sources: [f.ref('<p'), f.ref('<span')] });
     expect(grouped.success, grouped.error).toBe(true);
