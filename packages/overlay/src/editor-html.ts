@@ -3050,7 +3050,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (!bar || !countEl || !previewLabel) return;
 
             const count = getStagedCount();
-            if (count > 0 && stagingModeActive) {
+            // Edits made on the page are staged in Instant mode too, so the bar shows whenever any wait.
+            if (count > 0) {
               bar.style.display = 'inline-flex';
               countEl.textContent = count + ' change' + (count > 1 ? 's' : '') + ' staged';
               previewLabel.textContent = previewState === 'after' ? 'Before' : 'After';
@@ -3059,7 +3060,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
           }
 
-          function stageEdit(source, change, previewTarget) {
+          // fromPage: the page reported this edit. Its scripts can post that message without the user doing
+          // anything, so it waits for Apply, a click in the editor, even in Instant mode.
+          function stageEdit(source, change, previewTarget, fromPage) {
             change = mutationScope.capture(change);
             if (pendingBatch) {
               showToast('info', 'Wait for the current source changes to finish.');
@@ -3104,6 +3107,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
             previewState = 'after';
             updateStagingBarUI();
+            if (fromPage && !stagingModeActive) showToast('info', 'Edits made on the page are staged. Click Apply to save them.');
           }
 
           function togglePreviewMode() {
@@ -3285,7 +3289,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             return { source: editScope.source, change: editScope.variant ? { ...routed, variant: editScope.variant } : routed };
           }
 
-          function sendEdit(change) {
+          function sendEdit(change, fromPage) {
             if (!selectedElement) return;
             change = mutationScope.capture(change);
             const scoped = scopedEdit(selectedElement.source, change);
@@ -3294,8 +3298,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             change = scoped.change;
 
             // Intercept style & class edits when Staged Mode is enabled
-            if (stagingModeActive && change.type !== 'position' && change.type !== 'bake-position') {
-              stageEdit(target, change, selectedElement.source);
+            if ((stagingModeActive || fromPage) && change.type !== 'position' && change.type !== 'bake-position') {
+              stageEdit(target, change, selectedElement.source, fromPage);
               return;
             }
 
@@ -5506,6 +5510,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 lastBridgeHref = data.href;
               }
               syncInteractionMode();
+              importPageNotes();
               const loadingEl = document.getElementById('canvas-loading');
               if (loadingEl) loadingEl.style.display = 'none';
 
@@ -5755,7 +5760,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 selectedElement = keepExisting
                   ? { ...selectedElement, source: remapped }
                   : { source: remapped };
-                sendEdit({ type: 'text', value: data.value });
+                sendEdit({ type: 'text', value: data.value }, true);
               }
             }
 
@@ -5780,7 +5785,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
              if (data.type === 'glide:element-drag-end') {
               isDragging = false;
               if (data.outsideViewport && data.source && data.rect) {
-                detachToCanvas(data.source, data.rect.x, data.rect.y);
+                stageEdit(data.source, { type: 'detach', workspaceId: crypto.randomUUID(), x: Math.round(data.rect.x), y: Math.round(data.rect.y) }, data.source, true);
                 clearOverlay(); renderSnapGuides([]); highlightMirrors(); return;
               }
               isPendingPositionUpdate = true;
@@ -5795,7 +5800,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               sendPositionChange(data.source, {
                 left: data.dx + 'px',
                 top: data.dy + 'px'
-              }, data.layoutPosition);
+              }, data.layoutPosition, true);
 
               if (data.rect) {
                 selectedRect = data.rect;
@@ -7985,10 +7990,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }));
           }
 
-          function sendPositionChange(source, styles, layoutPosition) {
+          function sendPositionChange(source, styles, layoutPosition, fromPage) {
             const change = mutationScope.capture({ type: 'layout', value: styles,
               layoutPosition: layoutPosition || (selectedComputedStyles && selectedComputedStyles.position) || 'static' });
-            if (stagingModeActive) { stageEdit(source, change, source); return; }
+            if (stagingModeActive || fromPage) { stageEdit(source, change, source, fromPage); return; }
             if (!socket || socket.readyState !== WebSocket.OPEN) return;
             const parsed = parseSource(source);
             if (!parsed) return;
@@ -8526,6 +8531,24 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               localStorage.setItem('glide_canvas_comments', JSON.stringify(canvasComments));
             } catch(e) {}
             renderComments();
+          }
+
+          // Notes saved before the editor moved off the page's origin are still in the page's storage: bring
+          // them over once. The page can write there too, so keep only well-formed notes (rendering escapes them).
+          let pageNotesAsked = false;
+          function importPageNotes() {
+            if (pageNotesAsked) return;
+            pageNotesAsked = true;
+            try { if (localStorage.getItem('glide_canvas_comments') !== null) return; } catch (e) { return; }
+            frameAsk('notes').then(raw => {
+              let notes = null;
+              try { notes = JSON.parse(raw); } catch (e) {}
+              if (!Array.isArray(notes)) return;
+              notes = notes.filter(n => n && typeof n.id === 'string' && typeof n.text === 'string' && Number.isFinite(n.x) && Number.isFinite(n.y));
+              if (!notes.length) return;
+              canvasComments = notes.concat(canvasComments);
+              saveComments();
+            });
           }
 
           function renderComments() {

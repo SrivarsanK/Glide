@@ -718,8 +718,10 @@ export class GlideServer {
 
           // ── Universal pass-through for all other assets/modules/APIs ─────
           // Any other URL requested by the browser/iframe (e.g. /_astro/..., /@id/..., /src/..., /api/...)
-          // is forwarded directly to the dev server without bridge injection.
-          proxyToDevServer(this.targetPort, url, req, res, '');
+          // is forwarded directly to the dev server without bridge injection — except a page the preview
+          // frame navigates to outside the proxy path (a redirect to /login, say), which needs the bridge too.
+          const framePage = req.headers['sec-fetch-dest'] === 'iframe';
+          proxyToDevServer(this.targetPort, url, req, res, framePage ? buildGlideBridgeInlineScript(this.config) : '');
         };
         if (!this.hosted) this.server = createServer((req, res) => this.requestHandler!(req, res));
 

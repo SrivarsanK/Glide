@@ -44,6 +44,11 @@ test('a point resolves to the nearest authored container and an offset in its co
   expect(run('unknown', {})).toBeNull();
 });
 
+test('notes returns what the editor saved in the page origin before it moved to its own', () => {
+  const win = { ...page(), localStorage: { getItem: (key: string) => key === 'glide_canvas_comments' ? '[{"id":"c_1"}]' : null } };
+  expect(createFrameQueries(win, attributes)('notes', {})).toBe('[{"id":"c_1"}]');
+});
+
 test('the function is self-contained, so it runs in the editor page and in the bridge', () => {
   const source = createFrameQueries.toString();
   const run = vm.runInNewContext(`(${source})`)(page(), attributes);

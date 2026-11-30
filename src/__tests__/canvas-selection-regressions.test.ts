@@ -199,6 +199,25 @@ test.each(['Other.tsx', 'App.tsx'])('dragging over %s preserves file boundaries'
   `, context);
   expect(vm.runInContext('sent.length', context)).toBe(0);
   expect(vm.runInContext('positions.length', context)).toBe(1);
+  expect(vm.runInContext('positions[0][3]', context)).toBe(true);
+});
+
+test('dropping an element outside the page stages its move to the canvas instead of writing it', () => {
+  const context = vm.createContext({ crypto: { randomUUID: () => 'w1' } });
+  vm.runInContext(`
+    let isDragging = true, isPendingPositionUpdate = false;
+    const staged = [], written = [], window = {};
+    function stageEdit(source, change, previewTarget, fromPage) { staged.push({ source, change, fromPage }); }
+    function mutateWorkspace(...args) { written.push(args); }
+    function detachToCanvas(...args) { written.push(args); }
+    function clearOverlay() {} function renderSnapGuides() {}
+    const data = { type: 'glide:element-drag-end', outsideViewport: true, source: 'App.tsx:2:1', rect: { x: 900.4, y: 30.6, width: 100, height: 40 } };
+    (function() { ${branch('glide:element-drag-end')} })();
+  `, context);
+  expect(vm.runInContext('written.length', context)).toBe(0);
+  expect(vm.runInContext('staged', context)).toEqual([
+    { source: 'App.tsx:2:1', change: { type: 'detach', workspaceId: 'w1', x: 900, y: 31 }, fromPage: true },
+  ]);
 });
 
 test('workspace mutations carry the file digest the server checks', () => {
@@ -305,7 +324,7 @@ test('inline text edit preserves selectedElement owners/tagName and remaps stale
     let pendingStampRemaps = [{ oldSourceId: 'App.tsx:2:1', oldHash: '', newHash: 'abcd', newCoordinates: { line: 4, column: 3 } }];
     let selectedElement = { source: 'App.tsx:4:3:abcd', owners: [{ name: 'Card' }], tagName: 'p' };
     const sent = [];
-    function sendEdit(change) { sent.push({ selected: selectedElement, change }); }
+    function sendEdit(change, fromPage) { sent.push({ selected: selectedElement, change, fromPage }); }
     const data = { type: 'glide:inline-text-edit', source: 'App.tsx:2:1', value: 'Updated' };
     (function() { ${inlineBranch} })();
   `, context);
@@ -313,7 +332,57 @@ test('inline text edit preserves selectedElement owners/tagName and remaps stale
   expect(sent).toEqual([{
     selected: { source: 'App.tsx:4:3:abcd', owners: [{ name: 'Card' }], tagName: 'p' },
     change: { type: 'text', value: 'Updated' },
+    fromPage: true,
   }]);
+});
+
+test('notes saved on the page origin move to the editor once, keeping only well-formed ones', async () => {
+  const run = (own: string | null, page: string | null) => {
+    const context = vm.createContext({ own, page });
+    vm.runInContext(`
+      const store = own === null ? {} : { glide_canvas_comments: own };
+      const localStorage = { getItem: k => k in store ? store[k] : null, setItem: (k, v) => { store[k] = v; } };
+      let canvasComments = own === null ? [] : JSON.parse(own), asked = 0;
+      function frameAsk(query) { asked++; return Promise.resolve(query === 'notes' ? page : null); }
+      function renderComments() {}
+      ${fn('saveComments')}
+      let pageNotesAsked = false;
+      ${fn('importPageNotes')}
+      importPageNotes(); importPageNotes();
+    `, context);
+    return new Promise(resolve => setTimeout(() => resolve(vm.runInContext('({ asked, saved: store.glide_canvas_comments ?? null })', context))));
+  };
+  const old = JSON.stringify([{ id: 'c_1', x: 10, y: 20, text: 'Fix header', author: 'Ana' }, { id: 'c_2', x: 'NaN', y: 0, text: 'bad' }, null]);
+  expect(await run(null, old)).toEqual({ asked: 1, saved: JSON.stringify([{ id: 'c_1', x: 10, y: 20, text: 'Fix header', author: 'Ana' }]) });
+  expect(await run(null, '{"not":"a list"}')).toEqual({ asked: 1, saved: null });
+  expect(await run('[]', old)).toEqual({ asked: 0, saved: '[]' });
+});
+
+test('edits the page reports wait for Apply even in Instant mode; edits made in the editor still save at once', () => {
+  const context = vm.createContext({});
+  vm.runInContext(`
+    let stagingModeActive = false, selectedElement = { source: 'App.tsx:2:1' }, selectedComputedStyles = null, _editTimer = null, _pendingEdits = [];
+    let currentFile = 'App.tsx', currentGeneration = 1;
+    const iframeWidth = { current: 800 }, WebSocket = { OPEN: 1 }, staged = [], sent = [];
+    const socket = { readyState: 1, send(value) { sent.push(JSON.parse(value)); } };
+    const mutationScope = { capture: change => change };
+    const document = { getElementById: () => null };
+    function scopedEdit(source, change) { return { source, change }; }
+    function stageEdit(source, change, previewTarget, fromPage) { staged.push({ source, type: change.type, fromPage }); }
+    function parseSource(source) { return { file: 'App.tsx', line: 2, column: 1 }; }
+    function applyOptimisticStyle() {}
+    function clearTimeout() {} function setTimeout(fn) { fn(); }
+    ${fn('sendEdit')} ${fn('sendPositionChange')}
+    sendEdit({ type: 'text', value: 'From page' }, true);
+    sendPositionChange('App.tsx:2:1', { left: '4px', top: '8px' }, 'static', true);
+    sendEdit({ type: 'text', value: 'From editor' });
+    sendPositionChange('App.tsx:2:1', { width: '40px' });
+  `, context);
+  expect(vm.runInContext('staged', context)).toEqual([
+    { source: 'App.tsx:2:1', type: 'text', fromPage: true },
+    { source: 'App.tsx:2:1', type: 'layout', fromPage: true },
+  ]);
+  expect(vm.runInContext('sent.map(m => m.change.type)', context)).toEqual(['text', 'layout']);
 });
 
 test('fill mode select stays outside fill-solid-controls, gradType is declared, and fill +/- buttons are wired', () => {

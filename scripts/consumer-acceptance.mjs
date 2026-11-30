@@ -223,6 +223,10 @@ try {
   await page.mouse.down();
   await page.mouse.move(bounds.x + bounds.width / 2 + 32, bounds.y + bounds.height / 2 + 24, { steps: 6 });
   await page.mouse.up();
+  // The page reports the drag, and the page can forge that, so the move waits for Apply even in Instant mode.
+  await page.waitForTimeout(300);
+  assert.doesNotMatch(fs.readFileSync(path.join(project, 'App.tsx'), 'utf8'), /left:/, 'A drag on the page must not write before Apply');
+  await page.locator('#staging-apply-btn').click();
   await waitForSource(project, code => /left:/.test(code) && /top:/.test(code));
   await page.reload();
   await button.click();

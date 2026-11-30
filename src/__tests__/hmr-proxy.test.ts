@@ -157,6 +157,34 @@ test('HTML proxy avoids double-prefixing /__glide_proxy__/ and preserves double 
   }
 });
 
+test('a page the preview is redirected to outside the proxy path still gets the bridge; other HTML does not', async () => {
+  const upstream = createHttpServer((req, res) => {
+    if (req.url === '/') { res.writeHead(302, { Location: '/login' }); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end('<html><head></head><body>login</body></html>');
+  });
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  try {
+    server = new GlideServer(0, (upstream.address() as any).port);
+    await server.start();
+    const port = ((server as any).server.address() as { port: number }).port;
+    const get = (url: string, dest?: string) => new Promise<{ status?: number; location?: string; body: string }>((resolve, reject) => {
+      httpRequest(`http://localhost:${port}${url}`, { headers: { Connection: 'close', ...(dest ? { 'Sec-Fetch-Dest': dest } : {}) } }, res => {
+        let body = '';
+        res.on('data', chunk => { body += chunk; });
+        res.on('end', () => resolve({ status: res.statusCode, location: res.headers.location, body }));
+      }).on('error', reject).end();
+    });
+    expect(await get('/__glide_proxy__/', 'iframe')).toMatchObject({ status: 302, location: '/login' });
+    expect((await get('/login', 'iframe')).body).toContain('glide:ready');
+    expect((await get('/login')).body).not.toContain('glide:ready');
+    expect((await get('/login', 'empty')).body).not.toContain('glide:ready');
+  } finally {
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
+});
+
 test('proxy survives mid-body upstream reset without ERR_HTTP_HEADERS_SENT and frames refused chunked WS upgrades cleanly', async () => {
   const upstream = createHttpServer((req, res) => {
     if (req.url === '/reset') {

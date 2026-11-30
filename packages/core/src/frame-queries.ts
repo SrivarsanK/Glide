@@ -184,6 +184,8 @@ export function createFrameQueries(win: any, attributes: { source: string; selec
       case 'export': return exportData(typeof payload.source === 'string' ? payload.source : undefined, payload.strict === true);
       case 'inspect': return inspectElement(typeof payload.source === 'string' ? payload.source : '');
       case 'print': win.focus(); win.print(); return true;
+      // The editor kept canvas notes in this origin's storage before it moved to its own origin.
+      case 'notes': return win.localStorage.getItem('glide_canvas_comments');
       default: return null;
     }
   };
