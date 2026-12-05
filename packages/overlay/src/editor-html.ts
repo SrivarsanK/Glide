@@ -3283,6 +3283,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               showNoSelection();
             }
             if (glideClipboard && isDeleted(glideClipboard.source)) glideClipboard = null;
+            // Another element may take a deleted one's place, so a request waiting for it must fail.
+            if (typeof agentWaits !== 'undefined') agentWaits.forEach(payload => { if (isDeleted(payload.source)) payload.deleted = true; });
 
             const remap = source => (remaps.length ? sourceMapping.remap(source, remaps, currentFile) : source);
             if (typeof stagedEdits !== 'undefined' && stagedEdits.size) {
@@ -8063,6 +8065,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const payload = message.payload || {};
             agentWaits.add(payload);
             try { await renderSettled(); } finally { agentWaits.delete(payload); }
+            if (payload.deleted) { replyAgent(message.id, { error: 'INVALID_TARGET: That element was deleted.' }); return; }
             message = { ...message, payload };
             // A page that never re-rendered a save still holds the old coordinates.
             const live = id => typeof id === 'string' && pendingStampRemaps.length ? sourceMapping.unmap(id, pendingStampRemaps, currentFile) : id;

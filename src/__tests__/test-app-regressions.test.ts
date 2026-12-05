@@ -157,6 +157,17 @@ describe('editor', () => {
     vm.runInContext('pageRendered()', context);
     await followed;
     expect(vm.runInContext('asked', context)).toEqual(['src/App.tsx:3:46:00000000']);
+
+    // A save during the wait deletes the element, and another one moves into its place: the request fails.
+    vm.runInContext(`asked = []; applyTransactionMappings(${moved([[46, 48]])})`, context);
+    const deleted = vm.runInContext(`answerAgent({ id: 3, query: 'inspect', payload: { source: 'src/App.tsx:3:48' } })`, context);
+    await wait(60);
+    vm.runInContext(`applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'e' }],
+      deletedSourceIds: ['src/App.tsx:3:48'], selectionRemaps: [{ oldSourceId: 'src/App.tsx:3:60', oldHash: '00000000', newHash: '00000000', newCoordinates: { line: 3, column: 48 } }] })`, context);
+    vm.runInContext('pageRendered()', context);
+    await deleted;
+    expect(vm.runInContext('asked', context)).toEqual([]);
+    expect(vm.runInContext('sent', context).at(-1)).toMatchObject({ id: 3, result: { error: expect.stringMatching(/^INVALID_TARGET/) } });
   });
 
   test('a duplicate is selected once the page shows it', () => {
