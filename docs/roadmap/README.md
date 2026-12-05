@@ -48,7 +48,7 @@ spec file in this folder.
 | 13 | [C4](C4-template-parity.md) | Vue, Svelte and Astro parity | L | A2, A3 | **done** (part 1: attributes, retag): PR #36; template insert, delete and move deferred |
 | 14 | [C5](C5-mcp-complete.md) | MCP bridge, steps 2–3: writes, presence, one-click setup | L | C1 | **done**: part 1 PR #35, part 2 PR #37 |
 | 15 | [D1](D1-agent-screenshot.md) | Screenshot and inspect tools for agents | S–M | C1, C5 | **in review**: `feat/d1-agent-screenshot` |
-| 16 | [D2](D2-element-requests.md) | Requests pinned to elements, for agents | M | C1 | todo |
+| 16 | [D2](D2-element-requests.md) | Requests pinned to elements, for agents | M | C1 | **in review**: `feat/d2-element-requests` |
 | 17 | [D3](D3-breakpoint-previews.md) | Breakpoint previews side by side | L | — | todo |
 | 18 | [D4](D4-react-owner-stacks.md) | Find source from React's owner stack, without the plugin | M–L | — | todo |
 | 19 | [D5](D5-theme-tokens.md) | Theme tokens and fonts panel | M | — | todo |

@@ -113,6 +113,17 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
       if (!found || found.error) throw new Error(found?.error || 'INVALID_TARGET: No element on the page has that source.');
       return found;
     }
+    case 'get_requests': {
+      const found = await ctx.askEditor('requests');
+      if (!found || found.error) throw new Error(found?.error || 'The editor did not list its requests.');
+      return found;
+    }
+    case 'resolve_request': {
+      if (typeof args.id !== 'string' || !args.id) throw new Error('INVALID_TARGET: Pass the id of a request from get_requests.');
+      const done = await ctx.askEditor('resolve-request', { id: args.id, ...(typeof args.note === 'string' ? { note: args.note } : {}) });
+      if (!done || done.error) throw new Error(done?.error || 'The editor did not resolve the request.');
+      return done;
+    }
     case 'get_tree': {
       const { full, code } = read(String(args.file ?? ''));
       const file = relative(full);

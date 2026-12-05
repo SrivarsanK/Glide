@@ -220,3 +220,21 @@ test('a live tool refuses a supplied source that is not a reference, and finds a
   expect(shot.result.isError).toBeUndefined();
   expect(asked).toEqual(['App.tsx:3:5', absolute, 'App.tsx:3:5', absolute]);
 });
+
+test('requests come from the editor, and resolving one passes its id and note', async () => {
+  const { ctx } = project();
+  const asked: unknown[] = [];
+  const open = [{ id: 'c_1', text: 'Make this blue', source: 'App.tsx:3:5', tag: 'button', className: 'p-2', detached: false }];
+  const editor = { ...ctx, askEditor: async (query: string, payload?: any) => {
+    asked.push([query, payload]);
+    if (query === 'requests') return { requests: open };
+    return payload.id === 'c_1' ? { resolved: 'c_1' } : { error: 'INVALID_TARGET: No open request has that id.' };
+  } };
+  expect((await call(editor, 'get_requests')).data).toEqual({ requests: open });
+  expect((await call(editor, 'resolve_request', { id: 'c_1', note: 'Turned it blue' })).data).toEqual({ resolved: 'c_1' });
+  expect((await call(editor, 'resolve_request', { id: 'c_9' })).text).toMatch(/INVALID_TARGET/);
+  expect((await call(editor, 'resolve_request', {})).text).toMatch(/INVALID_TARGET/);
+  expect(asked).toEqual([['requests', undefined], ['resolve-request', { id: 'c_1', note: 'Turned it blue' }], ['resolve-request', { id: 'c_9' }]]);
+  const closed = { ...ctx, askEditor: async () => { throw new Error('NO_EDITOR: Open the Glide editor so the agent can see the live page.'); } };
+  expect((await call(closed, 'get_requests')).text).toMatch(/NO_EDITOR/);
+});
