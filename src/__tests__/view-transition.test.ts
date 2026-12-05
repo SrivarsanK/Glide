@@ -239,3 +239,10 @@ test('an unquoted unrelated attribute does not block a clear', () => {
   expect(code).not.toContain('[view-transition-name:hero]');
   expect(code).not.toContain('style=');
 });
+
+test('quotes and expressions inside an opening tag do not split it', () => {
+  expect(transitionNameUses('<h1 class="[view-transition-name:hero]" title="a < b" style="view-transition-name: hero">T</h1>', 'hero')).toBe(1);
+  expect(transitionNameUses('<h1 className="[view-transition-name:hero]" onClick={() => go(a < b)} style={{ viewTransitionName: "hero" }}>T</h1>', 'hero')).toBe(1);
+  expect(transitionNameUses('<p>{a<b ? "x" : "y"}</p><h1 className="[view-transition-name:hero]">T</h1><h2 style={{ viewTransitionName: "hero" }}>U</h2>', 'hero')).toBe(2);
+  expect(transitionNameUses('<style>.a { view-transition-name: hero } .b { view-transition-name: hero }</style>', 'hero')).toBe(2);
+});

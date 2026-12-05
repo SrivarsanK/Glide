@@ -63,18 +63,43 @@ export function transitionNameUses(source: string, name: string): number {
   const token = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = `\\[view-transition-name:${token}\\]|view-transition-name\\s*:\\s*${token}(?![\\w-])|(?:viewTransitionName|['"]viewTransitionName['"])\\s*:\\s*['"]${token}['"]`;
   // A class and an inline style on one opening tag name one element.
+  const tags = openingTags(source);
   const owners = new Set<number>();
   let count = 0;
   for (const match of source.matchAll(new RegExp(pattern, 'g'))) {
-    const open = source.lastIndexOf('<', match.index);
-    // A > inside a quoted attribute value does not end the tag.
-    if (open >= 0 && !source.slice(open, match.index).replace(/"[^"]*"|'[^']*'/g, '').includes('>')) {
-      if (owners.has(open)) continue;
-      owners.add(open);
+    const tag = tags.find(([start, end]) => start < match.index && match.index < end);
+    if (tag) {
+      if (owners.has(tag[0])) continue;
+      owners.add(tag[0]);
     }
     count++;
   }
   return count;
+}
+
+/**
+ * The [start, end) of each opening tag. Quoted values and {expressions} do not end a tag.
+ * A `<` that leaves its expression or meets another unquoted `<` is code, not a tag, and is skipped.
+ */
+function openingTags(source: string): [number, number][] {
+  const tags: [number, number][] = [];
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] !== '<' || !/[A-Za-z]/.test(source[i + 1] || '')) continue;
+    let quote = '', depth = 0, end = -1;
+    for (let j = i + 1; j < source.length && end < 0; j++) {
+      const ch = source[j];
+      if (quote) { if (ch === quote) quote = ''; }
+      else if (ch === '"' || ch === "'" || (depth > 0 && ch === '`')) quote = ch;
+      else if (ch === '{') depth++;
+      else if (ch === '}') { if (--depth < 0) break; }
+      else if (depth === 0 && ch === '<') break;
+      else if (depth === 0 && ch === '>') end = j + 1;
+    }
+    if (end < 0) continue;
+    tags.push([i, end]);
+    i = end - 1;
+  }
+  return tags;
 }
 
 /**
