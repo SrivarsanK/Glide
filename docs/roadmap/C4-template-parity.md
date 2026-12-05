@@ -1,6 +1,6 @@
 # C4: Vue, Svelte and Astro parity
 
-Status: **in review** (part 1: attributes and retag, all four) · Size: L · Depends on: A2, A3 · Branch: `feat/c4-attributes`
+Status: **needs push** (attributes, retag, insert, delete and move) · Size: L · Depends on: A2, A3 · Branch: `feat/c3-c4`
 
 ## Goal
 
@@ -24,7 +24,7 @@ JSX, so the Interactions panel works in those projects too.
 1. [x] **Attributes** with A2's rules. Use lowercase names (`popovertarget`, `class`). Refuse bound
    attributes: Vue's `:href`/`v-bind`, Svelte's `{expr}` and spreads, Astro expressions.
 2. [x] **Retag** with A3's rules.
-3. [ ] **Insert, delete and move.** Deferred until a Vue, Svelte or Astro project asks for it.
+3. [x] **Insert, delete and move.** One structural edit per transaction. The writer splices the element's own source. A binding keeps its text. A move into or out of a loop or slot is refused.
 4. [x] **Interactions panel:** it emits the same change types, so check that it works and fix any
    framework-specific spellings.
 
@@ -38,7 +38,11 @@ JSX, so the Interactions panel works in those projects too.
 - A duplicate id is found by a text match over the file (refuses a false match rather than miss one).
 - Checked in the Vue test app: Interactions panel "Open URL" turned a `<section>` into `<a href>` with both
   tags renamed, and undo restored the file exactly.
-- Not done: the attribute rows of the props inspector (JSX-only `inspect-props`), and insert, delete and move.
+- Not done in that pass: the attribute rows of the props inspector (JSX-only `inspect-props`), and insert, delete and move.
+
+## As built (2026-12-05)
+
+Insert, delete and move (reorder and reparent) work in Vue, Svelte, Astro and HTML. A void or self-closing tag cannot take a child. A Vue or Svelte component can be deleted or moved, and cannot take a child. An Astro component with a closing tag can. Detached pasteboard inserts are refused (`pasteboard is JSX-only`). Group, ungroup, arrange, duplicate and paste stay refused. The props inspector's attribute rows are still JSX-only. An unclosed tag and an element inside an Astro expression are refused. A `textarea` or `title` cannot take a child. A move into or out of a loop, slot or snippet is refused, even one that reads none of its names. Delete, draw and a Layers move were clicked through in the HTML, Vue, Svelte and Astro test apps; that found and fixed a Layers parent lookup that skipped every other tree level.
 
 ## Tests
 

@@ -61,7 +61,12 @@ on the canvas. Use a dynamic class only where the behavior needs it. The same go
 the editor adds and edits `href`, `target`, `id`, `type`, `alt`, `src`, `popover` and `aria-*` on
 HTML elements only while they are plain string literals. Interactions made in the editor are plain
 links (`<a href="/page">`, `href="https://…"` with `target="_blank"`, or `href="#id"` to scroll), and
-the Interactions panel reads them back from that markup, so keep them as literal links.
+the Interactions panel reads them back from that markup, so keep them as literal links. A dissolving
+page link also needs `@view-transition { navigation: auto; }` once in the main stylesheet. None adds
+`data-transition="none"` on that link. The skip runs in the editor preview; a published page still
+cross-fades the link, because it does not load Glide's bridge. A matched element uses the same
+`view-transition-name` on both pages (`[view-transition-name:hero]`, or an inline style). Each name
+is unique on its page. A name starts with a letter, then letters, digits and hyphens. `none`, `default`, `initial`, `inherit`, `unset`, `revert` and `revert-layer` are not names.
 
 **Leave the pasteboard alone.** A block like
 `{false && <div data-gl-workspace-id="..." data-gl-workspace-x="..." ...>}` is an element the user
@@ -76,8 +81,8 @@ nothing is written. This is the safety working. Tell the user to select the elem
 | File type | Class, inline style, text, attributes, change tag, drag and resize | Insert, delete, move, group |
 |:---|:---|:---|
 | JSX / TSX | Yes | Yes |
-| Vue, Svelte, Astro | Yes | No |
-| HTML | Yes, in projects with no UI framework | No |
+| Vue, Svelte, Astro | Yes | Insert, delete, move |
+| HTML | Yes, in projects with no UI framework | Insert, delete, move |
 
 Glide refuses an edit that it cannot make exactly, and says why. This is intended: a wrong guess in
 source code is worse than a refusal. The common causes:
@@ -85,7 +90,8 @@ source code is worse than a refusal. The common causes:
 - The class or style is computed: `:class`, `class={...}`, `class:list`, a `{...spread}`.
 - The text has an expression (`{count}`, `{{ count }}`) or child elements.
 - A condition, or a `cva` definition that other code also uses, would override the new class.
-- The element is a component (`<Card>`) in a Vue, Svelte or Astro template.
+- A class, style, text or attribute edit targets a component (`<Card>`) in a Vue, Svelte or Astro template. Deleting or moving that component still works. A Vue or Svelte component cannot take an inserted child. An Astro component with a closing tag can.
+- The element has no closing tag, or it sits inside an Astro `{...}` expression. A void or self-closing tag can be deleted. A `textarea` or `title` cannot take a child. A move into or out of a `v-for`, `v-slot`, `{#each}`, `{#await}` or snippet is also refused. The text of the binding stays as written.
 - The element was added by a script at runtime, so it has no source position.
 
 When the user reports a refusal, read the message, find the cause in the source, and offer the

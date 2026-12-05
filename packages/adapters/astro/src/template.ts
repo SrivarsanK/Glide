@@ -406,6 +406,150 @@ export function setAstroAttributeAt(code: string, line: number, column: number, 
   return checked(code, code.slice(0, start) + sep + code.slice(current.end));
 }
 
+function closingLength(code: string, name: string, close: number): number {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`^</${escaped}\\s*>`, 'i').exec(code.slice(close));
+  if (!match) throw new Error('UNSUPPORTED_OPERATION: This tag has a form Glide cannot read safely. Edit it in source.');
+  return match[0].length;
+}
+
+export interface AstroSpan {
+  line: number;
+  column: number;
+  start: number;
+  end: number;
+  innerEnd: number;
+  container: boolean;
+  whole: boolean;
+  inExpression: boolean;
+}
+
+const TEXT_ONLY = new Set(['textarea', 'title']);
+
+function sameTag(open: string, close: string): boolean {
+  if (open === close) return true;
+  const html = (name: string) => name === name.toLowerCase() || name === name.toUpperCase();
+  return html(open) && html(close) && open.toLowerCase() === close.toLowerCase();
+}
+
+/** The index of the closing `/` of a regex that starts at `open`, or -1 when it is not a regex. */
+function scanRegex(code: string, open: number): number {
+  let inClass = false;
+  for (let i = open + 1; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === '\\') { i++; continue; }
+    if (ch === '[') inClass = true;
+    else if (ch === ']') inClass = false;
+    else if (ch === '/' && !inClass) return i;
+    else if (ch === '\n' || ch === '\r') return -1;
+  }
+  return -1;
+}
+
+/**
+ * Opening tags whose `<` sits inside `{...}`. Element text is not JavaScript, so an apostrophe
+ * there is not a string. A brace inside a regex does not extend the expression.
+ */
+function expressionStarts(code: string, regex: boolean): Set<number> {
+  const clean = mask(code);
+  const owned = new Set<number>();
+  let depth = 0;
+  let quote = '';
+  let block = false;
+  let line = false;
+  let regexAllowed = true;
+  const elements: { name: string; openDepth: number }[] = [];
+  const inElementText = () => {
+    const top = elements[elements.length - 1];
+    return !!top && depth === top.openDepth;
+  };
+  const inJs = () => depth > 0 && !inElementText();
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (line) { if (ch === '\n') { line = false; regexAllowed = true; } continue; }
+    if (block) { if (clean.startsWith('*/', i)) { block = false; i++; regexAllowed = false; } continue; }
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) { quote = ''; regexAllowed = false; }
+      continue;
+    }
+    if (inJs() && clean.startsWith('/*', i)) { block = true; i++; continue; }
+    if (inJs() && clean.startsWith('//', i)) { line = true; i++; continue; }
+    if (inJs() && (ch === '"' || ch === "'" || ch === '`')) { quote = ch; continue; }
+    if (regex && inJs() && ch === '/' && regexAllowed) {
+      const end = scanRegex(clean, i);
+      if (end >= 0) { i = end; regexAllowed = false; continue; }
+    }
+    if (ch === '{') { depth++; regexAllowed = true; continue; }
+    if (ch === '}') { depth = Math.max(0, depth - 1); regexAllowed = false; continue; }
+    if (ch === '<') {
+      if (clean[i + 1] === '/') {
+        const match = /^<\/([A-Za-z][A-Za-z0-9:.-]*)/.exec(clean.slice(i));
+        if (match) {
+          for (let s = elements.length - 1; s >= 0; s--) {
+            if (sameTag(elements[s].name, match[1])) { elements.length = s; break; }
+          }
+          const gt = clean.indexOf('>', i);
+          if (gt >= 0) i = gt;
+          regexAllowed = false;
+          continue;
+        }
+      } else if (/[A-Za-z]/.test(clean[i + 1] ?? '')) {
+        const tag = tryReadTag(code, i, true);
+        if (tag) {
+          if (depth > 0) owned.add(i);
+          const container = !tag.selfClosing && !isVoidTag(tag.name) && !TEXT_ONLY.has(tag.name.toLowerCase());
+          if (container && depth > 0) elements.push({ name: tag.name, openDepth: depth });
+          i = tag.end - 1;
+          regexAllowed = false;
+          continue;
+        }
+      }
+    }
+    if (!inJs()) continue;
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < clean.length && /[A-Za-z0-9_$]/.test(clean[end])) end++;
+      regexAllowed = REGEX_KEYWORDS.has(clean.slice(i, end));
+      i = end - 1;
+      continue;
+    }
+    if ((ch === '+' && clean[i + 1] === '+') || (ch === '-' && clean[i + 1] === '-')) {
+      i++;
+      regexAllowed = false;
+      continue;
+    }
+    regexAllowed = /[([,;?:=!&|^~+\-*%<>]/.test(ch);
+  }
+  return owned;
+}
+
+/** Every element as a source slice, including components. A void or unclosed tag cannot take a drawn child. */
+export function listAstroSpans(code: string, expressions = true): AstroSpan[] {
+  // Whether `/` starts a regex depends on context the scanner cannot see, so an element counts as inside an
+  // expression when either reading says it is. Refusing too much is safe; editing inside JavaScript is not.
+  const owned = expressions ? new Set([...expressionStarts(code, true), ...expressionStarts(code, false)]) : null;
+  return tree(code).map(node => {
+    const at = position(code, node.start);
+    const tag = tryReadTag(code, node.start, true);
+    if (!tag) throw new Error('UNSUPPORTED_OPERATION: This tag has a form Glide cannot read safely. Edit it in source.');
+    const end = node.close === null ? tag.end : node.close + closingLength(code, node.name, node.close);
+    const whole = node.close !== null || tag.selfClosing || isVoidTag(node.name);
+    const textOnly = TEXT_ONLY.has(node.name.toLowerCase());
+    const container = whole && node.close !== null && !tag.selfClosing && !isVoidTag(node.name) && !textOnly;
+    return { line: at.line, column: at.column, start: node.start, end, innerEnd: container ? node.close! : end, container, whole, inExpression: owned?.has(node.start) ?? false };
+  });
+}
+
+/** Re-read after a structural edit. Markup the scanner cannot read is refused rather than written. */
+export function assertAstroTemplate(code: string): void {
+  try { listAstroSpans(code); }
+  catch (error) {
+    if (error instanceof Error && error.message.startsWith('INVALID_OUTPUT')) throw error;
+    throw new Error('INVALID_OUTPUT: The edit produced an unreadable template.');
+  }
+}
+
 /** Every stamped template element in document order, with the one-based position of its opening tag. */
 export function listAstroElements(code: string): { line: number; column: number }[] {
   return tagStarts(code).map(offset => position(code, offset));

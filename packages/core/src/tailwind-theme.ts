@@ -34,6 +34,11 @@ function findCssFiles(root: string): string[] {
   return found.sort();
 }
 
+/** Stylesheets under the project, the same walk `loadTailwindTheme` uses. */
+export function projectStylesheets(root: string): string[] {
+  return findCssFiles(path.resolve(root));
+}
+
 function stampOf(files: string[]): string {
   return files.map(file => {
     try { return `${file}@${fs.statSync(file).mtimeMs}`; } catch { return `${file}@-`; }

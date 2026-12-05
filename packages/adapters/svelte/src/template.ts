@@ -160,6 +160,70 @@ export function setSvelteAttributeAt(code: string, line: number, column: number,
   return replace(code, start, end, sep);
 }
 
+export interface SvelteSpan {
+  line: number;
+  column: number;
+  start: number;
+  end: number;
+  innerEnd: number;
+  container: boolean;
+  /** Start offsets of the each, await, snippet and let: scopes around this element, outermost first. */
+  scopes: number[];
+  /** True when the element binds names for its children with a let: directive. */
+  binds: boolean;
+}
+
+const TEXT_ONLY = new Set(['textarea', 'title']);
+/** Every element and component as a source slice. Only an HTML element with a closing tag can take a drawn child. */
+export function listSvelteSpans(code: string): SvelteSpan[] {
+  let root: any;
+  try { root = parseSvelte(code); }
+  catch { throw new Error('UNSUPPORTED_OPERATION: A valid Svelte component is required.'); }
+  const result: SvelteSpan[] = [];
+  const walk = (node: any, scopes: number[]) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { node.forEach(item => walk(item, scopes)); return; }
+    if (node.type === 'EachBlock') {
+      walk(node.body, [...scopes, node.start]);
+      if (node.fallback) walk(node.fallback, scopes);
+      return;
+    }
+    if (node.type === 'AwaitBlock') {
+      if (node.pending) walk(node.pending, scopes);
+      if (node.then) walk(node.then, [...scopes, node.start]);
+      // Negative, so the catch branch never shares an identity with the then branch or another block.
+      if (node.catch) walk(node.catch, [...scopes, -1 - node.start]);
+      return;
+    }
+    if (node.type === 'SnippetBlock') {
+      walk(node.body, [...scopes, node.start]);
+      return;
+    }
+    if (node.type === 'RegularElement' || node.type === 'Component' || node.type === 'TitleElement') {
+      const at = position(code, node.start);
+      const name = String(node.name), closing = `</${name}>`;
+      const selfClosing = code.slice(node.end - 2, node.end) === '/>';
+      const textOnly = TEXT_ONLY.has(name.toLowerCase());
+      const container = node.type === 'RegularElement' && !VOID.has(name.toLowerCase()) && !selfClosing && !textOnly && code.slice(node.start, node.end).endsWith(closing);
+      const binds = (node.attributes || []).some((attr: any) => attr.type === 'LetDirective');
+      result.push({
+        line: at.line, column: at.column, start: node.start, end: node.end, innerEnd: container ? node.end - closing.length : node.end, container, scopes, binds,
+      });
+      if (node.fragment) walk(node.fragment, binds ? [...scopes, node.start] : scopes);
+      return;
+    }
+    for (const child of Object.values(node)) walk(child, scopes);
+  };
+  walk(root.fragment, []);
+  return result.sort((a, b) => a.start - b.start);
+}
+
+/** Re-parse after a structural edit. A broken component is refused rather than written. */
+export function acceptSvelte(code: string): void {
+  try { parseSvelte(code); }
+  catch { throw new Error('INVALID_OUTPUT: The edit produced an invalid Svelte component.'); }
+}
+
 /** Every template element in document order, with the one-based position of its opening tag. */
 export function listSvelteElements(code: string): { line: number; column: number }[] {
   return elements(code).map(node => position(code, node.start));

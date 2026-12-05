@@ -9,7 +9,8 @@ const info = (tag: string, href: string | null = null, target: string | null = n
 
 test('reads the interaction back from the rendered link', () => {
   expect(interactions.read(info('div'))).toEqual({ action: 'none', value: '' });
-  expect(interactions.read(info('a', '/pricing'))).toEqual({ action: 'page', value: '/pricing' });
+  expect(interactions.read(info('a', '/pricing'))).toEqual({ action: 'page', value: '/pricing', transition: 'dissolve' });
+  expect(interactions.read({ ...info('a', '/pricing'), transition: 'none' })).toEqual({ action: 'page', value: '/pricing', transition: 'none' });
   expect(interactions.read(info('a', '#features'))).toEqual({ action: 'scroll', value: 'features' });
   expect(interactions.read(info('a', 'https://x.test', '_blank'))).toEqual({ action: 'url', value: 'https://x.test', newTab: true });
 });
@@ -42,6 +43,18 @@ function run(source: string, marker: string, change: any) {
   const before = source.slice(0, source.indexOf(marker)).split('\n');
   return transformJSXBatch(source, [{ line: before.length, column: before.at(-1)!.length + 1, change }]).code;
 }
+
+test('a page link can cross-fade or skip the transition', () => {
+  const app = 'const App = () => <main><div>Go</div></main>;';
+  const dissolve = interactions.plan({ action: 'page', value: '/pricing' }, info('div'));
+  expect(dissolve).toMatchObject({ pageTransition: 'dissolve', attributes: { 'data-transition': null, href: '/pricing' } });
+  expect(run(app, '<div', dissolve)).toContain('<a href="/pricing">Go</a>');
+  const none = interactions.plan({ action: 'page', value: '/pricing', transition: 'none' }, info('div'));
+  expect(none).toMatchObject({ pageTransition: 'none', attributes: { 'data-transition': 'none' } });
+  expect(run(app, '<div', none)).toContain('data-transition="none"');
+  expect(interactions.sharedName('hero [view-transition-name:hero]', '')).toBe('hero');
+  expect(interactions.sharedName('', 'color: red; view-transition-name: card')).toBe('card');
+});
 
 test('a retag writes the link and its tag in one change, and can undo the link', () => {
   const app = 'const App = () => <main><div className="cta">Go</div><section id="features" /></main>;';
@@ -78,7 +91,7 @@ test('reads, checks and plans opening and closing an overlay', () => {
   expect(interactions.problem({ action: 'close-overlay', value: '' }, [], [], { ...info('button'), inPopover: 'menu' })).toMatch(/shares its id/);
   expect(interactions.problem({ action: 'close-overlay', value: '' }, [], ['menu'], { ...info('button'), inPopover: 'menu' })).toBe('');
   expect(interactions.plan({ action: 'open-overlay', value: 'menu' }, info('a', '/x')))
-    .toEqual({ type: 'retag', tagName: 'button', attributes: { href: null, target: null, type: 'button', popoverTarget: 'menu', popoverTargetAction: null } });
+    .toEqual({ type: 'retag', tagName: 'button', attributes: { href: null, target: null, 'data-transition': null, type: 'button', popoverTarget: 'menu', popoverTargetAction: null } });
   expect(interactions.plan({ action: 'close-overlay', value: '' }, { ...info('div'), inPopover: 'menu' }).attributes)
     .toMatchObject({ popoverTarget: 'menu', popoverTargetAction: 'hide', type: 'button' });
 });

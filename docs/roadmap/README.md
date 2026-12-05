@@ -44,8 +44,8 @@ spec file in this folder.
 | 9 | [B5](B5-routes.md) | Real route list (Pages panel and link targets) | M | B1 | **done**: PR #32 |
 | 10 | [C1](C1-mcp-bridge.md) | MCP bridge, step 1: read tools and safe edits | L | F0 | **done**: PR #33 |
 | 11 | [C2](C2-extract-component.md) | Extract component | L | A2 | **done** (same-file v1): PR #34 |
-| 12 | [C3](C3-page-transitions.md) | Page transitions (View Transitions) | M | B1, B5 | **deferred**: see the spec for why |
-| 13 | [C4](C4-template-parity.md) | Vue, Svelte and Astro parity | L | A2, A3 | **done** (part 1: attributes, retag): PR #36; template insert, delete and move deferred |
+| 12 | [C3](C3-page-transitions.md) | Page transitions (View Transitions) | M | B1, B5 | **needs push** on `feat/c3-c4`: dissolve writes the CSS rule, none marks the link, shared names. Single-page framework transitions stay out |
+| 13 | [C4](C4-template-parity.md) | Vue, Svelte and Astro parity | L | A2, A3 | **needs push** on `feat/c3-c4`: attributes, retag, insert, delete and move. Group, duplicate, paste and the pasteboard stay JSX-only |
 | 14 | [C5](C5-mcp-complete.md) | MCP bridge, steps 2–3: writes, presence, one-click setup | L | C1 | **done**: part 1 PR #35, part 2 PR #37 |
 | 15 | [D1](D1-agent-screenshot.md) | Screenshot and inspect tools for agents | S–M | C1, C5 | todo |
 | 16 | [D2](D2-element-requests.md) | Requests pinned to elements, for agents | M | C1 | todo |
@@ -134,7 +134,7 @@ flowchart LR
 6. **The Pages panel is a static placeholder** ("Page 1"). → B5
 7. **The props inspector can't add attributes,** and `id` is blocked (`describe()` and `mutateProp()`
    in props.ts). → A2
-8. **Template files (Vue, Svelte, Astro, HTML) only get class, style, layout and text edits.** → C4
+8. **Template files (Vue, Svelte, Astro, HTML) only got class, style, layout and text edits.** C4 adds attributes, retag, insert, delete and move. Group, duplicate, paste and the pasteboard stay JSX-only.
 
 ## Gotchas
 
@@ -234,3 +234,12 @@ flowchart LR
 - 2026-11-28: F0–C5 except C3 marked `done` on the board; they were merged on 2026-11-22 (PRs #24–#37).
   C3 stays deferred. Batch D added from a comparison with Onlook 2.0 (desktop, agent-driven) and its retired v1
   (web): eight specs, D1–D8. Nothing in it is implemented yet.
+- 2026-12-05: C3 and the rest of C4 on `feat/c3-c4`, not committed. A dissolving page link appends
+  `@view-transition { navigation: auto; }` once to the main stylesheet, and undo restores that file with the
+  element. None writes `data-transition="none"`. The pageswap skip runs only in the editor iframe, so a published
+  page still cross-fades that link. None in the editor is preview-only. A shared name is `view-transition-name`, and it must be unique on the page.
+  Vue, Svelte, Astro and HTML can insert, delete and move a static element in its own transaction. A move that leaves a loop or slot name unbound is refused. Group,
+  duplicate, paste and the pasteboard stay JSX-only. 648 tests passed, then typecheck, build and the editor
+  artifact check. Not clicked through in a live multi-page browser.
+- 2026-12-05: C3 and C4 clicked through in headless Chrome on the test apps. Fixed the Layers drop, which
+  found no parent for every other tree level. 649 tests passed, then typecheck, build and the editor artifact check.

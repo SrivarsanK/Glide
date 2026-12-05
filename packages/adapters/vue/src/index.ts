@@ -129,6 +129,55 @@ export function readVueClass(code: string, id: string): string | null {
   return staticAttribute(node, 'class')?.value?.content ?? '';
 }
 
+export interface VueSpan {
+  line: number;
+  column: number;
+  start: number;
+  end: number;
+  innerEnd: number;
+  container: boolean;
+  /** Start offsets of the v-for and slot elements around this one, outermost first. */
+  scopes: number[];
+  /** True when this element has its own v-for or slot, so its children read names it binds. */
+  binds: boolean;
+}
+
+const TEXT_ONLY = new Set(['textarea', 'title']);
+
+/** Every template element as a source slice. A container can take a drawn child. */
+export function listVueSpans(code: string): VueSpan[] {
+  const parsed = parse(code);
+  if (parsed.errors.length) throw new Error('UNSUPPORTED_OPERATION: A valid HTML Vue template is required.');
+  const ast = parsed.descriptor.template?.ast;
+  if (!ast) return [];
+  if (parsed.descriptor.template?.lang && parsed.descriptor.template.lang !== 'html') throw new Error('UNSUPPORTED_OPERATION: Template preprocessors are not supported.');
+  const result: VueSpan[] = [];
+  const walk = (node: any, scopes: number[]) => {
+    if (node.type === 1) {
+      const start = node.loc.start.offset as number, end = node.loc.end.offset as number, tag = String(node.tag);
+      const closing = `</${tag}>`;
+      const textOnly = TEXT_ONLY.has(tag.toLowerCase());
+      const container = node.tagType === 0 && !node.isSelfClosing && !VOID.has(tag.toLowerCase()) && !textOnly && String(node.loc.source).endsWith(closing);
+      const binds = (node.props || []).some((prop: any) => prop.type === 7 && ['for', 'slot', 'slot-scope'].includes(prop.name));
+      result.push({
+        line: node.loc.start.line, column: node.loc.start.column, start, end, innerEnd: container ? end - closing.length : end, container, scopes, binds,
+      });
+      for (const child of node.children || []) walk(child, binds ? [...scopes, start] : scopes);
+      return;
+    }
+    for (const child of node.children || []) walk(child, scopes);
+  };
+  walk(ast, []);
+  return result;
+}
+
+/** Re-parse after a structural edit. A broken SFC is refused rather than written. */
+export function acceptVue(code: string): void {
+  const parsed = parse(code);
+  if (parsed.errors.length || !parsed.descriptor.template?.ast) throw new Error('INVALID_OUTPUT: The edit produced an invalid SFC.');
+  if (parsed.descriptor.template.lang && parsed.descriptor.template.lang !== 'html') throw new Error('UNSUPPORTED_OPERATION: Template preprocessors are not supported.');
+}
+
 /** Every template element in document order, with the one-based position of its opening tag. */
 export function listVueElements(code: string): { line: number; column: number }[] {
   const ast = parse(code).descriptor.template?.ast;

@@ -5,7 +5,8 @@
 export * from './types.js';
 export * from './mutation-scope.js';
 export * from './tailwind-tokens.js';
-export { loadTailwindTheme } from './tailwind-theme.js';
+export { loadTailwindTheme, projectStylesheets } from './tailwind-theme.js';
+export { ensureViewTransition, findMainStylesheet, checkTransitionName, transitionNameUses, nameSetters, transitionNameOf, clearNullTransitionName, assertTransitionResult } from './view-transition.js';
 export { computeNodeHash, stampHTMLTemplate, formattingWhitespace } from './utils.js';
 export { detectProjectMeta } from './detect.js';
 export { listRoutes, type RouteEntry } from './routes.js';

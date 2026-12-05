@@ -1908,6 +1908,17 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 </div>
                 <small id="interaction-hint" style="display:none;color:var(--text-secondary);"></small>
                 <label class="props-row" id="interaction-newtab-row"><input type="checkbox" id="interaction-newtab"> <span>Open in a new tab</span></label>
+                <label class="props-row" id="interaction-transition-row" style="display:none;">
+                  <span class="props-label" style="min-width:60px;">Transition</span>
+                  <select id="interaction-transition" class="props-select" style="flex:1;" aria-label="Page transition">
+                    <option value="dissolve">Dissolve</option>
+                    <option value="none">None (preview only)</option>
+                  </select>
+                </label>
+                <div class="props-row" id="interaction-match-row">
+                  <span class="props-label" style="min-width:60px;">Match</span>
+                  <input id="interaction-match" class="props-input" style="flex:1;" aria-label="Match across pages" placeholder="Shared name">
+                </div>
                 <div class="props-row"><button class="icon-btn" id="interaction-apply" style="flex:1;">Apply</button></div>
                 <small id="interaction-problem" style="display:none;color:var(--danger);"></small>
                 <div class="props-row">
@@ -3376,7 +3387,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               for (const node of nodes) {
                 for (const child of node.children || []) {
                   if (child.id === id) return node;
-                  const found = search(child.children || [], id);
+                  const found = search([child], id);
                   if (found) return found;
                 }
               }
@@ -7838,7 +7849,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           let interactionOverlays = [];
           // The form keeps unsaved edits while the same element is refreshed (scroll, resize).
           let interactionSource = null, interactionDirty = false;
-          const INTERACTION_FIELDS = ['interaction-action', 'interaction-value', 'interaction-scroll', 'interaction-newtab', 'interaction-overlay'];
+          const INTERACTION_FIELDS = ['interaction-action', 'interaction-value', 'interaction-scroll', 'interaction-newtab', 'interaction-overlay', 'interaction-transition'];
           for (const kind of ['input', 'change']) {
             document.getElementById('section-interactions').addEventListener(kind, event => { if (INTERACTION_FIELDS.includes(event.target.id)) interactionDirty = true; });
           }
@@ -7854,6 +7865,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               : action === 'open-overlay' && !interactionOverlays.length ? 'No overlays yet: give a frame an id and the popover attribute (Add attribute).' : '';
             hint.style.display = hint.textContent ? 'block' : 'none';
             document.getElementById('interaction-newtab-row').style.display = action === 'url' ? '' : 'none';
+            document.getElementById('interaction-transition-row').style.display = action === 'page' ? '' : 'none';
             document.getElementById('interaction-value').placeholder = action === 'page' ? '/pricing' : 'https://example.com';
             document.getElementById('interaction-problem').style.display = 'none';
           }
@@ -7883,6 +7895,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (current.action === 'scroll') scroll.value = current.value;
               if (current.action === 'open-overlay') overlay.value = current.value;
               document.getElementById('interaction-newtab').checked = !!current.newTab;
+              document.getElementById('interaction-transition').value = current.transition === 'none' ? 'none' : 'dissolve';
+              const matchInput = document.getElementById('interaction-match');
+              if (document.activeElement !== matchInput) matchInput.value = interactions.sharedName(info.className || '', info.style || '');
               syncInteractionFields();
               renderStates();
               const motion = interactions.animation(info.className || '', info.style || '');
@@ -7942,6 +7957,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           document.getElementById('interaction-duration').addEventListener('change', sendAnimation);
           document.getElementById('interaction-easing').addEventListener('change', sendAnimation);
           document.getElementById('interaction-action').addEventListener('change', syncInteractionFields);
+          document.getElementById('interaction-match').addEventListener('change', () => {
+            const name = document.getElementById('interaction-match').value.trim();
+            sendEdit({ type: 'style', breakpoint: '', pseudoState: '', value: { viewTransitionName: name } });
+          });
           document.getElementById('interaction-show').addEventListener('click', () => {
             const id = document.getElementById('interaction-overlay').value;
             if (id) frameAsk('show-popover', { id }).then(shown => { if (!shown) showToast('error', 'This browser could not open #' + id + ' as an overlay.'); });
@@ -7951,6 +7970,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (!parsed || !interactionInfo || !socket || socket.readyState !== WebSocket.OPEN) return;
             const action = document.getElementById('interaction-action').value;
             const choice = { action, newTab: document.getElementById('interaction-newtab').checked,
+              transition: document.getElementById('interaction-transition').value,
               value: action === 'scroll' ? document.getElementById('interaction-scroll').value
                 : action === 'open-overlay' ? document.getElementById('interaction-overlay').value : document.getElementById('interaction-value').value };
             const problem = interactions.problem(choice, interactionIds, interactionOverlays, interactionInfo);

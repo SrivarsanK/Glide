@@ -83,7 +83,7 @@ export function inspectJSXProps(source: string, line: number, column: number) {
 
 /** HTML attributes the editor may add, change or remove; handlers and identity attributes stay in source. */
 const ATTRIBUTES = new Set(['href', 'target', 'rel', 'id', 'type', 'title', 'alt', 'src', 'name', 'placeholder',
-  'disabled', 'popover', 'popoverTarget', 'popoverTargetAction', 'role']);
+  'disabled', 'popover', 'popoverTarget', 'popoverTargetAction', 'role', 'data-transition']);
 export const isEditableAttribute = (name: string) => ATTRIBUTES.has(name) || /^aria-[a-z]+$/.test(name);
 const URL_SCHEMES: Record<string, Set<string>> = { href: new Set(['http', 'https', 'mailto', 'tel']), src: new Set(['http', 'https']) };
 
@@ -96,6 +96,10 @@ export function templateAttributeName(name: string): string | null {
 /** The checks every writer applies to an attribute value: its type, link schemes and id format. */
 export function checkAttributeValue(name: string, value: unknown): string | true | null {
   if (value !== null && value !== true && typeof value !== 'string') throw new Error('INVALID_PROP: An attribute value is text, true, or null to remove it.');
+  if (name.toLowerCase() === 'data-transition') {
+    if (value !== null && value !== 'none') throw new Error('INVALID_PROP: A page transition is "none", or absent.');
+    return value;
+  }
   if (typeof value !== 'string') return value;
   // Character references are decoded in attribute text, so `javascript&#58;` would run as `javascript:`.
   // HTML decodes a numeric reference even without its semicolon (`&#58alert`), so any `&#` counts.

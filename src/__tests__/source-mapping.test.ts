@@ -94,3 +94,14 @@ test('the served editor executes the typed mapper and consumes successful transa
       throw new Error('Served transaction handler did not update selection and revision');
     }`, context);
 });
+
+test('the Layers drop finds the parent of a row at any depth', () => {
+  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
+  const lookup = script.slice(script.indexOf('function findParentNodeInTree('), script.indexOf('function sendLayerTextEdit('));
+  const leaf = { id: 'leaf', children: [] };
+  const section = { id: 'section', children: [leaf] };
+  const main = { id: 'main', children: [section] };
+  const tree = [{ id: 'html', children: [{ id: 'body', children: [main] }] }];
+  const parentOf = (id: string) => vm.runInNewContext(`${lookup}; findParentNodeInTree(tree, id)?.id ?? null`, { tree, id });
+  expect(['body', 'main', 'section', 'leaf', 'html'].map(parentOf)).toEqual(['html', 'body', 'main', 'section', null]);
+});
