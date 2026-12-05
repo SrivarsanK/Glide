@@ -212,7 +212,9 @@ export function listSvelteSpans(code: string): SvelteSpan[] {
       if (node.fragment) walk(node.fragment, binds ? [...scopes, node.start] : scopes);
       return;
     }
-    for (const child of Object.values(node)) walk(child, scopes);
+    // svelte:fragment and other special elements are not spans, but their let: still binds names below them.
+    const lets = Array.isArray(node.attributes) && node.attributes.some((attr: any) => attr.type === 'LetDirective');
+    for (const child of Object.values(node)) walk(child, lets ? [...scopes, node.start] : scopes);
   };
   walk(root.fragment, []);
   return result.sort((a, b) => a.start - b.start);

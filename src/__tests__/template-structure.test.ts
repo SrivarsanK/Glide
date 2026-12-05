@@ -169,3 +169,10 @@ test('a move keeps its await branch, and the loops around the sibling it lands n
   const rows = '<ul>{#each items as item}<li>a</li><li>b</li>{/each}</ul>\n';
   expect(into(rows, '<li>b', '<ul>', '<li>a').code).toMatch(/<li>b<\/li>\s*<li>a<\/li>/);
 });
+
+test('a let: on svelte:fragment scopes its children', () => {
+  const code = '<main>\n{#each rows as row}<List><svelte:fragment slot="row" let:value><p>{value}</p></svelte:fragment></List><i>x</i>{/each}\n</main>\n';
+  const from = at(code, '<p>'), to = at(code, '<main'), next = at(code, '<i>');
+  expect(() => transformTemplateBatch('App.svelte', code, [{ ...from, change: { type: 'reorder', parentId: `App.svelte:${to.line}:${to.column}`,
+    siblingId: `App.svelte:${next.line}:${next.column}`, position: 'before' } }], theme)).toThrow(/loop or slot/);
+});

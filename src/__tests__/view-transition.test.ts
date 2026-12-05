@@ -246,3 +246,26 @@ test('quotes and expressions inside an opening tag do not split it', () => {
   expect(transitionNameUses('<p>{a<b ? "x" : "y"}</p><h1 className="[view-transition-name:hero]">T</h1><h2 style={{ viewTransitionName: "hero" }}>U</h2>', 'hero')).toBe(2);
   expect(transitionNameUses('<style>.a { view-transition-name: hero } .b { view-transition-name: hero }</style>', 'hero')).toBe(2);
 });
+
+test('nested JSX owns its own name, and a clear refuses a style the code computes', () => {
+  const at = (source: string, needle: string) => {
+    const index = source.indexOf(needle);
+    const line = source.slice(0, index).split('\n').length;
+    return { line, column: source.split('\n')[line - 1].indexOf(needle) + 1 };
+  };
+  expect(transitionNameUses('<section style={{ viewTransitionName: "hero" }} children={<h1 style={{ viewTransitionName: "hero" }}>T</h1>} />', 'hero')).toBe(2);
+  const nested = 'const A = () => <section children={<h1 style={{ viewTransitionName: "hero" }}>T</h1>} />;';
+  expect(() => transformJSXBatch(nested, [{ ...at(nested, '<section'), change: { type: 'style', value: { viewTransitionName: 'hero' } } }])).toThrow(/already used/);
+
+  const clear = { type: 'class', property: 'viewTransitionName', value: '', authoringRepresentation: 'tailwind' };
+  const computed = 'const styles = { viewTransitionName: "hero" }; const A = () => <h1 className="[view-transition-name:hero]" style={styles}>T</h1>;';
+  expect(() => transformJSXBatch(computed, [{ ...at(computed, '<h1'), change: clear }])).toThrow(/cannot clear/);
+  const literal = 'const tone = "red"; const A = () => <h1 className="[view-transition-name:hero]" style={{ color: tone }}>T</h1>;';
+  expect(transformJSXBatch(literal, [{ ...at(literal, '<h1'), change: clear }]).code).not.toContain('view-transition-name');
+
+  const vue = '<template>\n<div :style.camel="{ viewTransitionName: \'hero\' }" class="card [view-transition-name:hero]"></div>\n</template>\n';
+  let left = '';
+  try { left = transformTemplateBatch('App.vue', vue, [{ ...at(vue, '<div'), change: clear }], defaultTailwindTheme()).code; }
+  catch (error) { expect(String(error)).toMatch(/cannot clear|Edit it in source|UNSUPPORTED/); }
+  expect(left).not.toMatch(/viewTransitionName|view-transition-name/);
+});

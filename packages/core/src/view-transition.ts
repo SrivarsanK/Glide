@@ -67,7 +67,8 @@ export function transitionNameUses(source: string, name: string): number {
   const owners = new Set<number>();
   let count = 0;
   for (const match of source.matchAll(new RegExp(pattern, 'g'))) {
-    const tag = tags.find(([start, end]) => start < match.index && match.index < end);
+    // The innermost tag owns it: a JSX element inside an attribute expression is its own element.
+    const tag = tags.filter(([start, end]) => start < match.index && match.index < end).sort((a, b) => b[0] - a[0])[0];
     if (tag) {
       if (owners.has(tag[0])) continue;
       owners.add(tag[0]);
@@ -78,26 +79,35 @@ export function transitionNameUses(source: string, name: string): number {
 }
 
 /**
- * The [start, end) of each opening tag. Quoted values and {expressions} do not end a tag.
- * A `<` that leaves its expression or meets another unquoted `<` is code, not a tag, and is skipped.
+ * The [start, end) of each opening tag, including JSX tags inside an attribute expression.
+ * Quoted values and {expressions} do not end a tag. A `<` that leaves its expression or meets
+ * another unquoted `<` is code, not a tag, and is skipped.
  */
 function openingTags(source: string): [number, number][] {
   const tags: [number, number][] = [];
-  for (let i = 0; i < source.length; i++) {
-    if (source[i] !== '<' || !/[A-Za-z]/.test(source[i + 1] || '')) continue;
-    let quote = '', depth = 0, end = -1;
-    for (let j = i + 1; j < source.length && end < 0; j++) {
+  const isTag = (at: number) => source[at] === '<' && /[A-Za-z]/.test(source[at + 1] || '');
+  const scan = (i: number): number => {
+    let quote = '', depth = 0;
+    const nested: number[] = [];
+    for (let j = i + 1; j < source.length; j++) {
       const ch = source[j];
       if (quote) { if (ch === quote) quote = ''; }
       else if (ch === '"' || ch === "'" || (depth > 0 && ch === '`')) quote = ch;
       else if (ch === '{') depth++;
-      else if (ch === '}') { if (--depth < 0) break; }
-      else if (depth === 0 && ch === '<') break;
-      else if (depth === 0 && ch === '>') end = j + 1;
+      else if (ch === '}') { if (--depth < 0) return -1; }
+      else if (ch === '<') { if (depth === 0) return -1; if (isTag(j)) nested.push(j); }
+      else if (depth === 0 && ch === '>') {
+        tags.push([i, j + 1]);
+        for (const at of nested) scan(at);
+        return j + 1;
+      }
     }
-    if (end < 0) continue;
-    tags.push([i, end]);
-    i = end - 1;
+    return -1;
+  };
+  for (let i = 0; i < source.length; i++) {
+    if (!isTag(i)) continue;
+    const end = scan(i);
+    if (end > 0) i = end - 1;
   }
   return tags;
 }
@@ -109,7 +119,7 @@ function openingTags(source: string): [number, number][] {
  */
 export function nameSetters(tag: string): string {
   return tag.replace(/\s([^\s=/>{}]+)\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`{}]+)/g, (all, name: string) =>
-    /^(?:(?:v-bind)?:)?(?:class|className|style)$|^style:|^class:list$/i.test(name) ? all : ' ');
+    /^(?:(?:v-bind)?:)?(?:class|className|style)(?:\.[\w-]+)*$|^style:|^class:list$|^v-bind$/i.test(name) ? all : ' ');
 }
 
 /** The shared-element name a change sets: a name, '' to clear it, or null when it does not touch one. */
@@ -128,6 +138,9 @@ export function clearNullTransitionName<T extends { type: string; property?: str
   return change.type === 'class' ? { ...change, value: '' } : { ...change, value: { ...(change.value as object), viewTransitionName: '' } };
 }
 
+/** A style from a variable, call or spread, a Vue style binding that is not an object, or a v-bind object: it may set a name. */
+const COMPUTED_STYLE = /\sstyle\s*=\s*\{\s*(?!\{)|\s(?:v-bind)?:style(?:\.[\w-]+)*\s*=\s*(["'])\s*(?!\{)|\{\s*\.\.\.|\sv-bind\s*=/i;
+
 /**
  * Check what a batch leaves, not each step: every name it set appears once on the page, and every
  * element it cleared has no name left in its opening tag (a spread or template literal can keep one).
@@ -137,8 +150,9 @@ export function assertTransitionResult(code: string, names: Iterable<string>, cl
     if (name && transitionNameUses(code, name) > 1) throw new Error(`INVALID_PROP: The name "${name}" is already used on this page.`);
   }
   for (const tag of clearedTags) {
-    if (/view-transition-name|viewTransitionName/.test(nameSetters(tag))) {
-      throw new Error('UNSUPPORTED_OPERATION: Glide cannot clear this shared name, because an expression sets it. Edit it in source.');
+    const setters = nameSetters(tag);
+    if (/view-transition-name|viewTransitionName/.test(setters) || COMPUTED_STYLE.test(setters)) {
+      throw new Error('UNSUPPORTED_OPERATION: Glide cannot clear this shared name, because an expression sets it or may set it. Edit it in source.');
     }
   }
 }
