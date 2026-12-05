@@ -216,3 +216,13 @@ test('one element counts once, and unrelated attributes do not block a clear', (
   expect(template).not.toContain('[view-transition-name:hero]');
   expect(template).not.toContain('style=');
 });
+
+test('an upper-case HTML style attribute still counts as setting the name', () => {
+  const html = '<main>\n<div STYLE="view-transition-name: hero" class="card"></div>\n</main>\n';
+  const index = html.indexOf('<div'), line = html.slice(0, index).split('\n').length;
+  const clear = () => transformTemplateBatch('index.html', html, [{ line, column: 1,
+    change: { type: 'class', property: 'viewTransitionName', value: '', authoringRepresentation: 'tailwind' } }], defaultTailwindTheme()).code;
+  let code = '';
+  try { code = clear(); } catch (error) { expect(String(error)).toMatch(/cannot clear/); return; }
+  expect(code).not.toMatch(/view-transition-name/i);
+});

@@ -78,11 +78,12 @@ export function transitionNameUses(source: string, name: string): number {
 
 /**
  * An opening tag without its quoted attributes that cannot set a shared name (title, alt, data-*, ...).
+ * HTML attribute names ignore case, so STYLE counts too.
  * shortcut: an expression-valued attribute stays, so its text can still refuse a clear; that only over-refuses.
  */
 export function nameSetters(tag: string): string {
   return tag.replace(/\s([^\s=/>{}]+)\s*=\s*("[^"]*"|'[^']*')/g, (all, name: string) =>
-    /^(?:(?:v-bind)?:)?(?:class|className|style)$|^style:|^class:list$/.test(name) ? all : ' ');
+    /^(?:(?:v-bind)?:)?(?:class|className|style)$|^style:|^class:list$/i.test(name) ? all : ' ');
 }
 
 /** The shared-element name a change sets: a name, '' to clear it, or null when it does not touch one. */
