@@ -9,6 +9,7 @@ import { ProjectPaths } from '../../packages/server/src/project-paths.js';
 import { GlideServer } from '../../packages/server/src/ws-server.js';
 import { offlineMcpReply, MCP_TOOLS } from '../../packages/core/src/mcp-tools.js';
 import { DEFAULT_CONFIG } from '../../packages/core/src/config.js';
+import { connectLocal } from './ws-client.js';
 
 const roots: string[] = [];
 let server: GlideServer | undefined;
@@ -108,6 +109,52 @@ test('the HTTP endpoint needs the run-file token and refuses browsers', async ()
   expect(fs.readFileSync(path.join(root, 'App.tsx'), 'utf8')).toContain('>Café</h1>');
   await server.stop(); server = undefined;
   expect(fs.existsSync(path.join(root, 'node_modules/.cache/glide/mcp.json'))).toBe(false);
+}, 15000);
+
+test('capture_screenshot returns an image, and both live tools refuse without an editor', async () => {
+  const { ctx } = project();
+  expect((await call(ctx, 'capture_screenshot')).text).toMatch(/NO_EDITOR/);
+  expect((await call(ctx, 'inspect_element', { source: 'App.tsx:3:5' })).text).toMatch(/NO_EDITOR/);
+  expect((await call(ctx, 'inspect_element', {})).text).toMatch(/INVALID_TARGET/);
+  const png = 'iVBORw0KGgo=';
+  const seeing = { ...ctx, askEditor: async (query: string) => query === 'screenshot'
+    ? { image: png, mimeType: 'image/png', file: 'App.tsx:3:5', label: 'h1', width: 120, height: 40 }
+    : { source: 'App.tsx:3:5', box: { x: 1, y: 2, width: 3, height: 4 }, styles: { display: 'block' }, childCount: 0 } };
+  const reply: any = await handleMcp({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'capture_screenshot', arguments: { source: 'App.tsx:3:5' } } }, seeing as any);
+  expect(reply.result.isError).toBeUndefined();
+  expect(reply.result.content[0]).toEqual({ type: 'image', data: png, mimeType: 'image/png' });
+  expect(JSON.parse(reply.result.content[1].text)).toMatchObject({ file: 'App.tsx:3:5', label: 'h1', width: 120, height: 40 });
+  expect((await call(seeing, 'inspect_element', { source: 'App.tsx:3:5' })).data).toMatchObject({ childCount: 0, box: { width: 3 } });
+  const broken = { ...ctx, askEditor: async () => ({ error: 'The capture failed. A cross-origin image can block the canvas.' }) };
+  expect((await call(broken, 'capture_screenshot')).text).toMatch(/cross-origin/);
+});
+
+test('a fake editor returns the screenshot through agent-query', async () => {
+  const { root } = project();
+  server = new GlideServer(7991, 5173, DEFAULT_CONFIG, root);
+  await server.start();
+  const editor = await connectLocal(7991);
+  const asked = new Promise<any>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('The editor was not asked.')), 3000);
+    editor.on('message', data => {
+      const message = JSON.parse(String(data));
+      if (message.type !== 'agent-query') return;
+      clearTimeout(timer);
+      resolve(message);
+    });
+  });
+  const run = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/.cache/glide/mcp.json'), 'utf8'));
+  const pending = fetch(run.url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${run.token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'capture_screenshot', arguments: { source: 'App.tsx:3:5', scale: 2 } } }) });
+  const query = await asked;
+  expect(query).toMatchObject({ query: 'screenshot', payload: { source: 'App.tsx:3:5', scale: 2 } });
+  editor.send(JSON.stringify({ type: 'agent-query-result', id: query.id, result: {
+    image: 'iVBORw0KGgo=', mimeType: 'image/png', file: 'App.tsx:3:5', label: 'h1', width: 1568, height: 400 } }));
+  const reply: any = await (await pending).json();
+  expect(reply.result.content[0]).toEqual({ type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' });
+  expect(JSON.parse(reply.result.content[1].text).width).toBe(1568);
+  editor.close();
+  await server.stop(); server = undefined;
 }, 15000);
 
 test('without a running Glide, `glide mcp` still lists the tools', () => {

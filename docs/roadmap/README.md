@@ -47,7 +47,7 @@ spec file in this folder.
 | 12 | [C3](C3-page-transitions.md) | Page transitions (View Transitions) | M | B1, B5 | **needs push** on `feat/c3-c4`: dissolve writes the CSS rule, none marks the link, shared names. Single-page framework transitions stay out |
 | 13 | [C4](C4-template-parity.md) | Vue, Svelte and Astro parity | L | A2, A3 | **needs push** on `feat/c3-c4`: attributes, retag, insert, delete and move. Group, duplicate, paste and the pasteboard stay JSX-only |
 | 14 | [C5](C5-mcp-complete.md) | MCP bridge, steps 2–3: writes, presence, one-click setup | L | C1 | **done**: part 1 PR #35, part 2 PR #37 |
-| 15 | [D1](D1-agent-screenshot.md) | Screenshot and inspect tools for agents | S–M | C1, C5 | todo |
+| 15 | [D1](D1-agent-screenshot.md) | Screenshot and inspect tools for agents | S–M | C1, C5 | **in review**: `feat/d1-agent-screenshot` |
 | 16 | [D2](D2-element-requests.md) | Requests pinned to elements, for agents | M | C1 | todo |
 | 17 | [D3](D3-breakpoint-previews.md) | Breakpoint previews side by side | L | — | todo |
 | 18 | [D4](D4-react-owner-stacks.md) | Find source from React's owner stack, without the plugin | M–L | — | todo |

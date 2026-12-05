@@ -83,11 +83,12 @@ export function createFrameQueries(win: any, attributes: { source: string; selec
   }
 
   /** The markup, styles and size that the editor needs to render an export of one element or the page. */
-  function exportData(source?: string) {
+  function exportData(source?: string, strict?: boolean) {
     let target = null;
     if (source) {
-      target = stampedElements().filter(el => matchSource(el, source))[0]
-        || doc.querySelector('[' + attributes.selected + ']') || null;
+      target = stampedElements().filter(el => matchSource(el, source))[0] || null;
+      if (!target && strict) return null;
+      if (!target) target = doc.querySelector('[' + attributes.selected + ']') || null;
     }
     const label = target ? target.tagName.toLowerCase() : 'canvas';
     if (!target) target = doc.body;
@@ -110,6 +111,31 @@ export function createFrameQueries(win: any, attributes: { source: string; selec
     // The editor puts this markup in an SVG, which is XML: <input> and <img> must be closed.
     return { label, width: size.width, height: size.height, css, html: new win.XMLSerializer().serializeToString(clone),
       background: win.getComputedStyle(target).backgroundColor || '' };
+  }
+
+  /** Box, the styles get_selection reports, and child count, for any stamped element. */
+  function inspectElement(source: string) {
+    const target = stampedElements().filter(el => matchSource(el, source))[0];
+    if (!target) return null;
+    const rect = target.getBoundingClientRect();
+    const cs = win.getComputedStyle(target);
+    const keys = ['display', 'flexDirection', 'gap', 'width', 'height', 'padding', 'margin', 'color', 'backgroundColor',
+      'fontSize', 'fontWeight', 'fontFamily', 'lineHeight', 'borderRadius', 'opacity'];
+    const styles: Record<string, string> = {};
+    for (let i = 0; i < keys.length; i++) if (cs[keys[i]] != null && cs[keys[i]] !== '') styles[keys[i]] = String(cs[keys[i]]);
+    const kids = target.children;
+    return {
+      source: target.getAttribute(attributes.source) || source,
+      tag: String(target.tagName || '').toLowerCase(),
+      box: {
+        x: Math.round(rect.left + (win.scrollX || 0)),
+        y: Math.round(rect.top + (win.scrollY || 0)),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      },
+      styles,
+      childCount: kids ? kids.length : 0,
+    };
   }
 
   return function run(query: string, payload: any): unknown {
@@ -148,7 +174,8 @@ export function createFrameQueries(win: any, attributes: { source: string; selec
         if (!el || typeof el.showPopover !== 'function') return false;
         try { el.showPopover(); return true; } catch (_) { return false; }
       }
-      case 'export': return exportData(typeof payload.source === 'string' ? payload.source : undefined);
+      case 'export': return exportData(typeof payload.source === 'string' ? payload.source : undefined, payload.strict === true);
+      case 'inspect': return inspectElement(typeof payload.source === 'string' ? payload.source : '');
       case 'print': win.focus(); win.print(); return true;
       default: return null;
     }

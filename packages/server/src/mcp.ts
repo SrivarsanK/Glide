@@ -14,7 +14,7 @@ export interface McpContext {
   mutations: MutationService;
   entryFile(): string | null;
   /** Asks the open editor a question; rejects when no editor is connected. */
-  askEditor(query: string): Promise<any>;
+  askEditor(query: string, payload?: unknown): Promise<any>;
   /** Called after an edit is saved, so an open editor can reload what changed. */
   committed?(file: string): void;
 }
@@ -58,6 +58,10 @@ async function answer(message: unknown, ctx: McpContext): Promise<unknown> {
     case 'tools/call': {
       try {
         const data = await callTool(String(rpc.params?.name), rpc.params?.arguments ?? {}, ctx);
+        if (data && typeof data === 'object' && typeof (data as any).image === 'string' && typeof (data as any).mimeType === 'string') {
+          const { image, mimeType, ...rest } = data as { image: string; mimeType: string };
+          return reply({ content: [{ type: 'image', data: image, mimeType }, { type: 'text', text: JSON.stringify(rest, null, 2) }] });
+        }
         return reply({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
       } catch (error: any) {
         // Tool errors go back to the agent as results it can read and act on.
@@ -89,6 +93,20 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
         entryFile: entry ? relative(entry) : null, routes: listRoutes(root) };
     }
     case 'get_selection': return ctx.askEditor('selection');
+    case 'capture_screenshot': {
+      const shot = await ctx.askEditor('screenshot', {
+        ...(typeof args.source === 'string' ? { source: args.source } : {}),
+        ...(args.scale != null ? { scale: args.scale } : {}),
+      });
+      if (!shot || typeof shot.image !== 'string' || typeof shot.mimeType !== 'string') throw new Error(shot?.error || 'The capture failed.');
+      return shot;
+    }
+    case 'inspect_element': {
+      parseReference(args.source);
+      const found = await ctx.askEditor('inspect', { source: args.source });
+      if (!found || found.error) throw new Error(found?.error || 'INVALID_TARGET: No element on the page has that source.');
+      return found;
+    }
     case 'get_tree': {
       const { full, code } = read(String(args.file ?? ''));
       const file = relative(full);
