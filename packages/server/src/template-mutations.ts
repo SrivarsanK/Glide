@@ -1,5 +1,5 @@
 import { checkAttributeValue, checkRetag, layoutStyles, RETAG_TARGETS, templateAttributeName, updateClassString, type JSXMutation, type RetagSurroundings } from '@srivarsank/ast-writer';
-import { assertTransitionClaim, mutationVariants, type TailwindTheme } from '@srivarsank/core';
+import { assertTransitionResult, checkTransitionName, clearNullTransitionName, mutationVariants, transitionNameOf, type TailwindTheme } from '@srivarsank/core';
 import { acceptVue, listVueElements, listVueSpans, readVueAttribute, readVueClass, readVueTag, renameVueTag, updateVueSFCAttribute, updateVueSFCClass, updateVueSFCStyle, updateVueSFCText } from '@srivarsank/adapter-vue';
 import { assertAstroTemplate, listAstroElements, listAstroSpans, readAstroAttributeAt, readAstroClassAt, readAstroTagAt, renameAstroTagAt, setAstroAttributeAt, setAstroClassAt, setAstroStyleAt, setAstroTextAt } from '@srivarsank/adapter-astro';
 import { acceptSvelte, listSvelteElements, listSvelteSpans, readSvelteAttributeAt, readSvelteClassAt, readSvelteTagAt, renameSvelteTagAt, setSvelteAttributeAt, setSvelteClassAt, setSvelteStyleAt, setSvelteTextAt } from '@srivarsank/adapter-svelte';
@@ -80,16 +80,6 @@ function writeAttribute(writer: TemplateWriter, code: string, line: number, colu
   return code;
 }
 
-/** The shared-element name this edit sets, or null when it does not touch one. Empty clears it. */
-function transitionName(change: Edit['change']): string | null {
-  const values = change.value && typeof change.value === 'object' && !Array.isArray(change.value) ? change.value as Record<string, unknown> : null;
-  if (change.type === 'class' && change.property === 'viewTransitionName') return change.value == null ? '' : String(change.value);
-  if ((change.type === 'style' || change.type === 'multi-class') && values && Object.prototype.hasOwnProperty.call(values, 'viewTransitionName')) {
-    return values.viewTransitionName == null ? '' : String(values.viewTransitionName);
-  }
-  return null;
-}
-
 /** Apply class, style, layout, text, attribute, retag, insert, delete and move edits to a Vue, Svelte, Astro or HTML template. */
 export function transformTemplateBatch(file: string, source: string, edits: Edit[], theme: TailwindTheme): { code: string; removed: Point[]; created: Point[]; remaps: Remap[] } {
   const writer = writerFor(file);
@@ -114,21 +104,15 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
   }
   const before = writer.list(source);
   let code = source;
-  const claims: { start: number; end: number; name: string }[] = [];
-  const originalSpans = writer.spans(source);
-  for (const edit of edits) {
-    const shared = transitionName(edit.change);
-    if (shared === null) continue;
-    const span = originalSpans.find(item => item.line === edit.line && item.column === edit.column);
-    if (!span) continue;
-    const at = claims.findIndex(item => item.start === span.start && item.end === span.end);
-    if (at >= 0) claims.splice(at, 1);
-    claims.push({ start: span.start, end: span.end, name: shared });
-  }
-  for (const claim of claims) assertTransitionClaim(source, claim.start, claim.end, claim.name, claims);
+  for (const edit of edits) checkTransitionName(transitionNameOf(edit.change) ?? '');
+  // The last name each element is given, and its opening tag when that clears it. Read right after its own
+  // edits: the loop runs from the end of the file, so nothing before the element has moved yet.
+  const names: string[] = [];
+  const cleared = new Map<string, string>();
   // Later positions first: an edit never moves a target that is still to come.
   const ordered = [...edits].sort((a, b) => b.line - a.line || b.column - a.column);
-  for (const { line, column, change } of ordered) {
+  for (const { line, column, change: raw } of ordered) {
+    const change = clearNullTransitionName(raw);
     if (!writer.list(code).some(at => at.line === line && at.column === column)) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
     const scoped = mutationVariants(change, [...theme.breakpoints.keys()]).length > 0;
     const clearsName = (values: Record<string, unknown>) => Object.prototype.hasOwnProperty.call(values, 'viewTransitionName') && (values.viewTransitionName == null || values.viewTransitionName === '');
@@ -226,7 +210,14 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
       default:
         throw new Error(`UNSUPPORTED_OPERATION: ${writer.label} templates do not support "${change.type}" edits yet. Edit this in source.`);
     }
+    const name = transitionNameOf(change);
+    if (name !== null) {
+      names.push(name);
+      cleared.delete(line + ':' + column);
+      if (name === '') cleared.set(line + ':' + column, opening());
+    }
   }
+  assertTransitionResult(code, names, cleared.values());
   const after = writer.list(code);
   if (after.length !== before.length) throw new Error('INVALID_OUTPUT: The template structure changed unexpectedly.');
   // Template stamps carry no content hash; a constant keeps remapped references parseable and consistent.

@@ -2,7 +2,7 @@
 
 Glide saves edits to five file types. JSX/TSX has full support. Template files (Vue, Svelte, Astro, HTML) support class, inline style, text, attributes, retag, and insert, delete and move. Group, ungroup, arrange, duplicate, paste and the pasteboard are JSX-only.
 
-A writer **refuses** an edit that it cannot make exactly (`UNSUPPORTED_OPERATION`). In that case, edit the file in source. Template insert, delete and move also refuse an unclosed tag, an element inside an Astro expression, a `textarea` or `title` as a destination, and a move that would leave a loop or slot name unbound.
+A writer **refuses** an edit that it cannot make exactly (`UNSUPPORTED_OPERATION`). In that case, edit the file in source. Template insert, delete and move also refuse an unclosed tag, an element inside an Astro expression, a `textarea` or `title` as a destination, and a move into or out of a loop or slot.
 
 ---
 

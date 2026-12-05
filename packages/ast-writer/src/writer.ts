@@ -11,7 +11,7 @@ import { mutateProp, setAttribute } from './props.js';
 import { layoutStyles } from './layout.js';
 import { readClassExpression, type BindingScope, type ClassPiece, type VariantOption } from './class-expression.js';
 import { spliceChanges } from './splice.js';
-import { assertTransitionClaim, checkTransitionName, mutationVariants, splitClassVariants, defaultTailwindTheme, isColorValue, isFontSizeValue, colorToken,
+import { assertTransitionResult, checkTransitionName, clearNullTransitionName, transitionNameOf, mutationVariants, splitClassVariants, defaultTailwindTheme, isColorValue, isFontSizeValue, colorToken,
   spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, type MutationScope, type TailwindTheme } from '@srivarsank/core';
 
 const tsxParser = {
@@ -651,21 +651,18 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
     }
     return { node: nodes[originalNodes.indexOf(original)], original };
   });
-  const claims: { start: number; end: number; name: string }[] = [];
+  // The last name each element is given; the batch is checked on what it leaves.
+  const named = new Map<t.JSXElement, string>();
   operations.forEach((op, index) => {
-    const values = op.change.value && typeof op.change.value === 'object' && !Array.isArray(op.change.value) ? op.change.value as Record<string, unknown> : null;
-    const raw = op.change.type === 'class' && op.change.property === 'viewTransitionName' ? op.change.value
-      : values && Object.prototype.hasOwnProperty.call(values, 'viewTransitionName') ? values.viewTransitionName : undefined;
-    if (raw === undefined) return;
-    const original = located[index].original;
-    const at = claims.findIndex(item => item.start === original.start && item.end === original.end);
-    if (at >= 0) claims.splice(at, 1);
-    claims.push({ start: original.start!, end: original.end!, name: raw == null ? '' : String(raw) });
+    const name = transitionNameOf(op.change);
+    if (name === null) return;
+    checkTransitionName(name);
+    named.delete(located[index].node);
+    named.set(located[index].node, name);
   });
-  for (const claim of claims) assertTransitionClaim(source, claim.start, claim.end, claim.name, claims);
   operations.forEach((op, index) => {
     const scope = scopes.get(located[index].node);
-    const change = { ...op.change, breakpoint: op.breakpoint ?? op.change.breakpoint,
+    const change = { ...clearNullTransitionName(op.change), breakpoint: op.breakpoint ?? op.change.breakpoint,
       pseudoState: op.pseudoState ?? op.change.pseudoState,
       authoringRepresentation: op.authoringRepresentation ?? op.change.authoringRepresentation };
     const variants = mutationVariants(change, [...theme.breakpoints.keys()]);
@@ -727,6 +724,8 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
     }
   });
   const code = printEdited(source, ast);
+  assertTransitionResult(code, named.values(),
+    [...named].filter(([, name]) => name === '').map(([node]) => recastPrint(node.openingElement).code));
   const survivingNodes = jsxNodes(ast);
   const checked = babelParse(code, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
   const locations: { line: number; column: number; hash: string }[] = [];

@@ -91,7 +91,7 @@ source code is worse than a refusal. The common causes:
 - The text has an expression (`{count}`, `{{ count }}`) or child elements.
 - A condition, or a `cva` definition that other code also uses, would override the new class.
 - A class, style, text or attribute edit targets a component (`<Card>`) in a Vue, Svelte or Astro template. Deleting or moving that component still works. A Vue or Svelte component cannot take an inserted child. An Astro component with a closing tag can.
-- The element has no closing tag, or it sits inside an Astro `{...}` expression. A void or self-closing tag can be deleted. A `textarea` or `title` cannot take a child. A move that would leave a `v-for`, `v-slot`, `{#each}` or snippet name unbound is also refused. The text of the binding stays as written.
+- The element has no closing tag, or it sits inside an Astro `{...}` expression. A void or self-closing tag can be deleted. A `textarea` or `title` cannot take a child. A move into or out of a `v-for`, `v-slot`, `{#each}`, `{#await}` or snippet is also refused. The text of the binding stays as written.
 - The element was added by a script at runtime, so it has no source position.
 
 When the user reports a refusal, read the message, find the cause in the source, and offer the

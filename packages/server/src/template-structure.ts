@@ -1,7 +1,7 @@
 /**
  * Insert, delete and move for Vue, Svelte, Astro and HTML.
- * The element is a source slice. A binding keeps its text. A move that would leave a
- * loop or slot name unbound is refused, because the destination does not bind it.
+ * The element is a source slice. A binding keeps its text. A move in or out of a loop or
+ * slot is refused, because the destination does not bind the same names.
  */
 import { updateClassString } from '@srivarsank/ast-writer';
 import { camelToKebab, type TailwindTheme } from '@srivarsank/core';
@@ -18,16 +18,10 @@ export interface TemplateSpan {
   whole?: boolean;
   /** True when the tag sits inside `{...}` in an Astro template. */
   inExpression?: boolean;
-  /** Names bound by ancestors outside this element. */
-  scope?: string[];
-  /** Identifiers this element's own expressions read. Its own bindings satisfy these. */
-  reads?: string[];
-  /** Reads that only an ancestor can satisfy, such as a v-for source. */
-  outerReads?: string[];
-  /** Names this element binds for its descendants, such as its own v-for or slot. */
-  introduces?: string[];
-  /** Where each ancestor binding was introduced. An offset inside the moved tree still binds. */
-  boundAt?: { name: string; at: number }[];
+  /** Start offsets of the loops, slots and snippets around this element, outermost first. */
+  scopes?: number[];
+  /** True when the element binds names for its children, such as its own v-for or slot. */
+  binds?: boolean;
 }
 
 interface Change {
@@ -173,28 +167,14 @@ function refusePartial(span: TemplateSpan): void {
   if (span.whole === false) throw new Error('UNSUPPORTED_OPERATION: This element has no closing tag, so Glide cannot move or delete it. Close it in source.');
 }
 
-/** A read that an ancestor binds, and that the move would take outside that ancestor. */
-function unbound(spans: TemplateSpan[], moved: TemplateSpan, dest: TemplateSpan): string | null {
-  const tree = spans.filter(span => span.start >= moved.start && span.end <= moved.end);
-  for (const span of tree) {
-    const still = new Set<string>([...(dest.scope ?? []), ...(dest.introduces ?? [])]);
-    for (const owner of tree) {
-      if (owner !== span && owner.start <= span.start && owner.end >= span.end) {
-        for (const name of owner.introduces ?? []) still.add(name);
-      }
-    }
-    for (const binding of span.boundAt ?? []) {
-      if (binding.at >= moved.start && binding.at < moved.end) still.add(binding.name);
-    }
-    const own = new Set(span.introduces ?? []);
-    for (const read of span.reads ?? []) {
-      if ((span.scope ?? []).includes(read) && !still.has(read) && !own.has(read)) return read;
-    }
-    for (const read of span.outerReads ?? []) {
-      if ((span.scope ?? []).includes(read) && !still.has(read)) return read;
-    }
-  }
-  return null;
+/**
+ * A move keeps the loops and slots around the element. Leaving or entering one changes what its
+ * expressions can read and how often it renders, so that is refused without parsing what it reads.
+ */
+function sameScope(moved: TemplateSpan, dest: TemplateSpan): boolean {
+  const around = [...(dest.scopes ?? []), ...(dest.binds ? [dest.start] : [])];
+  const own = moved.scopes ?? [];
+  return around.length === own.length && around.every((at, index) => at === own[index]);
 }
 
 export function applyTemplateStructure(code: string, spans: TemplateSpan[], line: number, column: number, change: Change, theme: TailwindTheme): StructureEdit {
@@ -222,8 +202,7 @@ export function applyTemplateStructure(code: string, spans: TemplateSpan[], line
     refusePartial(target);
     refuseExpression(parent);
     if (!parent.container) throw new Error('UNSUPPORTED_OPERATION: Move into an element that can hold children.');
-    const left = unbound(spans, target, parent);
-    if (left) throw new Error(`UNSUPPORTED_OPERATION: Moving this element would leave "${left}" unbound. Edit it in source.`);
+    if (!sameScope(target, parent)) throw new Error('UNSUPPORTED_OPERATION: Moving this element in or out of a loop or slot changes what it can read. Edit it in source.');
     if (parent.start >= target.start && parent.end <= target.end) throw new Error('INVALID_TARGET: An element cannot move into itself or its descendants.');
     const where = landing(code, spans, parent, change, target);
     if (where.at > target.start && where.at < target.end) throw new Error('INVALID_TARGET: An element cannot move into itself or its descendants.');

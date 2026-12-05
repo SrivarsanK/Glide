@@ -450,7 +450,7 @@ function scanRegex(code: string, open: number): number {
  * Opening tags whose `<` sits inside `{...}`. Element text is not JavaScript, so an apostrophe
  * there is not a string. A brace inside a regex does not extend the expression.
  */
-function expressionStarts(code: string): Set<number> {
+function expressionStarts(code: string, regex: boolean): Set<number> {
   const clean = mask(code);
   const owned = new Set<number>();
   let depth = 0;
@@ -476,7 +476,7 @@ function expressionStarts(code: string): Set<number> {
     if (inJs() && clean.startsWith('/*', i)) { block = true; i++; continue; }
     if (inJs() && clean.startsWith('//', i)) { line = true; i++; continue; }
     if (inJs() && (ch === '"' || ch === "'" || ch === '`')) { quote = ch; continue; }
-    if (inJs() && ch === '/' && regexAllowed) {
+    if (regex && inJs() && ch === '/' && regexAllowed) {
       const end = scanRegex(clean, i);
       if (end >= 0) { i = end; regexAllowed = false; continue; }
     }
@@ -526,7 +526,9 @@ function expressionStarts(code: string): Set<number> {
 
 /** Every element as a source slice, including components. A void or unclosed tag cannot take a drawn child. */
 export function listAstroSpans(code: string, expressions = true): AstroSpan[] {
-  const owned = expressions ? expressionStarts(code) : null;
+  // Whether `/` starts a regex depends on context the scanner cannot see, so an element counts as inside an
+  // expression when either reading says it is. Refusing too much is safe; editing inside JavaScript is not.
+  const owned = expressions ? new Set([...expressionStarts(code, true), ...expressionStarts(code, false)]) : null;
   return tree(code).map(node => {
     const at = position(code, node.start);
     const tag = tryReadTag(code, node.start, true);

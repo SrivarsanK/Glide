@@ -65,51 +65,33 @@ export function transitionNameUses(source: string, name: string): number {
   return source.match(new RegExp(pattern, 'g'))?.length ?? 0;
 }
 
-/** The opening tag, so a name on a child does not count as this element's own. */
-function ownTransitionSource(elementSource: string): string {
-  let quote = '';
-  let braces = 0;
-  for (let i = 0; i < elementSource.length; i++) {
-    const ch = elementSource[i];
-    if (quote) {
-      if (ch === '\\') { i++; continue; }
-      if (ch === quote) quote = '';
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
-    if (ch === '{') { braces++; continue; }
-    if (ch === '}') { braces = Math.max(0, braces - 1); continue; }
-    if (ch === '>' && braces === 0) return elementSource.slice(0, i + 1);
+/** The shared-element name a change sets: a name, '' to clear it, or null when it does not touch one. */
+export function transitionNameOf(change: { type: string; property?: string; value?: unknown }): string | null {
+  const values = change.value && typeof change.value === 'object' && !Array.isArray(change.value) ? change.value as Record<string, unknown> : null;
+  if (change.type === 'class' && change.property === 'viewTransitionName') return change.value == null ? '' : String(change.value);
+  if ((change.type === 'style' || change.type === 'multi-class') && values && Object.prototype.hasOwnProperty.call(values, 'viewTransitionName')) {
+    return values.viewTransitionName == null ? '' : String(values.viewTransitionName);
   }
-  return elementSource;
+  return null;
 }
 
-/** Refuse a name another element on the page already uses. `elementSource` is the element being edited. */
-export function assertTransitionNameFree(source: string, elementSource: string, name: string): void {
-  if (name === '') return;
-  checkTransitionName(name);
-  if (transitionNameUses(source, name) > transitionNameUses(ownTransitionSource(elementSource), name)) {
-    throw new Error(`INVALID_PROP: The name "${name}" is already used on this page.`);
-  }
-}
-
-export interface TransitionClaim { start: number; end: number; name: string }
-
-function ownUses(source: string, start: number, end: number, name: string): number {
-  return transitionNameUses(ownTransitionSource(source.slice(start, end)), name);
+/** The same change with a null name written as '', so a writer clears it instead of writing "null". */
+export function clearNullTransitionName<T extends { type: string; property?: string; value?: unknown }>(change: T): T {
+  if (transitionNameOf(change) !== '') return change;
+  return change.type === 'class' ? { ...change, value: '' } : { ...change, value: { ...(change.value as object), viewTransitionName: '' } };
 }
 
 /**
- * Refuse a name another element still uses after this batch. `prior` is the final name of
- * every edited element, one entry each: the last edit wins, and an empty name releases it.
+ * Check what a batch leaves, not each step: every name it set appears once on the page, and every
+ * element it cleared has no name left in its opening tag (a spread or template literal can keep one).
  */
-export function assertTransitionClaim(source: string, start: number, end: number, name: string, prior: TransitionClaim[]): void {
-  if (name === '') return;
-  checkTransitionName(name);
-  let extra = transitionNameUses(source, name) - ownUses(source, start, end, name);
-  for (const claim of prior) {
-    if (claim.start === start && claim.end === end) continue;
-    extra += (claim.name === name ? 1 : 0) - ownUses(source, claim.start, claim.end, name);
+export function assertTransitionResult(code: string, names: Iterable<string>, clearedTags: Iterable<string>): void {
+  for (const name of new Set(names)) {
+    if (name && transitionNameUses(code, name) > 1) throw new Error(`INVALID_PROP: The name "${name}" is already used on this page.`);
   }
-  if (extra > 0) throw new Error(`INVALID_PROP: The name "${name}" is already used on this page.`);
+  for (const tag of clearedTags) {
+    if (/view-transition-name|viewTransitionName/.test(tag)) {
+      throw new Error('UNSUPPORTED_OPERATION: Glide cannot clear this shared name, because an expression sets it. Edit it in source.');
+    }
+  }
 }

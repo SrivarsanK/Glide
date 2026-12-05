@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { assertTransitionNameFree, checkTransitionName, ensureViewTransition, findMainStylesheet, transitionNameUses } from '../../packages/core/src/view-transition.js';
+import { checkTransitionName, ensureViewTransition, findMainStylesheet, transitionNameUses } from '../../packages/core/src/view-transition.js';
 import { defaultTailwindTheme } from '../../packages/core/src/tailwind-tokens.js';
 import { checkAttributeValue } from '../../packages/ast-writer/src/props.js';
 import { transformJSXBatch } from '../../packages/ast-writer/src/writer.js';
@@ -66,7 +66,6 @@ test('a shared name is unique on the page, and data-transition is only "none"', 
   expect(() => transformTemplateBatch('index.html', html, [{ ...at('<p'), change: { type: 'style', value: { viewTransitionName: 'hero' } } }], defaultTailwindTheme())).toThrow(/already used/);
   const same = transformTemplateBatch('index.html', html, [{ ...at('<div'), change: { type: 'class', property: 'viewTransitionName', value: 'hero', authoringRepresentation: 'tailwind' } }], defaultTailwindTheme());
   expect(same.code).toContain('[view-transition-name:hero]');
-  expect(() => assertTransitionNameFree(html, '', 'hero')).toThrow(/already used/);
 
   const jsx = 'export const App = () => <main><div style={{ viewTransitionName: "hero" }} /><span /></main>;';
   const spanLine = jsx.split('\n').length;
@@ -166,4 +165,35 @@ test('a dissolving page link writes the stylesheet, and undo restores both files
     expectedDigest: contentDigest(fs.readFileSync(path.join(root, 'index.html'), 'utf8')),
   }]);
   expect(bare.error).toContain('stylesheet');
+});
+
+test('names are checked on what the whole batch leaves', () => {
+  const theme = defaultTailwindTheme();
+  const at = (source: string, needle: string) => {
+    const index = source.indexOf(needle);
+    const line = source.slice(0, index).split('\n').length;
+    return { line, column: source.split('\n')[line - 1].indexOf(needle) + 1 };
+  };
+  const pair = 'const A = () => <main><h1>T</h1><p>x</p></main>;';
+  expect(() => transformJSXBatch(pair, [
+    { ...at(pair, '<h1'), change: { type: 'style', value: { viewTransitionName: 'hero' } } },
+    { ...at(pair, '<h1'), change: { type: 'class', property: 'viewTransitionName', value: 'other', authoringRepresentation: 'tailwind' } },
+    { ...at(pair, '<p'), change: { type: 'style', value: { viewTransitionName: 'hero' } } },
+  ])).toThrow(/already used/);
+
+  const named = 'const A = () => <h1 className="card [view-transition-name:hero]">T</h1>;';
+  const cleared = transformJSXBatch(named, [{ ...at(named, '<h1'), change: { type: 'class', property: 'viewTransitionName', value: null, authoringRepresentation: 'tailwind' } }]).code;
+  expect(cleared).not.toContain('view-transition-name');
+
+  const spread = 'const tone = "red"; const A = () => <h1 style={{ ...{ viewTransitionName: "hero" }, color: tone }}>T</h1>;';
+  expect(() => transformJSXBatch(spread, [{ ...at(spread, '<h1'), change: { type: 'class', property: 'viewTransitionName', value: '', authoringRepresentation: 'tailwind' } }])).toThrow(/cannot clear/);
+  const literal = 'const A = () => <h1 className={`card [view-transition-name:hero]`}>T</h1>;';
+  expect(() => transformJSXBatch(literal, [{ ...at(literal, '<h1'), change: { type: 'style', value: { viewTransitionName: '' } } }])).toThrow(/cannot clear/);
+
+  const html = '<main>\n<div></div>\n<p></p>\n</main>\n';
+  expect(() => transformTemplateBatch('index.html', html, [
+    { ...at(html, '<div'), change: { type: 'style', value: { viewTransitionName: 'hero' } } },
+    { ...at(html, '<div'), change: { type: 'class', property: 'viewTransitionName', value: 'card', pseudoState: 'hover', authoringRepresentation: 'tailwind' } },
+    { ...at(html, '<p'), change: { type: 'style', value: { viewTransitionName: 'hero' } } },
+  ], theme)).toThrow(/already used/);
 });

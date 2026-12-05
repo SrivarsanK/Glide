@@ -167,113 +167,35 @@ export interface SvelteSpan {
   end: number;
   innerEnd: number;
   container: boolean;
-  scope: string[];
-  reads: string[];
-  introduces: string[];
-  boundAt: { name: string; at: number }[];
+  /** Start offsets of the each, await, snippet and let: scopes around this element, outermost first. */
+  scopes: number[];
+  /** True when the element binds names for its children with a let: directive. */
+  binds: boolean;
 }
 
 const TEXT_ONLY = new Set(['textarea', 'title']);
-const KEYWORDS = new Set(['true', 'false', 'null', 'undefined', 'in', 'of', 'typeof', 'void', 'instanceof', 'new', 'return']);
-
-function patternNames(node: any, code: string): string[] {
-  if (!node) return [];
-  if (typeof node === 'string') return node ? [node] : [];
-  if (node.type === 'Identifier' && node.name) return [node.name];
-  if (node.type === 'RestElement') return patternNames(node.argument, code);
-  if (node.type === 'AssignmentPattern') return patternNames(node.left, code);
-  if (node.type === 'ObjectPattern') return (node.properties || []).flatMap((prop: any) => patternNames(prop.type === 'RestElement' ? prop : prop.value, code));
-  if (node.type === 'ArrayPattern') return (node.elements || []).flatMap((el: any) => patternNames(el, code));
-  if (typeof node.start === 'number' && typeof node.end === 'number') {
-    const names: string[] = [];
-    const slice = code.slice(node.start, node.end);
-    for (const match of slice.matchAll(/(?<![\w$.])[A-Za-z_$][\w$]*/g)) names.push(match[0]);
-    return names.filter(name => !KEYWORDS.has(name));
-  }
-  return [];
-}
-
-function readNames(expr: any): string[] {
-  const names: string[] = [];
-  const walk = (node: any) => {
-    if (!node || typeof node !== 'object') return;
-    if (Array.isArray(node)) { node.forEach(walk); return; }
-    if (node.type === 'Identifier') { if (node.name && !KEYWORDS.has(node.name)) names.push(node.name); return; }
-    if (node.type === 'MemberExpression') { walk(node.object); if (node.computed) walk(node.property); return; }
-    if (node.type === 'ChainExpression') { walk(node.expression); return; }
-    if (node.type === 'Property' || node.type === 'ObjectProperty') { if (node.computed) walk(node.key); walk(node.value); return; }
-    if (node.type === 'Literal' || node.type === 'TemplateElement') return;
-    for (const value of Object.values(node)) walk(value);
-  };
-  walk(expr);
-  return names;
-}
-
-/** Expressions in this element's attributes and in control blocks that are not inside a child element. */
-function svelteReads(node: any): string[] {
-  const names: string[] = [];
-  for (const attr of node.attributes || []) {
-    if (attr.type === 'LetDirective') continue;
-    const parts = Array.isArray(attr.value) ? attr.value : attr.value && attr.value !== true ? [attr.value] : [];
-    for (const part of parts) if (part?.expression) names.push(...readNames(part.expression));
-    if (attr.expression) names.push(...readNames(attr.expression));
-  }
-  const blocks = (child: any) => {
-    if (!child || typeof child !== 'object') return;
-    if (Array.isArray(child)) { child.forEach(blocks); return; }
-    if (child.type === 'Fragment') { blocks(child.nodes); return; }
-    if (child.type === 'IfBlock') { names.push(...readNames(child.test)); blocks(child.consequent); blocks(child.alternate); return; }
-    if (child.type === 'EachBlock') {
-      names.push(...readNames(child.expression));
-      if (child.key) names.push(...readNames(child.key));
-      blocks(child.body);
-      blocks(child.fallback);
-      return;
-    }
-    if (child.type === 'AwaitBlock') { names.push(...readNames(child.expression)); blocks(child.pending); blocks(child.then); blocks(child.catch); return; }
-    if (child.type === 'KeyBlock') { names.push(...readNames(child.expression)); blocks(child.fragment); return; }
-    if (child.type === 'ExpressionTag' || child.type === 'HtmlTag' || child.type === 'RenderTag') names.push(...readNames(child.expression));
-  };
-  blocks(node.fragment);
-  return [...new Set(names)];
-}
-
-function letNames(node: any, code: string): string[] {
-  const names: string[] = [];
-  for (const attr of node.attributes || []) {
-    if (attr.type !== 'LetDirective') continue;
-    names.push(...(attr.expression ? patternNames(attr.expression, code) : attr.name ? [attr.name] : []));
-  }
-  return [...new Set(names)];
-}
-
 /** Every element and component as a source slice. Only an HTML element with a closing tag can take a drawn child. */
 export function listSvelteSpans(code: string): SvelteSpan[] {
   let root: any;
   try { root = parseSvelte(code); }
   catch { throw new Error('UNSUPPORTED_OPERATION: A valid Svelte component is required.'); }
   const result: SvelteSpan[] = [];
-  const walk = (node: any, bound: { name: string; at: number }[]) => {
+  const walk = (node: any, scopes: number[]) => {
     if (!node || typeof node !== 'object') return;
-    if (Array.isArray(node)) { node.forEach(item => walk(item, bound)); return; }
+    if (Array.isArray(node)) { node.forEach(item => walk(item, scopes)); return; }
     if (node.type === 'EachBlock') {
-      const names = [...patternNames(node.context, code), ...(typeof node.index === 'string' && node.index ? [node.index] : [])];
-      const next = [...bound, ...names.map(name => ({ name, at: node.start as number }))];
-      walk(node.body, next);
-      if (node.fallback) walk(node.fallback, bound);
+      walk(node.body, [...scopes, node.start]);
+      if (node.fallback) walk(node.fallback, scopes);
       return;
     }
     if (node.type === 'AwaitBlock') {
-      const at = node.start as number;
-      if (node.pending) walk(node.pending, bound);
-      if (node.then) walk(node.then, [...bound, ...patternNames(node.value, code).map(name => ({ name, at }))]);
-      if (node.catch) walk(node.catch, [...bound, ...patternNames(node.error, code).map(name => ({ name, at }))]);
+      if (node.pending) walk(node.pending, scopes);
+      if (node.then) walk(node.then, [...scopes, node.start]);
+      if (node.catch) walk(node.catch, [...scopes, node.start]);
       return;
     }
     if (node.type === 'SnippetBlock') {
-      const at = node.start as number;
-      const names = (node.parameters || []).flatMap((param: any) => patternNames(param, code));
-      walk(node.body, [...bound, ...names.map((name: string) => ({ name, at }))]);
+      walk(node.body, [...scopes, node.start]);
       return;
     }
     if (node.type === 'RegularElement' || node.type === 'Component' || node.type === 'TitleElement') {
@@ -282,16 +204,14 @@ export function listSvelteSpans(code: string): SvelteSpan[] {
       const selfClosing = code.slice(node.end - 2, node.end) === '/>';
       const textOnly = TEXT_ONLY.has(name.toLowerCase());
       const container = node.type === 'RegularElement' && !VOID.has(name.toLowerCase()) && !selfClosing && !textOnly && code.slice(node.start, node.end).endsWith(closing);
-      const introduces = letNames(node, code);
+      const binds = (node.attributes || []).some((attr: any) => attr.type === 'LetDirective');
       result.push({
-        line: at.line, column: at.column, start: node.start, end: node.end, innerEnd: container ? node.end - closing.length : node.end, container,
-        scope: bound.map(item => item.name), reads: svelteReads(node), introduces, boundAt: bound,
+        line: at.line, column: at.column, start: node.start, end: node.end, innerEnd: container ? node.end - closing.length : node.end, container, scopes, binds,
       });
-      const next = introduces.length ? [...bound, ...introduces.map(item => ({ name: item, at: node.start as number }))] : bound;
-      if (node.fragment) walk(node.fragment, next);
+      if (node.fragment) walk(node.fragment, binds ? [...scopes, node.start] : scopes);
       return;
     }
-    for (const child of Object.values(node)) walk(child, bound);
+    for (const child of Object.values(node)) walk(child, scopes);
   };
   walk(root.fragment, []);
   return result.sort((a, b) => a.start - b.start);
