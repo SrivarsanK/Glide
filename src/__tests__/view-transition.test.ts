@@ -231,3 +231,11 @@ test('a > inside a quoted attribute does not end the opening tag', () => {
   expect(transitionNameUses('<h1 title="a > b" className="[view-transition-name:hero]" style={{ viewTransitionName: "hero" }}>T</h1>', 'hero')).toBe(1);
   expect(transitionNameUses('<h1 className="[view-transition-name:hero]">T</h1><p style={{ viewTransitionName: "hero" }}>x</p>', 'hero')).toBe(2);
 });
+
+test('an unquoted unrelated attribute does not block a clear', () => {
+  const html = '<main>\n<div title=view-transition-name class="card [view-transition-name:hero]"></div>\n</main>\n';
+  const code = transformTemplateBatch('index.html', html, [{ line: 2, column: 1,
+    change: { type: 'class', property: 'viewTransitionName', value: '', authoringRepresentation: 'tailwind' } }], defaultTailwindTheme()).code;
+  expect(code).not.toContain('[view-transition-name:hero]');
+  expect(code).not.toContain('style=');
+});
