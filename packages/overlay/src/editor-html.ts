@@ -3215,6 +3215,15 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             selectOnRender = null;
           }
 
+          /**
+           * Waits until the page shows the last save, so its stamps need no translating. The page can render
+           * before the editor hears of it, and a translated reference would then read another element.
+           * shortcut: gives up after 1.5 s and translates, for a page that never re-renders the save.
+           */
+          async function renderSettled() {
+            for (let waited = 0; pendingStampRemaps.length && waited < 1500; waited += 50) await new Promise(done => setTimeout(done, 50));
+          }
+
           /** Stores a file's digest under this spelling, canonical Windows drive casing, and every alias. */
           function setFileDigest(file, digest) {
             const key = normalizePathSlash(file);
@@ -8048,7 +8057,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
 
           async function answerAgent(message) {
-            // Until the page re-renders a save, its stamps still hold the old coordinates.
+            await renderSettled();
+            // A page that never re-rendered a save still holds the old coordinates.
             const live = id => typeof id === 'string' && pendingStampRemaps.length ? sourceMapping.unmap(id, pendingStampRemaps, currentFile) : id;
             try {
               if (message.query === 'inspect') {

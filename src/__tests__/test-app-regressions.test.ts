@@ -135,6 +135,21 @@ describe('editor', () => {
     expect(select('src/App.tsx:3:44')).toBe(44);
   });
 
+  test('an agent query waits for the page to show a pending save, so it reads the saved element', async () => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'selectOnRender', 'renderSettled',
+      'replyAgent', 'answerAgent', ...saved]);
+    vm.runInContext(`var asked = []; var frameAsk = async (query, payload) => { asked.push(payload.source); return { source: payload.source }; };`, context);
+    vm.runInContext(`applyTransactionMappings(${moved([[40, 42]])})`, context);
+    const answered = vm.runInContext(`answerAgent({ id: 1, query: 'inspect', payload: { source: 'src/App.tsx:3:42' } })`, context);
+    await wait(120);
+    // The page may already show the save before the editor hears of it, so nothing is asked yet.
+    expect(vm.runInContext('asked', context)).toEqual([]);
+    vm.runInContext('pageRendered()', context);
+    await answered;
+    expect(vm.runInContext('asked', context)).toEqual(['src/App.tsx:3:42']);
+    expect(vm.runInContext('sent', context).at(-1)).toMatchObject({ type: 'agent-query-result', id: 1, result: { source: 'src/App.tsx:3:42' } });
+  });
+
   test('a duplicate is selected once the page shows it', () => {
     const context = editor(['pageRendered', 'pendingStampRemaps', 'selectOnRender']);
     vm.runInContext(`var posted = [];
