@@ -197,3 +197,22 @@ test('names are checked on what the whole batch leaves', () => {
     { ...at(html, '<p'), change: { type: 'style', value: { viewTransitionName: 'hero' } } },
   ], theme)).toThrow(/already used/);
 });
+
+test('one element counts once, and unrelated attributes do not block a clear', () => {
+  const at = (source: string, needle: string) => {
+    const index = source.indexOf(needle);
+    const line = source.slice(0, index).split('\n').length;
+    return { line, column: source.split('\n')[line - 1].indexOf(needle) + 1 };
+  };
+  const both = 'const A = () => <h1 className="[view-transition-name:hero]">T</h1>;';
+  expect(transformJSXBatch(both, [{ ...at(both, '<h1'), change: { type: 'style', value: { viewTransitionName: 'hero' } } }]).code).toMatch(/viewTransitionName/);
+
+  const titled = 'const A = () => <h1 title="view-transition-name docs" className="card [view-transition-name:hero]">T</h1>;';
+  const cleared = transformJSXBatch(titled, [{ ...at(titled, '<h1'), change: { type: 'class', property: 'viewTransitionName', value: '', authoringRepresentation: 'tailwind' } }]).code;
+  expect(cleared).not.toContain('[view-transition-name:hero]');
+
+  const html = '<main>\n<div title="viewTransitionName" class="card [view-transition-name:hero]"></div>\n</main>\n';
+  const template = transformTemplateBatch('index.html', html, [{ ...at(html, '<div'), change: { type: 'class', property: 'viewTransitionName', value: '', authoringRepresentation: 'tailwind' } }], defaultTailwindTheme()).code;
+  expect(template).not.toContain('[view-transition-name:hero]');
+  expect(template).not.toContain('style=');
+});

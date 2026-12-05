@@ -191,7 +191,8 @@ export function listSvelteSpans(code: string): SvelteSpan[] {
     if (node.type === 'AwaitBlock') {
       if (node.pending) walk(node.pending, scopes);
       if (node.then) walk(node.then, [...scopes, node.start]);
-      if (node.catch) walk(node.catch, [...scopes, node.start]);
+      // Negative, so the catch branch never shares an identity with the then branch or another block.
+      if (node.catch) walk(node.catch, [...scopes, -1 - node.start]);
       return;
     }
     if (node.type === 'SnippetBlock') {

@@ -155,3 +155,17 @@ test('an Astro element after a division is still inside its expression', () => {
   const code = '<main>{metrics.of/2 && <span>Hi</span>}</main>\n';
   expect(() => transformTemplateBatch('Page.astro', code, [{ ...at(code, '<span'), change: { type: 'delete' } }], theme)).toThrow(/inside an expression/);
 });
+
+test('a move keeps its await branch, and the loops around the sibling it lands next to', () => {
+  const branches = '{#await promise then value}<p>{value}</p>{:catch error}<section></section>{/await}\n';
+  expect(() => move('App.svelte', branches, '<p>', '<section')).toThrow(/loop or slot/);
+  const into = (code: string, needle: string, parent: string, sibling: string) => {
+    const from = at(code, needle), to = at(code, parent), next = at(code, sibling);
+    return transformTemplateBatch('App.svelte', code, [{ ...from, change: { type: 'reorder', parentId: `App.svelte:${to.line}:${to.column}`,
+      siblingId: `App.svelte:${next.line}:${next.column}`, position: 'before' } }], theme);
+  };
+  const loop = '<main><b>x</b>{#each items as item}<i>{item}</i>{/each}</main>\n';
+  expect(() => into(loop, '<b>', '<main>', '<i>')).toThrow(/loop or slot/);
+  const rows = '<ul>{#each items as item}<li>a</li><li>b</li>{/each}</ul>\n';
+  expect(into(rows, '<li>b', '<ul>', '<li>a').code).toMatch(/<li>b<\/li>\s*<li>a<\/li>/);
+});

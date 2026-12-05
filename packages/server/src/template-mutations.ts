@@ -1,5 +1,5 @@
 import { checkAttributeValue, checkRetag, layoutStyles, RETAG_TARGETS, templateAttributeName, updateClassString, type JSXMutation, type RetagSurroundings } from '@srivarsank/ast-writer';
-import { assertTransitionResult, checkTransitionName, clearNullTransitionName, mutationVariants, transitionNameOf, type TailwindTheme } from '@srivarsank/core';
+import { assertTransitionResult, checkTransitionName, clearNullTransitionName, mutationVariants, nameSetters, transitionNameOf, type TailwindTheme } from '@srivarsank/core';
 import { acceptVue, listVueElements, listVueSpans, readVueAttribute, readVueClass, readVueTag, renameVueTag, updateVueSFCAttribute, updateVueSFCClass, updateVueSFCStyle, updateVueSFCText } from '@srivarsank/adapter-vue';
 import { assertAstroTemplate, listAstroElements, listAstroSpans, readAstroAttributeAt, readAstroClassAt, readAstroTagAt, renameAstroTagAt, setAstroAttributeAt, setAstroClassAt, setAstroStyleAt, setAstroTextAt } from '@srivarsank/adapter-astro';
 import { acceptSvelte, listSvelteElements, listSvelteSpans, readSvelteAttributeAt, readSvelteClassAt, readSvelteTagAt, renameSvelteTagAt, setSvelteAttributeAt, setSvelteClassAt, setSvelteStyleAt, setSvelteTextAt } from '@srivarsank/adapter-svelte';
@@ -137,7 +137,7 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
       }
       if (classes !== current) code = writer.setClass(code, line, column, classes);
       // A class clear must also drop an inline name. Do not add style="" when there was none.
-      if (clearsName(values) && /view-transition-name\s*:|viewTransitionName/.test(opening())) {
+      if (clearsName(values) && /view-transition-name\s*:|viewTransitionName/.test(nameSetters(opening()))) {
         code = writer.setStyle(code, line, column, { viewTransitionName: '' });
       }
     };

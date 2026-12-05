@@ -62,7 +62,27 @@ export function checkTransitionName(name: string): void {
 export function transitionNameUses(source: string, name: string): number {
   const token = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = `\\[view-transition-name:${token}\\]|view-transition-name\\s*:\\s*${token}(?![\\w-])|(?:viewTransitionName|['"]viewTransitionName['"])\\s*:\\s*['"]${token}['"]`;
-  return source.match(new RegExp(pattern, 'g'))?.length ?? 0;
+  // A class and an inline style on one opening tag name one element.
+  const owners = new Set<number>();
+  let count = 0;
+  for (const match of source.matchAll(new RegExp(pattern, 'g'))) {
+    const open = source.lastIndexOf('<', match.index);
+    if (open >= 0 && !source.slice(open, match.index).includes('>')) {
+      if (owners.has(open)) continue;
+      owners.add(open);
+    }
+    count++;
+  }
+  return count;
+}
+
+/**
+ * An opening tag without its quoted attributes that cannot set a shared name (title, alt, data-*, ...).
+ * shortcut: an expression-valued attribute stays, so its text can still refuse a clear; that only over-refuses.
+ */
+export function nameSetters(tag: string): string {
+  return tag.replace(/\s([^\s=/>{}]+)\s*=\s*("[^"]*"|'[^']*')/g, (all, name: string) =>
+    /^(?:(?:v-bind)?:)?(?:class|className|style)$|^style:|^class:list$/.test(name) ? all : ' ');
 }
 
 /** The shared-element name a change sets: a name, '' to clear it, or null when it does not touch one. */
@@ -90,7 +110,7 @@ export function assertTransitionResult(code: string, names: Iterable<string>, cl
     if (name && transitionNameUses(code, name) > 1) throw new Error(`INVALID_PROP: The name "${name}" is already used on this page.`);
   }
   for (const tag of clearedTags) {
-    if (/view-transition-name|viewTransitionName/.test(tag)) {
+    if (/view-transition-name|viewTransitionName/.test(nameSetters(tag))) {
       throw new Error('UNSUPPORTED_OPERATION: Glide cannot clear this shared name, because an expression sets it. Edit it in source.');
     }
   }

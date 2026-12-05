@@ -127,10 +127,10 @@ function childIndent(code: string, parent: TemplateSpan, spans: TemplateSpan[], 
 }
 
 /** Where a sibling insert or a move lands, and the indent the new line uses. */
-function landing(code: string, spans: TemplateSpan[], parent: TemplateSpan, change: Change, source?: TemplateSpan): { at: number; indent: string } {
+function landing(code: string, spans: TemplateSpan[], parent: TemplateSpan, change: Change, source?: TemplateSpan): { at: number; indent: string; scopes: number[] } {
   const indent = childIndent(code, parent, spans, source);
   const siblingPoint = point(change.siblingId);
-  if (!siblingPoint) return { at: parent.innerEnd, indent };
+  if (!siblingPoint) return { at: parent.innerEnd, indent, scopes: [...(parent.scopes ?? []), ...(parent.binds ? [parent.start] : [])] };
   const sibling = at(spans, siblingPoint.line, siblingPoint.column);
   if (!sibling || sibling === source || parentOf(spans, sibling) !== parent) {
     throw new Error('INVALID_TARGET: The sibling must be a direct child of the destination.');
@@ -139,10 +139,10 @@ function landing(code: string, spans: TemplateSpan[], parent: TemplateSpan, chan
     let end = sibling.end;
     if (code[end] === '\r') end++;
     if (code[end] === '\n') end++;
-    return { at: end, indent };
+    return { at: end, indent, scopes: sibling.scopes ?? [] };
   }
   if (change.position !== undefined && change.position !== 'before') throw new Error('INVALID_OPERATION: Invalid sibling position.');
-  return { at: sibling.start, indent };
+  return { at: sibling.start, indent, scopes: sibling.scopes ?? [] };
 }
 
 export interface StructureEdit {
@@ -170,10 +170,9 @@ function refusePartial(span: TemplateSpan): void {
 /**
  * A move keeps the loops and slots around the element. Leaving or entering one changes what its
  * expressions can read and how often it renders, so that is refused without parsing what it reads.
+ * A sibling can sit in a block inside the parent, so the landing spot's scopes decide.
  */
-function sameScope(moved: TemplateSpan, dest: TemplateSpan): boolean {
-  const around = [...(dest.scopes ?? []), ...(dest.binds ? [dest.start] : [])];
-  const own = moved.scopes ?? [];
+function sameScope(own: number[] = [], around: number[]): boolean {
   return around.length === own.length && around.every((at, index) => at === own[index]);
 }
 
@@ -202,9 +201,9 @@ export function applyTemplateStructure(code: string, spans: TemplateSpan[], line
     refusePartial(target);
     refuseExpression(parent);
     if (!parent.container) throw new Error('UNSUPPORTED_OPERATION: Move into an element that can hold children.');
-    if (!sameScope(target, parent)) throw new Error('UNSUPPORTED_OPERATION: Moving this element in or out of a loop or slot changes what it can read. Edit it in source.');
     if (parent.start >= target.start && parent.end <= target.end) throw new Error('INVALID_TARGET: An element cannot move into itself or its descendants.');
     const where = landing(code, spans, parent, change, target);
+    if (!sameScope(target.scopes, where.scopes)) throw new Error('UNSUPPORTED_OPERATION: Moving this element in or out of a loop or slot changes what it can read. Edit it in source.');
     if (where.at > target.start && where.at < target.end) throw new Error('INVALID_TARGET: An element cannot move into itself or its descendants.');
     const markup = code.slice(target.start, target.end);
     const cut = remove(code, target);
