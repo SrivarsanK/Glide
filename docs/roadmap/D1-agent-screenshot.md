@@ -1,6 +1,6 @@
 # D1: Screenshot and inspect tools for agents
 
-Status: **todo** · Size: S–M · Depends on: C1, C5 · Branch: `feat/d1-agent-screenshot`
+Status: **in review** · Size: S–M · Depends on: C1, C5 · Branch: `feat/d1-agent-screenshot`
 
 ## Goal
 
@@ -38,12 +38,12 @@ Onlook's agent does this with `capture_frame` and `read_frame` after every chang
 
 ## Steps
 
-- [ ] D1a: image content in `mcp.ts`, and the two tool definitions in `mcp-tools.ts` (the CLI's static
+- [x] D1a: image content in `mcp.ts`, and the two tool definitions in `mcp-tools.ts` (the CLI's static
   tool list picks them up)
-- [ ] D1b: move the export rendering into a module, and reuse it in `triggerExport()`
-- [ ] D1c: `capture_screenshot` through `agent-query`, with the size cap
-- [ ] D1d: `inspect_element`
-- [ ] D1e: `skills/glide/SKILL.md`: after a visual edit, capture the element and check it
+- [x] D1b: move the export rendering into a module, and reuse it in `triggerExport()`
+- [x] D1c: `capture_screenshot` through `agent-query`, with the size cap
+- [x] D1d: `inspect_element`
+- [x] D1e: `skills/glide/SKILL.md`: after a visual edit, capture the element and check it
 
 ## Tests
 

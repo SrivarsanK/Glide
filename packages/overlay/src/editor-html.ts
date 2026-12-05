@@ -1,4 +1,4 @@
-import { GlideConfig, DEFAULT_CONFIG, trustedWindowMessage, createFrameQueries } from '@srivarsank/core';
+import { GlideConfig, DEFAULT_CONFIG, trustedWindowMessage, createFrameQueries, fitScreenshot, exportMarkup, drawExport } from '@srivarsank/core';
 import { createSourceMapping } from './source-mapping.js';
 import { createMutationTransport } from './mutation-transport.js';
 import { createSourceProps } from './source-props.js';
@@ -2535,6 +2535,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   return;
                 }
                 if (message.type === 'agent-query') {
+                  if (message.query === 'screenshot' || message.query === 'inspect') { answerAgent(message); return; }
                   // An agent asks over MCP what the user is pointing at.
                   const keys = ['display', 'flexDirection', 'gap', 'width', 'height', 'padding', 'margin', 'color', 'backgroundColor',
                     'fontSize', 'fontWeight', 'fontFamily', 'lineHeight', 'borderRadius', 'opacity'];
@@ -8017,6 +8018,41 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (menu) menu.style.display = 'none';
           }
 
+          ${fitScreenshot.toString()}
+          ${exportMarkup.toString()}
+          ${drawExport.toString()}
+
+          function replyAgent(id, result) {
+            if (!socket || socket.readyState !== WebSocket.OPEN) return;
+            socket.send(JSON.stringify({ type: 'agent-query-result', id: id, result: result }));
+          }
+
+          async function answerAgent(message) {
+            // Until the page re-renders a save, its stamps still hold the old coordinates.
+            const live = id => typeof id === 'string' && pendingStampRemaps.length ? sourceMapping.unmap(id, pendingStampRemaps, currentFile) : id;
+            try {
+              if (message.query === 'inspect') {
+                const found = await frameAsk('inspect', { source: live(message.payload && message.payload.source) });
+                // Reply with the saved identity, which the page will use after it re-renders.
+                if (found && found.source && pendingStampRemaps.length) found.source = sourceMapping.remap(found.source, pendingStampRemaps, currentFile);
+                replyAgent(message.id, found || { error: 'INVALID_TARGET: No element on the page has that source.' });
+                return;
+              }
+              const source = message.payload && typeof message.payload.source === 'string' ? message.payload.source : undefined;
+              const data = await frameAsk('export', source ? { source: live(source), strict: true } : {});
+              if (!data) {
+                replyAgent(message.id, { error: source ? 'INVALID_TARGET: No element on the page has that source.' : 'The preview is not loaded.' });
+                return;
+              }
+              const drawn = await drawExport(data, message.payload && message.payload.scale, 'PNG', document);
+              const comma = drawn.dataUrl.indexOf(',');
+              replyAgent(message.id, { image: drawn.dataUrl.slice(comma + 1), mimeType: drawn.mime, file: source || null,
+                label: data.label, width: drawn.width, height: drawn.height });
+            } catch (err) {
+              replyAgent(message.id, { error: err && err.message ? err.message : 'The capture failed.' });
+            }
+          }
+
           async function triggerExport(formatOverride, scaleOverride) {
             const menu = document.getElementById('glide-context-menu');
             if (menu) menu.style.display = 'none';
@@ -8046,69 +8082,22 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               return;
             }
             const label = data.label;
-            const width = data.width;
-            const height = data.height;
             showToast('info', 'Exporting ' + label + ' as ' + format + ' (' + scale + 'x)...');
 
             try {
-              if (format === 'SVG' && data.svg) {
-                const blob = new Blob([data.svg], { type: 'image/svg+xml;charset=utf-8' });
-                downloadExportBlob(blob, 'glide-' + label + '-' + Date.now() + '.svg');
-                showToast('success', '\u2713 Exported ' + label + ' as SVG');
-                return;
-              }
-
-              let bg = 'transparent';
-              if (data.background && data.background !== 'rgba(0, 0, 0, 0)' && data.background !== 'transparent') bg = data.background;
-              else if (format === 'JPG') bg = '#ffffff';
-
-              const svgXml = data.svg || ('<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '">' +
-                '<style><![CDATA[' + data.css + ']]></style>' +
-                '<foreignObject width="100%" height="100%">' +
-                '<div xmlns="http://www.w3.org/1999/xhtml" style="width:100%;height:100%;box-sizing:border-box;background:' + bg + ';overflow:hidden;margin:0;padding:0;">' +
-                data.html +
-                '</div></foreignObject></svg>');
-
               if (format === 'SVG') {
-                const blob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
+                const blob = new Blob([exportMarkup(data, format)], { type: 'image/svg+xml;charset=utf-8' });
                 downloadExportBlob(blob, 'glide-' + label + '-' + Date.now() + '.svg');
                 showToast('success', '\u2713 Exported ' + label + ' as SVG');
                 return;
               }
-
-              // Chromium taints a canvas that draws a foreignObject SVG from a blob URL, but not from a data URL.
-              const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgXml);
-              const img = new Image();
-              img.onload = () => {
-                try {
-                  const canvas = document.createElement('canvas');
-                  canvas.width = width * scale;
-                  canvas.height = height * scale;
-                  const ctx = canvas.getContext('2d');
-                  if (format === 'JPG') {
-                    ctx.fillStyle = '#ffffff';
-                    ctx.fillRect(0, 0, canvas.width, canvas.height);
-                  }
-                  ctx.scale(scale, scale);
-                  ctx.drawImage(img, 0, 0);
-
-                  const mime = format === 'JPG' ? 'image/jpeg' : 'image/png';
-                  canvas.toBlob((b) => {
-                    if (b) {
-                      downloadExportBlob(b, 'glide-' + label + '-' + scale + 'x-' + Date.now() + '.' + format.toLowerCase());
-                      showToast('success', '\u2713 Exported ' + label + ' as ' + format + ' (' + scale + 'x)');
-                    } else {
-                      showToast('error', 'Failed to generate image blob');
-                    }
-                  }, mime, 0.95);
-                } catch (err) {
-                  showToast('error', 'Canvas rasterize error: ' + err.message);
-                }
-              };
-              img.onerror = () => {
-                showToast('error', 'Export rendering error: browser security or asset restriction');
-              };
-              img.src = url;
+              const drawn = await drawExport(data, scale, format, document, false);
+              const comma = drawn.dataUrl.indexOf(',');
+              const raw = atob(drawn.dataUrl.slice(comma + 1));
+              const bytes = new Uint8Array(raw.length);
+              for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+              downloadExportBlob(new Blob([bytes], { type: drawn.mime }), 'glide-' + label + '-' + scale + 'x-' + Date.now() + '.' + format.toLowerCase());
+              showToast('success', '\u2713 Exported ' + label + ' as ' + format + ' (' + scale + 'x)');
             } catch (err) {
               showToast('error', 'Export error: ' + err.message);
             }

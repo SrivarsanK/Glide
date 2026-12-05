@@ -509,14 +509,14 @@ export class GlideServer {
   }
 
   /** The editor answers questions about the live page; the newest open editor is asked. */
-  private askEditor(query: string): Promise<any> {
+  private askEditor(query: string, payload?: unknown): Promise<any> {
     const editor = [...this.editors].pop();
     if (!editor) return Promise.reject(new Error('NO_EDITOR: Open the Glide editor so the agent can see the live page.'));
     const id = ++this.agentQuerySequence;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.agentQueries.delete(id); reject(new Error('NO_EDITOR: The Glide editor did not answer.')); }, 5000);
       this.agentQueries.set(id, result => { clearTimeout(timer); resolve(result); });
-      editor.send(JSON.stringify({ type: 'agent-query', id, query }));
+      editor.send(JSON.stringify({ type: 'agent-query', id, query, ...(payload === undefined ? {} : { payload }) }));
     });
   }
 
@@ -548,7 +548,7 @@ export class GlideServer {
       }
     }
     const reply = await handleMcp(body, { paths: this.projectPaths, mutations: this.mutations,
-      entryFile: () => findProjectEntryFile(this.projectPaths.root), askEditor: query => this.askEditor(query),
+      entryFile: () => findProjectEntryFile(this.projectPaths.root), askEditor: (query, payload) => this.askEditor(query, payload),
       // The write is recorded as Glide's own, so the watcher stays quiet; tell open editors here instead.
       committed: file => { this.announceDrift(file); this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() }); } });
     if (reply === null) return send(202);

@@ -22,6 +22,20 @@ function page() {
   return win;
 }
 
+test('inspect reads any stamped element, and a strict export misses quietly', () => {
+  const main = { ...element('main', 'App.tsx:3:5'), children: [{}, {}, {}] };
+  const win = { scrollX: 5, scrollY: 7,
+    getComputedStyle: () => ({ display: 'block', fontSize: '20px', backgroundColor: 'rgb(0, 0, 0)', padding: '', position: 'static', transform: 'none' }),
+    document: { querySelector: () => null, querySelectorAll: () => [main], elementFromPoint: () => main } };
+  const run = createFrameQueries(win, attributes);
+  const found = run('inspect', { source: 'App.tsx:3:5' }) as { styles: Record<string, string> };
+  expect(found).toMatchObject({ source: 'App.tsx:3:5', tag: 'main', childCount: 3,
+    box: { x: 15, y: 27, width: 100, height: 50 }, styles: { display: 'block', fontSize: '20px', backgroundColor: 'rgb(0, 0, 0)' } });
+  expect(found.styles.padding).toBeUndefined();
+  expect(run('inspect', { source: 'Nope.tsx:1:1' })).toBeNull();
+  expect(run('export', { source: 'Nope.tsx:1:1', strict: true })).toBeNull();
+});
+
 test('a point resolves to the nearest authored container and an offset in its containing block', () => {
   const run = createFrameQueries(page(), attributes);
   expect(run('container-at', { x: 40, y: 60 })).toEqual({ parentId: 'App.tsx:3:5', x: 30, y: 40 });

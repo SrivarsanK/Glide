@@ -14,7 +14,7 @@ export interface McpContext {
   mutations: MutationService;
   entryFile(): string | null;
   /** Asks the open editor a question; rejects when no editor is connected. */
-  askEditor(query: string): Promise<any>;
+  askEditor(query: string, payload?: unknown): Promise<any>;
   /** Called after an edit is saved, so an open editor can reload what changed. */
   committed?(file: string): void;
 }
@@ -58,6 +58,10 @@ async function answer(message: unknown, ctx: McpContext): Promise<unknown> {
     case 'tools/call': {
       try {
         const data = await callTool(String(rpc.params?.name), rpc.params?.arguments ?? {}, ctx);
+        if (data && typeof data === 'object' && typeof (data as any).image === 'string' && typeof (data as any).mimeType === 'string') {
+          const { image, mimeType, ...rest } = data as { image: string; mimeType: string };
+          return reply({ content: [{ type: 'image', data: image, mimeType }, { type: 'text', text: JSON.stringify(rest, null, 2) }] });
+        }
         return reply({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
       } catch (error: any) {
         // Tool errors go back to the agent as results it can read and act on.
@@ -81,6 +85,15 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
   const root = ctx.paths.root;
   const relative = (file: string) => path.relative(root, file).split(path.sep).join('/');
   const read = (file: string) => { const full = ctx.paths.sourceFile(file); return { full, code: fs.readFileSync(full, 'utf8') }; };
+  // Template stamps are project-relative; JSX stamps are absolute. Try the reference as given first.
+  const live = async (query: string, source: unknown, extra: object = {}) => {
+    const at = parseReference(source);
+    const found = await ctx.askEditor(query, { source, ...extra });
+    if (path.isAbsolute(at.file) || !/^INVALID_TARGET/.test(found?.error ?? '')) return found;
+    // JSX stamps use forward slashes, also on Windows.
+    const file = path.resolve(root, at.file).split(path.sep).join('/');
+    return ctx.askEditor(query, { source: `${file}:${at.line}:${at.column}`, ...extra });
+  };
   switch (name) {
     case 'get_project_info': {
       const meta = detectProjectMeta(root);
@@ -89,6 +102,17 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
         entryFile: entry ? relative(entry) : null, routes: listRoutes(root) };
     }
     case 'get_selection': return ctx.askEditor('selection');
+    case 'capture_screenshot': {
+      const scale = args.scale != null ? { scale: args.scale } : {};
+      const shot = args.source === undefined ? await ctx.askEditor('screenshot', scale) : await live('screenshot', args.source, scale);
+      if (!shot || typeof shot.image !== 'string' || typeof shot.mimeType !== 'string') throw new Error(shot?.error || 'The capture failed.');
+      return shot;
+    }
+    case 'inspect_element': {
+      const found = await live('inspect', args.source);
+      if (!found || found.error) throw new Error(found?.error || 'INVALID_TARGET: No element on the page has that source.');
+      return found;
+    }
     case 'get_tree': {
       const { full, code } = read(String(args.file ?? ''));
       const file = relative(full);

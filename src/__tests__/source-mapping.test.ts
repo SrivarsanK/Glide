@@ -94,3 +94,13 @@ test('the served editor executes the typed mapper and consumes successful transa
       throw new Error('Served transaction handler did not update selection and revision');
     }`, context);
 });
+
+test('a saved source maps back to the stamp the page still shows until it re-renders', () => {
+  const { unmap } = createSourceMapping();
+  const remaps = [{ oldSourceId: 'App.tsx:5:3', oldHash: 'a', newHash: 'b', newCoordinates: { line: 4, column: 3 } },
+    { oldSourceId: 'App.tsx:4:3', oldHash: 'c', newHash: 'd', newCoordinates: { line: 5, column: 3 } }];
+  expect(unmap('App.tsx:4:3:b', remaps)).toBe('App.tsx:5:3');
+  expect(unmap('App.tsx:5:3', remaps)).toBe('App.tsx:4:3');
+  expect(unmap('App.tsx:9:1', remaps)).toBe('App.tsx:9:1');
+  expect(unmap('Other.tsx:4:3', remaps)).toBe('Other.tsx:4:3');
+});
