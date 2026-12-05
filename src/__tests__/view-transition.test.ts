@@ -275,3 +275,13 @@ test('a clear is refused when a style object has a computed key', () => {
   const line = 1, column = code.indexOf('<h1') + 1;
   expect(() => transformJSXBatch(code, [{ line, column, change: { type: 'class', property: 'viewTransitionName', value: '', authoringRepresentation: 'tailwind' } }])).toThrow(/cannot clear/);
 });
+
+test('comments inside a style expression do not hide a computed key, spread or variable', () => {
+  const clear = { type: 'class', property: 'viewTransitionName', value: '', authoringRepresentation: 'tailwind' };
+  const run = (code: string) => transformJSXBatch(code, [{ line: 1, column: code.indexOf('<h1') + 1, change: clear }]).code;
+  const pre = 'const key = "viewTransitionName", styles = {}, base = {}, tone = "red"; const A = () => ';
+  expect(() => run(pre + '<h1 className="[view-transition-name:hero]" style={{ /* note */ [key]: "hero" }}>T</h1>;')).toThrow(/cannot clear/);
+  expect(() => run(pre + '<h1 className="[view-transition-name:hero]" style={{ /* a */ ...base }}>T</h1>;')).toThrow(/cannot clear/);
+  expect(() => run(pre + '<h1 className="[view-transition-name:hero]" style={/* b */ styles}>T</h1>;')).toThrow(/cannot clear/);
+  expect(run(pre + '<h1 className="[view-transition-name:hero]" style={ { color: tone } }>T</h1>;')).not.toContain('view-transition-name');
+});

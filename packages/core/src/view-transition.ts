@@ -142,7 +142,12 @@ export function clearNullTransitionName<T extends { type: string; property?: str
  * A style from a variable, call or spread, a computed key ({ [key]: ... }), a Vue style binding that is not an
  * object, or a v-bind object: any of them may set a name.
  */
-const COMPUTED_STYLE = /\sstyle\s*=\s*\{\s*(?!\{)|\s(?:v-bind)?:style(?:\.[\w-]+)*\s*=\s*(["'])\s*(?!\{)|\{\s*\.\.\.|[{,]\s*\[|\sv-bind\s*=/i;
+// Whitespace and JS comments, which can sit anywhere in an expression. After a gap, a lookahead that refuses
+// whitespace and comment starts keeps the regex from backtracking into the middle of that gap.
+const GAP = String.raw`(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*`;
+const NOT_OBJECT = String.raw`(?![\s{]|\/[*/])`;
+const COMPUTED_STYLE = new RegExp(String.raw`\sstyle\s*=\s*\{${GAP}${NOT_OBJECT}|\s(?:v-bind)?:style(?:\.[\w-]+)*\s*=\s*(["'])${GAP}${NOT_OBJECT}`
+  + String.raw`|\{${GAP}\.\.\.|[{,]${GAP}\[|\sv-bind\s*=`, 'i');
 
 /**
  * Check what a batch leaves, not each step: every name it set appears once on the page, and every
