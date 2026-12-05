@@ -10,6 +10,13 @@ export const MCP_TOOLS = [
     inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
   { name: 'get_selection', description: 'The elements the user selected on the Glide canvas, with their source references and computed styles. Needs the Glide editor open.',
     inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+  { name: 'capture_screenshot', description: 'A PNG of one element, or of the page when no source is given. Needs the Glide editor open. The long side is at most 1568 px.',
+    inputSchema: { type: 'object', properties: {
+      source: { type: 'string', description: 'Element reference. Omit to capture the page.' },
+      scale: { type: 'number', description: 'Multiplier before the 1568 px cap. Omit for 1.' } } },
+    annotations: { readOnlyHint: true } },
+  { name: 'inspect_element', description: 'The box in page pixels, computed styles and child count of one element on the live page. Needs the Glide editor open.',
+    inputSchema: { type: 'object', properties: { source }, required: ['source'] }, annotations: { readOnlyHint: true } },
   { name: 'get_tree', description: 'The element tree of one source file, each element with its source reference.',
     inputSchema: { type: 'object', properties: { file: { type: 'string', description: 'Path of the source file, relative to the project root.' } }, required: ['file'] },
     annotations: { readOnlyHint: true } },
