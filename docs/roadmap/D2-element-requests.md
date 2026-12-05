@@ -1,6 +1,6 @@
 # D2: Requests pinned to elements, for agents
 
-Status: **todo** · Size: M · Depends on: C1 (pairs well with D1) · Branch: `feat/d2-element-requests`
+Status: **in review** · Size: M · Depends on: C1 (pairs well with D1) · Branch: `feat/d2-element-requests`
 
 ## Goal
 
@@ -37,10 +37,10 @@ the same idea: double-click an element, type, and the element rides along as a c
 
 ## Steps
 
-- [ ] D2a: anchor comments to the element under the pin; old comments load unchanged
-- [ ] D2b: the "For the agent" toggle and the request pin style
-- [ ] D2c: `get_requests` and `resolve_request`, with the `agent-query` round trip
-- [ ] D2d: `skills/glide/SKILL.md`: "do my Glide requests" means call `get_requests`, edit, then
+- [x] D2a: anchor comments to the element under the pin; old comments load unchanged
+- [x] D2b: the "For the agent" toggle and the request pin style
+- [x] D2c: `get_requests` and `resolve_request`, with the `agent-query` round trip
+- [x] D2d: `skills/glide/SKILL.md`: "do my Glide requests" means call `get_requests`, edit, then
   `resolve_request` with a one-line note
 
 ## Tests
@@ -52,6 +52,10 @@ the same idea: double-click an element, type, and the element rides along as a c
 
 The user pins "make this blue" to a button. In Claude Code, "do my Glide requests" turns the button
 blue through Glide, and the pin shows as resolved with the agent's note.
+
+## As built
+
+The comments module is `packages/overlay/src/comments.ts`; the element under a pin comes from a new `element-at` frame query. A pin on the page anchors to the nearest stamped element; the toggle only appears then, so a request always has an element. A save moves each anchor with its element. `inspect_element` now also returns `className`. Pins stay at their canvas point; they do not follow a moved element. The user's own Resolve still deletes a pin. Checked in a browser on the HTML test app: pin a request on the heading, `get_requests`, `update_styles`, `resolve_request`, and the pin turns into a check with the note.
 
 ## Out of scope
 

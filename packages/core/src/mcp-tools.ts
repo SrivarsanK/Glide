@@ -15,8 +15,13 @@ export const MCP_TOOLS = [
       source: { type: 'string', description: 'Element reference. Omit to capture the page.' },
       scale: { type: 'number', description: 'Multiplier before the 1568 px cap. Omit for 1.' } } },
     annotations: { readOnlyHint: true } },
-  { name: 'inspect_element', description: 'The box in page pixels, computed styles and child count of one element on the live page. Needs the Glide editor open.',
+  { name: 'inspect_element', description: 'The tag, classes, box in page pixels, computed styles and child count of one element on the live page. Needs the Glide editor open.',
     inputSchema: { type: 'object', properties: { source }, required: ['source'] }, annotations: { readOnlyHint: true } },
+  { name: 'get_requests', description: 'Open requests the user pinned to elements on the Glide canvas for you: id, text, author, time, and the element\'s source reference, tag and classes. When detached is true the element is gone, and source is its last known reference. Needs the Glide editor open.',
+    inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+  { name: 'resolve_request', description: 'Mark a request from get_requests done. The user sees the note on its pin.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' }, note: { type: 'string', description: 'What you did, in one line.' } }, required: ['id'] },
+    annotations: { destructiveHint: false } },
   { name: 'get_tree', description: 'The element tree of one source file, each element with its source reference.',
     inputSchema: { type: 'object', properties: { file: { type: 'string', description: 'Path of the source file, relative to the project root.' } }, required: ['file'] },
     annotations: { readOnlyHint: true } },
@@ -67,7 +72,7 @@ export const MCP_GUIDE = [
 ].join('\n');
 
 export const MCP_INSTRUCTIONS = 'Glide is a visual editor whose canvas is the running app and whose only record is the source code. '
-  + 'Use get_selection to see what the user is pointing at, get_source before editing, and the edit tools for style, text and '
+  + 'Use get_selection to see what the user is pointing at, get_requests for what they pinned for you (resolve_request when done), get_source before editing, and the edit tools for style, text and '
   + 'delete changes so they keep the project conventions and join the user\'s undo history. Refused edits explain why; '
   + 'after STALE_DIGEST, read the element again. For anything else (logic, new components), edit the files directly '
   + 'and keep class names and attributes as plain literals so the canvas can still edit them.';
