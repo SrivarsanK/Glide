@@ -8048,14 +8048,16 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
 
           async function answerAgent(message) {
+            // Until the page re-renders a save, its stamps still hold the old coordinates.
+            const live = id => typeof id === 'string' && pendingStampRemaps.length ? sourceMapping.unmap(id, pendingStampRemaps, currentFile) : id;
             try {
               if (message.query === 'inspect') {
-                const found = await frameAsk('inspect', { source: message.payload && message.payload.source });
+                const found = await frameAsk('inspect', { source: live(message.payload && message.payload.source) });
                 replyAgent(message.id, found || { error: 'INVALID_TARGET: No element on the page has that source.' });
                 return;
               }
               const source = message.payload && typeof message.payload.source === 'string' ? message.payload.source : undefined;
-              const data = await frameAsk('export', source ? { source: source, strict: true } : {});
+              const data = await frameAsk('export', source ? { source: live(source), strict: true } : {});
               if (!data) {
                 replyAgent(message.id, { error: source ? 'INVALID_TARGET: No element on the page has that source.' : 'The preview is not loaded.' });
                 return;
@@ -8107,7 +8109,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 showToast('success', '\u2713 Exported ' + label + ' as SVG');
                 return;
               }
-              const drawn = await drawExport(data, scale, format, document);
+              const drawn = await drawExport(data, scale, format, document, false);
               const comma = drawn.dataUrl.indexOf(',');
               const raw = atob(drawn.dataUrl.slice(comma + 1));
               const bytes = new Uint8Array(raw.length);

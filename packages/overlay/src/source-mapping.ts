@@ -37,5 +37,14 @@ export function createSourceMapping() {
     return `${target.file}:${match.newCoordinates.line}:${match.newCoordinates.column}:${match.newHash}`;
   }
 
-  return { parse, remap };
+  /** The inverse of remap: the stamp the page still shows for a saved source, until it re-renders. */
+  function unmap(source: string, remaps: SelectionRemap[], currentFile?: string | null): string {
+    const target = parse(source, currentFile);
+    if (!target) return source;
+    const match = remaps.find(item => item.newCoordinates.line === target.line && item.newCoordinates.column === target.column
+      && parse(item.oldSourceId)?.file === target.file);
+    return match ? match.oldSourceId : source;
+  }
+
+  return { parse, remap, unmap };
 }

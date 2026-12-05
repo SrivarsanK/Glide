@@ -85,6 +85,13 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
   const root = ctx.paths.root;
   const relative = (file: string) => path.relative(root, file).split(path.sep).join('/');
   const read = (file: string) => { const full = ctx.paths.sourceFile(file); return { full, code: fs.readFileSync(full, 'utf8') }; };
+  // Template stamps are project-relative; JSX stamps are absolute. Try the reference as given first.
+  const live = async (query: string, source: unknown, extra: object = {}) => {
+    const at = parseReference(source);
+    const found = await ctx.askEditor(query, { source, ...extra });
+    if (path.isAbsolute(at.file) || !/^INVALID_TARGET/.test(found?.error ?? '')) return found;
+    return ctx.askEditor(query, { source: `${path.resolve(root, at.file)}:${at.line}:${at.column}`, ...extra });
+  };
   switch (name) {
     case 'get_project_info': {
       const meta = detectProjectMeta(root);
@@ -94,16 +101,13 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
     }
     case 'get_selection': return ctx.askEditor('selection');
     case 'capture_screenshot': {
-      const shot = await ctx.askEditor('screenshot', {
-        ...(typeof args.source === 'string' ? { source: args.source } : {}),
-        ...(args.scale != null ? { scale: args.scale } : {}),
-      });
+      const scale = args.scale != null ? { scale: args.scale } : {};
+      const shot = args.source === undefined ? await ctx.askEditor('screenshot', scale) : await live('screenshot', args.source, scale);
       if (!shot || typeof shot.image !== 'string' || typeof shot.mimeType !== 'string') throw new Error(shot?.error || 'The capture failed.');
       return shot;
     }
     case 'inspect_element': {
-      parseReference(args.source);
-      const found = await ctx.askEditor('inspect', { source: args.source });
+      const found = await live('inspect', args.source);
       if (!found || found.error) throw new Error(found?.error || 'INVALID_TARGET: No element on the page has that source.');
       return found;
     }
