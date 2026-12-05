@@ -74,6 +74,15 @@ test('undo restores the Astro file', async () => {
   expect(f.read()).toBe(source);
 });
 
+test('an Astro page can delete an element and leave the rest of the file', async () => {
+  const f = fixture();
+  const structural = await f.service.execute('astro-3', [f.operation('a', '<button', { type: 'delete' })]);
+  expect(structural.error).toBeUndefined();
+  expect(f.read()).not.toContain('<button');
+  expect(f.read()).toContain('<Card');
+  expect(f.read()).toContain("import Card from './Card.astro';");
+});
+
 test('unsupported Astro edits are refused and write nothing', async () => {
   const f = fixture();
   const refused = async (id: string, tag: string, change: MutationOperation['change'], reason: string) => {
@@ -81,7 +90,6 @@ test('unsupported Astro edits are refused and write nothing', async () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain(reason);
   };
-  await refused('astro-3', '<button', { type: 'delete' }, 'UNSUPPORTED_OPERATION');
   await refused('astro-4', '<span', { type: 'text', value: 'x' }, 'only literal text');
   await refused('astro-5', '<i', { type: 'class', property: 'padding', value: 16 }, 'class directive');
   await refused('astro-6', '<Card', { type: 'class', property: 'padding', value: 16 }, 'Components');

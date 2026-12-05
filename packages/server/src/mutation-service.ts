@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { transformJSXBatch, type JSXMutation } from '@srivarsank/ast-writer';
-import { loadTailwindTheme, type TailwindTheme } from '@srivarsank/core';
+import { ensureViewTransition, findMainStylesheet, loadTailwindTheme, type TailwindTheme } from '@srivarsank/core';
 import { parse } from '@babel/parser';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
@@ -159,7 +159,10 @@ export class MutationService {
         if (!Number.isInteger(op.line) || op.line < 1 || !Number.isInteger(op.column) || op.column < 1) {
           throw new Error('INVALID_TARGET: Source coordinates are missing.');
         }
-        const file = this.resolveFile(op.filePath);
+        const css = path.extname(op.filePath).toLowerCase() === '.css';
+        // A page transition's stylesheet is restored with the element. It is not an edit target.
+        if (css && !restoration) throw new Error('UNSUPPORTED_OPERATION: Glide cannot save edits to this file type yet. Edit it in source.');
+        const file = css ? this.paths.sourceFile(op.filePath) : this.resolveFile(op.filePath);
         let buffer = buffers.get(file);
         if (!buffer) {
           const before = fs.readFileSync(file, 'utf8');
@@ -177,7 +180,7 @@ export class MutationService {
       for (const buffer of buffers.values()) {
         if (restoration) {
           buffer.after = restoration.contents[targets.indexOf(buffer)];
-          if (!isTemplateFile(buffer.file)) parse(buffer.after, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+          if (!isTemplateFile(buffer.file) && path.extname(buffer.file).toLowerCase() !== '.css') parse(buffer.after, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
           continue;
         }
         const edits = operations.filter((_, index) => targets[index] === buffer);
@@ -213,6 +216,18 @@ export class MutationService {
           })));
         }
       }
+      if (!restoration && operations.some(op => op.change?.pageTransition === 'dissolve')) {
+        const cssFile = findMainStylesheet(this.projectRoot);
+        if (!cssFile) throw new Error('UNSUPPORTED_OPERATION: Add a stylesheet before turning on page transitions.');
+        const file = this.paths.sourceFile(cssFile);
+        let css = buffers.get(file);
+        if (!css) {
+          const before = fs.readFileSync(file, 'utf8');
+          css = { file, before, after: before, mode: fs.statSync(file).mode };
+          buffers.set(file, css);
+        }
+        css.after = ensureViewTransition(css.after);
+      }
       for (const buffer of buffers.values()) {
         if (buffer.after !== buffer.before) {
           buffer.temporary = path.join(path.dirname(buffer.file), `.glide-${randomUUID()}.tmp`);
@@ -220,7 +235,8 @@ export class MutationService {
         }
       }
       const check = (buffer: BufferState) => {
-        if (this.resolveFile(buffer.file) !== buffer.file || fs.readFileSync(buffer.file, 'utf8') !== buffer.before) {
+        const resolved = path.extname(buffer.file).toLowerCase() === '.css' ? this.paths.sourceFile(buffer.file) : this.resolveFile(buffer.file);
+        if (resolved !== buffer.file || fs.readFileSync(buffer.file, 'utf8') !== buffer.before) {
           throw new Error('STALE_DIGEST: File changed before persistence.');
         }
       };

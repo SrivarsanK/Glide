@@ -58,10 +58,19 @@ test('undo restores the Vue file', async () => {
   expect(f.read()).toBe(source);
 });
 
-test('unsupported Vue edits are refused and write nothing', async () => {
+test('a Vue template can delete an element and leave the rest of the file', async () => {
   const f = fixture();
   const structural = await f.service.execute('vue-3', [f.operation('a', '<button', { type: 'delete' })]);
-  expect(structural.error).toContain('UNSUPPORTED_OPERATION');
+  expect(structural.error).toBeUndefined();
+  const after = f.read();
+  expect(after).not.toContain('<button');
+  expect(after).toContain('<span>{{ label }}</span>');
+  expect(after).toContain('const label = "Hi";');
+  expect(structural.deletedSourceIds?.some(id => id.endsWith(`App.vue:${line}:${column('<button')}`))).toBe(true);
+});
+
+test('unsupported Vue edits are refused and write nothing', async () => {
+  const f = fixture();
   const dynamic = await f.service.execute('vue-4', [f.operation('a', '<span', { type: 'text', value: 'x' })]);
   expect(dynamic.success).toBe(false);
   const missing = await f.service.execute('vue-5', [{ ...f.operation('a', '<main', { type: 'text', value: 'x' }), column: 1 }]);

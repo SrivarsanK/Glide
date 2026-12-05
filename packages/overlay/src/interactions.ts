@@ -4,9 +4,10 @@
  */
 export function createInteractions() {
   type Info = { tag: string; href: string | null; target: string | null; rel: string | null;
-    type?: string | null; popoverTarget?: string | null; popoverAction?: string | null; inPopover?: string | null; overlayMixed?: boolean };
+    type?: string | null; popoverTarget?: string | null; popoverAction?: string | null; inPopover?: string | null; overlayMixed?: boolean;
+    transition?: string | null };
   type Action = 'none' | 'page' | 'url' | 'scroll' | 'open-overlay' | 'close-overlay';
-  type Choice = { action: Action; value: string; newTab?: boolean };
+  type Choice = { action: Action; value: string; newTab?: boolean; transition?: 'dissolve' | 'none' };
 
   /** The interaction an element has now; the source is its only record. */
   function read(info: Info | null): Choice {
@@ -16,7 +17,7 @@ export function createInteractions() {
     if (!info || info.tag !== 'a' || info.href === null) return { action: 'none', value: '' };
     if (info.href.startsWith('#')) return { action: 'scroll', value: info.href.slice(1) };
     if (/^[a-z][a-z0-9+.-]*:/i.test(info.href)) return { action: 'url', value: info.href, newTab: info.target === '_blank' };
-    return { action: 'page', value: info.href };
+    return { action: 'page', value: info.href, transition: info.transition === 'none' ? 'none' : 'dissolve' };
   }
 
   /** What is wrong with a choice, or '' when it can be written. */
@@ -45,7 +46,7 @@ export function createInteractions() {
     // Only the rel this panel writes for a new tab is removed; a rel written by hand stays.
     const ownRel = info.rel === 'noopener noreferrer';
     const noOverlay = { popoverTarget: null, popoverTargetAction: null };
-    const noLink = { href: null, target: null, ...(ownRel ? { rel: null } : {}) };
+    const noLink = { href: null, target: null, ...(ownRel ? { rel: null } : {}), 'data-transition': null };
     // A hand-written rel keeps the <a>; without href it is no longer a link, which read() already treats as none.
     const keepAnchor = info.tag === 'a' && !!info.rel && !ownRel;
     if (choice.action === 'none') return { type: 'retag', tagName: info.tag === 'a' && !keepAnchor ? 'div' : info.tag, attributes: { ...noLink, ...noOverlay } };
@@ -56,8 +57,11 @@ export function createInteractions() {
     }
     const newTab = choice.action === 'url' && !!choice.newTab;
     const href = choice.action === 'scroll' ? '#' + choice.value.trim() : choice.value.trim();
+    const page = choice.action === 'page';
+    const skip = page && choice.transition === 'none';
     // A button's `type` means nothing on a link, and the retag refuses to leave it behind.
-    return { type: 'retag', tagName: 'a', attributes: { href, target: newTab ? '_blank' : null, ...noOverlay,
+    return { type: 'retag', tagName: 'a', ...(page ? { pageTransition: skip ? 'none' : 'dissolve' } : {}),
+      attributes: { href, target: newTab ? '_blank' : null, ...noOverlay, 'data-transition': skip ? 'none' : null,
       ...(!newTab && ownRel ? { rel: null } : {}), ...(info.tag === 'button' ? { type: null } : {}) } };
   }
 
@@ -87,5 +91,12 @@ export function createInteractions() {
     return { duration, easing, inline: inline('transition-duration') !== undefined || inline('transition-timing-function') !== undefined };
   }
 
-  return { read, problem, plan, states, animation };
+  /** The name that matches this element to one on another page, or ''. */
+  function sharedName(className: string, style: string) {
+    const fromStyle = style.match(/(?:^|;)\s*view-transition-name\s*:\s*([\w-]+)/);
+    const fromClass = className.match(/\[view-transition-name:([\w-]+)\]/);
+    return (fromStyle && fromStyle[1]) || (fromClass && fromClass[1]) || '';
+  }
+
+  return { read, problem, plan, states, animation, sharedName };
 }

@@ -62,6 +62,15 @@ test('undo restores the HTML page', async () => {
   expect(f.read()).toBe(source);
 });
 
+test('an HTML page can delete an element and leave the rest of the file', async () => {
+  const f = fixture();
+  const structural = await f.service.execute('html-3', [f.operation('a', '<button', { type: 'delete' })]);
+  expect(structural.error).toBeUndefined();
+  expect(f.read()).not.toContain('<button');
+  expect(f.read()).toContain('<p>One <b>two</b></p>');
+  expect(f.read()).toContain('<script>const html');
+});
+
 test('unsupported HTML edits are refused and write nothing', async () => {
   const f = fixture();
   const refused = async (id: string, tag: string, change: MutationOperation['change'], reason: string) => {
@@ -69,7 +78,6 @@ test('unsupported HTML edits are refused and write nothing', async () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain(reason);
   };
-  await refused('html-3', '<button', { type: 'delete' }, 'UNSUPPORTED_OPERATION');
   await refused('html-4', '<p>', { type: 'text', value: 'x' }, 'only literal text');
   await refused('html-5', '<img', { type: 'text', value: 'x' }, 'only literal text');
   expect(f.read()).toBe(source);

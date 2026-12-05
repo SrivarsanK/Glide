@@ -28,6 +28,8 @@ export interface StructuralChange {
   name?: string;
   /** One JSX element an `insert-markup` change adds to the target (an agent's markup). */
   markup?: string;
+  /** A page link writes the cross-document rule when this is `dissolve`. */
+  pageTransition?: 'dissolve' | 'none';
 }
 
 export const structuralKinds = new Set(['delete', 'duplicate', 'paste', 'insert', 'group', 'ungroup', 'reorder', 'reparent', 'arrange', 'detach', 'attach', 'workspace-position', 'retag', 'extract', 'insert-markup']);

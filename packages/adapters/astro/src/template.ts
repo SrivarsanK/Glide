@@ -406,6 +406,43 @@ export function setAstroAttributeAt(code: string, line: number, column: number, 
   return checked(code, code.slice(0, start) + sep + code.slice(current.end));
 }
 
+function closingLength(code: string, name: string, close: number): number {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`^</${escaped}\\s*>`, 'i').exec(code.slice(close));
+  if (!match) throw new Error('UNSUPPORTED_OPERATION: This tag has a form Glide cannot read safely. Edit it in source.');
+  return match[0].length;
+}
+
+export interface AstroSpan {
+  line: number;
+  column: number;
+  start: number;
+  end: number;
+  innerEnd: number;
+  container: boolean;
+}
+
+/** Every element as a source slice, including components. A void or unclosed tag cannot take a drawn child. */
+export function listAstroSpans(code: string): AstroSpan[] {
+  return tree(code).map(node => {
+    const at = position(code, node.start);
+    const tag = tryReadTag(code, node.start, true);
+    if (!tag) throw new Error('UNSUPPORTED_OPERATION: This tag has a form Glide cannot read safely. Edit it in source.');
+    const end = node.close === null ? tag.end : node.close + closingLength(code, node.name, node.close);
+    const container = node.close !== null && !tag.selfClosing && !isVoidTag(node.name);
+    return { line: at.line, column: at.column, start: node.start, end, innerEnd: node.close ?? end, container };
+  });
+}
+
+/** Re-read after a structural edit. Markup the scanner cannot read is refused rather than written. */
+export function assertAstroTemplate(code: string): void {
+  try { listAstroSpans(code); }
+  catch (error) {
+    if (error instanceof Error && error.message.startsWith('INVALID_OUTPUT')) throw error;
+    throw new Error('INVALID_OUTPUT: The edit produced an unreadable template.');
+  }
+}
+
 /** Every stamped template element in document order, with the one-based position of its opening tag. */
 export function listAstroElements(code: string): { line: number; column: number }[] {
   return tagStarts(code).map(offset => position(code, offset));

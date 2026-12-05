@@ -1,8 +1,10 @@
 # C3: Page transitions (View Transitions)
 
-Status: **deferred** · Size: M · Depends on: B1, B5 · Branch: `feat/c3-transitions`
+Status: **needs push** · Size: M · Depends on: B1, B5 · Branch: `feat/c3-c4`
 
 ## Why deferred (2026-11-21)
+
+Picked up on 2026-12-05. The notes below are why the first pass stopped. The as-built section says which limits remain.
 
 - It only helps multi-page sites; the React, Next.js and SvelteKit apps Glide mostly sees need framework code.
 - The "none" option needs an injected `pageswap` handler, and Glide's ground rule is plain HTML and CSS.
@@ -18,8 +20,8 @@ Figma's Smart Animate and slide transitions between pages, using the browser's V
 ## Design
 
 - **Multi-page sites** (Astro without a client router, plain multi-page Vite) get a global CSS rule,
-  `@view-transition { navigation: auto; }`. Glide has no CSS-file writer yet, so add a small,
-  idempotent one. Find the main stylesheet the way `loadTailwindTheme` finds the Tailwind CSS entry.
+  `@view-transition { navigation: auto; }`. A small writer appends it once. It finds the main stylesheet
+  the way `loadTailwindTheme` finds the Tailwind CSS entry.
 - **Shared elements** (Smart Animate) give the matching element on both pages the same
   `view-transition-name`, as a Tailwind arbitrary property `[view-transition-name:hero]` or an inline
   `viewTransitionName`. Each name must be unique on its page.
@@ -31,12 +33,20 @@ Figma's Smart Animate and slide transitions between pages, using the browser's V
 
 ## Steps
 
-- [ ] The CSS-rule writer, with tests: appends once and leaves the rest of the file unchanged
-- [ ] A "Transition" option on "Go to page" (B1): none, or dissolve via the default cross-fade.
+- [x] The CSS-rule writer, with tests: appends once and leaves the rest of the file unchanged
+- [x] A "Transition" option on "Go to page" (B1): none, or dissolve via the default cross-fade.
   The global rule makes every same-origin navigation animate, so "none" needs a per-link opt-out:
   mark the link (for example `data-transition="none"`) and skip the transition in a small `pageswap`
   or `pagereveal` handler. Test both settings.
-- [ ] "Match this element across pages", which writes `view-transition-name`
+- [x] "Match this element across pages", which writes `view-transition-name`
+
+## As built (2026-12-05)
+
+- Dissolve appends the rule in the same transaction as the link. Undo restores the stylesheet and the element. No stylesheet throws `UNSUPPORTED_OPERATION`.
+- None writes `data-transition="none"` and does not write the rule. The pageswap skip is inside `glideBridge`, after the top-window return, so it runs in the editor iframe. A published page does not load the bridge, so that link still cross-fades there.
+- The match field writes `view-transition-name`: a Tailwind arbitrary class when that format is selected, otherwise an inline style. Empty clears it. The name matches `/^[A-Za-z_][\w-]*$/`, cannot be `none`, and must be unique on the page.
+- Single-page framework transitions (React Router, Next.js, SvelteKit, Astro's client router) are not implemented.
+- Checked by unit tests, typecheck, build and the editor artifact check. Clicked through in headless Chrome on the HTML and Astro test apps (2026-12-05): a built Astro site cross-fades; a dev server may not, depending on when its CSS arrives.
 
 ## Done when
 

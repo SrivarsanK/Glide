@@ -13,6 +13,17 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   if (window.__glide_initialized__) return;
   window.__glide_initialized__ = true;
 
+  // shortcut: a published page does not load this bridge, so a "none" link still cross-fades there.
+  var skipViewTransition = false;
+  document.addEventListener('click', function (event) {
+    var node = event.target && event.target.closest && event.target.closest('a[data-transition="none"]');
+    if (node) skipViewTransition = true;
+  }, true);
+  window.addEventListener('pageswap', function (event) {
+    if (skipViewTransition && event.viewTransition && event.viewTransition.skipTransition) event.viewTransition.skipTransition();
+    skipViewTransition = false;
+  });
+
   // Inject highlight styles
   var style = document.createElement('style');
   style.id = '__glide_styles__';

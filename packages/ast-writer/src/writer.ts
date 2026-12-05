@@ -11,7 +11,7 @@ import { mutateProp, setAttribute } from './props.js';
 import { layoutStyles } from './layout.js';
 import { readClassExpression, type BindingScope, type ClassPiece, type VariantOption } from './class-expression.js';
 import { spliceChanges } from './splice.js';
-import { mutationVariants, splitClassVariants, defaultTailwindTheme, isColorValue, isFontSizeValue, colorToken,
+import { assertTransitionNameFree, checkTransitionName, mutationVariants, splitClassVariants, defaultTailwindTheme, isColorValue, isFontSizeValue, colorToken,
   spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, type MutationScope, type TailwindTheme } from '@srivarsank/core';
 
 const tsxParser = {
@@ -165,6 +165,7 @@ function matchesProperty(c: string, property: string, theme: TailwindTheme = DEF
     case 'borderWidth':
       return name === 'border' || /^border-\d+$/.test(name) || /^border-\[(?:length:)?(?:0|\d*\.?\d+(?:px|rem|em))\]$/.test(name);
     case 'position': return ['static','relative','absolute','fixed','sticky'].includes(name);
+    case 'viewTransitionName': return name.startsWith('[view-transition-name:');
     case 'left': return unsigned.startsWith('left-');
     case 'top': return unsigned.startsWith('top-');
     case 'right': return unsigned.startsWith('right-');
@@ -195,6 +196,10 @@ function getNewClass(property: string, value: any, theme: TailwindTheme = DEFAUL
   const isNumber = /^-?\d*\.?\d+$/.test(clean);
 
   switch (property) {
+    case 'viewTransitionName':
+      if (!clean) return '';
+      checkTransitionName(clean);
+      return `[view-transition-name:${clean}]`;
     case 'display':
       return DISPLAY_CLASSES[clean] ?? '';
     case 'transitionProperty':
@@ -600,6 +605,16 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
     if (match[3] && computeNodeHash(source.slice(originalNodes[index].start!, originalNodes[index].end!)) !== match[3]) throw new Error('STALE_NODE: The referenced node changed.');
     return nodes[index];
   };
+  let claimedNames = '';
+  const claimName = (node: t.JSXElement, change: { type: string; property?: string; value?: unknown }) => {
+    const values = change.value && typeof change.value === 'object' && !Array.isArray(change.value) ? change.value as Record<string, unknown> : null;
+    const raw = change.type === 'class' && change.property === 'viewTransitionName' ? change.value
+      : values && Object.prototype.hasOwnProperty.call(values, 'viewTransitionName') ? values.viewTransitionName : undefined;
+    if (raw == null || raw === '') return;
+    const name = String(raw);
+    assertTransitionNameFree(source + claimedNames, source.slice(node.start!, node.end!), name);
+    claimedNames += ` [view-transition-name:${name}]`;
+  };
   const targets = operations.map(op => {
     const node = originalNodes.find(n => n.loc?.start.line === op.line && n.loc.start.column === op.column - 1);
     if (!node) throw new Error(`NODE_NOT_FOUND: No JSX element exists at ${op.line}:${op.column}.`);
@@ -625,10 +640,12 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
       case 'attribute': setAttribute(ast, targets[index], change.property, change.value); break;
       case 'class':
         if (!change.property) throw new Error('INVALID_OPERATION: Class edits need a property.');
+        claimName(targets[index], change);
         if (change.authoringRepresentation === 'inline') mutateStyle(targets[index], { [change.property]: change.value }, scope);
         else mutateClass(targets[index], change.property, change.value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
         break;
       case 'style':
+        claimName(targets[index], change);
         if (change.authoringRepresentation === 'tailwind') {
           for (const [property, value] of Object.entries(change.value || {})) mutateClass(targets[index], property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
         } else mutateStyle(targets[index], change.value, scope);
@@ -649,6 +666,7 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
         break;
       case 'multi-class':
         if (!change.value || typeof change.value !== 'object' || Array.isArray(change.value)) throw new Error('INVALID_OPERATION: Expected class properties.');
+        claimName(targets[index], change);
         if (change.authoringRepresentation === 'inline') mutateStyle(targets[index], change.value, scope);
         else for (const [property, value] of Object.entries(change.value)) mutateClass(targets[index], property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
         break;

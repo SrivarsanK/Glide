@@ -60,10 +60,19 @@ test('undo restores the Svelte file', async () => {
   expect(f.read()).toBe(source);
 });
 
-test('unsupported Svelte edits are refused and write nothing', async () => {
+test('a Svelte template can delete an element and leave the rest of the file', async () => {
   const f = fixture();
   const structural = await f.service.execute('svelte-3', [f.operation('a', '<button', { type: 'delete' })]);
-  expect(structural.error).toContain('UNSUPPORTED_OPERATION');
+  expect(structural.error).toBeUndefined();
+  const after = f.read();
+  expect(after).not.toContain('<button');
+  expect(after).toContain('<span>{label}</span>');
+  expect(after).toContain('let label: string = "Hi";');
+  expect(structural.deletedSourceIds?.some(id => id.endsWith(`App.svelte:${line}:${column('<button')}`))).toBe(true);
+});
+
+test('unsupported Svelte edits are refused and write nothing', async () => {
+  const f = fixture();
   const dynamicText = await f.service.execute('svelte-4', [f.operation('a', '<span', { type: 'text', value: 'x' })]);
   expect(dynamicText.success).toBe(false);
   const dynamicClass = await f.service.execute('svelte-5', [f.operation('a', '<i', { type: 'class', property: 'padding', value: 16 })]);

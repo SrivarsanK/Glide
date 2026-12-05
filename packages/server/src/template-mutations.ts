@@ -1,16 +1,20 @@
 import { checkAttributeValue, checkRetag, layoutStyles, RETAG_TARGETS, templateAttributeName, updateClassString, type JSXMutation, type RetagSurroundings } from '@srivarsank/ast-writer';
-import { mutationVariants, type TailwindTheme } from '@srivarsank/core';
-import { listVueElements, readVueAttribute, readVueClass, readVueTag, renameVueTag, updateVueSFCAttribute, updateVueSFCClass, updateVueSFCStyle, updateVueSFCText } from '@srivarsank/adapter-vue';
-import { listAstroElements, readAstroAttributeAt, readAstroClassAt, readAstroTagAt, renameAstroTagAt, setAstroAttributeAt, setAstroClassAt, setAstroStyleAt, setAstroTextAt } from '@srivarsank/adapter-astro';
-import { listSvelteElements, readSvelteAttributeAt, readSvelteClassAt, readSvelteTagAt, renameSvelteTagAt, setSvelteAttributeAt, setSvelteClassAt, setSvelteStyleAt, setSvelteTextAt } from '@srivarsank/adapter-svelte';
+import { assertTransitionNameFree, mutationVariants, type TailwindTheme } from '@srivarsank/core';
+import { acceptVue, listVueElements, listVueSpans, readVueAttribute, readVueClass, readVueTag, renameVueTag, updateVueSFCAttribute, updateVueSFCClass, updateVueSFCStyle, updateVueSFCText } from '@srivarsank/adapter-vue';
+import { assertAstroTemplate, listAstroElements, listAstroSpans, readAstroAttributeAt, readAstroClassAt, readAstroTagAt, renameAstroTagAt, setAstroAttributeAt, setAstroClassAt, setAstroStyleAt, setAstroTextAt } from '@srivarsank/adapter-astro';
+import { acceptSvelte, listSvelteElements, listSvelteSpans, readSvelteAttributeAt, readSvelteClassAt, readSvelteTagAt, renameSvelteTagAt, setSvelteAttributeAt, setSvelteClassAt, setSvelteStyleAt, setSvelteTextAt } from '@srivarsank/adapter-svelte';
+import { alignSpans, applyTemplateStructure, type TemplateSpan } from './template-structure.js';
 
 type Edit = Pick<JSXMutation, 'line' | 'column' | 'change'>;
 type Remap = { oldLine: number; oldColumn: number; oldHash: string; newHash: string; newCoordinates: { line: number; column: number } };
+type Point = { line: number; column: number };
 
 /** How one template language finds an element by the position of its opening tag and rewrites it. */
 interface TemplateWriter {
   label: string;
   list(code: string): { line: number; column: number }[];
+  spans(code: string): TemplateSpan[];
+  accept(code: string): void;
   readClass(code: string, line: number, column: number): string | null;
   setClass(code: string, line: number, column: number, classes: string): string;
   setStyle(code: string, line: number, column: number, styles: Record<string, string>): string;
@@ -23,7 +27,7 @@ interface TemplateWriter {
 
 const vueId = (line: number, column: number) => `vue:${line}:${column}`;
 const writers: Record<string, TemplateWriter> = {
-  '.vue': { label: 'Vue', list: listVueElements,
+  '.vue': { label: 'Vue', list: listVueElements, spans: listVueSpans, accept: acceptVue,
     readClass: (code, line, column) => readVueClass(code, vueId(line, column)),
     setClass: (code, line, column, classes) => updateVueSFCClass(code, vueId(line, column), classes),
     setStyle: (code, line, column, styles) => updateVueSFCStyle(code, vueId(line, column), styles),
@@ -32,14 +36,14 @@ const writers: Record<string, TemplateWriter> = {
     setAttribute: (code, line, column, name, value) => updateVueSFCAttribute(code, vueId(line, column), name, value),
     readTag: (code, line, column) => readVueTag(code, vueId(line, column)),
     renameTag: (code, line, column, to) => renameVueTag(code, vueId(line, column), to) },
-  '.svelte': { label: 'Svelte', list: listSvelteElements, readClass: readSvelteClassAt,
+  '.svelte': { label: 'Svelte', list: listSvelteElements, spans: listSvelteSpans, accept: acceptSvelte, readClass: readSvelteClassAt,
     setClass: setSvelteClassAt, setStyle: setSvelteStyleAt, setText: setSvelteTextAt,
     readAttribute: readSvelteAttributeAt, setAttribute: setSvelteAttributeAt, readTag: readSvelteTagAt, renameTag: renameSvelteTagAt },
-  '.astro': { label: 'Astro', list: listAstroElements, readClass: readAstroClassAt,
+  '.astro': { label: 'Astro', list: listAstroElements, spans: listAstroSpans, accept: assertAstroTemplate, readClass: readAstroClassAt,
     setClass: setAstroClassAt, setStyle: setAstroStyleAt, setText: setAstroTextAt,
     readAttribute: readAstroAttributeAt, setAttribute: setAstroAttributeAt, readTag: readAstroTagAt, renameTag: renameAstroTagAt },
   // Plain HTML uses the same tag scanner; it has no expressions, so braces in text are literal.
-  '.html': { label: 'HTML', list: listAstroElements, readClass: readAstroClassAt,
+  '.html': { label: 'HTML', list: listAstroElements, spans: listAstroSpans, accept: assertAstroTemplate, readClass: readAstroClassAt,
     setClass: setAstroClassAt, setStyle: setAstroStyleAt,
     setText: (code, line, column, text) => setAstroTextAt(code, line, column, text, true),
     readAttribute: readAstroAttributeAt, setAttribute: setAstroAttributeAt, readTag: readAstroTagAt, renameTag: renameAstroTagAt },
@@ -76,16 +80,51 @@ function writeAttribute(writer: TemplateWriter, code: string, line: number, colu
   return code;
 }
 
-/** Apply class, style, layout, text, attribute and retag edits to a Vue, Svelte, Astro or HTML template. Other structural edits stay JSX-only. */
-export function transformTemplateBatch(file: string, source: string, edits: Edit[], theme: TailwindTheme): { code: string; removed: never[]; created: never[]; remaps: Remap[] } {
+/** The shared-element name this edit sets, or null when it does not touch one. Empty clears it. */
+function transitionName(change: Edit['change']): string | null {
+  const values = change.value && typeof change.value === 'object' && !Array.isArray(change.value) ? change.value as Record<string, unknown> : null;
+  if (change.type === 'class' && change.property === 'viewTransitionName') return change.value == null ? '' : String(change.value);
+  if ((change.type === 'style' || change.type === 'multi-class') && values && Object.prototype.hasOwnProperty.call(values, 'viewTransitionName')) {
+    return values.viewTransitionName == null ? '' : String(values.viewTransitionName);
+  }
+  return null;
+}
+
+/** Apply class, style, layout, text, attribute, retag, insert, delete and move edits to a Vue, Svelte, Astro or HTML template. */
+export function transformTemplateBatch(file: string, source: string, edits: Edit[], theme: TailwindTheme): { code: string; removed: Point[]; created: Point[]; remaps: Remap[] } {
   const writer = writerFor(file);
   if (!writer) throw new Error('UNSUPPORTED_OPERATION: Glide cannot save edits to this file type yet. Edit it in source.');
+  const structural = new Set(['delete', 'insert', 'reorder', 'reparent']);
+  if (edits.some(edit => structural.has(edit.change.type))) {
+    if (edits.length !== 1) throw new Error('UNSUPPORTED_OPERATION: A structural action must have its own transaction.');
+    const edit = edits[0];
+    const before = writer.spans(source);
+    const applied = applyTemplateStructure(source, before, edit.line, edit.column, edit.change, theme);
+    writer.accept(applied.code);
+    const aligned = alignSpans(before, writer.spans(applied.code), applied);
+    const point = (span: Point) => ({ line: span.line, column: span.column });
+    return {
+      code: applied.code,
+      removed: aligned.removed.map(point),
+      created: aligned.created.map(point),
+      remaps: aligned.remaps.map(item => ({
+        oldLine: item.old.line, oldColumn: item.old.column, oldHash: '00000000', newHash: '00000000', newCoordinates: point(item.next),
+      })),
+    };
+  }
   const before = writer.list(source);
   let code = source;
+  let claimedNames = '';
   // Later positions first: an edit never moves a target that is still to come.
   const ordered = [...edits].sort((a, b) => b.line - a.line || b.column - a.column);
   for (const { line, column, change } of ordered) {
     if (!writer.list(code).some(at => at.line === line && at.column === column)) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
+    const shared = transitionName(change);
+    if (shared) {
+      const span = writer.spans(code).find(item => item.line === line && item.column === column);
+      assertTransitionNameFree(code + claimedNames, span ? code.slice(span.start, span.end) : '', shared);
+      claimedNames += ` [view-transition-name:${shared}]`;
+    }
     const scoped = mutationVariants(change, [...theme.breakpoints.keys()]).length > 0;
     const tailwind = (values: Record<string, unknown>) => {
       const current = writer.readClass(code, line, column) ?? '';

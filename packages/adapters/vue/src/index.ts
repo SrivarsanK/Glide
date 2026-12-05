@@ -129,6 +129,43 @@ export function readVueClass(code: string, id: string): string | null {
   return staticAttribute(node, 'class')?.value?.content ?? '';
 }
 
+export interface VueSpan {
+  line: number;
+  column: number;
+  start: number;
+  end: number;
+  innerEnd: number;
+  container: boolean;
+}
+
+/** Every template element as a source slice. A container can take a drawn child. */
+export function listVueSpans(code: string): VueSpan[] {
+  const parsed = parse(code);
+  if (parsed.errors.length) throw new Error('UNSUPPORTED_OPERATION: A valid HTML Vue template is required.');
+  const ast = parsed.descriptor.template?.ast;
+  if (!ast) return [];
+  if (parsed.descriptor.template?.lang && parsed.descriptor.template.lang !== 'html') throw new Error('UNSUPPORTED_OPERATION: Template preprocessors are not supported.');
+  const result: VueSpan[] = [];
+  const walk = (node: any) => {
+    if (node.type === 1) {
+      const start = node.loc.start.offset as number, end = node.loc.end.offset as number, tag = String(node.tag);
+      const closing = `</${tag}>`;
+      const container = node.tagType === 0 && !node.isSelfClosing && !VOID.has(tag.toLowerCase()) && String(node.loc.source).endsWith(closing);
+      result.push({ line: node.loc.start.line, column: node.loc.start.column, start, end, innerEnd: container ? end - closing.length : end, container });
+    }
+    for (const child of node.children || []) walk(child);
+  };
+  walk(ast);
+  return result;
+}
+
+/** Re-parse after a structural edit. A broken SFC is refused rather than written. */
+export function acceptVue(code: string): void {
+  const parsed = parse(code);
+  if (parsed.errors.length || !parsed.descriptor.template?.ast) throw new Error('INVALID_OUTPUT: The edit produced an invalid SFC.');
+  if (parsed.descriptor.template.lang && parsed.descriptor.template.lang !== 'html') throw new Error('UNSUPPORTED_OPERATION: Template preprocessors are not supported.');
+}
+
 /** Every template element in document order, with the one-based position of its opening tag. */
 export function listVueElements(code: string): { line: number; column: number }[] {
   const ast = parse(code).descriptor.template?.ast;

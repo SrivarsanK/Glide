@@ -160,6 +160,32 @@ export function setSvelteAttributeAt(code: string, line: number, column: number,
   return replace(code, start, end, sep);
 }
 
+export interface SvelteSpan {
+  line: number;
+  column: number;
+  start: number;
+  end: number;
+  innerEnd: number;
+  container: boolean;
+}
+
+/** Every element and component as a source slice. Only an HTML element with a closing tag can take a drawn child. */
+export function listSvelteSpans(code: string): SvelteSpan[] {
+  return collectNodes(code, true).map(node => {
+    const at = position(code, node.start);
+    const name = String(node.name), closing = `</${name}>`;
+    const selfClosing = code.slice(node.end - 2, node.end) === '/>';
+    const container = node.type === 'RegularElement' && !VOID.has(name.toLowerCase()) && !selfClosing && code.slice(node.start, node.end).endsWith(closing);
+    return { line: at.line, column: at.column, start: node.start, end: node.end, innerEnd: container ? node.end - closing.length : node.end, container };
+  });
+}
+
+/** Re-parse after a structural edit. A broken component is refused rather than written. */
+export function acceptSvelte(code: string): void {
+  try { parseSvelte(code); }
+  catch { throw new Error('INVALID_OUTPUT: The edit produced an invalid Svelte component.'); }
+}
+
 /** Every template element in document order, with the one-based position of its opening tag. */
 export function listSvelteElements(code: string): { line: number; column: number }[] {
   return elements(code).map(node => position(code, node.start));

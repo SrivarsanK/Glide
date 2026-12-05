@@ -1,0 +1,93 @@
+import { describe, expect, test } from 'vitest';
+import { transformTemplateBatch } from '../../packages/server/src/template-mutations.js';
+import { defaultTailwindTheme } from '../../packages/core/src/tailwind-tokens.js';
+
+const theme = defaultTailwindTheme();
+const page = [
+  '<main>',
+  '  <h1>Title</h1>',
+  '  <p>Body</p>',
+  '</main>',
+  '<section>',
+  '  <span>Side</span>',
+  '</section>',
+  '<img src="a.png">',
+].join('\n');
+
+function wrap(file: string, body: string): string {
+  if (file.endsWith('.vue')) return `<template>\n${body}\n</template>\n`;
+  if (file.endsWith('.html')) return `<body>\n${body}\n</body>\n`;
+  return body + '\n';
+}
+
+function at(code: string, needle: string) {
+  const index = code.indexOf(needle);
+  const line = code.slice(0, index).split('\n').length;
+  return { line, column: code.split('\n')[line - 1].indexOf(needle) + 1 };
+}
+
+function run(file: string, body: string, needle: string, change: Record<string, unknown>) {
+  const code = wrap(file, body);
+  return { code, result: transformTemplateBatch(file, code, [{ ...at(code, needle), change }], theme) };
+}
+
+describe.each(['App.vue', 'App.svelte', 'Page.astro', 'index.html'])('%s insert, delete and move', file => {
+  test('deletes an element and keeps its neighbor', () => {
+    const { result } = run(file, page, '<h1', { type: 'delete' });
+    expect(result.code).not.toContain('<h1');
+    expect(result.code).toContain('<p>Body</p>');
+    expect(result.removed).toHaveLength(1);
+    expect(result.created).toHaveLength(0);
+  });
+
+  test('draws a frame inside a parent, including one whose children share its line', () => {
+    const { result } = run(file, page, '<main', { type: 'insert', elementType: 'frame' });
+    expect(result.code).toContain('display: flex');
+    expect(result.code).toMatch(/<main>[\s\S]*<div style="[^"]*display: flex[^"]*"><\/div>[\s\S]*<\/main>/);
+    const flat = wrap(file, '<main><button disabled>Save</button></main>');
+    const drawn = transformTemplateBatch(file, flat, [{ ...at(flat, '<main'), change: { type: 'insert', elementType: 'ellipse' } }], theme);
+    expect(drawn.code).toMatch(/<main>[\s\S]*<button disabled>Save<\/button>[\s\S]*<div style="[^"]*border-radius: 50%[^"]*"><\/div>[\s\S]*<\/main>/);
+    expect(drawn.created).toHaveLength(1);
+  });
+
+  test('inserts before a sibling and moves an element into another parent', () => {
+    const code = wrap(file, page);
+    const before = transformTemplateBatch(file, code, [{
+      ...at(code, '<main'),
+      change: { type: 'insert', elementType: 'text', siblingId: `${file}:${at(code, '<p').line}:${at(code, '<p').column}`, position: 'before' },
+    }], theme);
+    expect(before.code).toMatch(/<h1>Title<\/h1>\s*<span>New text<\/span>\s*<p>Body<\/p>/);
+
+    const moved = transformTemplateBatch(file, code, [{
+      ...at(code, '<p'),
+      change: { type: 'reparent', parentId: `${file}:${at(code, '<section').line}:${at(code, '<section').column}` },
+    }], theme);
+    expect(moved.code).toMatch(/<section>\s*<span>Side<\/span>\s*<p>Body<\/p>\s*<\/section>/);
+    expect(moved.code.slice(moved.code.indexOf('<main'), moved.code.indexOf('</main>'))).not.toContain('<p');
+    expect(moved.removed).toHaveLength(0);
+  });
+
+  test('refuses a move into itself, a void parent, the pasteboard, and a mixed transaction', () => {
+    const code = wrap(file, page);
+    const intoChild = { type: 'reparent', parentId: `${file}:${at(code, '<p').line}:${at(code, '<p').column}` };
+    expect(() => transformTemplateBatch(file, code, [{ ...at(code, '<main'), change: intoChild }], theme)).toThrow(/INVALID_TARGET/);
+    expect(() => run(file, page, '<img', { type: 'insert', elementType: 'rectangle' }).result).toThrow(/can hold children/);
+    expect(() => run(file, page, '<main', { type: 'insert', elementType: 'frame', detached: true }).result).toThrow(/pasteboard/);
+    expect(() => run(file, page, '<h1', { type: 'group' }).result).toThrow(/do not support "group"/);
+    expect(() => transformTemplateBatch(file, code, [
+      { ...at(code, '<h1'), change: { type: 'delete' } },
+      { ...at(code, '<p'), change: { type: 'delete' } },
+    ], theme)).toThrow(/own transaction/);
+    expect(() => transformTemplateBatch(file, code, [{ line: 40, column: 1, change: { type: 'delete' } }], theme)).toThrow(/NODE_NOT_FOUND/);
+  });
+});
+
+test('a Vue binding moves with its element', () => {
+  const code = '<template>\n<main>\n  <button :disabled="ok">Save</button>\n</main>\n<section>\n</section>\n</template>\n';
+  const button = at(code, '<button');
+  const section = at(code, '<section');
+  const moved = transformTemplateBatch('App.vue', code, [{
+    ...button, change: { type: 'reparent', parentId: `App.vue:${section.line}:${section.column}` },
+  }], theme);
+  expect(moved.code).toContain('<section>\n  <button :disabled="ok">Save</button>\n</section>');
+});
