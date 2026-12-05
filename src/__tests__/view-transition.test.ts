@@ -226,3 +226,8 @@ test('an upper-case HTML style attribute still counts as setting the name', () =
   try { code = clear(); } catch (error) { expect(String(error)).toMatch(/cannot clear/); return; }
   expect(code).not.toMatch(/view-transition-name/i);
 });
+
+test('a > inside a quoted attribute does not end the opening tag', () => {
+  expect(transitionNameUses('<h1 title="a > b" className="[view-transition-name:hero]" style={{ viewTransitionName: "hero" }}>T</h1>', 'hero')).toBe(1);
+  expect(transitionNameUses('<h1 className="[view-transition-name:hero]">T</h1><p style={{ viewTransitionName: "hero" }}>x</p>', 'hero')).toBe(2);
+});

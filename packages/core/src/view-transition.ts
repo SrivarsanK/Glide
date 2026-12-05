@@ -67,7 +67,8 @@ export function transitionNameUses(source: string, name: string): number {
   let count = 0;
   for (const match of source.matchAll(new RegExp(pattern, 'g'))) {
     const open = source.lastIndexOf('<', match.index);
-    if (open >= 0 && !source.slice(open, match.index).includes('>')) {
+    // A > inside a quoted attribute value does not end the tag.
+    if (open >= 0 && !source.slice(open, match.index).replace(/"[^"]*"|'[^']*'/g, '').includes('>')) {
       if (owners.has(open)) continue;
       owners.add(open);
     }
