@@ -16,8 +16,12 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   // shortcut: a published page does not load this bridge, so a "none" link still cross-fades there.
   var skipViewTransition = false;
   document.addEventListener('click', function (event) {
-    var node = event.target && event.target.closest && event.target.closest('a[data-transition="none"]');
-    if (node) skipViewTransition = true;
+    // Design mode cancels the click, so it must not decide the next real navigation.
+    var designing = document.documentElement && document.documentElement.hasAttribute('data-glide-design-mode');
+    if (designing) { skipViewTransition = false; return; }
+    var link = event.target && event.target.closest && event.target.closest('a[href]');
+    if (!link) return;
+    skipViewTransition = link.getAttribute('data-transition') === 'none';
   }, true);
   window.addEventListener('pageswap', function (event) {
     if (skipViewTransition && event.viewTransition && event.viewTransition.skipTransition) event.viewTransition.skipTransition();

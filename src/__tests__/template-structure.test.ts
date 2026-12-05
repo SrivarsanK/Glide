@@ -91,3 +91,47 @@ test('a Vue binding moves with its element', () => {
   }], theme);
   expect(moved.code).toContain('<section>\n  <button :disabled="ok">Save</button>\n</section>');
 });
+
+function move(file: string, code: string, needle: string, parent: string) {
+  const from = at(code, needle);
+  const to = at(code, parent);
+  return transformTemplateBatch(file, code, [{
+    ...from, change: { type: 'reparent', parentId: `${file}:${to.line}:${to.column}` },
+  }], theme);
+}
+
+test('an unclosed tag, a text-only parent, and an expression are refused', () => {
+  const loose = '<body>\n<ul><li>One<li>Two</ul>\n</body>\n';
+  expect(() => transformTemplateBatch('index.html', loose, [{ ...at(loose, '<li>One'), change: { type: 'delete' } }], theme)).toThrow(/no closing tag/);
+  expect(loose).toContain('<li>One');
+
+  const field = '<body>\n<button>Save</button>\n<textarea></textarea>\n<title>T</title>\n</body>\n';
+  expect(() => move('index.html', field, '<button', '<textarea')).toThrow(/can hold children/);
+  expect(() => move('index.html', field, '<button', '<title')).toThrow(/can hold children/);
+
+  const expr = '<main>{true && <span>Hi</span>}</main>\n';
+  expect(() => transformTemplateBatch('Page.astro', expr, [{ ...at(expr, '<span'), change: { type: 'delete' } }], theme)).toThrow(/inside an expression/);
+  const sibling = '<main><b>Hi</b>{true && <span>Hi</span>}</main>\n';
+  const removed = transformTemplateBatch('Page.astro', sibling, [{ ...at(sibling, '<b'), change: { type: 'delete' } }], theme);
+  expect(removed.code).not.toContain('<b>');
+  expect(removed.code).toContain('<span>Hi</span>');
+});
+
+test('a move that leaves a loop or slot name unbound is refused', () => {
+  const vue = '<template>\n<div v-for="item in items"><button :disabled="item.d">x</button><p>Hi</p></div>\n<section></section>\n</template>\n';
+  expect(() => move('App.vue', vue, '<button', '<section')).toThrow(/leave "item" unbound/);
+  const quiet = move('App.vue', vue, '<p>Hi', '<section');
+  expect(quiet.code).toContain('<section>\n  <p>Hi</p>\n</section>');
+  const loop = '<template>\n<main>\n<div v-for="item in items"><button :disabled="item.d">x</button></div>\n</main>\n<section></section>\n</template>\n';
+  const kept = move('App.vue', loop, '<div v-for', '<section');
+  expect(kept.code).toContain('<section>\n  <div v-for="item in items"><button :disabled="item.d">x</button></div>\n</section>');
+  const slot = '<template>\n<List v-slot="{ row }"><span>{{ row }}</span></List>\n<section></section>\n</template>\n';
+  expect(() => move('App.vue', slot, '<span', '<section')).toThrow(/leave "row" unbound/);
+
+  const each = '{#each items as item}<div><p>{item}</p></div>{/each}\n<section></section>\n';
+  expect(() => move('App.svelte', each, '<p>', '<section')).toThrow(/leave "item" unbound/);
+  const plain = '{#each items as item}<div><p>Hi</p></div>{/each}\n<section></section>\n';
+  expect(move('App.svelte', plain, '<p>', '<section').code).toContain('<section>\n  <p>Hi</p>\n</section>');
+  const card = '<main>\n{#each items as item}<p>{item}</p>{/each}\n</main>\n<section></section>\n';
+  expect(move('App.svelte', card, '<main>', '<section').code).toContain('{#each items as item}<p>{item}</p>{/each}');
+});

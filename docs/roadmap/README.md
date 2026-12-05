@@ -237,8 +237,8 @@ flowchart LR
 - 2026-12-05: C3 and the rest of C4 on `feat/c3-c4`, not committed. A dissolving page link appends
   `@view-transition { navigation: auto; }` once to the main stylesheet, and undo restores that file with the
   element. None writes `data-transition="none"`. The pageswap skip runs only in the editor iframe, so a published
-  page still cross-fades that link. A shared name is `view-transition-name`, and it must be unique on the page.
-  Vue, Svelte, Astro and HTML can insert, delete and move a static element in its own transaction. Group,
+  page still cross-fades that link. None in the editor is preview-only. A shared name is `view-transition-name`, and it must be unique on the page.
+  Vue, Svelte, Astro and HTML can insert, delete and move a static element in its own transaction. A move that leaves a loop or slot name unbound is refused. Group,
   duplicate, paste and the pasteboard stay JSX-only. 648 tests passed, then typecheck, build and the editor
   artifact check. Not clicked through in a live multi-page browser.
 - 2026-12-05: C3 and C4 clicked through in headless Chrome on the test apps. Fixed the Layers drop, which

@@ -1,6 +1,7 @@
 /**
  * Insert, delete and move for Vue, Svelte, Astro and HTML.
- * The element is a source slice. Bindings inside it move with the slice.
+ * The element is a source slice. A binding keeps its text. A move that would leave a
+ * loop or slot name unbound is refused, because the destination does not bind it.
  */
 import { updateClassString } from '@srivarsank/ast-writer';
 import { camelToKebab, type TailwindTheme } from '@srivarsank/core';
@@ -13,6 +14,18 @@ export interface TemplateSpan {
   /** Offset of `<` in the closing tag. A last child is inserted on that line. */
   innerEnd: number;
   container: boolean;
+  /** False when the element has no closing tag Glide can find. Void and self-closing stay true. */
+  whole?: boolean;
+  /** True when the tag sits inside `{...}` in an Astro template. */
+  inExpression?: boolean;
+  /** Names bound by ancestors outside this element. */
+  scope?: string[];
+  /** Identifiers this element's own expressions read. */
+  reads?: string[];
+  /** Names this element binds for its descendants, such as its own v-for or slot. */
+  introduces?: string[];
+  /** Where each ancestor binding was introduced. An offset inside the moved tree still binds. */
+  boundAt?: { name: string; at: number }[];
 }
 
 interface Change {
@@ -150,15 +163,46 @@ export interface StructureEdit {
  * Apply one insert, delete, reorder or reparent. For an insert, `line`/`column` is the parent.
  * For a delete or a move, it is the element itself.
  */
+function refuseExpression(span: TemplateSpan): void {
+  if (span.inExpression) throw new Error('UNSUPPORTED_OPERATION: This element is inside an expression. Edit it in source.');
+}
+
+function refusePartial(span: TemplateSpan): void {
+  if (span.whole === false) throw new Error('UNSUPPORTED_OPERATION: This element has no closing tag, so Glide cannot move or delete it. Close it in source.');
+}
+
+/** A read that an ancestor binds, and that the move would take outside that ancestor. */
+function unbound(spans: TemplateSpan[], moved: TemplateSpan, dest: TemplateSpan): string | null {
+  const tree = spans.filter(span => span.start >= moved.start && span.end <= moved.end);
+  for (const span of tree) {
+    const still = new Set<string>([...(dest.scope ?? []), ...(dest.introduces ?? [])]);
+    for (const owner of tree) {
+      if (owner !== span && owner.start <= span.start && owner.end >= span.end) {
+        for (const name of owner.introduces ?? []) still.add(name);
+      }
+    }
+    for (const binding of span.boundAt ?? []) {
+      if (binding.at >= moved.start && binding.at < moved.end) still.add(binding.name);
+    }
+    for (const read of span.reads ?? []) {
+      if ((span.scope ?? []).includes(read) && !still.has(read)) return read;
+    }
+  }
+  return null;
+}
+
 export function applyTemplateStructure(code: string, spans: TemplateSpan[], line: number, column: number, change: Change, theme: TailwindTheme): StructureEdit {
   const target = at(spans, line, column);
   if (!target) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   const none = { removedFrom: 0, removedTo: 0, moved: null };
   if (change.type === 'delete') {
+    refuseExpression(target);
+    refusePartial(target);
     const cut = remove(code, target);
     return { code: cut.code, removedFrom: cut.from, removedTo: cut.to, insertedAt: 0, insertedLength: 0, moved: null };
   }
   if (change.type === 'insert') {
+    refuseExpression(target);
     if (!target.container) throw new Error('UNSUPPORTED_OPERATION: Draw inside an element that can hold children.');
     const where = landing(code, spans, target, change);
     const placed = place(code, where.at, markupFor(change, theme), where.indent);
@@ -168,7 +212,12 @@ export function applyTemplateStructure(code: string, spans: TemplateSpan[], line
     const parentPoint = point(change.parentId);
     const parent = parentPoint ? at(spans, parentPoint.line, parentPoint.column) : undefined;
     if (!parent) throw new Error('INVALID_TARGET: A destination parent is required.');
+    refuseExpression(target);
+    refusePartial(target);
+    refuseExpression(parent);
     if (!parent.container) throw new Error('UNSUPPORTED_OPERATION: Move into an element that can hold children.');
+    const left = unbound(spans, target, parent);
+    if (left) throw new Error(`UNSUPPORTED_OPERATION: Moving this element would leave "${left}" unbound. Edit it in source.`);
     if (parent.start >= target.start && parent.end <= target.end) throw new Error('INVALID_TARGET: An element cannot move into itself or its descendants.');
     const where = landing(code, spans, parent, change, target);
     if (where.at > target.start && where.at < target.end) throw new Error('INVALID_TARGET: An element cannot move into itself or its descendants.');

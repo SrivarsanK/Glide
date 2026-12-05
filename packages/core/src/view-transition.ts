@@ -10,9 +10,14 @@ import { projectStylesheets } from './tailwind-theme.js';
 
 const RULE = '@view-transition {\n  navigation: auto;\n}\n';
 
+/** A comment must not count as the rule, and must not glue the tokens around it together. */
+function withoutBlockComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, comment => comment.replace(/[^\n]/g, ' '));
+}
+
 /** Append the navigation rule once. The rest of the file stays as written. */
 export function ensureViewTransition(css: string): string {
-  if (/@view-transition\b[\s\S]*?navigation\s*:\s*auto\b/.test(css)) return css;
+  if (/@view-transition\b[\s\S]*?navigation\s*:\s*auto\b/.test(withoutBlockComments(css))) return css;
   const base = css.length === 0 ? '' : css.endsWith('\n') ? css : css + '\n';
   return base + (base.length ? '\n' : '') + RULE;
 }
@@ -34,28 +39,70 @@ export function findMainStylesheet(projectRoot: string): string | null {
   return files.find(file => known.has(path.resolve(file))) ?? files[0] ?? null;
 }
 
-const NAME = /^[A-Za-z_][\w-]*$/;
+const NAME = /^[A-Za-z][A-Za-z0-9-]*$/;
+const RESERVED = new Set(['none', 'default', 'initial', 'inherit', 'unset', 'revert', 'revert-layer']);
 
 /** A view-transition-name shared across pages. Empty clears it. */
 export function checkTransitionName(name: string): void {
   if (name === '') return;
-  if (!NAME.test(name) || name.toLowerCase() === 'none') {
-    throw new Error('INVALID_OPERATION: A shared element name starts with a letter or _ and cannot be "none".');
+  if (!NAME.test(name) || RESERVED.has(name.toLowerCase())) {
+    throw new Error('INVALID_OPERATION: A shared element name uses letters, digits and hyphens, and cannot be "none" or "initial".');
   }
 }
 
 /** How many times this name is already written, as a class, an inline style, or a JSX style key. */
 export function transitionNameUses(source: string, name: string): number {
   const token = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = `\\[view-transition-name:${token}\\]|view-transition-name\\s*:\\s*${token}\\b|viewTransitionName\\s*:\\s*['"]${token}['"]`;
+  const pattern = `\\[view-transition-name:${token}\\]|view-transition-name\\s*:\\s*${token}(?![\\w-])|(?:viewTransitionName|['"]viewTransitionName['"])\\s*:\\s*['"]${token}['"]`;
   return source.match(new RegExp(pattern, 'g'))?.length ?? 0;
+}
+
+/** The opening tag, so a name on a child does not count as this element's own. */
+function ownTransitionSource(elementSource: string): string {
+  let quote = '';
+  let braces = 0;
+  for (let i = 0; i < elementSource.length; i++) {
+    const ch = elementSource[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+    if (ch === '{') { braces++; continue; }
+    if (ch === '}') { braces = Math.max(0, braces - 1); continue; }
+    if (ch === '>' && braces === 0) return elementSource.slice(0, i + 1);
+  }
+  return elementSource;
 }
 
 /** Refuse a name another element on the page already uses. `elementSource` is the element being edited. */
 export function assertTransitionNameFree(source: string, elementSource: string, name: string): void {
   if (name === '') return;
   checkTransitionName(name);
-  if (transitionNameUses(source, name) > transitionNameUses(elementSource, name)) {
+  if (transitionNameUses(source, name) > transitionNameUses(ownTransitionSource(elementSource), name)) {
     throw new Error(`INVALID_PROP: The name "${name}" is already used on this page.`);
   }
+}
+
+export interface TransitionClaim { start: number; end: number; name: string }
+
+/**
+ * Refuse a name another element already uses. `prior` is earlier edits in this batch,
+ * in the order the user made them, against the original source. An empty name releases
+ * the element's current name. The same element may be named again.
+ */
+export function assertTransitionClaim(source: string, start: number, end: number, name: string, prior: TransitionClaim[]): void {
+  if (name !== '') {
+    checkTransitionName(name);
+    const element = source.slice(start, end);
+    let extra = transitionNameUses(source, name) - transitionNameUses(ownTransitionSource(element), name);
+    for (const claim of prior) {
+      if (claim.start === start && claim.end === end) continue;
+      const claimed = source.slice(claim.start, claim.end);
+      extra += (claim.name === name ? 1 : 0) - transitionNameUses(ownTransitionSource(claimed), name);
+    }
+    if (extra > 0) throw new Error(`INVALID_PROP: The name "${name}" is already used on this page.`);
+  }
+  prior.push({ start, end, name });
 }

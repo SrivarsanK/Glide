@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { assertTransitionNameFree, checkTransitionName, ensureViewTransition, findMainStylesheet } from '../../packages/core/src/view-transition.js';
+import { assertTransitionNameFree, checkTransitionName, ensureViewTransition, findMainStylesheet, transitionNameUses } from '../../packages/core/src/view-transition.js';
 import { defaultTailwindTheme } from '../../packages/core/src/tailwind-tokens.js';
 import { checkAttributeValue } from '../../packages/ast-writer/src/props.js';
 import { transformJSXBatch } from '../../packages/ast-writer/src/writer.js';
@@ -21,6 +21,10 @@ test('the navigation rule is appended once and the rest of the file stays', () =
   expect(ensureViewTransition(once)).toBe(once);
   const existing = '@view-transition { navigation: auto; }\nbody{}\n';
   expect(ensureViewTransition(existing)).toBe(existing);
+  const commented = '/* @view-transition { navigation: auto; } */\n';
+  const added = ensureViewTransition(commented);
+  expect(added.startsWith(commented)).toBe(true);
+  expect(added).toContain('@view-transition {\n  navigation: auto;\n}');
 });
 
 test('the stylesheet is the Tailwind entry, then a conventional file', () => {
@@ -38,8 +42,14 @@ test('the stylesheet is the Tailwind entry, then a conventional file', () => {
 
 test('a shared name is unique on the page, and data-transition is only "none"', () => {
   expect(() => checkTransitionName('none')).toThrow(/INVALID_OPERATION/);
+  expect(() => checkTransitionName('initial')).toThrow(/initial/);
+  expect(() => checkTransitionName('hero_card')).toThrow(/INVALID_OPERATION/);
   expect(() => checkTransitionName('1hero')).toThrow(/INVALID_OPERATION/);
   checkTransitionName('hero');
+  checkTransitionName('hero-2');
+  expect(transitionNameUses('<div style={{ "viewTransitionName": "hero" }} />', 'hero')).toBe(1);
+  expect(transitionNameUses('<div style="view-transition-name: hero-2" />', 'hero')).toBe(0);
+  expect(transitionNameUses('<div style="view-transition-name: hero" />', 'hero')).toBe(1);
   expect(checkAttributeValue('data-transition', 'none')).toBe('none');
   expect(checkAttributeValue('data-transition', null)).toBeNull();
   expect(() => checkAttributeValue('data-transition', 'fade')).toThrow(/INVALID_PROP/);
@@ -58,6 +68,36 @@ test('a shared name is unique on the page, and data-transition is only "none"', 
   const spanLine = jsx.split('\n').length;
   const spanColumn = jsx.indexOf('<span') + 1;
   expect(() => transformJSXBatch(jsx, [{ line: spanLine, column: spanColumn, change: { type: 'style', value: { viewTransitionName: 'hero' } } }])).toThrow(/already used/);
+
+  const parent = '<div><b style="view-transition-name: hero"></b></div>\n';
+  expect(() => transformTemplateBatch('index.html', parent, [{ ...({ line: 1, column: 1 }), change: { type: 'style', value: { viewTransitionName: 'hero' } } }], defaultTailwindTheme())).toThrow(/already used/);
+  const named = '<div class="[view-transition-name:hero]"></div>\n';
+  const cleared = transformTemplateBatch('index.html', named, [{ line: 1, column: 1, change: { type: 'style', value: { viewTransitionName: '' } } }], defaultTailwindTheme());
+  expect(cleared.code).not.toContain('view-transition-name');
+
+  const atJsx = (source: string, needle: string) => {
+    const index = source.indexOf(needle);
+    const line = source.slice(0, index).split('\n').length;
+    return { line, column: source.split('\n')[line - 1].indexOf(needle) + 1 };
+  };
+  const tabs = 'const A = () => (\r\n\t\t<main>\r\n\t\t\t<h1 style={{ viewTransitionName: "hero" }}>T</h1>\r\n\t\t</main>\r\n);\r\n';
+  expect(transformJSXBatch(tabs, [{ ...atJsx(tabs, '<h1'), change: { type: 'style', value: { viewTransitionName: 'hero' } } }]).code).toContain('viewTransitionName: "hero"');
+  const pair = 'const A = () => <main><h1 style={{ viewTransitionName: "hero" }}>T</h1><p>x</p></main>;';
+  const moved = transformJSXBatch(pair, [
+    { ...atJsx(pair, '<h1'), change: { type: 'style', value: { viewTransitionName: '' } } },
+    { ...atJsx(pair, '<p'), change: { type: 'style', value: { viewTransitionName: 'hero' } } },
+  ]).code;
+  expect(moved).toContain('<p style={{ viewTransitionName: "hero" }}>');
+  expect(moved).not.toContain('<h1 style');
+  const twice = 'const A = () => <main><h1>T</h1></main>;';
+  expect(transformJSXBatch(twice, [
+    { ...atJsx(twice, '<h1'), change: { type: 'style', value: { viewTransitionName: 'hero' } } },
+    { ...atJsx(twice, '<h1'), change: { type: 'style', value: { viewTransitionName: 'hero' } } },
+  ]).code).toContain('viewTransitionName: "hero"');
+  expect(() => transformJSXBatch(twice, [
+    { ...atJsx(twice, '<h1'), change: { type: 'style', value: { viewTransitionName: 'hero' } } },
+    { ...atJsx(twice, '<main'), change: { type: 'style', value: { viewTransitionName: 'hero' } } },
+  ])).toThrow(/already used/);
 });
 
 test('a dissolving page link writes the stylesheet, and undo restores both files', async () => {

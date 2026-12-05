@@ -188,7 +188,7 @@ Edits you make in your code editor go around the same loop, from your files thro
 | Vue, Svelte, Astro | Yes | Insert, delete, move |
 | HTML | Yes, in projects with no UI framework | Insert, delete, move |
 
-Glide refuses an edit that it cannot make exactly, such as one inside a dynamic `:class` binding or a `{...spread}`. The message gives the reason, and the file stays unchanged. In Vue, Svelte, Astro and HTML, group, duplicate, paste and the pasteboard stay JSX-only.
+Glide refuses an edit that it cannot make exactly, such as one inside a dynamic `:class` binding or a `{...spread}`. The message gives the reason, and the file stays unchanged. In Vue, Svelte, Astro and HTML, group, duplicate, paste and the pasteboard stay JSX-only. A move that would leave a loop or slot name unbound is refused too.
 
 ## Edits you can review
 

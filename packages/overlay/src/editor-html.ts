@@ -1912,7 +1912,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   <span class="props-label" style="min-width:60px;">Transition</span>
                   <select id="interaction-transition" class="props-select" style="flex:1;" aria-label="Page transition">
                     <option value="dissolve">Dissolve</option>
-                    <option value="none">None</option>
+                    <option value="none">None (preview only)</option>
                   </select>
                 </label>
                 <div class="props-row" id="interaction-match-row">
@@ -7896,7 +7896,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (current.action === 'open-overlay') overlay.value = current.value;
               document.getElementById('interaction-newtab').checked = !!current.newTab;
               document.getElementById('interaction-transition').value = current.transition === 'none' ? 'none' : 'dissolve';
-              document.getElementById('interaction-match').value = interactions.sharedName(info.className || '', info.style || '');
+              const matchInput = document.getElementById('interaction-match');
+              if (document.activeElement !== matchInput) matchInput.value = interactions.sharedName(info.className || '', info.style || '');
               syncInteractionFields();
               renderStates();
               const motion = interactions.animation(info.className || '', info.style || '');

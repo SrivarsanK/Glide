@@ -11,7 +11,7 @@ import { mutateProp, setAttribute } from './props.js';
 import { layoutStyles } from './layout.js';
 import { readClassExpression, type BindingScope, type ClassPiece, type VariantOption } from './class-expression.js';
 import { spliceChanges } from './splice.js';
-import { assertTransitionNameFree, checkTransitionName, mutationVariants, splitClassVariants, defaultTailwindTheme, isColorValue, isFontSizeValue, colorToken,
+import { assertTransitionClaim, checkTransitionName, mutationVariants, splitClassVariants, defaultTailwindTheme, isColorValue, isFontSizeValue, colorToken,
   spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, type MutationScope, type TailwindTheme } from '@srivarsank/core';
 
 const tsxParser = {
@@ -573,6 +573,29 @@ export interface JSXMutation extends MutationScope {
     variant?: VariantOption };
 }
 
+function attributeNamed(node: t.JSXElement, name: string): t.JSXAttribute | undefined {
+  return node.openingElement.attributes.find((attr): attr is t.JSXAttribute =>
+    t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name, { name }));
+}
+
+/** An empty shared name drops the class token and the inline property. Neither path may add the attribute it is clearing. */
+function releaseTransition(node: t.JSXElement, change: { type: string; property?: string; value?: unknown; authoringRepresentation?: string }, scope: BindingScope | undefined, theme: TailwindTheme): void {
+  const values = change.value && typeof change.value === 'object' && !Array.isArray(change.value) ? change.value as Record<string, unknown> : null;
+  const clearing = change.type === 'class' && change.property === 'viewTransitionName'
+    ? change.value == null || change.value === ''
+    : !!values && (change.type === 'style' || change.type === 'multi-class') && Object.prototype.hasOwnProperty.call(values, 'viewTransitionName') && (values.viewTransitionName == null || values.viewTransitionName === '');
+  if (!clearing) return;
+  const wroteClass = change.authoringRepresentation === 'tailwind' || (change.type !== 'style' && change.authoringRepresentation !== 'inline');
+  if (wroteClass) {
+    if (attributeNamed(node, 'style')) mutateStyle(node, { viewTransitionName: '' }, scope);
+    return;
+  }
+  const attr = attributeNamed(node, 'className');
+  const literal = attr && (t.isStringLiteral(attr.value) ? attr.value
+    : t.isJSXExpressionContainer(attr.value) && t.isStringLiteral(attr.value.expression) ? attr.value.expression : null);
+  if (literal?.value.includes('[view-transition-name:')) mutateClass(node, 'viewTransitionName', '', undefined, undefined, theme, scope);
+}
+
 function jsxNodes(ast: any): t.JSXElement[] {
   const nodes: t.JSXElement[] = [];
   traverse(ast, { JSXElement(p: { node: t.JSXElement }) { nodes.push(p.node); } });
@@ -605,26 +628,24 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
     if (match[3] && computeNodeHash(source.slice(originalNodes[index].start!, originalNodes[index].end!)) !== match[3]) throw new Error('STALE_NODE: The referenced node changed.');
     return nodes[index];
   };
-  let claimedNames = '';
-  const claimName = (node: t.JSXElement, change: { type: string; property?: string; value?: unknown }) => {
+  const claims: { start: number; end: number; name: string }[] = [];
+  const claimName = (original: t.JSXElement, change: { type: string; property?: string; value?: unknown }) => {
     const values = change.value && typeof change.value === 'object' && !Array.isArray(change.value) ? change.value as Record<string, unknown> : null;
     const raw = change.type === 'class' && change.property === 'viewTransitionName' ? change.value
       : values && Object.prototype.hasOwnProperty.call(values, 'viewTransitionName') ? values.viewTransitionName : undefined;
-    if (raw == null || raw === '') return;
-    const name = String(raw);
-    assertTransitionNameFree(source + claimedNames, source.slice(node.start!, node.end!), name);
-    claimedNames += ` [view-transition-name:${name}]`;
+    if (raw === undefined) return;
+    assertTransitionClaim(source, original.start!, original.end!, raw == null ? '' : String(raw), claims);
   };
-  const targets = operations.map(op => {
-    const node = originalNodes.find(n => n.loc?.start.line === op.line && n.loc.start.column === op.column - 1);
-    if (!node) throw new Error(`NODE_NOT_FOUND: No JSX element exists at ${op.line}:${op.column}.`);
-    if (op.hash && op.hash !== 'nohash' && computeNodeHash(source.slice(node.start!, node.end!)) !== op.hash) {
+  const located = operations.map(op => {
+    const original = originalNodes.find(n => n.loc?.start.line === op.line && n.loc.start.column === op.column - 1);
+    if (!original) throw new Error(`NODE_NOT_FOUND: No JSX element exists at ${op.line}:${op.column}.`);
+    if (op.hash && op.hash !== 'nohash' && computeNodeHash(source.slice(original.start!, original.end!)) !== op.hash) {
       throw new Error('STALE_NODE: Reference is stale. Read the file again.');
     }
-    return nodes[originalNodes.indexOf(node)];
+    return { node: nodes[originalNodes.indexOf(original)], original };
   });
   operations.forEach((op, index) => {
-    const scope = scopes.get(targets[index]);
+    const scope = scopes.get(located[index].node);
     const change = { ...op.change, breakpoint: op.breakpoint ?? op.change.breakpoint,
       pseudoState: op.pseudoState ?? op.change.pseudoState,
       authoringRepresentation: op.authoringRepresentation ?? op.change.authoringRepresentation };
@@ -636,47 +657,50 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
       throw new Error('UNSUPPORTED_OPERATION: Scoped styles require Tailwind authoring.');
     }
     switch (change.type) {
-      case 'prop': mutateProp(ast, targets[index], change.property, change.value, change.scope); break;
-      case 'attribute': setAttribute(ast, targets[index], change.property, change.value); break;
+      case 'prop': mutateProp(ast, located[index].node, change.property, change.value, change.scope); break;
+      case 'attribute': setAttribute(ast, located[index].node, change.property, change.value); break;
       case 'class':
         if (!change.property) throw new Error('INVALID_OPERATION: Class edits need a property.');
-        claimName(targets[index], change);
-        if (change.authoringRepresentation === 'inline') mutateStyle(targets[index], { [change.property]: change.value }, scope);
-        else mutateClass(targets[index], change.property, change.value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
+        claimName(located[index].original, change);
+        if (change.authoringRepresentation === 'inline') mutateStyle(located[index].node, { [change.property]: change.value }, scope);
+        else mutateClass(located[index].node, change.property, change.value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
+        releaseTransition(located[index].node, change, scope, theme);
         break;
       case 'style':
-        claimName(targets[index], change);
+        claimName(located[index].original, change);
         if (change.authoringRepresentation === 'tailwind') {
-          for (const [property, value] of Object.entries(change.value || {})) mutateClass(targets[index], property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
-        } else mutateStyle(targets[index], change.value, scope);
+          for (const [property, value] of Object.entries(change.value || {})) mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
+        } else mutateStyle(located[index].node, change.value, scope);
+        releaseTransition(located[index].node, change, scope, theme);
         break;
       case 'layout': {
         const styles = layoutStyles(change.value, change.layoutPosition);
         if (variants.length || change.authoringRepresentation === 'tailwind') {
           if (change.authoringRepresentation !== 'tailwind') throw new Error('UNSUPPORTED_SCOPE: Scoped layout needs Tailwind authoring.');
-          for (const [property, value] of Object.entries(styles)) mutateClass(targets[index], property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
-        } else mutateStyle(targets[index], styles, scope);
+          for (const [property, value] of Object.entries(styles)) mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
+        } else mutateStyle(located[index].node, styles, scope);
         break;
       }
       case 'position':
         if (!change.value || change.value.position !== 'relative' || Object.keys(change.value).some(key => !['position', 'left', 'top'].includes(key))) {
           throw new Error('UNSUPPORTED_OPERATION: Only relative flow-preserving offsets are supported.');
         }
-        mutateStyle(targets[index], change.value, scope);
+        mutateStyle(located[index].node, change.value, scope);
         break;
       case 'multi-class':
         if (!change.value || typeof change.value !== 'object' || Array.isArray(change.value)) throw new Error('INVALID_OPERATION: Expected class properties.');
-        claimName(targets[index], change);
-        if (change.authoringRepresentation === 'inline') mutateStyle(targets[index], change.value, scope);
-        else for (const [property, value] of Object.entries(change.value)) mutateClass(targets[index], property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
+        claimName(located[index].original, change);
+        if (change.authoringRepresentation === 'inline') mutateStyle(located[index].node, change.value, scope);
+        else for (const [property, value] of Object.entries(change.value)) mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
+        releaseTransition(located[index].node, change, scope, theme);
         break;
       case 'text':
         if (typeof change.value !== 'string') throw new Error('INVALID_OPERATION: Text must be a string.');
-        mutateText(targets[index], change.value);
+        mutateText(located[index].node, change.value);
         break;
       default:
         if (!structuralKinds.has(change.type)) throw new Error('UNSUPPORTED_OPERATION: This operation kind is not supported.');
-        mutateStructure(ast, targets[index], change, resolve, (node, styles) => {
+        mutateStructure(ast, located[index].node, change, resolve, (node, styles) => {
           // Auto follows the project: Tailwind when it has a Tailwind theme, inline styles otherwise.
           const tailwind = change.authoringRepresentation === 'tailwind'
             || (!change.authoringRepresentation && theme.version !== null);

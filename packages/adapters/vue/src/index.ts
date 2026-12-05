@@ -136,6 +136,91 @@ export interface VueSpan {
   end: number;
   innerEnd: number;
   container: boolean;
+  scope: string[];
+  reads: string[];
+  introduces: string[];
+  boundAt: { name: string; at: number }[];
+}
+
+const TEXT_ONLY = new Set(['textarea', 'title']);
+const KEYWORDS = new Set(['true', 'false', 'null', 'undefined', 'in', 'of', 'typeof', 'void', 'instanceof', 'new', 'return']);
+
+/** Root identifiers in an expression. `item.d` reads `item`. Strings are skipped. */
+function rootIdentifiers(expr: string): string[] {
+  const names: string[] = [];
+  const stack: string[] = [];
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    const top = stack[stack.length - 1];
+    if (top && top !== '{') {
+      if (ch === '\\') { i++; continue; }
+      if (top === '`' && ch === '$' && expr[i + 1] === '{') { stack.push('{'); i++; continue; }
+      if (ch === top) stack.pop();
+      continue;
+    }
+    if (top === '{' && ch === '}') { stack.pop(); continue; }
+    if (ch === '"' || ch === "'" || ch === '`') { stack.push(ch); continue; }
+    if (!/[A-Za-z_$]/.test(ch)) continue;
+    let j = i + 1;
+    while (j < expr.length && /[\w$]/.test(expr[j])) j++;
+    let k = i - 1;
+    while (k >= 0 && /\s/.test(expr[k])) k--;
+    const name = expr.slice(i, j);
+    if ((k < 0 || expr[k] !== '.') && !KEYWORDS.has(name)) names.push(name);
+    i = j - 1;
+  }
+  return names;
+}
+
+/** Names a pattern binds. Without a parsed pattern, every identifier is treated as a binding. */
+function bindingNames(content: string, ast?: any): string[] {
+  const names: string[] = [];
+  const walk = (node: any) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'Identifier' && node.name) { names.push(node.name); return; }
+    if (node.type === 'ObjectPattern') {
+      for (const prop of node.properties || []) walk(prop.type === 'RestElement' ? prop.argument : prop.value);
+      return;
+    }
+    if (node.type === 'ArrayPattern') { for (const el of node.elements || []) walk(el); return; }
+    if (node.type === 'AssignmentPattern' || node.type === 'RestElement') { walk(node.left ?? node.argument); return; }
+    if (node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression') {
+      for (const param of node.params || []) walk(param);
+    }
+  };
+  if (ast) walk(ast);
+  return [...new Set(names.length ? names : rootIdentifiers(content))];
+}
+
+function expressionText(exp: any): string {
+  if (!exp) return '';
+  if (typeof exp === 'string') return exp;
+  return typeof exp.content === 'string' ? exp.content : '';
+}
+
+function vueBindings(node: any): { introduces: string[]; reads: string[] } {
+  const introduces: string[] = [];
+  const reads: string[] = [];
+  for (const prop of node.props || []) {
+    if (prop.type !== 7) continue;
+    if (prop.name === 'for' && prop.forParseResult) {
+      const parsed = prop.forParseResult;
+      for (const part of [parsed.value, parsed.key, parsed.index]) {
+        if (part) introduces.push(...bindingNames(expressionText(part), part.ast));
+      }
+      reads.push(...rootIdentifiers(expressionText(parsed.source)));
+      continue;
+    }
+    if ((prop.name === 'slot' || prop.name === 'slot-scope') && prop.exp) {
+      introduces.push(...bindingNames(expressionText(prop.exp), prop.exp.ast));
+      continue;
+    }
+    if (prop.exp) reads.push(...rootIdentifiers(expressionText(prop.exp)));
+  }
+  for (const child of node.children || []) {
+    if (child.type === 5) reads.push(...rootIdentifiers(expressionText(child.content)));
+  }
+  return { introduces: [...new Set(introduces)], reads: [...new Set(reads)] };
 }
 
 /** Every template element as a source slice. A container can take a drawn child. */
@@ -146,16 +231,24 @@ export function listVueSpans(code: string): VueSpan[] {
   if (!ast) return [];
   if (parsed.descriptor.template?.lang && parsed.descriptor.template.lang !== 'html') throw new Error('UNSUPPORTED_OPERATION: Template preprocessors are not supported.');
   const result: VueSpan[] = [];
-  const walk = (node: any) => {
+  const walk = (node: any, bound: { name: string; at: number }[]) => {
     if (node.type === 1) {
       const start = node.loc.start.offset as number, end = node.loc.end.offset as number, tag = String(node.tag);
       const closing = `</${tag}>`;
-      const container = node.tagType === 0 && !node.isSelfClosing && !VOID.has(tag.toLowerCase()) && String(node.loc.source).endsWith(closing);
-      result.push({ line: node.loc.start.line, column: node.loc.start.column, start, end, innerEnd: container ? end - closing.length : end, container });
+      const textOnly = TEXT_ONLY.has(tag.toLowerCase());
+      const container = node.tagType === 0 && !node.isSelfClosing && !VOID.has(tag.toLowerCase()) && !textOnly && String(node.loc.source).endsWith(closing);
+      const { introduces, reads } = vueBindings(node);
+      result.push({
+        line: node.loc.start.line, column: node.loc.start.column, start, end, innerEnd: container ? end - closing.length : end, container,
+        scope: bound.map(item => item.name), reads, introduces, boundAt: bound,
+      });
+      const childBound = [...bound, ...introduces.map(name => ({ name, at: start }))];
+      for (const child of node.children || []) walk(child, childBound);
+      return;
     }
-    for (const child of node.children || []) walk(child);
+    for (const child of node.children || []) walk(child, bound);
   };
-  walk(ast);
+  walk(ast, []);
   return result;
 }
 

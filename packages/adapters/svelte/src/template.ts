@@ -167,17 +167,113 @@ export interface SvelteSpan {
   end: number;
   innerEnd: number;
   container: boolean;
+  scope: string[];
+  reads: string[];
+  introduces: string[];
+  boundAt: { name: string; at: number }[];
+}
+
+const TEXT_ONLY = new Set(['textarea', 'title']);
+const KEYWORDS = new Set(['true', 'false', 'null', 'undefined', 'in', 'of', 'typeof', 'void', 'instanceof', 'new', 'return']);
+
+function patternNames(node: any, code: string): string[] {
+  if (!node) return [];
+  if (typeof node === 'string') return node ? [node] : [];
+  if (node.type === 'Identifier' && node.name) return [node.name];
+  if (node.type === 'RestElement') return patternNames(node.argument, code);
+  if (node.type === 'AssignmentPattern') return patternNames(node.left, code);
+  if (node.type === 'ObjectPattern') return (node.properties || []).flatMap((prop: any) => patternNames(prop.type === 'RestElement' ? prop : prop.value, code));
+  if (node.type === 'ArrayPattern') return (node.elements || []).flatMap((el: any) => patternNames(el, code));
+  if (typeof node.start === 'number' && typeof node.end === 'number') {
+    const names: string[] = [];
+    const slice = code.slice(node.start, node.end);
+    for (const match of slice.matchAll(/(?<![\w$.])[A-Za-z_$][\w$]*/g)) names.push(match[0]);
+    return names.filter(name => !KEYWORDS.has(name));
+  }
+  return [];
+}
+
+function readNames(expr: any): string[] {
+  const names: string[] = [];
+  const walk = (node: any) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    if (node.type === 'Identifier') { if (node.name && !KEYWORDS.has(node.name)) names.push(node.name); return; }
+    if (node.type === 'MemberExpression') { walk(node.object); if (node.computed) walk(node.property); return; }
+    if (node.type === 'ChainExpression') { walk(node.expression); return; }
+    if (node.type === 'Property' || node.type === 'ObjectProperty') { if (node.computed) walk(node.key); walk(node.value); return; }
+    if (node.type === 'Literal' || node.type === 'TemplateElement') return;
+    for (const value of Object.values(node)) walk(value);
+  };
+  walk(expr);
+  return names;
+}
+
+function svelteReads(node: any): string[] {
+  const names: string[] = [];
+  for (const attr of node.attributes || []) {
+    if (attr.type === 'LetDirective') continue;
+    const parts = Array.isArray(attr.value) ? attr.value : attr.value && attr.value !== true ? [attr.value] : [];
+    for (const part of parts) if (part?.expression) names.push(...readNames(part.expression));
+    if (attr.expression) names.push(...readNames(attr.expression));
+  }
+  for (const child of node.fragment?.nodes || []) {
+    if (child.type === 'ExpressionTag' || child.type === 'HtmlTag' || child.type === 'RenderTag') names.push(...readNames(child.expression));
+  }
+  return [...new Set(names)];
+}
+
+function letNames(node: any, code: string): string[] {
+  const names: string[] = [];
+  for (const attr of node.attributes || []) {
+    if (attr.type !== 'LetDirective') continue;
+    names.push(...(attr.expression ? patternNames(attr.expression, code) : attr.name ? [attr.name] : []));
+  }
+  return [...new Set(names)];
 }
 
 /** Every element and component as a source slice. Only an HTML element with a closing tag can take a drawn child. */
 export function listSvelteSpans(code: string): SvelteSpan[] {
-  return collectNodes(code, true).map(node => {
-    const at = position(code, node.start);
-    const name = String(node.name), closing = `</${name}>`;
-    const selfClosing = code.slice(node.end - 2, node.end) === '/>';
-    const container = node.type === 'RegularElement' && !VOID.has(name.toLowerCase()) && !selfClosing && code.slice(node.start, node.end).endsWith(closing);
-    return { line: at.line, column: at.column, start: node.start, end: node.end, innerEnd: container ? node.end - closing.length : node.end, container };
-  });
+  let root: any;
+  try { root = parseSvelte(code); }
+  catch { throw new Error('UNSUPPORTED_OPERATION: A valid Svelte component is required.'); }
+  const result: SvelteSpan[] = [];
+  const walk = (node: any, bound: { name: string; at: number }[]) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { node.forEach(item => walk(item, bound)); return; }
+    if (node.type === 'EachBlock') {
+      const names = [...patternNames(node.context, code), ...(typeof node.index === 'string' && node.index ? [node.index] : [])];
+      const next = [...bound, ...names.map(name => ({ name, at: node.start as number }))];
+      walk(node.body, next);
+      if (node.fallback) walk(node.fallback, bound);
+      return;
+    }
+    if (node.type === 'AwaitBlock') {
+      const at = node.start as number;
+      if (node.pending) walk(node.pending, bound);
+      if (node.then) walk(node.then, [...bound, ...patternNames(node.value, code).map(name => ({ name, at }))]);
+      if (node.catch) walk(node.catch, [...bound, ...patternNames(node.error, code).map(name => ({ name, at }))]);
+      return;
+    }
+    if (node.type === 'RegularElement' || node.type === 'Component' || node.type === 'TitleElement') {
+      const at = position(code, node.start);
+      const name = String(node.name), closing = `</${name}>`;
+      const selfClosing = code.slice(node.end - 2, node.end) === '/>';
+      const textOnly = TEXT_ONLY.has(name.toLowerCase());
+      const container = node.type === 'RegularElement' && !VOID.has(name.toLowerCase()) && !selfClosing && !textOnly && code.slice(node.start, node.end).endsWith(closing);
+      const introduces = letNames(node, code);
+      result.push({
+        line: at.line, column: at.column, start: node.start, end: node.end, innerEnd: container ? node.end - closing.length : node.end, container,
+        scope: bound.map(item => item.name), reads: svelteReads(node), introduces, boundAt: bound,
+      });
+      const next = introduces.length ? [...bound, ...introduces.map(item => ({ name: item, at: node.start as number }))] : bound;
+      if (node.fragment) walk(node.fragment, next);
+      return;
+    }
+    for (const child of Object.values(node)) walk(child, bound);
+  };
+  walk(root.fragment, []);
+  return result.sort((a, b) => a.start - b.start);
 }
 
 /** Re-parse after a structural edit. A broken component is refused rather than written. */

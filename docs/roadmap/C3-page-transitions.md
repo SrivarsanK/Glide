@@ -34,17 +34,17 @@ Figma's Smart Animate and slide transitions between pages, using the browser's V
 ## Steps
 
 - [x] The CSS-rule writer, with tests: appends once and leaves the rest of the file unchanged
-- [x] A "Transition" option on "Go to page" (B1): none, or dissolve via the default cross-fade.
-  The global rule makes every same-origin navigation animate, so "none" needs a per-link opt-out:
-  mark the link (for example `data-transition="none"`) and skip the transition in a small `pageswap`
-  or `pagereveal` handler. Test both settings.
+- [x] A "Transition" option on "Go to page" (B1): None (preview only), or dissolve via the default cross-fade.
+  The global rule makes every same-origin navigation animate. None marks the link with `data-transition="none"`
+  and skips the transition in the editor preview. A published page does not load that skip, so the link still
+  cross-fades there.
 - [x] "Match this element across pages", which writes `view-transition-name`
 
 ## As built (2026-12-05)
 
 - Dissolve appends the rule in the same transaction as the link. Undo restores the stylesheet and the element. No stylesheet throws `UNSUPPORTED_OPERATION`.
-- None writes `data-transition="none"` and does not write the rule. The pageswap skip is inside `glideBridge`, after the top-window return, so it runs in the editor iframe. A published page does not load the bridge, so that link still cross-fades there.
-- The match field writes `view-transition-name`: a Tailwind arbitrary class when that format is selected, otherwise an inline style. Empty clears it. The name matches `/^[A-Za-z_][\w-]*$/`, cannot be `none`, and must be unique on the page.
+- None (preview only) writes `data-transition="none"` and does not write the rule. The pageswap skip is inside `glideBridge`, after the top-window return, so it runs in the editor iframe. A click in design mode does not arm that skip. A published page does not load the bridge, so that link still cross-fades there.
+- The match field writes `view-transition-name`: a Tailwind arbitrary class when that format is selected, otherwise an inline style. Empty clears both forms. The name uses letters, digits and hyphens, cannot be a CSS-wide keyword such as `none` or `initial`, and must be unique on the page.
 - Single-page framework transitions (React Router, Next.js, SvelteKit, Astro's client router) are not implemented.
 - Checked by unit tests, typecheck, build and the editor artifact check. Clicked through in headless Chrome on the HTML and Astro test apps (2026-12-05): a built Astro site cross-fades; a dev server may not, depending on when its CSS arrives.
 

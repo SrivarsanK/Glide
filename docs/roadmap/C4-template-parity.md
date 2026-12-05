@@ -24,7 +24,7 @@ JSX, so the Interactions panel works in those projects too.
 1. [x] **Attributes** with A2's rules. Use lowercase names (`popovertarget`, `class`). Refuse bound
    attributes: Vue's `:href`/`v-bind`, Svelte's `{expr}` and spreads, Astro expressions.
 2. [x] **Retag** with A3's rules.
-3. [x] **Insert, delete and move.** One structural edit per transaction. The writer splices the element's own source, so a binding moves with it.
+3. [x] **Insert, delete and move.** One structural edit per transaction. The writer splices the element's own source. A binding keeps its text. A move that would leave a loop or slot name unbound is refused.
 4. [x] **Interactions panel:** it emits the same change types, so check that it works and fix any
    framework-specific spellings.
 
@@ -42,7 +42,7 @@ JSX, so the Interactions panel works in those projects too.
 
 ## As built (2026-12-05)
 
-Insert, delete and move (reorder and reparent) work in Vue, Svelte, Astro and HTML. A void or self-closing tag cannot take a child. A Vue or Svelte component can be deleted or moved, and cannot take a child. An Astro component with a closing tag can. Detached pasteboard inserts are refused (`pasteboard is JSX-only`). Group, ungroup, arrange, duplicate and paste stay refused. The props inspector's attribute rows are still JSX-only. Delete, draw and a Layers move were clicked through in the HTML, Vue, Svelte and Astro test apps; that found and fixed a Layers parent lookup that skipped every other tree level.
+Insert, delete and move (reorder and reparent) work in Vue, Svelte, Astro and HTML. A void or self-closing tag cannot take a child. A Vue or Svelte component can be deleted or moved, and cannot take a child. An Astro component with a closing tag can. Detached pasteboard inserts are refused (`pasteboard is JSX-only`). Group, ungroup, arrange, duplicate and paste stay refused. The props inspector's attribute rows are still JSX-only. An unclosed tag, an element inside an Astro expression, a `textarea` or `title`, and a move that would leave a loop or slot name unbound are refused. Delete, draw and a Layers move were clicked through in the HTML, Vue, Svelte and Astro test apps; that found and fixed a Layers parent lookup that skipped every other tree level.
 
 ## Tests
 

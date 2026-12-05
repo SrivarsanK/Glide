@@ -1,5 +1,5 @@
 import { checkAttributeValue, checkRetag, layoutStyles, RETAG_TARGETS, templateAttributeName, updateClassString, type JSXMutation, type RetagSurroundings } from '@srivarsank/ast-writer';
-import { assertTransitionNameFree, mutationVariants, type TailwindTheme } from '@srivarsank/core';
+import { assertTransitionClaim, mutationVariants, type TailwindTheme } from '@srivarsank/core';
 import { acceptVue, listVueElements, listVueSpans, readVueAttribute, readVueClass, readVueTag, renameVueTag, updateVueSFCAttribute, updateVueSFCClass, updateVueSFCStyle, updateVueSFCText } from '@srivarsank/adapter-vue';
 import { assertAstroTemplate, listAstroElements, listAstroSpans, readAstroAttributeAt, readAstroClassAt, readAstroTagAt, renameAstroTagAt, setAstroAttributeAt, setAstroClassAt, setAstroStyleAt, setAstroTextAt } from '@srivarsank/adapter-astro';
 import { acceptSvelte, listSvelteElements, listSvelteSpans, readSvelteAttributeAt, readSvelteClassAt, readSvelteTagAt, renameSvelteTagAt, setSvelteAttributeAt, setSvelteClassAt, setSvelteStyleAt, setSvelteTextAt } from '@srivarsank/adapter-svelte';
@@ -43,7 +43,7 @@ const writers: Record<string, TemplateWriter> = {
     setClass: setAstroClassAt, setStyle: setAstroStyleAt, setText: setAstroTextAt,
     readAttribute: readAstroAttributeAt, setAttribute: setAstroAttributeAt, readTag: readAstroTagAt, renameTag: renameAstroTagAt },
   // Plain HTML uses the same tag scanner; it has no expressions, so braces in text are literal.
-  '.html': { label: 'HTML', list: listAstroElements, spans: listAstroSpans, accept: assertAstroTemplate, readClass: readAstroClassAt,
+  '.html': { label: 'HTML', list: listAstroElements, spans: code => listAstroSpans(code, false), accept: assertAstroTemplate, readClass: readAstroClassAt,
     setClass: setAstroClassAt, setStyle: setAstroStyleAt,
     setText: (code, line, column, text) => setAstroTextAt(code, line, column, text, true),
     readAttribute: readAstroAttributeAt, setAttribute: setAstroAttributeAt, readTag: readAstroTagAt, renameTag: renameAstroTagAt },
@@ -114,18 +114,33 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
   }
   const before = writer.list(source);
   let code = source;
-  let claimedNames = '';
+  const claims: { start: number; end: number; name: string }[] = [];
+  const originalSpans = writer.spans(source);
+  for (const edit of edits) {
+    const shared = transitionName(edit.change);
+    if (shared === null) continue;
+    const span = originalSpans.find(item => item.line === edit.line && item.column === edit.column);
+    if (span) assertTransitionClaim(source, span.start, span.end, shared, claims);
+  }
   // Later positions first: an edit never moves a target that is still to come.
   const ordered = [...edits].sort((a, b) => b.line - a.line || b.column - a.column);
   for (const { line, column, change } of ordered) {
     if (!writer.list(code).some(at => at.line === line && at.column === column)) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
-    const shared = transitionName(change);
-    if (shared) {
-      const span = writer.spans(code).find(item => item.line === line && item.column === column);
-      assertTransitionNameFree(code + claimedNames, span ? code.slice(span.start, span.end) : '', shared);
-      claimedNames += ` [view-transition-name:${shared}]`;
-    }
     const scoped = mutationVariants(change, [...theme.breakpoints.keys()]).length > 0;
+    const clearsName = (values: Record<string, unknown>) => Object.prototype.hasOwnProperty.call(values, 'viewTransitionName') && (values.viewTransitionName == null || values.viewTransitionName === '');
+    const opening = () => {
+      const span = writer.spans(code).find(item => item.line === line && item.column === column);
+      if (!span) return '';
+      let end = span.start;
+      let quote = '';
+      for (let i = span.start; i < code.length; i++) {
+        const ch = code[i];
+        if (quote) { if (ch === '\\') { i++; continue; } if (ch === quote) quote = ''; continue; }
+        if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+        if (ch === '>') { end = i + 1; break; }
+      }
+      return code.slice(span.start, end);
+    };
     const tailwind = (values: Record<string, unknown>) => {
       const current = writer.readClass(code, line, column) ?? '';
       let classes = current;
@@ -133,10 +148,24 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
         classes = updateClassString(classes, property, value, change.breakpoint, change.pseudoState, theme);
       }
       if (classes !== current) code = writer.setClass(code, line, column, classes);
+      // A class clear must also drop an inline name. Do not add style="" when there was none.
+      if (clearsName(values) && /view-transition-name\s*:|viewTransitionName/.test(opening())) {
+        code = writer.setStyle(code, line, column, { viewTransitionName: '' });
+      }
     };
     const inline = (values: Record<string, unknown>) => {
       if (scoped) throw new Error('UNSUPPORTED_OPERATION: Scoped styles require Tailwind authoring.');
-      code = writer.setStyle(code, line, column, Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)])));
+      const tag = opening();
+      const clearing = clearsName(values);
+      const onlyClear = clearing && Object.keys(values).every(key => key === 'viewTransitionName');
+      // A class-only name has no style attribute. Clearing it must not add style="".
+      if (!onlyClear || /(?:^|\s)style\s*=/.test(tag)) {
+        code = writer.setStyle(code, line, column, Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)])));
+      }
+      if (!clearing || !tag.includes('[view-transition-name:')) return;
+      const current = writer.readClass(code, line, column) ?? '';
+      const classes = updateClassString(current, 'viewTransitionName', '', change.breakpoint, change.pseudoState, theme);
+      if (classes !== current) code = writer.setClass(code, line, column, classes);
     };
     const values = change.value && typeof change.value === 'object' && !Array.isArray(change.value) ? change.value : null;
     if ((change as any).variant) throw new Error('UNSUPPORTED_OPERATION: Variant edits need a JSX cva className.');

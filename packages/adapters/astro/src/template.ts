@@ -420,17 +420,51 @@ export interface AstroSpan {
   end: number;
   innerEnd: number;
   container: boolean;
+  whole: boolean;
+  inExpression: boolean;
+}
+
+const TEXT_ONLY = new Set(['textarea', 'title']);
+
+/** Opening tags whose `<` sits inside `{...}`. Masked so a brace in a script or a comment cannot mark a later tag. */
+function expressionStarts(code: string): Set<number> {
+  const clean = mask(code);
+  const owned = new Set<number>();
+  let depth = 0;
+  let quote = '';
+  let block = false;
+  let line = false;
+  for (let i = 0; i < clean.length; i++) {
+    if (line) { if (clean[i] === '\n') line = false; continue; }
+    if (block) { if (clean.startsWith('*/', i)) { block = false; i++; } continue; }
+    if (quote) {
+      if (clean[i] === '\\') { i++; continue; }
+      if (clean[i] === quote) quote = '';
+      continue;
+    }
+    if (clean.startsWith('/*', i)) { block = true; i++; continue; }
+    if (depth > 0 && clean.startsWith('//', i)) { line = true; i++; continue; }
+    const ch = clean[i];
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+    if (ch === '{') { depth++; continue; }
+    if (ch === '}') { depth = Math.max(0, depth - 1); continue; }
+    if (ch === '<' && depth > 0 && /[A-Za-z]/.test(clean[i + 1] ?? '')) owned.add(i);
+  }
+  return owned;
 }
 
 /** Every element as a source slice, including components. A void or unclosed tag cannot take a drawn child. */
-export function listAstroSpans(code: string): AstroSpan[] {
+export function listAstroSpans(code: string, expressions = true): AstroSpan[] {
+  const owned = expressions ? expressionStarts(code) : null;
   return tree(code).map(node => {
     const at = position(code, node.start);
     const tag = tryReadTag(code, node.start, true);
     if (!tag) throw new Error('UNSUPPORTED_OPERATION: This tag has a form Glide cannot read safely. Edit it in source.');
     const end = node.close === null ? tag.end : node.close + closingLength(code, node.name, node.close);
-    const container = node.close !== null && !tag.selfClosing && !isVoidTag(node.name);
-    return { line: at.line, column: at.column, start: node.start, end, innerEnd: node.close ?? end, container };
+    const whole = node.close !== null || tag.selfClosing || isVoidTag(node.name);
+    const textOnly = TEXT_ONLY.has(node.name.toLowerCase());
+    const container = whole && node.close !== null && !tag.selfClosing && !isVoidTag(node.name) && !textOnly;
+    return { line: at.line, column: at.column, start: node.start, end, innerEnd: container ? node.close! : end, container, whole, inExpression: owned?.has(node.start) ?? false };
   });
 }
 
