@@ -85,14 +85,18 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
   const root = ctx.paths.root;
   const relative = (file: string) => path.relative(root, file).split(path.sep).join('/');
   const read = (file: string) => { const full = ctx.paths.sourceFile(file); return { full, code: fs.readFileSync(full, 'utf8') }; };
-  // Template stamps are project-relative; JSX stamps are absolute. Try the reference as given first.
+  // Template stamps are project-relative; JSX stamps are absolute. Both spellings go in one request.
+  // A second lookup would run after this one returns, and can land on the element that replaced a deleted one.
   const live = async (query: string, source: unknown, extra: object = {}) => {
     const at = parseReference(source);
-    const found = await ctx.askEditor(query, { source, ...extra });
-    if (path.isAbsolute(at.file) || !/^INVALID_TARGET/.test(found?.error ?? '')) return found;
-    // JSX stamps use forward slashes, also on Windows.
-    const file = path.resolve(root, at.file).split(path.sep).join('/');
-    return ctx.askEditor(query, { source: `${file}:${at.line}:${at.column}`, ...extra });
+    const slash = (file: string) => file.split(path.sep).join('/');
+    const absoluteFile = slash(path.resolve(root, at.file));
+    const relativeFile = slash(path.relative(root, absoluteFile));
+    const stamp = (file: string) => `${file}:${at.line}:${at.column}`;
+    const files = [slash(at.file), absoluteFile];
+    if (relativeFile && !relativeFile.startsWith('..') && !path.isAbsolute(relativeFile)) files.push(relativeFile);
+    const sources = [...new Set(files.map(stamp))];
+    return ctx.askEditor(query, { source: sources[0], sources, ...extra });
   };
   switch (name) {
     case 'get_project_info': {

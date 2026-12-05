@@ -3284,7 +3284,13 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
             if (glideClipboard && isDeleted(glideClipboard.source)) glideClipboard = null;
             // Another element may take a deleted one's place, so a request waiting for it must fail.
-            if (typeof agentWaits !== 'undefined') agentWaits.forEach(payload => { if (isDeleted(payload.source)) payload.deleted = true; });
+            // The request names every spelling; a relative one must match an absolute deletion record.
+            if (typeof agentWaits !== 'undefined') agentWaits.forEach(payload => {
+              const names = [];
+              if (typeof payload.source === 'string') names.push(payload.source);
+              if (payload.sources && payload.sources.forEach) payload.sources.forEach(item => { if (typeof item === 'string') names.push(item); });
+              if (names.some(isDeleted)) payload.deleted = true;
+            });
 
             const remap = source => (remaps.length ? sourceMapping.remap(source, remaps, currentFile) : source);
             if (typeof stagedEdits !== 'undefined' && stagedEdits.size) {
@@ -3322,7 +3328,19 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             // Edits still waiting to be sent were aimed at the coordinates before this save.
             _styleTimers.forEach(entry => { entry.target = remap(entry.target); });
             _pendingEdits.forEach(item => { item.source = remap(item.source); });
-            if (typeof agentWaits !== 'undefined') agentWaits.forEach(payload => { if (typeof payload.source === 'string') payload.source = remap(payload.source); });
+            if (typeof agentWaits !== 'undefined') agentWaits.forEach(payload => {
+              const names = [];
+              if (typeof payload.source === 'string') names.push(payload.source);
+              if (payload.sources && payload.sources.forEach) payload.sources.forEach(item => { if (typeof item === 'string' && names.indexOf(item) < 0) names.push(item); });
+              if (!names.length) return;
+              const next = names.map(remap);
+              const place = source => { const parsed = parseSource(source); return parsed ? parsed.line + ':' + parsed.column : ''; };
+              const moved = next.filter((item, index) => place(item) !== place(names[index]));
+              // A spelling that did not move still names the old coordinates, which may now belong to someone else.
+              const kept = moved.length ? moved : next;
+              payload.source = kept[0];
+              payload.sources = kept;
+            });
             // Digest aliases use the path spelling carried by the source stamp.
             remaps.forEach(item => {
               const target = parseSource(item.oldSourceId);
@@ -8069,16 +8087,22 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             message = { ...message, payload };
             // A page that never re-rendered a save still holds the old coordinates.
             const live = id => typeof id === 'string' && pendingStampRemaps.length ? sourceMapping.unmap(id, pendingStampRemaps, currentFile) : id;
+            const names = [];
+            if (typeof payload.source === 'string') names.push(payload.source);
+            if (payload.sources && payload.sources.forEach) payload.sources.forEach(item => { if (typeof item === 'string' && names.indexOf(item) < 0) names.push(item); });
             try {
               if (message.query === 'inspect') {
-                const found = await frameAsk('inspect', { source: live(message.payload && message.payload.source) });
+                let found = null;
+                for (let i = 0; i < names.length && !found; i++) found = await frameAsk('inspect', { source: live(names[i]) });
                 // Reply with the saved identity, which the page will use after it re-renders.
                 if (found && found.source && pendingStampRemaps.length) found.source = sourceMapping.remap(found.source, pendingStampRemaps, currentFile);
                 replyAgent(message.id, found || { error: 'INVALID_TARGET: No element on the page has that source.' });
                 return;
               }
-              const source = message.payload && typeof message.payload.source === 'string' ? message.payload.source : undefined;
-              const data = await frameAsk('export', source ? { source: live(source), strict: true } : {});
+              const source = typeof payload.source === 'string' ? payload.source : undefined;
+              let data = null;
+              if (!source) data = await frameAsk('export', {});
+              else for (let i = 0; i < names.length && !data; i++) data = await frameAsk('export', { source: live(names[i]), strict: true });
               if (!data) {
                 replyAgent(message.id, { error: source ? 'INVALID_TARGET: No element on the page has that source.' : 'The preview is not loaded.' });
                 return;

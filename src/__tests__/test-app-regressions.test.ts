@@ -170,6 +170,33 @@ describe('editor', () => {
     expect(vm.runInContext('sent', context).at(-1)).toMatchObject({ id: 3, result: { error: expect.stringMatching(/^INVALID_TARGET/) } });
   });
 
+  test('a relative agent request matches an absolute deletion and follows an absolute move', async () => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'selectOnRender', 'agentWaits', 'renderSettled',
+      'replyAgent', 'answerAgent', ...saved]);
+    const hold = `{ oldSourceId: 'C:/repo/src/App.tsx:3:10', oldHash: '00000000', newHash: 'cccccccc', newCoordinates: { line: 3, column: 12 } }`;
+    vm.runInContext(`var asked = []; var frameAsk = async (query, payload) => { asked.push(payload.source); return String(payload.source).indexOf('C:/repo/') === 0 ? { source: payload.source } : null; };
+      applyTransactionMappings({ success: true, changedFiles: [{ path: 'C:/repo/src/App.tsx', newDigest: 'd' }], selectionRemaps: [${hold}] });`, context);
+    const deleted = vm.runInContext(`answerAgent({ id: 1, query: 'inspect', payload: { source: 'src/App.tsx:3:48', sources: ['src/App.tsx:3:48', 'C:/repo/src/App.tsx:3:48'] } })`, context);
+    await wait(60);
+    vm.runInContext(`applyTransactionMappings({ success: true, changedFiles: [{ path: 'C:/repo/src/App.tsx', newDigest: 'e' }],
+      deletedSourceIds: ['C:/repo/src/App.tsx:3:48'], selectionRemaps: [{ oldSourceId: 'C:/repo/src/App.tsx:3:60', oldHash: '00000000', newHash: '00000000', newCoordinates: { line: 3, column: 48 } }] })`, context);
+    vm.runInContext('pageRendered()', context);
+    await deleted;
+    expect(vm.runInContext('asked', context)).toEqual([]);
+    expect(vm.runInContext('sent', context).at(-1)).toMatchObject({ id: 1, result: { error: expect.stringMatching(/deleted/) } });
+
+    vm.runInContext(`asked = []; applyTransactionMappings({ success: true, changedFiles: [{ path: 'C:/repo/src/App.tsx', newDigest: 'f' }], selectionRemaps: [${hold}] });`, context);
+    const followed = vm.runInContext(`answerAgent({ id: 2, query: 'inspect', payload: { source: 'src/App.tsx:3:40', sources: ['src/App.tsx:3:40', 'C:/repo/src/App.tsx:3:40'] } })`, context);
+    await wait(60);
+    vm.runInContext(`applyTransactionMappings({ success: true, changedFiles: [{ path: 'C:/repo/src/App.tsx', newDigest: 'g' }], selectionRemaps: [
+      { oldSourceId: 'C:/repo/src/App.tsx:3:40', oldHash: '00000000', newHash: 'aaaaaaaa', newCoordinates: { line: 3, column: 42 } },
+      { oldSourceId: 'C:/repo/src/App.tsx:3:30', oldHash: '00000000', newHash: 'bbbbbbbb', newCoordinates: { line: 3, column: 40 } }
+    ] })`, context);
+    vm.runInContext('pageRendered()', context);
+    await followed;
+    expect(vm.runInContext('asked', context)).toEqual(['C:/repo/src/App.tsx:3:42:aaaaaaaa']);
+  });
+
   test('a duplicate is selected once the page shows it', () => {
     const context = editor(['pageRendered', 'pendingStampRemaps', 'selectOnRender']);
     vm.runInContext(`var posted = [];
