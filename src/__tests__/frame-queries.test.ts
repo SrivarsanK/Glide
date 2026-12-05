@@ -172,3 +172,12 @@ test('link-info and export match remapped :hash source IDs and export targets th
   expect(exported.label).toBe('svg');
   expect(exported.svg).not.toContain('data-glide-selected');
 });
+
+test('a comment pin finds the nearest stamped element under it', () => {
+  const main = element('main', 'App.tsx:3:5');
+  const text = element('b', null, element('span', 'App.tsx:4:7', main));
+  const at = (hit: any) => createFrameQueries({ document: { elementFromPoint: () => hit } }, attributes)('element-at', { x: 1, y: 1 });
+  expect(at(text)).toEqual({ source: 'App.tsx:4:7', tag: 'span' });
+  expect(at(element('div', null))).toBeNull();
+  expect(at(null)).toBeNull();
+});

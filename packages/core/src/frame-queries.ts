@@ -127,6 +127,7 @@ export function createFrameQueries(win: any, attributes: { source: string; selec
     return {
       source: target.getAttribute(attributes.source) || source,
       tag: String(target.tagName || '').toLowerCase(),
+      className: target.getAttribute('class') || '',
       box: {
         x: Math.round(rect.left + (win.scrollX || 0)),
         y: Math.round(rect.top + (win.scrollY || 0)),
@@ -143,6 +144,12 @@ export function createFrameQueries(win: any, attributes: { source: string; selec
     switch (query) {
       case 'container-at': return containerAt(Number(payload.x), Number(payload.y));
       case 'first-container': return firstContainer();
+      case 'element-at': {
+        // The authored element under a comment pin.
+        let el = doc.elementFromPoint(Number(payload.x), Number(payload.y));
+        while (el && !el.hasAttribute(attributes.source)) el = el.parentElement;
+        return el ? { source: el.getAttribute(attributes.source), tag: el.localName } : null;
+      }
       case 'sources': return stampedElements().map(el => el.getAttribute(attributes.source));
       case 'link-info': {
         const all = stampedElements().filter(item => matchSource(item, String(payload.source || ''))), el = all[0];

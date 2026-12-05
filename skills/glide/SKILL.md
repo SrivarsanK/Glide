@@ -25,7 +25,9 @@ that Glide and the user can keep working with, and (3) explain Glide's behavior 
 If your tool list has Glide's MCP tools (`get_selection`, `get_source`, `update_styles`, …), use them: `get_selection`
 tells you what the user is pointing at on the canvas, and the edit tools write through Glide, so the change keeps the
 project's style format and joins the user's undo history. Set them up with `npx @srivarsank/glide mcp install --agent claude` (also `cursor`, `vscode`, `all`)
-or run `npx -y @srivarsank/glide mcp` as a stdio server. Call `get_guide` once for the conventions, and build new sections with `insert_markup`. After a visual edit, call `capture_screenshot` on the element and check the picture before you describe it. `inspect_element` gives its box, computed styles and child count. For anything the tools don't cover, edit the files.
+or run `npx -y @srivarsank/glide mcp` as a stdio server. Call `get_guide` once for the conventions, and build new sections with `insert_markup`. After a visual edit, call `capture_screenshot` on the element and check the picture before you describe it. `inspect_element` gives its tag, classes, box, computed styles and child count. For anything the tools don't cover, edit the files.
+
+When the user says "do my Glide requests", call `get_requests`, make each change, then call `resolve_request` with its id and a one-line note on what you did. A `detached` request's element is gone: ask the user before you guess.
 
 ## Find the element
 
