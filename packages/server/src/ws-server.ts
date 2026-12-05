@@ -514,7 +514,8 @@ export class GlideServer {
     if (!editor) return Promise.reject(new Error('NO_EDITOR: Open the Glide editor so the agent can see the live page.'));
     const id = ++this.agentQuerySequence;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.agentQueries.delete(id); reject(new Error('NO_EDITOR: The Glide editor did not answer.')); }, 5000);
+      // Up to 1.5 s for the page to show a save, 3 s for a cross-origin frame query, then drawing a capture.
+      const timer = setTimeout(() => { this.agentQueries.delete(id); reject(new Error('NO_EDITOR: The Glide editor did not answer.')); }, 10000);
       this.agentQueries.set(id, result => { clearTimeout(timer); resolve(result); });
       editor.send(JSON.stringify({ type: 'agent-query', id, query, ...(payload === undefined ? {} : { payload }) }));
     });

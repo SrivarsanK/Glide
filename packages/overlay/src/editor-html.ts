@@ -3220,6 +3220,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
            * before the editor hears of it, and a translated reference would then read another element.
            * shortcut: gives up after 1.5 s and translates, for a page that never re-renders the save.
            */
+          const agentWaits = new Set();
           async function renderSettled() {
             for (let waited = 0; pendingStampRemaps.length && waited < 1500; waited += 50) await new Promise(done => setTimeout(done, 50));
           }
@@ -3319,6 +3320,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             // Edits still waiting to be sent were aimed at the coordinates before this save.
             _styleTimers.forEach(entry => { entry.target = remap(entry.target); });
             _pendingEdits.forEach(item => { item.source = remap(item.source); });
+            if (typeof agentWaits !== 'undefined') agentWaits.forEach(payload => { if (typeof payload.source === 'string') payload.source = remap(payload.source); });
             // Digest aliases use the path spelling carried by the source stamp.
             remaps.forEach(item => {
               const target = parseSource(item.oldSourceId);
@@ -8057,7 +8059,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
 
           async function answerAgent(message) {
-            await renderSettled();
+            // A save while it waits moves the requested element again; the payload follows it.
+            const payload = message.payload || {};
+            agentWaits.add(payload);
+            try { await renderSettled(); } finally { agentWaits.delete(payload); }
+            message = { ...message, payload };
             // A page that never re-rendered a save still holds the old coordinates.
             const live = id => typeof id === 'string' && pendingStampRemaps.length ? sourceMapping.unmap(id, pendingStampRemaps, currentFile) : id;
             try {
