@@ -608,7 +608,7 @@ function releaseTransition(node: t.JSXElement, change: { type: string; property?
   const attr = attributeNamed(node, 'className');
   const literal = attr && (t.isStringLiteral(attr.value) ? attr.value
     : t.isJSXExpressionContainer(attr.value) && t.isStringLiteral(attr.value.expression) ? attr.value.expression : null);
-  if (literal?.value.includes('[view-transition-name:')) mutateClass(node, 'viewTransitionName', '', undefined, undefined, theme, scope);
+  if (literal?.value.includes('[view-transition-name:')) mutateClass(node, 'viewTransitionName', '', undefined, undefined, theme);
 }
 
 function jsxNodes(ast: any): t.JSXElement[] {

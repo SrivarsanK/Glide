@@ -113,6 +113,13 @@ test('a shared name is unique on the page, and data-transition is only "none"', 
   }]).code;
   expect(dropped).not.toContain('view-transition-name');
   expect(dropped).toContain('color: tone');
+  const inline = 'const A = () => <h1 className="card [view-transition-name:hero]" style={{ color: "red" }}>Hi</h1>;';
+  const stripped = transformJSXBatch(inline, [{
+    ...atJsx(inline, '<h1'), change: { type: 'style', value: { viewTransitionName: '' } },
+  }]).code;
+  expect(stripped).not.toContain('view-transition-name');
+  expect(stripped).toContain('className="card"');
+  expect(stripped).toContain('color: "red"');
   const upper = '<div STYLE="view-transition-name: hero"></div>\n';
   const blank = transformTemplateBatch('index.html', upper, [{ line: 1, column: 1, change: { type: 'style', value: { viewTransitionName: null } } }], defaultTailwindTheme()).code;
   expect(blank).not.toContain('hero');
