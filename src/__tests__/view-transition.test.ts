@@ -269,3 +269,9 @@ test('nested JSX owns its own name, and a clear refuses a style the code compute
   catch (error) { expect(String(error)).toMatch(/cannot clear|Edit it in source|UNSUPPORTED/); }
   expect(left).not.toMatch(/viewTransitionName|view-transition-name/);
 });
+
+test('a clear is refused when a style object has a computed key', () => {
+  const code = 'const key = "viewTransitionName"; const A = () => <h1 className="[view-transition-name:hero]" style={{ [key]: "hero" }}>T</h1>;';
+  const line = 1, column = code.indexOf('<h1') + 1;
+  expect(() => transformJSXBatch(code, [{ line, column, change: { type: 'class', property: 'viewTransitionName', value: '', authoringRepresentation: 'tailwind' } }])).toThrow(/cannot clear/);
+});

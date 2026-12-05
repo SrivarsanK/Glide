@@ -138,8 +138,11 @@ export function clearNullTransitionName<T extends { type: string; property?: str
   return change.type === 'class' ? { ...change, value: '' } : { ...change, value: { ...(change.value as object), viewTransitionName: '' } };
 }
 
-/** A style from a variable, call or spread, a Vue style binding that is not an object, or a v-bind object: it may set a name. */
-const COMPUTED_STYLE = /\sstyle\s*=\s*\{\s*(?!\{)|\s(?:v-bind)?:style(?:\.[\w-]+)*\s*=\s*(["'])\s*(?!\{)|\{\s*\.\.\.|\sv-bind\s*=/i;
+/**
+ * A style from a variable, call or spread, a computed key ({ [key]: ... }), a Vue style binding that is not an
+ * object, or a v-bind object: any of them may set a name.
+ */
+const COMPUTED_STYLE = /\sstyle\s*=\s*\{\s*(?!\{)|\s(?:v-bind)?:style(?:\.[\w-]+)*\s*=\s*(["'])\s*(?!\{)|\{\s*\.\.\.|[{,]\s*\[|\sv-bind\s*=/i;
 
 /**
  * Check what a batch leaves, not each step: every name it set appears once on the page, and every
