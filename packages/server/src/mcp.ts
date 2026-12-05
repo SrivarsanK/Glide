@@ -90,7 +90,9 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
     const at = parseReference(source);
     const found = await ctx.askEditor(query, { source, ...extra });
     if (path.isAbsolute(at.file) || !/^INVALID_TARGET/.test(found?.error ?? '')) return found;
-    return ctx.askEditor(query, { source: `${path.resolve(root, at.file)}:${at.line}:${at.column}`, ...extra });
+    // JSX stamps use forward slashes, also on Windows.
+    const file = path.resolve(root, at.file).split(path.sep).join('/');
+    return ctx.askEditor(query, { source: `${file}:${at.line}:${at.column}`, ...extra });
   };
   switch (name) {
     case 'get_project_info': {

@@ -205,7 +205,7 @@ test('parseReference parses remapped references with trailing all-digit hashes a
 test('a live tool refuses a supplied source that is not a reference, and finds a relative one under an absolute stamp', async () => {
   const { ctx } = project();
   const asked: unknown[] = [];
-  const absolute = `${path.resolve(ctx.paths.root, 'App.tsx')}:3:5`;
+  const absolute = `${path.resolve(ctx.paths.root, 'App.tsx').split(path.sep).join('/')}:3:5`;
   const live = { ...ctx, askEditor: async (query: string, payload: any) => {
     asked.push(payload?.source);
     if (payload?.source !== absolute) return { error: 'INVALID_TARGET: No element on the page has that source.' };

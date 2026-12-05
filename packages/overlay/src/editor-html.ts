@@ -8033,6 +8033,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             try {
               if (message.query === 'inspect') {
                 const found = await frameAsk('inspect', { source: live(message.payload && message.payload.source) });
+                // Reply with the saved identity, which the page will use after it re-renders.
+                if (found && found.source && pendingStampRemaps.length) found.source = sourceMapping.remap(found.source, pendingStampRemaps, currentFile);
                 replyAgent(message.id, found || { error: 'INVALID_TARGET: No element on the page has that source.' });
                 return;
               }
