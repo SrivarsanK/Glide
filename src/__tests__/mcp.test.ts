@@ -201,3 +201,22 @@ test('parseReference parses remapped references with trailing all-digit hashes a
   expect(parseReference('C:/repo/src/App.tsx:12:5:deadbeef')).toEqual({ file: 'C:/repo/src/App.tsx', line: 12, column: 5 });
   expect(() => parseReference('src/App.tsx:0:1')).toThrow(/INVALID_TARGET/);
 });
+
+test('a live tool refuses a supplied source that is not a reference, and finds a relative one under an absolute stamp', async () => {
+  const { ctx } = project();
+  const asked: unknown[] = [];
+  const absolute = `${path.resolve(ctx.paths.root, 'App.tsx')}:3:5`;
+  const live = { ...ctx, askEditor: async (query: string, payload: any) => {
+    asked.push(payload?.source);
+    if (payload?.source !== absolute) return { error: 'INVALID_TARGET: No element on the page has that source.' };
+    return query === 'screenshot' ? { image: 'iVBORw0KGgo=', mimeType: 'image/png', width: 1, height: 1 } : { source: absolute, box: {}, styles: {}, childCount: 0 };
+  } };
+  expect((await call(live, 'capture_screenshot', { source: '' })).text).toMatch(/INVALID_TARGET/);
+  expect((await call(live, 'capture_screenshot', { source: 7 })).text).toMatch(/INVALID_TARGET/);
+  expect(asked).toEqual([]);
+  const inspected = await call(live, 'inspect_element', { source: 'App.tsx:3:5' });
+  expect(inspected.data, inspected.text).toMatchObject({ source: absolute });
+  const shot: any = await handleMcp({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'capture_screenshot', arguments: { source: 'App.tsx:3:5' } } }, live as any);
+  expect(shot.result.isError).toBeUndefined();
+  expect(asked).toEqual(['App.tsx:3:5', absolute, 'App.tsx:3:5', absolute]);
+});

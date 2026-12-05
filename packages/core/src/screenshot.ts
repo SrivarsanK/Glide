@@ -2,16 +2,18 @@
 export const SCREENSHOT_LONG_SIDE = 1568;
 
 /**
- * Pixel size of a capture. `scale` is the export multiplier. The long side then
- * stops at {@link SCREENSHOT_LONG_SIDE}.
+ * Pixel size of a capture. `scale` is the export multiplier. For an agent (`cap`), the long
+ * side then stops at {@link SCREENSHOT_LONG_SIDE}; a user's export keeps its full size.
  */
-export function fitScreenshot(width: number, height: number, scale = 1): { width: number; height: number } {
+export function fitScreenshot(width: number, height: number, scale = 1, cap = true): { width: number; height: number } {
+  // The editor pastes this function in alone, so the limit is written here, not read from the module.
+  const limit = 1568;
   const factor = Number(scale) > 0 ? Number(scale) : 1;
   const w = Math.max(1, Math.round(Number(width) * factor));
   const h = Math.max(1, Math.round(Number(height) * factor));
   const long = Math.max(w, h);
-  if (long <= SCREENSHOT_LONG_SIDE) return { width: w, height: h };
-  const down = SCREENSHOT_LONG_SIDE / long;
+  if (!cap || long <= limit) return { width: w, height: h };
+  const down = limit / long;
   return { width: Math.max(1, Math.round(w * down)), height: Math.max(1, Math.round(h * down)) };
 }
 
@@ -33,7 +35,7 @@ export function exportMarkup(data: { width: number; height: number; svg?: string
  * Draw export data to a PNG or JPG data URL. Self-contained aside from
  * `fitScreenshot` and `exportMarkup`, which the editor injects beside it.
  */
-export function drawExport(data: { width: number; height: number; svg?: string; css?: string; html?: string; background?: string; label?: string }, scale: unknown, format: unknown, doc: any): Promise<{ dataUrl: string; width: number; height: number; mime: string }> {
+export function drawExport(data: { width: number; height: number; svg?: string; css?: string; html?: string; background?: string; label?: string }, scale: unknown, format: unknown, doc: any, cap = true): Promise<{ dataUrl: string; width: number; height: number; mime: string }> {
   const kind = String(format || 'PNG').toUpperCase();
   const mime = kind === 'JPG' ? 'image/jpeg' : 'image/png';
   const markup = exportMarkup(data, kind);
@@ -60,8 +62,9 @@ export function drawExport(data: { width: number; height: number; svg?: string; 
     img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup);
   });
   return (async () => {
-    let size = fitScreenshot(data.width, data.height, Number(scale) || 1);
+    let size = fitScreenshot(data.width, data.height, Number(scale) || 1, cap);
     let dataUrl = await paint(size);
+    if (!cap) return { dataUrl, width: size.width, height: size.height, mime };
     // shortcut: shrink until the data URL is under 240000 characters, the 256KB editor socket; raise that socket limit when a capture must stay at 1568 px.
     while (dataUrl.length > 240000 && Math.max(size.width, size.height) > 320) {
       size = fitScreenshot(size.width, size.height, 0.75);
