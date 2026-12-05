@@ -25,6 +25,10 @@ test('the navigation rule is appended once and the rest of the file stays', () =
   const added = ensureViewTransition(commented);
   expect(added.startsWith(commented)).toBe(true);
   expect(added).toContain('@view-transition {\n  navigation: auto;\n}');
+  const elsewhere = '@view-transition { navigation: none; }\n.note { --navigation: auto; }\n';
+  const enabled = ensureViewTransition(elsewhere);
+  expect(enabled.startsWith(elsewhere)).toBe(true);
+  expect(enabled).toContain('@view-transition {\n  navigation: auto;\n}');
 });
 
 test('the stylesheet is the Tailwind entry, then a conventional file', () => {
@@ -98,6 +102,21 @@ test('a shared name is unique on the page, and data-transition is only "none"', 
     { ...atJsx(twice, '<h1'), change: { type: 'style', value: { viewTransitionName: 'hero' } } },
     { ...atJsx(twice, '<main'), change: { type: 'style', value: { viewTransitionName: 'hero' } } },
   ])).toThrow(/already used/);
+  expect(() => transformJSXBatch(pair, [
+    { ...atJsx(pair, '<h1'), change: { type: 'style', value: { viewTransitionName: '' } } },
+    { ...atJsx(pair, '<h1'), change: { type: 'style', value: { viewTransitionName: 'hero' } } },
+    { ...atJsx(pair, '<p'), change: { type: 'style', value: { viewTransitionName: 'hero' } } },
+  ])).toThrow(/already used/);
+  const dynamic = 'const tone = "red"; const A = () => <h1 className="[view-transition-name:hero]" style={{ color: tone }}>Hi</h1>;';
+  const dropped = transformJSXBatch(dynamic, [{
+    ...atJsx(dynamic, '<h1'), change: { type: 'class', property: 'viewTransitionName', value: '', authoringRepresentation: 'tailwind' },
+  }]).code;
+  expect(dropped).not.toContain('view-transition-name');
+  expect(dropped).toContain('color: tone');
+  const upper = '<div STYLE="view-transition-name: hero"></div>\n';
+  const blank = transformTemplateBatch('index.html', upper, [{ line: 1, column: 1, change: { type: 'style', value: { viewTransitionName: null } } }], defaultTailwindTheme()).code;
+  expect(blank).not.toContain('hero');
+  expect(blank).not.toContain('null');
 });
 
 test('a dissolving page link writes the stylesheet, and undo restores both files', async () => {

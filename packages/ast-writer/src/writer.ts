@@ -578,8 +578,23 @@ function attributeNamed(node: t.JSXElement, name: string): t.JSXAttribute | unde
     t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name, { name }));
 }
 
+/** Remove a static `viewTransitionName` property and leave every other style expression as it is. */
+function dropTransitionName(node: t.JSXElement): void {
+  const attr = attributeNamed(node, 'style');
+  if (!attr || !t.isJSXExpressionContainer(attr.value) || !t.isObjectExpression(attr.value.expression)) return;
+  const props = attr.value.expression.properties;
+  const index = props.findIndex(prop => {
+    if (!t.isObjectProperty(prop) || prop.computed) return false;
+    const key = t.isIdentifier(prop.key) ? prop.key.name : t.isStringLiteral(prop.key) ? prop.key.value : '';
+    return key === 'viewTransitionName';
+  });
+  if (index < 0) return;
+  props.splice(index, 1);
+  if (props.length === 0) node.openingElement.attributes.splice(node.openingElement.attributes.indexOf(attr), 1);
+}
+
 /** An empty shared name drops the class token and the inline property. Neither path may add the attribute it is clearing. */
-function releaseTransition(node: t.JSXElement, change: { type: string; property?: string; value?: unknown; authoringRepresentation?: string }, scope: BindingScope | undefined, theme: TailwindTheme): void {
+function releaseTransition(node: t.JSXElement, change: { type: string; property?: string; value?: unknown; authoringRepresentation?: string }, theme: TailwindTheme): void {
   const values = change.value && typeof change.value === 'object' && !Array.isArray(change.value) ? change.value as Record<string, unknown> : null;
   const clearing = change.type === 'class' && change.property === 'viewTransitionName'
     ? change.value == null || change.value === ''
@@ -587,7 +602,7 @@ function releaseTransition(node: t.JSXElement, change: { type: string; property?
   if (!clearing) return;
   const wroteClass = change.authoringRepresentation === 'tailwind' || (change.type !== 'style' && change.authoringRepresentation !== 'inline');
   if (wroteClass) {
-    if (attributeNamed(node, 'style')) mutateStyle(node, { viewTransitionName: '' }, scope);
+    dropTransitionName(node);
     return;
   }
   const attr = attributeNamed(node, 'className');
@@ -628,14 +643,6 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
     if (match[3] && computeNodeHash(source.slice(originalNodes[index].start!, originalNodes[index].end!)) !== match[3]) throw new Error('STALE_NODE: The referenced node changed.');
     return nodes[index];
   };
-  const claims: { start: number; end: number; name: string }[] = [];
-  const claimName = (original: t.JSXElement, change: { type: string; property?: string; value?: unknown }) => {
-    const values = change.value && typeof change.value === 'object' && !Array.isArray(change.value) ? change.value as Record<string, unknown> : null;
-    const raw = change.type === 'class' && change.property === 'viewTransitionName' ? change.value
-      : values && Object.prototype.hasOwnProperty.call(values, 'viewTransitionName') ? values.viewTransitionName : undefined;
-    if (raw === undefined) return;
-    assertTransitionClaim(source, original.start!, original.end!, raw == null ? '' : String(raw), claims);
-  };
   const located = operations.map(op => {
     const original = originalNodes.find(n => n.loc?.start.line === op.line && n.loc.start.column === op.column - 1);
     if (!original) throw new Error(`NODE_NOT_FOUND: No JSX element exists at ${op.line}:${op.column}.`);
@@ -644,6 +651,18 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
     }
     return { node: nodes[originalNodes.indexOf(original)], original };
   });
+  const claims: { start: number; end: number; name: string }[] = [];
+  operations.forEach((op, index) => {
+    const values = op.change.value && typeof op.change.value === 'object' && !Array.isArray(op.change.value) ? op.change.value as Record<string, unknown> : null;
+    const raw = op.change.type === 'class' && op.change.property === 'viewTransitionName' ? op.change.value
+      : values && Object.prototype.hasOwnProperty.call(values, 'viewTransitionName') ? values.viewTransitionName : undefined;
+    if (raw === undefined) return;
+    const original = located[index].original;
+    const at = claims.findIndex(item => item.start === original.start && item.end === original.end);
+    if (at >= 0) claims.splice(at, 1);
+    claims.push({ start: original.start!, end: original.end!, name: raw == null ? '' : String(raw) });
+  });
+  for (const claim of claims) assertTransitionClaim(source, claim.start, claim.end, claim.name, claims);
   operations.forEach((op, index) => {
     const scope = scopes.get(located[index].node);
     const change = { ...op.change, breakpoint: op.breakpoint ?? op.change.breakpoint,
@@ -661,17 +680,15 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
       case 'attribute': setAttribute(ast, located[index].node, change.property, change.value); break;
       case 'class':
         if (!change.property) throw new Error('INVALID_OPERATION: Class edits need a property.');
-        claimName(located[index].original, change);
         if (change.authoringRepresentation === 'inline') mutateStyle(located[index].node, { [change.property]: change.value }, scope);
         else mutateClass(located[index].node, change.property, change.value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
-        releaseTransition(located[index].node, change, scope, theme);
+        releaseTransition(located[index].node, change, theme);
         break;
       case 'style':
-        claimName(located[index].original, change);
         if (change.authoringRepresentation === 'tailwind') {
           for (const [property, value] of Object.entries(change.value || {})) mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
         } else mutateStyle(located[index].node, change.value, scope);
-        releaseTransition(located[index].node, change, scope, theme);
+        releaseTransition(located[index].node, change, theme);
         break;
       case 'layout': {
         const styles = layoutStyles(change.value, change.layoutPosition);
@@ -689,10 +706,9 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
         break;
       case 'multi-class':
         if (!change.value || typeof change.value !== 'object' || Array.isArray(change.value)) throw new Error('INVALID_OPERATION: Expected class properties.');
-        claimName(located[index].original, change);
         if (change.authoringRepresentation === 'inline') mutateStyle(located[index].node, change.value, scope);
         else for (const [property, value] of Object.entries(change.value)) mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
-        releaseTransition(located[index].node, change, scope, theme);
+        releaseTransition(located[index].node, change, theme);
         break;
       case 'text':
         if (typeof change.value !== 'string') throw new Error('INVALID_OPERATION: Text must be a string.');

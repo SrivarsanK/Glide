@@ -138,6 +138,8 @@ export interface VueSpan {
   container: boolean;
   scope: string[];
   reads: string[];
+  /** Reads of the parent scope, such as a v-for source. The element's own bindings do not satisfy these. */
+  outerReads: string[];
   introduces: string[];
   boundAt: { name: string; at: number }[];
 }
@@ -145,10 +147,12 @@ export interface VueSpan {
 const TEXT_ONLY = new Set(['textarea', 'title']);
 const KEYWORDS = new Set(['true', 'false', 'null', 'undefined', 'in', 'of', 'typeof', 'void', 'instanceof', 'new', 'return']);
 
-/** Root identifiers in an expression. `item.d` reads `item`. Strings are skipped. */
+/** Root identifiers in an expression. `item.d` reads `item`. A literal key `{ item: true }` does not. */
 function rootIdentifiers(expr: string): string[] {
   const names: string[] = [];
   const stack: string[] = [];
+  let objectDepth = 0;
+  let expectKey = false;
   for (let i = 0; i < expr.length; i++) {
     const ch = expr[i];
     const top = stack[stack.length - 1];
@@ -160,13 +164,21 @@ function rootIdentifiers(expr: string): string[] {
     }
     if (top === '{' && ch === '}') { stack.pop(); continue; }
     if (ch === '"' || ch === "'" || ch === '`') { stack.push(ch); continue; }
+    if (ch === '{') { objectDepth++; expectKey = true; continue; }
+    if (ch === '}') { objectDepth = Math.max(0, objectDepth - 1); expectKey = false; continue; }
+    if (ch === ',' && objectDepth > 0) { expectKey = true; continue; }
+    if (ch === ':' && expectKey) { expectKey = false; continue; }
     if (!/[A-Za-z_$]/.test(ch)) continue;
     let j = i + 1;
     while (j < expr.length && /[\w$]/.test(expr[j])) j++;
     let k = i - 1;
     while (k >= 0 && /\s/.test(expr[k])) k--;
     const name = expr.slice(i, j);
-    if ((k < 0 || expr[k] !== '.') && !KEYWORDS.has(name)) names.push(name);
+    let after = j;
+    while (after < expr.length && /\s/.test(expr[after])) after++;
+    const key = expectKey && expr[after] === ':';
+    if ((k < 0 || expr[k] !== '.') && !key && !KEYWORDS.has(name)) names.push(name);
+    if (expectKey && !key) expectKey = false;
     i = j - 1;
   }
   return names;
@@ -198,9 +210,10 @@ function expressionText(exp: any): string {
   return typeof exp.content === 'string' ? exp.content : '';
 }
 
-function vueBindings(node: any): { introduces: string[]; reads: string[] } {
+function vueBindings(node: any): { introduces: string[]; reads: string[]; outerReads: string[] } {
   const introduces: string[] = [];
   const reads: string[] = [];
+  const outerReads: string[] = [];
   for (const prop of node.props || []) {
     if (prop.type !== 7) continue;
     if (prop.name === 'for' && prop.forParseResult) {
@@ -208,7 +221,7 @@ function vueBindings(node: any): { introduces: string[]; reads: string[] } {
       for (const part of [parsed.value, parsed.key, parsed.index]) {
         if (part) introduces.push(...bindingNames(expressionText(part), part.ast));
       }
-      reads.push(...rootIdentifiers(expressionText(parsed.source)));
+      outerReads.push(...rootIdentifiers(expressionText(parsed.source)));
       continue;
     }
     if ((prop.name === 'slot' || prop.name === 'slot-scope') && prop.exp) {
@@ -220,7 +233,7 @@ function vueBindings(node: any): { introduces: string[]; reads: string[] } {
   for (const child of node.children || []) {
     if (child.type === 5) reads.push(...rootIdentifiers(expressionText(child.content)));
   }
-  return { introduces: [...new Set(introduces)], reads: [...new Set(reads)] };
+  return { introduces: [...new Set(introduces)], reads: [...new Set(reads)], outerReads: [...new Set(outerReads)] };
 }
 
 /** Every template element as a source slice. A container can take a drawn child. */
@@ -237,10 +250,10 @@ export function listVueSpans(code: string): VueSpan[] {
       const closing = `</${tag}>`;
       const textOnly = TEXT_ONLY.has(tag.toLowerCase());
       const container = node.tagType === 0 && !node.isSelfClosing && !VOID.has(tag.toLowerCase()) && !textOnly && String(node.loc.source).endsWith(closing);
-      const { introduces, reads } = vueBindings(node);
+      const { introduces, reads, outerReads } = vueBindings(node);
       result.push({
         line: node.loc.start.line, column: node.loc.start.column, start, end, innerEnd: container ? end - closing.length : end, container,
-        scope: bound.map(item => item.name), reads, introduces, boundAt: bound,
+        scope: bound.map(item => item.name), reads, outerReads, introduces, boundAt: bound,
       });
       const childBound = [...bound, ...introduces.map(name => ({ name, at: start }))];
       for (const child of node.children || []) walk(child, childBound);

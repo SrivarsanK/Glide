@@ -15,9 +15,17 @@ function withoutBlockComments(css: string): string {
   return css.replace(/\/\*[\s\S]*?\*\//g, comment => comment.replace(/[^\n]/g, ' '));
 }
 
+/** True when an active `@view-transition` block itself sets `navigation: auto`. */
+function hasNavigationAuto(css: string): boolean {
+  for (const match of withoutBlockComments(css).matchAll(/@view-transition\b[^{]*\{([^}]*)\}/g)) {
+    if (/navigation\s*:\s*auto\b/.test(match[1])) return true;
+  }
+  return false;
+}
+
 /** Append the navigation rule once. The rest of the file stays as written. */
 export function ensureViewTransition(css: string): string {
-  if (/@view-transition\b[\s\S]*?navigation\s*:\s*auto\b/.test(withoutBlockComments(css))) return css;
+  if (hasNavigationAuto(css)) return css;
   const base = css.length === 0 ? '' : css.endsWith('\n') ? css : css + '\n';
   return base + (base.length ? '\n' : '') + RULE;
 }
@@ -87,22 +95,21 @@ export function assertTransitionNameFree(source: string, elementSource: string, 
 
 export interface TransitionClaim { start: number; end: number; name: string }
 
+function ownUses(source: string, start: number, end: number, name: string): number {
+  return transitionNameUses(ownTransitionSource(source.slice(start, end)), name);
+}
+
 /**
- * Refuse a name another element already uses. `prior` is earlier edits in this batch,
- * in the order the user made them, against the original source. An empty name releases
- * the element's current name. The same element may be named again.
+ * Refuse a name another element still uses after this batch. `prior` is the final name of
+ * every edited element, one entry each: the last edit wins, and an empty name releases it.
  */
 export function assertTransitionClaim(source: string, start: number, end: number, name: string, prior: TransitionClaim[]): void {
-  if (name !== '') {
-    checkTransitionName(name);
-    const element = source.slice(start, end);
-    let extra = transitionNameUses(source, name) - transitionNameUses(ownTransitionSource(element), name);
-    for (const claim of prior) {
-      if (claim.start === start && claim.end === end) continue;
-      const claimed = source.slice(claim.start, claim.end);
-      extra += (claim.name === name ? 1 : 0) - transitionNameUses(ownTransitionSource(claimed), name);
-    }
-    if (extra > 0) throw new Error(`INVALID_PROP: The name "${name}" is already used on this page.`);
+  if (name === '') return;
+  checkTransitionName(name);
+  let extra = transitionNameUses(source, name) - ownUses(source, start, end, name);
+  for (const claim of prior) {
+    if (claim.start === start && claim.end === end) continue;
+    extra += (claim.name === name ? 1 : 0) - ownUses(source, claim.start, claim.end, name);
   }
-  prior.push({ start, end, name });
+  if (extra > 0) throw new Error(`INVALID_PROP: The name "${name}" is already used on this page.`);
 }

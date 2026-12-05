@@ -120,8 +120,12 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
     const shared = transitionName(edit.change);
     if (shared === null) continue;
     const span = originalSpans.find(item => item.line === edit.line && item.column === edit.column);
-    if (span) assertTransitionClaim(source, span.start, span.end, shared, claims);
+    if (!span) continue;
+    const at = claims.findIndex(item => item.start === span.start && item.end === span.end);
+    if (at >= 0) claims.splice(at, 1);
+    claims.push({ start: span.start, end: span.end, name: shared });
   }
+  for (const claim of claims) assertTransitionClaim(source, claim.start, claim.end, claim.name, claims);
   // Later positions first: an edit never moves a target that is still to come.
   const ordered = [...edits].sort((a, b) => b.line - a.line || b.column - a.column);
   for (const { line, column, change } of ordered) {
@@ -158,9 +162,10 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
       const tag = opening();
       const clearing = clearsName(values);
       const onlyClear = clearing && Object.keys(values).every(key => key === 'viewTransitionName');
-      // A class-only name has no style attribute. Clearing it must not add style="".
-      if (!onlyClear || /(?:^|\s)style\s*=/.test(tag)) {
-        code = writer.setStyle(code, line, column, Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)])));
+      const styleValues = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value == null ? '' : String(value)]));
+      // A class-only name has no style attribute. Clearing it must not add style="". Attribute names ignore case.
+      if (!onlyClear || writer.readAttribute(code, line, column, 'style') !== null) {
+        code = writer.setStyle(code, line, column, styleValues);
       }
       if (!clearing || !tag.includes('[view-transition-name:')) return;
       const current = writer.readClass(code, line, column) ?? '';

@@ -209,6 +209,7 @@ function readNames(expr: any): string[] {
   return names;
 }
 
+/** Expressions in this element's attributes and in control blocks that are not inside a child element. */
 function svelteReads(node: any): string[] {
   const names: string[] = [];
   for (const attr of node.attributes || []) {
@@ -217,9 +218,23 @@ function svelteReads(node: any): string[] {
     for (const part of parts) if (part?.expression) names.push(...readNames(part.expression));
     if (attr.expression) names.push(...readNames(attr.expression));
   }
-  for (const child of node.fragment?.nodes || []) {
+  const blocks = (child: any) => {
+    if (!child || typeof child !== 'object') return;
+    if (Array.isArray(child)) { child.forEach(blocks); return; }
+    if (child.type === 'Fragment') { blocks(child.nodes); return; }
+    if (child.type === 'IfBlock') { names.push(...readNames(child.test)); blocks(child.consequent); blocks(child.alternate); return; }
+    if (child.type === 'EachBlock') {
+      names.push(...readNames(child.expression));
+      if (child.key) names.push(...readNames(child.key));
+      blocks(child.body);
+      blocks(child.fallback);
+      return;
+    }
+    if (child.type === 'AwaitBlock') { names.push(...readNames(child.expression)); blocks(child.pending); blocks(child.then); blocks(child.catch); return; }
+    if (child.type === 'KeyBlock') { names.push(...readNames(child.expression)); blocks(child.fragment); return; }
     if (child.type === 'ExpressionTag' || child.type === 'HtmlTag' || child.type === 'RenderTag') names.push(...readNames(child.expression));
-  }
+  };
+  blocks(node.fragment);
   return [...new Set(names)];
 }
 
@@ -253,6 +268,12 @@ export function listSvelteSpans(code: string): SvelteSpan[] {
       if (node.pending) walk(node.pending, bound);
       if (node.then) walk(node.then, [...bound, ...patternNames(node.value, code).map(name => ({ name, at }))]);
       if (node.catch) walk(node.catch, [...bound, ...patternNames(node.error, code).map(name => ({ name, at }))]);
+      return;
+    }
+    if (node.type === 'SnippetBlock') {
+      const at = node.start as number;
+      const names = (node.parameters || []).flatMap((param: any) => patternNames(param, code));
+      walk(node.body, [...bound, ...names.map((name: string) => ({ name, at }))]);
       return;
     }
     if (node.type === 'RegularElement' || node.type === 'Component' || node.type === 'TitleElement') {

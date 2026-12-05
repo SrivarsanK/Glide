@@ -137,6 +137,13 @@ opencode.json
 glide-components.json
 
 # Dev-only internal artifacts (not part of npm package or skills)
+glide-demo/
+glide-intro/
+glide-thumbs/
+glide-watch-the-code/
+brag-output/
+.playwright-mcp/
+.github/context-mode/
 .planning/
 .firecrawl/
 .agent-grid/

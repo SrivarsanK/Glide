@@ -66,7 +66,7 @@ page link also needs `@view-transition { navigation: auto; }` once in the main s
 `data-transition="none"` on that link. The skip runs in the editor preview; a published page still
 cross-fades the link, because it does not load Glide's bridge. A matched element uses the same
 `view-transition-name` on both pages (`[view-transition-name:hero]`, or an inline style). Each name
-is unique on its page. A name uses letters, digits and hyphens, and `none` or `initial` is not a name.
+is unique on its page. A name starts with a letter, then letters, digits and hyphens. `none`, `default`, `initial`, `inherit`, `unset`, `revert` and `revert-layer` are not names.
 
 **Leave the pasteboard alone.** A block like
 `{false && <div data-gl-workspace-id="..." data-gl-workspace-x="..." ...>}` is an element the user
@@ -91,7 +91,7 @@ source code is worse than a refusal. The common causes:
 - The text has an expression (`{count}`, `{{ count }}`) or child elements.
 - A condition, or a `cva` definition that other code also uses, would override the new class.
 - A class, style, text or attribute edit targets a component (`<Card>`) in a Vue, Svelte or Astro template. Deleting or moving that component still works. A Vue or Svelte component cannot take an inserted child. An Astro component with a closing tag can.
-- The element has no closing tag, sits inside an Astro `{...}` expression, or is a `textarea` or `title`. A move that would leave a `v-for`, `v-slot` or `{#each}` name unbound is also refused. The text of the binding stays as written.
+- The element has no closing tag, or it sits inside an Astro `{...}` expression. A void or self-closing tag can be deleted. A `textarea` or `title` cannot take a child. A move that would leave a `v-for`, `v-slot`, `{#each}` or snippet name unbound is also refused. The text of the binding stays as written.
 - The element was added by a script at runtime, so it has no source position.
 
 When the user reports a refusal, read the message, find the cause in the source, and offer the

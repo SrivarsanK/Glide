@@ -42,7 +42,7 @@ JSX, so the Interactions panel works in those projects too.
 
 ## As built (2026-12-05)
 
-Insert, delete and move (reorder and reparent) work in Vue, Svelte, Astro and HTML. A void or self-closing tag cannot take a child. A Vue or Svelte component can be deleted or moved, and cannot take a child. An Astro component with a closing tag can. Detached pasteboard inserts are refused (`pasteboard is JSX-only`). Group, ungroup, arrange, duplicate and paste stay refused. The props inspector's attribute rows are still JSX-only. An unclosed tag, an element inside an Astro expression, a `textarea` or `title`, and a move that would leave a loop or slot name unbound are refused. Delete, draw and a Layers move were clicked through in the HTML, Vue, Svelte and Astro test apps; that found and fixed a Layers parent lookup that skipped every other tree level.
+Insert, delete and move (reorder and reparent) work in Vue, Svelte, Astro and HTML. A void or self-closing tag cannot take a child. A Vue or Svelte component can be deleted or moved, and cannot take a child. An Astro component with a closing tag can. Detached pasteboard inserts are refused (`pasteboard is JSX-only`). Group, ungroup, arrange, duplicate and paste stay refused. The props inspector's attribute rows are still JSX-only. An unclosed tag and an element inside an Astro expression are refused. A `textarea` or `title` cannot take a child. A move that would leave a loop, slot or snippet name unbound is refused. Delete, draw and a Layers move were clicked through in the HTML, Vue, Svelte and Astro test apps; that found and fixed a Layers parent lookup that skipped every other tree level.
 
 ## Tests
 

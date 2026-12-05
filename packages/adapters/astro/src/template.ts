@@ -426,7 +426,30 @@ export interface AstroSpan {
 
 const TEXT_ONLY = new Set(['textarea', 'title']);
 
-/** Opening tags whose `<` sits inside `{...}`. Masked so a brace in a script or a comment cannot mark a later tag. */
+function sameTag(open: string, close: string): boolean {
+  if (open === close) return true;
+  const html = (name: string) => name === name.toLowerCase() || name === name.toUpperCase();
+  return html(open) && html(close) && open.toLowerCase() === close.toLowerCase();
+}
+
+/** The index of the closing `/` of a regex that starts at `open`, or -1 when it is not a regex. */
+function scanRegex(code: string, open: number): number {
+  let inClass = false;
+  for (let i = open + 1; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === '\\') { i++; continue; }
+    if (ch === '[') inClass = true;
+    else if (ch === ']') inClass = false;
+    else if (ch === '/' && !inClass) return i;
+    else if (ch === '\n' || ch === '\r') return -1;
+  }
+  return -1;
+}
+
+/**
+ * Opening tags whose `<` sits inside `{...}`. Element text is not JavaScript, so an apostrophe
+ * there is not a string. A brace inside a regex does not extend the expression.
+ */
 function expressionStarts(code: string): Set<number> {
   const clean = mask(code);
   const owned = new Set<number>();
@@ -434,21 +457,69 @@ function expressionStarts(code: string): Set<number> {
   let quote = '';
   let block = false;
   let line = false;
+  let regexAllowed = true;
+  const elements: { name: string; openDepth: number }[] = [];
+  const inElementText = () => {
+    const top = elements[elements.length - 1];
+    return !!top && depth === top.openDepth;
+  };
+  const inJs = () => depth > 0 && !inElementText();
   for (let i = 0; i < clean.length; i++) {
-    if (line) { if (clean[i] === '\n') line = false; continue; }
-    if (block) { if (clean.startsWith('*/', i)) { block = false; i++; } continue; }
+    const ch = clean[i];
+    if (line) { if (ch === '\n') { line = false; regexAllowed = true; } continue; }
+    if (block) { if (clean.startsWith('*/', i)) { block = false; i++; regexAllowed = false; } continue; }
     if (quote) {
-      if (clean[i] === '\\') { i++; continue; }
-      if (clean[i] === quote) quote = '';
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) { quote = ''; regexAllowed = false; }
       continue;
     }
-    if (clean.startsWith('/*', i)) { block = true; i++; continue; }
-    if (depth > 0 && clean.startsWith('//', i)) { line = true; i++; continue; }
-    const ch = clean[i];
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
-    if (ch === '{') { depth++; continue; }
-    if (ch === '}') { depth = Math.max(0, depth - 1); continue; }
-    if (ch === '<' && depth > 0 && /[A-Za-z]/.test(clean[i + 1] ?? '')) owned.add(i);
+    if (inJs() && clean.startsWith('/*', i)) { block = true; i++; continue; }
+    if (inJs() && clean.startsWith('//', i)) { line = true; i++; continue; }
+    if (inJs() && (ch === '"' || ch === "'" || ch === '`')) { quote = ch; continue; }
+    if (inJs() && ch === '/' && regexAllowed) {
+      const end = scanRegex(clean, i);
+      if (end >= 0) { i = end; regexAllowed = false; continue; }
+    }
+    if (ch === '{') { depth++; regexAllowed = true; continue; }
+    if (ch === '}') { depth = Math.max(0, depth - 1); regexAllowed = false; continue; }
+    if (ch === '<') {
+      if (clean[i + 1] === '/') {
+        const match = /^<\/([A-Za-z][A-Za-z0-9:.-]*)/.exec(clean.slice(i));
+        if (match) {
+          for (let s = elements.length - 1; s >= 0; s--) {
+            if (sameTag(elements[s].name, match[1])) { elements.length = s; break; }
+          }
+          const gt = clean.indexOf('>', i);
+          if (gt >= 0) i = gt;
+          regexAllowed = false;
+          continue;
+        }
+      } else if (/[A-Za-z]/.test(clean[i + 1] ?? '')) {
+        const tag = tryReadTag(code, i, true);
+        if (tag) {
+          if (depth > 0) owned.add(i);
+          const container = !tag.selfClosing && !isVoidTag(tag.name) && !TEXT_ONLY.has(tag.name.toLowerCase());
+          if (container && depth > 0) elements.push({ name: tag.name, openDepth: depth });
+          i = tag.end - 1;
+          regexAllowed = false;
+          continue;
+        }
+      }
+    }
+    if (!inJs()) continue;
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < clean.length && /[A-Za-z0-9_$]/.test(clean[end])) end++;
+      regexAllowed = REGEX_KEYWORDS.has(clean.slice(i, end));
+      i = end - 1;
+      continue;
+    }
+    if ((ch === '+' && clean[i + 1] === '+') || (ch === '-' && clean[i + 1] === '-')) {
+      i++;
+      regexAllowed = false;
+      continue;
+    }
+    regexAllowed = /[([,;?:=!&|^~+\-*%<>]/.test(ch);
   }
   return owned;
 }

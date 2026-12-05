@@ -20,8 +20,10 @@ export interface TemplateSpan {
   inExpression?: boolean;
   /** Names bound by ancestors outside this element. */
   scope?: string[];
-  /** Identifiers this element's own expressions read. */
+  /** Identifiers this element's own expressions read. Its own bindings satisfy these. */
   reads?: string[];
+  /** Reads that only an ancestor can satisfy, such as a v-for source. */
+  outerReads?: string[];
   /** Names this element binds for its descendants, such as its own v-for or slot. */
   introduces?: string[];
   /** Where each ancestor binding was introduced. An offset inside the moved tree still binds. */
@@ -184,7 +186,11 @@ function unbound(spans: TemplateSpan[], moved: TemplateSpan, dest: TemplateSpan)
     for (const binding of span.boundAt ?? []) {
       if (binding.at >= moved.start && binding.at < moved.end) still.add(binding.name);
     }
+    const own = new Set(span.introduces ?? []);
     for (const read of span.reads ?? []) {
+      if ((span.scope ?? []).includes(read) && !still.has(read) && !own.has(read)) return read;
+    }
+    for (const read of span.outerReads ?? []) {
       if ((span.scope ?? []).includes(read) && !still.has(read)) return read;
     }
   }
