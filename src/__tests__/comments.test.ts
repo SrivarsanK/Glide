@@ -20,6 +20,15 @@ test('an anchor follows its element across a save', () => {
   expect(moved[1].source).toBe('src/App.tsx:6:3');
 });
 
+test('a deleted anchor keeps its last reference and does not follow a later save', () => {
+  const gone = { ...request, gone: true };
+  expect(comments.load(JSON.stringify([gone]))[0]).toMatchObject({ source: 'src/App.tsx:5:3', gone: true });
+  const moved = comments.remap([gone, request], () => 'src/App.tsx:9:1');
+  expect(moved[0]).toMatchObject({ source: 'src/App.tsx:5:3', gone: true });
+  expect(moved[1].source).toBe('src/App.tsx:9:1');
+  expect(comments.open([gone]).map(item => item.id)).toEqual(['c_2']);
+});
+
 test('only open requests are listed, and an unknown or resolved id is refused', () => {
   const list = [old, request];
   expect(comments.open(list).map(item => item.id)).toEqual(['c_2']);

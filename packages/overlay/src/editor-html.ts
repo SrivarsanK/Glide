@@ -3216,6 +3216,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           /** The page re-rendered, so its stamps are current again. */
           function pageRendered() {
             pendingStampRemaps = [];
+            // Pins drawn at startup were checked against an empty frame. The page is showing its elements now.
+            if (typeof renderComments === 'function') renderComments();
             // A duplicate is selected once the page shows it, as design tools do.
             const frame = document.getElementById('app-iframe');
             if (selectOnRender && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender }, '*');
@@ -3321,9 +3323,29 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (typeof updateStagingBarUI === 'function') updateStagingBarUI();
             }
 
-            if (!remaps.length) return;
+            // A deleted element keeps its last reference. Remapping it would attach the request to whatever landed there.
+            let commentsMoved = false;
+            if (typeof canvasComments !== 'undefined') {
+              const detached = canvasComments.map(item => (item.source && !item.gone && isDeleted(item.source) ? { ...item, gone: true } : item));
+              if (detached.some((item, index) => item !== canvasComments[index])) { canvasComments = detached; commentsMoved = true; }
+            }
+            if (typeof draftAnchor !== 'undefined' && draftAnchor && draftAnchor.source && !draftAnchor.gone && isDeleted(draftAnchor.source)) {
+              draftAnchor = { ...draftAnchor, gone: true };
+            }
+            if (!remaps.length) {
+              if (commentsMoved && typeof saveComments === 'function') saveComments();
+              return;
+            }
             trackStaleStamps(remaps);
-            if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item.source)) { canvasComments = commentStore.remap(canvasComments, remap); saveComments(); }
+            if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item.source && !item.gone)) {
+              canvasComments = commentStore.remap(canvasComments, remap);
+              commentsMoved = true;
+            }
+            if (typeof draftAnchor !== 'undefined' && draftAnchor && draftAnchor.source && !draftAnchor.gone) {
+              const nextSource = remap(draftAnchor.source);
+              if (nextSource !== draftAnchor.source) draftAnchor = { ...draftAnchor, source: nextSource };
+            }
+            if (commentsMoved && typeof saveComments === 'function') saveComments();
             selectedSources = selectedSources.map(remap);
             if (selectionSnapshots.size) {
               const entries = Array.from(selectionSnapshots.entries());
@@ -8100,14 +8122,28 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (payload.sources && payload.sources.forEach) payload.sources.forEach(item => { if (typeof item === 'string' && names.indexOf(item) < 0) names.push(item); });
             try {
               if (message.query === 'requests') {
-                const requests = [];
-                for (const item of commentStore.open(canvasComments)) {
-                  // The live element gives the current tag and classes; a request whose element is gone keeps its last reference.
-                  const found = await frameAsk('inspect', { source: live(item.source) });
-                  requests.push({ id: item.id, text: item.text, author: item.author, time: new Date(item.timestamp).toISOString(),
-                    source: item.source || null, tag: found ? found.tag : item.tag || null, className: found ? found.className : null, detached: !found });
-                }
-                replyAgent(message.id, { requests });
+                const row = (item, found, detached) => ({
+                  id: item.id, text: item.text, author: item.author, time: new Date(item.timestamp).toISOString(),
+                  source: item.source || null, tag: !detached && found ? found.tag : item.tag || null,
+                  className: !detached && found ? found.className : null, detached: detached
+                });
+                // Each inspect waits on the frame. A save during that wait replaces the record the loop captured.
+                const listed = await Promise.all(commentStore.open(canvasComments).map(async start => {
+                  for (let attempt = 0; attempt < 3; attempt++) {
+                    const item = canvasComments.find(entry => entry.id === start.id);
+                    if (!item || item.kind !== 'request' || item.done) return null;
+                    if (item.gone) return row(item, null, true);
+                    const source = item.source;
+                    const found = await frameAsk('inspect', { source: live(source) });
+                    const after = canvasComments.find(entry => entry.id === start.id);
+                    if (!after || after.kind !== 'request' || after.done) return null;
+                    if (after.gone) return row(after, null, true);
+                    if (after.source === source) return row(after, found, !found);
+                  }
+                  const item = canvasComments.find(entry => entry.id === start.id);
+                  return item && item.kind === 'request' && !item.done ? row(item, null, true) : null;
+                }));
+                replyAgent(message.id, { requests: listed.filter(Boolean) });
                 return;
               }
               if (message.query === 'resolve-request') {
@@ -8209,6 +8245,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           let canvasComments = [];
           try { canvasComments = commentStore.load(localStorage.getItem('glide_canvas_comments')); } catch(e) {}
           let activeCommentId = null;
+          // The element under a note that has not been posted yet. A save moves it with the page.
+          let draftAnchor = null;
 
           function saveComments() {
             try {
@@ -8220,14 +8258,27 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           function renderComments() {
             const container = document.getElementById('comments-container');
             if (!container) return;
+            // The note being typed is not in the saved list. A save re-renders the pins and must leave it on screen.
+            const drafting = document.getElementById('temp-comment-pin');
+            const writing = drafting && document.activeElement && drafting.contains && drafting.contains(document.activeElement) ? document.activeElement : null;
+            const caret = writing && typeof writing.selectionStart === 'number' ? [writing.selectionStart, writing.selectionEnd] : null;
+            if (drafting) drafting.remove();
             container.innerHTML = '';
 
             canvasComments.forEach((c, idx) => {
               const pin = document.createElement('div');
               pin.className = 'comment-pin' + (activeCommentId === c.id ? ' active' : '') + (c.kind === 'request' ? ' request' : '') + (c.done ? ' done' : '');
               if (c.kind === 'request' && !c.done) {
-                const stamp = pendingStampRemaps.length ? sourceMapping.unmap(c.source, pendingStampRemaps, currentFile) : c.source;
-                frameAsk('inspect', { source: stamp }).then(found => { if (!found) { pin.classList.add('detached'); pin.title = 'Its element is gone'; } });
+                if (c.gone) {
+                  pin.classList.add('detached');
+                  pin.title = 'Its element is gone';
+                } else {
+                  const stamp = pendingStampRemaps.length && c.source ? sourceMapping.unmap(c.source, pendingStampRemaps, currentFile) : c.source;
+                  frameAsk('inspect', { source: stamp }).then(found => {
+                    if (!pin.isConnected) return;
+                    if (!found) { pin.classList.add('detached'); pin.title = 'Its element is gone'; }
+                  });
+                }
               }
               pin.style.left = c.x + 'px';
               pin.style.top = c.y + 'px';
@@ -8278,12 +8329,18 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
               container.appendChild(pin);
             });
+            if (drafting) container.appendChild(drafting);
+            if (writing) {
+              writing.focus();
+              if (caret && writing.setSelectionRange) writing.setSelectionRange(caret[0], caret[1]);
+            }
           }
 
           function openNewCommentComposer(x, y, anchor) {
             const container = document.getElementById('comments-container');
             if (!container) return;
             activeCommentId = null;
+            draftAnchor = anchor || null;
             renderComments();
 
             const existingTemp = document.getElementById('temp-comment-pin');
@@ -8330,6 +8387,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
             card.querySelector('#comment-cancel-btn').addEventListener('click', (e) => {
               e.stopPropagation();
+              draftAnchor = null;
               tempPin.remove();
               setTool('select');
             });
@@ -8349,10 +8407,16 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 text: text,
                 timestamp: Date.now()
               };
-              if (anchor) { newComment.source = anchor.source; newComment.tag = anchor.tag; }
+              const placed = draftAnchor || anchor;
+              if (placed && placed.source) {
+                newComment.source = placed.source;
+                newComment.tag = placed.tag;
+                if (placed.gone) newComment.gone = true;
+              }
               const asRequest = card.querySelector('#comment-request-input');
               if (asRequest && asRequest.checked) newComment.kind = 'request';
               canvasComments.push(newComment);
+              draftAnchor = null;
               tempPin.remove();
               saveComments();
               setTool('select');
@@ -8370,6 +8434,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 submitComment();
               } else if (e.key === 'Escape') {
                 e.preventDefault();
+                draftAnchor = null;
                 tempPin.remove();
                 setTool('select');
               }

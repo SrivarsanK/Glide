@@ -10,6 +10,8 @@ export interface CanvasComment {
   tag?: string;
   /** A request is a comment for the user's agent. */
   kind?: 'request';
+  /** The anchored element was deleted. `source` stays its last reference. */
+  gone?: boolean;
   done?: { note: string; at: number };
 }
 
@@ -25,9 +27,9 @@ export function createComments() {
     }
   }
 
-  /** After a save, each anchor takes its element's new reference. */
+  /** After a save, each live anchor takes its element's new reference. A deleted one keeps its last reference. */
   function remap(list: CanvasComment[], map: (source: string) => string): CanvasComment[] {
-    return list.map(item => (item.source ? { ...item, source: map(item.source) } : item));
+    return list.map(item => (item.source && !item.gone ? { ...item, source: map(item.source) } : item));
   }
 
   function open(list: CanvasComment[]): CanvasComment[] {

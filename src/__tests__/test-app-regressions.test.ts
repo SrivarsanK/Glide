@@ -197,6 +197,182 @@ describe('editor', () => {
     expect(vm.runInContext('asked', context)).toEqual(['C:/repo/src/App.tsx:3:42:aaaaaaaa']);
   });
 
+  test('an open note survives a save, and the posted request uses the element where it landed', () => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'activeCommentId',
+      'draftAnchor', 'saveComments', 'renderComments', 'openNewCommentComposer', 'escapeHtml', ...saved]);
+    vm.runInContext(`
+      var nodes = [], focused = null;
+      var writing = { selectionStart: 4, selectionEnd: 4, focus() { focused = this; }, setSelectionRange(start, end) { this.range = [start, end]; } };
+      var textarea = { value: 'Make it blue', focus() {}, addEventListener() {} };
+      var box = { children: [], appendChild(child) { child.removed = false; this.children.push(child); } };
+      Object.defineProperty(box, 'innerHTML', { set(value) { this.children = []; }, get() { return ''; } });
+      function node() {
+        const el = { className: '', style: {}, children: [], handlers: {}, isConnected: true,
+          classList: { add(name) { el.className += ' ' + name; } },
+          appendChild(child) { this.children.push(child); },
+          addEventListener() {},
+          querySelector(sel) {
+            if (sel === '#comment-text-input') return textarea;
+            if (sel === '#comment-author-input') return { value: 'Ana' };
+            if (sel === '#comment-request-input') return { checked: true };
+            return { addEventListener(type, fn) { el.handlers[sel] = fn; } };
+          },
+          remove() { this.removed = true; },
+          contains(target) { return target === writing; } };
+        nodes.push(el);
+        return el;
+      }
+      function setTool() {}
+      var frameAsk = async () => ({ tag: 'button', className: 'blue' });
+      document.createElement = () => node();
+      document.activeElement = writing;
+      document.getElementById = id => id === 'comments-container' ? box : nodes.filter(item => item.id === id && !item.removed).pop() || null;
+      canvasComments = [{ id: 'c_1', x: 1, y: 2, author: 'Ana', text: 'Hi', timestamp: 1 }];
+      const drafting = node();
+      drafting.id = 'temp-comment-pin';
+      drafting.note = 'typing';
+      renderComments();
+    `, context);
+    const kept = vm.runInContext('box.children[box.children.length - 1]', context);
+    expect(kept.note).toBe('typing');
+    expect(vm.runInContext('focused', context)).toBe(vm.runInContext('writing', context));
+    expect(vm.runInContext('writing.range', context)).toEqual([4, 4]);
+
+    vm.runInContext(`
+      openNewCommentComposer(10, 20, { source: 'src/App.tsx:3:10', tag: 'button' });
+      const open = nodes.filter(item => item.id === 'temp-comment-pin' && !item.removed).pop();
+      open.note = 'still typing';
+      canvasComments[0].source = 'src/App.tsx:3:80';
+      applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'd' }], selectionRemaps: [
+        { oldSourceId: 'src/App.tsx:3:10', oldHash: '00000000', newHash: 'aaaaaaaa', newCoordinates: { line: 3, column: 12 } }
+      ] });
+    `, context);
+    expect(vm.runInContext(`nodes.filter(item => item.id === 'temp-comment-pin' && !item.removed).pop().note`, context)).toBe('still typing');
+    expect(vm.runInContext('draftAnchor.source', context)).toBe('src/App.tsx:3:12:aaaaaaaa');
+    vm.runInContext(`nodes.filter(item => item.handlers['#comment-post-btn']).pop().handlers['#comment-post-btn']({ stopPropagation() {} })`, context);
+    expect(vm.runInContext('canvasComments[canvasComments.length - 1]', context)).toMatchObject({
+      text: 'Make it blue', source: 'src/App.tsx:3:12:aaaaaaaa', tag: 'button', kind: 'request' });
+
+    vm.runInContext(`
+      openNewCommentComposer(4, 5, { source: 'src/App.tsx:3:40', tag: 'div' });
+      applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'e' }],
+        deletedSourceIds: ['src/App.tsx:3:40'], selectionRemaps: [
+          { oldSourceId: 'src/App.tsx:3:70', oldHash: '00000000', newHash: 'bbbbbbbb', newCoordinates: { line: 3, column: 40 } }
+        ] });
+      textarea.value = 'This one went away';
+      nodes.filter(item => item.handlers['#comment-post-btn']).pop().handlers['#comment-post-btn']({ stopPropagation() {} });
+    `, context);
+    expect(vm.runInContext('canvasComments[canvasComments.length - 1]', context)).toMatchObject({
+      source: 'src/App.tsx:3:40', tag: 'div', gone: true, kind: 'request' });
+  });
+
+  test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
+      'saveComments', 'renderComments', 'pageRendered', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+    vm.runInContext(`
+      var lookups = [], asked = [];
+      document.getElementById = id => { lookups.push(id); return null; };
+      function req(id, column) {
+        return { id: id, x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 2, source: 'src/App.tsx:3:' + column, tag: 'button', kind: 'request' };
+      }
+      var frameAsk = async (query, payload) => { asked.push(payload && payload.source); return { tag: 'div', className: 'imposter' }; };
+    `, context);
+    vm.runInContext('lookups = []; pageRendered()', context);
+    expect(vm.runInContext('lookups[0]', context)).toBe('comments-container');
+
+    vm.runInContext(`
+      canvasComments = [req('c_2', 40)];
+      draftAnchor = { source: 'src/App.tsx:3:40', tag: 'button' };
+      applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'e' }], deletedSourceIds: ['src/App.tsx:3:40'], selectionRemaps: [] });
+      asked = [];
+    `, context);
+    await vm.runInContext(`answerAgent({ id: 4, query: 'requests', payload: {} })`, context);
+    expect(vm.runInContext('asked', context)).toEqual([]);
+    expect(vm.runInContext('canvasComments[0]', context)).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
+    expect(vm.runInContext('draftAnchor', context)).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
+    expect(vm.runInContext('sent.at(-1).result.requests[0]', context)).toMatchObject({ source: 'src/App.tsx:3:40', detached: true, className: null });
+
+    vm.runInContext(`
+      pageRendered();
+      canvasComments = [req('c_3', 10)];
+      draftAnchor = { source: 'src/App.tsx:3:10', tag: 'p' };
+      asked = [];
+      var moves = 0;
+      frameAsk = async (query, payload) => {
+        asked.push(payload.source);
+        if (moves++ === 0) {
+          applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'f' }], selectionRemaps: [
+            { oldSourceId: 'src/App.tsx:3:10', oldHash: '00000000', newHash: 'aaaaaaaa', newCoordinates: { line: 3, column: 12 } }
+          ] });
+          pageRendered();
+          return { tag: 'p', className: 'old' };
+        }
+        return { tag: 'p', className: 'new' };
+      };
+    `, context);
+    await vm.runInContext(`answerAgent({ id: 5, query: 'requests', payload: {} })`, context);
+    expect(vm.runInContext('asked', context)).toEqual(['src/App.tsx:3:10', 'src/App.tsx:3:12:aaaaaaaa']);
+    expect(vm.runInContext('draftAnchor.source', context)).toBe('src/App.tsx:3:12:aaaaaaaa');
+    expect(vm.runInContext('sent.at(-1).result.requests[0]', context)).toMatchObject({
+      source: 'src/App.tsx:3:12:aaaaaaaa', className: 'new', detached: false });
+
+    vm.runInContext(`
+      pageRendered();
+      canvasComments = [req('c_4', 40)];
+      asked = [];
+      frameAsk = async (query, payload) => {
+        asked.push(payload.source);
+        applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'g' }],
+          deletedSourceIds: ['src/App.tsx:3:40'], selectionRemaps: [
+            { oldSourceId: 'src/App.tsx:3:70', oldHash: '00000000', newHash: 'bbbbbbbb', newCoordinates: { line: 3, column: 40 } }
+          ] });
+        return { tag: 'div', className: 'imposter' };
+      };
+    `, context);
+    await vm.runInContext(`answerAgent({ id: 6, query: 'requests', payload: {} })`, context);
+    expect(vm.runInContext('asked', context)).toEqual(['src/App.tsx:3:40']);
+    expect(vm.runInContext('canvasComments[0]', context)).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
+    expect(vm.runInContext('sent.at(-1).result.requests[0]', context)).toMatchObject({ source: 'src/App.tsx:3:40', detached: true, className: null });
+
+    vm.runInContext(`
+      pageRendered();
+      canvasComments = [req('c_5', 10)];
+      frameAsk = async () => { canvasComments = commentStore.resolve(canvasComments, 'c_5', 'done', 9); return { tag: 'p', className: 'x' }; };
+    `, context);
+    await vm.runInContext(`answerAgent({ id: 7, query: 'requests', payload: {} })`, context);
+    expect(vm.runInContext('sent.at(-1).result.requests', context)).toEqual([]);
+
+    vm.runInContext(`
+      pageRendered();
+      var started = 0, release;
+      var gate = new Promise(resolve => { release = resolve; });
+      frameAsk = async () => { started++; await gate; return { tag: 'div', className: 'blue' }; };
+      canvasComments = [req('c_a', 10), req('c_b', 20)];
+    `, context);
+    const pending = vm.runInContext(`answerAgent({ id: 8, query: 'requests', payload: {} })`, context);
+    await wait(50);
+    expect(vm.runInContext('started', context)).toBe(2);
+    vm.runInContext('release()', context);
+    await pending;
+    expect(vm.runInContext('sent.at(-1).result.requests.map(item => item.id)', context)).toEqual(['c_a', 'c_b']);
+
+    vm.runInContext(`
+      pageRendered();
+      var step = 0;
+      asked = [];
+      canvasComments = [req('c_m', 10)];
+      frameAsk = async (query, payload) => {
+        asked.push(payload.source);
+        step++;
+        canvasComments[0] = Object.assign({}, canvasComments[0], { source: 'src/App.tsx:3:' + (10 + step) });
+        return { tag: 'p', className: 'moving' };
+      };
+    `, context);
+    await vm.runInContext(`answerAgent({ id: 9, query: 'requests', payload: {} })`, context);
+    expect(vm.runInContext('asked', context)).toEqual(['src/App.tsx:3:10', 'src/App.tsx:3:11', 'src/App.tsx:3:12']);
+    expect(vm.runInContext('sent.at(-1).result.requests[0]', context)).toMatchObject({ source: 'src/App.tsx:3:13', detached: true, className: null });
+  });
+
   test('a duplicate is selected once the page shows it', () => {
     const context = editor(['pageRendered', 'pendingStampRemaps', 'selectOnRender']);
     vm.runInContext(`var posted = [];
