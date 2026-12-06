@@ -1,6 +1,6 @@
 # D1: Screenshot and inspect tools for agents
 
-Status: **in review** · Size: S–M · Depends on: C1, C5 · Branch: `feat/d1-agent-screenshot`
+Status: **done**: PR #73 · Size: S–M · Depends on: C1, C5 · Branch: `feat/d1-agent-screenshot`
 
 ## Goal
 

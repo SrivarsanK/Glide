@@ -1,6 +1,6 @@
 # C4: Vue, Svelte and Astro parity
 
-Status: **needs push** (attributes, retag, insert, delete and move) · Size: L · Depends on: A2, A3 · Branch: `feat/c3-c4`
+Status: **done**: PR #72 (attributes, retag, insert, delete and move; group, duplicate, paste and the pasteboard stay JSX-only) · Size: L · Depends on: A2, A3 · Branch: `feat/c3-c4`
 
 ## Goal
 

@@ -1,6 +1,6 @@
 # D2: Requests pinned to elements, for agents
 
-Status: **in review** · Size: M · Depends on: C1 (pairs well with D1) · Branch: `feat/d2-element-requests`
+Status: **done**: PR #74 · Size: M · Depends on: C1 (pairs well with D1) · Branch: `feat/d2-element-requests`
 
 ## Goal
 

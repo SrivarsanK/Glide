@@ -1,6 +1,6 @@
 # C3: Page transitions (View Transitions)
 
-Status: **needs push** · Size: M · Depends on: B1, B5 · Branch: `feat/c3-c4`
+Status: **done**: PR #72 · Size: M · Depends on: B1, B5 · Branch: `feat/c3-c4`
 
 ## Why deferred (2026-11-21)
 

@@ -1,6 +1,6 @@
 # D3: Breakpoint previews side by side
 
-Status: **pushed**, open a PR when asked · Size: L · Depends on: — · Branch: `feat/d3-breakpoint-previews`
+Status: **done** (D3e off-screen stills skipped) · Size: L · Depends on: — · Branch: `feat/d3-breakpoint-previews`
 
 ## Goal
 

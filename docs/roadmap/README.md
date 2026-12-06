@@ -44,12 +44,12 @@ spec file in this folder.
 | 9 | [B5](B5-routes.md) | Real route list (Pages panel and link targets) | M | B1 | **done**: PR #32 |
 | 10 | [C1](C1-mcp-bridge.md) | MCP bridge, step 1: read tools and safe edits | L | F0 | **done**: PR #33 |
 | 11 | [C2](C2-extract-component.md) | Extract component | L | A2 | **done** (same-file v1): PR #34 |
-| 12 | [C3](C3-page-transitions.md) | Page transitions (View Transitions) | M | B1, B5 | **needs push** on `feat/c3-c4`: dissolve writes the CSS rule, none marks the link, shared names. Single-page framework transitions stay out |
-| 13 | [C4](C4-template-parity.md) | Vue, Svelte and Astro parity | L | A2, A3 | **needs push** on `feat/c3-c4`: attributes, retag, insert, delete and move. Group, duplicate, paste and the pasteboard stay JSX-only |
+| 12 | [C3](C3-page-transitions.md) | Page transitions (View Transitions) | M | B1, B5 | **done**: PR #72. Single-page framework transitions stay out |
+| 13 | [C4](C4-template-parity.md) | Vue, Svelte and Astro parity | L | A2, A3 | **done**: PR #72 (attributes, retag, insert, delete and move). Group, duplicate, paste and the pasteboard stay JSX-only |
 | 14 | [C5](C5-mcp-complete.md) | MCP bridge, steps 2–3: writes, presence, one-click setup | L | C1 | **done**: part 1 PR #35, part 2 PR #37 |
-| 15 | [D1](D1-agent-screenshot.md) | Screenshot and inspect tools for agents | S–M | C1, C5 | **in review**: `feat/d1-agent-screenshot` |
-| 16 | [D2](D2-element-requests.md) | Requests pinned to elements, for agents | M | C1 | **in review**: `feat/d2-element-requests` |
-| 17 | [D3](D3-breakpoint-previews.md) | Breakpoint previews side by side | L | — | **pushed**: `feat/d3-breakpoint-previews`, open a PR when asked (D3e off-screen stills skipped) |
+| 15 | [D1](D1-agent-screenshot.md) | Screenshot and inspect tools for agents | S–M | C1, C5 | **done**: PR #73 |
+| 16 | [D2](D2-element-requests.md) | Requests pinned to elements, for agents | M | C1 | **done**: PR #74 |
+| 17 | [D3](D3-breakpoint-previews.md) | Breakpoint previews side by side | L | — | **done** (D3e off-screen stills skipped) |
 | 18 | [D4](D4-react-owner-stacks.md) | Find source from React's owner stack, without the plugin | M–L | — | todo |
 | 19 | [D5](D5-theme-tokens.md) | Theme tokens and fonts panel | M | — | todo |
 | 20 | [D6](D6-branch-pr.md) | Push and open a pull request from branch mode | S–M | — | todo |
@@ -247,3 +247,6 @@ flowchart LR
   previews from the theme, or Phone, Tablet and Desktop when there is no theme. The selection outlines in
   every preview, and a label swaps that width into the primary. D3e (off-screen stills) skipped. 627 tests
   pass, and `test:consumer` shows a saved width in every preview.
+- 2026-12-06: Rebased C3/C4 (#72), D1 (#73), D2 (#74) and D3 onto one line, then the preview-origin
+  review fix and the eyedropper fix. A drag off the page stays staged, and the breakpoint mirrors still
+  refresh. 695 tests pass.
