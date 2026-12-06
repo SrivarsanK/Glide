@@ -83,7 +83,7 @@ export function createFrameQueries(win: any, attributes: { source: string; selec
   }
 
   /** The markup, styles and size that the editor needs to render an export of one element or the page. */
-  function exportData(source?: string, strict?: boolean) {
+  function exportData(source?: string, strict?: boolean, viewport?: boolean) {
     let target = null;
     if (source) {
       target = stampedElements().filter(el => matchSource(el, source))[0] || null;
@@ -109,8 +109,16 @@ export function createFrameQueries(win: any, attributes: { source: string; selec
       } catch (_) { /* A stylesheet from another origin cannot be read. */ }
     }
     // The editor puts this markup in an SVG, which is XML: <input> and <img> must be closed.
-    return { label, width: size.width, height: size.height, css, html: new win.XMLSerializer().serializeToString(clone),
-      background: win.getComputedStyle(target).backgroundColor || '' };
+    let html = new win.XMLSerializer().serializeToString(clone);
+    const style = win.getComputedStyle(target);
+    if (viewport && label === 'canvas' && win.innerWidth > 0 && win.innerHeight > 0) {
+      // An agent sees what the user sees: the scrolled window, not the whole page squeezed under the size cap.
+      size.width = Math.round(win.innerWidth);
+      size.height = Math.round(win.innerHeight);
+      const x = Math.round(rect.left - (parseFloat(style.marginLeft) || 0)), y = Math.round(rect.top - (parseFloat(style.marginTop) || 0));
+      html = '<div style="transform:translate(' + x + 'px,' + y + 'px)">' + html + '</div>';
+    }
+    return { label, width: size.width, height: size.height, css, html, background: style.backgroundColor || '' };
   }
 
   /** Box, the styles get_selection reports, and child count, for any stamped element. */
@@ -181,7 +189,7 @@ export function createFrameQueries(win: any, attributes: { source: string; selec
         if (!el || typeof el.showPopover !== 'function') return false;
         try { el.showPopover(); return true; } catch (_) { return false; }
       }
-      case 'export': return exportData(typeof payload.source === 'string' ? payload.source : undefined, payload.strict === true);
+      case 'export': return exportData(typeof payload.source === 'string' ? payload.source : undefined, payload.strict === true, payload.viewport === true);
       case 'inspect': return inspectElement(typeof payload.source === 'string' ? payload.source : '');
       case 'print': win.focus(); win.print(); return true;
       // The editor kept canvas notes in this origin's storage before it moved to its own origin.

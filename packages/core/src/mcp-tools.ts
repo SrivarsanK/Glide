@@ -10,7 +10,7 @@ export const MCP_TOOLS = [
     inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
   { name: 'get_selection', description: 'The elements the user selected on the Glide canvas, with their source references and computed styles. Needs the Glide editor open.',
     inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
-  { name: 'capture_screenshot', description: 'A PNG of one element, or of the page when no source is given. Needs the Glide editor open. The long side is at most 1568 px.',
+  { name: 'capture_screenshot', description: 'A PNG of one element, or of the visible window of the page when no source is given. Needs the Glide editor open. The long side is at most 1568 px.',
     inputSchema: { type: 'object', properties: {
       source: { type: 'string', description: 'Element reference. Omit to capture the page.' },
       scale: { type: 'number', description: 'Multiplier before the 1568 px cap. Omit for 1.' } } },

@@ -11,6 +11,12 @@ test('the long side of a capture stops at 1568 px', () => {
   expect(fitScreenshot(100, 40, 0)).toEqual({ width: 100, height: 40 });
 });
 
+test('a scale or size that is not a finite number never reaches the canvas as NaN', () => {
+  // JSON.parse reads 1e309 as Infinity, so an agent can send it.
+  expect(fitScreenshot(800, 600, JSON.parse('1e309'))).toEqual({ width: 800, height: 600 });
+  expect(fitScreenshot(NaN, 600)).toEqual({ width: 1, height: 600 });
+});
+
 test('the helpers the editor pastes in run without the rest of the module', () => {
   const run = vm.runInNewContext(`${fitScreenshot.toString()}; fitScreenshot(3000, 1500)`);
   expect(run).toEqual({ width: 1568, height: 784 });

@@ -8449,7 +8449,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               }
               const source = typeof payload.source === 'string' ? payload.source : undefined;
               let data = null;
-              if (!source) data = await frameAsk('export', {});
+              if (!source) data = await frameAsk('export', { viewport: true });
               else for (let i = 0; i < names.length && !data; i++) data = await frameAsk('export', { source: live(names[i]), strict: true });
               if (!data) {
                 replyAgent(message.id, { error: source ? 'INVALID_TARGET: No element on the page has that source.' : 'The preview is not loaded.' });

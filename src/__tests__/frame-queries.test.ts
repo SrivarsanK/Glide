@@ -36,6 +36,20 @@ test('inspect reads any stamped element, and a strict export misses quietly', ()
   expect(run('export', { source: 'Nope.tsx:1:1', strict: true })).toBeNull();
 });
 
+test('an agent page capture is the scrolled window, not the whole page', () => {
+  const body = { ...element('body', null), cloneNode: () => ({ removeAttribute() {}, querySelectorAll: () => [] }),
+    getBoundingClientRect: () => ({ left: 0, top: -2400, width: 1440, height: 9000 }) };
+  const win = { innerWidth: 1440, innerHeight: 900, XMLSerializer: class { serializeToString() { return '<body></body>'; } },
+    getComputedStyle: () => ({ backgroundColor: 'rgb(255, 255, 255)', marginLeft: '0px', marginTop: '8px' }),
+    document: { body, styleSheets: [], querySelectorAll: () => [] } };
+  const run = createFrameQueries(win, attributes);
+  const shot = run('export', { viewport: true }) as any;
+  expect(shot).toMatchObject({ label: 'canvas', width: 1440, height: 900 });
+  expect(shot.html).toBe('<div style="transform:translate(0px,-2408px)"><body></body></div>');
+  // The user's own export still takes the whole page.
+  expect(run('export', {})).toMatchObject({ width: 1440, height: 9000, html: '<body></body>' });
+});
+
 test('a point resolves to the nearest authored container and an offset in its containing block', () => {
   const run = createFrameQueries(page(), attributes);
   expect(run('container-at', { x: 40, y: 60 })).toEqual({ parentId: 'App.tsx:3:5', x: 30, y: 40 });

@@ -8,9 +8,10 @@ export const SCREENSHOT_LONG_SIDE = 1568;
 export function fitScreenshot(width: number, height: number, scale = 1, cap = true): { width: number; height: number } {
   // The editor pastes this function in alone, so the limit is written here, not read from the module.
   const limit = 1568;
-  const factor = Number(scale) > 0 ? Number(scale) : 1;
-  const w = Math.max(1, Math.round(Number(width) * factor));
-  const h = Math.max(1, Math.round(Number(height) * factor));
+  // JSON reads 1e309 as Infinity; a missing size is NaN. Neither may reach the canvas.
+  const factor = Number(scale) > 0 && Number.isFinite(Number(scale)) ? Number(scale) : 1;
+  const w = Math.max(1, Math.round(Number(width) * factor) || 1);
+  const h = Math.max(1, Math.round(Number(height) * factor) || 1);
   const long = Math.max(w, h);
   if (!cap || long <= limit) return { width: w, height: h };
   const down = limit / long;
