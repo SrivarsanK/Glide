@@ -1,7 +1,10 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ProjectPaths } from './project-paths.js';
+
+const execFileAsync = promisify(execFile);
 
 /** Finalize only complete editor-owned changes in previously clean tracked files. */
 export function finalizeEditorChanges(projectRoot: string, diffs: { file: string; before: string; after: string }[], message: string): string {
@@ -44,6 +47,7 @@ export function finalizeEditorChanges(projectRoot: string, diffs: { file: string
 /** A branch name Glide will create. Git flag and path tricks are refused here. */
 export function checkBranchName(name: string): boolean {
   return /^[a-zA-Z0-9_/-]+$/.test(name)
+    && name !== 'HEAD'
     && !name.startsWith('-') && !name.startsWith('/')
     && !name.endsWith('/') && !name.endsWith('.lock')
     && !name.includes('//');
@@ -53,15 +57,17 @@ export function checkBranchName(name: string): boolean {
 export function githubCompareUrl(remote: string, branch: string): string | null {
   const match = remote.match(/^(?:git@github\.com:|https:\/\/github\.com\/)([^/\s]+)\/([^/\s]+?)(?:\.git)?$/);
   if (!match) return null;
-  return `https://github.com/${match[1]}/${match[2]}/compare/${branch}?expand=1`;
+  const encodedBranch = branch.split('/').map(encodeURIComponent).join('/');
+  return `https://github.com/${match[1]}/${match[2]}/compare/${encodedBranch}?expand=1`;
 }
 
-function gitText(cwd: string, args: string[], command = 'git'): string {
+async function gitText(cwd: string, args: string[], command = 'git'): Promise<string> {
   try {
-    return execFileSync(command, args, {
-      cwd, encoding: 'utf8', windowsHide: true, timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'],
+    const { stdout } = await execFileAsync(command, args, {
+      cwd, encoding: 'utf8', windowsHide: true, timeout: 30000,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-    }).trim();
+    });
+    return stdout.trim();
   } catch (error) {
     const failed = error as { code?: string; stderr?: string; message?: string };
     const wrapped = new Error((failed.stderr || failed.message || `${command} failed`).toString().trim());
@@ -73,42 +79,55 @@ function gitText(cwd: string, args: string[], command = 'git'): string {
 /**
  * Push the current branch to origin and return a pull request URL, GitHub's
  * compare page, or "Pushed" when the host is not GitHub. `gh` is the gh binary;
- * a missing one falls back to the compare page.
+ * a missing or failing one after push falls back to the compare page.
  */
-export function publishBranch(projectRoot: string, options?: { gh?: string }): { url: string } {
+export async function publishBranch(
+  projectRoot: string,
+  options?: { gh?: string; runGh?: (args: string[], cwd: string) => Promise<string> }
+): Promise<{ url: string; warning?: string }> {
   const paths = new ProjectPaths(projectRoot);
-  const root = fs.realpathSync.native(gitText(paths.root, ['rev-parse', '--show-toplevel']));
+  const root = fs.realpathSync.native(await gitText(paths.root, ['rev-parse', '--show-toplevel']));
   const git = (args: string[]) => gitText(root, args);
-  const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']);
+  const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
   if (branch === 'HEAD') throw new Error('UNSUPPORTED_OPERATION: A detached HEAD cannot be published.');
   let base = '';
   try {
-    base = git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).replace(/^origin\//, '');
+    base = (await git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])).replace(/^origin\//, '');
   } catch {
     for (const name of ['main', 'master']) {
-      try { git(['rev-parse', '--verify', '--quiet', name]); base = name; break; } catch { /* the other default */ }
+      try { await git(['rev-parse', '--verify', '--quiet', name]); base = name; break; } catch { /* the other default */ }
     }
   }
   if (!base) throw new Error('UNSUPPORTED_OPERATION: The default branch is unknown.');
   if (branch === base) throw new Error('UNSUPPORTED_OPERATION: The default branch cannot be published.');
   let remote: string;
-  try { remote = git(['remote', 'get-url', 'origin']); }
+  try { remote = await git(['remote', 'get-url', 'origin']); }
   catch { throw new Error('UNSUPPORTED_OPERATION: This project has no origin remote.'); }
-  const upstream = (() => { try { git(['rev-parse', '--verify', '--quiet', `origin/${base}`]); return `origin/${base}`; } catch { return base; } })();
-  if (git(['rev-list', '--count', `${upstream}..HEAD`]) === '0') {
+  let upstream = base;
+  try {
+    await git(['rev-parse', '--verify', '--quiet', `origin/${base}`]);
+    upstream = `origin/${base}`;
+  } catch { /* local base branch fallback */ }
+  if (await git(['rev-list', '--count', `${upstream}..HEAD`]) === '0') {
     throw new Error('UNSUPPORTED_OPERATION: This branch has no commits to publish.');
   }
-  git(['push', '-u', 'origin', branch]);
+  await git(['push', '-u', 'origin', '--', `refs/heads/${branch}`]);
   const fallback = githubCompareUrl(remote, branch) ?? 'Pushed';
   const gh = options?.gh ?? 'gh';
-  try { gitText(root, ['auth', 'status'], gh); }
+  const runGh = options?.runGh ?? ((args: string[]) => gitText(root, args, gh));
+  try { await runGh(['auth', 'status'], root); }
   catch { return { url: fallback }; }
   try {
-    const existing = gitText(root, ['pr', 'view', '--json', 'url', '--jq', '.url'], gh);
+    const existing = (await runGh(['pr', 'view', '--json', 'url', '--jq', '.url'], root)).trim();
     if (existing.startsWith('http')) return { url: existing };
   } catch { /* no pull request yet */ }
-  const created = gitText(root, ['pr', 'create', '--fill', '--head', branch], gh);
-  const url = created.split(/\r?\n/).map(line => line.trim()).reverse().find(line => line.startsWith('http'));
-  if (!url) throw new Error(created || 'gh pr create did not return a URL.');
-  return { url };
+  try {
+    const created = (await runGh(['pr', 'create', '--fill', '--head', branch], root)).trim();
+    const url = created.split(/\r?\n/).map(line => line.trim()).reverse().find(line => line.startsWith('http'));
+    if (url) return { url };
+    return { url: fallback, warning: created || 'gh pr create did not return a URL.' };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { url: fallback, warning: `Branch pushed, but opening the pull request failed: ${message}` };
+  }
 }

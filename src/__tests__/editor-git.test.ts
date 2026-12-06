@@ -53,6 +53,7 @@ test('finalizes editor changes inside a monorepo package subdirectory and with C
 test('a GitHub remote becomes a compare URL, and other hosts do not', () => {
   expect(githubCompareUrl('git@github.com:o/r.git', 'feature')).toBe('https://github.com/o/r/compare/feature?expand=1');
   expect(githubCompareUrl('https://github.com/o/r.git', 'feat/name')).toBe('https://github.com/o/r/compare/feat/name?expand=1');
+  expect(githubCompareUrl('https://github.com/o/r.git', 'feat/a#b?c')).toBe('https://github.com/o/r/compare/feat/a%23b%3Fc?expand=1');
   expect(githubCompareUrl('https://github.com/o/r', 'feature')).toBe('https://github.com/o/r/compare/feature?expand=1');
   expect(githubCompareUrl('https://gitlab.com/o/r.git', 'feature')).toBeNull();
   expect(githubCompareUrl('ssh://git@github.com/o/r.git', 'feature')).toBeNull();
@@ -60,7 +61,7 @@ test('a GitHub remote becomes a compare URL, and other hosts do not', () => {
 
 test('branch names that git would treat as a flag or a path are refused', () => {
   expect(checkBranchName('glide/visual-edit')).toBe(true);
-  for (const name of ['-bad', '/bad', 'bad/', 'bad.lock', 'a//b', '', 'has space']) expect(checkBranchName(name)).toBe(false);
+  for (const name of ['HEAD', '-bad', '/bad', 'bad/', 'bad.lock', 'a//b', '', 'has space']) expect(checkBranchName(name)).toBe(false);
 });
 
 function publishedRepo(remote = 'https://github.com/o/r.git') {
@@ -82,35 +83,61 @@ function publishedRepo(remote = 'https://github.com/o/r.git') {
   return { root, bare, git };
 }
 
-test('publish refuses a branch when the project has no origin', () => {
+test('publish refuses a branch when the project has no origin', async () => {
   const f = fixture();
   f.git('checkout', '-b', 'feature');
   f.write('App.tsx', 'after');
   f.git('add', '.');
   f.git('commit', '-m', 'edit');
-  expect(() => publishBranch(f.root, { gh: 'glide-no-such-gh' })).toThrow(/origin/);
+  await expect(publishBranch(f.root, { gh: 'glide-no-such-gh' })).rejects.toThrow(/origin/);
 });
 
-test('publish pushes the branch and, without gh, returns the compare URL', () => {
+test('publish pushes the branch and, without gh, returns the compare URL', async () => {
   const f = publishedRepo();
-  expect(() => publishBranch(f.root, { gh: 'glide-no-such-gh' })).toThrow(/default branch/);
+  await expect(publishBranch(f.root, { gh: 'glide-no-such-gh' })).rejects.toThrow(/default branch/);
   f.git('checkout', '-b', 'feature');
-  expect(() => publishBranch(f.root, { gh: 'glide-no-such-gh' })).toThrow(/no commits/);
+  await expect(publishBranch(f.root, { gh: 'glide-no-such-gh' })).rejects.toThrow(/no commits/);
   fs.writeFileSync(path.join(f.root, 'README.md'), 'next\n');
   f.git('add', '.');
   f.git('commit', '-m', 'edit');
-  expect(publishBranch(f.root, { gh: 'glide-no-such-gh' }).url).toBe('https://github.com/o/r/compare/feature?expand=1');
+  expect((await publishBranch(f.root, { gh: 'glide-no-such-gh' })).url).toBe('https://github.com/o/r/compare/feature?expand=1');
   const pushed = execFileSync('git', ['rev-parse', 'refs/heads/feature'], { cwd: f.bare, encoding: 'utf8', windowsHide: true }).trim();
   expect(pushed).toBe(f.git('rev-parse', 'HEAD').trim());
   f.git('checkout', '--detach');
-  expect(() => publishBranch(f.root, { gh: 'glide-no-such-gh' })).toThrow(/detached/);
+  await expect(publishBranch(f.root, { gh: 'glide-no-such-gh' })).rejects.toThrow(/detached/);
 });
 
-test('a non-GitHub remote is pushed and reported as Pushed', () => {
+test('a non-GitHub remote is pushed and reported as Pushed', async () => {
   const f = publishedRepo('https://gitlab.com/o/r.git');
   f.git('checkout', '-b', 'feature');
   fs.writeFileSync(path.join(f.root, 'README.md'), 'next\n');
   f.git('add', '.');
   f.git('commit', '-m', 'edit');
-  expect(publishBranch(f.root, { gh: 'glide-no-such-gh' }).url).toBe('Pushed');
+  expect((await publishBranch(f.root, { gh: 'glide-no-such-gh' })).url).toBe('Pushed');
+});
+
+test('publish falls back to the compare URL with a warning when gh pr create fails after push', async () => {
+  const f = publishedRepo();
+  f.git('checkout', '-b', 'feature');
+  fs.writeFileSync(path.join(f.root, 'README.md'), 'next\n');
+  f.git('add', '.');
+  f.git('commit', '-m', 'edit');
+  const result = await publishBranch(f.root, {
+    runGh: async args => {
+      if (args[0] === 'auth') return 'Logged in';
+      if (args[0] === 'pr' && args[1] === 'view') throw new Error('no pull request');
+      throw new Error('pr create denied');
+    },
+  });
+  expect(result.url).toBe('https://github.com/o/r/compare/feature?expand=1');
+  expect(result.warning).toMatch(/pr create denied/);
+
+  const existing = await publishBranch(f.root, {
+    runGh: async args => {
+      if (args[0] === 'auth') return 'Logged in';
+      if (args[0] === 'pr' && args[1] === 'view') return 'https://github.com/o/r/pull/42';
+      throw new Error('should not call pr create');
+    },
+  });
+  expect(existing).toEqual({ url: 'https://github.com/o/r/pull/42' });
 });

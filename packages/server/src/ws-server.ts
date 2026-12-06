@@ -409,6 +409,7 @@ export class GlideServer {
   private hosted: { httpServer: Server; onUpgrade?: (req: IncomingMessage, socket: Duplex, head: Buffer) => void; onListening?: () => void } | null = null;
   private requestHandler: ((req: IncomingMessage, res: ServerResponse, next?: () => void) => void) | null = null;
   private stopRegistry: (() => Promise<void>) | null = null;
+  private publishInFlight = false;
 
   public recordSelfWrite(filePath: string, digest?: string) {
     const normPath = normalizePathKey(filePath);
@@ -1132,10 +1133,18 @@ export class GlideServer {
                     state.stack.slice(0, state.currentIndex + 1).flatMap(entry => entry.diffs), commitMessage);
                   this.history.clear();
                   ws.send(JSON.stringify({ type: 'HISTORY_UPDATE', ...this.history.getState() }));
+                  let branch: string | undefined;
+                  try {
+                    const cwd = findGitRoot(this.projectPaths.root);
+                    const { stdout } = await execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd });
+                    const current = stdout.trim();
+                    if (current && current !== 'HEAD') branch = current;
+                  } catch { /* ignore */ }
                   ws.send(JSON.stringify({
                     type: 'git-status',
                     success: true,
-                    action: 'finalize'
+                    action: 'finalize',
+                    ...(branch ? { branch } : {})
                   }));
                 } catch (err: any) {
                   console.error(`[Glide] Failed to finalize git branch:`, err.message);
@@ -1150,12 +1159,25 @@ export class GlideServer {
               }
 
               if (message.type === 'git-branch-publish') {
+                if (this.publishInFlight) {
+                  ws.send(JSON.stringify({ type: 'git-status', success: false, action: 'publish', error: 'A branch publish is already in progress.' }));
+                  return;
+                }
+                this.publishInFlight = true;
                 try {
-                  const published = publishBranch(this.projectPaths.root);
-                  ws.send(JSON.stringify({ type: 'git-status', success: true, action: 'publish', url: published.url }));
+                  const published = await publishBranch(this.projectPaths.root);
+                  ws.send(JSON.stringify({
+                    type: 'git-status',
+                    success: true,
+                    action: 'publish',
+                    url: published.url,
+                    ...(published.warning ? { warning: published.warning } : {})
+                  }));
                 } catch (err: any) {
                   console.error('[Glide] Failed to publish the branch:', err.message);
                   ws.send(JSON.stringify({ type: 'git-status', success: false, action: 'publish', error: err.message }));
+                } finally {
+                  this.publishInFlight = false;
                 }
                 return;
               }
