@@ -903,3 +903,13 @@ describe('branch publish dialog regressions', () => {
     expect(html).toContain("link.textContent = message.error || 'Failed to publish branch.'");
   });
 });
+
+describe('theme color picker regressions', () => {
+  test('color popup preserves picked theme token name on Apply and accepts non-hex CSS colors', () => {
+    const html = getEditorHTML();
+    expect(html).toContain('id="color-popup-hex" type="text" maxlength="64"');
+    expect(html).toContain('_cpToken = { name: token.name, value: token.value }');
+    expect(html).toContain('_applyColorToTarget(_cpToken.value, _cpToken.name)');
+    expect(html).toContain("showToast('error', 'Enter a token name and value')");
+  });
+});

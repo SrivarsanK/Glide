@@ -2385,7 +2385,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           <div id="color-popup-presets" style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px;margin:8px 0 10px;"></div>
           <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
             <div id="color-popup-preview" style="width:30px;height:30px;border-radius:5px;border:1px solid rgba(255,255,255,0.18);flex-shrink:0;"></div>
-            <input id="color-popup-hex" type="text" maxlength="7" placeholder="#000000" autocomplete="off" spellcheck="false"
+            <input id="color-popup-hex" type="text" maxlength="64" placeholder="#000000" autocomplete="off" spellcheck="false"
               style="flex:1;background:#0d0d1a;border:1px solid rgba(255,255,255,0.14);color:#e2e8f0;padding:5px 8px;border-radius:5px;font-family:monospace;font-size:12px;outline:none;">
             <button id="color-popup-drop" title="Pick colour from screen"
               style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.1);border-radius:5px;cursor:pointer;font-size:15px;padding:4px 7px;color:#e2e8f0;">&#x1F9EA;</button>
@@ -2764,7 +2764,17 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   return;
                 }
                 if (message.type === 'routes') { renderRoutes(message.routes || []); return; }
-                if (message.type === 'theme') { renderThemePanel(message); return; }
+                if (message.type === 'theme') {
+                  renderThemePanel(message);
+                  if (pendingThemeAdd) {
+                    pendingThemeAdd = false;
+                    const nameEl = document.getElementById('theme-add-name');
+                    const valueEl = document.getElementById('theme-add-value');
+                    if (nameEl) nameEl.value = '';
+                    if (valueEl) valueEl.value = '';
+                  }
+                  return;
+                }
                 if (message.type === 'agent-activity') {
                   showAgentActivity(message.tool, message.source);
                   return;
@@ -7534,6 +7544,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // blocks Chrome's event loop and crashes the browser.
           let _cpTarget = null;
           let _cpAnchor = null;
+          let _cpToken = null;
+          let pendingThemeAdd = false;
 
           /** Degrees of a transform; getComputedStyle reports a rotation as matrix(cos, sin, …). */
           function rotationFromTransform(transform) {
@@ -7598,17 +7610,23 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           function applyAndClosePopup() {
             const hex = document.getElementById('color-popup-hex').value.trim();
-            if (/^#[0-9a-fA-F]{3,6}$/.test(hex)) _applyColorToTarget(hex);
+            if (_cpToken && hex === _cpToken.value) {
+              _applyColorToTarget(_cpToken.value, _cpToken.name);
+            } else if (/^#[0-9a-fA-F]{3,8}$/.test(hex) || /^(rgba?|hsla?|oklch)\\([^)]+\\)$/i.test(hex)) {
+              _applyColorToTarget(hex);
+            }
             closeColorPopup();
           }
 
           function closeColorPopup() {
+            _cpToken = null;
             document.getElementById('glide-color-popup').style.display = 'none';
           }
 
           function openColorPopup(anchorEl, config) {
             _cpAnchor = anchorEl;
             _cpTarget = config;
+            _cpToken = null;
             const popup  = document.getElementById('glide-color-popup');
             const hexInp = document.getElementById('color-popup-hex');
             const prev   = document.getElementById('color-popup-preview');
@@ -7645,6 +7663,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               s.addEventListener('mouseenter', () => s.style.transform = 'scale(1.15)');
               s.addEventListener('mouseleave', () => s.style.transform = '');
               s.addEventListener('click', () => {
+                _cpToken = null;
                 document.getElementById('color-popup-hex').value = c;
                 document.getElementById('color-popup-preview').style.background = c;
                 _applyColorToTarget(c);
@@ -7654,8 +7673,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
             const hexInp = document.getElementById('color-popup-hex');
             hexInp.addEventListener('input', (e) => {
+              _cpToken = null;
               const v = e.target.value.trim();
-              if (/^#[0-9a-fA-F]{3,6}$/.test(v))
+              if (/^#[0-9a-fA-F]{3,8}$/.test(v) || /^(rgba?|hsla?|oklch)\\([^)]+\\)$/i.test(v))
                 document.getElementById('color-popup-preview').style.background = v;
             });
             hexInp.addEventListener('keydown', (e) => {
@@ -7669,7 +7689,12 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const name = document.getElementById('theme-add-name').value.trim();
               const value = document.getElementById('theme-add-value').value.trim();
               const kind = document.getElementById('theme-add-kind').value;
-              if (name && value) sendThemeEdit(kind, name, value);
+              if (!name || !value) {
+                showToast('error', 'Enter a token name and value');
+                return;
+              }
+              pendingThemeAdd = true;
+              sendThemeEdit(kind, name, value);
             });
 
             // EyeDropper inside popup
@@ -8115,6 +8140,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               s.style.cssText = 'width:100%;aspect-ratio:1/1;border-radius:3px;cursor:pointer;border:1px solid rgba(255,255,255,0.2);box-sizing:border-box;';
               s.style.background = token.value;
               s.addEventListener('click', () => {
+                _cpToken = { name: token.name, value: token.value };
                 document.getElementById('color-popup-hex').value = token.value;
                 document.getElementById('color-popup-preview').style.background = token.value;
                 _applyColorToTarget(token.value, token.name);
