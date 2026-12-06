@@ -2569,6 +2569,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               return;
             }
             const items = mirrorItems();
+            // Moving an iframe reloads it. The same widths keep their mirrors where they are.
+            const key = items.map(item => item.name + ':' + item.width).join('|');
+            if (host.dataset.widths === key && host.childElementCount === items.length) return;
+            host.dataset.widths = key;
             const next = mirrorPageSrc();
             const frame = primaryPreview();
             const height = frame ? (frame.style.height || (frame.offsetHeight >= 100 ? frame.offsetHeight + 'px' : '')) : '';

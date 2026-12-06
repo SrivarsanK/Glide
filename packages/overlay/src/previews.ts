@@ -17,5 +17,7 @@ export function previewWidths(breakpoints) {
   if (!parsed.length) {
     return [{ name: 'Phone', width: 375 }, { name: 'Tablet', width: 768 }, { name: 'Desktop', width: 1440 }];
   }
+  // A theme's own breakpoint (v4 `--breakpoint-xs`) comes after the defaults it extends.
+  parsed.sort((a, b) => a.width - b.width);
   return [{ name: 'base', width: Math.max(100, parsed[0].width - 1) }, ...parsed];
 }

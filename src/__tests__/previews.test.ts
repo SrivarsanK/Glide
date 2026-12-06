@@ -79,6 +79,48 @@ test('the bridge outlines every element with a source and ignores an unknown one
   expect(elements.some(el => el.has('data-glide-highlight'))).toBe(false);
 });
 
+test('a breakpoint the theme adds after the defaults still sorts by width', () => {
+  // Tailwind v4 `@theme { --breakpoint-xs: 30rem }` lands after the default breakpoints in the theme map.
+  expect(previewWidths([['sm', '40rem'], ['md', '48rem'], ['xs', '30rem']])).toEqual([
+    { name: 'base', width: 479 },
+    { name: 'xs', width: 480 },
+    { name: 'sm', width: 640 },
+    { name: 'md', width: 768 },
+  ]);
+});
+
+test('mirrors with unchanged widths stay in place instead of reloading', () => {
+  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
+  const names = ['previewWidths', 'primaryPreview', 'mirrorItems', 'mirrorPageSrc', 'highlightMirrors', 'renderBreakpointMirrors'];
+  const functions = names.map(name => declared(script, name)).join('\n');
+  const context = vm.createContext({});
+  vm.runInContext(`
+    let breakpointsOn = true, projectBreakpoints = null, displaced = null, mirrorFollowPrimary = false;
+    let lastBridgeHref = '', selectedElement = null, detached = 0;
+    const iframeWidth = { current: 1440 };
+    function node() {
+      const children = [];
+      return { style: {}, dataset: {}, children, classList: { toggle() {} },
+        get childElementCount() { return children.length; },
+        setAttribute(name, value) { this[name] = value; }, getAttribute(name) { return this[name] || null; },
+        addEventListener() {}, append(...items) { children.push(...items); },
+        replaceChildren() { detached += children.length; children.length = 0; },
+        querySelectorAll() { return children.flatMap(child => child.children.filter(item => item.className === 'breakpoint-mirror')); } };
+    }
+    const host = node(), frame = node();
+    frame.setAttribute('data-glide-src', '/');
+    frame.style.height = '800px';
+    const document = { getElementById: id => id === 'breakpoint-mirrors' ? host : id === 'app-iframe' ? frame : null, createElement: node };
+    ${functions}
+  `, context);
+  vm.runInContext('renderBreakpointMirrors()', context);
+  expect(vm.runInContext('host.childElementCount', context)).toBe(2);
+  vm.runInContext('frame.style.height = "900px"; renderBreakpointMirrors(); renderBreakpointMirrors()', context);
+  expect(vm.runInContext('detached', context)).toBe(0);
+  vm.runInContext('iframeWidth.current = 768; renderBreakpointMirrors()', context);
+  expect(vm.runInContext('host.children.map(column => column.children[1].dataset.width)', context)).toEqual(['375', '1440']);
+});
+
 test('the editor reaches the preview through one helper and can show mirrors', () => {
   const html = getEditorHTML();
   expect(html).toContain('function primaryPreview()');
