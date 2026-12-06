@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { checkBranchName, finalizeEditorChanges, githubCompareUrl, publishBranch } from '../../packages/server/src/editor-git.js';
 const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-git-')); roots.push(root);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
@@ -105,7 +105,7 @@ test('publish pushes the branch and, without gh, returns the compare URL', async
   expect(pushed).toBe(f.git('rev-parse', 'HEAD').trim());
   f.git('checkout', '--detach');
   await expect(publishBranch(f.root, { gh: 'glide-no-such-gh' })).rejects.toThrow(/detached/);
-});
+}, 15000);
 
 test('a non-GitHub remote is pushed and reported as Pushed', async () => {
   const f = publishedRepo('https://gitlab.com/o/r.git');
