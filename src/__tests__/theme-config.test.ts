@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { loadTailwindTheme } from '../../packages/core/src/tailwind-theme.js';
 import { parseColor } from '../../packages/core/src/tailwind-tokens.js';
-import { writeV3Theme } from '../../packages/ast-writer/src/theme-config.js';
+import { v3ColorVariable, writeV3Theme } from '../../packages/ast-writer/src/theme-config.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 
@@ -142,4 +142,16 @@ test('a shadcn token is edited at its :root variable', async () => {
   expect((await service.restoreHistory('shadcn-undo', store, 'undo')).success).toBe(true);
   expect(fs.readFileSync(cssFile, 'utf8')).toBe(css);
   expect(fs.readFileSync(configFile, 'utf8')).toBe(source);
+});
+
+test('a v3 fontFamily array can be edited, spread arrays are refused, and theme.colors variables are detected', () => {
+  const withArray = "module.exports = { theme: { extend: { fontFamily: { display: ['Inter', 'sans-serif'] } } } };\n";
+  const updated = writeV3Theme(withArray, { kind: 'font', name: 'display', value: '"Oswald", "Helvetica Neue", sans-serif' });
+  expect(updated).toMatch(/display:\s*\[['"]Oswald['"],\s*['"]Helvetica Neue['"],\s*['"]sans-serif['"]\]/);
+
+  const withSpread = "module.exports = { theme: { extend: { fontFamily: { sans: ['Inter', ...defaultTheme.fontFamily.sans] } } } };\n";
+  expect(() => writeV3Theme(withSpread, { kind: 'font', name: 'sans', value: 'Inter, sans-serif' })).toThrow(/static list of names/);
+
+  const baseColors = "module.exports = { theme: { colors: { brand: 'hsl(var(--brand) / <alpha-value>)' } } };\n";
+  expect(v3ColorVariable(baseColors, 'brand')).toEqual({ variable: '--brand', channels: true });
 });

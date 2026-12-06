@@ -77,7 +77,15 @@ function ensureObject(obj: t.ObjectExpression, key: string): t.ObjectExpression 
   return child;
 }
 
-function setString(obj: t.ObjectExpression, key: string, value: string): void {
+function splitFontStack(stack: string): string[] {
+  const items: string[] = [];
+  for (const match of stack.matchAll(/"([^"\\\n]*)"|'([^'\\\n]*)'|([A-Za-z_][\w-]*)/g)) {
+    items.push(match[1] ?? match[2] ?? match[3]);
+  }
+  return items;
+}
+
+function setTokenValue(obj: t.ObjectExpression, key: string, value: string, kind: ThemeTokenWrite['kind']): void {
   assertPlain(obj);
   const prop = findProp(obj, key);
   if (!prop) {
@@ -85,12 +93,24 @@ function setString(obj: t.ObjectExpression, key: string, value: string): void {
     return;
   }
   const current = unwrap(prop.value);
-  if (!t.isStringLiteral(current)) throw new Error('UNSUPPORTED_OPERATION: This token is not a static string.');
-  current.value = value;
-  if (current.extra) {
-    delete current.extra.raw;
-    delete current.extra.rawValue;
+  if (t.isStringLiteral(current)) {
+    current.value = value;
+    if (current.extra) {
+      delete current.extra.raw;
+      delete current.extra.rawValue;
+    }
+    return;
   }
+  if (kind === 'font' && t.isArrayExpression(current)) {
+    for (const element of current.elements) {
+      if (!element || element.type === 'SpreadElement' || !t.isStringLiteral(unwrap(element))) {
+        throw new Error('UNSUPPORTED_OPERATION: This font family is not a static list of names.');
+      }
+    }
+    current.elements = splitFontStack(value).map(item => t.stringLiteral(item));
+    return;
+  }
+  throw new Error('UNSUPPORTED_OPERATION: This token is not a static string.');
 }
 
 function literalString(node: t.Node | null | undefined): string | null {
@@ -128,34 +148,37 @@ export function v3ColorVariable(source: string, name: string): { variable: strin
   try {
     const ast = recastParse(source, { parser: configParser }) as t.File;
     const theme = plainChild(configObject(ast.program), 'theme');
-    const extend = theme && plainChild(theme, 'extend');
-    const colors = extend && plainChild(extend, 'colors');
-    if (!colors) return null;
-    const raw = readToken(colors, name);
-    return raw ? colorVariableRef(raw) : null;
+    if (!theme) return null;
+    const extend = plainChild(theme, 'extend');
+    const extendColors = extend && plainChild(extend, 'colors');
+    const fromExtend = extendColors ? readToken(extendColors, name) : null;
+    if (fromExtend) return colorVariableRef(fromExtend);
+    const baseColors = plainChild(theme, 'colors');
+    const fromBase = baseColors ? readToken(baseColors, name) : null;
+    return fromBase ? colorVariableRef(fromBase) : null;
   } catch {
     return null;
   }
 }
 
-function writeToken(group: t.ObjectExpression, name: string, value: string): void {
+function writeToken(group: t.ObjectExpression, name: string, value: string, kind: ThemeTokenWrite['kind']): void {
   const hyphen = name.indexOf('-');
   if (hyphen > 0) {
     const parent = findProp(group, name.slice(0, hyphen));
     const nested = parent ? asObject(parent.value) : null;
     if (nested) {
-      setString(nested, name.slice(hyphen + 1), value);
+      setTokenValue(nested, name.slice(hyphen + 1), value, kind);
       return;
     }
   } else {
     const parent = findProp(group, name);
     const nested = parent ? asObject(parent.value) : null;
     if (nested) {
-      setString(nested, 'DEFAULT', value);
+      setTokenValue(nested, 'DEFAULT', value, kind);
       return;
     }
   }
-  setString(group, name, value);
+  setTokenValue(group, name, value, kind);
 }
 
 function configObject(program: t.Program): t.ObjectExpression {
@@ -186,7 +209,7 @@ export function writeV3Theme(source: string, edit: ThemeTokenWrite): string {
     throw new Error('UNSUPPORTED_OPERATION: This Tailwind config could not be parsed.');
   }
   const group = ensureObject(ensureObject(ensureObject(configObject(ast.program), 'theme'), 'extend'), edit.kind === 'color' ? 'colors' : 'fontFamily');
-  writeToken(group, edit.name, value);
+  writeToken(group, edit.name, value, edit.kind);
   const printed = printEdited(source, ast);
   try { babelParse(printed, { sourceType: 'module', plugins: ['typescript'] }); } catch {
     throw new Error('UNSUPPORTED_OPERATION: The edited Tailwind config could not be parsed.');
