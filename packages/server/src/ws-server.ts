@@ -8,7 +8,7 @@ import { getEditorHTML } from '@srivarsank/overlay';
 import { buildComponentTree, buildBridgeScript, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, loadTailwindTheme, listRoutes, isIgnoredWatchPath } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
-import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants } from '@srivarsank/ast-writer';
+import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants, jsxElementRange, computeNodeHash } from '@srivarsank/ast-writer';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { HistoryStore } from './history-manager.js';
@@ -17,7 +17,7 @@ import { handleMcp } from './mcp.js';
 import { ProjectPaths } from './project-paths.js';
 import { fileURLToPath } from 'node:url';
 import { trustedRequest, validateMessage } from './session-security.js';
-import { resolveOwnerSource } from './source-map-resolve.js';
+import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js';
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { getEditorAsset } from './editor-assets.js';
 import { maintainRegistryFile } from './registry-file.js';
@@ -403,8 +403,10 @@ export class GlideServer {
   private mutations: MutationService;
   private history = new HistoryStore();
   private notifiedTransactions = new Set<string>();
-  /** file:line:column found from a React fiber. Writes stay refused until the position is proved. */
-  private ownerReadonly = new Set<string>();
+  /** file:line:column found from a React fiber, and why that position stays read-only. */
+  private ownerReadonly = new Map<string, string>();
+  /** Digest and element hash captured when a fiber position was proved. */
+  private ownerProof = new Map<string, { digest: string; hash: string }>();
   private webpackModules = new Map<string, string>();
   private fileGenerations = new Map<string, number>();
   private watcher: FSWatcher | null = null;
@@ -558,7 +560,8 @@ export class GlideServer {
       entryFile: () => findProjectEntryFile(this.projectPaths.root), askEditor: (query, payload) => this.askEditor(query, payload),
       // The write is recorded as Glide's own, so the watcher stays quiet; tell open editors here instead.
       committed: file => { this.announceDrift(file); this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() }); },
-      ownerEditError: (file, line, column) => this.ownerEditError(file, line, column) });
+      ownerEditError: (file, line, column) => this.ownerEditError(file, line, column),
+      ownerProof: (file, line, column) => this.ownerProofFor(file, line, column) });
     if (reply === null) return send(202);
     send(200, reply);
   }
@@ -846,12 +849,26 @@ export class GlideServer {
                   ws.send(JSON.stringify({ type: 'source-resolved', requestId: message.requestId, success: false }));
                   return;
                 }
-                const stamp = `${resolved.file}:${resolved.line}:${resolved.column}`;
-                this.ownerReadonly.add(stamp);
-                ws.send(JSON.stringify({
+                const stamp = this.ownerKey(resolved.file, resolved.line, resolved.column);
+                if (!stamp) {
+                  ws.send(JSON.stringify({ type: 'source-resolved', requestId: message.requestId, success: false }));
+                  return;
+                }
+                const assessed = this.assessOwner(resolved, message.tagName);
+                const reply: Record<string, unknown> = {
                   type: 'source-resolved', requestId: message.requestId, success: true,
                   source: typeof message.source === 'string' ? message.source.slice(0, 2048) : '', stamp,
-                }));
+                };
+                if (typeof assessed === 'string') {
+                  this.ownerProof.delete(stamp);
+                  this.ownerReadonly.set(stamp, assessed);
+                } else {
+                  this.ownerReadonly.delete(stamp);
+                  this.ownerProof.set(stamp, assessed);
+                  reply.digest = assessed.digest;
+                  reply.hash = assessed.hash;
+                }
+                ws.send(JSON.stringify(reply));
                 return;
               }
 
@@ -1472,14 +1489,50 @@ export class GlideServer {
     return null;
   }
 
-  private ownerEditError(file: unknown, line: unknown, column: unknown): string | null {
-    if (typeof file !== 'string' || typeof line !== 'number' || typeof column !== 'number') return null;
+  private ownerKey(file: string, line: number, column: number): string | null {
     try {
       const full = this.projectPaths.resolve(file);
       const relative = path.relative(this.projectPaths.root, full).split(path.sep).join('/');
-      const key = `${relative}:${line}:${column}`;
-      return this.ownerReadonly.has(key) ? 'UNSTAMPED: add glideSourceStamping() to edit this element' : null;
+      return `${relative}:${line}:${column}`;
     } catch { return null; }
+  }
+
+  /** The position is the selected tag, and the map's copy of the file still matches disk. */
+  private assessOwner(resolved: ResolvedSource, tagName: unknown): { digest: string; hash: string } | string {
+    if (typeof resolved.sourcesContent !== 'string') return 'UNMAPPED_SOURCE: the source map has no copy of the file';
+    let code: string;
+    try { code = fs.readFileSync(this.projectPaths.resolve(resolved.file), 'utf8'); }
+    catch { return 'UNMAPPED_SOURCE: the source map does not match the file'; }
+    const text = (value: string) => value.replace(/\r\n?/g, '\n');
+    if (text(resolved.sourcesContent) !== text(code)) return 'UNMAPPED_SOURCE: the source map does not match the file';
+    const range = jsxElementRange(code, resolved.line, resolved.column);
+    if (!range) return 'UNMAPPED_SOURCE: no element starts at that position';
+    if (!range.name || range.name !== range.name.toLowerCase()) return 'UNMAPPED_SOURCE: a component call site stays read-only';
+    if (range.name !== (typeof tagName === 'string' ? tagName.toLowerCase() : '')) return `UNMAPPED_SOURCE: the source tag is ${range.name}`;
+    return { digest: contentDigest(code), hash: computeNodeHash(code.slice(range.start, range.end)) };
+  }
+
+  private ownerProofFor(file: unknown, line: unknown, column: unknown): { digest: string; hash: string } | null {
+    if (typeof file !== 'string' || typeof line !== 'number' || typeof column !== 'number') return null;
+    const key = this.ownerKey(file, line, column);
+    return key ? this.ownerProof.get(key) ?? null : null;
+  }
+
+  private ownerEditError(file: unknown, line: unknown, column: unknown): string | null {
+    if (typeof file !== 'string' || typeof line !== 'number' || typeof column !== 'number') return null;
+    const key = this.ownerKey(file, line, column);
+    if (!key) return null;
+    const refused = this.ownerReadonly.get(key);
+    if (refused) return refused;
+    const proof = this.ownerProof.get(key);
+    if (!proof) return null;
+    try {
+      const code = fs.readFileSync(this.projectPaths.resolve(file), 'utf8');
+      if (contentDigest(code) !== proof.digest) return 'STALE_DIGEST: File changed before operation. Select the element again.';
+      const range = jsxElementRange(code, line, column);
+      if (!range || computeNodeHash(code.slice(range.start, range.end)) !== proof.hash) return 'STALE_NODE: Reference is stale. Select the element again.';
+    } catch { return 'STALE_DIGEST: File changed before operation. Select the element again.'; }
+    return null;
   }
 
   private async handleSourceMutation(ws: WebSocket, message: any): Promise<void> {
@@ -1517,6 +1570,8 @@ export class GlideServer {
         ws.send(JSON.stringify({ type: 'status', action: message.type, transactionId, success: false, error: reason }));
         return;
       }
+      const proof = this.ownerProofFor(op.filePath, op.line, op.column);
+      if (proof) { op.expectedDigest = proof.digest; op.hash = proof.hash; }
     }
     const result = await this.mutations.execute(transactionId, operations);
     if (result.success && !this.notifiedTransactions.has(transactionId)) {

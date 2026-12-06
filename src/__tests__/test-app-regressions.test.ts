@@ -655,7 +655,7 @@ describe('editor', () => {
   });
 
   test('a resolved owner stack replaces the selection source and ignores a stale reply', () => {
-    const context = editor(['applyResolvedSource', 'resolveSeq', 'pendingResolve']);
+    const context = editor(['applyResolvedSource', 'resolveSeq', 'pendingResolve', 'ownerProofs']);
     vm.runInContext(`
       const panels = [];
       function drawOverlay() {}
@@ -668,8 +668,9 @@ describe('editor', () => {
       applyResolvedSource({ success: true, requestId: 1, stamp: 'app/page.tsx:4:1' });
     `, context);
     expect(vm.runInContext('selectedElement.source', context)).toBe('css-1');
-    vm.runInContext(`applyResolvedSource({ success: true, requestId: 2, stamp: 'app/page.tsx:6:7' })`, context);
+    vm.runInContext(`applyResolvedSource({ success: true, requestId: 2, stamp: 'app/page.tsx:6:7', digest: 'd', hash: 'h' })`, context);
     expect(vm.runInContext('selectedElement.source', context)).toBe('app/page.tsx:6:7');
+    expect(vm.runInContext('ownerProofs.get("app/page.tsx:6:7")', context)).toEqual({ digest: 'd', hash: 'h' });
     expect(vm.runInContext('selectedSources[0]', context)).toBe('app/page.tsx:6:7');
     expect(vm.runInContext('selectedElement.tagName', context)).toBe('div');
     expect(vm.runInContext('selectionSnapshots.has("css-1")', context)).toBe(false);

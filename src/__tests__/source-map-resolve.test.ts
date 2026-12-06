@@ -73,7 +73,7 @@ test('a stack column is 1-based, and subtracting one lands on the angle bracket'
   const resolved = await resolveOwnerSource({
     frames: [`at ClientProbe (${moduleUrl}:13:256)`],
   }, paths, url => url === moduleUrl ? text : null);
-  expect(resolved).toEqual({ file: 'app/client.tsx', line: 4, column: 10 });
+  expect(resolved).toEqual({ file: 'app/client.tsx', line: 4, column: 10, sourcesContent: null });
   expect(source[9]).toBe('<');
 });
 
@@ -100,7 +100,7 @@ test('a sectioned map resolves, and a node_modules frame is skipped for the next
     if (url.startsWith('file:')) return fs.readFileSync(fileURLToPath(url), 'utf8');
     return null;
   });
-  expect(resolved).toEqual({ file: 'app/page.tsx', line: 4, column: 7 });
+  expect(resolved).toEqual({ file: 'app/page.tsx', line: 4, column: 7, sourcesContent: null });
 });
 
 test('a webpack-internal eval map and a file url both land in the project', async () => {
@@ -114,7 +114,7 @@ test('a webpack-internal eval map and a file url both land in the project', asyn
   const resolved = await resolveOwnerSource({
     frames: [`at ClientProbe (${url}:1:21)`],
   }, paths, asked => asked === url ? raw : null);
-  expect(resolved).toEqual({ file: 'app/client.tsx', line: 2, column: 10 });
+  expect(resolved).toEqual({ file: 'app/client.tsx', line: 2, column: 10, sourcesContent: null });
 });
 
 test('Vite joins a filename source with the module url, and refuses a remote frame', async () => {
@@ -129,7 +129,7 @@ test('Vite joins a filename source with the module url, and refuses a remote fra
       `at App (${moduleUrl}:1:1)`,
     ],
   }, paths, url => { seen.push(url); return url === moduleUrl ? text : null; });
-  expect(resolved).toEqual({ file: 'src/App.jsx', line: 3, column: 5 });
+  expect(resolved).toEqual({ file: 'src/App.jsx', line: 3, column: 5, sourcesContent: null });
   expect(seen).toEqual([moduleUrl]);
   expect(frameModuleUrl('http://evil.example/src/App.jsx', paths.root)).toBeNull();
   expect(projectSource('App.jsx', moduleUrl, paths)).toBe('src/App.jsx');
@@ -139,7 +139,7 @@ test('React 18 uses _debugSource when it points at the bracket, and the served m
   const paths = project();
   const full = write(paths, 'src/App.jsx', 'function App() {\n  return (\n    <div id="probe">plain</div>\n  )\n}\n');
   const direct = await resolveOwnerSource({ fileName: full.replace(/\\/g, '/'), lineNumber: 3, columnNumber: 5 }, paths, () => null);
-  expect(direct).toEqual({ file: 'src/App.jsx', line: 3, column: 5 });
+  expect(direct).toEqual({ file: 'src/App.jsx', line: 3, column: 5, sourcesContent: null });
 
   const shiftedName = full.replace(/\\/g, '/');
   const body = `  return jsxDEV("div", { id: "probe" }, void 0, false, {\n    fileName: "${shiftedName}",\n    lineNumber: 22,\n    columnNumber: 5\n  });\n`;
@@ -149,6 +149,22 @@ test('React 18 uses _debugSource when it points at the bracket, and the served m
   const recovered = await resolveOwnerSource({
     fileName: shiftedName, lineNumber: 22, columnNumber: 5,
   }, paths, url => url === moduleUrl ? body + inline(map) : null, 'http://127.0.0.1:5173');
-  expect(recovered).toEqual({ file: 'src/App.jsx', line: 3, column: 5 });
+  expect(recovered).toEqual({ file: 'src/App.jsx', line: 3, column: 5, sourcesContent: null });
+});
+
+test('two positions in one module resolve to their own lines and return the file text', async () => {
+  const paths = project();
+  const file = 'export function Page() {\n  return (\n    <main>\n      <h1>Hi</h1>\n      <p>There</p>\n    </main>\n  );\n}\n';
+  write(paths, 'app/page.tsx', file);
+  const fileUrl = pathToFileURL(path.join(paths.root, 'app/page.tsx')).href;
+  const map = mapping(fileUrl, 1, 0, 4, 6, [10, 5, 6]);
+  (map as { sourcesContent?: string[] }).sourcesContent = [file];
+  const moduleUrl = 'http://127.0.0.1:5203/_next/static/chunks/page.js';
+  const text = `jsx\n${inline(map)}`;
+  const load = (url: string) => url === moduleUrl ? text : null;
+  const heading = await resolveOwnerSource({ frames: [`at Page (${moduleUrl}:1:1)`] }, paths, load);
+  const paragraph = await resolveOwnerSource({ frames: [`at Page (${moduleUrl}:1:11)`] }, paths, load);
+  expect(heading).toEqual({ file: 'app/page.tsx', line: 4, column: 7, sourcesContent: file });
+  expect(paragraph).toEqual({ file: 'app/page.tsx', line: 5, column: 7, sourcesContent: file });
 });
 

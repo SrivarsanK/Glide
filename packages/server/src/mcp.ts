@@ -19,6 +19,8 @@ export interface McpContext {
   committed?(file: string): void;
   /** Set when a position came from a React fiber. Returns the refusal, or null when the edit may proceed. */
   ownerEditError?(file: string, line: number, column: number): string | null;
+  /** Digest and element hash frozen when that fiber position was proved. */
+  ownerProof?(file: string, line: number, column: number): { digest: string; hash: string } | null;
 }
 
 
@@ -180,9 +182,11 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
       if (name === 'update_styles' && (typeof args.styles !== 'object' || Array.isArray(args.styles) || !args.styles)) throw new Error('INVALID_OPERATION: styles is an object of CSS properties.');
       const blocked = ctx.ownerEditError?.(relative(full), ref.line, ref.column);
       if (blocked) throw new Error(blocked);
+      const proof = ctx.ownerProof?.(relative(full), ref.line, ref.column);
       const result = await ctx.mutations.execute(`mcp-${Date.now()}-${Math.random().toString(36).slice(2)}`, [{
-        operationId: 'mcp', filePath: relative(full), expectedDigest: typeof args.expectedDigest === 'string' ? args.expectedDigest : contentDigest(code),
-        line: ref.line, column: ref.column, change: change as any }]);
+        operationId: 'mcp', filePath: relative(full),
+        expectedDigest: proof?.digest ?? (typeof args.expectedDigest === 'string' ? args.expectedDigest : contentDigest(code)),
+        hash: proof?.hash, line: ref.line, column: ref.column, change: change as any }]);
       if (!result.success) {
         const hint = /STALE/.test(result.error ?? '') ? ' Read the element again with get_source and retry.' : '';
         throw new Error((result.error ?? 'The edit was refused.') + hint);

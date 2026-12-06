@@ -262,8 +262,57 @@ test('a fiber position stays read-only, and a webpack module is read only from .
   expect(await glide.loadOwnerModule('http://evil.example/app.js')).toBeNull();
   expect(await glide.loadOwnerModule(pathToFileURL(path.join(root, 'secret.js')).href)).toBeNull();
   expect(await glide.loadOwnerModule(pathToFileURL(path.join(chunkDir, 'page.js')).href)).toContain(moduleUrl);
-  glide.ownerReadonly.add('App.tsx:3:5');
+  glide.ownerReadonly.set('App.tsx:3:5', 'UNSTAMPED: add glideSourceStamping() to edit this element');
   expect(glide.ownerEditError('App.tsx', 3, 5)).toBe('UNSTAMPED: add glideSourceStamping() to edit this element');
   expect(glide.ownerEditError('App.tsx', 3, 6)).toBeNull();
   expect(glide.ownerEditError('../outside.tsx', 3, 5)).toBeNull();
+});
+
+test('a proved fiber position writes once, and a changed file is refused', async () => {
+  const { root, ctx, read } = project();
+  const glide = new GlideServer(0, 5173, DEFAULT_CONFIG, root) as any;
+  const code = read();
+  const proof = glide.assessOwner({ file: 'App.tsx', line: 3, column: 5, sourcesContent: code }, 'h1');
+  expect(proof).toMatchObject({ digest: contentDigest(code) });
+  glide.ownerProof.set('App.tsx:3:5', proof);
+  const wired = {
+    ...ctx,
+    ownerEditError: (file: string, line: number, column: number) => glide.ownerEditError(file, line, column),
+    ownerProof: (file: string, line: number, column: number) => glide.ownerProofFor(file, line, column),
+  };
+  const styled = await call(wired, 'update_styles', { source: 'App.tsx:3:5', styles: { color: 'red' }, expectedDigest: 'client-fresh' });
+  expect(styled.error, styled.text).toBe(false);
+  expect(read()).toMatch(/color: "red"/);
+  const again = await call(wired, 'update_styles', { source: 'App.tsx:3:5', styles: { color: 'blue' } });
+  expect(again.text).toBe('STALE_DIGEST: File changed before operation. Select the element again.');
+  expect(read()).not.toMatch(/blue/);
+
+  fs.writeFileSync(path.join(root, 'App.tsx'), code.replace('    <h1', '    <h1>Above</h1>\n    <h1'));
+  glide.ownerProof.set('App.tsx:3:5', proof);
+  const inserted = await call(wired, 'update_styles', { source: 'App.tsx:3:5', styles: { color: 'blue' } });
+  expect(inserted.text).toBe('STALE_DIGEST: File changed before operation. Select the element again.');
+
+  fs.writeFileSync(path.join(root, 'App.tsx'), code);
+  glide.ownerProof.set('App.tsx:3:5', { digest: proof.digest, hash: '00000000' });
+  expect(glide.ownerEditError('App.tsx', 3, 5)).toBe('STALE_NODE: Reference is stale. Select the element again.');
+});
+
+test('an owner position that is not the element stays read-only', async () => {
+  const { root, read } = project();
+  const glide = new GlideServer(0, 5173, DEFAULT_CONFIG, root) as any;
+  const code = read();
+  const at = (column: number, tag: string, sourcesContent: string = code) =>
+    glide.assessOwner({ file: 'App.tsx', line: 3, column, sourcesContent }, tag);
+  expect(at(6, 'h1')).toBe('UNMAPPED_SOURCE: no element starts at that position');
+  expect(at(5, 'div')).toBe('UNMAPPED_SOURCE: the source tag is h1');
+  expect(at(5, 'h1', 'not the file')).toBe('UNMAPPED_SOURCE: the source map does not match the file');
+  expect(glide.assessOwner({ file: 'App.tsx', line: 3, column: 5, sourcesContent: null }, 'h1')).toBe('UNMAPPED_SOURCE: the source map has no copy of the file');
+
+  const crlf = code.replace(/\n/g, '\r\n');
+  fs.writeFileSync(path.join(root, 'App.tsx'), crlf);
+  expect(glide.assessOwner({ file: 'App.tsx', line: 3, column: 5, sourcesContent: code }, 'h1').digest).toBe(contentDigest(crlf));
+
+  const card = 'const App = () => (\n  <main>\n    <Card />\n  </main>\n);\n';
+  fs.writeFileSync(path.join(root, 'App.tsx'), card);
+  expect(glide.assessOwner({ file: 'App.tsx', line: 3, column: 5, sourcesContent: card }, 'div')).toBe('UNMAPPED_SOURCE: a component call site stays read-only');
 });

@@ -19,6 +19,8 @@ export interface ResolvedSource {
   file: string;
   line: number;
   column: number;
+  /** The mapped file's `sourcesContent`, or null when the map has none. */
+  sourcesContent: string | null;
 }
 
 /** A V8 `at name (url:line:col)` frame, or the bare `url:line:col` form. Column stays 1-based. */
@@ -103,8 +105,20 @@ async function mapText(moduleText: string, moduleUrl: string, load: (url: string
   return typeof text === 'string' ? text : null;
 }
 
+function mappedContent(map: unknown, source: string): string | null {
+  const record = map as { sections?: { map?: unknown }[] };
+  const maps = Array.isArray(record?.sections) ? record.sections.map(section => section?.map) : [map];
+  for (const item of maps) {
+    const entry = item as { sources?: unknown; sourcesContent?: unknown } | null;
+    if (!entry || !Array.isArray(entry.sources) || !Array.isArray(entry.sourcesContent)) continue;
+    const index = entry.sources.indexOf(source);
+    if (index >= 0 && typeof entry.sourcesContent[index] === 'string') return entry.sourcesContent[index];
+  }
+  return null;
+}
+
 /** Trace a 1-based stack position. The returned column is 1-based and was the `<` when the map was exact. */
-export async function traceModulePosition(moduleText: string, line: number, column: number, moduleUrl: string, load: (url: string) => string | null | Promise<string | null>): Promise<{ source: string; line: number; column: number } | null> {
+export async function traceModulePosition(moduleText: string, line: number, column: number, moduleUrl: string, load: (url: string) => string | null | Promise<string | null>): Promise<{ source: string; line: number; column: number; sourcesContent: string | null } | null> {
   if (!usablePosition(line) || !usablePosition(column) || moduleText.length > MODULE_LIMIT) return null;
   const raw = await mapText(moduleText, moduleUrl, load);
   if (!raw) return null;
@@ -114,7 +128,7 @@ export async function traceModulePosition(moduleText: string, line: number, colu
   try { traced = originalPositionFor(new AnyMap(map as never), { line, column: column - 1 }); }
   catch { return null; }
   if (!traced.source || traced.line == null || traced.column == null) return null;
-  return { source: traced.source, line: traced.line, column: traced.column + 1 };
+  return { source: traced.source, line: traced.line, column: traced.column + 1, sourcesContent: mappedContent(map, traced.source) };
 }
 
 function relativeProjectFile(candidate: string, paths: ProjectPaths): string | null {
@@ -199,7 +213,7 @@ export async function resolveOwnerSource(input: OwnerResolveInput, paths: Projec
     if (!traced) continue;
     const file = projectSource(traced.source, moduleUrl, paths);
     if (!file) continue;
-    return { file, line: traced.line, column: traced.column };
+    return { file, line: traced.line, column: traced.column, sourcesContent: traced.sourcesContent };
   }
 
   const source = boundDebugSource(input.fileName, input.lineNumber, input.columnNumber);
@@ -207,7 +221,7 @@ export async function resolveOwnerSource(input: OwnerResolveInput, paths: Projec
   const file = debugFile(source.fileName, paths);
   if (!file) return null;
   if (pointsAtBracket(file.text, source.lineNumber, source.columnNumber)) {
-    return { file: file.relative, line: source.lineNumber, column: source.columnNumber };
+    return { file: file.relative, line: source.lineNumber, column: source.columnNumber, sourcesContent: null };
   }
   if (!devOrigin) return null;
   let moduleUrl = '';
@@ -222,5 +236,5 @@ export async function resolveOwnerSource(input: OwnerResolveInput, paths: Projec
   if (!traced) return null;
   const recovered = projectSource(traced.source, moduleUrl, paths);
   if (!recovered) return null;
-  return { file: recovered, line: traced.line, column: traced.column };
+  return { file: recovered, line: traced.line, column: traced.column, sourcesContent: traced.sourcesContent };
 }

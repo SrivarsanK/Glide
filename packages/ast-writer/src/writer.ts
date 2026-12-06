@@ -80,6 +80,24 @@ export function findJSXElementAt(
   return targetNode;
 }
 
+/** The JSX element whose `<` is at this 1-based position, or null when the column is not that bracket. */
+export function jsxElementRange(sourceCode: string, line: number, column: number): { name: string; start: number; end: number } | null {
+  const opening = findJSXElementAt(sourceCode, line, column);
+  if (!opening || typeof opening.start !== 'number') return null;
+  const id = opening.name;
+  const name = id?.type === 'JSXIdentifier' ? String(id.name) : '';
+  let end = typeof opening.end === 'number' ? opening.end : opening.start;
+  const ast = babelParse(sourceCode, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+  traverse(ast, {
+    JSXElement(path: any) {
+      if (path.node.start !== opening.start) return;
+      end = path.node.end;
+      path.stop();
+    },
+  });
+  return { name, start: opening.start, end };
+}
+
 const DEFAULT_THEME = defaultTailwindTheme();
 /** `display` values and their classes; `none` is `hidden`, which hide and show toggle separately. */
 const DISPLAY_CLASSES: Record<string, string> = { block: 'block', 'inline-block': 'inline-block', inline: 'inline',

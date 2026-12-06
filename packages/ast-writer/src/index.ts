@@ -2,7 +2,7 @@
  * @srivarsank/ast-writer — AST-based source file manipulation.
  */
 
-export { findJSXElementAt, updateClassName, updateJSXText, updateClassString, updateJSXStyleProp, computeNodeHash } from './writer.js';
+export { findJSXElementAt, jsxElementRange, updateClassName, updateJSXText, updateClassString, updateJSXStyleProp, computeNodeHash } from './writer.js';
 export { transformJSXBatch } from './writer.js';
 export { listWorkspaceObjects } from './workspace.js';
 export { layoutStyles } from './layout.js';

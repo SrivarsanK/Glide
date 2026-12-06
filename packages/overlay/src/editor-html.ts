@@ -2694,7 +2694,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             });
             socket.send = data => {
               const message = JSON.parse(data);
-              if (message.type === 'edit') message.change = mutationScope.capture(message.change);
+              if (message.type === 'edit') {
+                message.change = mutationScope.capture(message.change);
+                const proof = typeof ownerProofs !== 'undefined' && ownerProofs.get(message.file + ':' + message.line + ':' + message.column);
+                if (proof) { message.expectedDigest = proof.digest; message.hash = proof.hash; }
+              }
               sourceTransport.send(JSON.stringify(message));
             };
             const dot = document.getElementById('ws-dot');
@@ -5538,12 +5542,16 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           let holdingPage = false;
           let resolveSeq = 0;
           let pendingResolve = null;
+          let ownerProofs = new Map();
           function applyResolvedSource(message) {
             if (!pendingResolve || message.requestId !== pendingResolve.id) return;
             const previous = pendingResolve.source;
             pendingResolve = null;
             if (!message.success || typeof message.stamp !== 'string' || !message.stamp) return;
             if (!selectedElement || selectedElement.source !== previous) return;
+            if (typeof ownerProofs !== 'undefined' && typeof message.digest === 'string' && typeof message.hash === 'string') {
+              ownerProofs.set(message.stamp, { digest: message.digest, hash: message.hash });
+            }
             const index = selectedSources.indexOf(previous);
             if (index !== -1) selectedSources[index] = message.stamp;
             if (selectedComputedSource === previous) selectedComputedSource = message.stamp;

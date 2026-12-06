@@ -5,7 +5,7 @@ description: >
   explain what Glide did. Use this skill whenever the project has `glideSourceStamping` in its Vite
   or Astro config, a `glide-components.json` file, or `data-gl-source` attributes; whenever the user
   mentions Glide, the visual editor, the canvas, `/__glide/`, or port 7777; and whenever the user asks
-  why a Glide edit was refused (`UNSUPPORTED_OPERATION`, `STALE_DIGEST`, `STALE_NODE`) or why an
+  why a Glide edit was refused (`UNSUPPORTED_OPERATION`, `STALE_DIGEST`, `STALE_NODE`, `UNMAPPED_SOURCE`) or why an
   element cannot be selected or edited. Also use it before you edit JSX, Vue, Svelte, Astro or HTML
   markup in such a project, so that your edits and the user's canvas edits do not conflict.
 ---
@@ -95,6 +95,7 @@ source code is worse than a refusal. The common causes:
 - A class, style, text or attribute edit targets a component (`<Card>`) in a Vue, Svelte or Astro template. Deleting or moving that component still works. A Vue or Svelte component cannot take an inserted child. An Astro component with a closing tag can.
 - The element has no closing tag, or it sits inside an Astro `{...}` expression. A void or self-closing tag can be deleted. A `textarea` or `title` cannot take a child. A move into or out of a `v-for`, `v-slot`, `{#each}`, `{#await}` or snippet is also refused. The text of the binding stays as written.
 - The element was added by a script at runtime, so it has no source position.
+- `UNMAPPED_SOURCE`: React's owner stack found the element, but the position is not that element's `<`, the tag is a component call site, or the source map has no matching copy of the file. Edit the component's own file, or select the element again.
 
 When the user reports a refusal, read the message, find the cause in the source, and offer the
 source edit that does what they wanted. The limits for each file type are in
@@ -104,7 +105,9 @@ source edit that does what they wanted. The limits for each file type are in
 
 | The user sees | Likely cause | What to do |
 |:---|:---|:---|
-| Elements select, but the properties panel is inactive | No source stamps | Add `glideSourceStamping()` to the Vite config and restart the dev server (see the `glide-setup` skill) |
+| Elements select, but the properties panel is inactive | No source stamps | Add `glideSourceStamping()` to the Vite config and restart the dev server (see the `glide-setup` skill). On Next.js, start Glide with `npx @srivarsank/glide <port>`; React can resolve without the plugin |
+| `UNMAPPED_SOURCE` | The owner-stack position is not an editable tag, or the source map does not match the file | Select the element again, or edit the component's own file |
+| Selecting an element in Next.js does nothing | Glide was not pointed at the app's port, or the page is a production build | Start the app, then `npx @srivarsank/glide <port>`. Vue, Svelte and Astro still need the plugin |
 | "Could not reach dev server" on port 7777 | The `glide` command points at the wrong port | Type the app's address in the editor's URL field, or start with `npx @srivarsank/glide <port>` |
 | `STALE_DIGEST` or `STALE_NODE` | The file changed after selection | Select the element again |
 | `UNSUPPORTED_OPERATION` | See the list above | Edit in source |

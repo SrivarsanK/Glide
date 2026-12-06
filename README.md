@@ -168,6 +168,18 @@ To keep it with your other scripts, add `"glide": "glide"` to the `scripts` in `
 > [!NOTE]
 > The editor page uses the loopback address (`127.0.0.1`) and the preview loads your app from `localhost`. The browser treats these as different origins, so scripts in your app cannot read the editor page or send edits. If you open `http://localhost:5173/__glide/`, Glide sends you to the IP address.
 
+## Next.js and other dev servers
+
+Next.js does not use the Vite plugin. Start the app, then start Glide on its port:
+
+```bash
+npx @srivarsank/glide 3000
+```
+
+In development, Glide reads React's owner stack and traces it through the dev server's source map. Selecting an element shows its file and line. An edit is written when that position is the element's opening `<` and the file still matches the copy from when you selected it. A component call site, such as `<Card>`, stays read-only. If the file changes after you select, select the element again.
+
+Vue, Svelte and Astro still need `glideSourceStamping()` in the Vite config. A production build does not include the owner stack, so it needs the plugin too.
+
 ## How it works
 
 <p align="center">
