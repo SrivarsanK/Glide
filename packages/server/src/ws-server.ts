@@ -842,33 +842,37 @@ export class GlideServer {
               }
 
               if (message.type === 'resolve-source') {
-                const resolved = await resolveOwnerSource({
-                  frames: message.frames, fileName: message.fileName, lineNumber: message.lineNumber, columnNumber: message.columnNumber,
-                }, this.projectPaths, url => this.loadOwnerModule(url), `http://127.0.0.1:${this.targetPort}`);
-                if (!resolved) {
+                try {
+                  const resolved = await resolveOwnerSource({
+                    frames: message.frames, fileName: message.fileName, lineNumber: message.lineNumber, columnNumber: message.columnNumber,
+                  }, this.projectPaths, url => this.loadOwnerModule(url), `http://127.0.0.1:${this.targetPort}`);
+                  if (!resolved) {
+                    ws.send(JSON.stringify({ type: 'source-resolved', requestId: message.requestId, success: false }));
+                    return;
+                  }
+                  const stamp = this.ownerKey(resolved.file, resolved.line, resolved.column);
+                  if (!stamp) {
+                    ws.send(JSON.stringify({ type: 'source-resolved', requestId: message.requestId, success: false }));
+                    return;
+                  }
+                  const assessed = this.assessOwner(resolved, message.tagName);
+                  const reply: Record<string, unknown> = {
+                    type: 'source-resolved', requestId: message.requestId, success: true,
+                    source: typeof message.source === 'string' ? message.source.slice(0, 2048) : '', stamp,
+                  };
+                  if (typeof assessed === 'string') {
+                    this.ownerProof.delete(stamp);
+                    this.ownerReadonly.set(stamp, assessed);
+                  } else {
+                    this.ownerReadonly.delete(stamp);
+                    this.ownerProof.set(stamp, assessed);
+                    reply.digest = assessed.digest;
+                    reply.hash = assessed.hash;
+                  }
+                  ws.send(JSON.stringify(reply));
+                } catch {
                   ws.send(JSON.stringify({ type: 'source-resolved', requestId: message.requestId, success: false }));
-                  return;
                 }
-                const stamp = this.ownerKey(resolved.file, resolved.line, resolved.column);
-                if (!stamp) {
-                  ws.send(JSON.stringify({ type: 'source-resolved', requestId: message.requestId, success: false }));
-                  return;
-                }
-                const assessed = this.assessOwner(resolved, message.tagName);
-                const reply: Record<string, unknown> = {
-                  type: 'source-resolved', requestId: message.requestId, success: true,
-                  source: typeof message.source === 'string' ? message.source.slice(0, 2048) : '', stamp,
-                };
-                if (typeof assessed === 'string') {
-                  this.ownerProof.delete(stamp);
-                  this.ownerReadonly.set(stamp, assessed);
-                } else {
-                  this.ownerReadonly.delete(stamp);
-                  this.ownerProof.set(stamp, assessed);
-                  reply.digest = assessed.digest;
-                  reply.hash = assessed.hash;
-                }
-                ws.send(JSON.stringify(reply));
                 return;
               }
 
@@ -1507,8 +1511,8 @@ export class GlideServer {
     if (text(resolved.sourcesContent) !== text(code)) return 'UNMAPPED_SOURCE: the source map does not match the file';
     const range = jsxElementRange(code, resolved.line, resolved.column);
     if (!range) return 'UNMAPPED_SOURCE: no element starts at that position';
-    if (!range.name || range.name !== range.name.toLowerCase()) return 'UNMAPPED_SOURCE: a component call site stays read-only';
-    if (range.name !== (typeof tagName === 'string' ? tagName.toLowerCase() : '')) return `UNMAPPED_SOURCE: the source tag is ${range.name}`;
+    if (!range.name || !/^[a-z]/.test(range.name)) return 'UNMAPPED_SOURCE: a component call site stays read-only';
+    if (range.name.toLowerCase() !== (typeof tagName === 'string' ? tagName.toLowerCase() : '')) return `UNMAPPED_SOURCE: the source tag is ${range.name}`;
     return { digest: contentDigest(code), hash: computeNodeHash(code.slice(range.start, range.end)) };
   }
 

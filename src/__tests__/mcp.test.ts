@@ -315,4 +315,12 @@ test('an owner position that is not the element stays read-only', async () => {
   const card = 'const App = () => (\n  <main>\n    <Card />\n  </main>\n);\n';
   fs.writeFileSync(path.join(root, 'App.tsx'), card);
   expect(glide.assessOwner({ file: 'App.tsx', line: 3, column: 5, sourcesContent: card }, 'div')).toBe('UNMAPPED_SOURCE: a component call site stays read-only');
+
+  const svg = 'const App = () => (\n  <svg>\n    <linearGradient id="g" />\n  </svg>\n);\n';
+  fs.writeFileSync(path.join(root, 'App.tsx'), svg);
+  expect(glide.assessOwner({ file: 'App.tsx', line: 3, column: 5, sourcesContent: svg }, 'lineargradient')).toMatchObject({ digest: contentDigest(svg) });
+
+  const broken = 'const App = () => (\n  <main>\n    <div>\n';
+  fs.writeFileSync(path.join(root, 'App.tsx'), broken);
+  expect(glide.assessOwner({ file: 'App.tsx', line: 3, column: 5, sourcesContent: broken }, 'div')).toBe('UNMAPPED_SOURCE: no element starts at that position');
 });

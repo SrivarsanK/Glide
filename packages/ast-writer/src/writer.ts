@@ -82,20 +82,27 @@ export function findJSXElementAt(
 
 /** The JSX element whose `<` is at this 1-based position, or null when the column is not that bracket. */
 export function jsxElementRange(sourceCode: string, line: number, column: number): { name: string; start: number; end: number } | null {
-  const opening = findJSXElementAt(sourceCode, line, column);
-  if (!opening || typeof opening.start !== 'number') return null;
-  const id = opening.name;
-  const name = id?.type === 'JSXIdentifier' ? String(id.name) : '';
-  let end = typeof opening.end === 'number' ? opening.end : opening.start;
-  const ast = babelParse(sourceCode, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+  let ast: any;
+  try {
+    ast = babelParse(sourceCode, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+  } catch {
+    return null;
+  }
+  let found: { name: string; start: number; end: number } | null = null;
   traverse(ast, {
     JSXElement(path: any) {
-      if (path.node.start !== opening.start) return;
-      end = path.node.end;
+      const opening = path.node.openingElement;
+      const loc = opening?.loc;
+      if (!loc || loc.start.line !== line || loc.start.column !== column - 1) return;
+      if (typeof opening.start !== 'number') return;
+      const id = opening.name;
+      const name = id?.type === 'JSXIdentifier' ? String(id.name) : '';
+      const end = typeof path.node.end === 'number' ? path.node.end : (typeof opening.end === 'number' ? opening.end : opening.start);
+      found = { name, start: opening.start, end };
       path.stop();
     },
   });
-  return { name, start: opening.start, end };
+  return found;
 }
 
 const DEFAULT_THEME = defaultTailwindTheme();
