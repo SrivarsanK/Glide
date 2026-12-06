@@ -190,6 +190,24 @@ export function createFrameQueries(win: any, attributes: { source: string; selec
         try { el.showPopover(); return true; } catch (_) { return false; }
       }
       case 'export': return exportData(typeof payload.source === 'string' ? payload.source : undefined, payload.strict === true, payload.viewport === true);
+      case 'outer-html': {
+        const target = stampedElements().filter(el => matchSource(el, String(payload.source || '')))[0];
+        if (!target) return null;
+        const clone = target.cloneNode(true);
+        const stripGlide = (el: any) => {
+          const attrs = el.attributes ? Array.prototype.slice.call(el.attributes) : [];
+          for (let i = 0; i < attrs.length; i++) {
+            const name = String(attrs[i].name || '').toLowerCase();
+            if (name.indexOf('data-gl-') === 0 || name.indexOf('data-glide-') === 0) el.removeAttribute(attrs[i].name);
+          }
+          el.removeAttribute(attributes.source);
+          el.removeAttribute(attributes.selected);
+          el.removeAttribute(attributes.hover);
+        };
+        stripGlide(clone);
+        Array.prototype.forEach.call(clone.querySelectorAll('*'), stripGlide);
+        return typeof clone.outerHTML === 'string' ? clone.outerHTML : new win.XMLSerializer().serializeToString(clone);
+      }
       case 'inspect': return inspectElement(typeof payload.source === 'string' ? payload.source : '');
       case 'dom-tree': {
         const skip: Record<string, number> = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, META: 1, LINK: 1, TITLE: 1 };

@@ -16,6 +16,7 @@ import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 import { GlideServer } from '../../packages/server/src/ws-server.js';
 import { DEFAULT_CONFIG } from '../../packages/core/src/config.js';
+import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import WebSocket from 'ws';
 
 const tempRoots: string[] = [];
@@ -267,4 +268,15 @@ test('multi-element paste undoes in one step, large SVG writes asset file, and t
   } finally {
     await server.stop();
   }
+});
+
+test('editor leaves Ctrl+V unblocked for native paste and wires copy marker + asset upload', () => {
+  const html = getEditorHTML();
+  expect(html).not.toContain("if (ctrl && (key === 'v' || key === 'V') && !e.shiftKey) { e.preventDefault(); triggerPaste();");
+  expect(html).toContain("window.addEventListener('paste'");
+  expect(html).toContain('<!--glide-clipboard:');
+  expect(html).toContain('/__glide/upload-asset');
+  expect(html).toContain("frameAsk('outer-html'");
+  const script = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
+  expect(() => new Function(script)).not.toThrow();
 });

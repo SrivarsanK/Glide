@@ -58,6 +58,33 @@ test('a point resolves to the nearest authored container and an offset in its co
   expect(run('unknown', {})).toBeNull();
 });
 
+test('outer-html strips all data-gl-* and data-glide-* attributes from element and descendants', () => {
+  const mkClone = (tag: string, attrs: Record<string, string>, kids: any[] = []) => {
+    const map = { ...attrs };
+    return {
+      get attributes() { return Object.keys(map).map(name => ({ name, value: map[name] })); },
+      removeAttribute(name: string) { delete map[name]; },
+      querySelectorAll() { return kids; },
+      get outerHTML() {
+        const rendered = Object.entries(map).map(([k, v]) => `${k}="${v}"`).join(' ');
+        const inner = kids.map(k => k.outerHTML).join('');
+        return `<${tag}${rendered ? ' ' + rendered : ''}>${inner}</${tag}>`;
+      },
+    };
+  };
+  const target = {
+    ...element('div', 'App.tsx:3:5'),
+    cloneNode() {
+      const child = mkClone('span', { class: 'label', 'data-gl-source': 'App.tsx:4:7', 'data-glide-hover': 'true' });
+      return mkClone('div', { class: 'card', 'data-gl-source': 'App.tsx:3:5', 'data-glide-selected': 'true' }, [child]);
+    },
+  };
+  const win = { document: { querySelectorAll: () => [target] } };
+  const run = createFrameQueries(win, attributes);
+  expect(run('outer-html', { source: 'App.tsx:3:5' })).toBe('<div class="card"><span class="label"></span></div>');
+  expect(run('outer-html', { source: 'Missing.tsx:1:1' })).toBeNull();
+});
+
 test('notes returns what the editor saved in the page origin before it moved to its own', () => {
   const win = { ...page(), localStorage: { getItem: (key: string) => key === 'glide_canvas_comments' ? '[{"id":"c_1"}]' : null } };
   expect(createFrameQueries(win, attributes)('notes', {})).toBe('[{"id":"c_1"}]');

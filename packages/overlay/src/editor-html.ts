@@ -3091,6 +3091,26 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
           }
 
+          const glideSessionToken = ${JSON.stringify(sessionToken)};
+          let elementSourceSeq = 0;
+          const pendingElementSources = new Map();
+          function requestElementSource(parsed) {
+            if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return Promise.resolve(null);
+            const id = ++elementSourceSeq;
+            return new Promise(resolve => {
+              const timer = setTimeout(() => { pendingElementSources.delete(id); resolve(null); }, 3000);
+              pendingElementSources.set(id, reply => { clearTimeout(timer); resolve(reply); });
+              socket.send(JSON.stringify({
+                type: 'get-element-source',
+                requestId: id,
+                file: parsed.file || currentFile,
+                line: parsed.line,
+                column: parsed.column,
+                source: (parsed.file || currentFile) + ':' + parsed.line + ':' + parsed.column,
+              }));
+            });
+          }
+
           // ═══════════════════════════════════════════════════════════════
           // WEBSOCKET
           // ═══════════════════════════════════════════════════════════════
@@ -3156,6 +3176,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               try {
                 const message = JSON.parse(event.data);
                 if (message.type === 'source-resolved') { applyResolvedSource(message); return; }
+                if (message.type === 'element-source') {
+                  const cb = pendingElementSources.get(message.requestId);
+                  if (cb) { pendingElementSources.delete(message.requestId); cb(message); }
+                  return;
+                }
                 sourceProps.accept(message);
                 acceptEditScopes(message);
                 if (message.type === 'authenticated') {
@@ -4908,9 +4933,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (key === 'ArrowLeft')  { e.preventDefault(); sendEdit({ type: 'class', property: 'marginLeft', value: '-=' + nudge + 'px' }); return; }
             if (key === 'ArrowRight') { e.preventDefault(); sendEdit({ type: 'class', property: 'marginLeft', value: '+=' + nudge + 'px' }); return; }
 
-            // Copy / Duplicate / Delete / Export
+            // Copy / Duplicate / Delete / Export (Ctrl+V leaves native paste event unblocked for system clipboard)
             if (ctrl && (key === 'c' || key === 'C') && !e.shiftKey) { e.preventDefault(); triggerCopy(); return; }
-            if (ctrl && (key === 'v' || key === 'V') && !e.shiftKey) { e.preventDefault(); triggerPaste(); return; }
             if (ctrl && (key === 'd' || key === 'D') && !e.shiftKey) { e.preventDefault(); triggerDuplicate(); return; }
             if (ctrl && (key === 'e' || key === 'E') && !e.shiftKey) { e.preventDefault(); triggerExport(); return; }
             if ((key === 'Delete' || key === 'Backspace') && !ctrl) { e.preventDefault(); triggerDelete(); return; }
@@ -9375,13 +9399,186 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           function triggerCopy() {
             if (!selectedElement || !selectedElement.source) return;
-            glideClipboard = { source: selectedElement.source };
+            const source = selectedElement.source;
+            const token = (typeof crypto !== 'undefined' && crypto.randomUUID)
+              ? crypto.randomUUID().replace(/-/g, '')
+              : (Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+            glideClipboard = { source: source, token: token, code: '', html: '' };
             const mPaste = document.getElementById('menu-paste');
             if (mPaste) mPaste.style.opacity = '1';
             const menu = document.getElementById('glide-context-menu');
             if (menu) menu.style.display = 'none';
             showToast('info', 'Copied element');
+
+            const parsed = parseSource(source);
+            Promise.all([
+              parsed ? requestElementSource(parsed) : Promise.resolve(null),
+              frameAsk('outer-html', { source: source }).catch(() => null),
+            ]).then(([srcReply, outerHtml]) => {
+              const code = srcReply && srcReply.success && typeof srcReply.code === 'string' ? srcReply.code : source;
+              const cleanHtml = typeof outerHtml === 'string' ? outerHtml : '';
+              if (glideClipboard && glideClipboard.token === token) {
+                glideClipboard.code = code;
+                glideClipboard.html = cleanHtml;
+              }
+              const markedHtml = '<!--glide-clipboard:' + token + '-->' + cleanHtml;
+              if (navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem !== 'undefined') {
+                const items = {
+                  'text/plain': new Blob([code], { type: 'text/plain' }),
+                  'text/html': new Blob([markedHtml], { type: 'text/html' }),
+                };
+                navigator.clipboard.write([new ClipboardItem(items)]).catch(() => {
+                  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(code).catch(() => {});
+                });
+              } else if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(code).catch(() => {});
+              }
+            }).catch(() => {});
           }
+
+          const PASTE_CONTAINERS = ['div', 'section', 'main', 'article', 'aside', 'header', 'footer', 'nav', 'form', 'ul', 'ol', 'li', 'figure'];
+          function readBlobBase64(blob) {
+            return new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => {
+                const text = String(reader.result || '');
+                const comma = text.indexOf(',');
+                resolve(comma >= 0 ? text.slice(comma + 1) : text);
+              };
+              reader.onerror = () => reject(new Error('Could not read pasted file.'));
+              reader.readAsDataURL(blob);
+            });
+          }
+          function looksLikeSvgText(raw) {
+            if (typeof raw !== 'string') return null;
+            const cleaned = raw.replace(/^\\uFEFF/, '').replace(/^\\s*(?:<\\?xml[\\s\\S]*?\\?>\\s*|<!DOCTYPE[\\s\\S]*?>\\s*|<!--[\\s\\S]*?-->\\s*)*/i, '').trim();
+            if (/^<svg[\\s>]/i.test(cleaned) && /<\\/svg>\\s*$/i.test(cleaned)) return cleaned;
+            return null;
+          }
+          window.addEventListener('paste', async (e) => {
+            if (typeof interactionPreview !== 'undefined' && interactionPreview) return;
+            const active = document.activeElement;
+            if (active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || active.isContentEditable || (active.closest && active.closest('dialog[open]')))) return;
+            const dt = e.clipboardData;
+            if (!dt) return;
+            const htmlData = dt.getData('text/html') || '';
+            const textData = dt.getData('text/plain') || '';
+            const svgData = dt.getData('image/svg+xml') || '';
+
+            // 1. Glide's own last copy (matched by marker nonce, never plain text equality).
+            if (glideClipboard && glideClipboard.token && htmlData.indexOf('<!--glide-clipboard:' + glideClipboard.token + '-->') !== -1) {
+              e.preventDefault();
+              triggerPaste();
+              return;
+            }
+
+            let imageFile = null;
+            if (dt.files && dt.files.length) {
+              for (let i = 0; i < dt.files.length; i++) {
+                if (/^image\\/(png|jpeg|gif|webp|avif)$/i.test(dt.files[i].type)) { imageFile = dt.files[i]; break; }
+              }
+            }
+            if (!imageFile && dt.items && dt.items.length) {
+              for (let i = 0; i < dt.items.length; i++) {
+                if (dt.items[i].kind === 'file' && /^image\\/(png|jpeg|gif|webp|avif)$/i.test(dt.items[i].type)) {
+                  imageFile = dt.items[i].getAsFile();
+                  if (imageFile) break;
+                }
+              }
+            }
+
+            const svgSnippet = looksLikeSvgText(svgData) || looksLikeSvgText(textData) || looksLikeSvgText(htmlData);
+            if (!imageFile && !svgSnippet && !htmlData.trim() && !textData.trim()) return;
+            if (!socket || socket.readyState !== WebSocket.OPEN) return;
+
+            e.preventDefault();
+            let targetSource = selectedElement && selectedElement.source ? selectedElement.source : null;
+            let placement = 'inside';
+            if (targetSource) {
+              const selTag = String((selectedElement && selectedElement.tagName) || '').toLowerCase();
+              if (selTag && !PASTE_CONTAINERS.includes(selTag)) placement = 'after';
+            } else {
+              const first = await frameAsk('first-container').catch(() => null);
+              targetSource = first && first.parentId ? first.parentId : null;
+            }
+            const parsed = targetSource ? parseSource(targetSource) : null;
+            if (!parsed) {
+              showToast('error', 'Select an authored JSX element to paste into.');
+              return;
+            }
+            const targetFile = parsed.file || currentFile;
+            const digest = typeof getFileDigest === 'function' ? getFileDigest(targetFile) : fileDigests.get(normalizePathSlash(targetFile));
+
+            // 2. Image files
+            if (imageFile) {
+              const alt = window.prompt('Alt text for pasted image (leave blank if decorative):', '');
+              if (alt === null) return;
+              try {
+                const dataBase64 = await readBlobBase64(imageFile);
+                const ext = (imageFile.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+                const fileName = (imageFile.name && /^[A-Za-z0-9._-]+$/.test(imageFile.name))
+                  ? imageFile.name
+                  : ('pasted-' + Date.now() + '.' + ext);
+                const res = await fetch('/__glide/upload-asset', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'X-Glide-Token': glideSessionToken },
+                  body: JSON.stringify({ fileName: fileName, dataBase64: dataBase64 }),
+                });
+                const payload = await res.json();
+                if (!res.ok || !payload.url) throw new Error(payload.error || 'Image upload failed.');
+                socket.send(JSON.stringify({
+                  type: 'clipboard-paste',
+                  file: targetFile, line: parsed.line, column: parsed.column, hash: parsed.hash,
+                  expectedDigest: digest, placement: placement,
+                  kind: 'image-url', url: payload.url, alt: alt,
+                }));
+                showToast('info', 'Pasting image...');
+              } catch (err) {
+                showToast('error', 'Paste image failed: ' + (err && err.message ? err.message : String(err)));
+              }
+              return;
+            }
+
+            // 3. SVG text (inline when <= 4 KB, asset file when larger)
+            if (svgSnippet) {
+              const svgBytes = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(svgSnippet).length : svgSnippet.length;
+              let alt = '';
+              if (svgBytes > 4096) {
+                const asked = window.prompt('Large SVG will be saved as an asset. Alt text (leave blank if decorative):', '');
+                if (asked === null) return;
+                alt = asked;
+              }
+              socket.send(JSON.stringify({
+                type: 'clipboard-paste',
+                file: targetFile, line: parsed.line, column: parsed.column, hash: parsed.hash,
+                expectedDigest: digest, placement: placement,
+                kind: 'svg', content: svgSnippet, alt: alt,
+              }));
+              showToast('info', 'Pasting SVG...');
+              return;
+            }
+
+            // 4. HTML
+            if (htmlData.trim()) {
+              socket.send(JSON.stringify({
+                type: 'clipboard-paste',
+                file: targetFile, line: parsed.line, column: parsed.column, hash: parsed.hash,
+                expectedDigest: digest, placement: placement,
+                kind: 'html', content: htmlData,
+              }));
+              showToast('info', 'Pasting HTML...');
+              return;
+            }
+
+            // 5. Plain text
+            socket.send(JSON.stringify({
+              type: 'clipboard-paste',
+              file: targetFile, line: parsed.line, column: parsed.column, hash: parsed.hash,
+              expectedDigest: digest, placement: placement,
+              kind: 'text', content: textData,
+            }));
+            showToast('info', 'Pasting text...');
+          });
 
           function triggerDuplicate() {
             const target = selectedElement || (selectedSources.length > 0 ? { source: selectedSources[0] } : null);
