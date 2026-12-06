@@ -1,5 +1,26 @@
 # Workspace Rules: Glide
 
+## External Companion Folders
+
+Internal planning, research, design briefs, video demos, and local scratch artifacts are kept outside this repository in sibling folders next to `Glide/` so `main` stays limited to the `@srivarsank/glide` package, public docs, and `.github/assets/`.
+
+Look for moved files in these sibling paths (relative to the repository root):
+
+- `../glide-internal/` — maintained internal documentation and design context (not pushed to `main`):
+  - `../glide-internal/docs/roadmap/` — feature batch roadmaps and specs (`A1`–`D8`, `F0`, roadmap `README.md`)
+  - `../glide-internal/docs/reports/` — historical audits, completion reports, and cleanup summaries
+  - `../glide-internal/docs/research/` — AST, CST, DOM, and Figma research findings
+  - `../glide-internal/docs/` — historical specs, PRDs, and architecture references (`DESIGN.md`, `FEATURES.md`, `FIGMA_GUIDE.md`, `prd.md`, `ui-navigation-guide.md`, etc.)
+  - `../glide-internal/PRODUCT.md` — product brief and design context
+  - `../glide-internal/.ui-craft/` — UI craft brief and design tokens
+  - `../glide-internal/.agents/skills.json` — workspace skill manifest
+- `../glide-videos/` — launch and demo videos, intro generators, thumbnails, and exported `marketing/videos` source scripts (`glide-demo/`, `glide-intro/`, `glide-thumbs/`, `glide-watch-the-code/`, `brag-output/`, `marketing-videos-branch/`)
+- `../glide-local-archive/` — archived local scratch scripts, test site, and tool artifacts (`scratch/`, `test-site/`, `ui/`, `logo/`, `fix/`, `graphify-out/`, `.playwright-mcp/`, `.firecrawl/`, `.planning/`)
+
+**Rule**: Do not copy or commit files from `../glide-internal/`, `../glide-videos/`, or `../glide-local-archive/` back into `main`. Keep `main` restricted to package source (`packages/`, `src/`), `scripts/`, bundled `skills/`, root config/lockfiles, `.github/` (including `.github/assets/`), public docs (`README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `LICENSE`, `SECURITY.md`, `docs/README.md`, `docs/INSTALL.md`), and `.agents/AGENTS.md`.
+
+---
+
 ## Atomic Commits & Version Control Discipline
 
 You must produce atomic commits where each commit represents exactly one logical change, is independently deployable, and leaves the codebase in a working state.
@@ -95,7 +116,7 @@ Never output all changes in one block and leave sequencing to the user.
 - State any assumption you made that wasn't verified.
 - If proposing a CST mutation, state exactly which node type/field you're targeting and how you confirmed that's the correct target.
 
-## Design Context (from PRODUCT.md)
+## Design Context (from ../glide-internal/PRODUCT.md)
 
 - **Register**: `product` (visual editor UI).
 - **Users**: Frontend developers and UI designers editing React/Vue/Svelte apps visually and writing directly to source code.
