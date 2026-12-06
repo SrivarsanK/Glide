@@ -286,14 +286,76 @@ describe('editor', () => {
     expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
     expect(anchor().draft).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
 
-    vm.runInContext(`applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'before' }], selectionRemaps: [] })`, context);
+    vm.runInContext(`
+      historyStack = [{ id: 'move' }, { id: 'delete' }];
+      historyCurrentIndex = 0;
+      applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'before' }], selectionRemaps: [] });
+    `, context);
     expect(anchor().comment.gone).toBeUndefined();
-    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', reviveDigest: 'before', goneDigest: 'deleted' });
+    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', reviveDigest: 'before', goneDigest: 'deleted', goneEntry: 'delete', verifiedEntry: 'move' });
     expect(anchor().draft.gone).toBeUndefined();
+    expect(anchor().draft.goneEntry).toBe('delete');
 
-    vm.runInContext(`applyTransactionMappings({ success: true, action: 'redo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }], selectionRemaps: [] })`, context);
+    vm.runInContext(`
+      historyCurrentIndex = 1;
+      applyTransactionMappings({ success: true, action: 'redo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }], selectionRemaps: [] });
+    `, context);
     expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
     expect(anchor().draft).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
+  });
+
+  test('undo past a revived request detaches it, and the same bytes from another delete do not', () => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor',
+      'historyStack', 'historyCurrentIndex', 'updateHistoryUI', ...saved]);
+    const anchor = () => vm.runInContext('({ comment: canvasComments[0], draft: draftAnchor })', context);
+    const stack = `[{ id: 'base' }, { id: 'move' }, { id: 'delete' }]`;
+    vm.runInContext(`
+      canvasComments = [{ id: 'c_4', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 4, source: 'src/App.tsx:3:80', tag: 'button', kind: 'request' }];
+      draftAnchor = { source: 'src/App.tsx:3:80', tag: 'button' };
+      fileDigests.set('src/App.tsx', 'at80');
+      applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }],
+        deletedSourceIds: ['src/App.tsx:3:80'], selectionRemaps: [] });
+      updateHistoryUI(${stack}, 2);
+    `, context);
+    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:80', gone: true, goneEntry: 'delete', reviveDigest: 'at80', goneDigest: 'deleted' });
+    expect(anchor().draft.goneEntry).toBe('delete');
+
+    vm.runInContext(`
+      updateHistoryUI(${stack}, 1);
+      applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'at80' }], selectionRemaps: [] });
+    `, context);
+    expect(anchor().comment.gone).toBeUndefined();
+    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:80', goneEntry: 'delete', verifiedEntry: 'move' });
+    expect(anchor().draft.gone).toBeUndefined();
+
+    vm.runInContext(`applyTransactionMappings({ success: true, action: 'edit', changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }],
+      deletedSourceIds: ['src/App.tsx:3:12'], selectionRemaps: [] })`, context);
+    expect(anchor().comment.gone).toBeUndefined();
+    expect(anchor().draft.gone).toBeUndefined();
+
+    vm.runInContext(`
+      historyCurrentIndex = 0;
+      applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/Other.tsx', newDigest: 'x' }], selectionRemaps: [] });
+    `, context);
+    expect(anchor().comment.gone).toBeUndefined();
+
+    vm.runInContext(`applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'at40' }], selectionRemaps: [] })`, context);
+    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:80', gone: true });
+    expect(anchor().draft).toMatchObject({ source: 'src/App.tsx:3:80', gone: true });
+
+    vm.runInContext(`
+      historyCurrentIndex = 1;
+      applyTransactionMappings({ success: true, action: 'redo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'at80' }], selectionRemaps: [] });
+    `, context);
+    expect(anchor().comment.gone).toBeUndefined();
+    expect(anchor().comment.source).toBe('src/App.tsx:3:80');
+
+    vm.runInContext(`
+      historyCurrentIndex = 2;
+      applyTransactionMappings({ success: true, action: 'redo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'gone-again' }], selectionRemaps: [] });
+    `, context);
+    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:80', gone: true });
+    expect(anchor().draft.gone).toBe(true);
   });
 
   test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {

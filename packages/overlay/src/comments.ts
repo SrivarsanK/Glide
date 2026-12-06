@@ -14,8 +14,12 @@ export interface CanvasComment {
   gone?: boolean;
   /** Digest of the file before that delete. Matching bytes clear `gone`. */
   reviveDigest?: string;
-  /** Digest of the file that deleted the anchor. Matching bytes set `gone` again. */
+  /** Digest of the file that deleted the anchor. */
   goneDigest?: string;
+  /** History entry that deleted the anchor. Landing on it sets `gone` again. */
+  goneEntry?: string;
+  /** History entry whose bytes match `source`. A restoration before it detaches the anchor. */
+  verifiedEntry?: string;
   done?: { note: string; at: number };
 }
 

@@ -21,8 +21,8 @@ test('an anchor follows its element across a save', () => {
 });
 
 test('a deleted anchor keeps its last reference and does not follow a later save', () => {
-  const gone = { ...request, gone: true, reviveDigest: 'before', goneDigest: 'deleted' };
-  expect(comments.load(JSON.stringify([gone]))[0]).toMatchObject({ source: 'src/App.tsx:5:3', gone: true, reviveDigest: 'before', goneDigest: 'deleted' });
+  const gone = { ...request, gone: true, reviveDigest: 'before', goneDigest: 'deleted', goneEntry: 'delete', verifiedEntry: 'move' };
+  expect(comments.load(JSON.stringify([gone]))[0]).toMatchObject({ source: 'src/App.tsx:5:3', gone: true, reviveDigest: 'before', goneDigest: 'deleted', goneEntry: 'delete', verifiedEntry: 'move' });
   const moved = comments.remap([gone, request], () => 'src/App.tsx:9:1');
   expect(moved[0]).toMatchObject({ source: 'src/App.tsx:5:3', gone: true });
   expect(moved[1].source).toBe('src/App.tsx:9:1');

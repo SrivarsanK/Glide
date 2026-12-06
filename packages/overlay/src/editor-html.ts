@@ -3331,14 +3331,24 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
 
             // A deleted element keeps its last reference. Remapping it would attach the request to whatever landed there.
-            // shortcut: a request revives only when the file digest matches the bytes from immediately before its delete. Upgrade when undo should walk older snapshots.
+            // shortcut: undo past the snapshot that revived a request detaches it instead of retargeting the source. Upgrade when a restoration should follow the element.
+            const restoring = message.action === 'undo' || message.action === 'redo' || typeof message.action === 'number';
+            const history = (typeof historyStack !== 'undefined' && historyStack) ? historyStack : null;
+            const historyIndex = history && typeof historyCurrentIndex === 'number' ? historyCurrentIndex : -1;
+            const historyId = history && historyIndex >= 0 && history[historyIndex] ? history[historyIndex].id : '';
+            const movedSource = source => {
+              if (!remaps.length) return false;
+              const next = remap(source);
+              const at = value => { const parsed = parseSource(value); return parsed ? parsed.line + ':' + parsed.column : ''; };
+              return at(next) !== at(source);
+            };
             const applyAnchor = item => {
               if (!item || !item.source) return item;
               const parsed = parseSource(item.source);
               const same = (a, b) => (typeof sameSourceFile === 'function' ? sameSourceFile(a, b) : normalizePathSlash(a) === normalizePathSlash(b));
               const file = parsed && parsed.file ? priorDigests.find(entry => same(entry.path, parsed.file)) : undefined;
               if (!item.gone && isDeleted(item.source)) {
-                const next = { ...item, gone: true };
+                const next = { ...item, gone: true, goneEntry: '' };
                 if (file && file.next) next.goneDigest = file.next;
                 if (file && typeof file.prior === 'string') next.reviveDigest = file.prior;
                 return next;
@@ -3346,9 +3356,18 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (item.gone && file && file.next && file.next === item.reviveDigest && !isDeleted(item.source)) {
                 const restored = { ...item };
                 delete restored.gone;
+                if (historyId) restored.verifiedEntry = historyId;
+                // Status for a delete arrives before its history entry exists. Undo has the entry on the redo stack.
+                if (!restored.goneEntry && history && history[historyIndex + 1] && history[historyIndex + 1].id) restored.goneEntry = history[historyIndex + 1].id;
+                else if (restored.goneEntry === '') delete restored.goneEntry;
                 return restored;
               }
-              if (!item.gone && file && file.next && item.goneDigest && file.next === item.goneDigest) return { ...item, gone: true };
+              // The same bytes can come from deleting a different element. Only this delete's history entry counts.
+              if (!item.gone && item.goneEntry && historyId && item.goneEntry === historyId) return { ...item, gone: true };
+              const verifiedAt = (!item.gone && restoring && item.verifiedEntry && history) ? history.findIndex(entry => entry && entry.id === item.verifiedEntry) : -1;
+              if (verifiedAt >= 0 && historyIndex < verifiedAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item.source)) {
+                return { ...item, gone: true };
+              }
               return item;
             };
             let commentsMoved = false;
@@ -5792,6 +5811,19 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
 
           function updateHistoryUI(stack, currentIndex) {
+            const incoming = stack && stack[currentIndex];
+            const incomingId = incoming && incoming.id;
+            let known = false;
+            if (incomingId) for (let i = 0; i < historyStack.length; i++) if (historyStack[i] && historyStack[i].id === incomingId) known = true;
+            // A delete's status is handled before this entry exists, so the anchor learns the entry id here.
+            if (incomingId && !known) {
+              const stamp = item => (item && item.goneEntry === '' ? { ...item, goneEntry: incomingId } : item);
+              if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item && item.goneEntry === '')) {
+                canvasComments = canvasComments.map(stamp);
+                if (typeof saveComments === 'function') saveComments();
+              }
+              if (typeof draftAnchor !== 'undefined' && draftAnchor && draftAnchor.goneEntry === '') draftAnchor = stamp(draftAnchor);
+            }
             historyStack = stack;
             historyCurrentIndex = currentIndex;
 
@@ -8468,6 +8500,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 if (placed.gone) newComment.gone = true;
                 if (typeof placed.reviveDigest === 'string') newComment.reviveDigest = placed.reviveDigest;
                 if (typeof placed.goneDigest === 'string') newComment.goneDigest = placed.goneDigest;
+                if (typeof placed.goneEntry === 'string' && placed.goneEntry) newComment.goneEntry = placed.goneEntry;
+                if (typeof placed.verifiedEntry === 'string' && placed.verifiedEntry) newComment.verifiedEntry = placed.verifiedEntry;
               }
               const asRequest = card.querySelector('#comment-request-input');
               if (asRequest && asRequest.checked) newComment.kind = 'request';
