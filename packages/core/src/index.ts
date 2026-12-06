@@ -6,7 +6,7 @@ export * from './types.js';
 export * from './mutation-scope.js';
 export * from './tailwind-tokens.js';
 export { loadTailwindTheme, projectStylesheets, themeConfigFile, themePanel, type ThemePanelToken } from './tailwind-theme.js';
-export { checkedThemeToken, writeColorVariable, writeV4Theme, type ThemeTokenWrite } from './theme-writer.js';
+export { checkedThemeToken, findThemeStylesheet, findVariableStylesheet, v4ColorVariable, writeColorVariable, writeV4Theme, type ThemeTokenWrite } from './theme-writer.js';
 export { ensureViewTransition, findMainStylesheet, checkTransitionName, transitionNameUses, nameSetters, transitionNameOf, clearNullTransitionName, assertTransitionResult } from './view-transition.js';
 export { computeNodeHash, stampHTMLTemplate, formattingWhitespace } from './utils.js';
 export { detectProjectMeta } from './detect.js';

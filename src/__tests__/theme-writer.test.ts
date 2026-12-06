@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { loadTailwindTheme } from '../../packages/core/src/tailwind-theme.js';
-import { writeV4Theme } from '../../packages/core/src/theme-writer.js';
+import { findThemeStylesheet, findVariableStylesheet, writeV4Theme } from '../../packages/core/src/theme-writer.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { MutationService, contentDigest, type MutationOperation, type ThemeChange } from '../../packages/server/src/mutation-service.js';
 
@@ -109,6 +109,41 @@ test('a var() color is edited at :root, and .dark is its own value', () => {
   expect(dark).toContain('--primary: #0369a1');
   expect(dark).not.toContain('#eeeeee');
   expect(() => writeV4Theme(css.replace('.dark { --primary: #eeeeee; }\n', ''), { kind: 'color', name: 'primary', value: '#0369a1', mode: 'dark' })).toThrow(/no \.dark value/);
+});
+
+test('multi-stylesheet v4 @theme and :root/.dark variables resolve and edit cleanly across files', async () => {
+  const indexCss = '@import "tailwindcss";\n@import "./tokens.css";\n@import "./theme.css";\n';
+  const themeCss = '@theme {\n  --color-primary: var(--primary);\n}\n';
+  const tokensCss = ':root { --primary: #111111; }\n.dark { --primary: #eeeeee; }\n';
+  const root = project({
+    'src/index.css': indexCss,
+    'src/theme.css': themeCss,
+    'src/tokens.css': tokensCss,
+  });
+  expect(path.basename(findThemeStylesheet(root, 'color', 'primary')!)).toBe('theme.css');
+  expect(path.basename(findVariableStylesheet(root, '--primary', false)!)).toBe('tokens.css');
+  expect(path.basename(findVariableStylesheet(root, '--primary', true)!)).toBe('tokens.css');
+
+  const store = new HistoryStore();
+  const service = new MutationService(root, { onPersist: diffs => store.push({ description: 'Theme', diffs }) });
+  const light = await service.execute('split-light', [{
+    operationId: 'split-light', filePath: 'src/theme.css', expectedDigest: contentDigest(themeCss),
+    line: 1, column: 1, change: { type: 'theme', kind: 'color', name: 'primary', value: '#0ea5e9' },
+  }]);
+  expect(light.error).toBeUndefined();
+  expect(fs.readFileSync(path.join(root, 'src/theme.css'), 'utf8')).toBe(themeCss);
+  expect(fs.readFileSync(path.join(root, 'src/tokens.css'), 'utf8')).toContain('--primary: #0ea5e9;');
+
+  const dark = await service.execute('split-dark', [{
+    operationId: 'split-dark', filePath: 'src/theme.css', expectedDigest: contentDigest(themeCss),
+    line: 1, column: 1, change: { type: 'theme', kind: 'color', name: 'primary', value: '#0369a1', mode: 'dark' },
+  }]);
+  expect(dark.error).toBeUndefined();
+  expect(fs.readFileSync(path.join(root, 'src/tokens.css'), 'utf8')).toContain('.dark { --primary: #0369a1; }');
+
+  expect((await service.restoreHistory('undo-split-dark', store, 'undo')).success).toBe(true);
+  expect((await service.restoreHistory('undo-split-light', store, 'undo')).success).toBe(true);
+  expect(fs.readFileSync(path.join(root, 'src/tokens.css'), 'utf8')).toBe(tokensCss);
 });
 
 test('a theme value cannot close the block or name more than one shade', () => {

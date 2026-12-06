@@ -3,8 +3,11 @@
  * PostCSS changes that declaration only, so the rest of the file stays as written.
  */
 
+import * as fs from 'node:fs';
 import postcss, { type AtRule, type Declaration, type Root, type Rule } from 'postcss';
 import { colorVariableRef, parseColor } from './tailwind-tokens.js';
+import { projectStylesheets } from './tailwind-theme.js';
+import { findMainStylesheet } from './view-transition.js';
 
 const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)?$/;
 const STACK = /^(?:[A-Za-z_][\w-]*|"[^"\\\n]*"|'[^'\\\n]*')(?:\s*,\s*(?:[A-Za-z_][\w-]*|"[^"\\\n]*"|'[^'\\\n]*'))*$/;
@@ -80,6 +83,61 @@ function hslChannels(color: string): string {
   }
   const n = (v: number) => String(Math.round(v * 10) / 10);
   return `${n(h)} ${n(s * 100)}% ${n(l * 100)}%`;
+}
+
+/** The CSS variable a v4 `@theme` color token points at, or null when the token is a plain value. */
+export function v4ColorVariable(css: string, name: string): { variable: string; channels: boolean } | null {
+  let root: Root;
+  try { root = postcss.parse(css); } catch { return null; }
+  const prop = `--color-${name}`;
+  let existing: Declaration | undefined;
+  root.walkAtRules('theme', rule => {
+    const decl = directDecl(rule, prop);
+    if (decl) existing = decl;
+  });
+  return existing ? colorVariableRef(existing.value) : null;
+}
+
+/** The stylesheet that declares this v4 token (or `@theme`), falling back to the project's main stylesheet. */
+export function findThemeStylesheet(projectRoot: string, kind?: 'color' | 'font', name?: string): string | null {
+  const files = projectStylesheets(projectRoot);
+  const prop = (kind === 'color' || kind === 'font') && typeof name === 'string' && name
+    ? (kind === 'color' ? `--color-${name}` : `--font-${name}`)
+    : null;
+  let lastThemeFile: string | null = null;
+  for (let i = files.length - 1; i >= 0; i--) {
+    let root: Root;
+    try { root = postcss.parse(fs.readFileSync(files[i], 'utf8')); } catch { continue; }
+    let hasTheme = false;
+    let hasProp = false;
+    root.walkAtRules('theme', rule => {
+      hasTheme = true;
+      if (prop && directDecl(rule, prop)) hasProp = true;
+    });
+    if (hasProp) return files[i];
+    if (hasTheme && !lastThemeFile) lastThemeFile = files[i];
+  }
+  return lastThemeFile ?? findMainStylesheet(projectRoot);
+}
+
+/** The stylesheet declaring `--variable` on `:root` (or `.dark`), falling back to the main stylesheet. */
+export function findVariableStylesheet(projectRoot: string, variable: string, dark = false): string | null {
+  const files = projectStylesheets(projectRoot);
+  for (let i = files.length - 1; i >= 0; i--) {
+    let root: Root;
+    try { root = postcss.parse(fs.readFileSync(files[i], 'utf8')); } catch { continue; }
+    let found = false;
+    root.walkRules(rule => {
+      if (found) return;
+      const match = dark
+        ? rule.selectors.some(selector => selector.trim() === '.dark')
+        : rule.selectors.some(selector => /^(:root|html|:host)$/.test(selector.trim()));
+      if (!match || !inListedScope(rule)) return;
+      if (directDecl(rule, variable)) found = true;
+    });
+    if (found) return files[i];
+  }
+  return findMainStylesheet(projectRoot);
 }
 
 /** Replace `--variable` on `:root` or `.dark`. The theme token that points at it stays as written. */

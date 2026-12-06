@@ -155,3 +155,25 @@ test('a v3 fontFamily array can be edited, spread arrays are refused, and theme.
   const baseColors = "module.exports = { theme: { colors: { brand: 'hsl(var(--brand) / <alpha-value>)' } } };\n";
   expect(v3ColorVariable(baseColors, 'brand')).toEqual({ variable: '--brand', channels: true });
 });
+
+test('a v3 shadcn token whose :root variable lives in a secondary stylesheet edits that stylesheet', async () => {
+  const indexCss = '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n';
+  const tokensCss = ':root { --brand: 262 83% 58%; }\n.dark { --brand: 210 40% 98%; }\n';
+  const source = "module.exports = { theme: { extend: { colors: { brand: 'hsl(var(--brand) / <alpha-value>)' } } } };\n";
+  const root = project({
+    'node_modules/tailwindcss/package.json': JSON.stringify({ name: 'tailwindcss', version: '3.4.17' }),
+    'node_modules/tailwindcss/loadConfig.js': 'module.exports = file => require(file);',
+    'node_modules/tailwindcss/resolveConfig.js': 'module.exports = config => ({ theme: { colors: { ...(config.theme && config.theme.extend && config.theme.extend.colors) } } });',
+    'tailwind.config.cjs': source,
+    'src/index.css': indexCss,
+    'src/tokens.css': tokensCss,
+  });
+  const service = new MutationService(root);
+  const res = await service.execute('split-v3', [{
+    operationId: 'split-v3', filePath: 'tailwind.config.cjs', expectedDigest: contentDigest(source),
+    line: 1, column: 1, change: { type: 'theme', kind: 'color', name: 'brand', value: '#0ea5e9' },
+  }]);
+  expect(res.error).toBeUndefined();
+  expect(fs.readFileSync(path.join(root, 'src/index.css'), 'utf8')).toBe(indexCss);
+  expect(fs.readFileSync(path.join(root, 'src/tokens.css'), 'utf8')).not.toContain('262 83% 58%');
+});

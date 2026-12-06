@@ -5,7 +5,7 @@ import { Server as TlsServer } from 'node:tls';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, buildBridgeScript, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findMainStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel } from '@srivarsank/core';
+import { buildComponentTree, buildBridgeScript, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findThemeStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants, jsxElementRange, computeNodeHash } from '@srivarsank/ast-writer';
@@ -588,6 +588,9 @@ export class GlideServer {
     try {
       if (fs.existsSync(filePath)) {
         const ext = path.extname(filePath).toLowerCase();
+        if (ext === '.css' || /tailwind\.config\./i.test(filePath)) {
+          this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
+        }
         if (['.tsx', '.jsx', '.js', '.ts'].includes(ext)) {
           const code = fs.readFileSync(filePath, 'utf-8');
           const elements = parseJSXElements(code, filePath);
@@ -890,9 +893,21 @@ export class GlideServer {
               if (message.type === 'theme') {
                 const root = this.projectPaths.root;
                 const loaded = loadTailwindTheme(root);
-                const absolute = loaded.version === 4 ? findMainStylesheet(root) : loaded.version === 3 ? themeConfigFile(root) : null;
+                const absolute = loaded.version === 4
+                  ? findThemeStylesheet(root, message.kind, message.name)
+                  : loaded.version === 3 ? themeConfigFile(root) : null;
                 if (!absolute) {
-                  ws.send(JSON.stringify({ type: 'status', action: 'theme', success: false, error: 'UNSUPPORTED_OPERATION: Add a Tailwind stylesheet before creating a theme token.' }));
+                  const error = loaded.version === 3
+                    ? 'UNSUPPORTED_OPERATION: Add a Tailwind config file before creating a theme token.'
+                    : 'UNSUPPORTED_OPERATION: Add a Tailwind stylesheet before creating a theme token.';
+                  ws.send(JSON.stringify({ type: 'status', action: 'theme', success: false, error }));
+                  return;
+                }
+                let digest: string;
+                try {
+                  digest = contentDigest(fs.readFileSync(absolute, 'utf8'));
+                } catch {
+                  ws.send(JSON.stringify({ type: 'status', action: 'theme', success: false, error: 'UNSUPPORTED_OPERATION: The theme file could not be read.' }));
                   return;
                 }
                 await this.handleSourceMutation(ws, {
@@ -902,7 +917,7 @@ export class GlideServer {
                   file: path.relative(root, absolute),
                   line: 1,
                   column: 1,
-                  expectedDigest: contentDigest(fs.readFileSync(absolute, 'utf8')),
+                  expectedDigest: digest,
                   change: { type: 'theme', kind: message.kind, name: message.name, value: message.value, mode: message.mode },
                 });
                 return;
@@ -1293,7 +1308,7 @@ export class GlideServer {
                   if (result.success) {
                     ws.send(JSON.stringify({ type: 'HISTORY_UPDATE', ...this.history.getState() }));
                     if (result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path))) {
-                      ws.send(JSON.stringify({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) }));
+                      this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
                     }
                   }
                   ws.send(JSON.stringify({ type: 'status', action, ...result }));
@@ -1639,7 +1654,7 @@ export class GlideServer {
     if (result.success) {
       ws.send(JSON.stringify({ type: 'HISTORY_UPDATE', ...this.history.getState() }));
       const themeFile = result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path));
-      if (themeFile) ws.send(JSON.stringify({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) }));
+      if (themeFile) this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
     }
   }
 

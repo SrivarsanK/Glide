@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { transformJSXBatch, v3ColorVariable, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
-import { checkedThemeToken, ensureViewTransition, findMainStylesheet, loadTailwindTheme, writeColorVariable, writeV4Theme, type TailwindTheme } from '@srivarsank/core';
+import { checkedThemeToken, ensureViewTransition, findMainStylesheet, findVariableStylesheet, loadTailwindTheme, v4ColorVariable, writeColorVariable, writeV4Theme, type TailwindTheme } from '@srivarsank/core';
 import { parse } from '@babel/parser';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
@@ -211,9 +211,11 @@ export class MutationService {
           const write = configFile ? writeV3Theme : writeV4Theme;
           for (const edit of edits) {
             if (!isThemeChange(edit.change)) throw new Error('INVALID_OPERATION: A change kind is required.');
-            const ref = configFile && edit.change.kind === 'color' ? v3ColorVariable(next, edit.change.name) : null;
+            const ref = edit.change.kind === 'color'
+              ? (configFile ? v3ColorVariable(next, edit.change.name) : v4ColorVariable(next, edit.change.name))
+              : null;
             if (ref) {
-              const cssFile = findMainStylesheet(this.projectRoot);
+              const cssFile = findVariableStylesheet(this.projectRoot, ref.variable, edit.change.mode === 'dark');
               if (!cssFile) throw new Error("UNSUPPORTED_OPERATION: This token's CSS variable is not in a stylesheet.");
               variableWrites.push({
                 file: this.paths.sourceFile(cssFile), variable: ref.variable, channels: ref.channels,
@@ -221,7 +223,7 @@ export class MutationService {
               });
               continue;
             }
-            if (configFile && edit.change.mode === 'dark') throw new Error('UNSUPPORTED_OPERATION: This token has no .dark value.');
+            if (edit.change.mode === 'dark') throw new Error('UNSUPPORTED_OPERATION: This token has no .dark value.');
             next = write(next, edit.change);
           }
           buffer.after = next;
