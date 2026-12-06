@@ -1871,6 +1871,25 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 <div id="source-props" style="font-size:11px;line-height:1.5;overflow-wrap:anywhere;"></div>
               </div>
 
+              <div class="props-section" id="section-theme">
+                <div class="props-section-title">Theme</div>
+                <div id="theme-colors"></div>
+                <div id="theme-fonts" style="margin-top:6px;"></div>
+                <div style="display:flex;gap:4px;margin-top:8px;">
+                  <select id="theme-add-kind" class="props-select" style="width:72px;">
+                    <option value="color">Color</option>
+                    <option value="font">Font</option>
+                  </select>
+                  <input id="theme-add-name" class="props-input" placeholder="brand-500">
+                  <input id="theme-add-value" class="props-input" placeholder="#0ea5e9">
+                  <button id="theme-add" type="button" class="icon-btn" title="Add token">Add</button>
+                </div>
+                <details style="margin-top:8px;">
+                  <summary style="font-size:11px;cursor:pointer;">Palette</summary>
+                  <div id="theme-palette"></div>
+                </details>
+              </div>
+
                <!-- Alignment Toolbar (Figma style) -->
                <div class="props-section" style="padding: 8px 14px; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; background: rgba(0,0,0,0.08);">
                  <button class="align-btn" id="align-left" title="Align Left"><i data-lucide="align-left" style="width: 14px; height: 14px;"></i></button>
@@ -2362,7 +2381,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
         <!-- ── Custom Colour Picker Popup (replaces native OS dialog) ─────────── -->
         <div id="glide-color-popup" style="display:none;position:fixed;z-index:99999;background:#18182b;border:1px solid rgba(255,255,255,0.13);border-radius:10px;padding:12px;box-shadow:0 8px 32px rgba(0,0,0,0.7);width:220px;box-sizing:border-box;">
-          <div id="color-popup-presets" style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px;margin-bottom:10px;"></div>
+          <div id="color-popup-theme" style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px;"></div>
+          <div id="color-popup-presets" style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px;margin:8px 0 10px;"></div>
           <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
             <div id="color-popup-preview" style="width:30px;height:30px;border-radius:5px;border:1px solid rgba(255,255,255,0.18);flex-shrink:0;"></div>
             <input id="color-popup-hex" type="text" maxlength="7" placeholder="#000000" autocomplete="off" spellcheck="false"
@@ -2736,6 +2756,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   // shortcut: Tailwind from a CDN script is not detected, choose "Tailwind" in the Style format menu then.
                   if (message.tailwind === false) document.getElementById('edit-representation').value = 'inline';
                   projectBreakpoints = Array.isArray(message.breakpoints) && message.breakpoints.length ? message.breakpoints : null;
+                  if (message.theme) renderThemePanel(message.theme);
                   if (breakpointsOn) renderBreakpointMirrors();
                   sourceTransport.connected();
                   socket.send(JSON.stringify({ type: 'get-tree' }));
@@ -2743,6 +2764,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   return;
                 }
                 if (message.type === 'routes') { renderRoutes(message.routes || []); return; }
+                if (message.type === 'theme') { renderThemePanel(message); return; }
                 if (message.type === 'agent-activity') {
                   showAgentActivity(message.tool, message.source);
                   return;
@@ -7535,7 +7557,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             return '#000000';
           }
 
-          function _applyColorToTarget(hex) {
+          function _applyColorToTarget(hex, tokenName) {
             if (!_cpTarget) return;
             const { swatchId, swatchEl, styleProp, hexInputId, isGradient, isGradEnd, onSelect } = _cpTarget;
             const swatch = swatchEl || (swatchId ? document.getElementById(swatchId) : null);
@@ -7567,7 +7589,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 if (gp) gp.style.background = gradVal;
                 sendStylePropsChange(selectedElement.source, { backgroundImage: gradVal, backgroundColor: 'transparent' });
               } else {
-                sendStylePropsChange(selectedElement.source, { [styleProp]: hex });
+                const picked = {};
+                picked[styleProp] = tokenName || '';
+                sendStylePropsChange(selectedElement.source, { [styleProp]: hex }, picked);
               }
             }
           }
@@ -7640,6 +7664,13 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             });
 
             document.getElementById('color-popup-apply').addEventListener('click', applyAndClosePopup);
+            const themeAdd = document.getElementById('theme-add');
+            if (themeAdd) themeAdd.addEventListener('click', () => {
+              const name = document.getElementById('theme-add-name').value.trim();
+              const value = document.getElementById('theme-add-value').value.trim();
+              const kind = document.getElementById('theme-add-kind').value;
+              if (name && value) sendThemeEdit(kind, name, value);
+            });
 
             // EyeDropper inside popup
             const dropBtn = document.getElementById('color-popup-drop');
@@ -8041,7 +8072,83 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           // Pending style saves by target and scope: a quick edit on another element must not cancel this one.
           const _styleTimers = new Map();
-          function sendStylePropsChange(source, styles) {
+          let themeTokens = { colors: [], fonts: [], palette: [] };
+          function themeRow(token, kind) {
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex;align-items:center;gap:6px;margin-bottom:4px;';
+            const swatch = document.createElement('span');
+            swatch.style.cssText = 'width:14px;height:14px;border-radius:3px;flex:none;border:1px solid rgba(255,255,255,0.2);';
+            if (kind === 'color') swatch.style.background = token.value;
+            const name = document.createElement('span');
+            name.textContent = token.name;
+            name.style.cssText = 'font-size:11px;width:72px;overflow:hidden;';
+            const input = document.createElement('input');
+            input.className = 'props-input';
+            input.value = token.value;
+            input.addEventListener('change', () => {
+              const next = input.value.trim();
+              if (next && next !== token.value) sendThemeEdit(kind, token.name, next);
+            });
+            row.appendChild(swatch);
+            row.appendChild(name);
+            row.appendChild(input);
+            if (kind === 'color' && token.dark) {
+              const dark = document.createElement('input');
+              dark.className = 'props-input';
+              dark.title = 'Dark';
+              dark.value = token.dark;
+              dark.addEventListener('change', () => {
+                const next = dark.value.trim();
+                if (next && next !== token.dark) sendThemeEdit('color', token.name, next, 'dark');
+              });
+              row.appendChild(dark);
+            }
+            return row;
+          }
+          function paintThemePresets() {
+            const grid = document.getElementById('color-popup-theme');
+            if (!grid) return;
+            grid.textContent = '';
+            (themeTokens.colors || []).forEach(token => {
+              const s = document.createElement('div');
+              s.title = token.name;
+              s.style.cssText = 'width:100%;aspect-ratio:1/1;border-radius:3px;cursor:pointer;border:1px solid rgba(255,255,255,0.2);box-sizing:border-box;';
+              s.style.background = token.value;
+              s.addEventListener('click', () => {
+                document.getElementById('color-popup-hex').value = token.value;
+                document.getElementById('color-popup-preview').style.background = token.value;
+                _applyColorToTarget(token.value, token.name);
+              });
+              grid.appendChild(s);
+            });
+          }
+          function renderThemePanel(panel) {
+            themeTokens = panel || { colors: [], fonts: [], palette: [] };
+            const colors = document.getElementById('theme-colors');
+            const fonts = document.getElementById('theme-fonts');
+            const palette = document.getElementById('theme-palette');
+            if (!colors || !fonts || !palette) return;
+            colors.textContent = '';
+            fonts.textContent = '';
+            palette.textContent = '';
+            (themeTokens.colors || []).forEach(token => colors.appendChild(themeRow(token, 'color')));
+            (themeTokens.fonts || []).forEach(token => fonts.appendChild(themeRow(token, 'font')));
+            (themeTokens.palette || []).forEach(token => {
+              const swatch = document.createElement('span');
+              swatch.title = token.name;
+              swatch.style.cssText = 'display:inline-block;width:14px;height:14px;border-radius:3px;margin:2px;border:1px solid rgba(255,255,255,0.15);';
+              swatch.style.background = token.value;
+              palette.appendChild(swatch);
+            });
+            paintThemePresets();
+          }
+          function sendThemeEdit(kind, name, value, mode) {
+            if (!socket || socket.readyState !== WebSocket.OPEN) return;
+            const message = { type: 'theme', kind: kind, name: name, value: value };
+            if (mode) message.mode = mode;
+            socket.send(JSON.stringify(message));
+          }
+          function sendStylePropsChange(source, styles, tokens) {
             let captured = mutationScope.capture({ type: 'style', value: styles });
             // Auto writes Tailwind classes. A color the element already sets inline stays inline, or the class would lose to it.
             const inline = (selectedComputedStyles && selectedComputedStyles.inlineStyle) || '';
@@ -8058,6 +8165,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const scoped = scopedEdit(source, captured);
             if (!scoped) return;
             let change = scoped.change;
+            if (tokens) change = { ...change, tokens: { ...(change.tokens || {}), ...tokens } };
             if (stagingModeActive) { stageEdit(scoped.source, change, source); return; }
             if (!socket || socket.readyState !== WebSocket.OPEN) return;
 
@@ -8065,10 +8173,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             applyOptimisticStyle(source, styles);
 
             const { value, ...scope } = change;
+            delete scope.tokens;
             const key = scoped.source + ' ' + JSON.stringify(scope);
             const pending = _styleTimers.get(key);
             // Same element and scope: merge, so a quick second property keeps the first.
-            if (pending) { clearTimeout(pending.timer); change = { ...change, value: { ...pending.change.value, ...value } }; }
+            if (pending) { clearTimeout(pending.timer); change = { ...change, value: { ...pending.change.value, ...value }, tokens: { ...(pending.change.tokens || {}), ...(tokens || {}) } }; }
             // A save that lands while this waits moves entry.target (applyTransactionMappings).
             const entry = { target: pending ? pending.target : scoped.source, change };
             entry.timer = setTimeout(() => {

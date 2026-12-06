@@ -82,6 +82,19 @@ describe('editor', () => {
     expect(sent[0].change.value).toEqual({ color: '#ff0000', backgroundColor: '#00ff00' });
   });
 
+  test('a picked theme color keeps its token name across a merged save', async () => {
+    const context = editor(styleNames);
+    vm.runInContext(`
+      selectedElement = { source: 'src/App.tsx:3:5' };
+      selectedComputedStyles = { inlineStyle: '' };
+      sendStylePropsChange(selectedElement.source, { color: '#111111' }, { color: 'ink' });
+      sendStylePropsChange(selectedElement.source, { backgroundColor: '#0ea5e9' }, { backgroundColor: 'brand-500' });`, context);
+    await wait(300);
+    const sent = vm.runInContext('sent', context);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].change.tokens).toEqual({ color: 'ink', backgroundColor: 'brand-500' });
+  });
+
   test('with Auto format, a color edit is written as a Tailwind class unless the element sets it inline', async () => {
     const context = editor(styleNames);
     vm.runInContext(`

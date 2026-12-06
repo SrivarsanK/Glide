@@ -254,6 +254,30 @@ function build(pkg: ReturnType<typeof tailwindPackage>, configPath: string | und
   return pkg?.major === 4 || usesV4Css ? loadV4(pkg?.dir ?? null, cssFiles) : defaultTailwindTheme();
 }
 
+export interface ThemePanelToken { name: string; value: string; dark?: string }
+
+/** Project colors and fonts the editor can change, plus the read-only palette. */
+export function themePanel(theme: TailwindTheme): { colors: ThemePanelToken[]; fonts: ThemePanelToken[]; palette: ThemePanelToken[] } {
+  const listed = (names: Iterable<string>, values: Map<string, string>, dark?: Map<string, string>): ThemePanelToken[] =>
+    [...names].flatMap(name => {
+      const value = values.get(name);
+      if (!value) return [];
+      const night = dark?.get(name);
+      return [{ name, value, ...(night ? { dark: night } : {}) }];
+    });
+  return {
+    colors: listed(theme.projectColors, theme.colors, theme.darkColors),
+    fonts: listed(theme.projectFonts, theme.fontFamilies),
+    palette: listed([...theme.colors.keys()].filter(name => !theme.projectColors.has(name) && !['inherit', 'current', 'transparent'].includes(name)), theme.colors),
+  };
+}
+
+/** A Tailwind v3 config at the project root, when one is there. */
+export function themeConfigFile(projectRoot: string): string | null {
+  const root = path.resolve(projectRoot);
+  return CONFIG_NAMES.map(name => path.join(root, name)).find(file => fs.existsSync(file)) ?? null;
+}
+
 /**
  * The project's Tailwind theme. Cached; re-read when the config, the Tailwind
  * package, or a project stylesheet changes. Never throws.

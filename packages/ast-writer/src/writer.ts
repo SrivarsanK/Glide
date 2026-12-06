@@ -214,7 +214,7 @@ function classToken(c: string, prefix: string): string | null {
  * equals one exactly; otherwise an arbitrary value. `existing` holds the tokens
  * this property already uses in the edited scope.
  */
-function getNewClass(property: string, value: any, theme: TailwindTheme = DEFAULT_THEME, existing: string[] = []): string {
+function getNewClass(property: string, value: any, theme: TailwindTheme = DEFAULT_THEME, existing: string[] = [], preferred?: string): string {
   const clean = String(value).trim().replace(/^["']|["']$/g, '');
   // Tailwind splits classes on whitespace; arbitrary values use underscores.
   const arbitraryValue = clean.replace(/\s+/g, '_');
@@ -256,7 +256,7 @@ function getNewClass(property: string, value: any, theme: TailwindTheme = DEFAUL
 
   const colorPrefix = COLOR_PREFIXES[property];
   if (colorPrefix) {
-    const token = colorToken(clean, theme, existing);
+    const token = colorToken(clean, theme, preferred ? [preferred, ...existing] : existing);
     return token ? `${colorPrefix}${token}` : `${colorPrefix}[${arbitraryValue}]`;
   }
 
@@ -310,7 +310,8 @@ export function updateClassString(
   value: any,
   breakpoint?: string,
   pseudoState?: string,
-  theme: TailwindTheme = DEFAULT_THEME
+  theme: TailwindTheme = DEFAULT_THEME,
+  preferred?: string
 ): string {
   const variants = mutationVariants({ breakpoint, pseudoState }, [...theme.breakpoints.keys()]);
   if (property === 'className') {
@@ -319,7 +320,7 @@ export function updateClassString(
   }
 
   const classes = existingClasses.split(/\s+/).filter(Boolean);
-  const plan = planClassEdit(classes, property, value, breakpoint, pseudoState, theme);
+  const plan = planClassEdit(classes, property, value, breakpoint, pseudoState, theme, preferred);
   if (!plan) return existingClasses;
   return [...classes.filter(c => !plan.replaces(c)), plan.added].filter(Boolean).join(' ');
 }
@@ -373,7 +374,7 @@ interface ClassEditPlan {
 }
 
 function planClassEdit(classes: string[], property: string, value: any, breakpoint?: string, pseudoState?: string,
-  theme: TailwindTheme = DEFAULT_THEME): ClassEditPlan | null {
+  theme: TailwindTheme = DEFAULT_THEME, preferred?: string): ClassEditPlan | null {
   const variants = mutationVariants({ breakpoint, pseudoState }, [...theme.breakpoints.keys()]);
   const inScope = (token: string) => {
     const prefixes = splitClassVariants(token).slice(0, -1);
@@ -410,7 +411,7 @@ function planClassEdit(classes: string[], property: string, value: any, breakpoi
   const wider = classes.some(c => !inScope(c) && DISPLAY_NAMES.has(bare(c)) && bare(c) !== 'hidden'
     && variants.every(variant => splitClassVariants(c).slice(0, -1).includes(variant)));
   const newClass = toggle ? (valStr === 'none' ? (wider ? strongHidden : hiding(displays)) : '')
-    : unset ? '' : getNewClass(property, finalValue, theme, existingTokens);
+    : unset ? '' : getNewClass(property, finalValue, theme, existingTokens, preferred);
   if (!newClass && !toggle && !unset) return null;
   // A display edit on a hidden element keeps it hidden: the hiding class is upgraded if the new display would win.
   const hidden = classes.filter(c => inScope(c) && bare(c) === 'hidden');
@@ -481,13 +482,13 @@ function classLiteral(attr?: t.JSXAttribute): t.StringLiteral | undefined {
  * apply are changed; an edit a condition or variant would override is refused.
  */
 function mutateClassExpression(expression: t.Expression, property: string, value: any, breakpoint: string | undefined,
-  pseudoState: string | undefined, theme: TailwindTheme, scope: BindingScope, variant?: VariantOption): void {
+  pseudoState: string | undefined, theme: TailwindTheme, scope: BindingScope, variant?: VariantOption, preferred?: string): void {
   if (property === 'className') throw new Error('UNSUPPORTED_OPERATION: Replacing every class needs a static className string.');
   const { pieces, prepend } = readClassExpression(expression, scope);
-  if (variant) return mutateVariant(pieces, property, value, breakpoint, pseudoState, theme, variant);
+  if (variant) return mutateVariant(pieces, property, value, breakpoint, pseudoState, theme, variant, preferred);
   const always = pieces.filter(piece => !piece.condition);
   const plan = planClassEdit(always.flatMap(piece => piece.tokens.filter(token => !token.partial).map(token => token.name)),
-    property, value, breakpoint, pseudoState, theme);
+    property, value, breakpoint, pseudoState, theme, preferred);
   if (!plan) return;
   const label = property.replace(/[A-Z]/g, letter => ' ' + letter.toLowerCase());
   for (const piece of pieces) {
@@ -533,11 +534,11 @@ function mutateClassExpression(expression: t.Expression, property: string, value
  * may win: one under a condition, in another variant group, or on the element itself.
  */
 function mutateVariant(pieces: ClassPiece[], property: string, value: any, breakpoint: string | undefined,
-  pseudoState: string | undefined, theme: TailwindTheme, variant: VariantOption): void {
+  pseudoState: string | undefined, theme: TailwindTheme, variant: VariantOption, preferred?: string): void {
   const own = pieces.filter(piece => piece.variant?.group === variant.group && piece.variant.option === variant.option);
   if (!own.length) throw new Error(`UNSUPPORTED_OPERATION: The \`${variant.group}\` variant has no "${variant.option}" class string.`);
   const plan = planClassEdit(own.flatMap(piece => piece.tokens.filter(token => !token.partial).map(token => token.name)),
-    property, value, breakpoint, pseudoState, theme);
+    property, value, breakpoint, pseudoState, theme, preferred);
   if (!plan) return;
   const label = property.replace(/[A-Z]/g, letter => ' ' + letter.toLowerCase());
   for (const piece of pieces) {
@@ -560,7 +561,7 @@ function mutateVariant(pieces: ClassPiece[], property: string, value: any, break
 
 /** With `scope`, className may be a cn/clsx/template/cva expression; without it, only a string. */
 function mutateClass(node: t.JSXElement, property: string, value: any, breakpoint?: string, pseudoState?: string,
-  theme: TailwindTheme = DEFAULT_THEME, scope?: BindingScope, variant?: VariantOption): string {
+  theme: TailwindTheme = DEFAULT_THEME, scope?: BindingScope, variant?: VariantOption, preferred?: string): string {
   const showing = String(value).trim() === '';
   if (property !== 'className' && !showing && !getNewClass(property, value, theme)) {
     throw new Error(`UNSUPPORTED_OPERATION: No Tailwind authoring rule for ${property}.`);
@@ -569,14 +570,14 @@ function mutateClass(node: t.JSXElement, property: string, value: any, breakpoin
   const classAttr = getStaticAttribute(openingEl, 'className', scope);
   const expression = t.isJSXExpressionContainer(classAttr?.value) ? classAttr.value.expression : null;
   if (scope && expression && !t.isStringLiteral(expression) && !t.isJSXEmptyExpression(expression)) {
-    mutateClassExpression(expression, property, value, breakpoint, pseudoState, theme, scope, variant);
+    mutateClassExpression(expression, property, value, breakpoint, pseudoState, theme, scope, variant, preferred);
     return '';
   }
   if (variant) throw new Error('UNSUPPORTED_OPERATION: Variant edits need a cva className.');
   const literal = classLiteral(classAttr);
   const existingVal = literal?.value ?? '';
 
-  const newVal = updateClassString(existingVal, property, value, breakpoint, pseudoState, theme);
+  const newVal = updateClassString(existingVal, property, value, breakpoint, pseudoState, theme, preferred);
 
   // Change only the node selected by its source location.
   if (literal) {
@@ -595,7 +596,10 @@ export interface JSXMutation extends MutationScope {
   hash?: string;
   change: StructuralChange & MutationScope & { property?: string; value?: any; scope?: string; layoutPosition?: string;
     /** Edit one cva variant option instead of the element's own classes. */
-    variant?: VariantOption };
+    variant?: VariantOption;
+    /** Color token the user picked. It wins over an earlier token with the same value. */
+    token?: string;
+    tokens?: Record<string, string>; };
 }
 
 function attributeNamed(node: t.JSXElement, name: string): t.JSXAttribute | undefined {
@@ -703,12 +707,12 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
       case 'class':
         if (!change.property) throw new Error('INVALID_OPERATION: Class edits need a property.');
         if (change.authoringRepresentation === 'inline') mutateStyle(located[index].node, { [change.property]: change.value }, scope);
-        else mutateClass(located[index].node, change.property, change.value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
+        else mutateClass(located[index].node, change.property, change.value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[change.property] || change.token);
         releaseTransition(located[index].node, change, theme);
         break;
       case 'style':
         if (change.authoringRepresentation === 'tailwind') {
-          for (const [property, value] of Object.entries(change.value || {})) mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
+          for (const [property, value] of Object.entries(change.value || {})) mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[property] || change.token);
         } else mutateStyle(located[index].node, change.value, scope);
         releaseTransition(located[index].node, change, theme);
         break;
@@ -716,7 +720,7 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
         const styles = layoutStyles(change.value, change.layoutPosition);
         if (variants.length || change.authoringRepresentation === 'tailwind') {
           if (change.authoringRepresentation !== 'tailwind') throw new Error('UNSUPPORTED_SCOPE: Scoped layout needs Tailwind authoring.');
-          for (const [property, value] of Object.entries(styles)) mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
+          for (const [property, value] of Object.entries(styles)) mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[property] || change.token);
         } else mutateStyle(located[index].node, styles, scope);
         break;
       }
@@ -729,7 +733,7 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
       case 'multi-class':
         if (!change.value || typeof change.value !== 'object' || Array.isArray(change.value)) throw new Error('INVALID_OPERATION: Expected class properties.');
         if (change.authoringRepresentation === 'inline') mutateStyle(located[index].node, change.value, scope);
-        else for (const [property, value] of Object.entries(change.value)) mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant);
+        else for (const [property, value] of Object.entries(change.value)) mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[property] || change.token);
         releaseTransition(located[index].node, change, theme);
         break;
       case 'text':

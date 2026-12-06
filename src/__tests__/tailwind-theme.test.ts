@@ -3,8 +3,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { transformJSXBatch, updateClassString } from '../../packages/ast-writer/src/writer.js';
-import { loadTailwindTheme } from '../../packages/core/src/tailwind-theme.js';
+import { loadTailwindTheme, themePanel } from '../../packages/core/src/tailwind-theme.js';
 import { colorToken, defaultTailwindTheme, parseColor, type TailwindTheme } from '../../packages/core/src/tailwind-tokens.js';
+import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 
 const roots: string[] = [];
@@ -246,6 +247,7 @@ describe('Tailwind theme', () => {
     });
     const theme = loadTailwindTheme(root);
     expect(theme.colors.get('primary')).toBe('#6d28d9');
+    expect(theme.darkColors).toBeUndefined();
     expect(theme.spacing.get('0')).toBe('0px');
     expect(theme.spacing.get('px')).toBe('1px');
     expect(updateClassString('p-4', 'padding', '0px', undefined, undefined, theme)).toBe('p-0');
@@ -268,6 +270,55 @@ describe('Color parsing', () => {
     expect(colorToken('#ef4444', defaultTailwindTheme())).toBeNull();
     expect(colorToken('#ffffff', defaultTailwindTheme())).toBe('white');
   });
+});
+
+test('the theme panel lists project tokens and keeps the palette read-only', () => {
+  const panel = themePanel(loadTailwindTheme(v4Project()));
+  expect(panel.colors).toContainEqual({ name: 'primary', value: '#6d28d9', dark: '#a78bfa' });
+  expect(panel.fonts.some(token => token.name === 'display')).toBe(true);
+  expect(panel.palette.some(token => token.name === 'primary' || token.name === 'inherit')).toBe(false);
+  expect(panel.palette.some(token => token.name === 'blue-500')).toBe(true);
+});
+
+test('picking brand-500 writes bg-brand-500, and two undos remove the class then the token', async () => {
+  const css = `@import "tailwindcss";
+@theme {
+  --color-accent: #0ea5e9;
+}
+`;
+  const button = 'export const A = () => <button className="px-4">Go</button>;\n';
+  const root = project({
+    'node_modules/tailwindcss/package.json': JSON.stringify({ name: 'tailwindcss', version: '4.1.0' }),
+    'node_modules/tailwindcss/theme.css': V4_DEFAULTS,
+    'src/index.css': css,
+    'src/A.tsx': button,
+  });
+  const store = new HistoryStore();
+  const service = new MutationService(root, { onPersist: diffs => store.push({ description: 'Theme', diffs }) });
+  const cssPath = path.join(root, 'src/index.css');
+  const added = await service.execute('add', [{
+    operationId: 'add', filePath: 'src/index.css', expectedDigest: contentDigest(css),
+    line: 1, column: 1, change: { type: 'theme', kind: 'color', name: 'brand-500', value: '#0ea5e9' },
+  }]);
+  expect(added.success).toBe(true);
+  fs.utimesSync(cssPath, new Date(), new Date(Date.now() + 5000));
+  const theme = loadTailwindTheme(root);
+  expect(colorToken('#0ea5e9', theme)).toBe('accent');
+  expect(updateClassString('px-4', 'backgroundColor', '#0ea5e9', undefined, undefined, theme, 'brand-500')).toBe('px-4 bg-brand-500');
+  const painted = await service.execute('paint', [{
+    operationId: 'paint', filePath: 'src/A.tsx', expectedDigest: contentDigest(button),
+    line: 1, column: button.indexOf('<button') + 1,
+    change: { type: 'class', property: 'backgroundColor', value: '#0ea5e9', token: 'brand-500' },
+  }]);
+  expect(painted.error).toBeUndefined();
+  const paintedSource = fs.readFileSync(path.join(root, 'src/A.tsx'), 'utf8');
+  expect(paintedSource).toContain('bg-brand-500');
+  expect(paintedSource).not.toContain('bg-accent');
+  expect((await service.restoreHistory('undo-paint', store, 'undo')).success).toBe(true);
+  expect(fs.readFileSync(path.join(root, 'src/A.tsx'), 'utf8')).toBe(button);
+  expect(fs.readFileSync(cssPath, 'utf8')).toContain('--color-brand-500: #0ea5e9;');
+  expect((await service.restoreHistory('undo-token', store, 'undo')).success).toBe(true);
+  expect(fs.readFileSync(cssPath, 'utf8')).toBe(css);
 });
 
 test('the mutation service writes the project theme token', async () => {
