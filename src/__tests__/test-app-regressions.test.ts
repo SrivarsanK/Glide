@@ -263,7 +263,37 @@ describe('editor', () => {
       nodes.filter(item => item.handlers['#comment-post-btn']).pop().handlers['#comment-post-btn']({ stopPropagation() {} });
     `, context);
     expect(vm.runInContext('canvasComments[canvasComments.length - 1]', context)).toMatchObject({
-      source: 'src/App.tsx:3:40', tag: 'div', gone: true, kind: 'request' });
+      source: 'src/App.tsx:3:40', tag: 'div', gone: true, kind: 'request', reviveDigest: 'd', goneDigest: 'e' });
+  });
+
+  test('undo of a delete restores that request, and a different file does not', () => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor', ...saved]);
+    const anchor = () => vm.runInContext('({ comment: canvasComments[0], draft: draftAnchor })', context);
+    vm.runInContext(`
+      canvasComments = [{ id: 'c_2', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 2, source: 'src/App.tsx:3:40', tag: 'button', kind: 'request' }];
+      draftAnchor = { source: 'src/App.tsx:3:40', tag: 'button' };
+      fileDigests.set('src/App.tsx', 'before');
+      applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }],
+        deletedSourceIds: ['src/App.tsx:3:40'], selectionRemaps: [] });
+    `, context);
+    expect(anchor()).toMatchObject({
+      comment: { source: 'src/App.tsx:3:40', gone: true, reviveDigest: 'before', goneDigest: 'deleted' },
+      draft: { source: 'src/App.tsx:3:40', gone: true, reviveDigest: 'before', goneDigest: 'deleted' }
+    });
+
+    vm.runInContext(`applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'unrelated' }],
+      selectionRemaps: [{ oldSourceId: 'src/App.tsx:3:70', oldHash: '00000000', newHash: 'bbbbbbbb', newCoordinates: { line: 3, column: 40 } }] })`, context);
+    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
+    expect(anchor().draft).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
+
+    vm.runInContext(`applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'before' }], selectionRemaps: [] })`, context);
+    expect(anchor().comment.gone).toBeUndefined();
+    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', reviveDigest: 'before', goneDigest: 'deleted' });
+    expect(anchor().draft.gone).toBeUndefined();
+
+    vm.runInContext(`applyTransactionMappings({ success: true, action: 'redo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }], selectionRemaps: [] })`, context);
+    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
+    expect(anchor().draft).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
   });
 
   test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {
@@ -371,6 +401,44 @@ describe('editor', () => {
     await vm.runInContext(`answerAgent({ id: 9, query: 'requests', payload: {} })`, context);
     expect(vm.runInContext('asked', context)).toEqual(['src/App.tsx:3:10', 'src/App.tsx:3:11', 'src/App.tsx:3:12']);
     expect(vm.runInContext('sent.at(-1).result.requests[0]', context)).toMatchObject({ source: 'src/App.tsx:3:13', detached: true, className: null });
+
+    // A finishes, then changes while B is still in flight. The change is outside A's own inspect, so the reply has to look again.
+    vm.runInContext(`
+      pageRendered();
+      var pendingA = [], pendingB = [];
+      asked = [];
+      frameAsk = async (query, payload) => {
+        asked.push(payload.source);
+        if (payload.source === 'src/App.tsx:3:10') await new Promise(resolve => pendingA.push(resolve));
+        else if (payload.source === 'src/App.tsx:3:20') await new Promise(resolve => pendingB.push(resolve));
+        return { tag: 'button', className: payload.source };
+      };
+      canvasComments = [req('c_a', 10), req('c_b', 20)];
+    `, context);
+    const sibling = vm.runInContext(`answerAgent({ id: 10, query: 'requests', payload: {} })`, context);
+    await wait(50);
+    expect(vm.runInContext('pendingA.length === 1 && pendingB.length === 1', context)).toBe(true);
+    vm.runInContext('pendingA[0]()', context);
+    await wait(50);
+    vm.runInContext(`canvasComments[0] = Object.assign({}, canvasComments[0], { source: 'src/App.tsx:3:11' }); pendingB[0]()`, context);
+    await sibling;
+    expect(vm.runInContext('asked', context)).toEqual(['src/App.tsx:3:10', 'src/App.tsx:3:20', 'src/App.tsx:3:11']);
+    expect(vm.runInContext('sent.at(-1).result.requests[0]', context)).toMatchObject({ id: 'c_a', source: 'src/App.tsx:3:11', className: 'src/App.tsx:3:11', detached: false });
+
+    vm.runInContext(`
+      pageRendered();
+      pendingA = []; pendingB = [];
+      asked = [];
+      canvasComments = [req('c_a', 10), req('c_b', 20)];
+    `, context);
+    const resolvedSibling = vm.runInContext(`answerAgent({ id: 11, query: 'requests', payload: {} })`, context);
+    await wait(50);
+    vm.runInContext('pendingA[0]()', context);
+    await wait(50);
+    vm.runInContext(`canvasComments = commentStore.resolve(canvasComments, 'c_a', 'done', 9); pendingB[0]()`, context);
+    await resolvedSibling;
+    expect(vm.runInContext('asked', context)).toEqual(['src/App.tsx:3:10', 'src/App.tsx:3:20']);
+    expect(vm.runInContext('sent.at(-1).result.requests.map(item => item.id)', context)).toEqual(['c_b']);
   });
 
   test('a duplicate is selected once the page shows it', () => {

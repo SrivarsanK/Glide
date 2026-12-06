@@ -12,6 +12,10 @@ export interface CanvasComment {
   kind?: 'request';
   /** The anchored element was deleted. `source` stays its last reference. */
   gone?: boolean;
+  /** Digest of the file before that delete. Matching bytes clear `gone`. */
+  reviveDigest?: string;
+  /** Digest of the file that deleted the anchor. Matching bytes set `gone` again. */
+  goneDigest?: string;
   done?: { note: string; at: number };
 }
 

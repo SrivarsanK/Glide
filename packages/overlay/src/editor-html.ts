@@ -3269,6 +3269,13 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           function applyTransactionMappings(message) {
             if (!message.success) return;
             const changedFiles = message.changedFiles || [];
+            // Read before the write below. Undo of a delete comes back as these bytes and carries no anchor mapping.
+            const priorDigests = changedFiles.map(file => ({
+              path: file.path,
+              prior: (typeof getFileDigest === 'function' ? getFileDigest(file.path) : undefined)
+                || (typeof fileDigests !== 'undefined' ? fileDigests.get(normalizePathSlash(file.path)) : undefined),
+              next: file.newDigest
+            }));
             changedFiles.forEach(file => {
               if (typeof setFileDigest === 'function') setFileDigest(file.path, file.newDigest);
               else fileDigests.set(normalizePathSlash(file.path), file.newDigest);
@@ -3324,13 +3331,34 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
 
             // A deleted element keeps its last reference. Remapping it would attach the request to whatever landed there.
+            // shortcut: a request revives only when the file digest matches the bytes from immediately before its delete. Upgrade when undo should walk older snapshots.
+            const applyAnchor = item => {
+              if (!item || !item.source) return item;
+              const parsed = parseSource(item.source);
+              const same = (a, b) => (typeof sameSourceFile === 'function' ? sameSourceFile(a, b) : normalizePathSlash(a) === normalizePathSlash(b));
+              const file = parsed && parsed.file ? priorDigests.find(entry => same(entry.path, parsed.file)) : undefined;
+              if (!item.gone && isDeleted(item.source)) {
+                const next = { ...item, gone: true };
+                if (file && file.next) next.goneDigest = file.next;
+                if (file && typeof file.prior === 'string') next.reviveDigest = file.prior;
+                return next;
+              }
+              if (item.gone && file && file.next && file.next === item.reviveDigest && !isDeleted(item.source)) {
+                const restored = { ...item };
+                delete restored.gone;
+                return restored;
+              }
+              if (!item.gone && file && file.next && item.goneDigest && file.next === item.goneDigest) return { ...item, gone: true };
+              return item;
+            };
             let commentsMoved = false;
             if (typeof canvasComments !== 'undefined') {
-              const detached = canvasComments.map(item => (item.source && !item.gone && isDeleted(item.source) ? { ...item, gone: true } : item));
+              const detached = canvasComments.map(applyAnchor);
               if (detached.some((item, index) => item !== canvasComments[index])) { canvasComments = detached; commentsMoved = true; }
             }
-            if (typeof draftAnchor !== 'undefined' && draftAnchor && draftAnchor.source && !draftAnchor.gone && isDeleted(draftAnchor.source)) {
-              draftAnchor = { ...draftAnchor, gone: true };
+            if (typeof draftAnchor !== 'undefined' && draftAnchor) {
+              const nextDraft = applyAnchor(draftAnchor);
+              if (nextDraft !== draftAnchor) draftAnchor = nextDraft;
             }
             if (!remaps.length) {
               if (commentsMoved && typeof saveComments === 'function') saveComments();
@@ -8128,22 +8156,35 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   className: !detached && found ? found.className : null, detached: detached
                 });
                 // Each inspect waits on the frame. A save during that wait replaces the record the loop captured.
-                const listed = await Promise.all(commentStore.open(canvasComments).map(async start => {
-                  for (let attempt = 0; attempt < 3; attempt++) {
+                const settle = async (start, attemptsLeft) => {
+                  for (let attempt = 0; attempt < attemptsLeft; attempt++) {
                     const item = canvasComments.find(entry => entry.id === start.id);
                     if (!item || item.kind !== 'request' || item.done) return null;
-                    if (item.gone) return row(item, null, true);
+                    if (item.gone) return { row: row(item, null, true), source: item.source, gone: true };
                     const source = item.source;
                     const found = await frameAsk('inspect', { source: live(source) });
                     const after = canvasComments.find(entry => entry.id === start.id);
                     if (!after || after.kind !== 'request' || after.done) return null;
-                    if (after.gone) return row(after, null, true);
-                    if (after.source === source) return row(after, found, !found);
+                    if (after.gone) return { row: row(after, null, true), source: after.source, gone: true };
+                    if (after.source === source) return { row: row(after, found, !found), source: after.source, gone: false };
                   }
                   const item = canvasComments.find(entry => entry.id === start.id);
-                  return item && item.kind === 'request' && !item.done ? row(item, null, true) : null;
-                }));
-                replyAgent(message.id, { requests: listed.filter(Boolean) });
+                  return item && item.kind === 'request' && !item.done ? { row: row(item, null, true), source: item.source, gone: !!item.gone } : null;
+                };
+                const settled = await Promise.all(commentStore.open(canvasComments).map(start => settle(start, 3)));
+                // A sibling can still be in flight after this row was built. Read the live record again before replying.
+                const checked = [];
+                for (let index = 0; index < settled.length; index++) {
+                  const entry = settled[index];
+                  if (!entry) { checked.push(null); continue; }
+                  const current = canvasComments.find(item => item.id === entry.row.id);
+                  if (!current || current.kind !== 'request' || current.done) { checked.push(null); continue; }
+                  if (current.gone) { checked.push(row(current, null, true)); continue; }
+                  if (!entry.gone && current.source === entry.source) { checked.push(entry.row); continue; }
+                  const again = await settle(current, 3);
+                  checked.push(again ? again.row : null);
+                }
+                replyAgent(message.id, { requests: checked.filter(Boolean) });
                 return;
               }
               if (message.query === 'resolve-request') {
@@ -8412,6 +8453,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 newComment.source = placed.source;
                 newComment.tag = placed.tag;
                 if (placed.gone) newComment.gone = true;
+                if (typeof placed.reviveDigest === 'string') newComment.reviveDigest = placed.reviveDigest;
+                if (typeof placed.goneDigest === 'string') newComment.goneDigest = placed.goneDigest;
               }
               const asRequest = card.querySelector('#comment-request-input');
               if (asRequest && asRequest.checked) newComment.kind = 'request';
