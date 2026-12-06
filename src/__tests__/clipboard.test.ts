@@ -1,4 +1,7 @@
-import { expect, test } from 'vitest';
+import { afterEach, expect, test } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import {
   SVG_INLINE_LIMIT_BYTES,
   classifyClipboardPayload,
@@ -8,6 +11,17 @@ import {
   wrapGlideClipboardHtml,
 } from '../../packages/core/src/clipboard.js';
 import { transformJSXBatch } from '../../packages/ast-writer/src/writer.js';
+import { saveUploadedAssetBuffer } from '../../packages/server/src/assets.js';
+import { HistoryStore } from '../../packages/server/src/history-manager.js';
+import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
+import { GlideServer } from '../../packages/server/src/ws-server.js';
+import { DEFAULT_CONFIG } from '../../packages/core/src/config.js';
+import WebSocket from 'ws';
+
+const tempRoots: string[] = [];
+afterEach(() => {
+  for (const dir of tempRoots.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+});
 
 const app = 'const App = () => (\n  <main>\n    <p>Hello</p>\n  </main>\n);\n';
 const at = (code: string, needle: string) => {
@@ -140,4 +154,117 @@ test('plain text paste escapes JSX braces safely', () => {
   const jsx = plainTextToJsx('Price {USD} < $100');
   const inserted = transformJSXBatch(app, [{ ...at(app, '<main'), change: { type: 'insert-markup', markup: jsx } as any }]).code;
   expect(inserted).toContain('Price {USD} < $100');
+});
+
+test('saveUploadedAssetBuffer writes unique files safely and rejects disallowed extensions', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-e8-assets-'));
+  tempRoots.push(root);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  const first = saveUploadedAssetBuffer(root, png, 'shot.png');
+  const second = saveUploadedAssetBuffer(root, png, 'shot.png');
+  expect(first).toBe('/assets/shot.png');
+  expect(second).toMatch(/^\/assets\/shot-[0-9a-f]{8}\.png$/);
+  expect(() => saveUploadedAssetBuffer(root, png, 'bad.svg')).toThrow(/Unsupported asset/);
+  expect(saveUploadedAssetBuffer(root, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), 'icon.svg', { allowSvg: true }))
+    .toBe('/assets/icon.svg');
+  expect(() => saveUploadedAssetBuffer(root, png, '../escape.png')).toThrow(/plain filenames/);
+});
+
+test('multi-element paste undoes in one step, large SVG writes asset file, and template paste is refused', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-e8-srv-'));
+  tempRoots.push(root);
+  const appFile = path.join(root, 'App.tsx');
+  const vueFile = path.join(root, 'App.vue');
+  fs.writeFileSync(appFile, app);
+  fs.writeFileSync(vueFile, '<template><main><p>Hi</p></main></template>\n');
+
+  const store = new HistoryStore();
+  const service = new MutationService(root, { onPersist: diffs => store.push({ description: 'Paste', diffs }) });
+  const multi = sanitizeClipboardMarkup('<h3>Title</h3><p>Copy</p>', 'html').jsx;
+  const applied = await service.execute('paste-1', [{
+    operationId: 'paste-1', filePath: 'App.tsx', expectedDigest: contentDigest(app),
+    ...at(app, '<main'), change: { type: 'insert-markup', markup: multi },
+  }]);
+  expect(applied.success).toBe(true);
+  expect(fs.readFileSync(appFile, 'utf8')).toContain('<h3>Title</h3>');
+  expect(fs.readFileSync(appFile, 'utf8')).toContain('<p>Copy</p>');
+  const undone = await service.restoreHistory('undo-paste-1', store, 'undo');
+  expect(undone.success).toBe(true);
+  expect(fs.readFileSync(appFile, 'utf8')).toBe(app);
+
+  // Live server WS clipboard-paste + get-element-source + authenticated upload-asset
+  const server = new GlideServer(0, 5173, DEFAULT_CONFIG, root);
+  await server.start();
+  try {
+    const port = (server as any).servedPort();
+    const token = (server as any).sessionToken;
+
+    // Upload route rejects missing token and sanitizes SVG when authenticated.
+    const unauth = await fetch(`http://127.0.0.1:${port}/__glide/upload-asset`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName: 'pic.png', dataBase64: Buffer.from([1, 2, 3]).toString('base64') }),
+    });
+    expect(unauth.status).toBe(401);
+
+    const svgRes = await fetch(`http://127.0.0.1:${port}/__glide/upload-asset`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Glide-Token': token },
+      body: JSON.stringify({
+        fileName: 'hero.svg',
+        dataBase64: Buffer.from('<svg viewBox="0 0 10 10"><script>alert(1)</script><rect width="10" height="10"/></svg>').toString('base64'),
+      }),
+    });
+    expect(svgRes.status).toBe(200);
+    const uploaded = await svgRes.json() as { url: string };
+    expect(uploaded.url).toBe('/assets/hero.svg');
+    const savedSvg = fs.readFileSync(path.join(root, 'public/assets/hero.svg'), 'utf8');
+    expect(savedSvg).not.toContain('script');
+    expect(savedSvg).toContain('<rect');
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Origin: `http://127.0.0.1:${port}` } });
+    await new Promise<void>(resolve => ws.once('open', () => resolve()));
+    const nextMsg = (pred: (m: any) => boolean) => new Promise<any>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('WS timeout')), 5000);
+      const onMsg = (raw: WebSocket.RawData) => {
+        const parsed = JSON.parse(raw.toString());
+        if (pred(parsed)) { clearTimeout(timer); ws.off('message', onMsg); resolve(parsed); }
+      };
+      ws.on('message', onMsg);
+    });
+    const authed = nextMsg(m => m.type === 'authenticated');
+    ws.send(JSON.stringify({ type: 'hello', token }));
+    await authed;
+
+    // get-element-source returns exact JSX snippet
+    const srcPromise = nextMsg(m => m.type === 'element-source' && m.requestId === 1);
+    const pPos = at(app, '<p>Hello');
+    ws.send(JSON.stringify({ type: 'get-element-source', requestId: 1, file: 'App.tsx', line: pPos.line, column: pPos.column }));
+    const srcReply = await srcPromise;
+    expect(srcReply.success).toBe(true);
+    expect(srcReply.code).toBe('<p>Hello</p>');
+
+    // Template paste is refused cleanly
+    const vueRefusal = nextMsg(m => m.type === 'status' && m.action === 'clipboard-paste');
+    ws.send(JSON.stringify({ type: 'clipboard-paste', file: 'App.vue', line: 1, column: 11, kind: 'text', content: 'Hi' }));
+    expect((await vueRefusal).error).toMatch(/templates is not supported/);
+
+    // Large SVG (> 4 KB) saves sanitized asset file and inserts <img>
+    const bigSvg = `<svg viewBox="0 0 100 100"><script>x()</script><path d="M 0 0 ${'L 1 1 '.repeat(900)}" /></svg>`;
+    const pasted = nextMsg(m => m.type === 'status' && m.action === 'edit');
+    const mainPos = at(app, '<main');
+    ws.send(JSON.stringify({
+      type: 'clipboard-paste', file: 'App.tsx', line: mainPos.line, column: mainPos.column,
+      kind: 'svg', content: bigSvg, alt: 'Large diagram',
+    }));
+    expect((await pasted).success).toBe(true);
+    const afterBig = fs.readFileSync(appFile, 'utf8');
+    expect(afterBig).toMatch(/<img src="\/assets\/pasted-graphic.*\.svg" alt="Large diagram" \/>/);
+    const assetMatch = afterBig.match(/\/assets\/(pasted-graphic[^"]*\.svg)/);
+    expect(assetMatch).toBeTruthy();
+    const writtenSvg = fs.readFileSync(path.join(root, 'public/assets', assetMatch![1]), 'utf8');
+    expect(writtenSvg).not.toContain('<script');
+
+    ws.close();
+  } finally {
+    await server.stop();
+  }
 });

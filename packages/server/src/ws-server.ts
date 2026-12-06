@@ -5,7 +5,7 @@ import { Server as TlsServer } from 'node:tls';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { getEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, buildBridgeScript, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findThemeStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel } from '@srivarsank/core';
+import { buildComponentTree, buildBridgeScript, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findThemeStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel, SVG_INLINE_LIMIT_BYTES, plainTextToJsx, sanitizeClipboardMarkup } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants, jsxElementRange, computeNodeHash } from '@srivarsank/ast-writer';
@@ -20,6 +20,8 @@ import { trustedRequest, validateMessage } from './session-security.js';
 import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js';
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { getEditorAsset } from './editor-assets.js';
+import { saveUploadedAssetBuffer } from './assets.js';
+import { isTemplateFile } from './template-mutations.js';
 import { maintainRegistryFile } from './registry-file.js';
 import type { MutationScope } from '@srivarsank/core';
 
@@ -566,6 +568,45 @@ export class GlideServer {
     send(200, reply);
   }
 
+  /** Save a pasted or uploaded asset from the authenticated editor under `public/assets/`. */
+  private async handleAssetUpload(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const send = (status: number, body: unknown) => {
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(body));
+    };
+    if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return send(405, { error: 'POST required.' }); }
+    const token = Buffer.from(String(req.headers['x-glide-token'] ?? ''));
+    const expected = Buffer.from(this.sessionToken);
+    if (token.length !== expected.length || !timingSafeEqual(token, expected)) {
+      return send(401, { error: 'Missing or invalid session token.' });
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const maxBody = 14 * 1024 * 1024;
+    for await (const chunk of req) {
+      size += (chunk as Buffer).length;
+      if (size > maxBody) return send(413, { error: 'Asset payload too large.' });
+      chunks.push(chunk as Buffer);
+    }
+    let body: { fileName?: unknown; dataBase64?: unknown };
+    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+    catch { return send(400, { error: 'Invalid JSON payload.' }); }
+    if (typeof body?.fileName !== 'string' || typeof body?.dataBase64 !== 'string') {
+      return send(400, { error: 'fileName and dataBase64 are required.' });
+    }
+    const ext = path.extname(body.fileName).toLowerCase();
+    let bytes: Buffer;
+    if (ext === '.svg') {
+      const rawSvg = Buffer.from(body.dataBase64, 'base64').toString('utf8');
+      const sanitized = sanitizeClipboardMarkup(rawSvg, 'svg');
+      bytes = Buffer.from(sanitized.svgXml!, 'utf8');
+    } else {
+      bytes = Buffer.from(body.dataBase64, 'base64');
+    }
+    const url = saveUploadedAssetBuffer(this.projectPaths.root, bytes, body.fileName, { allowSvg: ext === '.svg' });
+    send(200, { url });
+  }
+
   /** A source file changed: bump its generation and send open editors the new elements, tree and digest. */
   private announceDrift(filePath: string): void {
     const normPath = normalizePathKey(filePath);
@@ -684,6 +725,15 @@ export class GlideServer {
           if (!trustedRequest(req, port, this.config.remoteAccess)) {
             res.writeHead(403);
             res.end('Request origin or host is not allowed.');
+            return;
+          }
+          if (pathname === '/__glide/upload-asset') {
+            this.handleAssetUpload(req, res).catch(error => {
+              if (!res.headersSent && !res.destroyed) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+              }
+            });
             return;
           }
           if (pathname.startsWith('/__glide_assets__/')) {
@@ -965,6 +1015,93 @@ export class GlideServer {
                     tree: null,
                     error: `Invalid or unaccessible file: ${requestedFile}`
                   }));
+                }
+                return;
+              }
+
+              if (message.type === 'get-element-source') {
+                try {
+                  const file = this.projectPaths.sourceFile(message.file);
+                  const code = fs.readFileSync(file, 'utf8');
+                  const line = Number(message.line), column = Number(message.column);
+                  let snippet = '';
+                  if (/\.[jt]sx?$/.test(file)) {
+                    const range = jsxElementRange(code, line, column);
+                    if (!range) throw new Error('INVALID_TARGET: No JSX element starts at that position.');
+                    snippet = code.slice(range.start, range.end);
+                  } else {
+                    snippet = code.split('\n').slice(Math.max(0, line - 1), line + 19).join('\n');
+                  }
+                  ws.send(JSON.stringify({
+                    type: 'element-source',
+                    requestId: message.requestId,
+                    success: true,
+                    source: message.source || `${message.file}:${line}:${column}`,
+                    file: message.file,
+                    line,
+                    column,
+                    code: snippet,
+                    digest: contentDigest(code),
+                  }));
+                } catch (error: any) {
+                  ws.send(JSON.stringify({ type: 'element-source', requestId: message.requestId, success: false, error: error.message }));
+                }
+                return;
+              }
+
+              if (message.type === 'clipboard-paste') {
+                try {
+                  const file = this.projectPaths.sourceFile(message.file);
+                  if (isTemplateFile(file)) {
+                    throw new Error('UNSUPPORTED_OPERATION: Pasting into Vue, Svelte, Astro, and HTML templates is not supported yet. Edit in source.');
+                  }
+                  const kind = message.kind;
+                  const alt = typeof message.alt === 'string' ? message.alt : '';
+                  let markup = '';
+                  if (kind === 'svg') {
+                    const raw = String(message.content ?? '');
+                    const sanitized = sanitizeClipboardMarkup(raw, 'svg');
+                    if (Buffer.byteLength(raw, 'utf8') > SVG_INLINE_LIMIT_BYTES) {
+                      const url = saveUploadedAssetBuffer(this.projectPaths.root, Buffer.from(sanitized.svgXml!, 'utf8'), 'pasted-graphic.svg', { allowSvg: true });
+                      markup = `<img src=${JSON.stringify(url)} alt=${JSON.stringify(alt)} />`;
+                    } else {
+                      markup = sanitized.jsx;
+                    }
+                  } else if (kind === 'html') {
+                    markup = sanitizeClipboardMarkup(String(message.content ?? ''), 'html').jsx;
+                  } else if (kind === 'text') {
+                    markup = plainTextToJsx(String(message.content ?? ''));
+                  } else if (kind === 'image-url') {
+                    const url = String(message.url ?? '');
+                    if (!/^\/assets\/[A-Za-z0-9._~%-]+$/.test(url)) {
+                      throw new Error('INVALID_ASSET: Pasted image URL must point to /assets/.');
+                    }
+                    markup = `<img src=${JSON.stringify(url)} alt=${JSON.stringify(alt)} />`;
+                  } else {
+                    throw new Error('INVALID_OPERATION: Unknown clipboard paste kind.');
+                  }
+                  const expectedDigest = typeof message.expectedDigest === 'string' && message.expectedDigest
+                    ? message.expectedDigest
+                    : contentDigest(fs.readFileSync(file, 'utf8'));
+                  await this.handleSourceMutation(ws, {
+                    type: 'edit',
+                    transactionId: message.transactionId || randomUUID(),
+                    operationId: 'clipboard-paste',
+                    file: message.file,
+                    line: message.line,
+                    column: message.column,
+                    expectedDigest,
+                    hash: message.hash,
+                    change: {
+                      type: 'insert-markup',
+                      markup,
+                      placement: message.placement === 'after' ? 'after' : 'inside',
+                      siblingId: message.siblingId,
+                      position: message.position,
+                    },
+                  });
+                } catch (error: any) {
+                  ws.send(JSON.stringify({ type: 'status', action: 'clipboard-paste', success: false, error: error.message }));
                 }
                 return;
               }
