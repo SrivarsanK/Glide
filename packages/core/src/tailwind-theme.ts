@@ -93,17 +93,20 @@ function applyThemeBlocks(css: Root, theme: TailwindTheme, vars: Map<string, str
       const { prop, value } = node;
       vars.set(prop, value);
       if (value.trim() === 'initial') {
-        if (prop === '--*') { theme.colors.clear(); theme.fontSizes.clear(); theme.breakpoints.clear(); theme.spacing.clear(); delete theme.spacingStep; }
+        if (prop === '--*') { theme.colors.clear(); theme.fontSizes.clear(); theme.fontFamilies.clear(); theme.projectFonts.clear(); theme.breakpoints.clear(); theme.spacing.clear(); delete theme.spacingStep; }
         if (prop === '--color-*') theme.colors.clear();
         if (prop === '--text-*') theme.fontSizes.clear();
+        if (prop === '--font-*') { theme.fontFamilies.clear(); theme.projectFonts.clear(); }
         if (prop === '--breakpoint-*') theme.breakpoints.clear();
         if (prop === '--spacing-*' || prop === '--spacing') { theme.spacing.clear(); delete theme.spacingStep; }
         return;
       }
       const token = (prefix: string) => prop.startsWith(prefix) && !prop.slice(prefix.length).includes('--') ? prop.slice(prefix.length) : null;
-      const color = token('--color-'), text = token('--text-'), breakpoint = token('--breakpoint-');
+      const color = token('--color-'), text = token('--text-'), breakpoint = token('--breakpoint-'), font = token('--font-');
       if (color) { theme.colors.set(color, value); if (isProject) theme.projectColors.add(color); }
       else if (text && !text.startsWith('shadow-')) theme.fontSizes.set(text, value);
+      // `--font-weight-*` is a weight, and `--font-sans--font-feature-settings` is already excluded by the `--` check.
+      else if (font && !font.startsWith('weight-')) { theme.fontFamilies.set(font, value); if (isProject) theme.projectFonts.add(font); }
       else if (breakpoint) theme.breakpoints.set(breakpoint, value);
       else if (prop === '--spacing') theme.spacingStep = value;
     });
@@ -117,7 +120,7 @@ function loadV4(pkgDir: string | null, cssFiles: string[]): TailwindTheme {
   const defaults = pkgDir ? path.join(pkgDir, 'theme.css') : null;
   if (defaults && fs.existsSync(defaults)) {
     // Replace the bundled name list with the real default palette and scale.
-    theme.colors.clear(); theme.fontSizes.clear(); theme.breakpoints.clear(); theme.spacing.clear();
+    theme.colors.clear(); theme.fontSizes.clear(); theme.fontFamilies.clear(); theme.breakpoints.clear(); theme.spacing.clear();
     theme.colors.set('inherit', ''); theme.colors.set('current', ''); theme.colors.set('transparent', 'transparent');
     // Tailwind v4 keeps built-in `0` and `px` spacing utilities alongside `--spacing`.
     theme.spacing.set('0', '0px'); theme.spacing.set('px', '1px');
@@ -130,9 +133,28 @@ function loadV4(pkgDir: string | null, cssFiles: string[]): TailwindTheme {
   for (const css of parsed) applyThemeBlocks(css, theme, vars, true);
   for (const [name, value] of theme.colors) theme.colors.set(name, finishColor(value, vars));
   for (const [name, value] of theme.fontSizes) theme.fontSizes.set(name, resolveVars(value, vars));
+  for (const [name, value] of theme.fontFamilies) theme.fontFamilies.set(name, resolveVars(value, vars));
   for (const [name, value] of theme.breakpoints) theme.breakpoints.set(name, resolveVars(value, vars));
   if (theme.spacingStep) theme.spacingStep = resolveVars(theme.spacingStep, vars);
   return theme;
+}
+
+function fontStack(value: unknown): string | null {
+  if (typeof value === 'string') return value;
+  if (!Array.isArray(value)) return null;
+  const names = value.filter((item): item is string => typeof item === 'string');
+  return names.length ? names.join(', ') : null;
+}
+
+function flattenFonts(fonts: any, into: Map<string, string>, prefix = ''): void {
+  if (!fonts || typeof fonts !== 'object' || Array.isArray(fonts)) return;
+  for (const [key, value] of Object.entries(fonts)) {
+    const name = key === 'DEFAULT' ? prefix : prefix ? `${prefix}-${key}` : key;
+    if (!name) continue;
+    const stack = fontStack(value);
+    if (stack !== null) into.set(name, stack);
+    else flattenFonts(value, into, name);
+  }
 }
 
 function flattenColors(colors: any, into: Map<string, string>, prefix = ''): void {
@@ -167,6 +189,8 @@ function loadV3(pkgDir: string, configPath: string | undefined, cssFiles: string
     colors: new Map(),
     projectColors: new Set(),
     fontSizes: new Map(),
+    fontFamilies: new Map(),
+    projectFonts: new Set(),
     spacing: new Map(),
     breakpoints: new Map(),
   };
@@ -176,6 +200,12 @@ function loadV3(pkgDir: string, configPath: string | undefined, cssFiles: string
   flattenColors(config?.theme?.colors, own);
   flattenColors(config?.theme?.extend?.colors, own);
   for (const name of own.keys()) theme.projectColors.add(name);
+  flattenFonts(resolved.fontFamily, theme.fontFamilies);
+  for (const [name, value] of theme.fontFamilies) theme.fontFamilies.set(name, resolveVars(value, vars));
+  const ownFonts = new Map<string, string>();
+  flattenFonts(config?.theme?.fontFamily, ownFonts);
+  flattenFonts(config?.theme?.extend?.fontFamily, ownFonts);
+  for (const name of ownFonts.keys()) theme.projectFonts.add(name);
   for (const [name, value] of Object.entries(resolved.fontSize || {})) {
     const size = Array.isArray(value) ? value[0] : value;
     if (typeof size === 'string') theme.fontSizes.set(name, size);

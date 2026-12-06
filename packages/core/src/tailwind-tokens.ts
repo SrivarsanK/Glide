@@ -11,6 +11,10 @@ export interface TailwindTheme {
   projectColors: Set<string>;
   /** Font-size token → CSS length. */
   fontSizes: Map<string, string>;
+  /** Font-family token → CSS font stack. */
+  fontFamilies: Map<string, string>;
+  /** Font families the project defines, preferred over Tailwind's defaults. */
+  projectFonts: Set<string>;
   /** Spacing token → CSS length. */
   spacing: Map<string, string>;
   /** v4 spacing multiplier (e.g. '0.25rem'): `p-6` is 6 steps. */
@@ -25,6 +29,11 @@ const SHADES = ['50', '100', '200', '300', '400', '500', '600', '700', '800', '9
 const FONT_SIZES: [string, string][] = [['xs', '0.75rem'], ['sm', '0.875rem'], ['base', '1rem'], ['lg', '1.125rem'],
   ['xl', '1.25rem'], ['2xl', '1.5rem'], ['3xl', '1.875rem'], ['4xl', '2.25rem'], ['5xl', '3rem'], ['6xl', '3.75rem'],
   ['7xl', '4.5rem'], ['8xl', '6rem'], ['9xl', '8rem']];
+const FONT_FAMILIES: [string, string][] = [
+  ['sans', 'ui-sans-serif, system-ui, sans-serif'],
+  ['serif', 'ui-serif, Georgia, serif'],
+  ['mono', 'ui-monospace, monospace'],
+];
 // Keys shared by the v3 scale and v4 multiples, so either version accepts them.
 const SPACING_STEPS = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 20, 24, 28, 32, 36, 40,
   44, 48, 52, 56, 60, 64, 72, 80, 96];
@@ -40,6 +49,8 @@ export function defaultTailwindTheme(): TailwindTheme {
     colors,
     projectColors: new Set(),
     fontSizes: new Map(FONT_SIZES),
+    fontFamilies: new Map(FONT_FAMILIES),
+    projectFonts: new Set(),
     spacing: new Map([['0', '0px'], ['px', '1px'], ...SPACING_STEPS.map(step => [String(step), `${step * 0.25}rem`] as [string, string])]),
     breakpoints: new Map(BREAKPOINTS),
   };

@@ -30,6 +30,8 @@ const V4_DEFAULTS = `@theme default {
   --breakpoint-sm: 40rem;
   --breakpoint-md: 48rem;
   --spacing: 0.25rem;
+  --font-sans: ui-sans-serif, system-ui, sans-serif;
+  --font-weight-normal: 400;
 }`;
 
 function v4Project(): string {
@@ -41,8 +43,9 @@ function v4Project(): string {
   --color-primary: var(--primary);
   --text-body: 1rem;
   --breakpoint-3xl: 120rem;
+  --font-display: "Oswald", var(--brand-font);
 }
-:root { --primary: #6d28d9; }
+:root { --primary: #6d28d9; --brand-font: sans-serif; }
 .dark { --primary: #a78bfa; }`,
   });
 }
@@ -132,6 +135,11 @@ describe('Tailwind theme', () => {
     expect(theme.colors.get('primary')).toBe('#6d28d9');
     expect(theme.projectColors.has('primary')).toBe(true);
     expect(theme.projectColors.has('blue-500')).toBe(false);
+    expect(theme.fontFamilies.get('sans')).toBe('ui-sans-serif, system-ui, sans-serif');
+    expect(theme.fontFamilies.get('display')).toBe('"Oswald", sans-serif');
+    expect(theme.fontFamilies.has('weight-normal')).toBe(false);
+    expect(theme.projectFonts.has('display')).toBe(true);
+    expect(theme.projectFonts.has('sans')).toBe(false);
     expect(theme.fontSizes.get('body')).toBe('1rem');
     expect(theme.fontSizes.has('sm--line-height')).toBe(false);
     expect(theme.fontSizes.has('shadow-sm')).toBe(false);
@@ -178,11 +186,13 @@ describe('Tailwind theme', () => {
         colors: { red: { 500: '#ef4444' }, ...config.theme.extend.colors },
         fontSize: { sm: ['0.875rem', { lineHeight: '1.25rem' }], ...config.theme.extend.fontSize },
         spacing: { 0: '0px', 4: '1rem', 18: '4.5rem' },
+        fontFamily: { sans: ['ui-sans-serif', 'system-ui'], ...(config.theme.extend.fontFamily || {}) },
         screens: { sm: '640px', tablet: { min: '900px' } },
       } });`,
       'tailwind.config.cjs': `module.exports = { theme: { extend: {
         colors: { brand: { DEFAULT: 'hsl(var(--brand) / <alpha-value>)', foreground: '#fff' } },
         fontSize: { body: ['1rem', { lineHeight: '1.5rem' }] },
+        fontFamily: { display: ['Oswald', { fontFeatureSettings: '"liga"' }, 'sans-serif'], quote: 'Newsreader' },
       } } };`,
       'src/app.css': ':root { --brand: 262 83% 58%; }',
     });
@@ -190,6 +200,10 @@ describe('Tailwind theme', () => {
     expect(theme.version).toBe(3);
     expect(theme.colors.get('brand')).toBe('hsl(262 83% 58%)');
     expect([...theme.projectColors]).toEqual(['brand', 'brand-foreground']);
+    expect(theme.fontFamilies.get('sans')).toBe('ui-sans-serif, system-ui');
+    expect(theme.fontFamilies.get('display')).toBe('Oswald, sans-serif');
+    expect(theme.fontFamilies.get('quote')).toBe('Newsreader');
+    expect([...theme.projectFonts]).toEqual(['display', 'quote']);
     expect(theme.fontSizes.get('body')).toBe('1rem');
     expect([...theme.breakpoints.keys()]).toEqual(['sm', 'tablet']);
     expect(colorToken('hsl(262 83% 58%)', theme)).toBe('brand');
@@ -201,6 +215,8 @@ describe('Tailwind theme', () => {
     const theme = loadTailwindTheme(project({ 'src/index.css': 'body { margin: 0; }' }));
     expect(theme.version).toBeNull();
     expect(theme.fontSizes.has('lg')).toBe(true);
+    expect(theme.fontFamilies.get('mono')).toBe('ui-monospace, monospace');
+    expect(theme.projectFonts.size).toBe(0);
   });
 
   test('the cache picks up stylesheet changes', async () => {
