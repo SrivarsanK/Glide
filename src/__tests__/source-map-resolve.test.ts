@@ -150,6 +150,26 @@ test('React 18 uses _debugSource when it points at the bracket, and the served m
     fileName: shiftedName, lineNumber: 22, columnNumber: 5,
   }, paths, url => url === moduleUrl ? body + inline(map) : null, 'http://127.0.0.1:5173');
   expect(recovered).toEqual({ file: 'src/App.jsx', line: 3, column: 5, sourcesContent: null });
+
+  const winName = full.replace(/\//g, '\\');
+  const winBody = `  return jsxDEV("div", { id: "probe" }, void 0, false, {\n    fileName: ${JSON.stringify(winName)},\n    lineNumber: 22,\n    columnNumber: 5\n  });\n`;
+  const winRecovered = await resolveOwnerSource({
+    fileName: winName, lineNumber: 22, columnNumber: 5,
+  }, paths, url => url === moduleUrl ? winBody + inline(map) : null, 'http://127.0.0.1:5173');
+  expect(winRecovered).toEqual({ file: 'src/App.jsx', line: 3, column: 5, sourcesContent: null });
+});
+
+test('a cross-origin sourceMappingURL on an HTTP module is not fetched', async () => {
+  const paths = project();
+  write(paths, 'src/App.jsx', 'const App = () => <div />;\n');
+  const moduleUrl = 'http://127.0.0.1:5173/src/App.jsx';
+  const fetched: string[] = [];
+  const text = 'jsxDEV("div")\n//# sourceMappingURL=http://127.0.0.1:9222/secret.map\n';
+  const resolved = await resolveOwnerSource({
+    frames: [`at App (${moduleUrl}:1:1)`],
+  }, paths, url => { fetched.push(url); return url === moduleUrl ? text : null; });
+  expect(resolved).toBeNull();
+  expect(fetched).toEqual([moduleUrl]);
 });
 
 test('two positions in one module resolve to their own lines and return the file text', async () => {

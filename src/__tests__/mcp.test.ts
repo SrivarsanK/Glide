@@ -260,6 +260,7 @@ test('a fiber position stays read-only, and a webpack module is read only from .
   const glide = new GlideServer(0, 5173, DEFAULT_CONFIG, root) as any;
   expect(await glide.loadOwnerModule(moduleUrl)).toContain('eval(');
   expect(await glide.loadOwnerModule('http://evil.example/app.js')).toBeNull();
+  expect(await glide.loadOwnerModule('http://127.0.0.1:9222/json')).toBeNull();
   expect(await glide.loadOwnerModule(pathToFileURL(path.join(root, 'secret.js')).href)).toBeNull();
   expect(await glide.loadOwnerModule(pathToFileURL(path.join(chunkDir, 'page.js')).href)).toContain(moduleUrl);
   glide.ownerReadonly.set('App.tsx:3:5', 'UNSTAMPED: add glideSourceStamping() to edit this element');

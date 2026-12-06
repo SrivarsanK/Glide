@@ -97,7 +97,11 @@ async function mapText(moduleText: string, moduleUrl: string, load: (url: string
   }
   let mapUrl = '';
   if (moduleUrl.startsWith('http://') || moduleUrl.startsWith('https://')) {
-    try { mapUrl = new URL(spec, moduleUrl).href; } catch { return null; }
+    try {
+      const resolved = new URL(spec, moduleUrl);
+      if (resolved.origin !== new URL(moduleUrl).origin) return null;
+      mapUrl = resolved.href;
+    } catch { return null; }
   } else if (moduleUrl.startsWith('file:')) {
     try { mapUrl = pathToFileURL(path.join(path.dirname(fileURLToPath(moduleUrl)), spec)).href; } catch { return null; }
   } else return null;
@@ -175,7 +179,7 @@ function pointsAtBracket(text: string, line: number, column: number): boolean {
 }
 
 function recoverShiftedPosition(moduleText: string, fileName: string, lineNumber: number, columnNumber: number): { line: number; column: number } | null {
-  const escaped = fileName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escaped = fileName.replace(/[.*+?^${}()|[\]\\]/g, ch => ch === '\\' ? '\\\\{1,2}' : `\\${ch}`);
   const pattern = new RegExp(`fileName:\\s*(["'])${escaped}\\1[\\s\\S]{0,240}?lineNumber:\\s*${lineNumber}\\b[\\s\\S]{0,80}?columnNumber:\\s*${columnNumber}\\b`);
   const found = pattern.exec(moduleText);
   if (!found || found.index == null) return null;

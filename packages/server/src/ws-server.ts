@@ -1415,6 +1415,12 @@ export class GlideServer {
       const parsed = new URL(url);
       if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) return null;
       if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return null;
+      const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+      const allowedPorts = new Set<string>();
+      if (this.targetPort > 0) allowedPorts.add(String(this.targetPort));
+      const served = this.servedPort();
+      if (served > 0) allowedPorts.add(String(served));
+      if (!allowedPorts.has(port)) return null;
       const response = await fetch(parsed.href, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
       if (!response.ok || !response.body) return null;
       const reader = response.body.getReader();
