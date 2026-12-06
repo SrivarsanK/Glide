@@ -9,6 +9,8 @@ export interface TailwindTheme {
   colors: Map<string, string>;
   /** Color tokens the project defines, preferred over Tailwind's palette. */
   projectColors: Set<string>;
+  /** `.dark` value of a token whose theme value is `var(--x)` or `hsl(var(--x))`. */
+  darkColors?: Map<string, string>;
   /** Font-size token → CSS length. */
   fontSizes: Map<string, string>;
   /** Font-family token → CSS font stack. */
@@ -122,6 +124,16 @@ export function parseColor(input: string): RGBA | null {
     b: linearToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s),
     a,
   };
+}
+
+/** `var(--x)` or `hsl(var(--x))`, including shadcn's `<alpha-value>` form. */
+export function colorVariableRef(value: string): { variable: string; channels: boolean } | null {
+  const text = value.trim();
+  const plain = text.match(/^var\(\s*(--[A-Za-z0-9-]+)\s*\)$/);
+  if (plain) return { variable: plain[1], channels: false };
+  const hsl = text.match(/^hsl\(\s*var\(\s*(--[A-Za-z0-9-]+)\s*\)(?:\s*\/\s*<alpha-value>)?\s*\)$/);
+  if (hsl) return { variable: hsl[1], channels: true };
+  return null;
 }
 
 /** px for px/rem/em lengths (16px root) and bare numbers; null otherwise. */

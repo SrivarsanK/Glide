@@ -91,6 +91,26 @@ test('a v4 theme edit keeps comments and formatting, and undo restores the style
   expect(fs.readFileSync(bareFile, 'utf8')).toBe('@import "tailwindcss";\n/* stay */\n');
 });
 
+test('a var() color is edited at :root, and .dark is its own value', () => {
+  const css = `@import "tailwindcss";
+@theme {
+  --color-primary: var(--primary);
+}
+:root { --primary: #111111; }
+.dark { --primary: #eeeeee; }
+`;
+  const edited = writeV4Theme(css, { kind: 'color', name: 'primary', value: '#0ea5e9' });
+  expect(edited).toContain('--color-primary: var(--primary)');
+  expect(edited).toContain('--primary: #0ea5e9');
+  expect(edited).toContain('--primary: #eeeeee');
+  expect(edited).not.toContain('#111111');
+  const dark = writeV4Theme(css, { kind: 'color', name: 'primary', value: '#0369a1', mode: 'dark' });
+  expect(dark).toContain('--primary: #111111');
+  expect(dark).toContain('--primary: #0369a1');
+  expect(dark).not.toContain('#eeeeee');
+  expect(() => writeV4Theme(css.replace('.dark { --primary: #eeeeee; }\n', ''), { kind: 'color', name: 'primary', value: '#0369a1', mode: 'dark' })).toThrow(/no \.dark value/);
+});
+
 test('a theme value cannot close the block or name more than one shade', () => {
   const css = '@import "tailwindcss";\n';
   expect(() => writeV4Theme(styled, { kind: 'color', name: 'Brand', value: '#0ea5e9' })).toThrow(/one shade/);

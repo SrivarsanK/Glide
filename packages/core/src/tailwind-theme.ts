@@ -7,7 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
 import postcss, { type Root } from 'postcss';
-import { defaultTailwindTheme, type TailwindTheme } from './tailwind-tokens.js';
+import { colorVariableRef, defaultTailwindTheme, type TailwindTheme } from './tailwind-tokens.js';
 
 const CONFIG_NAMES = ['tailwind.config.js', 'tailwind.config.cjs', 'tailwind.config.mjs', 'tailwind.config.ts',
   'tailwind.config.cts', 'tailwind.config.mts'];
@@ -55,11 +55,13 @@ function tailwindPackage(root: string): { dir: string; major: number } | null {
   }
 }
 
-/** Light-mode custom properties (`:root`, `html`) used to resolve `var()` in theme values. */
-function collectVars(root: Root, vars: Map<string, string>): void {
+/** Custom properties on `:root` (or `.dark` when `dark` is set) used to resolve `var()`. */
+function collectVars(root: Root, vars: Map<string, string>, dark = false): void {
   root.walkRules(rule => {
-    const light = rule.selectors.some(selector => /^(:root|html|:host)$/.test(selector.trim()));
-    if (!light) return;
+    const match = dark
+      ? rule.selectors.some(selector => selector.trim() === '.dark')
+      : rule.selectors.some(selector => /^(:root|html|:host)$/.test(selector.trim()));
+    if (!match) return;
     // Skip nested rules (e.g. `.dark { :root }`) and conditional at-rules such as `@media (prefers-color-scheme: dark)`.
     for (let parent = rule.parent; parent && parent.type !== 'root'; parent = parent.parent) {
       if (parent.type === 'rule') return;
@@ -84,6 +86,21 @@ function resolveVars(value: string, vars: Map<string, string>, depth = 0): strin
 /** shadcn v3 stores bare `H S% L%` channels; `hsl(var(--x) / <alpha-value>)` resolves to a color. */
 function finishColor(value: string, vars: Map<string, string>): string {
   return resolveVars(value.replace(/\s*\/\s*<alpha-value>/g, '').replace(/<alpha-value>/g, '1'), vars);
+}
+
+/** A token that points at a variable `.dark` also sets is listed under that same name. */
+function recordDarkColors(theme: TailwindTheme, vars: Map<string, string>, darkVars: Map<string, string>): void {
+  const darkColors = new Map<string, string>();
+  for (const [name, raw] of theme.colors) {
+    const ref = colorVariableRef(raw);
+    if (!ref) continue;
+    const dark = darkVars.get(ref.variable);
+    if (dark === undefined) continue;
+    const overridden = new Map(vars);
+    overridden.set(ref.variable, dark);
+    darkColors.set(name, finishColor(raw, overridden));
+  }
+  if (darkColors.size) theme.darkColors = darkColors;
 }
 
 function applyThemeBlocks(css: Root, theme: TailwindTheme, vars: Map<string, string>, isProject: boolean): void {
@@ -129,8 +146,11 @@ function loadV4(pkgDir: string | null, cssFiles: string[]): TailwindTheme {
   const parsed = cssFiles.flatMap(file => {
     try { return [postcss.parse(fs.readFileSync(file, 'utf8'), { from: file })]; } catch { return []; }
   });
+  const darkVars = new Map<string, string>();
   for (const css of parsed) collectVars(css, vars);
+  for (const css of parsed) collectVars(css, darkVars, true);
   for (const css of parsed) applyThemeBlocks(css, theme, vars, true);
+  recordDarkColors(theme, vars, darkVars);
   for (const [name, value] of theme.colors) theme.colors.set(name, finishColor(value, vars));
   for (const [name, value] of theme.fontSizes) theme.fontSizes.set(name, resolveVars(value, vars));
   for (const [name, value] of theme.fontFamilies) theme.fontFamilies.set(name, resolveVars(value, vars));
@@ -181,8 +201,13 @@ function loadV3(pkgDir: string, configPath: string | undefined, cssFiles: string
   }
   const resolved = requireFromTailwind('./resolveConfig.js')(config || {}).theme || {};
   const vars = new Map<string, string>();
+  const darkVars = new Map<string, string>();
   for (const file of cssFiles) {
-    try { collectVars(postcss.parse(fs.readFileSync(file, 'utf8'), { from: file }), vars); } catch { /* skip */ }
+    try {
+      const css = postcss.parse(fs.readFileSync(file, 'utf8'), { from: file });
+      collectVars(css, vars);
+      collectVars(css, darkVars, true);
+    } catch { /* skip */ }
   }
   const theme: TailwindTheme = {
     version: 3,
@@ -195,6 +220,7 @@ function loadV3(pkgDir: string, configPath: string | undefined, cssFiles: string
     breakpoints: new Map(),
   };
   flattenColors(resolved.colors, theme.colors);
+  recordDarkColors(theme, vars, darkVars);
   for (const [name, value] of theme.colors) theme.colors.set(name, finishColor(value, vars));
   const own = new Map<string, string>();
   flattenColors(config?.theme?.colors, own);

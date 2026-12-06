@@ -3,8 +3,8 @@
  * PostCSS changes that declaration only, so the rest of the file stays as written.
  */
 
-import postcss, { type AtRule, type Declaration, type Root } from 'postcss';
-import { parseColor } from './tailwind-tokens.js';
+import postcss, { type AtRule, type Declaration, type Root, type Rule } from 'postcss';
+import { colorVariableRef, parseColor } from './tailwind-tokens.js';
 
 const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)?$/;
 const STACK = /^(?:[A-Za-z_][\w-]*|"[^"\\\n]*"|'[^'\\\n]*')(?:\s*,\s*(?:[A-Za-z_][\w-]*|"[^"\\\n]*"|'[^'\\\n]*'))*$/;
@@ -13,6 +13,8 @@ export interface ThemeTokenWrite {
   kind: 'color' | 'font';
   name: string;
   value: string;
+  /** Edit the token's `.dark` variable instead of the `:root` one. */
+  mode?: 'dark';
 }
 
 /** The value a theme write may store, or an INVALID_OPERATION. */
@@ -36,7 +38,7 @@ export function checkedThemeToken(edit: ThemeTokenWrite): string {
   return value;
 }
 
-function directDecl(rule: AtRule, prop?: string): Declaration | undefined {
+function directDecl(rule: AtRule | Rule, prop?: string): Declaration | undefined {
   const nodes = rule.nodes ?? [];
   for (let i = nodes.length - 1; i >= 0; i--) {
     const node = nodes[i];
@@ -47,6 +49,62 @@ function directDecl(rule: AtRule, prop?: string): Declaration | undefined {
 
 function importsTailwind(root: Root): boolean {
   return root.nodes.some(node => node.type === 'atrule' && node.name === 'import' && /['"]tailwindcss['"]/.test(node.params));
+}
+
+function inListedScope(rule: Rule): boolean {
+  for (let parent = rule.parent; parent && parent.type !== 'root'; parent = parent.parent) {
+    if (parent.type === 'rule') return false;
+    if (parent.type === 'atrule') {
+      const name = parent.name.toLowerCase();
+      if (name === 'layer') continue;
+      if (name === 'media' && (/^\s*(all|screen)\s*$/i.test(parent.params) || /prefers-color-scheme\s*:\s*light/i.test(parent.params))) continue;
+      return false;
+    }
+  }
+  return true;
+}
+
+/** `hsl(var(--x))` stores bare channels. shortcut: alpha is dropped, the wrapper keeps `<alpha-value>`. */
+function hslChannels(color: string): string {
+  const rgba = parseColor(color);
+  if (!rgba) throw new Error('INVALID_OPERATION: A color token needs a color value.');
+  const r = rgba.r / 255, g = rgba.g / 255, b = rgba.b / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  let h = 0, s = 0;
+  if (max !== min) {
+    const d = max - min;
+    s = d / (1 - Math.abs(2 * l - 1));
+    const sector = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    h = sector * 60;
+  }
+  const n = (v: number) => String(Math.round(v * 10) / 10);
+  return `${n(h)} ${n(s * 100)}% ${n(l * 100)}%`;
+}
+
+/** Replace `--variable` on `:root` or `.dark`. The theme token that points at it stays as written. */
+export function writeColorVariable(css: string, variable: string, value: string, options: { dark?: boolean; channels?: boolean }): string {
+  const stored = options.channels ? hslChannels(value) : value;
+  let root: Root;
+  try { root = postcss.parse(css); } catch {
+    throw new Error('UNSUPPORTED_OPERATION: This stylesheet could not be parsed.');
+  }
+  let decl: Declaration | undefined;
+  root.walkRules(rule => {
+    const match = options.dark
+      ? rule.selectors.some(selector => selector.trim() === '.dark')
+      : rule.selectors.some(selector => /^(:root|html|:host)$/.test(selector.trim()));
+    if (!match || !inListedScope(rule)) return;
+    const found = directDecl(rule, variable);
+    if (found) decl = found;
+  });
+  if (!decl) {
+    throw new Error(options.dark
+      ? `UNSUPPORTED_OPERATION: ${variable} has no .dark value.`
+      : `UNSUPPORTED_OPERATION: ${variable} is not declared on :root.`);
+  }
+  decl.value = stored;
+  return root.toString();
 }
 
 /** Replace or add one `--color-*` or `--font-*` declaration. */
@@ -63,6 +121,15 @@ export function writeV4Theme(css: string, edit: ThemeTokenWrite): string {
   for (const rule of themes) {
     const decl = directDecl(rule, prop);
     if (decl) existing = decl;
+  }
+  if (edit.kind === 'color') {
+    const ref = existing ? colorVariableRef(existing.value) : null;
+    if (ref || edit.mode === 'dark') {
+      if (!ref) throw new Error('UNSUPPORTED_OPERATION: This token has no .dark value.');
+      return writeColorVariable(css, ref.variable, value, { dark: edit.mode === 'dark', channels: ref.channels });
+    }
+  } else if (edit.mode === 'dark') {
+    throw new Error('UNSUPPORTED_OPERATION: This token has no .dark value.');
   }
   if (existing) {
     existing.value = value;

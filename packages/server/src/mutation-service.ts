@@ -1,8 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { transformJSXBatch, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
-import { ensureViewTransition, findMainStylesheet, loadTailwindTheme, writeV4Theme, type TailwindTheme } from '@srivarsank/core';
+import { transformJSXBatch, v3ColorVariable, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
+import { checkedThemeToken, ensureViewTransition, findMainStylesheet, loadTailwindTheme, writeColorVariable, writeV4Theme, type TailwindTheme } from '@srivarsank/core';
 import { parse } from '@babel/parser';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
@@ -32,6 +32,8 @@ export interface ThemeChange {
   kind: 'color' | 'font';
   name: string;
   value: string;
+  /** Edit the token's `.dark` variable instead of the `:root` one. */
+  mode?: 'dark';
 }
 
 export interface MutationOperation extends Pick<JSXMutation, 'breakpoint' | 'pseudoState' | 'authoringRepresentation'> {
@@ -195,6 +197,7 @@ export class MutationService {
       const selectionRemaps: MutationResult['selectionRemaps'] = [];
       const deletedSourceIds: string[] = [];
       const createdSourceIds: string[] = [];
+      const variableWrites: { file: string; variable: string; channels: boolean; dark: boolean; value: string }[] = [];
       for (const buffer of buffers.values()) {
         if (restoration) {
           buffer.after = restoration.contents[targets.indexOf(buffer)];
@@ -204,9 +207,21 @@ export class MutationService {
         const edits = operations.filter((_, index) => targets[index] === buffer);
         if (path.extname(buffer.file).toLowerCase() === '.css' || isThemeConfig(buffer.file)) {
           let next = buffer.before;
-          const write = isThemeConfig(buffer.file) ? writeV3Theme : writeV4Theme;
+          const configFile = isThemeConfig(buffer.file);
+          const write = configFile ? writeV3Theme : writeV4Theme;
           for (const edit of edits) {
             if (!isThemeChange(edit.change)) throw new Error('INVALID_OPERATION: A change kind is required.');
+            const ref = configFile && edit.change.kind === 'color' ? v3ColorVariable(next, edit.change.name) : null;
+            if (ref) {
+              const cssFile = findMainStylesheet(this.projectRoot);
+              if (!cssFile) throw new Error("UNSUPPORTED_OPERATION: This token's CSS variable is not in a stylesheet.");
+              variableWrites.push({
+                file: this.paths.sourceFile(cssFile), variable: ref.variable, channels: ref.channels,
+                dark: edit.change.mode === 'dark', value: checkedThemeToken(edit.change),
+              });
+              continue;
+            }
+            if (configFile && edit.change.mode === 'dark') throw new Error('UNSUPPORTED_OPERATION: This token has no .dark value.');
             next = write(next, edit.change);
           }
           buffer.after = next;
@@ -244,6 +259,15 @@ export class MutationService {
             newCoordinates: remap.newCoordinates,
           })));
         }
+      }
+      for (const edit of variableWrites) {
+        let css = buffers.get(edit.file);
+        if (!css) {
+          const before = fs.readFileSync(edit.file, 'utf8');
+          css = { file: edit.file, before, after: before, mode: fs.statSync(edit.file).mode };
+          buffers.set(edit.file, css);
+        }
+        css.after = writeColorVariable(css.after, edit.variable, edit.value, { dark: edit.dark, channels: edit.channels });
       }
       if (!restoration && operations.some(op => !isThemeChange(op.change) && op.change.pageTransition === 'dissolve')) {
         const cssFile = findMainStylesheet(this.projectRoot);

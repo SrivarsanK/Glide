@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { loadTailwindTheme } from '../../packages/core/src/tailwind-theme.js';
+import { parseColor } from '../../packages/core/src/tailwind-tokens.js';
 import { writeV3Theme } from '../../packages/ast-writer/src/theme-config.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
@@ -84,4 +85,61 @@ test('a v3 theme edit changes extend and undo restores the config', async () => 
   expect(loadTailwindTheme(root).colors.get('ink')).toBe('#0ea5e9');
   expect((await service.restoreHistory('v3-undo', store, 'undo')).success).toBe(true);
   expect(fs.readFileSync(file, 'utf8')).toBe(config);
+});
+
+test('a shadcn token is edited at its :root variable', async () => {
+  const css = ':root { --brand: 262 83% 58%; }\n.dark { --brand: 210 40% 98%; }\n';
+  const source = "module.exports = { theme: { extend: { colors: { brand: 'hsl(var(--brand) / <alpha-value>)' } } } };\n";
+  const root = project({
+    'node_modules/tailwindcss/package.json': JSON.stringify({ name: 'tailwindcss', version: '3.4.17' }),
+    'node_modules/tailwindcss/loadConfig.js': 'module.exports = file => require(file);',
+    'node_modules/tailwindcss/resolveConfig.js': `module.exports = config => ({ theme: {
+      colors: { ...(config.theme && config.theme.extend && config.theme.extend.colors) },
+    } });`,
+    'tailwind.config.cjs': source,
+    'src/app.css': css,
+  });
+  const configFile = path.join(root, 'tailwind.config.cjs');
+  const cssFile = path.join(root, 'src/app.css');
+  const store = new HistoryStore();
+  const service = new MutationService(root, { onPersist: diffs => store.push({ description: 'Theme', diffs }) });
+  const wrote = await service.execute('shadcn', [{
+    operationId: 'shadcn', filePath: 'tailwind.config.cjs', expectedDigest: contentDigest(source),
+    line: 1, column: 1, change: { type: 'theme', kind: 'color', name: 'brand', value: '#0ea5e9' },
+  }]);
+  expect(wrote.error).toBeUndefined();
+  expect(fs.readFileSync(configFile, 'utf8')).toBe(source);
+  const edited = fs.readFileSync(cssFile, 'utf8');
+  expect(edited).not.toContain('262 83% 58%');
+  expect(edited).toContain('210 40% 98%');
+  fs.utimesSync(cssFile, new Date(), new Date(Date.now() + 5000));
+  const theme = loadTailwindTheme(root);
+  const got = parseColor(theme.colors.get('brand') || '')!;
+  const want = parseColor('#0ea5e9')!;
+  expect(Math.abs(got.r - want.r)).toBeLessThanOrEqual(1);
+  expect(Math.abs(got.g - want.g)).toBeLessThanOrEqual(1);
+  expect(Math.abs(got.b - want.b)).toBeLessThanOrEqual(1);
+  expect(theme.darkColors?.get('brand')).toBe('hsl(210 40% 98%)');
+  const dark = await service.execute('shadcn-dark', [{
+    operationId: 'shadcn-dark', filePath: 'tailwind.config.cjs', expectedDigest: contentDigest(source),
+    line: 1, column: 1, change: { type: 'theme', kind: 'color', name: 'brand', value: '#0369a1', mode: 'dark' },
+  }]);
+  expect(dark.error).toBeUndefined();
+  expect(fs.readFileSync(configFile, 'utf8')).toBe(source);
+  const afterDark = fs.readFileSync(cssFile, 'utf8');
+  expect(afterDark).not.toContain('210 40% 98%');
+  expect(afterDark).not.toContain('262 83% 58%');
+  fs.utimesSync(cssFile, new Date(), new Date(Date.now() + 10000));
+  const darkened = loadTailwindTheme(root);
+  const darkGot = parseColor(darkened.darkColors?.get('brand') || '')!;
+  const darkWant = parseColor('#0369a1')!;
+  expect(Math.abs(darkGot.r - darkWant.r)).toBeLessThanOrEqual(1);
+  expect(Math.abs(darkGot.g - darkWant.g)).toBeLessThanOrEqual(1);
+  expect(Math.abs(darkGot.b - darkWant.b)).toBeLessThanOrEqual(1);
+  const lightStill = parseColor(darkened.colors.get('brand') || '')!;
+  expect(Math.abs(lightStill.r - want.r)).toBeLessThanOrEqual(1);
+  expect((await service.restoreHistory('shadcn-undo-dark', store, 'undo')).success).toBe(true);
+  expect((await service.restoreHistory('shadcn-undo', store, 'undo')).success).toBe(true);
+  expect(fs.readFileSync(cssFile, 'utf8')).toBe(css);
+  expect(fs.readFileSync(configFile, 'utf8')).toBe(source);
 });

@@ -133,6 +133,7 @@ describe('Tailwind theme', () => {
     const theme = loadTailwindTheme(v4Project());
     expect(theme.version).toBe(4);
     expect(theme.colors.get('primary')).toBe('#6d28d9');
+    expect(theme.darkColors?.get('primary')).toBe('#a78bfa');
     expect(theme.projectColors.has('primary')).toBe(true);
     expect(theme.projectColors.has('blue-500')).toBe(false);
     expect(theme.fontFamilies.get('sans')).toBe('ui-sans-serif, system-ui, sans-serif');

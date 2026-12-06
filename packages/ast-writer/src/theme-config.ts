@@ -9,7 +9,7 @@ import * as t from '@babel/types';
 import { parse as recastParse } from 'recast';
 import * as babelParser from 'recast/parsers/babel.js';
 import getBabelOptions from 'recast/parsers/_babel_options.js';
-import { checkedThemeToken, type ThemeTokenWrite } from '@srivarsank/core';
+import { checkedThemeToken, colorVariableRef, type ThemeTokenWrite } from '@srivarsank/core';
 import { printEdited } from './writer.js';
 
 const configParser = {
@@ -90,6 +90,51 @@ function setString(obj: t.ObjectExpression, key: string, value: string): void {
   if (current.extra) {
     delete current.extra.raw;
     delete current.extra.rawValue;
+  }
+}
+
+function literalString(node: t.Node | null | undefined): string | null {
+  if (!node) return null;
+  const inner = unwrap(node);
+  return t.isStringLiteral(inner) ? inner.value : null;
+}
+
+function plainChild(obj: t.ObjectExpression, key: string): t.ObjectExpression | null {
+  assertPlain(obj);
+  const prop = findProp(obj, key);
+  if (!prop) return null;
+  const child = asObject(prop.value);
+  if (!child) return null;
+  assertPlain(child);
+  return child;
+}
+
+function readToken(group: t.ObjectExpression, name: string): string | null {
+  const hyphen = name.indexOf('-');
+  if (hyphen > 0) {
+    const parent = findProp(group, name.slice(0, hyphen));
+    const nested = parent ? asObject(parent.value) : null;
+    if (nested) return literalString(findProp(nested, name.slice(hyphen + 1))?.value);
+  } else {
+    const parent = findProp(group, name);
+    const nested = parent ? asObject(parent.value) : null;
+    if (nested) return literalString(findProp(nested, 'DEFAULT')?.value);
+  }
+  return literalString(findProp(group, name)?.value);
+}
+
+/** The CSS variable a v3 color token points at, or null when the token is a plain value. */
+export function v3ColorVariable(source: string, name: string): { variable: string; channels: boolean } | null {
+  try {
+    const ast = recastParse(source, { parser: configParser }) as t.File;
+    const theme = plainChild(configObject(ast.program), 'theme');
+    const extend = theme && plainChild(theme, 'extend');
+    const colors = extend && plainChild(extend, 'colors');
+    if (!colors) return null;
+    const raw = readToken(colors, name);
+    return raw ? colorVariableRef(raw) : null;
+  } catch {
+    return null;
   }
 }
 
