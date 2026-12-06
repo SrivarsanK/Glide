@@ -1703,6 +1703,22 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               </div>
             </div>
 
+            <div id="publish-modal" class="modal-overlay" style="display: none;">
+              <div class="modal-content">
+                <div class="modal-header">
+                  <div class="modal-title">Push changes</div>
+                </div>
+                <div class="modal-body">
+                  The commit is on this branch.
+                  <div id="publish-link" style="display:none;margin-top:8px;overflow-wrap:anywhere;"></div>
+                </div>
+                <div class="modal-footer">
+                  <button class="device-btn" id="btn-publish-close" style="height: 32px; padding: 0 16px;">Close</button>
+                  <button class="device-btn" id="btn-publish" style="background: var(--accent-color); color: white; border: none; height: 32px; padding: 0 16px;">Push and open pull request</button>
+                </div>
+              </div>
+            </div>
+
             <!-- Floating Bottom Toolbar -->
             <div class="figma-toolbar" id="figma-toolbar" style="position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 100; box-shadow: 0 8px 32px rgba(0,0,0,0.5); display: flex; align-items: center; background: var(--bg-element); border: 1px solid var(--border-color); border-radius: 10px; padding: 4px; gap: 2px;">
               <button class="tool-btn active" id="tool-select" data-tool="select" title="Select (V)">
@@ -2928,6 +2944,28 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                         nameLabel.textContent = 'main';
                         nameLabel.style.color = 'var(--text-secondary)';
                       }
+                      const publishModal = document.getElementById('publish-modal');
+                      const publishLink = document.getElementById('publish-link');
+                      if (publishModal) publishModal.style.display = 'flex';
+                      if (publishLink) { publishLink.style.display = 'none'; publishLink.textContent = ''; }
+                    } else if (message.action === 'publish') {
+                      const link = document.getElementById('publish-link');
+                      const url = message.url || 'Pushed';
+                      if (link) {
+                        link.style.display = 'block';
+                        link.textContent = '';
+                        if (url.indexOf('https://') === 0 || url.indexOf('http://') === 0) {
+                          const anchor = document.createElement('a');
+                          anchor.href = url;
+                          anchor.target = '_blank';
+                          anchor.rel = 'noreferrer';
+                          anchor.textContent = url;
+                          link.appendChild(anchor);
+                        } else {
+                          link.textContent = url;
+                        }
+                      }
+                      showToast('success', 'Pushed');
                     }
                   } else {
                     console.error('[Glide] Git error:', message.error);
@@ -9019,6 +9057,16 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               }
             }
             document.getElementById('finalize-modal').style.display = 'none';
+          });
+
+          document.getElementById('btn-publish-close').addEventListener('click', () => {
+            document.getElementById('publish-modal').style.display = 'none';
+          });
+          document.getElementById('btn-publish').addEventListener('click', () => {
+            if (socket && socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ type: 'git-branch-publish' }));
+              showToast('info', 'Pushing branch...');
+            }
           });
 
           // Rulers pointerdown drag to create guide lines

@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { finalizeEditorChanges } from '../../packages/server/src/editor-git.js';
+import { checkBranchName, finalizeEditorChanges, githubCompareUrl, publishBranch } from '../../packages/server/src/editor-git.js';
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 function fixture() {
@@ -48,4 +48,69 @@ test('finalizes editor changes inside a monorepo package subdirectory and with C
   fs.writeFileSync(appFile, afterCrlf);
   finalizeEditorChanges(pkgRoot, [{ file: 'App.tsx', before: beforeCrlf, after: afterCrlf }], 'monorepo crlf edit');
   expect(git('show', 'HEAD:packages/web/App.tsx')).toBe('const a = 1;\nconst b = 3;\n');
+});
+
+test('a GitHub remote becomes a compare URL, and other hosts do not', () => {
+  expect(githubCompareUrl('git@github.com:o/r.git', 'feature')).toBe('https://github.com/o/r/compare/feature?expand=1');
+  expect(githubCompareUrl('https://github.com/o/r.git', 'feat/name')).toBe('https://github.com/o/r/compare/feat/name?expand=1');
+  expect(githubCompareUrl('https://github.com/o/r', 'feature')).toBe('https://github.com/o/r/compare/feature?expand=1');
+  expect(githubCompareUrl('https://gitlab.com/o/r.git', 'feature')).toBeNull();
+  expect(githubCompareUrl('ssh://git@github.com/o/r.git', 'feature')).toBeNull();
+});
+
+test('branch names that git would treat as a flag or a path are refused', () => {
+  expect(checkBranchName('glide/visual-edit')).toBe(true);
+  for (const name of ['-bad', '/bad', 'bad/', 'bad.lock', 'a//b', '', 'has space']) expect(checkBranchName(name)).toBe(false);
+});
+
+function publishedRepo(remote = 'https://github.com/o/r.git') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-publish-'));
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-origin-'));
+  roots.push(root, bare);
+  execFileSync('git', ['init', '--bare', '-b', 'main', bare], { windowsHide: true });
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
+  git('init', '-b', 'main');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'user.name', 'Test');
+  git('config', 'core.autocrlf', 'false');
+  fs.writeFileSync(path.join(root, 'README.md'), 'start\n');
+  git('add', '.');
+  git('commit', '-m', 'initial');
+  git('remote', 'add', 'origin', remote);
+  git('remote', 'set-url', '--push', 'origin', bare);
+  git('push', '-u', 'origin', 'main');
+  return { root, bare, git };
+}
+
+test('publish refuses a branch when the project has no origin', () => {
+  const f = fixture();
+  f.git('checkout', '-b', 'feature');
+  f.write('App.tsx', 'after');
+  f.git('add', '.');
+  f.git('commit', '-m', 'edit');
+  expect(() => publishBranch(f.root, { gh: 'glide-no-such-gh' })).toThrow(/origin/);
+});
+
+test('publish pushes the branch and, without gh, returns the compare URL', () => {
+  const f = publishedRepo();
+  expect(() => publishBranch(f.root, { gh: 'glide-no-such-gh' })).toThrow(/default branch/);
+  f.git('checkout', '-b', 'feature');
+  expect(() => publishBranch(f.root, { gh: 'glide-no-such-gh' })).toThrow(/no commits/);
+  fs.writeFileSync(path.join(f.root, 'README.md'), 'next\n');
+  f.git('add', '.');
+  f.git('commit', '-m', 'edit');
+  expect(publishBranch(f.root, { gh: 'glide-no-such-gh' }).url).toBe('https://github.com/o/r/compare/feature?expand=1');
+  const pushed = execFileSync('git', ['rev-parse', 'refs/heads/feature'], { cwd: f.bare, encoding: 'utf8', windowsHide: true }).trim();
+  expect(pushed).toBe(f.git('rev-parse', 'HEAD').trim());
+  f.git('checkout', '--detach');
+  expect(() => publishBranch(f.root, { gh: 'glide-no-such-gh' })).toThrow(/detached/);
+});
+
+test('a non-GitHub remote is pushed and reported as Pushed', () => {
+  const f = publishedRepo('https://gitlab.com/o/r.git');
+  f.git('checkout', '-b', 'feature');
+  fs.writeFileSync(path.join(f.root, 'README.md'), 'next\n');
+  f.git('add', '.');
+  f.git('commit', '-m', 'edit');
+  expect(publishBranch(f.root, { gh: 'glide-no-such-gh' }).url).toBe('Pushed');
 });

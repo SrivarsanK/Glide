@@ -16,7 +16,7 @@ import { MutationService, contentDigest, type MutationOperation } from './mutati
 import { handleMcp } from './mcp.js';
 import { ProjectPaths } from './project-paths.js';
 import { trustedRequest, validateMessage } from './session-security.js';
-import { finalizeEditorChanges } from './editor-git.js';
+import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { getEditorAsset } from './editor-assets.js';
 import { maintainRegistryFile } from './registry-file.js';
 import type { MutationScope } from '@srivarsank/core';
@@ -1080,7 +1080,7 @@ export class GlideServer {
 
               if (message.type === 'git-branch-create') {
                 const { branchName, projectDir } = message;
-                if (!branchName || typeof branchName !== 'string' || !/^[a-zA-Z0-9_/-]+$/.test(branchName)) {
+                if (!branchName || typeof branchName !== 'string' || !checkBranchName(branchName)) {
                   ws.send(JSON.stringify({
                     type: 'git-status',
                     success: false,
@@ -1145,6 +1145,17 @@ export class GlideServer {
                     error: err.message,
                     action: 'finalize'
                   }));
+                }
+                return;
+              }
+
+              if (message.type === 'git-branch-publish') {
+                try {
+                  const published = publishBranch(this.projectPaths.root);
+                  ws.send(JSON.stringify({ type: 'git-status', success: true, action: 'publish', url: published.url }));
+                } catch (err: any) {
+                  console.error('[Glide] Failed to publish the branch:', err.message);
+                  ws.send(JSON.stringify({ type: 'git-status', success: false, action: 'publish', error: err.message }));
                 }
                 return;
               }
