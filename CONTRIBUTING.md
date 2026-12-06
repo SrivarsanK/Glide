@@ -57,7 +57,7 @@ Use npm for this repository, and commit `package-lock.json` with any dependency 
 | `scripts/` | Build, typecheck and packaged-product acceptance checks |
 | `skills/` | Agent skills shipped with the npm package |
 
-React editing goes through the AST writer. `packages/overlay/src/editor-html.ts` generates the editor page; its history UI does not use React or Jotai. Read the [documentation index](docs/README.md) before you treat an older design specification as a description of the current code.
+React editing goes through the AST writer. `packages/overlay/src/editor-html.ts` generates the editor page; its history UI does not use React or Jotai. See the [documentation index](docs/README.md) for the installation guide, bundled skills, and test suite docs.
 
 ## Develop and check
 

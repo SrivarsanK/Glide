@@ -350,7 +350,7 @@ glide-components.json
 
 Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setting up a checkout, the package map, the checks to run and how to open a pull request.
 
-- The [documentation index](docs/README.md) separates current guides from historical specifications.
+- The [documentation index](docs/README.md) links to the installation guide, bundled skills, and test suite docs.
 - [`skills/glide/references/`](skills/glide/references/) describes the architecture, the WebSocket protocol, and the write-back rules for each file type.
 - Report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
