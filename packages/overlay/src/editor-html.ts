@@ -1709,7 +1709,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   <div class="modal-title">Push changes</div>
                 </div>
                 <div class="modal-body">
-                  The commit is on this branch.
+                  The commit is on <span id="publish-branch-label">this branch</span>.
                   <div id="publish-link" style="display:none;margin-top:8px;overflow-wrap:anywhere;"></div>
                 </div>
                 <div class="modal-footer">
@@ -2931,28 +2931,37 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                       showToast('success', 'Checked out branch: ' + activeBranch);
                     } else if (message.action === 'finalize') {
                       showToast('success', 'Visual edits staged and committed successfully!');
-                      activeBranch = null;
-                      const btn = document.getElementById('btn-branching');
-                      if (btn) {
-                        btn.classList.remove('active');
-                        btn.textContent = '⎇ Branch';
-                      }
-                      const navBtn = document.getElementById('btn-branching-nav');
-                      if (navBtn) navBtn.classList.remove('active');
-                      const nameLabel = document.getElementById('active-branch-name');
-                      if (nameLabel) {
-                        nameLabel.textContent = 'main';
-                        nameLabel.style.color = 'var(--text-secondary)';
+                      if (typeof message.branch === 'string' && message.branch) {
+                        activeBranch = message.branch;
+                        const btn = document.getElementById('btn-branching');
+                        if (btn) {
+                          btn.classList.add('active');
+                          btn.textContent = '⎇ ' + activeBranch.split('/').pop();
+                        }
+                        const navBtn = document.getElementById('btn-branching-nav');
+                        if (navBtn) navBtn.classList.add('active');
+                        const nameLabel = document.getElementById('active-branch-name');
+                        if (nameLabel) {
+                          nameLabel.textContent = activeBranch.split('/').pop();
+                          nameLabel.style.color = 'var(--accent-color)';
+                        }
                       }
                       const publishModal = document.getElementById('publish-modal');
                       const publishLink = document.getElementById('publish-link');
+                      const publishLabel = document.getElementById('publish-branch-label');
+                      const publishBtn = document.getElementById('btn-publish');
+                      if (publishLabel) publishLabel.textContent = activeBranch || 'this branch';
+                      if (publishBtn) { publishBtn.disabled = false; publishBtn.textContent = 'Push and open pull request'; }
                       if (publishModal) publishModal.style.display = 'flex';
-                      if (publishLink) { publishLink.style.display = 'none'; publishLink.textContent = ''; }
+                      if (publishLink) { publishLink.style.display = 'none'; publishLink.style.color = ''; publishLink.textContent = ''; }
                     } else if (message.action === 'publish') {
+                      const publishBtn = document.getElementById('btn-publish');
+                      if (publishBtn) { publishBtn.disabled = false; publishBtn.textContent = 'Push and open pull request'; }
                       const link = document.getElementById('publish-link');
                       const url = message.url || 'Pushed';
                       if (link) {
                         link.style.display = 'block';
+                        link.style.color = '';
                         link.textContent = '';
                         if (url.indexOf('https://') === 0 || url.indexOf('http://') === 0) {
                           const anchor = document.createElement('a');
@@ -2964,10 +2973,26 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                         } else {
                           link.textContent = url;
                         }
+                        if (message.warning) {
+                          const note = document.createElement('div');
+                          note.style.cssText = 'margin-top:6px;font-size:11px;color:#fbbf24;';
+                          note.textContent = message.warning;
+                          link.appendChild(note);
+                        }
                       }
-                      showToast('success', 'Pushed');
+                      showToast('success', message.warning ? 'Branch pushed (open PR via link)' : 'Pushed');
                     }
                   } else {
+                    if (message.action === 'publish') {
+                      const publishBtn = document.getElementById('btn-publish');
+                      if (publishBtn) { publishBtn.disabled = false; publishBtn.textContent = 'Push and open pull request'; }
+                      const link = document.getElementById('publish-link');
+                      if (link) {
+                        link.style.display = 'block';
+                        link.style.color = '#f87171';
+                        link.textContent = message.error || 'Failed to publish branch.';
+                      }
+                    }
                     console.error('[Glide] Git error:', message.error);
                     showToast('error', 'Git error: ' + message.error);
                   }
@@ -9063,7 +9088,12 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             document.getElementById('publish-modal').style.display = 'none';
           });
           document.getElementById('btn-publish').addEventListener('click', () => {
+            const publishBtn = document.getElementById('btn-publish');
+            if (publishBtn && publishBtn.disabled) return;
             if (socket && socket.readyState === WebSocket.OPEN) {
+              if (publishBtn) { publishBtn.disabled = true; publishBtn.textContent = 'Pushing…'; }
+              const link = document.getElementById('publish-link');
+              if (link) { link.style.display = 'none'; link.style.color = ''; link.textContent = ''; }
               socket.send(JSON.stringify({ type: 'git-branch-publish' }));
               showToast('info', 'Pushing branch...');
             }

@@ -852,3 +852,17 @@ describe('text edits', () => {
     expect(template('index.html', '<p>\n  Hello\n</p>\n', 1, 1, 'Bye')).toBe('<p>\n  Bye\n</p>\n');
   });
 });
+
+describe('branch publish dialog regressions', () => {
+  test('finalize keeps the checked-out branch label and publish disables while in flight and reports errors in the modal', () => {
+    const html = getEditorHTML();
+    const finalizeBlock = html.slice(html.indexOf("message.action === 'finalize'"), html.indexOf("message.action === 'publish'"));
+    expect(finalizeBlock).not.toContain('activeBranch = null');
+    expect(finalizeBlock).not.toContain("nameLabel.textContent = 'main'");
+    expect(finalizeBlock).toContain('publish-branch-label');
+    expect(html).toContain("if (publishBtn && publishBtn.disabled) return;");
+    expect(html).toContain("publishBtn.disabled = true; publishBtn.textContent = 'Pushing…'");
+    expect(html).toContain("if (message.action === 'publish') {");
+    expect(html).toContain("link.textContent = message.error || 'Failed to publish branch.'");
+  });
+});
