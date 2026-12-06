@@ -101,6 +101,23 @@ The figures in the README and in this guide live in [`.github/assets/docs/`](.gi
 - **Fonts travel with the file.** Each SVG embeds a Latin-1 subset of its fonts, so you can change its text in a text editor.
 - **Screenshots** come from the real editor, 1920 px wide, with the same rounded corners as the figures.
 
+### Doc versions
+
+A maintained doc has one line near the top saying which Glide release it was last checked against:
+
+```markdown
+> Doc version: Glide X.Y.Z · Checked YYYY-MM-DD · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+```
+
+- **Reading.** If the line names an older release than the one you use, the doc may be behind. Open a
+  [doc update issue](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml) so it gets a follow-up.
+- **Writing.** After you check a doc against the current code, set its line to the version in
+  `package.json` and today's date. Don't move the line forward without checking the doc.
+- **Checking.** `npm run docs:check` lists versioned docs that are behind the current major or minor
+  version, and maintained docs that have no line yet. The maintained list is in
+  `scripts/check-doc-versions.mjs`. `npm run verify:release` runs it last. It reports and never
+  fails the release; add `--strict` to make it fail.
+
 ## Releases (maintainers)
 
 `.github/workflows/publish.yml` runs when a GitHub Release is published or when the workflow is started by hand. A tag push alone does not start it. The workflow gates both registry publish jobs on `npm run verify:release`.
