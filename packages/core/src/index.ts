@@ -27,5 +27,15 @@ export type { ResolveComponentOptions } from './resolve.js';
 export { trustedWindowMessage, trustedArtboard, artboardMessageAction } from './window-messages.js';
 export { createFrameQueries } from './frame-queries.js';
 export { SCREENSHOT_LONG_SIDE, fitScreenshot, exportMarkup, drawExport } from './screenshot.js';
+export {
+  SVG_INLINE_LIMIT_BYTES,
+  wrapGlideClipboardHtml,
+  extractGlideClipboardToken,
+  classifyClipboardPayload,
+  sanitizeClipboardMarkup,
+  plainTextToJsx,
+  type ClipboardInput,
+  type ClipboardClassification,
+} from './clipboard.js';
 export { glideBridge } from './bridge-script.js';
 export { buildBridgeScript } from './bridge.js';

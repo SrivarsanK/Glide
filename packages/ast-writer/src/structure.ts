@@ -37,8 +37,10 @@ export interface StructuralChange {
   anchors?: string;
   /** The component name an `extract` change creates. */
   name?: string;
-  /** One JSX element an `insert-markup` change adds to the target (an agent's markup). */
+  /** One JSX element (or JSX fragment of elements) an `insert-markup` change adds to the target. */
   markup?: string;
+  /** Where `insert-markup` puts the markup relative to the target: inside (default) or after it as siblings. */
+  placement?: 'inside' | 'after';
   /** A page link writes the cross-document rule when this is `dissolve`. */
   pageTransition?: 'dissolve' | 'none';
 }
@@ -47,8 +49,23 @@ export const structuralKinds = new Set(['delete', 'duplicate', 'paste', 'insert'
 
 export const RETAG_TARGETS = new Set(['div', 'section', 'header', 'footer', 'nav', 'main', 'article', 'aside', 'ul', 'ol', 'li', 'a', 'button',
   'p', 'span', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'label', 'figure', 'figcaption']);
-// What an agent's inserted markup may contain: the retag tags plus content elements.
-const INSERT_TAGS = new Set([...RETAG_TARGETS, 'img', 'strong', 'em', 'small', 'b', 'i', 'br', 'hr', 'blockquote', 'pre', 'code']);
+const SVG_INSERT_TAGS = new Set([
+  'svg', 'g', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'ellipse',
+  'defs', 'linearGradient', 'radialGradient', 'stop', 'clipPath', 'mask', 'title', 'desc',
+]);
+const SVG_MARKUP_ATTRS = new Set([
+  'viewBox', 'xmlns', 'width', 'height', 'fill', 'fillRule', 'fillOpacity',
+  'stroke', 'strokeWidth', 'strokeLinecap', 'strokeLinejoin', 'strokeDasharray',
+  'strokeDashoffset', 'strokeMiterlimit', 'strokeOpacity', 'opacity',
+  'cx', 'cy', 'r', 'rx', 'ry', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'points', 'd',
+  'transform', 'preserveAspectRatio', 'offset', 'stopColor', 'stopOpacity',
+  'gradientUnits', 'gradientTransform', 'clipRule', 'clipPath', 'mask', 'vectorEffect',
+]);
+const SVG_PATH_D_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9.,+\-\sEe]+$/;
+const SVG_TRANSFORM_RE = /^(?:\s*(?:translate|scale|rotate|skewX|skewY|matrix)\s*\(\s*[0-9.,+\-\sEe]+\s*\)\s*)+$/;
+const LOCAL_URL_REF_RE = /^url\(\s*#[A-Za-z][\w-]*\s*\)$/;
+// What inserted markup may contain: HTML content elements plus safe SVG elements.
+const INSERT_TAGS = new Set([...RETAG_TARGETS, 'img', 'strong', 'em', 'small', 'b', 'i', 'br', 'hr', 'blockquote', 'pre', 'code', ...SVG_INSERT_TAGS]);
 // Flow content a paragraph cannot hold (it takes phrasing content only).
 const BLOCK_TAGS = new Set(['div', 'section', 'header', 'footer', 'nav', 'main', 'article', 'aside', 'ul', 'ol', 'li', 'p',
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'figure', 'figcaption', 'form', 'table', 'pre', 'blockquote', 'dl', 'dt', 'dd',
@@ -416,11 +433,23 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     else if (blank(kids[at - 1])) kids.splice(at, 0, child, t.jsxText((separator as t.JSXText).value));
     else kids.splice(at, 0, t.jsxText((separator as t.JSXText).value), child);
   }
-  /** An agent's markup, held to what the editor writes itself: HTML elements and literal, allowlisted attributes; no logic. */
-  function agentMarkup(markup: unknown): t.JSXElement {
+  /** Inserted markup, held to what the editor writes itself: static HTML/SVG elements and literal, allowlisted attributes; no logic. */
+  function agentMarkup(markup: unknown): t.JSXElement[] {
     let node: t.Node | null = null;
     try { node = parseExpression(String(markup ?? ''), { plugins: ['jsx', 'typescript'] }); } catch { /* reported below */ }
-    if (!t.isJSXElement(node)) throw new Error('INVALID_OPERATION: markup is one JSX element, like <section className="p-8"><h2>Pricing</h2></section>.');
+    let elements: t.JSXElement[] = [];
+    if (t.isJSXElement(node)) {
+      elements = [node];
+    } else if (t.isJSXFragment(node)) {
+      for (const child of node.children) {
+        if (t.isJSXText(child) && !child.value.trim()) continue;
+        if (!t.isJSXElement(child)) {
+          throw new Error('UNSUPPORTED_OPERATION: Markup is static; write expressions and logic in source.');
+        }
+        elements.push(child);
+      }
+    }
+    if (!elements.length) throw new Error('INVALID_OPERATION: markup is one JSX element, like <section className="p-8"><h2>Pricing</h2></section>.');
     const ids = new Set<string>();
     // Ids written as id="x" or id={"x"}; anything computed is left alone, not evaluated.
     t.traverseFast(ast, item => {
@@ -431,47 +460,76 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     const staticStyle = (value: t.Node | null | undefined) => t.isJSXExpressionContainer(value) && t.isObjectExpression(value.expression)
       && value.expression.properties.every(item => t.isObjectProperty(item) && !item.computed && (t.isIdentifier(item.key) || t.isStringLiteral(item.key))
         && (t.isStringLiteral(item.value) || t.isNumericLiteral(item.value)));
-    t.traverseFast(node, item => {
-      if (t.isJSXSpreadAttribute(item) || t.isJSXSpreadChild(item)) throw new Error('UNSUPPORTED_OPERATION: Markup is static; spreads stay in source.');
-      // React throws on children of an empty element.
-      if (t.isJSXElement(item) && t.isJSXIdentifier(item.openingElement.name) && ['img', 'br', 'hr'].includes(item.openingElement.name.name)
-        && item.children.length) {
-        throw new Error(`INVALID_OPERATION: <${item.openingElement.name.name}> cannot have children; write it as <${item.openingElement.name.name} />.`);
-      }
-      if ((t.isJSXElement(item) || t.isJSXFragment(item)) && item.children.some(child => t.isJSXExpressionContainer(child)
-        && !t.isJSXEmptyExpression(child.expression) && !t.isStringLiteral(child.expression))) {
-        throw new Error('UNSUPPORTED_OPERATION: Markup is static; write expressions and logic in source.');
-      }
-      if (t.isJSXOpeningElement(item)) {
-        if (!t.isJSXIdentifier(item.name) || !INSERT_TAGS.has(item.name.name)) {
-          throw new Error(`UNSUPPORTED_OPERATION: <${t.isJSXIdentifier(item.name) ? item.name.name : 'this element'}> is not an element Glide inserts. Use HTML such as section, div, h2, p, a or img; add components in source.`);
+    const stringAttr = (value: t.Node | null | undefined): string | null => {
+      if (t.isStringLiteral(value)) return value.value;
+      if (t.isJSXExpressionContainer(value) && t.isStringLiteral(value.expression)) return value.expression.value;
+      return null;
+    };
+    const validateElement = (rootElement: t.JSXElement) => {
+      t.traverseFast(rootElement, item => {
+        if (t.isJSXSpreadAttribute(item) || t.isJSXSpreadChild(item)) throw new Error('UNSUPPORTED_OPERATION: Markup is static; spreads stay in source.');
+        // React throws on children of an empty element.
+        if (t.isJSXElement(item) && t.isJSXIdentifier(item.openingElement.name) && ['img', 'br', 'hr'].includes(item.openingElement.name.name)
+          && item.children.length) {
+          throw new Error(`INVALID_OPERATION: <${item.openingElement.name.name}> cannot have children; write it as <${item.openingElement.name.name} />.`);
         }
-        // JSX keeps a repeated attribute, and TypeScript and React reject it.
-        const names = item.attributes.flatMap(a => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) ? [a.name.name.toLowerCase()] : []);
-        const repeated = names.find((key, i) => names.indexOf(key) !== i);
-        if (repeated) throw new Error(`INVALID_OPERATION: <${item.name.name}> sets ${repeated} twice.`);
-        // A new tab must not get a handle on this page.
-        const named = (key: string) => item.attributes.find((a): a is t.JSXAttribute => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name: key }));
-        const tab = named('target'), rel = named('rel');
-        if (tab && t.isStringLiteral(tab.value) && tab.value.value === '_blank') {
-          const tokens = new Set([...(rel && t.isStringLiteral(rel.value) ? rel.value.value.split(/\s+/).filter(Boolean) : []), 'noopener', 'noreferrer']);
-          if (rel) rel.value = t.stringLiteral([...tokens].join(' ')); else item.attributes.push(t.jsxAttribute(t.jsxIdentifier('rel'), t.stringLiteral([...tokens].join(' '))));
+        if ((t.isJSXElement(item) || t.isJSXFragment(item)) && item.children.some(child => t.isJSXExpressionContainer(child)
+          && !t.isJSXEmptyExpression(child.expression) && !t.isStringLiteral(child.expression))) {
+          throw new Error('UNSUPPORTED_OPERATION: Markup is static; write expressions and logic in source.');
         }
-      }
-      if (t.isJSXAttribute(item)) {
-        const name = t.isJSXIdentifier(item.name) ? item.name.name : '';
-        if (name !== 'className' && name !== 'style' && !isEditableAttribute(name)) throw new Error(`UNSUPPORTED_OPERATION: ${name || 'This attribute'} is not an attribute Glide writes. Add it in source.`);
-        if (name === 'style' ? !staticStyle(item.value) : !(item.value === null || t.isStringLiteral(item.value))) {
-          throw new Error(`UNSUPPORTED_OPERATION: ${name} must be literal text${name === 'style' ? ' (style is an object of literal values)' : ''}; write expressions in source.`);
+        if (t.isJSXOpeningElement(item)) {
+          if (!t.isJSXIdentifier(item.name) || !INSERT_TAGS.has(item.name.name)) {
+            throw new Error(`UNSUPPORTED_OPERATION: <${t.isJSXIdentifier(item.name) ? item.name.name : 'this element'}> is not an element Glide inserts. Use HTML such as section, div, h2, p, a or img; add components in source.`);
+          }
+          // JSX keeps a repeated attribute, and TypeScript and React reject it.
+          const names = item.attributes.flatMap(a => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) ? [a.name.name.toLowerCase()] : []);
+          const repeated = names.find((key, i) => names.indexOf(key) !== i);
+          if (repeated) throw new Error(`INVALID_OPERATION: <${item.name.name}> sets ${repeated} twice.`);
+          // A new tab must not get a handle on this page.
+          const named = (key: string) => item.attributes.find((a): a is t.JSXAttribute => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name: key }));
+          const tab = named('target'), rel = named('rel');
+          const tabVal = stringAttr(tab?.value);
+          if (tabVal === '_blank') {
+            const relVal = stringAttr(rel?.value) ?? '';
+            const tokens = new Set([...relVal.split(/\s+/).filter(Boolean), 'noopener', 'noreferrer']);
+            if (rel) rel.value = t.stringLiteral([...tokens].join(' '));
+            else item.attributes.push(t.jsxAttribute(t.jsxIdentifier('rel'), t.stringLiteral([...tokens].join(' '))));
+          }
         }
-        if (t.isStringLiteral(item.value) && name !== 'className') checkAttributeValue(name, item.value.value);
-        if (name === 'id' && t.isStringLiteral(item.value)) {
-          if (ids.has(item.value.value)) throw new Error(`INVALID_PROP: The id "${item.value.value}" is already used in this file.`);
-          ids.add(item.value.value);
+        if (t.isJSXAttribute(item)) {
+          const name = t.isJSXIdentifier(item.name) ? item.name.name : '';
+          const allowed = name === 'className' || name === 'style' || name === 'htmlFor' || isEditableAttribute(name) || SVG_MARKUP_ATTRS.has(name);
+          if (!allowed) throw new Error(`UNSUPPORTED_OPERATION: ${name || 'This attribute'} is not an attribute Glide writes. Add it in source.`);
+          const textVal = stringAttr(item.value);
+          if (name === 'style' ? !staticStyle(item.value) : !(item.value === null || textVal !== null)) {
+            throw new Error(`UNSUPPORTED_OPERATION: ${name} must be literal text${name === 'style' ? ' (style is an object of literal values)' : ''}; write expressions in source.`);
+          }
+          if (textVal !== null && name !== 'className') {
+            if (name === 'd') {
+              if (!textVal.trim() || textVal.length > 100000 || !SVG_PATH_D_RE.test(textVal)) {
+                throw new Error('INVALID_PROP: SVG path data contains unsupported characters.');
+              }
+            } else if (name === 'xmlns') {
+              if (textVal !== 'http://www.w3.org/2000/svg') throw new Error('INVALID_PROP: Only the standard SVG namespace is allowed.');
+            } else if (name === 'transform' || name === 'gradientTransform') {
+              if (!SVG_TRANSFORM_RE.test(textVal)) throw new Error(`INVALID_PROP: Unsupported SVG ${name} value.`);
+            } else if (name === 'clipPath' || name === 'mask') {
+              if (!LOCAL_URL_REF_RE.test(textVal)) throw new Error(`INVALID_PROP: ${name} must reference a local #id.`);
+            } else if ((name === 'fill' || name === 'stroke') && /url\s*\(/i.test(textVal)) {
+              if (!LOCAL_URL_REF_RE.test(textVal)) throw new Error(`INVALID_PROP: ${name} url() must reference a local #id.`);
+            } else {
+              checkAttributeValue(name, textVal);
+            }
+          }
+          if (name === 'id' && textVal !== null) {
+            if (ids.has(textVal)) throw new Error(`INVALID_PROP: The id "${textVal}" is already used in this file.`);
+            ids.add(textVal);
+          }
         }
-      }
-    });
-    return node;
+      });
+    };
+    for (const el of elements) validateElement(el);
+    return elements;
   }
   if (change.type === 'insert') {
     const shape = drawnShape(change);
@@ -523,12 +581,23 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     return;
   }
   if (change.type === 'insert-markup') {
+    const items = agentMarkup(change.markup);
+    if (change.placement === 'after') {
+      const { parent, child } = slotOf(target);
+      const index = parent.children.indexOf(child);
+      parent.children.splice(index + 1, 0, ...items);
+      return;
+    }
     openParent(target);
     // A sibling elsewhere would quietly put the markup last instead of where it was asked for.
     if (change.siblingId && !target.children.includes(resolve(change.siblingId))) {
       throw new Error('INVALID_TARGET: The sibling must be a direct child of the element the markup goes into.');
     }
-    addChild(agentMarkup(change.markup), change.siblingId, change.position);
+    addChild(items[0], change.siblingId, change.position);
+    for (let i = 1; i < items.length; i++) {
+      const prevIndex = target.children.indexOf(items[i - 1]);
+      target.children.splice(prevIndex + 1, 0, items[i]);
+    }
     return;
   }
   if (change.type === 'paste') {
