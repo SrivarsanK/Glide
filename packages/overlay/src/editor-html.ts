@@ -4741,9 +4741,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (!ctrl && (key === 'r' || key === 'R')) { setTool('rect'); return; }
             if (!ctrl && (key === 'o' || key === 'O')) { setTool('ellipse'); return; }
             if (!ctrl && (key === 't' || key === 'T')) { setTool('text'); return; }
-            if (currentTool === 'pen' && key === 'Enter') {
+            if (typeof currentTool !== 'undefined' && currentTool === 'pen' && key === 'Enter') {
               e.preventDefault();
-              if (penPoints.length >= 2) commitPen();
+              if (typeof penPoints !== 'undefined' && penPoints.length >= 2) commitPen();
               return;
             }
             if (!ctrl && e.shiftKey && (key === 'l' || key === 'L')) { setTool('arrow'); return; }
@@ -4766,7 +4766,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
             // Escape = cancel drawing / deselect / reset tool
             if (key === 'Escape') {
-              if (currentTool === 'pen' && penPoints.length >= 2) {
+              if (typeof currentTool !== 'undefined' && currentTool === 'pen' && typeof penPoints !== 'undefined' && penPoints.length >= 2) {
                 e.preventDefault();
                 commitPen();
                 return;
