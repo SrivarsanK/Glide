@@ -15,7 +15,8 @@ export interface ThemeTokenWrite {
   value: string;
 }
 
-function check(edit: ThemeTokenWrite): string {
+/** The value a theme write may store, or an INVALID_OPERATION. */
+export function checkedThemeToken(edit: ThemeTokenWrite): string {
   if (edit.kind !== 'color' && edit.kind !== 'font') {
     throw new Error('INVALID_OPERATION: A theme token is a color or a font family.');
   }
@@ -50,7 +51,7 @@ function importsTailwind(root: Root): boolean {
 
 /** Replace or add one `--color-*` or `--font-*` declaration. */
 export function writeV4Theme(css: string, edit: ThemeTokenWrite): string {
-  const value = check(edit);
+  const value = checkedThemeToken(edit);
   const prop = edit.kind === 'color' ? `--color-${edit.name}` : `--font-${edit.name}`;
   let root: Root;
   try { root = postcss.parse(css); } catch {

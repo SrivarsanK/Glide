@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { transformJSXBatch, type JSXMutation } from '@srivarsank/ast-writer';
+import { transformJSXBatch, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
 import { ensureViewTransition, findMainStylesheet, loadTailwindTheme, writeV4Theme, type TailwindTheme } from '@srivarsank/core';
 import { parse } from '@babel/parser';
 import type { HistoryStore } from './history-manager.js';
@@ -46,6 +46,10 @@ export interface MutationOperation extends Pick<JSXMutation, 'breakpoint' | 'pse
 
 function isThemeChange(change: MutationOperation['change'] | undefined): change is ThemeChange {
   return !!change && change.type === 'theme' && 'kind' in change && (change.kind === 'color' || change.kind === 'font');
+}
+
+function isThemeConfig(file: string): boolean {
+  return /^tailwind\.config\.(js|cjs|mjs|ts|cts|mts)$/i.test(path.basename(file));
 }
 
 export interface MutationResult {
@@ -171,11 +175,12 @@ export class MutationService {
           throw new Error('INVALID_TARGET: Source coordinates are missing.');
         }
         const css = path.extname(op.filePath).toLowerCase() === '.css';
+        const config = isThemeConfig(op.filePath);
         const themeWrite = isThemeChange(op.change);
-        // A page transition's stylesheet is restored with history. A theme token is the edit a stylesheet accepts.
-        if (css && !restoration && !themeWrite) throw new Error('UNSUPPORTED_OPERATION: Glide cannot save edits to this file type yet. Edit it in source.');
-        if (themeWrite && !css) throw new Error('INVALID_TARGET: A theme token is written in a stylesheet.');
-        const file = css ? this.paths.sourceFile(op.filePath) : this.resolveFile(op.filePath);
+        // A page transition's stylesheet is restored with history. A theme token is written to the v4 stylesheet or the v3 config.
+        if ((css || config) && !restoration && !themeWrite) throw new Error('UNSUPPORTED_OPERATION: Glide cannot save edits to this file type yet. Edit it in source.');
+        if (themeWrite && !css && !config) throw new Error('INVALID_TARGET: A theme token is written in the Tailwind stylesheet or config.');
+        const file = css || config ? this.paths.sourceFile(op.filePath) : this.resolveFile(op.filePath);
         let buffer = buffers.get(file);
         if (!buffer) {
           const before = fs.readFileSync(file, 'utf8');
@@ -197,11 +202,12 @@ export class MutationService {
           continue;
         }
         const edits = operations.filter((_, index) => targets[index] === buffer);
-        if (path.extname(buffer.file).toLowerCase() === '.css') {
+        if (path.extname(buffer.file).toLowerCase() === '.css' || isThemeConfig(buffer.file)) {
           let next = buffer.before;
+          const write = isThemeConfig(buffer.file) ? writeV3Theme : writeV4Theme;
           for (const edit of edits) {
             if (!isThemeChange(edit.change)) throw new Error('INVALID_OPERATION: A change kind is required.');
-            next = writeV4Theme(next, edit.change);
+            next = write(next, edit.change);
           }
           buffer.after = next;
           continue;
@@ -258,7 +264,8 @@ export class MutationService {
         }
       }
       const check = (buffer: BufferState) => {
-        const resolved = path.extname(buffer.file).toLowerCase() === '.css' ? this.paths.sourceFile(buffer.file) : this.resolveFile(buffer.file);
+        const themeFile = path.extname(buffer.file).toLowerCase() === '.css' || isThemeConfig(buffer.file);
+        const resolved = themeFile ? this.paths.sourceFile(buffer.file) : this.resolveFile(buffer.file);
         if (resolved !== buffer.file || fs.readFileSync(buffer.file, 'utf8') !== buffer.before) {
           throw new Error('STALE_DIGEST: File changed before persistence.');
         }
