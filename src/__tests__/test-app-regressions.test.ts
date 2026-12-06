@@ -358,6 +358,48 @@ describe('editor', () => {
     expect(anchor().draft.gone).toBe(true);
   });
 
+  test('a jump past the entry that deleted a request detaches it', () => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor',
+      'historyStack', 'historyCurrentIndex', 'updateHistoryUI', ...saved]);
+    const anchor = () => vm.runInContext('({ comment: canvasComments[0], draft: draftAnchor })', context);
+    const stack = `[{ id: 'base' }, { id: 'delete' }, { id: 'other' }]`;
+    vm.runInContext(`
+      canvasComments = [{ id: 'c_5', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 5, source: 'src/App.tsx:3:40', tag: 'button', kind: 'request' }];
+      draftAnchor = { source: 'src/App.tsx:3:40', tag: 'button' };
+      fileDigests.set('src/App.tsx', 'alive');
+      applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }],
+        deletedSourceIds: ['src/App.tsx:3:40'], selectionRemaps: [] });
+      updateHistoryUI(${stack}, 1);
+    `, context);
+    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', gone: true, goneEntry: 'delete', reviveDigest: 'alive' });
+
+    vm.runInContext(`
+      updateHistoryUI(${stack}, 0);
+      applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'alive' }], selectionRemaps: [] });
+    `, context);
+    expect(anchor().comment.gone).toBeUndefined();
+    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', goneEntry: 'delete', verifiedEntry: 'base' });
+
+    vm.runInContext(`
+      updateHistoryUI(${stack}, 2);
+      applyTransactionMappings({ success: true, action: 2, changedFiles: [{ path: 'src/App.tsx', newDigest: 'shifted' }], selectionRemaps: [] });
+    `, context);
+    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
+    expect(anchor().draft).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
+
+    vm.runInContext(`
+      updateHistoryUI(${stack}, 0);
+      applyTransactionMappings({ success: true, action: 0, changedFiles: [{ path: 'src/App.tsx', newDigest: 'alive' }], selectionRemaps: [] });
+    `, context);
+    expect(anchor().comment.gone).toBeUndefined();
+    expect(anchor().comment.source).toBe('src/App.tsx:3:40');
+
+    vm.runInContext(`applyTransactionMappings({ success: true, action: 'edit', changedFiles: [{ path: 'src/App.tsx', newDigest: 'shifted' }],
+      deletedSourceIds: ['src/App.tsx:3:12'], selectionRemaps: [] })`, context);
+    expect(anchor().comment.gone).toBeUndefined();
+    expect(anchor().draft.gone).toBeUndefined();
+  });
+
   test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
       'saveComments', 'renderComments', 'pageRendered', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
