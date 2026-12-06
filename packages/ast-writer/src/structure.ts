@@ -33,6 +33,8 @@ export interface StructuralChange {
   y2?: number;
   sides?: number;
   inner?: number;
+  /** Pen points in the viewBox, `x,y` pairs separated by spaces. */
+  anchors?: string;
   /** The component name an `extract` change creates. */
   name?: string;
   /** One JSX element an `insert-markup` change adds to the target (an agent's markup). */

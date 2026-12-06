@@ -44,12 +44,27 @@ export interface DrawnShape {
   styles: Record<string, string>;
   /** JSX spellings. `viewBox` is not kebab-cased. */
   attrs?: ShapeAttrs;
-  children?: { tag: 'line' | 'polygon'; attrs: ShapeAttrs }[];
+  children?: { tag: 'line' | 'polygon' | 'path'; attrs: ShapeAttrs }[];
   /** A 1px edge has no utility, so the line's box is written as inline style. */
   inline?: boolean;
 }
 
-const SHAPES = new Set(['line', 'arrow', 'polygon', 'star']);
+const SHAPES = new Set(['line', 'arrow', 'polygon', 'star', 'path']);
+
+/** Straight pen path. `anchors` is `x,y` pairs in the viewBox. Curves stay in source. */
+export function penPath(anchors: string): string {
+  const parts = anchors.trim().split(/\s+/).filter(Boolean);
+  if (parts.length < 2 || parts.length > 128) throw new Error('INVALID_OPERATION: A pen path needs 2 to 128 points.');
+  const points = parts.map(part => {
+    const bits = part.split(',');
+    if (bits.length !== 2) throw new Error('INVALID_OPERATION: A pen point is x,y.');
+    const x = Number(bits[0]);
+    const y = Number(bits[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('INVALID_OPERATION: A pen point is x,y.');
+    return round(x) + ' ' + round(y);
+  });
+  return 'M ' + points[0] + points.slice(1).map(point => ' L ' + point).join('');
+}
 
 function finite(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
@@ -94,6 +109,7 @@ export function drawnShape(change: {
   y2?: number;
   sides?: number;
   inner?: number;
+  anchors?: string;
 }): DrawnShape | null {
   const type = change.elementType || '';
   if (!SHAPES.has(type)) return null;
@@ -111,6 +127,13 @@ export function drawnShape(change: {
   }
   checkBox(width, height, 'none');
   const w = Math.round(width), h = Math.round(height);
+  if (type === 'path') {
+    return {
+      tag: 'svg', styles: { width: `${w}px`, height: `${h}px` },
+      attrs: { viewBox: `0 0 ${w} ${h}`, width: String(w), height: String(h) },
+      children: [{ tag: 'path', attrs: { d: penPath(change.anchors || ''), fill: 'none', stroke: 'currentColor', strokeWidth: '1' } }],
+    };
+  }
   const styles = { width: `${w}px`, height: `${h}px` };
   const x1 = finite(change.x1) ?? 0;
   const y1 = finite(change.y1) ?? h / 2;

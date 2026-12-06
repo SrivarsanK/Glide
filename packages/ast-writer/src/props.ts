@@ -84,7 +84,7 @@ export function inspectJSXProps(source: string, line: number, column: number) {
 
 /** HTML attributes the editor may add, change or remove; handlers and identity attributes stay in source. */
 const ATTRIBUTES = new Set(['href', 'target', 'rel', 'id', 'type', 'title', 'alt', 'src', 'name', 'placeholder',
-  'disabled', 'popover', 'popoverTarget', 'popoverTargetAction', 'role', 'data-transition', 'data-sides', 'data-inner']);
+  'disabled', 'popover', 'popoverTarget', 'popoverTargetAction', 'role', 'data-transition', 'data-sides', 'data-inner', 'd']);
 export const isEditableAttribute = (name: string) => ATTRIBUTES.has(name) || /^aria-[a-z]+$/.test(name);
 const URL_SCHEMES: Record<string, Set<string>> = { href: new Set(['http', 'https', 'mailto', 'tel']), src: new Set(['http', 'https']) };
 
@@ -111,6 +111,11 @@ export function checkAttributeValue(name: string, value: unknown): string | true
   const scheme = value.replace(/[\x00-\x20]/g, '').match(/^([a-z][a-z0-9+.-]*):/i)?.[1].toLowerCase();
   if (URL_SCHEMES[name] && scheme && !URL_SCHEMES[name].has(scheme)) throw new Error(`INVALID_PROP: ${scheme}: links are not allowed in ${name}.`);
   if (name === 'id' && !/^[A-Za-z][\w-]*$/.test(value)) throw new Error('INVALID_PROP: An id starts with a letter and uses letters, digits, - and _.');
+  // shortcut: anchor drags rewrite M/L paths only, upgrade when a path uses curves.
+  if (name === 'd' && !/^M -?\d+(?:\.\d+)? -?\d+(?:\.\d+)?(?: L -?\d+(?:\.\d+)? -?\d+(?:\.\d+)?)+$/.test(value)) {
+    throw new Error('INVALID_PROP: A pen path is M and L commands.');
+  }
+  if (name === 'd' && value.split(' L ').length > 128) throw new Error('INVALID_PROP: A pen path is M and L commands.');
   return value;
 }
 

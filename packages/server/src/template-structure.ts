@@ -42,6 +42,7 @@ interface Change {
   y2?: number;
   sides?: number;
   inner?: number;
+  anchors?: string;
 }
 
 function parentOf(spans: TemplateSpan[], child: TemplateSpan): TemplateSpan | undefined {

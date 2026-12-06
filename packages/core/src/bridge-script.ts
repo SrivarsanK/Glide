@@ -350,6 +350,14 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       shapeInner: (el.getAttribute && el.getAttribute('data-inner')) || '',
       shapeWidth: (el.getAttribute && el.getAttribute('data-width')) || '',
       shapeHeight: (el.getAttribute && el.getAttribute('data-height')) || '',
+      pathD: (el.tagName && String(el.tagName).toLowerCase() === 'path' && el.getAttribute('d')) || '',
+      pathBox: (function () {
+        if (!el.getBBox || !el.tagName || String(el.tagName).toLowerCase() !== 'path') return '';
+        try {
+          var b = el.getBBox();
+          return b.x + ',' + b.y + ',' + b.width + ',' + b.height;
+        } catch (err) { return ''; }
+      })(),
       transform: cs.transform,
       width: cs.width, height: cs.height, position: cs.position,
       top: cs.top, left: cs.left, flex: cs.flex, flexGrow: cs.flexGrow,
@@ -694,6 +702,14 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       shapeInner: (el.getAttribute && el.getAttribute('data-inner')) || '',
       shapeWidth: (el.getAttribute && el.getAttribute('data-width')) || '',
       shapeHeight: (el.getAttribute && el.getAttribute('data-height')) || '',
+      pathD: (el.tagName && String(el.tagName).toLowerCase() === 'path' && el.getAttribute('d')) || '',
+      pathBox: (function () {
+        if (!el.getBBox || !el.tagName || String(el.tagName).toLowerCase() !== 'path') return '';
+        try {
+          var b = el.getBBox();
+          return b.x + ',' + b.y + ',' + b.width + ',' + b.height;
+        } catch (err) { return ''; }
+      })(),
       transform: cs.transform,
       width: cs.width,
       height: cs.height,

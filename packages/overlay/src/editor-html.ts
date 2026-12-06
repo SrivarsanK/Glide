@@ -1683,6 +1683,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 <div id="iframe-blocker" style="position:absolute;inset:0;z-index:9;display:none;cursor:inherit;"></div>
                 <!-- Draw preview for creation tools (Frame/Rect/Text/Ellipse) -->
                 <div id="draw-preview" style="position:absolute;z-index:11;display:none;pointer-events:none;box-sizing:border-box;"></div>
+                <svg id="pen-overlay" style="position:absolute;inset:0;z-index:12;display:none;pointer-events:none;overflow:visible;"></svg>
                 <svg id="overlay-svg" style="position:absolute;inset:0;pointer-events:none;overflow:visible;z-index:10;">
                   <defs>
                     <filter id="shadow-filter">
@@ -1807,6 +1808,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               </button>
               <button class="tool-btn" id="tool-star" data-tool="star" title="Star">
                 <i data-lucide="star" style="width: 16px; height: 16px;"></i>
+              </button>
+              <button class="tool-btn" id="tool-pen" data-tool="pen" title="Pen (P)">
+                <i data-lucide="pen-tool" style="width: 16px; height: 16px;"></i>
               </button>
               <button class="tool-btn" id="tool-comment" data-tool="comment" title="Comment (C)">
                 <i data-lucide="message-square" style="width: 16px; height: 16px;"></i>
@@ -4623,6 +4627,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               needsBlocker: true,
               toast: 'Click and drag to draw a star'
             },
+            pen: {
+              cursor: 'crosshair',
+              needsBlocker: true,
+              toast: 'Click to add points. Enter writes the path.'
+            },
             comment: {
               cursor: 'crosshair',
               needsBlocker: true,
@@ -4630,6 +4639,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
           };
           const DRAW_TOOLS = ['frame', 'rect', 'ellipse', 'text', 'line', 'arrow', 'polygon', 'star'];
+          let penPoints = [];
+          let penDrag = null;
 
           function setTool(name) {
             if (name === 'reaction') {
@@ -4638,6 +4649,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
             currentTool = name;
             syncMirrorInput();
+            if (name !== 'pen') {
+              penPoints = [];
+              const penEl = document.getElementById('pen-overlay');
+              if (penEl) { penEl.style.display = 'none'; penEl.innerHTML = ''; }
+            }
             document.querySelectorAll('.tool-btn').forEach(b => {
               b.classList.remove('active');
               b.setAttribute('aria-pressed', String(b.dataset.tool === name));
@@ -4725,8 +4741,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (!ctrl && (key === 'r' || key === 'R')) { setTool('rect'); return; }
             if (!ctrl && (key === 'o' || key === 'O')) { setTool('ellipse'); return; }
             if (!ctrl && (key === 't' || key === 'T')) { setTool('text'); return; }
+            if (currentTool === 'pen' && key === 'Enter') {
+              e.preventDefault();
+              if (penPoints.length >= 2) commitPen();
+              return;
+            }
             if (!ctrl && e.shiftKey && (key === 'l' || key === 'L')) { setTool('arrow'); return; }
             if (!ctrl && (key === 'l' || key === 'L')) { setTool('line'); return; }
+            if (!ctrl && (key === 'p' || key === 'P')) { setTool('pen'); return; }
             if (!ctrl && (key === 'c' || key === 'C')) { setTool('comment'); return; }
             if (!ctrl && (key === 'e' || key === 'E')) { toggleReactionSelector(); return; }
 
@@ -4744,6 +4766,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
             // Escape = cancel drawing / deselect / reset tool
             if (key === 'Escape') {
+              if (currentTool === 'pen' && penPoints.length >= 2) {
+                e.preventDefault();
+                commitPen();
+                return;
+              }
               if (isDrawingShape) {
                 isDrawingShape = false;
                 const dp = document.getElementById('draw-preview');
@@ -5105,6 +5132,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               e.preventDefault();
               return;
             }
+            if (currentTool === 'pen' && e.button === 0 && !interactionPreview) {
+              const point = penFramePoint(e);
+              if (!point) return;
+              penPoints.push(point);
+              showPen();
+              e.preventDefault();
+              return;
+            }
             if (DRAW_TOOLS.includes(currentTool) && !isDrawingShape) {
               handleShapeDrawStart(e);
               if (isDrawingShape) {
@@ -5119,6 +5154,20 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           });
 
           document.addEventListener('pointermove', (e) => {
+            if (penDrag) {
+              const dx = (e.clientX - penDrag.x) / zoomLevel;
+              const dy = (e.clientY - penDrag.y) / zoomLevel;
+              const box = penDrag.box;
+              const rect = penDrag.rect;
+              const point = penDrag.points[penDrag.index];
+              point.x = Math.round((penDrag.origin.x + (rect.width ? dx * box.w / rect.width : 0)) * 100) / 100;
+              point.y = Math.round((penDrag.origin.y + (rect.height ? dy * box.h / rect.height : 0)) * 100) / 100;
+              if (penDrag.handle) {
+                const at = penAnchorOverlay(point, box, rect);
+                penDrag.handle.setAttribute('cx', at.x);
+                penDrag.handle.setAttribute('cy', at.y);
+              }
+            }
             if (isDrawingShape) {
               const fw = document.getElementById('frame-wrapper');
               if (fw) {
@@ -5226,6 +5275,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           });
 
           document.addEventListener('pointerup', (e) => {
+            if (penDrag && selectedElement) {
+              const drag = penDrag;
+              penDrag = null;
+              const point = drag.points[drag.index];
+              if (point.x !== drag.origin.x || point.y !== drag.origin.y) {
+                sendEdit({ type: 'attribute', property: 'd', value: formatPen(drag.points) });
+              }
+            }
             if (isDrawingShape) {
               isDrawingShape = false;
               const previewEl = document.getElementById('draw-preview');
@@ -5362,6 +5419,121 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
           });
 
+          function penFramePoint(e) {
+            const fw = document.getElementById('frame-wrapper');
+            if (!fw) return null;
+            const r = fw.getBoundingClientRect();
+            return { x: Math.round((e.clientX - r.left) / zoomLevel), y: Math.round((e.clientY - r.top) / zoomLevel) };
+          }
+          function showPen() {
+            const el = document.getElementById('pen-overlay');
+            if (!el) return;
+            if (!penPoints.length) { el.style.display = 'none'; el.innerHTML = ''; return; }
+            const marks = penPoints.map(p => '<circle cx="' + p.x + '" cy="' + p.y + '" r="3" fill="#fbbf24"></circle>').join('');
+            const line = penPoints.length > 1
+              ? '<polyline points="' + penPoints.map(p => p.x + ',' + p.y).join(' ') + '" fill="none" stroke="#fbbf24" stroke-width="1.5"></polyline>'
+              : '';
+            el.innerHTML = line + marks;
+            el.style.display = 'block';
+          }
+          function commitPen() {
+            const points = penPoints.slice();
+            penPoints = [];
+            showPen();
+            if (points.length < 2) return;
+            let minX = points[0].x, minY = points[0].y, maxX = minX, maxY = minY;
+            for (let i = 1; i < points.length; i++) {
+              minX = Math.min(minX, points[i].x);
+              minY = Math.min(minY, points[i].y);
+              maxX = Math.max(maxX, points[i].x);
+              maxY = Math.max(maxY, points[i].y);
+            }
+            let width = maxX - minX;
+            let height = maxY - minY;
+            if (width < 1) width = 1;
+            if (height < 1) height = 1;
+            drawStart = { x: minX, y: minY };
+            dispatchShapeInsert('pen', minX, minY, width, height, true, {
+              anchors: points.map(p => (p.x - minX) + ',' + (p.y - minY)).join(' ')
+            });
+          }
+          function readPen(d) {
+            const tokens = String(d || '').trim().split(' ');
+            if (tokens.length < 5 || tokens[0] !== 'M') return null;
+            const points = [];
+            let i = 1;
+            const take = () => {
+              const x = Number(tokens[i++]);
+              const y = Number(tokens[i++]);
+              if (!isFinite(x) || !isFinite(y)) return null;
+              return { x: x, y: y };
+            };
+            const first = take();
+            if (!first) return null;
+            points.push(first);
+            while (i < tokens.length) {
+              if (tokens[i++] !== 'L') return null;
+              const next = take();
+              if (!next) return null;
+              points.push(next);
+            }
+            return points;
+          }
+          function formatPen(points) {
+            let d = 'M ' + points[0].x + ' ' + points[0].y;
+            for (let i = 1; i < points.length; i++) d += ' L ' + points[i].x + ' ' + points[i].y;
+            return d;
+          }
+          function readPenBox(text) {
+            const bits = String(text || '').split(',');
+            if (bits.length !== 4) return null;
+            const n = bits.map(Number);
+            if (n.some(v => !isFinite(v))) return null;
+            return { x: n[0], y: n[1], w: n[2], h: n[3] };
+          }
+          function penAnchorOverlay(point, box, rect) {
+            const rx = rect.x !== undefined ? rect.x : (rect.left || 0);
+            const ry = rect.y !== undefined ? rect.y : (rect.top || 0);
+            const rw = rect.width || 0;
+            const rh = rect.height || 0;
+            return {
+              x: box.w === 0 || rw === 0 ? rx + rw / 2 : rx + (point.x - box.x) / box.w * rw,
+              y: box.h === 0 || rh === 0 ? ry + rh / 2 : ry + (point.y - box.y) / box.h * rh
+            };
+          }
+          function drawPenAnchors(rect) {
+            if (penDrag || !selectedComputedStyles || !selectedElement) return;
+            const points = readPen(selectedComputedStyles.pathD);
+            const box = readPenBox(selectedComputedStyles.pathBox);
+            if (!points || !box) return;
+            const group = document.getElementById('selection-group') || createSelectionGroup();
+            points.forEach((p, index) => {
+              const at = penAnchorOverlay(p, box, rect);
+              const h = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+              h.setAttribute('cx', at.x);
+              h.setAttribute('cy', at.y);
+              h.setAttribute('r', '4');
+              h.setAttribute('fill', '#fbbf24');
+              h.setAttribute('stroke', '#0b0e14');
+              h.style.pointerEvents = 'auto';
+              h.addEventListener('pointerdown', (e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                penDrag = {
+                  index: index,
+                  points: points.map(q => ({ x: q.x, y: q.y })),
+                  origin: { x: p.x, y: p.y },
+                  box: box,
+                  rect: { x: rect.x !== undefined ? rect.x : rect.left, y: rect.y !== undefined ? rect.y : rect.top, width: rect.width, height: rect.height },
+                  x: e.clientX,
+                  y: e.clientY,
+                  handle: h
+                };
+              });
+              group.appendChild(h);
+            });
+          }
+
           function handleFinishShapeDraw(e) {
             const fw = document.getElementById('frame-wrapper');
             if (!fw) return;
@@ -5482,7 +5654,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               line: 'line',
               arrow: 'arrow',
               polygon: 'polygon',
-              star: 'star'
+              star: 'star',
+              pen: 'path'
             };
             const elementType = elemTypeMap[tool] || 'rectangle';
 
@@ -5862,6 +6035,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (selectedRects.length === 1) {
                 if (selectedRects[0]) {
                   drawSelectionBox(selectedRects[0], false, selectionLabel());
+                  drawPenAnchors(selectedRects[0]);
                   if (altPressed && hoveredRect && hoveredElement && !isSourceSelected(hoveredElement.source, selectedSources)) {
                     drawDistanceIndicators(selectedRects[0], hoveredRect);
                   }

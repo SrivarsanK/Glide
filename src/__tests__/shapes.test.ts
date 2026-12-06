@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { transformJSXBatch } from '../../packages/ast-writer/src/writer.js';
-import { glideBridge, polygonPoints, defaultTailwindTheme } from '../../packages/core/src/index.js';
+import { glideBridge, penPath, polygonPoints, defaultTailwindTheme } from '../../packages/core/src/index.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { transformTemplateBatch } from '../../packages/server/src/template-mutations.js';
 
@@ -107,14 +107,42 @@ test('templates keep viewBox and stroke-width, and redraw a polygon in one edit'
   expect(() => transformTemplateBatch('index.html', page, [{ ...at(page, '<main'), change: { type: 'insert', elementType: 'line', detached: true } as any }], theme)).toThrow(/pasteboard/);
 });
 
-test('the editor offers the four tools and the page reports the shape fields', () => {
+test('a pen writes one straight path and one anchor edit replaces d', () => {
+  const d = penPath('0,0 40,10.2 10,20');
+  expect(d).toBe('M 0 0 L 40 10.2 L 10 20');
+  const pen = insert({ elementType: 'path', width: 40, height: 20, anchors: '0,0 40,10 10,20' });
+  expect(pen).toContain('viewBox="0 0 40 20"');
+  expect(pen).toContain('d="M 0 0 L 40 10 L 10 20"');
+  expect(pen).toContain('fill="none"');
+  expect(pen).toContain('strokeWidth="1"');
+  const moved = attr(pen, '<path', 'd', 'M 0 0 L 30 10 L 10 20');
+  expect(moved).toContain('d="M 0 0 L 30 10 L 10 20"');
+  expect(moved.match(/ d="/g)).toHaveLength(1);
+  expect(() => attr(pen, '<path', 'd', 'M 0 0 C 1 1 2 2 3 3')).toThrow(/M and L/);
+  expect(() => insert({ elementType: 'path', width: 40, height: 20, anchors: '0,0' })).toThrow(/2 to 128/);
+  const page = '<main>\n</main>\n';
+  const htmlPen = transformTemplateBatch('index.html', page, [{ ...at(page, '<main'), change: { type: 'insert', elementType: 'path', width: 40, height: 20, anchors: '0,0 40,10 10,20' } as any }], theme).code;
+  expect(htmlPen).toContain('viewBox="0 0 40 20"');
+  expect(htmlPen).toContain('stroke-width="1"');
+  expect(htmlPen).not.toContain('strokeWidth');
+  const edited = transformTemplateBatch('index.html', htmlPen, [{ ...at(htmlPen, '<path'), change: { type: 'attribute', property: 'd', value: 'M 1 2 L 3 4' } as any }], theme).code;
+  expect(edited).toContain('d="M 1 2 L 3 4"');
+});
+
+test('the editor offers the shape tools and the page reports the shape fields', () => {
   const html = getEditorHTML();
   expect(html).toContain('data-tool="line"');
   expect(html).toContain('data-tool="arrow"');
   expect(html).toContain('data-tool="polygon"');
   expect(html).toContain('data-tool="star"');
+  expect(html).toContain('data-tool="pen"');
   expect(html).toContain("property: 'data-sides'");
+  expect(html).toContain("property: 'd'");
   expect(html.indexOf("setTool('arrow')")).toBeLessThan(html.indexOf("setTool('line')"));
+  expect(html.indexOf("setTool('line')")).toBeLessThan(html.indexOf("setTool('pen')"));
+  const script = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
+  expect(() => new Function(script)).not.toThrow();
   expect(glideBridge.toString()).toContain('shapeSides');
   expect(glideBridge.toString()).toContain('data-inner');
+  expect(glideBridge.toString()).toContain('pathD');
 });
