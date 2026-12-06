@@ -430,6 +430,7 @@ test('W/H mode reads authored inlineStyle and Tailwind classes instead of snappi
     function setFillMode() {}
     function rgbToHex(v) { return v || '#000000'; }
     function rotationFromTransform() { return 0; }
+    function renderEffects() {}
     ${fn('parsePixels')}
     ${fn('populatePropsFromComputed')}
     populatePropsFromComputed({ width: '240px', height: '40px', inlineStyle: 'width: fit-content; height: 100%;' }, { x: 0, y: 0, width: 240, height: 40 });

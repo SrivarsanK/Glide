@@ -876,6 +876,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           /* Shadow rows */
           .shadow-row {
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
             gap: 4px;
             padding: 6px 0;
@@ -2382,8 +2383,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 <div class="props-section-title" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
                   <span>Effects</span>
                   <div style="display: flex; gap: 6px; color: var(--text-secondary);">
-                    <button type="button" id="btn-add-effect" title="Add Shadow" style="background:none;border:none;padding:2px;color:inherit;cursor:pointer;display:inline-flex;align-items:center;"><i data-lucide="plus" style="width: 12px; height: 12px;"></i></button>
-                    <button type="button" id="btn-remove-effect" title="Remove Shadow" style="background:none;border:none;padding:2px;color:inherit;cursor:pointer;display:inline-flex;align-items:center;"><i data-lucide="minus" style="width: 12px; height: 12px;"></i></button>
+                    <button type="button" id="btn-add-effect" title="Add effect" style="background:none;border:none;padding:2px;color:inherit;cursor:pointer;display:inline-flex;align-items:center;"><i data-lucide="plus" style="width: 12px; height: 12px;"></i></button>
+                    <button type="button" id="btn-remove-effect" title="Remove effect" style="background:none;border:none;padding:2px;color:inherit;cursor:pointer;display:inline-flex;align-items:center;"><i data-lucide="minus" style="width: 12px; height: 12px;"></i></button>
                   </div>
                 </div>
                 <div id="shadows-list"></div>
@@ -2558,7 +2559,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           let isPanning = false, panStart = {x:0,y:0};
           let lockedIds = new Set();
           let hiddenIds = new Set();
-          let shadowCount = 0;
+
           let gradType = 'linear';
            let isResizing = false;
           let isDragging = false;
@@ -7793,6 +7794,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               iconVisibility.setAttribute('data-lucide', isHidden ? 'eye-off' : 'eye');
               if (typeof lucide !== 'undefined') lucide.createIcons();
             }
+
+            renderEffects(styles || {});
+            const strokePos = document.getElementById('prop-stroke-position');
+            if (strokePos && document.activeElement !== strokePos) {
+              const outside = styles.outlineStyle && styles.outlineStyle !== 'none' && styles.outlineWidth && styles.outlineWidth !== '0px';
+              strokePos.value = outside ? 'outside' : 'inside';
+              if (strokePos.dataset) strokePos.dataset.prev = strokePos.value;
+            }
           }
 
           function setActiveBtn(ids, activeId) {
@@ -7864,7 +7873,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             openColorPopup(e.currentTarget, { swatchId:'color-swatch-grad-end', styleProp:null, hexInputId:'prop-grad-end-hex', isGradient:true, isGradEnd:true });
           });
           document.getElementById('color-swatch-border').addEventListener('click', (e) => {
-            openColorPopup(e.currentTarget, { swatchId:'color-swatch-border', styleProp:'borderColor', hexInputId:'prop-border-color', isGradient:false, isGradEnd:false });
+            openColorPopup(e.currentTarget, { swatchId:'color-swatch-border', styleProp:'borderColor', hexInputId:'prop-border-color', isGradient:false, isGradEnd:false, onSelect: applyBorderColor });
           });
 
           const btnAddFill = document.getElementById('btn-add-fill');
@@ -7959,6 +7968,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 return;
               }
               if (!selectedElement) return;
+              if (hexId === 'prop-border-color') { applyBorderColor(hex); return; }
               if (isGradient) {
                 const startHex = isGradEnd ? document.getElementById('prop-grad-start-hex')?.value : hex;
                 const endHex   = isGradEnd ? hex : document.getElementById('prop-grad-end-hex')?.value;
@@ -8124,7 +8134,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             'prop-letter-spacing': 'letterSpacing',
             'prop-gap': 'gap',
             'prop-row-gap': 'rowGap',
-            'prop-border-width': 'borderWidth',
             'prop-br-tl': 'borderTopLeftRadius',
             'prop-br-tr': 'borderTopRightRadius',
             'prop-br-br': 'borderBottomRightRadius',
@@ -8174,7 +8183,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // Rotation
           const elRotation = document.getElementById('prop-rotation');
           if (elRotation) {
-            elRotation.addEventListener('change', (e) => { sendEdit({type:'class',property:'transform',value:'rotate('+e.target.value+'deg)'}); });
+            elRotation.addEventListener('change', (e) => { sendEdit({type:'class',property:'rotate',value:(e.target.value || '0')+'deg'}); });
             elRotation.addEventListener('keydown', (e) => {
               if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
                 if (e.shiftKey) {
@@ -8194,9 +8203,66 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             });
           }
 
+          function strokePosition() {
+            const el = document.getElementById('prop-stroke-position');
+            return el ? el.value : 'inside';
+          }
+
+          function refuseCenterStroke() {
+            const el = document.getElementById('prop-stroke-position');
+            if (!el || el.value !== 'center') return false;
+            el.value = (el.dataset && el.dataset.prev) || 'inside';
+            showToast('info', 'A center stroke has no CSS equivalent.');
+            return true;
+          }
+
+          function applyOutsideStroke() {
+            if (!selectedElement) return;
+            const widthEl = document.getElementById('prop-border-width');
+            const styleEl = document.getElementById('prop-border-style');
+            const colorEl = document.getElementById('prop-border-color');
+            const width = widthEl && widthEl.value !== '' ? widthEl.value : '1';
+            const px = formatCssLength(width, false);
+            const style = styleEl && styleEl.value && styleEl.value !== 'none' ? styleEl.value : 'solid';
+            const color = colorEl && colorEl.value ? colorEl.value : '#000000';
+            sendMultiClassChange(selectedElement.source, { outline: px + ' ' + style + ' ' + color, borderWidth: '', borderStyle: '' });
+          }
+
+          function applyBorderColor(hex) {
+            if (!selectedElement || refuseCenterStroke()) return;
+            if (strokePosition() === 'outside') { applyOutsideStroke(); return; }
+            sendStylePropsChange(selectedElement.source, { borderColor: hex });
+          }
+
+          const elBorderWidth = document.getElementById('prop-border-width');
+          if (elBorderWidth) elBorderWidth.addEventListener('change', () => {
+            if (!selectedElement || refuseCenterStroke()) return;
+            if (strokePosition() === 'outside') { applyOutsideStroke(); return; }
+            sendEdit({ type: 'class', property: 'borderWidth', value: formatCssLength(elBorderWidth.value, false) });
+          });
+
           // Border style
           const elBorderStyle = document.getElementById('prop-border-style');
-          if (elBorderStyle) elBorderStyle.addEventListener('change', (e) => { sendEdit({type:'class',property:'borderStyle',value:e.target.value}); });
+          if (elBorderStyle) elBorderStyle.addEventListener('change', () => {
+            if (!selectedElement || refuseCenterStroke()) return;
+            if (strokePosition() === 'outside') { applyOutsideStroke(); return; }
+            sendEdit({ type: 'class', property: 'borderStyle', value: elBorderStyle.value });
+          });
+
+          const elStrokePosition = document.getElementById('prop-stroke-position');
+          if (elStrokePosition) elStrokePosition.addEventListener('change', () => {
+            if (!selectedElement || refuseCenterStroke()) return;
+            if (elStrokePosition.dataset) elStrokePosition.dataset.prev = elStrokePosition.value;
+            if (elStrokePosition.value === 'outside') { applyOutsideStroke(); return; }
+            const width = document.getElementById('prop-border-width');
+            const color = document.getElementById('prop-border-color');
+            sendMultiClassChange(selectedElement.source, {
+              outline: '',
+              borderWidth: formatCssLength(width ? width.value : '', false),
+              borderStyle: elBorderStyle ? elBorderStyle.value : 'solid',
+              borderColor: color && color.value ? color.value : '#000000'
+            });
+          });
           // (border colour is handled by the custom popup + hex input above)
 
           // ─── Custom Colour Picker Popup JS ────────────────────────────────────
@@ -8404,75 +8470,157 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }, true);
           })();
 
-          // Shadow management
+          // Effects: one write when a field commits. Number fields listen to change, not input.
           function applyShadowsToElement() {
             if (!selectedElement) return;
             const list = document.getElementById('shadows-list');
             if (!list) return;
-            const rows = Array.from(list.querySelectorAll('.shadow-row'));
-            const parts = rows.map(row => {
-              const inputs = row.querySelectorAll('input[type="number"]');
-              const x = (inputs[0] && inputs[0].value !== '' ? inputs[0].value : '0') + 'px';
-              const y = (inputs[1] && inputs[1].value !== '' ? inputs[1].value : '4') + 'px';
-              const blur = (inputs[2] && inputs[2].value !== '' ? inputs[2].value : '12') + 'px';
-              const spread = (inputs[3] && inputs[3].value !== '' ? inputs[3].value : '0') + 'px';
+            const shadows = [];
+            const blurs = [];
+            const backs = [];
+            list.querySelectorAll('.shadow-row').forEach(row => {
+              const typeEl = row.querySelector('.effect-type');
+              const type = typeEl ? typeEl.value : 'drop';
+              if (type === 'blur' || type === 'backdrop') {
+                const input = row.querySelector('.effect-blur-px');
+                const px = input && input.value !== '' ? input.value : '0';
+                (type === 'blur' ? blurs : backs).push('blur(' + px + 'px)');
+                return;
+              }
+              const inputs = row.querySelectorAll('[data-effect="shadow"]');
+              const num = (index, fallback) => (inputs[index] && inputs[index].value !== '' ? inputs[index].value : fallback) + 'px';
               const color = row.dataset.shadowColor || '#000000';
-              return x + ' ' + y + ' ' + blur + ' ' + spread + ' ' + color;
+              const body = num(0, '0') + ' ' + num(1, '4') + ' ' + num(2, '12') + ' ' + num(3, '0') + ' ' + color;
+              shadows.push(type === 'inner' ? 'inset ' + body : body);
             });
-            sendStylePropsChange(selectedElement.source, { boxShadow: parts.length ? parts.join(', ') : 'none' });
+            const styles = {};
+            if (shadows.length || list.dataset.hadShadow === '1') styles.boxShadow = shadows.length ? shadows.join(', ') : 'none';
+            if (blurs.length || list.dataset.hadBlur === '1') styles.filter = blurs.length ? blurs.join(' ') : 'none';
+            if (backs.length || list.dataset.hadBackdrop === '1') styles.backdropFilter = backs.length ? backs.join(' ') : 'none';
+            if (Object.keys(styles).length) sendMultiClassChange(selectedElement.source, styles);
+          }
+
+          function wireEffectRow(row) {
+            const typeSelect = row.querySelector('.effect-type');
+            const showForType = () => {
+              const blurOnly = typeSelect && (typeSelect.value === 'blur' || typeSelect.value === 'backdrop');
+              row.querySelectorAll('[data-effect="shadow"]').forEach(el => { el.style.display = blurOnly ? 'none' : ''; });
+              row.querySelectorAll('[data-effect="blur"]').forEach(el => { el.style.display = blurOnly ? '' : 'none'; });
+            };
+            showForType();
+            if (typeSelect) typeSelect.addEventListener('change', () => { showForType(); applyShadowsToElement(); });
+            row.querySelectorAll('input[type="number"]').forEach(inp => {
+              inp.addEventListener('change', applyShadowsToElement);
+            });
+            const swatch = row.querySelector('.shadow-swatch');
+            if (swatch) {
+              swatch.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                openColorPopup(ev.currentTarget, {
+                  swatchEl: swatch,
+                  styleProp: null,
+                  hexInputId: null,
+                  isGradient: false,
+                  isGradEnd: false,
+                  onSelect: (hex) => {
+                    row.dataset.shadowColor = hex;
+                    swatch.style.background = hex;
+                    applyShadowsToElement();
+                  }
+                });
+              });
+            }
+            const deleteBtn = row.querySelector('button');
+            if (deleteBtn) deleteBtn.addEventListener('click', () => { row.remove(); applyShadowsToElement(); });
+          }
+
+          function appendEffectRow(effect) {
+            const list = document.getElementById('shadows-list');
+            if (!list || typeof document.createElement !== 'function') return;
+            const type = effect.type || 'drop';
+            const row = document.createElement('div');
+            row.className = 'shadow-row';
+            row.dataset.shadowColor = effect.color || '#000000';
+            const mark = (value) => value === type ? ' selected' : '';
+            const y = effect.y != null ? effect.y : 4;
+            const blur = effect.blur != null ? effect.blur : (type === 'blur' || type === 'backdrop' ? 8 : 12);
+            row.innerHTML =
+              '<select class="props-select effect-type" title="Effect" style="font-size:10px;width:108px;flex-shrink:0;">' +
+                '<option value="drop"' + mark('drop') + '>Drop shadow</option>' +
+                '<option value="inner"' + mark('inner') + '>Inner shadow</option>' +
+                '<option value="blur"' + mark('blur') + '>Layer blur</option>' +
+                '<option value="backdrop"' + mark('backdrop') + '>Background blur</option>' +
+              '</select>' +
+              '<input data-effect="shadow" type="number" class="props-input" placeholder="X" value="' + (effect.x || 0) + '" style="width:36px;" title="X offset">' +
+              '<input data-effect="shadow" type="number" class="props-input" placeholder="Y" value="' + y + '" style="width:36px;" title="Y offset">' +
+              '<input data-effect="shadow" type="number" class="props-input" placeholder="Blur" value="' + blur + '" style="width:40px;" title="Blur">' +
+              '<input data-effect="blur" type="number" class="props-input effect-blur-px" placeholder="Blur" value="' + blur + '" style="width:52px;display:none;" title="Blur radius">' +
+              '<input data-effect="shadow" type="number" class="props-input" placeholder="Spread" value="' + (effect.spread || 0) + '" style="width:44px;" title="Spread">' +
+              '<div data-effect="shadow" class="color-swatch shadow-swatch" style="width:22px;height:22px;flex-shrink:0;background:' + (effect.color || '#000000') + ';cursor:pointer;"></div>' +
+              '<button type="button" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:14px;" title="Delete">✕</button>';
+            wireEffectRow(row);
+            list.style.display = '';
+            list.appendChild(row);
+          }
+
+          function computedShadowRows(value) {
+            if (!value || value === 'none') return [];
+            const layers = [];
+            let depth = 0;
+            let start = 0;
+            for (let i = 0; i <= value.length; i++) {
+              const ch = value[i];
+              if (ch === '(') depth++;
+              else if (ch === ')') depth--;
+              else if ((ch === ',' || i === value.length) && depth === 0) {
+                const layer = value.slice(start, i).trim();
+                if (layer) layers.push(layer);
+                start = i + 1;
+              }
+            }
+            return layers.map(layer => {
+              const inset = /\\binset\\b/.test(layer);
+              const body = layer.replace(/\\binset\\b/g, ' ');
+              const lengths = body.match(/-?[\\d.]+px/g) || [];
+              const color = body.replace(/-?[\\d.]+px/g, ' ').replace(/\\s+/g, ' ').trim();
+              return {
+                type: inset ? 'inner' : 'drop',
+                x: parseFloat(lengths[0] || '0'),
+                y: parseFloat(lengths[1] || '0'),
+                blur: parseFloat(lengths[2] || '0'),
+                spread: parseFloat(lengths[3] || '0'),
+                color: cssColorToHex(color || '#000000')
+              };
+            });
+          }
+
+          function renderEffects(styles) {
+            const list = document.getElementById('shadows-list');
+            if (!list || typeof document.createElement !== 'function') return;
+            if (document.activeElement && list.contains && list.contains(document.activeElement)) return;
+            const rows = computedShadowRows(styles.boxShadow);
+            const takeBlur = (value, type) => {
+              if (!value || value === 'none') return;
+              const found = value.match(/blur\\((-?[\\d.]+)px\\)/g) || [];
+              found.forEach(part => {
+                const n = part.match(/(-?[\\d.]+)px/);
+                rows.push({ type: type, blur: n ? parseFloat(n[1]) : 0 });
+              });
+            };
+            takeBlur(styles.filter, 'blur');
+            takeBlur(styles.backdropFilter, 'backdrop');
+            list.dataset.hadShadow = styles.boxShadow && styles.boxShadow !== 'none' ? '1' : '';
+            list.dataset.hadBlur = styles.filter && styles.filter !== 'none' && /blur\\(/.test(styles.filter) ? '1' : '';
+            list.dataset.hadBackdrop = styles.backdropFilter && styles.backdropFilter !== 'none' && /blur\\(/.test(styles.backdropFilter) ? '1' : '';
+            list.textContent = '';
+            rows.forEach(row => appendEffectRow(row));
           }
 
           const addShadowBtn = document.getElementById('btn-add-effect') || document.getElementById('add-shadow-btn');
           if (addShadowBtn) {
             addShadowBtn.addEventListener('click', (e) => {
               e.stopPropagation();
-              shadowCount++;
-              const row = document.createElement('div');
-              row.className = 'shadow-row';
-              row.dataset.shadowId = shadowCount;
-              row.dataset.shadowColor = '#000000';
-              row.innerHTML =
-                '<input type="number" class="props-input" placeholder="X" value="0" style="width:36px;" title="X offset">' +
-                '<input type="number" class="props-input" placeholder="Y" value="4" style="width:36px;" title="Y offset">' +
-                '<input type="number" class="props-input" placeholder="Blur" value="12" style="width:40px;" title="Blur">' +
-                '<input type="number" class="props-input" placeholder="Spread" value="0" style="width:40px;" title="Spread">' +
-                '<div class="color-swatch shadow-swatch" style="width:22px;height:22px;flex-shrink:0;background:#000000;cursor:pointer;"></div>' +
-                '<button style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:14px;" title="Delete">✕</button>';
-
-              row.querySelectorAll('input[type="number"]').forEach(inp => {
-                inp.addEventListener('change', applyShadowsToElement);
-              });
-
-              const swatch = row.querySelector('.shadow-swatch');
-              if (swatch) {
-                swatch.addEventListener('click', (ev) => {
-                  ev.stopPropagation();
-                  openColorPopup(ev.currentTarget, {
-                    swatchEl: swatch,
-                    styleProp: null,
-                    hexInputId: null,
-                    isGradient: false,
-                    isGradEnd: false,
-                    onSelect: (hex) => {
-                      row.dataset.shadowColor = hex;
-                      applyShadowsToElement();
-                    }
-                  });
-                });
-              }
-
-              const deleteBtn = row.querySelector('button');
-              if (deleteBtn) {
-                deleteBtn.addEventListener('click', () => {
-                  row.remove();
-                  applyShadowsToElement();
-                });
-              }
-              const shadowsList = document.getElementById('shadows-list');
-              if (shadowsList) {
-                shadowsList.style.display = '';
-                shadowsList.appendChild(row);
-              }
+              appendEffectRow({ type: 'drop', x: 0, y: 4, blur: 12, spread: 0, color: '#000000' });
               applyShadowsToElement();
             });
           }

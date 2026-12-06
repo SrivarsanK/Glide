@@ -136,6 +136,42 @@ const OTHER_PREFIXES: Record<string, string> = {
   opacity: 'opacity-', borderRadius: 'rounded-', borderTopLeftRadius: 'rounded-tl-', borderTopRightRadius: 'rounded-tr-',
   borderBottomRightRadius: 'rounded-br-', borderBottomLeftRadius: 'rounded-bl-', borderWidth: 'border-',
 };
+const SHADOW_SIZES = new Set(['shadow', 'shadow-none', 'shadow-inner', 'shadow-xs', 'shadow-sm', 'shadow-md', 'shadow-lg', 'shadow-xl', 'shadow-2xl']);
+const ROTATE_STEPS = new Set([0, 1, 2, 3, 6, 12, 45, 90, 180]);
+// v4 inserted an `xs` step and shifted the old names up. Bare `blur` is the v3 8px step only.
+const BLUR_V3: Record<number, string> = { 0: 'none', 4: 'sm', 8: '', 12: 'md', 16: 'lg', 24: 'xl', 40: '2xl', 64: '3xl' };
+const BLUR_V4: Record<number, string> = { 0: 'none', 4: 'xs', 8: 'sm', 12: 'md', 16: 'lg', 24: 'xl', 40: '2xl', 64: '3xl' };
+
+function refuseCenterStroke(property: string, value: unknown): void {
+  if (property === 'strokeAlign' && String(value).trim() === 'center') {
+    throw new Error('UNSUPPORTED_OPERATION: A center stroke has no CSS equivalent.');
+  }
+}
+
+function blurUtility(clean: string, theme: TailwindTheme, backdrop: boolean): string {
+  const prefix = backdrop ? 'backdrop-blur' : 'blur';
+  if (clean === 'none') return prefix + '-none';
+  const one = clean.match(/^blur\(([-\d.]+)px\)$/);
+  const scale = theme.version === 4 ? BLUR_V4 : theme.version === 3 ? BLUR_V3 : null;
+  if (one && scale && Object.prototype.hasOwnProperty.call(scale, Number(one[1]))) {
+    const size = scale[Number(one[1])];
+    return size ? prefix + '-' + size : prefix;
+  }
+  if (one) return (backdrop ? 'backdrop-' : '') + `blur-[${one[1]}px]`;
+  const kind = backdrop ? 'backdrop-filter' : 'filter';
+  return `${kind}-[${clean.replace(/\s+/g, '_')}]`;
+}
+
+/** One shadow class, plus `shadow-<color>` when a single outer shadow uses a theme color. */
+function shadowUtility(clean: string, theme: TailwindTheme): string {
+  if (clean === 'none') return 'shadow-none';
+  const arbitrary = `shadow-[${clean.replace(/,\s+/g, ',').replace(/\s+/g, '_')}]`;
+  if (clean.includes(',') || /\binset\b/.test(clean)) return arbitrary;
+  const color = clean.match(/(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\)|hsla?\([^)]*\))$/);
+  const token = color ? colorToken(color[1], theme) : null;
+  // shortcut: both classes are written; Tailwind's stylesheet order decides which shadow paints, upgrade when Glide owns utility order.
+  return token ? `${arbitrary} shadow-${token}` : arbitrary;
+}
 
 /** Only classes positively identified as setting `property` match, so unknown classes survive an edit. */
 function matchesProperty(c: string, property: string, theme: TailwindTheme = DEFAULT_THEME): boolean {
@@ -195,6 +231,16 @@ function matchesProperty(c: string, property: string, theme: TailwindTheme = DEF
     case 'top': return unsigned.startsWith('top-');
     case 'right': return unsigned.startsWith('right-');
     case 'bottom': return unsigned.startsWith('bottom-');
+    case 'boxShadow':
+      return SHADOW_SIZES.has(name) || name.startsWith('shadow-[') || (name.startsWith('shadow-') && isColorValue(name.slice(7), theme));
+    case 'filter':
+      return name === 'blur' || name === 'filter' || name.startsWith('blur-') || name.startsWith('filter-');
+    case 'backdropFilter':
+      return name === 'backdrop-blur' || name === 'backdrop-filter' || name.startsWith('backdrop-blur-') || name.startsWith('backdrop-filter-');
+    case 'rotate':
+      return name.startsWith('rotate-') || unsigned.startsWith('rotate-');
+    case 'outline':
+      return name === 'outline' || name.startsWith('outline-');
     default:
       return false;
   }
@@ -252,6 +298,22 @@ function getNewClass(property: string, value: any, theme: TailwindTheme = DEFAUL
     case 'right':
     case 'bottom':
       return isNumber ? `${property}-[${clean}px]` : `${property}-[${arbitraryValue}]`;
+    case 'boxShadow':
+      return shadowUtility(clean, theme);
+    case 'filter':
+      return blurUtility(clean, theme, false);
+    case 'backdropFilter':
+      return blurUtility(clean, theme, true);
+    case 'rotate': {
+      const degrees = clean.endsWith('deg') ? clean.slice(0, -3) : clean;
+      const amount = Number(degrees);
+      if (!Number.isFinite(amount)) return '';
+      const magnitude = Math.abs(amount);
+      const body = ROTATE_STEPS.has(magnitude) ? `rotate-${magnitude}` : `rotate-[${magnitude}deg]`;
+      return amount < 0 ? `-${body}` : body;
+    }
+    case 'outline':
+      return clean === 'none' ? 'outline-[none]' : `outline-[${arbitraryValue}]`;
   }
 
   const colorPrefix = COLOR_PREFIXES[property];
@@ -344,6 +406,8 @@ const ALSO_SETS: Record<string, RegExp> = {
   width: /^size-/, height: /^size-/,
   gap: /^gap-[xy]-/, rowGap: /^gap-(?!x-)/,
   margin: /^m[xy]-/, marginTop: /^my-/, marginBottom: /^my-/, marginLeft: /^mx-/, marginRight: /^mx-/,
+  // An outside stroke is outline with no offset, so an offset class is part of the same edit.
+  outline: /^outline-offset-/,
 };
 
 const NOT_COLOR: Record<string, RegExp> = {
@@ -426,7 +490,10 @@ function planClassEdit(classes: string[], property: string, value: any, breakpoi
     || (p === 'fontSize' ? 'text-' : []));
   const alsoSets = (c: string) => !!ALSO_SETS[property]?.test(bare(c).replace(/^-/, ''));
   return {
-    added: newClass ? [...variants, newClass].join(':') + (upgrade ? ' ' + [...variants, hiding([newClass])].join(':') : '') : '',
+    added: newClass
+      ? newClass.split(' ').filter(Boolean).map(token => [...variants, token].join(':')).join(' ')
+        + (upgrade ? ' ' + [...variants, hiding([newClass])].join(':') : '')
+      : '',
     replaces: c => replaces(c) || (upgrade && hidden.includes(c)),
     // Showing cannot undo a `hidden` that a condition adds, so that case is refused.
     overlaps: c => inScope(c) && ((toggle && valStr === '' && bare(c) === 'hidden')
@@ -562,6 +629,7 @@ function mutateVariant(pieces: ClassPiece[], property: string, value: any, break
 /** With `scope`, className may be a cn/clsx/template/cva expression; without it, only a string. */
 function mutateClass(node: t.JSXElement, property: string, value: any, breakpoint?: string, pseudoState?: string,
   theme: TailwindTheme = DEFAULT_THEME, scope?: BindingScope, variant?: VariantOption, preferred?: string): string {
+  refuseCenterStroke(property, value);
   const showing = String(value).trim() === '';
   if (property !== 'className' && !showing && !getNewClass(property, value, theme)) {
     throw new Error(`UNSUPPORTED_OPERATION: No Tailwind authoring rule for ${property}.`);
@@ -810,6 +878,7 @@ function mutateText(node: t.JSXElement, newText: string): void {
 }
 
 function mutateStyle(node: t.JSXElement, styles: Record<string, string>, scope?: BindingScope): void {
+  for (const [key, val] of Object.entries(styles)) refuseCenterStroke(key, val);
   const openingEl = node.openingElement;
   const styleAttr = getStaticAttribute(openingEl, 'style', scope);
   if (styleAttr) {
