@@ -654,6 +654,29 @@ describe('editor', () => {
     expect(vm.runInContext(`fileDigests.get('C:/project/src/App.svelte')`, context)).toBe('after');
   });
 
+  test('a resolved owner stack replaces the selection source and ignores a stale reply', () => {
+    const context = editor(['applyResolvedSource', 'resolveSeq', 'pendingResolve']);
+    vm.runInContext(`
+      const panels = [];
+      function drawOverlay() {}
+      function updateLayersPanel(data) { panels.push(data.source); }
+      selectedElement = { source: 'css-1', owners: [{ name: 'App' }], tagName: 'div' };
+      selectedSources = ['css-1'];
+      selectedComputedSource = 'css-1';
+      selectionSnapshots.set('css-1', { tagName: 'div' });
+      pendingResolve = { id: 2, source: 'css-1' };
+      applyResolvedSource({ success: true, requestId: 1, stamp: 'app/page.tsx:4:1' });
+    `, context);
+    expect(vm.runInContext('selectedElement.source', context)).toBe('css-1');
+    vm.runInContext(`applyResolvedSource({ success: true, requestId: 2, stamp: 'app/page.tsx:6:7' })`, context);
+    expect(vm.runInContext('selectedElement.source', context)).toBe('app/page.tsx:6:7');
+    expect(vm.runInContext('selectedSources[0]', context)).toBe('app/page.tsx:6:7');
+    expect(vm.runInContext('selectedElement.tagName', context)).toBe('div');
+    expect(vm.runInContext('selectionSnapshots.has("css-1")', context)).toBe(false);
+    expect(vm.runInContext('selectionSnapshots.has("app/page.tsx:6:7")', context)).toBe(true);
+    expect(vm.runInContext('panels', context)).toEqual(['app/page.tsx:6:7']);
+  });
+
   test('the color popup reads a swatch color the browser reports as rgb()', () => {
     const context = editor(['cssColorToHex']);
     expect(vm.runInContext(`cssColorToHex('rgb(255, 0, 0)')`, context)).toBe('#ff0000');

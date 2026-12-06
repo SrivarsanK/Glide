@@ -219,6 +219,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         textContent: getElementTextContent(el)
       }, '*');
     }
+    postResolveSource(type, el, src);
   }
 
   // ── DOM tree serializer ─────────────────────────────────────────────────
@@ -393,6 +394,53 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
     return null;
   }
+  // An element with no data-gl-source can still name its file from React's dev fiber.
+  // The page is untrusted: at most 8 frames, each cut to 2 KB, and source numbers stay in range.
+  function glideDebugHint(el) {
+    try {
+      if (!el || (el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__'))) return null;
+      var names = Object.keys(el);
+      var key = '';
+      for (var i = 0; i < names.length; i++) {
+        if (names[i].indexOf('__reactFiber$') === 0 || names[i].indexOf('__reactInternalInstance$') === 0) { key = names[i]; break; }
+      }
+      if (!key || !el[key]) return null;
+      var fiber = el[key];
+      var stack = fiber._debugStack;
+      if (stack && typeof stack !== 'string') stack = stack.stack ? String(stack.stack) : '';
+      if (typeof stack === 'string' && stack) {
+        var lines = stack.split('\n');
+        var frames = [];
+        for (var j = 0; j < lines.length && frames.length < 8; j++) {
+          var line = lines[j];
+          if (typeof line !== 'string' || line.indexOf('://') === -1) continue;
+          frames.push(line.length > 2048 ? line.slice(0, 2048) : line);
+        }
+        if (frames.length) return { frames: frames };
+      }
+      var source = fiber._debugSource;
+      if (!source || typeof source.fileName !== 'string' || !source.fileName) return null;
+      var lineNumber = source.lineNumber;
+      var columnNumber = source.columnNumber;
+      if (lineNumber !== (lineNumber | 0) || columnNumber !== (columnNumber | 0)) return null;
+      if (lineNumber < 1 || columnNumber < 1 || lineNumber > 1000000 || columnNumber > 1000000) return null;
+      return {
+        fileName: source.fileName.length > 2048 ? source.fileName.slice(0, 2048) : source.fileName,
+        lineNumber: lineNumber,
+        columnNumber: columnNumber
+      };
+    } catch (err) { return null; }
+  }
+  function postResolveSource(type, el, src) {
+    if (type !== 'glide:element-selected') return;
+    var hint = glideDebugHint(el);
+    if (!hint) return;
+    hint.type = 'glide:resolve-source';
+    hint.source = src;
+    hint.tagName = el.tagName ? String(el.tagName).toLowerCase() : '';
+    window.parent.postMessage(hint, '*');
+  }
+
   function glideOwners(el) {
     var owners = [];
     try {
@@ -520,6 +568,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         textContent: getElementTextContent(el)
       }, '*');
     }
+    postResolveSource(type, el, src);
   }
 
   var isDragging = false;

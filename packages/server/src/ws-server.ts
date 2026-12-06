@@ -15,7 +15,9 @@ import { HistoryStore } from './history-manager.js';
 import { MutationService, contentDigest, type MutationOperation } from './mutation-service.js';
 import { handleMcp } from './mcp.js';
 import { ProjectPaths } from './project-paths.js';
+import { fileURLToPath } from 'node:url';
 import { trustedRequest, validateMessage } from './session-security.js';
+import { resolveOwnerSource } from './source-map-resolve.js';
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { getEditorAsset } from './editor-assets.js';
 import { maintainRegistryFile } from './registry-file.js';
@@ -401,6 +403,9 @@ export class GlideServer {
   private mutations: MutationService;
   private history = new HistoryStore();
   private notifiedTransactions = new Set<string>();
+  /** file:line:column found from a React fiber. Writes stay refused until the position is proved. */
+  private ownerReadonly = new Set<string>();
+  private webpackModules = new Map<string, string>();
   private fileGenerations = new Map<string, number>();
   private watcher: FSWatcher | null = null;
   private lastSelfWrites = new Map<string, string>();
@@ -552,7 +557,8 @@ export class GlideServer {
     const reply = await handleMcp(body, { paths: this.projectPaths, mutations: this.mutations,
       entryFile: () => findProjectEntryFile(this.projectPaths.root), askEditor: (query, payload) => this.askEditor(query, payload),
       // The write is recorded as Glide's own, so the watcher stays quiet; tell open editors here instead.
-      committed: file => { this.announceDrift(file); this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() }); } });
+      committed: file => { this.announceDrift(file); this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() }); },
+      ownerEditError: (file, line, column) => this.ownerEditError(file, line, column) });
     if (reply === null) return send(202);
     send(200, reply);
   }
@@ -828,6 +834,23 @@ export class GlideServer {
                   success: true,
                   tailwind: theme.version !== null,
                   breakpoints: theme.version !== null ? [...theme.breakpoints] : [],
+                }));
+                return;
+              }
+
+              if (message.type === 'resolve-source') {
+                const resolved = await resolveOwnerSource({
+                  frames: message.frames, fileName: message.fileName, lineNumber: message.lineNumber, columnNumber: message.columnNumber,
+                }, this.projectPaths, url => this.loadOwnerModule(url), `http://127.0.0.1:${this.targetPort}`);
+                if (!resolved) {
+                  ws.send(JSON.stringify({ type: 'source-resolved', requestId: message.requestId, success: false }));
+                  return;
+                }
+                const stamp = `${resolved.file}:${resolved.line}:${resolved.column}`;
+                this.ownerReadonly.add(stamp);
+                ws.send(JSON.stringify({
+                  type: 'source-resolved', requestId: message.requestId, success: true,
+                  source: typeof message.source === 'string' ? message.source.slice(0, 2048) : '', stamp,
                 }));
                 return;
               }
@@ -1363,6 +1386,102 @@ export class GlideServer {
   }
 
 
+  /** A module named by an owner-stack frame. Loopback HTTP, or a file inside this project's `.next`. */
+  private async loadOwnerModule(url: string): Promise<string | null> {
+    try {
+      if (url.startsWith('webpack-internal://')) return this.webpackModule(url);
+      if (url.startsWith('file:')) return this.readNextModule(fileURLToPath(url));
+      const parsed = new URL(url);
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) return null;
+      if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return null;
+      const response = await fetch(parsed.href, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+      if (!response.ok || !response.body) return null;
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      while (true) {
+        const step = await reader.read();
+        if (step.done) break;
+        size += step.value.byteLength;
+        if (size > 2_000_000) { await reader.cancel(); return null; }
+        chunks.push(step.value);
+      }
+      return Buffer.concat(chunks).toString('utf8');
+    } catch { return null; }
+  }
+
+  /** The real `.next` directory. A symlink is refused so the scan cannot leave the project. */
+  private nextScriptsRoot(): string | null {
+    const link = path.join(this.projectPaths.root, '.next');
+    try {
+      const stat = fs.lstatSync(link);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) return null;
+      return fs.realpathSync.native(link);
+    } catch { return null; }
+  }
+
+  /** A dev chunk under `.next`. Symlinks are skipped. The chunk is never an edit target. */
+  private readNextModule(file: string): string | null {
+    try {
+      const stat = fs.lstatSync(file);
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 2_000_000) return null;
+      const nextRoot = this.nextScriptsRoot();
+      if (!nextRoot) return null;
+      const relative = path.relative(nextRoot, fs.realpathSync.native(file));
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
+      const text = fs.readFileSync(file, 'utf8');
+      return text.length > 2_000_000 ? null : text;
+    } catch { return null; }
+  }
+
+  /** The eval whose sourceURL is this webpack-internal address. */
+  private webpackModule(url: string): string | null {
+    const cached = this.webpackModules.get(url);
+    if (cached) {
+      const text = this.readNextModule(cached);
+      if (text?.includes(url)) return text;
+      this.webpackModules.delete(url);
+    }
+    const root = this.nextScriptsRoot();
+    if (!root) return null;
+    const pending = [root];
+    let seen = 0;
+    while (pending.length) {
+      const dir = pending.pop()!;
+      let names: string[] = [];
+      try { names = fs.readdirSync(dir); } catch { continue; }
+      for (const name of names) {
+        const full = path.join(dir, name);
+        let stat: fs.Stats;
+        try { stat = fs.lstatSync(full); } catch { continue; }
+        if (stat.isSymbolicLink()) continue;
+        if (stat.isDirectory()) { pending.push(full); continue; }
+        if (!stat.isFile() || !name.endsWith('.js') || stat.size > 2_000_000) continue;
+        seen += 1;
+        let text = '';
+        try { text = fs.readFileSync(full, 'utf8'); } catch { continue; }
+        for (const mark of text.matchAll(/[#@]\s*sourceURL=([^\s"'\\]+)/g)) {
+          const spec = mark[1].split('?')[0];
+          if (spec.startsWith('webpack-internal://')) this.webpackModules.set(spec, full);
+        }
+        if (this.webpackModules.get(url) === full) return text;
+        // shortcut: a .next with more than 400 scripts needs an index, not a wider scan
+        if (seen >= 400) return null;
+      }
+    }
+    return null;
+  }
+
+  private ownerEditError(file: unknown, line: unknown, column: unknown): string | null {
+    if (typeof file !== 'string' || typeof line !== 'number' || typeof column !== 'number') return null;
+    try {
+      const full = this.projectPaths.resolve(file);
+      const relative = path.relative(this.projectPaths.root, full).split(path.sep).join('/');
+      const key = `${relative}:${line}:${column}`;
+      return this.ownerReadonly.has(key) ? 'UNSTAMPED: add glideSourceStamping() to edit this element' : null;
+    } catch { return null; }
+  }
+
   private async handleSourceMutation(ws: WebSocket, message: any): Promise<void> {
     const transactionId = message.batchId || message.transactionId;
     let edits: any[];
@@ -1392,6 +1511,13 @@ export class GlideServer {
         pseudoState: item?.pseudoState ?? item?.change?.pseudoState,
         authoringRepresentation: item?.authoringRepresentation ?? item?.change?.authoringRepresentation },
     }));
+    for (const op of operations) {
+      const reason = this.ownerEditError(op.filePath, op.line, op.column);
+      if (reason) {
+        ws.send(JSON.stringify({ type: 'status', action: message.type, transactionId, success: false, error: reason }));
+        return;
+      }
+    }
     const result = await this.mutations.execute(transactionId, operations);
     if (result.success && !this.notifiedTransactions.has(transactionId)) {
       this.notifiedTransactions.add(transactionId);

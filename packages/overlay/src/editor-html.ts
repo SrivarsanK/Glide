@@ -2725,6 +2725,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             socket.addEventListener('message', (event) => {
               try {
                 const message = JSON.parse(event.data);
+                if (message.type === 'source-resolved') { applyResolvedSource(message); return; }
                 sourceProps.accept(message);
                 acceptEditScopes(message);
                 if (message.type === 'authenticated') {
@@ -5535,6 +5536,25 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // so a stamp it already moved is not remapped a second time.
           const heldPageMessages = [];
           let holdingPage = false;
+          let resolveSeq = 0;
+          let pendingResolve = null;
+          function applyResolvedSource(message) {
+            if (!pendingResolve || message.requestId !== pendingResolve.id) return;
+            const previous = pendingResolve.source;
+            pendingResolve = null;
+            if (!message.success || typeof message.stamp !== 'string' || !message.stamp) return;
+            if (!selectedElement || selectedElement.source !== previous) return;
+            const index = selectedSources.indexOf(previous);
+            if (index !== -1) selectedSources[index] = message.stamp;
+            if (selectedComputedSource === previous) selectedComputedSource = message.stamp;
+            if (selectionSnapshots.has(previous)) {
+              selectionSnapshots.set(message.stamp, selectionSnapshots.get(previous));
+              selectionSnapshots.delete(previous);
+            }
+            selectedElement = { source: message.stamp, owners: selectedElement.owners || [], tagName: selectedElement.tagName };
+            drawOverlay();
+            updateLayersPanel({ type: 'glide:element-selected', source: message.stamp });
+          }
           // The duplicate in flight, then the copy its save made, which the next render selects.
           let duplicateTransaction = null;
           let selectOnRender = null;
@@ -5545,7 +5565,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               setTimeout(releasePageMessages, 2000); // a lost confirmation must not freeze the selection
             }
             if (!holdingPage || !['glide:dom-tree', 'glide:overlay', 'glide:element-selected', 'glide:element-deselected',
-              'glide:clear-selection'].includes(data.type)) return false;
+              'glide:clear-selection', 'glide:resolve-source'].includes(data.type)) return false;
             heldPageMessages.push(event);
             return true;
           }
@@ -5737,6 +5757,20 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               return;
             }
 
+            if (data.type === 'glide:resolve-source') {
+              if (socket && socket.readyState === WebSocket.OPEN && data.source) {
+                resolveSeq += 1;
+                pendingResolve = { id: resolveSeq, source: data.source };
+                socket.send(JSON.stringify({
+                  type: 'resolve-source', requestId: resolveSeq, source: data.source,
+                  tagName: typeof data.tagName === 'string' ? data.tagName.slice(0, 64) : '',
+                  frames: Array.isArray(data.frames) ? data.frames.slice(0, 8) : undefined,
+                  fileName: typeof data.fileName === 'string' ? data.fileName.slice(0, 2048) : undefined,
+                  lineNumber: data.lineNumber, columnNumber: data.columnNumber,
+                }));
+              }
+              return;
+            }
             if (data.type === 'glide:element-selected') {
               updateLayersPanel(data);
             }

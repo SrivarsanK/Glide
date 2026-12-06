@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as http from 'node:http';
+import { pathToFileURL } from 'node:url';
 import { handleMcp, parseReference } from '../../packages/server/src/mcp.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 import { ProjectPaths } from '../../packages/server/src/project-paths.js';
@@ -241,4 +242,28 @@ test('requests come from the editor, and resolving one passes its id and note', 
   expect(asked).toEqual([['requests', undefined], ['resolve-request', { id: 'c_1', note: 'Turned it blue' }], ['resolve-request', { id: 'c_9' }]]);
   const closed = { ...ctx, askEditor: async () => { throw new Error('NO_EDITOR: Open the Glide editor so the agent can see the live page.'); } };
   expect((await call(closed, 'get_requests')).text).toMatch(/NO_EDITOR/);
+});
+
+test('a fiber position stays read-only, and a webpack module is read only from .next', async () => {
+  const { root, ctx, read } = project();
+  const before = read();
+  const refused = await call({ ...ctx, ownerEditError: () => 'UNSTAMPED: add glideSourceStamping() to edit this element' },
+    'update_styles', { source: 'App.tsx:3:5', styles: { color: 'red' } });
+  expect(refused.text).toBe('UNSTAMPED: add glideSourceStamping() to edit this element');
+  expect(read()).toBe(before);
+
+  const chunkDir = path.join(root, '.next', 'static');
+  fs.mkdirSync(chunkDir, { recursive: true });
+  const moduleUrl = 'webpack-internal:///(rsc)/./app/page.tsx';
+  fs.writeFileSync(path.join(chunkDir, 'page.js'), `eval("x\\n//# sourceURL=${moduleUrl}\\n")`);
+  fs.writeFileSync(path.join(root, 'secret.js'), `//# sourceURL=${moduleUrl}\n`);
+  const glide = new GlideServer(0, 5173, DEFAULT_CONFIG, root) as any;
+  expect(await glide.loadOwnerModule(moduleUrl)).toContain('eval(');
+  expect(await glide.loadOwnerModule('http://evil.example/app.js')).toBeNull();
+  expect(await glide.loadOwnerModule(pathToFileURL(path.join(root, 'secret.js')).href)).toBeNull();
+  expect(await glide.loadOwnerModule(pathToFileURL(path.join(chunkDir, 'page.js')).href)).toContain(moduleUrl);
+  glide.ownerReadonly.add('App.tsx:3:5');
+  expect(glide.ownerEditError('App.tsx', 3, 5)).toBe('UNSTAMPED: add glideSourceStamping() to edit this element');
+  expect(glide.ownerEditError('App.tsx', 3, 6)).toBeNull();
+  expect(glide.ownerEditError('../outside.tsx', 3, 5)).toBeNull();
 });

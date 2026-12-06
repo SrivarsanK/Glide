@@ -83,6 +83,28 @@ test('with a development build, the bridge reports the component that holds an i
   expect(owners(input)).toEqual([]);
 });
 
+test('an unstamped element sends at most eight bounded React frames, or a React 18 source', () => {
+  const script = buildBridgeScript(DEFAULT_CONFIG.sourceAttribute, DEFAULT_CONFIG.hoverAttribute,
+    DEFAULT_CONFIG.selectedAttribute, DEFAULT_CONFIG.snapThresholdPx);
+  const context = vm.createContext({});
+  vm.runInContext(functions(script, ['glideDebugHint']), context);
+  const hint = (el: any) => vm.runInContext('glideDebugHint', context)(el);
+  const lines = ['Error: react-stack-top-frame'];
+  for (let index = 0; index < 9; index++) lines.push(`    at Frame${index} (http://127.0.0.1:5201/src/App.jsx:${index + 1}:1)`);
+  lines.push('    at Huge (http://127.0.0.1:5201/' + 'a'.repeat(3000) + '.jsx:1:1)');
+  const stackEl: any = { __reactFiber$abc: { _debugStack: { stack: lines.join('\n') } } };
+  const frames = hint(stackEl).frames;
+  expect(frames).toHaveLength(8);
+  expect(frames[0]).toContain('Frame0');
+  expect(frames.some((frame: string) => frame.includes('react-stack-top-frame'))).toBe(false);
+  const stamped: any = { getAttribute: () => 'src/App.jsx:1:1', __reactFiber$abc: stackEl.__reactFiber$abc };
+  expect(hint(stamped)).toBeNull();
+  const sourceEl: any = { __reactFiber$abc: { _debugSource: { fileName: 'C:/app/src/App.jsx', lineNumber: 22, columnNumber: 5 } } };
+  expect(hint(sourceEl)).toEqual({ fileName: 'C:/app/src/App.jsx', lineNumber: 22, columnNumber: 5 });
+  const huge: any = { __reactFiber$abc: { _debugSource: { fileName: 'C:/' + 'b'.repeat(3000), lineNumber: 1, columnNumber: 1 } } };
+  expect(hint(huge).fileName).toHaveLength(2048);
+});
+
 test('the page gets the bridge script verbatim, even where it contains replacement patterns', () => {
   const plugin: any = glideSourceStamping();
   plugin.configResolved({ command: 'serve', root: os.tmpdir() });

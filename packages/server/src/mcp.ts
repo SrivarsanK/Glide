@@ -17,6 +17,8 @@ export interface McpContext {
   askEditor(query: string, payload?: unknown): Promise<any>;
   /** Called after an edit is saved, so an open editor can reload what changed. */
   committed?(file: string): void;
+  /** Set when a position came from a React fiber. Returns the refusal, or null when the edit may proceed. */
+  ownerEditError?(file: string, line: number, column: number): string | null;
 }
 
 
@@ -176,6 +178,8 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
           // The project's own format: Tailwind classes when it has a Tailwind theme, inline styles otherwise.
           authoringRepresentation: theme.version !== null ? 'tailwind' : 'inline' };
       if (name === 'update_styles' && (typeof args.styles !== 'object' || Array.isArray(args.styles) || !args.styles)) throw new Error('INVALID_OPERATION: styles is an object of CSS properties.');
+      const blocked = ctx.ownerEditError?.(relative(full), ref.line, ref.column);
+      if (blocked) throw new Error(blocked);
       const result = await ctx.mutations.execute(`mcp-${Date.now()}-${Math.random().toString(36).slice(2)}`, [{
         operationId: 'mcp', filePath: relative(full), expectedDigest: typeof args.expectedDigest === 'string' ? args.expectedDigest : contentDigest(code),
         line: ref.line, column: ref.column, change: change as any }]);
