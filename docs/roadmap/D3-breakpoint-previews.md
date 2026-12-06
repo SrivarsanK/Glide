@@ -1,6 +1,6 @@
 # D3: Breakpoint previews side by side
 
-Status: **todo** · Size: L · Depends on: — · Branch: `feat/d3-breakpoint-previews`
+Status: **pushed**, open a PR when asked · Size: L · Depends on: — · Branch: `feat/d3-breakpoint-previews`
 
 ## Goal
 
@@ -43,14 +43,15 @@ D7's glossary). This item adds previews, not frames.
 
 ## Steps
 
-- [ ] D3a: one `primaryPreview()` helper behind all 50 `app-iframe` lookups, with no change in behavior
+- [x] D3a: one `primaryPreview()` helper behind all 50 `app-iframe` lookups, with no change in behavior
   (`npm run build && npm run test:artifact`)
-- [ ] D3b: the toggle and the mirrors, with widths from the theme or the presets
-- [ ] D3c: `glide:highlight` in both bridges (the Vite bridge and the inline bridge), and selection
+- [x] D3b: the toggle and the mirrors, with widths from the theme or the presets
+- [x] D3c: `glide:highlight` in both bridges (the Vite bridge and the inline bridge), and selection
   mirroring
-- [ ] D3d: navigation sync, and swapping a mirror with the primary preview
+- [x] D3d: navigation sync, and swapping a mirror with the primary preview
 - [ ] D3e (optional, from Onlook): an off-screen mirror shows a still picture from the export path and
-  drops its iframe until it scrolls back into view
+  drops its iframe until it scrolls back into view. Skipped: three mirrors stay loaded. A still would
+  only matter for breakpoints past that cap, and the editor already drops those.
 
 ## Tests
 

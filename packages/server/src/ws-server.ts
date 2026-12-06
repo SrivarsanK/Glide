@@ -819,7 +819,13 @@ export class GlideServer {
                 ws.on('close', () => this.editors.delete(ws));
                 clearTimeout(timer);
                 // The editor writes inline styles by default when the project cannot render a Tailwind class.
-                ws.send(JSON.stringify({ type: 'authenticated', success: true, tailwind: loadTailwindTheme(this.projectPaths.root).version !== null }));
+                const theme = loadTailwindTheme(this.projectPaths.root);
+                ws.send(JSON.stringify({
+                  type: 'authenticated',
+                  success: true,
+                  tailwind: theme.version !== null,
+                  breakpoints: theme.version !== null ? [...theme.breakpoints] : [],
+                }));
                 return;
               }
 

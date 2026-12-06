@@ -143,12 +143,39 @@ try {
   await page.locator('#zoom-fit').click();
   if (process.env.GLIDE_ACCEPTANCE_SCREENSHOT) await page.screenshot({ path: process.env.GLIDE_ACCEPTANCE_SCREENSHOT });
   console.log('PASS: polished shell at 1280/1600, shortcut help, zoom presets, fit selection');
+  const breakpointBefore = await page.locator('#edit-breakpoint').inputValue();
+  await page.locator('#btn-breakpoints').click();
+  assert.equal(await page.locator('#edit-breakpoint').inputValue(), breakpointBefore, 'The breakpoint toggle must not move the breakpoint select');
+  const mirrorCount = await page.locator('#breakpoint-mirrors iframe').count();
+  assert.ok(mirrorCount >= 1 && mirrorCount <= 3, 'At most three breakpoint mirrors');
+  assert.deepEqual(await page.locator('#breakpoint-mirrors iframe').evaluateAll(frames => frames.map(frame => parseFloat(frame.style.width))), [375, 768]);
+  const mirrors = page.frameLocator('#breakpoint-mirrors iframe');
+  for (let i = 0; i < mirrorCount; i++) {
+    await mirrors.nth(i).getByRole('button', { name: 'Consumer button' }).waitFor();
+    assert.equal(await page.locator('#breakpoint-mirrors iframe').nth(i).evaluate(el => getComputedStyle(el).pointerEvents), 'none');
+  }
   await page.locator('#edit-representation').selectOption('inline');
   const width = page.locator('#prop-w');
   await width.fill('240');
   await width.press('Enter');
   await page.waitForFunction(() => document.querySelector('#prop-w')?.value === '240');
   await waitForSource(project, code => code.includes('240'));
+  for (let i = 0; i < mirrorCount; i++) {
+    const button = mirrors.nth(i).getByRole('button', { name: 'Consumer button' });
+    const deadline = Date.now() + 10000;
+    let shown = '';
+    while (Date.now() < deadline) {
+      shown = await button.evaluate(el => getComputedStyle(el).width);
+      if (shown === '240px') break;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.equal(shown, '240px', 'A saved edit shows in every preview after hot reload');
+    await mirrors.nth(i).locator('[data-glide-highlight]').waitFor();
+  }
+  await page.locator('#breakpoint-mirrors .breakpoint-label').first().click();
+  assert.equal(await page.locator('#app-iframe').evaluate(el => parseFloat(el.style.width)), 375);
+  assert.equal(await page.locator('#edit-breakpoint').inputValue(), '', 'A preset width suggests Base when it is under every named breakpoint');
+  await page.evaluate(() => setIframeWidth(1440));
   assert.deepEqual(outbound, [], 'Editor must not request remote assets');
   assert.deepEqual(errors, [], 'Served editor must run without browser errors');
   for (const asset of ['lucide.js', ...[300, 400, 500, 600, 700].map(w => `inter-${w}.woff2`)]) {

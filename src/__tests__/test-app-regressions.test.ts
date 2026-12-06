@@ -48,6 +48,7 @@ function editor(names: string[]) {
     function populatePropsFromComputed() {} function commitFocusedField() {}
     function clearOverlay() {}
     function showNoSelection() {}
+    function primaryPreview() { return document.getElementById('app-iframe'); }
     ${pick(editorScript(), names)}
   `, context);
   return context;

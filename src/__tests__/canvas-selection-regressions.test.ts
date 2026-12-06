@@ -244,6 +244,7 @@ test('drawSelectionBox has no duplicate window resize listeners and resize emits
     const window = {};
     function clearTimeout() {} function setTimeout() { return 1; }
     function drawOverlay() {}
+    function primaryPreview() { return document.getElementById('app-iframe'); }
     function applyOptimisticStyle(src, styles) { optimistic.push({ src, styles }); }
     function sendPositionChange(src, styles) { committed.push({ src, styles }); }
     let zoomLevel = 1, isResizing = true, isPendingPositionUpdate = false;
@@ -445,7 +446,7 @@ test('staged Before/After previews style, layout, text, and call-site scope targ
     };
     function showToast() {} function updateStagingBarUI() {}
     ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')}
-    ${fn('previewStyleInIframe')} ${fn('clearPreviewInIframe')} ${fn('stageEdit')} ${fn('togglePreviewMode')}
+    ${fn('primaryPreview')} ${fn('previewStyleInIframe')} ${fn('clearPreviewInIframe')} ${fn('stageEdit')} ${fn('togglePreviewMode')}
     setFileDigest('Parent.tsx', 'dig-p');
     setFileDigest('App.tsx', 'dig-a');
     stageEdit('Parent.tsx:10:5', { type: 'style', value: { color: 'red' } }, 'Button.tsx:4:3');

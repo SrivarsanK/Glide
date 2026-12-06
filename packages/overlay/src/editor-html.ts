@@ -9,6 +9,7 @@ import { createSelectionFeedback } from './selection-feedback.js';
 import { createWorkspaceCanvas } from './workspace-canvas.js';
 import { editorChromeCSS } from './editor-chrome.js';
 import { editorNavigationHTML, createEditorNavigation } from './editor-navigation.js';
+import { previewWidths } from './previews.js';
 
 /**
  * The served editor. `hosted` means the dev server itself serves the editor at
@@ -480,6 +481,44 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             height: ${config.defaultViewport.height}px;
             border: none;
             display: block;
+          }
+          #breakpoint-mirrors {
+            display: none;
+            position: absolute;
+            left: 100%;
+            top: 0;
+            margin-left: 24px;
+            gap: 24px;
+            align-items: flex-start;
+            pointer-events: none;
+            z-index: 4;
+          }
+          #breakpoint-mirrors.on { display: flex; }
+          .breakpoint-column { display: flex; flex-direction: column; gap: 6px; }
+          .breakpoint-label {
+            pointer-events: auto;
+            height: 22px;
+            padding: 0 8px;
+            border-radius: 6px;
+            border: 1px solid rgba(255,255,255,0.14);
+            background: rgba(15, 18, 28, 0.92);
+            color: #e8e8e8;
+            font: 11px/22px inherit;
+            cursor: pointer;
+            white-space: nowrap;
+          }
+          .breakpoint-mirror {
+            border: none;
+            display: block;
+            background: #fff;
+            border-radius: 6px;
+            box-shadow: 0 25px 50px -12px rgba(0,0,0,0.8), 0 0 0 1px rgba(255,255,255,0.08);
+            pointer-events: none;
+          }
+          #btn-breakpoints[aria-pressed="true"] {
+            background: rgba(13, 153, 255, 0.16);
+            color: #7cc4ff;
+            border-color: rgba(13, 153, 255, 0.4);
           }
           .canvas-loading {
             position: absolute;
@@ -1410,6 +1449,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             <!-- Three-state Connection Status Button -->
             <button class="connection-btn disconnected" id="btn-load">Disconnected</button>
             <button class="connection-btn" id="btn-interaction-preview" aria-pressed="false" title="Run page interactions and animations">Preview</button>
+            <button class="connection-btn" id="btn-breakpoints" aria-pressed="false" title="Show this page at every breakpoint">Breakpoints</button>
             <button class="connection-btn" id="btn-move-to-canvas" title="Keep the selected element in source, outside the rendered frame">Move to canvas</button>
 
             <div style="width: 1px; height: 20px; background: var(--border-color); margin: 0 4px;"></div>
@@ -1600,6 +1640,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 <!-- COMMENT PINS OVERLAY -->
                 <div id="comments-container" style="position:absolute;inset:0;pointer-events:none;z-index:20;"></div>
               </div>
+              <div id="breakpoint-mirrors"></div>
             </div>
 
             <!-- STAGED EDITS ACTION BAR -->
@@ -2460,6 +2501,133 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
 
            const iframeWidth = { current: 1440 };
+          let breakpointsOn = false;
+          let projectBreakpoints = null;
+          let displaced = null;
+          let mirrorFollowPrimary = false;
+          ${previewWidths.toString()}
+          function primaryPreview() {
+            return document.getElementById('app-iframe');
+          }
+          function mirrorItems() {
+            const all = previewWidths(projectBreakpoints);
+            const primary = iframeWidth.current;
+            const list = [];
+            if (displaced && displaced.width !== primary && !all.some(item => item.width === displaced.width)) list.push(displaced);
+            all.forEach(item => { if (item.width !== primary) list.push(item); });
+            return list.slice(0, 3);
+          }
+          function proxyPath(href, assigned) {
+            try {
+              const ready = new URL(href, window.location.href);
+              const current = new URL(assigned || window.location.href, window.location.href);
+              const readyPath = ready.pathname + ready.search + ready.hash;
+              const currentPath = current.pathname + current.search + current.hash;
+              if (assigned && readyPath === currentPath) return assigned;
+              const prefix = ${JSON.stringify(appBase)};
+              if (ready.origin === window.location.origin) return readyPath;
+              if (assigned && ready.origin === current.origin) return ready.href;
+              if (prefix && readyPath.indexOf(prefix) !== 0) return prefix + readyPath;
+              return readyPath;
+            } catch (err) {
+              return assigned;
+            }
+          }
+          function mirrorPageSrc() {
+            const primary = primaryPreview();
+            const assigned = (primary && primary.getAttribute('data-glide-src')) || '';
+            if (mirrorFollowPrimary || !lastBridgeHref) return assigned;
+            return proxyPath(lastBridgeHref, assigned);
+          }
+          function highlightMirrors() {
+            const host = document.getElementById('breakpoint-mirrors');
+            if (!host) return;
+            const source = selectedElement && selectedElement.source ? selectedElement.source : '';
+            host.querySelectorAll('iframe.breakpoint-mirror').forEach(frame => {
+              if (frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:highlight', source: source }, '*');
+            });
+          }
+          function syncMirrorSrc() {
+            const next = mirrorPageSrc();
+            const primary = primaryPreview();
+            if (primary && next && !mirrorFollowPrimary) primary.setAttribute('data-glide-src', next);
+            const host = document.getElementById('breakpoint-mirrors');
+            if (!host || !next) return;
+            host.querySelectorAll('iframe.breakpoint-mirror').forEach(frame => {
+              if (frame.getAttribute('data-glide-src') !== next) {
+                frame.setAttribute('data-glide-src', next);
+                frame.src = next;
+              }
+            });
+          }
+          function renderBreakpointMirrors() {
+            const host = document.getElementById('breakpoint-mirrors');
+            if (!host) return;
+            host.classList.toggle('on', breakpointsOn);
+            if (!breakpointsOn) {
+              host.replaceChildren();
+              return;
+            }
+            const items = mirrorItems();
+            const next = mirrorPageSrc();
+            const frame = primaryPreview();
+            const height = frame ? (frame.style.height || (frame.offsetHeight >= 100 ? frame.offsetHeight + 'px' : '')) : '';
+            const kept = new Map();
+            host.querySelectorAll('iframe.breakpoint-mirror').forEach(mirror => kept.set(mirror.dataset.width, mirror));
+            host.replaceChildren();
+            items.forEach(item => {
+              const column = document.createElement('div');
+              column.className = 'breakpoint-column';
+              const label = document.createElement('button');
+              label.type = 'button';
+              label.className = 'breakpoint-label';
+              label.textContent = item.name + ' · ' + item.width;
+              label.addEventListener('click', () => swapWithPrimary(item));
+              let mirror = kept.get(String(item.width));
+              if (!mirror) {
+                mirror = document.createElement('iframe');
+                mirror.className = 'breakpoint-mirror';
+                mirror.setAttribute('tabindex', '-1');
+                mirror.addEventListener('load', () => highlightMirrors());
+              }
+              mirror.title = item.name;
+              mirror.dataset.width = String(item.width);
+              mirror.style.width = item.width + 'px';
+              mirror.style.height = height;
+              if (next && mirror.dataset.glideSrc !== next) {
+                mirror.dataset.glideSrc = next;
+                mirror.src = next;
+              }
+              column.append(label, mirror);
+              host.append(column);
+            });
+            highlightMirrors();
+          }
+          function suggestBreakpoint(width) {
+            const select = document.getElementById('edit-breakpoint');
+            if (!select) return;
+            let value = '';
+            previewWidths(projectBreakpoints).forEach(item => {
+              const listed = Array.prototype.some.call(select.options, option => option.value === item.name);
+              if (listed && item.width <= width) value = item.name;
+            });
+            select.value = value;
+          }
+          function swapWithPrimary(item) {
+            const previous = iframeWidth.current;
+            const known = previewWidths(projectBreakpoints).some(entry => entry.width === previous);
+            displaced = known ? null : { name: String(previous), width: previous };
+            setIframeWidth(item.width);
+            suggestBreakpoint(item.width);
+          }
+          const breakpointButton = document.getElementById('btn-breakpoints');
+          if (breakpointButton) {
+            breakpointButton.addEventListener('click', () => {
+              breakpointsOn = !breakpointsOn;
+              breakpointButton.setAttribute('aria-pressed', breakpointsOn ? 'true' : 'false');
+              renderBreakpointMirrors();
+            });
+          }
 
           function updateConnectionState(state) {
             const btn = document.getElementById('btn-load');
@@ -2542,6 +2710,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 if (message.type === 'authenticated') {
                   // shortcut: Tailwind from a CDN script is not detected, choose "Tailwind" in the Style format menu then.
                   if (message.tailwind === false) document.getElementById('edit-representation').value = 'inline';
+                  projectBreakpoints = Array.isArray(message.breakpoints) && message.breakpoints.length ? message.breakpoints : null;
+                  if (breakpointsOn) renderBreakpointMirrors();
                   sourceTransport.connected();
                   socket.send(JSON.stringify({ type: 'get-tree' }));
                   socket.send(JSON.stringify({ type: 'list-routes' }));
@@ -2650,7 +2820,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                     currentGeneration = message.generation;
                   }
                   // Request fresh scene nodes with bounding rects from iframe bridge
-                  const ifr = document.getElementById('app-iframe');
+                  const ifr = primaryPreview();
                   if (ifr && ifr.contentWindow) {
                     ifr.contentWindow.postMessage({ type: 'glide:request-scene-nodes' }, '*');
                   }
@@ -2778,7 +2948,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
 
           function applyOptimisticStyle(source, styles) {
-            const iframe = document.getElementById('app-iframe');
+            const iframe = primaryPreview();
             if (iframe && iframe.contentWindow) {
               iframe.contentWindow.postMessage({
                 type: 'glide:optimistic-style',
@@ -2837,7 +3007,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
 
           function previewStyleInIframe(sourceId, styles) {
-            const iframe = document.getElementById('app-iframe');
+            const iframe = primaryPreview();
             if (iframe && iframe.contentWindow) {
               iframe.contentWindow.postMessage({
                 type: 'glide:preview-style',
@@ -2849,14 +3019,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           /** Ends Instant-mode previews: now for a failed save, after the page re-renders for a saved one. */
           function clearOptimisticInIframe(saved) {
-            const iframe = document.getElementById('app-iframe');
+            const iframe = primaryPreview();
             if (iframe && iframe.contentWindow) {
               iframe.contentWindow.postMessage({ type: 'glide:clear-optimistic', settle: !!saved }, '*');
             }
           }
 
           function clearPreviewInIframe(sourceId) {
-            const iframe = document.getElementById('app-iframe');
+            const iframe = primaryPreview();
             if (iframe && iframe.contentWindow) {
               iframe.contentWindow.postMessage({
                 type: 'glide:clear-preview',
@@ -2920,7 +3090,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             } else if (['multi-class', 'style', 'layout'].includes(change.type) && typeof change.value === 'object') {
               previewStyleInIframe(domTarget, change.value);
             } else if (change.type === 'text') {
-              const iframe = document.getElementById('app-iframe');
+              const iframe = primaryPreview();
               if (iframe && iframe.contentWindow) {
                 iframe.contentWindow.postMessage({
                   type: 'glide:preview-text',
@@ -2962,7 +3132,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               stylesByTarget.forEach((styles, domTarget) => {
                 if (Object.keys(styles).length > 0) previewStyleInIframe(domTarget, styles);
               });
-              const iframe = document.getElementById('app-iframe');
+              const iframe = primaryPreview();
               if (iframe && iframe.contentWindow) {
                 textByTarget.forEach((value, domTarget) => {
                   iframe.contentWindow.postMessage({ type: 'glide:preview-text', source: domTarget, value }, '*');
@@ -3136,7 +3306,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               applyOptimisticStyle(selectedElement.source, { [change.property]: change.value });
             }
             if (change.type === 'text') {
-              const iframe = document.getElementById('app-iframe');
+              const iframe = primaryPreview();
               if (iframe && iframe.contentWindow) {
                 iframe.contentWindow.postMessage({
                   type: 'glide:optimistic-text',
@@ -3219,7 +3389,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             // Pins drawn at startup were checked against an empty frame. The page is showing its elements now.
             if (typeof renderComments === 'function') renderComments();
             // A duplicate is selected once the page shows it, as design tools do.
-            const frame = document.getElementById('app-iframe');
+            const frame = primaryPreview();
             if (selectOnRender && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender }, '*');
             selectOnRender = null;
           }
@@ -3515,7 +3685,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const change = { type: 'text', value: newText };
 
             // 1. Optimistic live update to canvas
-            const iframe = document.getElementById('app-iframe');
+            const iframe = primaryPreview();
             if (iframe && iframe.contentWindow) {
               iframe.contentWindow.postMessage({
                 type: 'glide:optimistic-text',
@@ -3588,20 +3758,23 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           });
 
           function setIframeWidth(px) {
-            const frame = document.getElementById('app-iframe');
+            const frame = primaryPreview();
             if (frame && Number.isFinite(px) && px >= 100 && px <= 4000) {
               frame.style.width = px + 'px';
               iframeWidth.current = px;
+              if (typeof renderBreakpointMirrors === 'function') renderBreakpointMirrors();
               drawRulers();
             }
           }
 
           function setIframeHeight(px) {
-            const frame = document.getElementById('app-iframe');
+            const frame = primaryPreview();
             if (frame && Number.isFinite(px) && px >= 100 && px <= 4000) {
               frame.style.height = px + 'px';
               const wrapper = document.getElementById('frame-wrapper');
               if (wrapper) wrapper.style.removeProperty('height');
+              const host = document.getElementById('breakpoint-mirrors');
+              if (host) host.querySelectorAll('iframe').forEach(mirror => { mirror.style.height = frame.style.height; });
               drawRulers();
             }
           }
@@ -3610,7 +3783,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // ZOOM & PAN
           // ═══════════════════════════════════════════════════════════════
           function framePointFromClient(clientX, clientY) {
-            const frame = document.getElementById('app-iframe');
+            const frame = primaryPreview();
             if (!frame) return { x: 0, y: 0 };
             const rect = frame.getBoundingClientRect();
             const scaleX = rect.width / frame.clientWidth || zoomLevel;
@@ -3620,7 +3793,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           function zoomCanvasTo(value, clientX, clientY) {
             if (!Number.isFinite(value)) return;
-            const frame = document.getElementById('app-iframe');
+            const frame = primaryPreview();
             const viewport = document.getElementById('canvas-viewport');
             const container = document.getElementById('canvas-container');
             if (!frame || !viewport || !container) return;
@@ -3642,7 +3815,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             document.getElementById('zoom-label').textContent = Math.round(zoomLevel * 100) + '%';
             document.querySelectorAll('.glide-selection-label').forEach(scaleSelectionLabel);
             // The page measures its drag threshold in screen pixels, so it needs the zoom.
-            const appFrame = document.getElementById('app-iframe');
+            const appFrame = primaryPreview();
             if (appFrame && appFrame.contentWindow) appFrame.contentWindow.postMessage({ type: 'glide:set-zoom', zoom: zoomLevel }, '*');
             const dzs = document.getElementById('draw-zoom-select');
             if (dzs) {
@@ -3689,7 +3862,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             ctx.font = '9px monospace';
             ctx.lineWidth = 1;
 
-            const iframe = document.getElementById('app-iframe');
+            const iframe = primaryPreview();
             if (!iframe) return;
             const originX = iframe.getBoundingClientRect().left - canvas.getBoundingClientRect().left;
 
@@ -3748,7 +3921,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             ctx.font = '9px monospace';
             ctx.lineWidth = 1;
 
-            const iframe = document.getElementById('app-iframe');
+            const iframe = primaryPreview();
             if (!iframe) return;
             const originY = iframe.getBoundingClientRect().top - canvas.getBoundingClientRect().top;
 
@@ -3803,7 +3976,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const right = Math.max(...rects.map(r => r.x + r.width));
             const bottom = Math.max(...rects.map(r => r.y + r.height));
             const container = document.getElementById('canvas-container');
-            const frame = document.getElementById('app-iframe');
+            const frame = primaryPreview();
             const bounds = container.getBoundingClientRect();
             const scale = Math.min((bounds.width - 120) / Math.max(1, right - left), (bounds.height - 160) / Math.max(1, bottom - top), 4);
             zoomCanvasTo(Math.max(0.1, scale));
@@ -3819,7 +3992,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           function fitToScreen() {
             const container = document.getElementById('canvas-container');
-            const frame = document.getElementById('app-iframe');
+            const frame = primaryPreview();
             if (!container || !frame) return;
             const cw = Math.max(1, container.clientWidth - 80);
             const ch = Math.max(1, container.clientHeight - 80);
@@ -3838,7 +4011,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               zoomCanvasTo(zoomLevel - e.deltaY * 0.001, e.clientX, e.clientY);
             } else {
               e.preventDefault();
-              const iframe = document.getElementById('app-iframe');
+              const iframe = primaryPreview();
               if (iframe && iframe.contentWindow) {
                 iframe.contentWindow.postMessage({
                   type: 'glide:scroll-by',
@@ -3860,7 +4033,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             btnSnapObject.addEventListener('click', () => {
               snapObjectEnabled = !snapObjectEnabled;
               btnSnapObject.classList.toggle('active', snapObjectEnabled);
-              const iframe = document.getElementById('app-iframe');
+              const iframe = primaryPreview();
               if (iframe && iframe.contentWindow) {
                 iframe.contentWindow.postMessage({
                   type: 'glide:set-snap-object',
@@ -3874,7 +4047,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             btnSnapPixel.addEventListener('click', () => {
               snapPixelEnabled = !snapPixelEnabled;
               btnSnapPixel.classList.toggle('active', snapPixelEnabled);
-              const iframe = document.getElementById('app-iframe');
+              const iframe = primaryPreview();
               if (iframe && iframe.contentWindow) {
                 iframe.contentWindow.postMessage({
                   type: 'glide:set-snap-pixel',
@@ -4064,7 +4237,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 workspaceCanvas.clearSelection();
                 workspaceCanvas.refresh();
               }
-              const escFrame = document.getElementById('app-iframe');
+              const escFrame = primaryPreview();
               if (escFrame && escFrame.contentWindow) {
                 escFrame.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
               }
@@ -4193,7 +4366,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           const canvasContainer = document.getElementById('canvas-container');
           let interactionPreview = false;
           function syncInteractionMode() {
-            const frame = document.getElementById('app-iframe');
+            const frame = primaryPreview();
             if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:set-interaction-mode', enabled: interactionPreview }, '*');
             document.getElementById('btn-interaction-preview').textContent = interactionPreview ? 'Back to design' : 'Preview';
             document.getElementById('btn-interaction-preview').setAttribute('aria-pressed', String(interactionPreview));
@@ -4207,7 +4380,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             return framePointFromClient(event.clientX, event.clientY);
           }
           function insideFrame(x, y) {
-            const frame = document.getElementById('app-iframe');
+            const frame = primaryPreview();
             return x >= 0 && y >= 0 && x < frame.clientWidth && y < frame.clientHeight;
           }
           function mutateWorkspace(source, change) {
@@ -4229,7 +4402,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
           document.getElementById('btn-move-to-canvas').addEventListener('click', () => {
             if (!selectedElement) { showToast('info', 'Select an authored element first'); return; }
-            const frame = document.getElementById('app-iframe');
+            const frame = primaryPreview();
             detachToCanvas(selectedElement.source, frame.clientWidth + 40, selectedRect ? selectedRect.y : 0);
           });
 
@@ -4324,7 +4497,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               applyTransform();
             }
             if (draggingGuide) {
-              const iframe = document.getElementById('app-iframe');
+              const iframe = primaryPreview();
               if (iframe) {
                 const point = framePointFromClient(e.clientX, e.clientY);
                 if (draggingGuide.axis === 'x') {
@@ -4473,7 +4646,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
                 // Ask iframe to re-report the element after HMR settles (gives
                 // fresh computed styles and confirms actual rendered dimensions)
-                const rIframe = document.getElementById('app-iframe');
+                const rIframe = primaryPreview();
                 if (rIframe && rIframe.contentWindow && selectedElement) {
                   isPendingPositionUpdate = true;
                   clearTimeout(window.__glide_pending_position_timeout);
@@ -4528,7 +4701,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               }
               resizePointerId = null;
               if (selectedElement) {
-                const rIframe = document.getElementById('app-iframe');
+                const rIframe = primaryPreview();
                 if (rIframe && rIframe.contentWindow) {
                   rIframe.contentWindow.postMessage({ type: 'glide:resize-end', source: selectedElement.source }, '*');
                 }
@@ -4566,7 +4739,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           var frameQueryWaiters = new Map();
           var frameQuerySequence = 0;
           function frameAsk(query, payload) {
-            const frame = document.getElementById('app-iframe');
+            const frame = primaryPreview();
             if (!frame || !frame.contentWindow) return Promise.resolve(null);
             let doc = null;
             try { doc = frame.contentDocument; } catch (_) {}
@@ -4689,7 +4862,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // A release that lands on the editor, not the page (a tool's pointer blocker covers it), still ends the
           // page's drag; otherwise the element stays dragged and the editor waits for an end that never comes.
           document.addEventListener('pointerup', (e) => {
-            const frame = document.getElementById('app-iframe');
+            const frame = primaryPreview();
             if (isDragging && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:end-drag', pointerId: e.pointerId }, '*');
           }, true);
           document.addEventListener('keyup', (e) => {
@@ -4728,7 +4901,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               showNoSelection();
               document.querySelectorAll('.layer-item').forEach(item => item.classList.remove('active'));
 
-              const iframe = document.getElementById('app-iframe');
+              const iframe = primaryPreview();
               if (iframe && iframe.contentWindow) {
                 iframe.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
               }
@@ -4840,7 +5013,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                     try { blocker.setPointerCapture(e.pointerId); } catch(err) {}
                   }
 
-                  const rIframe = document.getElementById('app-iframe');
+                  const rIframe = primaryPreview();
                   if (rIframe && rIframe.contentWindow && selectedElement) {
                     rIframe.contentWindow.postMessage({
                       type: 'glide:resize-start',
@@ -5147,7 +5320,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
 
           function syncUserGuidesToIframe() {
-            const iframe = document.getElementById('app-iframe');
+            const iframe = primaryPreview();
             if (iframe && iframe.contentWindow) {
               iframe.contentWindow.postMessage({
                 type: 'glide:update-user-guides',
@@ -5313,7 +5486,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           window.addEventListener('message', onPageMessage);
           function onPageMessage(event) {
-            const frame = document.getElementById('app-iframe');
+            const frame = primaryPreview();
             if (!(${trustedWindowMessage.toString()})(event, frame?.contentWindow, frame?.src, window.location.href)) return;
             const data = event.data;
             if (!data || !data.type) return;
@@ -5337,7 +5510,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (loadingEl) loadingEl.style.display = 'none';
 
               // Request fresh DOM tree from bridge — works with CST (no file needed)
-              const iframe = document.getElementById('app-iframe');
+              const iframe = primaryPreview();
               if (iframe && iframe.contentWindow) {
                 iframe.contentWindow.postMessage({ type: 'glide:request-dom-tree' }, '*');
                 // Ready can come before the load event; the drag threshold needs the zoom from the first click.
@@ -5349,6 +5522,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 currentFile = parsed.file;
                 socket.send(JSON.stringify({ type: 'get-tree', file: parsed.file }));
               }
+              mirrorFollowPrimary = false;
+              syncMirrorSrc();
+              highlightMirrors();
               return;
             }
 
@@ -5359,7 +5535,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
 
             if (data.type === 'glide:document-height') {
-              const iframe = document.getElementById('app-iframe');
+              const iframe = primaryPreview();
               if (iframe && Number.isFinite(data.height)) {
                 // Content extent is metadata. The selected viewport controls layout and media queries.
                 iframe.dataset.documentHeight = String(data.height);
@@ -5434,7 +5610,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const h = Math.abs(startY - endY);
 
               if (w > 3 || h > 3) {
-                const iframe = document.getElementById('app-iframe');
+                const iframe = primaryPreview();
                 if (iframe && iframe.contentWindow) {
                   iframe.contentWindow.postMessage({
                     type: 'glide:select-marquee',
@@ -5481,7 +5657,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               }
               drawRulers();
               // Sync iframe with current snap settings
-              const ifrDOM = document.getElementById('app-iframe');
+              const ifrDOM = primaryPreview();
               if (ifrDOM && ifrDOM.contentWindow) {
                 ifrDOM.contentWindow.postMessage({ type: 'glide:set-snap-object', enabled: snapObjectEnabled }, '*');
                 ifrDOM.contentWindow.postMessage({ type: 'glide:set-snap-pixel', enabled: snapPixelEnabled }, '*');
@@ -5605,7 +5781,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               isDragging = false;
               if (data.outsideViewport && data.source && data.rect) {
                 detachToCanvas(data.source, data.rect.x, data.rect.y);
-                clearOverlay(); renderSnapGuides([]); return;
+                clearOverlay(); renderSnapGuides([]); highlightMirrors(); return;
               }
               isPendingPositionUpdate = true;
               clearTimeout(window.__glide_pending_position_timeout);
@@ -5639,7 +5815,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               isPendingPositionUpdate = false;
               clearTimeout(window.__glide_pending_position_timeout);
               // Tell iframe to refresh selection coordinates now that positions styles are fully applied
-              const iframe = document.getElementById('app-iframe');
+              const iframe = primaryPreview();
               if (iframe && iframe.contentWindow) {
                 iframe.contentWindow.postMessage({ type: 'glide:refresh-selection' }, '*');
               }
@@ -5648,7 +5824,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               renderSnapGuides([]);
             }
             if (data.type === 'glide:contextmenu') {
-              const iframe = document.getElementById('app-iframe');
+              const iframe = primaryPreview();
               const rect = iframe.getBoundingClientRect();
               const menu = document.getElementById('glide-context-menu');
               if (menu) {
@@ -5673,7 +5849,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                       item.addEventListener('click', (ev) => {
                         ev.stopPropagation();
                         menu.style.display = 'none';
-                        const iframeEl = document.getElementById('app-iframe');
+                        const iframeEl = primaryPreview();
                         if (iframeEl && iframeEl.contentWindow) {
                           iframeEl.contentWindow.postMessage({
                             type: 'glide:select-element-by-id',
@@ -5715,6 +5891,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (data.type === 'glide:element-selected-by-id') {
               selectedElement = { source: data.source };
             }
+            highlightMirrors();
           }
 
           let lastRequestedTreeFile = null;
@@ -6087,7 +6264,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   clearOverlay();
                   document.querySelectorAll('.layer-item.active').forEach(el => el.classList.remove('active'));
                   item.classList.add('active');
-                  const compIframe = document.getElementById('app-iframe');
+                  const compIframe = primaryPreview();
                   if (compIframe && compIframe.contentWindow) {
                     compIframe.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
                   }
@@ -6101,7 +6278,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 } else {
                   item.classList.toggle('active');
                 }
-                const iframe = document.getElementById('app-iframe');
+                const iframe = primaryPreview();
                 if (iframe && iframe.contentWindow) {
                   iframe.contentWindow.postMessage({
                     type: 'glide:select-element-by-id',
@@ -6113,7 +6290,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
               // Hover handlers to sync with canvas
               item.addEventListener('mouseenter', () => {
-                const iframe = document.getElementById('app-iframe');
+                const iframe = primaryPreview();
                 if (iframe && iframe.contentWindow) {
                   iframe.contentWindow.postMessage({
                     type: 'glide:hover-element-by-id',
@@ -6122,7 +6299,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 }
               });
               item.addEventListener('mouseleave', () => {
-                const iframe = document.getElementById('app-iframe');
+                const iframe = primaryPreview();
                 if (iframe && iframe.contentWindow) {
                   iframe.contentWindow.postMessage({
                     type: 'glide:hover-element-exit'
@@ -6297,7 +6474,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
 
             // Sync component roots list to iframe
-            const iframe = document.getElementById('app-iframe');
+            const iframe = primaryPreview();
             if (iframe && iframe.contentWindow) {
               iframe.contentWindow.postMessage({
                 type: 'glide:update-component-roots',
@@ -6418,11 +6595,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             iframe.onerror = function() {
               if (statusEl) statusEl.textContent = '\u274c Failed to load. Is the app running at ' + url + '?';
             };
+            iframe.setAttribute('data-glide-src', url);
+            mirrorFollowPrimary = true;
             iframe.src = url;
+            syncMirrorSrc();
           }
 
           function loadApp(url) {
-            var iframe = document.getElementById('app-iframe');
+            var iframe = primaryPreview();
             var loading = document.getElementById('canvas-loading');
             var statusEl = document.getElementById('load-status');
 
@@ -6506,9 +6686,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             document.getElementById('selected-tag').textContent = '';
             const jumpBtn = document.getElementById('btn-jump-definition');
             if (jumpBtn) jumpBtn.style.display = 'none';
+            highlightMirrors();
           }
 
           function showPropsPanel(tagName) {
+            highlightMirrors();
             selectionFeedback(!!selectedElement, !!(selectedElement && parseSource(selectedElement.source)));
             // A mapped template can render more than one element. Make the scope
             // of source edits visible instead of implying an instance-only edit.
@@ -7580,7 +7762,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 if (hexInput) hexInput.value = val;
                 if (swatch) swatch.style.background = val;
                 if (selectedElement) {
-                  const iframe = document.getElementById('app-iframe');
+                  const iframe = primaryPreview();
                   if (iframe && iframe.contentWindow) {
                     iframe.contentWindow.postMessage({
                       type: stagingModeActive ? 'glide:preview-style' : 'glide:optimistic-style',
@@ -7671,7 +7853,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   const gradVal = type === 'linear' ? 'linear-gradient(' + angle + 'deg, ' + start + ', ' + end + ')' : 'radial-gradient(circle, ' + start + ', ' + end + ')';
                   const preview = document.getElementById('grad-preview');
                   if (preview) preview.style.background = gradVal;
-                  const iframe = document.getElementById('app-iframe');
+                  const iframe = primaryPreview();
                   if (iframe && iframe.contentWindow) {
                     iframe.contentWindow.postMessage({
                       type: stagingModeActive ? 'glide:preview-style' : 'glide:optimistic-style',
@@ -8274,7 +8456,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const menu = document.getElementById('glide-context-menu');
             if (menu) menu.style.display = 'none';
 
-            const iframe = document.getElementById('app-iframe');
+            const iframe = primaryPreview();
             if (!iframe || !iframe.contentWindow) {
               showToast('error', 'No app preview loaded to export');
               return;
@@ -8810,7 +8992,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             e.preventDefault();
             const ruler = document.getElementById('glide-ruler-h');
             try { ruler.setPointerCapture(e.pointerId); } catch (err) {}
-            const iframe = document.getElementById('app-iframe');
+            const iframe = primaryPreview();
             if (iframe) {
               const point = framePointFromClient(e.clientX, e.clientY);
               const pageY = Math.round(point.y / 8) * 8;
@@ -8826,7 +9008,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             e.preventDefault();
             const ruler = document.getElementById('glide-ruler-v');
             try { ruler.setPointerCapture(e.pointerId); } catch (err) {}
-            const iframe = document.getElementById('app-iframe');
+            const iframe = primaryPreview();
             if (iframe) {
               const point = framePointFromClient(e.clientX, e.clientY);
               const pageX = Math.round(point.x / 8) * 8;
@@ -9063,7 +9245,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 row.className = 'dropdown-item';
                 row.style.cssText = 'padding: 6px 12px; font-size: 11px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; color: #e0e0e0; transition: background 0.1s, color 0.1s;';
 
-                const isSelected = (iframeWidth.current === item.width && document.getElementById('app-iframe').style.height === item.height + 'px');
+                const isSelected = (iframeWidth.current === item.width && primaryPreview().style.height === item.height + 'px');
                 if (isSelected) {
                   row.style.background = 'rgba(13, 153, 255, 0.15)';
                   row.style.color = '#0d99ff';
