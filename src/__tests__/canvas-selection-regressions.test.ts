@@ -210,7 +210,7 @@ test('dropping an element outside the page stages its move to the canvas instead
     function stageEdit(source, change, previewTarget, fromPage) { staged.push({ source, change, fromPage }); }
     function mutateWorkspace(...args) { written.push(args); }
     function detachToCanvas(...args) { written.push(args); }
-    function clearOverlay() {} function renderSnapGuides() {}
+    function clearOverlay() {} function renderSnapGuides() {} function highlightMirrors() {}
     const data = { type: 'glide:element-drag-end', outsideViewport: true, source: 'App.tsx:2:1', rect: { x: 900.4, y: 30.6, width: 100, height: 40 } };
     (function() { ${branch('glide:element-drag-end')} })();
   `, context);
@@ -367,6 +367,7 @@ test('edits the page reports wait for Apply even in Instant mode; edits made in 
     const socket = { readyState: 1, send(value) { sent.push(JSON.parse(value)); } };
     const mutationScope = { capture: change => change };
     const document = { getElementById: () => null };
+    function primaryPreview() { return document.getElementById('app-iframe'); }
     function scopedEdit(source, change) { return { source, change }; }
     function stageEdit(source, change, previewTarget, fromPage) { staged.push({ source, type: change.type, fromPage }); }
     function parseSource(source) { return { file: 'App.tsx', line: 2, column: 1 }; }
