@@ -439,6 +439,49 @@ describe('editor', () => {
     await resolvedSibling;
     expect(vm.runInContext('asked', context)).toEqual(['src/App.tsx:3:10', 'src/App.tsx:3:20']);
     expect(vm.runInContext('sent.at(-1).result.requests.map(item => item.id)', context)).toEqual(['c_b']);
+
+    // B is reinspected. While that waits, A changes. The reply is taken after that wait, so it cannot keep A's old row.
+    vm.runInContext(`
+      pageRendered();
+      var release = null;
+      asked = [];
+      frameAsk = async (query, payload) => {
+        asked.push(payload.source);
+        if (payload.source === 'src/App.tsx:3:20') canvasComments[1] = Object.assign({}, canvasComments[1], { source: 'src/App.tsx:3:21' });
+        else if (payload.source === 'src/App.tsx:3:21') await new Promise(resolve => { release = resolve; });
+        return { tag: 'button', className: payload.source === 'src/App.tsx:3:12' ? 'new-a' : 'kept' };
+      };
+      canvasComments = [req('c_a', 10), req('c_b', 20)];
+    `, context);
+    const duringRecheck = vm.runInContext(`answerAgent({ id: 12, query: 'requests', payload: {} })`, context);
+    let releaseReady = false;
+    for (let i = 0; i < 40 && !releaseReady; i++) {
+      await wait(25);
+      releaseReady = vm.runInContext('typeof release === "function"', context);
+    }
+    expect(releaseReady).toBe(true);
+    vm.runInContext(`canvasComments[0] = Object.assign({}, canvasComments[0], { source: 'src/App.tsx:3:12' }); release()`, context);
+    await duringRecheck;
+    expect(vm.runInContext('asked', context)).toContain('src/App.tsx:3:12');
+    expect(vm.runInContext('sent.at(-1).result.requests.find(item => item.id === "c_a")', context)).toMatchObject({ source: 'src/App.tsx:3:12', className: 'new-a', detached: false });
+    expect(vm.runInContext('sent.at(-1).result.requests.find(item => item.id === "c_b").source', context)).toBe('src/App.tsx:3:21');
+
+    vm.runInContext(`
+      pageRendered();
+      release = null;
+      asked = [];
+      canvasComments = [req('c_a', 10), req('c_b', 20)];
+    `, context);
+    const resolvedDuringRecheck = vm.runInContext(`answerAgent({ id: 13, query: 'requests', payload: {} })`, context);
+    releaseReady = false;
+    for (let i = 0; i < 40 && !releaseReady; i++) {
+      await wait(25);
+      releaseReady = vm.runInContext('typeof release === "function"', context);
+    }
+    expect(releaseReady).toBe(true);
+    vm.runInContext(`canvasComments = commentStore.resolve(canvasComments, 'c_a', 'done', 9); release()`, context);
+    await resolvedDuringRecheck;
+    expect(vm.runInContext('sent.at(-1).result.requests.map(item => item.id)', context)).toEqual(['c_b']);
   });
 
   test('a duplicate is selected once the page shows it', () => {

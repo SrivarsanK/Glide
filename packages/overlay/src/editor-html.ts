@@ -8172,19 +8172,32 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   return item && item.kind === 'request' && !item.done ? { row: row(item, null, true), source: item.source, gone: !!item.gone } : null;
                 };
                 const settled = await Promise.all(commentStore.open(canvasComments).map(start => settle(start, 3)));
-                // A sibling can still be in flight after this row was built. Read the live record again before replying.
-                const checked = [];
-                for (let index = 0; index < settled.length; index++) {
-                  const entry = settled[index];
-                  if (!entry) { checked.push(null); continue; }
+                // A reinspection waits on the frame too. Judge every row again after that wait, and do not reply from the earlier pass.
+                const judge = entry => {
+                  if (!entry) return { row: null };
                   const current = canvasComments.find(item => item.id === entry.row.id);
-                  if (!current || current.kind !== 'request' || current.done) { checked.push(null); continue; }
-                  if (current.gone) { checked.push(row(current, null, true)); continue; }
-                  if (!entry.gone && current.source === entry.source) { checked.push(entry.row); continue; }
-                  const again = await settle(current, 3);
-                  checked.push(again ? again.row : null);
+                  if (!current || current.kind !== 'request' || current.done) return { row: null };
+                  if (current.gone) return { row: row(current, null, true) };
+                  if (!entry.gone && current.source === entry.source) return { row: entry.row };
+                  return { again: current };
+                };
+                let pending = settled;
+                for (let pass = 0; pass < 3; pass++) {
+                  const judged = pending.map(judge);
+                  const needs = [];
+                  judged.forEach((item, index) => { if (item.again) needs.push({ index: index, current: item.again }); });
+                  if (!needs.length) {
+                    replyAgent(message.id, { requests: judged.map(item => item.row).filter(Boolean) });
+                    return;
+                  }
+                  const redone = await Promise.all(needs.map(item => settle(item.current, 3)));
+                  needs.forEach((item, index) => { pending[item.index] = redone[index]; });
                 }
-                replyAgent(message.id, { requests: checked.filter(Boolean) });
+                const judged = pending.map(entry => {
+                  const item = judge(entry);
+                  return item.again ? row(item.again, null, true) : item.row;
+                });
+                replyAgent(message.id, { requests: judged.filter(Boolean) });
                 return;
               }
               if (message.query === 'resolve-request') {
