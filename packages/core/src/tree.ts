@@ -12,8 +12,6 @@ import { parse as parseVueSFC } from '@vue/compiler-sfc';
 const traverse = (_traverse as any).default || _traverse;
 const parseDOM = (parseDOMModule as any).default || parseDOMModule;
 
-export type { ComponentTreeNode } from './types.js';
-
 export function buildComponentTree(code: string, filepath?: string): import('./types.js').ComponentTreeNode[] {
   const isHTML = filepath?.endsWith('.html');
   const isVue = filepath?.endsWith('.vue');

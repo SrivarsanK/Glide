@@ -1,0 +1,35 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    ".": {
+      "entry": ["src/index.ts", "scripts/*.{js,mjs}"],
+      "project": ["src/**/*.ts", "scripts/**/*.{js,mjs}"],
+      "ignoreDependencies": [
+        "@babel/generator",
+        "@babel/traverse",
+        "@fontsource/inter",
+        "@vue/compiler-sfc",
+        "html-dom-parser",
+        "lucide",
+        "recast",
+        "svelte",
+        "@srivarsank/core",
+        "@srivarsank/ast-writer",
+        "@srivarsank/adapter-vue",
+        "@srivarsank/adapter-svelte",
+        "@srivarsank/adapter-astro",
+        "@srivarsank/server",
+        "@srivarsank/overlay",
+        "@srivarsank/vite-plugin"
+      ]
+    },
+    "packages/*": {
+      "entry": ["src/index.ts"],
+      "project": ["src/**/*.ts"]
+    },
+    "packages/adapters/*": {
+      "entry": ["src/index.ts"],
+      "project": ["src/**/*.ts"]
+    }
+  }
+}

@@ -26,7 +26,6 @@ const externals = [
   '@vue/compiler-sfc',
   'chokidar',
   'html-dom-parser',
-  'picocolors',
   'recast',
   'svelte',
   'ws',

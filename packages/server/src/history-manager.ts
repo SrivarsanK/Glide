@@ -128,7 +128,7 @@ export class HistoryStore {
   }
 }
 
-export const defaultStore = new HistoryStore();
+const defaultStore = new HistoryStore();
 
 export function setHistoryLimit(limit: number): void {
   defaultStore.setLimit(limit);

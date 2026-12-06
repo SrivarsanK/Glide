@@ -15,7 +15,7 @@ Internal planning, research, design briefs, session notes, video demos, and loca
 - `../glide-videos/` — launch and demo videos, intro generators, thumbnails, and exported `marketing/videos` source scripts (`glide-demo/`, `glide-intro/`, `glide-thumbs/`, `glide-watch-the-code/`, `brag-output/`, `marketing-videos-branch/`)
 - `../glide-local-archive/` — archived local scratch scripts, test site, and tool artifacts (`scratch/`, `test-site/`, `ui/`, `logo/`, `fix/`, `graphify-out/`, `.playwright-mcp/`, `.firecrawl/`, `.planning/`)
 
-**Rule**: Do not copy or commit files from the Obsidian Vault, `../glide-videos/`, or `../glide-local-archive/` back into `main`. Keep `main` restricted to package source (`packages/`, `src/`), `scripts/`, bundled `skills/`, root config/lockfiles, `.github/` (including `.github/assets/`), public docs (`README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `LICENSE`, `SECURITY.md`, `docs/README.md`, `docs/INSTALL.md`), and `.agents/AGENTS.md`.
+**Rule**: Do not copy or commit files from the Obsidian Vault, `../glide-videos/`, or `../glide-local-archive/` back into `main`. Keep `main` restricted to package source (`packages/`, `src/`), `scripts/`, bundled `skills/`, root config/lockfiles (including `knip.json`), `.github/` (including `.github/assets/`), public docs (`README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `LICENSE`, `SECURITY.md`, `docs/README.md`, `docs/INSTALL.md`, `AGENTS.md`, `CLAUDE.md`, `GLOSSARY.md`), and `.agents/AGENTS.md`.
 
 ---
 

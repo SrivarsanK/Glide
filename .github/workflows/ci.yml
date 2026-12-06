@@ -30,6 +30,9 @@ jobs:
       - name: Build bundle
         run: npm run build
 
+      - name: Unused code
+        run: npm run knip
+
       - name: Typecheck
         run: npm run typecheck
 

@@ -374,7 +374,7 @@ function normalizePathKey(filePath: string): string {
  * The editor saves text on every keystroke. Keystrokes in one word of one element share a key, so
  * history merges them into one undo step; the first letter of the next word starts a new step.
  */
-export function typingStep(operations: MutationOperation[]): { squashKey?: string } {
+function typingStep(operations: MutationOperation[]): { squashKey?: string } {
   const [op] = operations;
   if (operations.length !== 1 || op.change?.type !== 'text' || typeof op.change.value !== 'string') return {};
   const words = op.change.value.trimEnd().split(/\s+/).length;

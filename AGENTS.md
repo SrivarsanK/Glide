@@ -1,0 +1,68 @@
+# Glide
+
+Glide is a visual editor for the app you already run. You select an element on the live page and change it the way you would in a design tool, and Glide writes that change into the JSX, Vue, Svelte, Astro, or HTML that rendered it.
+
+There is no design file and no export step. The source files are the design.
+
+Commit discipline and the rule that internal planning stays out of this package are in [.agents/AGENTS.md](.agents/AGENTS.md). Setup, the package map, and pull requests are in [CONTRIBUTING.md](CONTRIBUTING.md). Vocabulary is in [GLOSSARY.md](GLOSSARY.md).
+
+## Commands
+
+Run these from the repository root. Build before `npm run typecheck`: workspace imports resolve through `packages/*/dist`. Tests resolve source through `vitest.config.ts`.
+
+| Command | When |
+| --- | --- |
+| `npm test` | Every change. Vitest only loads `src/__tests__/**/*.test.ts`. |
+| `npm run typecheck` | Every change, after a build. |
+| `npm run build && npm run test:artifact` | After a change to `packages/overlay/src/editor-html.ts` or `packages/core/src/frame-queries.ts`. |
+| `npm run test:consumer` | Packaged CLI and editor, in Chromium. |
+| `npm run test:hosted` | Editor hosted by Vite, in Chromium. |
+| `npm run verify:release` | Before a release. Build, typecheck, tests, artifact, consumer, and hosted. |
+| `npm run knip` | Unused files, exports, and dependencies. CI runs this after the build. |
+
+A hand check uses a local app that is not part of this repository. Rebuild Glide first. An installed `glide-test-apps` package can be an older build. The commands above are the checks that live here.
+
+## Package layout
+
+| Location | Responsibility |
+| --- | --- |
+| `packages/core` | Shared types, config, discovery, tree, tokens, the page bridge |
+| `packages/ast-writer` | JSX and TSX edits |
+| `packages/adapters/{vue,svelte,astro}` | Template edits. The Astro adapter also edits HTML |
+| `packages/overlay` | The editor page |
+| `packages/server` | HTTP, WebSocket, transactions, history |
+| `packages/vite-plugin` | Stamping, the bridge, and the editor at `/__glide/` |
+| `packages/babel-plugin` | JSX source-location stamping |
+| `packages/cli` | The `glide` command and skill installation |
+| `src/index.ts` | Public exports |
+| `src/__tests__/` | Every Vitest suite |
+| `scripts/` | Build, typecheck, and acceptance checks |
+| `skills/` | Bundled skills: `glide`, `glide-component-segregator`, `glide-setup` |
+
+## Ground rules
+
+- The source file is the only record. Store no design or interaction data anywhere else. A feature reads itself back from the source.
+- One writer. JSX goes through `transformJSXBatch` in `packages/ast-writer` (`mutateClass`, `mutateStyle`, or `mutateStructure`). Vue, Svelte, Astro, and HTML go through `transformTemplateBatch`. Inserts and edits of one kind produce the same code.
+- Refuse what cannot be done exactly. Throw `CODE: message` (`UNSUPPORTED_OPERATION`, `INVALID_OPERATION`, `STALE_NODE`, and the rest) and leave the file unchanged.
+- Static source only. Dynamic expressions and spreads are refused.
+- A structural change runs in its own transaction.
+- Follow the Style format. Auto means Tailwind when `theme.version !== null`, and inline styles otherwise.
+- Validate at trust boundaries. Allowlist attribute names, never write `javascript:` URLs, and never write event handlers from the editor.
+- Every new rule, parser, or branch gets a test in `src/__tests__/`.
+- When behavior that agents rely on changes, update `skills/glide/SKILL.md` and the README feature table.
+
+## Unused code
+
+`npm run knip` is the check. The root workspace ignores these dependencies, and a new unused export still fails the run.
+
+- `@babel/generator`, `@babel/traverse`, `@vue/compiler-sfc`, `html-dom-parser`, `recast`, and `svelte` are dependencies of the published package. The private workspace that imports each one declares it too, and `scripts/build-single-package.js` leaves them external.
+- `lucide` and `@fontsource/inter` are loaded by path in `packages/server/src/editor-assets.ts`.
+- The `@srivarsank/*` imports in `src/index.ts` are private workspaces. The build bundles them into `dist/`, so they are not dependencies of the published package.
+
+## Gotchas
+
+- `packages/overlay/src/editor-html.ts` builds the editor as one template literal. The inline script cannot contain a raw backtick or `${`. Put testable helpers in a small module and inject them with `${fn.toString()}` (see `createMutationScope`).
+- `packages/core/src/frame-queries.ts` is injected as source text into the editor and the page bridge. It stays self-contained: no imports and no outside references.
+- Write files with LF line endings.
+- `defaultTailwindTheme()` has `version: null`, and its palette shade values are empty strings. Auto then writes inline styles. A test that expects Tailwind passes a versioned theme (see the "project format" test in `src/__tests__/transaction-structures.test.ts`).
+- Recast wraps new style objects across lines. Assert with a regex or by element order, not an exact string.

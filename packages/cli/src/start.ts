@@ -1,11 +1,9 @@
 import { GlideServer, maintainRegistryFile } from '@srivarsank/server';
 import { connect } from 'node:net';
 import { loadConfigFromDisk } from '@srivarsank/core';
-import { promptOrInstallSkills, installSkills, detectAIEnvironments, getSkillsSourceDir } from './installer.js';
+import { promptOrInstallSkills } from './installer.js';
 
-export { promptOrInstallSkills, installSkills, detectAIEnvironments, getSkillsSourceDir };
-
-export const STANDALONE_SKILL_FLAGS = ['--install-skills', '-i', 'install-skills', 'init', '--init'] as const;
+const STANDALONE_SKILL_FLAGS = ['--install-skills', '-i', 'install-skills', 'init', '--init'] as const;
 
 export function isStandaloneSkillCommand(argv: string[]): boolean {
   return STANDALONE_SKILL_FLAGS.some(flag => argv.includes(flag));

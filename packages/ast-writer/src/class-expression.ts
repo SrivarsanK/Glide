@@ -13,7 +13,7 @@ const CLASS_HELPERS = new Set(['cn', 'clsx', 'cx', 'classnames', 'classNames', '
 /** The scope of the edited element, used to find cva definitions. */
 export interface BindingScope { getBinding(name: string): any }
 
-export interface ClassToken {
+interface ClassToken {
   name: string;
   /** The class continues into an interpolation, so only part of it is static. */
   partial: boolean;

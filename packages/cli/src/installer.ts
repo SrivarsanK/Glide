@@ -29,7 +29,7 @@ export interface InstallOptions {
   agent?: string;
 }
 
-export const SKILL_NAMES = ['glide', 'glide-component-segregator', 'glide-setup'];
+const SKILL_NAMES = ['glide', 'glide-component-segregator', 'glide-setup'];
 
 /** Where each agent reads project skills. */
 const SKILL_FOLDERS: Record<string, { folder: string; label: string }> = {
@@ -76,7 +76,7 @@ export function detectAIEnvironments(projectRoot: string): AIEnvironmentInfo {
 }
 
 /** The skill folders an install writes to. `.agents/skills` always; `.claude/skills` when the project uses Claude Code. */
-export function skillTargets(projectRoot: string, agent?: string): string[] {
+function skillTargets(projectRoot: string, agent?: string): string[] {
   if (agent === 'all') return Object.keys(SKILL_FOLDERS);
   if (agent) {
     if (!SKILL_FOLDERS[agent]) throw new Error(`Unknown agent "${agent}". Use one of: ${Object.keys(SKILL_FOLDERS).join(', ')}, all.`);
@@ -86,7 +86,7 @@ export function skillTargets(projectRoot: string, agent?: string): string[] {
 }
 
 /** Whether the Glide skills are in any folder that an agent reads. */
-export function skillsInstalled(projectRoot: string): boolean {
+function skillsInstalled(projectRoot: string): boolean {
   return Object.values(SKILL_FOLDERS).some(target => fs.existsSync(path.join(projectRoot, target.folder, 'glide', 'SKILL.md')));
 }
 
