@@ -28,7 +28,7 @@ const traverse = (traverseModule as any).default || traverseModule;
 const generate = (_generate as any).default || _generate;
 
 /** Print an edited file. Edits are spliced into the source where possible, so nothing else changes. */
-function printEdited(source: string, ast: any): string {
+export function printEdited(source: string, ast: any): string {
   // Recast prints every changed string with one quote style. Keep single quotes when every changed string had them.
   const quotes = new Set<string>();
   traverse(ast, { StringLiteral(p: { node: t.StringLiteral }) {

@@ -39,7 +39,7 @@ export function parseStackFrame(frame: string): StackFrame | null {
   return { url, line, column };
 }
 
-export function boundStackFrames(value: unknown): string[] {
+function boundStackFrames(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const frames: string[] = [];
   for (const item of value) {
@@ -50,7 +50,7 @@ export function boundStackFrames(value: unknown): string[] {
   return frames;
 }
 
-export function boundDebugSource(fileName: unknown, lineNumber: unknown, columnNumber: unknown): { fileName: string; lineNumber: number; columnNumber: number } | null {
+function boundDebugSource(fileName: unknown, lineNumber: unknown, columnNumber: unknown): { fileName: string; lineNumber: number; columnNumber: number } | null {
   if (typeof fileName !== 'string' || !fileName.trim()) return null;
   if (!usablePosition(lineNumber) || !usablePosition(columnNumber)) return null;
   return { fileName: fileName.slice(0, TEXT_LIMIT), lineNumber, columnNumber };
@@ -122,7 +122,7 @@ function mappedContent(map: unknown, source: string): string | null {
 }
 
 /** Trace a 1-based stack position. The returned column is 1-based and was the `<` when the map was exact. */
-export async function traceModulePosition(moduleText: string, line: number, column: number, moduleUrl: string, load: (url: string) => string | null | Promise<string | null>): Promise<{ source: string; line: number; column: number; sourcesContent: string | null } | null> {
+async function traceModulePosition(moduleText: string, line: number, column: number, moduleUrl: string, load: (url: string) => string | null | Promise<string | null>): Promise<{ source: string; line: number; column: number; sourcesContent: string | null } | null> {
   if (!usablePosition(line) || !usablePosition(column) || moduleText.length > MODULE_LIMIT) return null;
   const raw = await mapText(moduleText, moduleUrl, load);
   if (!raw) return null;

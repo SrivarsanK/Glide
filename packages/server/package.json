@@ -9,6 +9,7 @@
     "dev": "tsc --watch"
   },
   "dependencies": {
+    "@jridgewell/trace-mapping": "^0.3.31",
     "@srivarsank/adapter-astro": "^1.0.0",
     "@srivarsank/adapter-svelte": "^1.0.1",
     "@srivarsank/adapter-vue": "^1.0.1",
