@@ -1,6 +1,7 @@
 import * as t from '@babel/types';
 import traverseModule from '@babel/traverse';
 import { parseExpression } from '@babel/parser';
+import { drawnShape, type DrawnShape, type ShapeAttrs } from '@srivarsank/core';
 import { checkAttributeValue, isEditableAttribute, setAttribute } from './props.js';
 
 export interface StructuralChange {
@@ -24,6 +25,14 @@ export interface StructuralChange {
   attributes?: Record<string, string | true | null>;
   /** False when the user clicked instead of dragging, so the size is only a default. */
   drawn?: boolean;
+  /** Line direction. Horizontal and vertical lines are a 1px edge; a diagonal is svg. */
+  axis?: string;
+  x1?: number;
+  y1?: number;
+  x2?: number;
+  y2?: number;
+  sides?: number;
+  inner?: number;
   /** The component name an `extract` change creates. */
   name?: string;
   /** One JSX element an `insert-markup` change adds to the target (an agent's markup). */
@@ -82,6 +91,19 @@ const isInside = (inner: any, outer: any) => !!inner?.findParent((q: any) => q =
 const attributeOf = (node: t.JSXElement, name: string) => node.openingElement.attributes.find((a): a is t.JSXAttribute => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name }));
 
 const traverse = (traverseModule as any).default || traverseModule;
+
+function jsxAttributes(attrs: ShapeAttrs = {}): t.JSXAttribute[] {
+  return Object.entries(attrs).map(([name, value]) => t.jsxAttribute(t.jsxIdentifier(name), t.stringLiteral(value)));
+}
+
+function jsxShape(shape: DrawnShape): t.JSXElement {
+  const children = (shape.children ?? []).map(child => t.jsxElement(
+    t.jsxOpeningElement(t.jsxIdentifier(child.tag), jsxAttributes(child.attrs), true), null, [], true));
+  return t.jsxElement(
+    t.jsxOpeningElement(t.jsxIdentifier(shape.tag), jsxAttributes(shape.attrs), children.length === 0),
+    children.length ? t.jsxClosingElement(t.jsxIdentifier(shape.tag)) : null,
+    children, children.length === 0);
+}
 
 function inlineStyles(node: t.JSXElement, styles: Record<string, string>): void {
   node.openingElement.attributes.push(t.jsxAttribute(t.jsxIdentifier('style'), t.jsxExpressionContainer(t.objectExpression(
@@ -450,6 +472,23 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     return node;
   }
   if (change.type === 'insert') {
+    const shape = drawnShape(change);
+    if (shape) {
+      openParent(target);
+      const inserted = jsxShape(shape);
+      if (change.detached) {
+        inlineStyles(inserted, shape.styles);
+        setWorkspace(inserted);
+        addChild(t.jsxExpressionContainer(t.logicalExpression('&&', t.booleanLiteral(false), inserted)));
+        return;
+      }
+      // shortcut: a 1px currentColor edge has no Tailwind utility, so a line stays inline.
+      if (shape.inline) inlineStyles(inserted, shape.styles);
+      else applyStyles(inserted, shape.styles);
+      place(inserted);
+      addChild(inserted, change.siblingId, change.position);
+      return;
+    }
     if (!['rectangle', 'ellipse', 'frame', 'text'].includes(change.elementType || '')) throw new Error('UNSUPPORTED_OPERATION: Unknown inserted element type.');
     const text = change.elementType === 'text';
     const tag = text ? 'span' : 'div';

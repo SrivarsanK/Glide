@@ -19,6 +19,7 @@ export { loadConfigFromDisk } from './config-loader.js';
 export { buildRegistry, watchRegistry, collectSourceFiles, isIgnoredWatchPath } from './component-registry.js';
 export type { ComponentRegistry, ComponentBucket, RegistryElement, RegistryOptions } from './component-registry.js';
 export { camelToKebab, kebabToCamel, parseInlineStyle, mergeInlineStyle } from './style-utils.js';
+export { polygonPoints, clampShapeCount, clampShapeInner, drawnShape, type DrawnShape, type ShapeAttrs } from './shapes.js';
 export * from './staged-edits.js';
 export { resolveComponentDefinition } from './resolve.js';
 export type { ResolveComponentOptions } from './resolve.js';

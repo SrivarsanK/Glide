@@ -1,6 +1,7 @@
 import { parse } from '@babel/parser';
 import traverseModule from '@babel/traverse';
 import * as t from '@babel/types';
+import { clampShapeCount, clampShapeInner, polygonPoints } from '@srivarsank/core';
 
 const traverse = (traverseModule as any).default || traverseModule;
 type Scalar = string | number | boolean;
@@ -83,7 +84,7 @@ export function inspectJSXProps(source: string, line: number, column: number) {
 
 /** HTML attributes the editor may add, change or remove; handlers and identity attributes stay in source. */
 const ATTRIBUTES = new Set(['href', 'target', 'rel', 'id', 'type', 'title', 'alt', 'src', 'name', 'placeholder',
-  'disabled', 'popover', 'popoverTarget', 'popoverTargetAction', 'role', 'data-transition']);
+  'disabled', 'popover', 'popoverTarget', 'popoverTargetAction', 'role', 'data-transition', 'data-sides', 'data-inner']);
 export const isEditableAttribute = (name: string) => ATTRIBUTES.has(name) || /^aria-[a-z]+$/.test(name);
 const URL_SCHEMES: Record<string, Set<string>> = { href: new Set(['http', 'https', 'mailto', 'tel']), src: new Set(['http', 'https']) };
 
@@ -142,7 +143,25 @@ export function setAttribute(ast: any, node: t.JSXElement, name: string | undefi
     const node = next === true ? null : needsExpression(next) ? t.jsxExpressionContainer(t.stringLiteral(next)) : t.stringLiteral(next);
     if (current) { current.name = t.jsxIdentifier(key); current.value = node; } else opening.attributes.push(t.jsxAttribute(t.jsxIdentifier(key), node));
   };
-  write(name, value as string | true | null);
+  let written = value as string | true | null;
+  if (name === 'data-sides' && typeof written === 'string') written = String(clampShapeCount(written, 3));
+  if (name === 'data-inner' && typeof written === 'string') written = String(clampShapeInner(written));
+  write(name, written);
+  // One attribute edit redraws the polygon. data-width and data-height stay as inserted.
+  if ((name === 'data-sides' || name === 'data-inner') && written !== null && t.isJSXIdentifier(opening.name, { name: 'polygon' })) {
+    const text = (key: string) => {
+      const found = named(key)[0];
+      const read = found ? literal(found.value) : undefined;
+      return typeof read === 'string' ? read : undefined;
+    };
+    const width = Number(text('data-width'));
+    const height = Number(text('data-height'));
+    const sides = Number(text('data-sides'));
+    const inner = text('data-inner');
+    if (width > 0 && height > 0 && Number.isFinite(sides)) {
+      write('points', polygonPoints(width, height, sides, inner === undefined ? undefined : Number(inner)));
+    }
+  }
   // A new tab must not get a handle on this page.
   if (name === 'target' && value === '_blank') {
     if (named('rel').length > 1) throw new Error('UNSUPPORTED_OPERATION: Duplicate rel attributes are ambiguous.');

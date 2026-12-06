@@ -1796,6 +1796,18 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               <button class="tool-btn" id="tool-ellipse" data-tool="ellipse" title="Ellipse (O)">
                 <i data-lucide="circle" style="width: 16px; height: 16px;"></i>
               </button>
+              <button class="tool-btn" id="tool-line" data-tool="line" title="Line (L)">
+                <i data-lucide="minus" style="width: 16px; height: 16px;"></i>
+              </button>
+              <button class="tool-btn" id="tool-arrow" data-tool="arrow" title="Arrow (Shift+L)">
+                <i data-lucide="arrow-up-right" style="width: 16px; height: 16px;"></i>
+              </button>
+              <button class="tool-btn" id="tool-polygon" data-tool="polygon" title="Polygon">
+                <i data-lucide="triangle" style="width: 16px; height: 16px;"></i>
+              </button>
+              <button class="tool-btn" id="tool-star" data-tool="star" title="Star">
+                <i data-lucide="star" style="width: 16px; height: 16px;"></i>
+              </button>
               <button class="tool-btn" id="tool-comment" data-tool="comment" title="Comment (C)">
                 <i data-lucide="message-square" style="width: 16px; height: 16px;"></i>
               </button>
@@ -2015,6 +2027,20 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                     <input class="props-input" id="prop-h" type="number" placeholder="auto">
                   </div>
                   <button class="icon-btn" id="btn-lock-aspect" title="Constrain Proportions" style="max-width: 32px; background: transparent; border: none; color: #b3b3b3;"><i data-lucide="link" style="width: 12px; height: 12px;"></i></button>
+                </div>
+
+                <div id="section-shape" style="display: none;">
+                  <div class="props-subheader">Shape</div>
+                  <div class="props-grid" style="margin-bottom: 6px;">
+                    <div class="props-field">
+                      <span class="props-label">Sides</span>
+                      <input class="props-input" id="prop-sides" type="number" min="3" max="12" step="1">
+                    </div>
+                    <div class="props-field" id="shape-inner-row" style="display: none;">
+                      <span class="props-label">Inner</span>
+                      <input class="props-input" id="prop-inner" type="number" min="0.2" max="0.8" step="0.05">
+                    </div>
+                  </div>
                 </div>
 
                 <div class="props-grid" style="margin-bottom: 4px;">
@@ -4577,12 +4603,33 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               needsBlocker: true,
               toast: 'T Click & drag to add text'
             },
+            line: {
+              cursor: 'crosshair',
+              needsBlocker: true,
+              toast: 'Click and drag to draw a line'
+            },
+            arrow: {
+              cursor: 'crosshair',
+              needsBlocker: true,
+              toast: 'Click and drag to draw an arrow'
+            },
+            polygon: {
+              cursor: 'crosshair',
+              needsBlocker: true,
+              toast: 'Click and drag to draw a polygon'
+            },
+            star: {
+              cursor: 'crosshair',
+              needsBlocker: true,
+              toast: 'Click and drag to draw a star'
+            },
             comment: {
               cursor: 'crosshair',
               needsBlocker: true,
               toast: '💬 Click canvas to drop a comment pin'
             }
           };
+          const DRAW_TOOLS = ['frame', 'rect', 'ellipse', 'text', 'line', 'arrow', 'polygon', 'star'];
 
           function setTool(name) {
             if (name === 'reaction') {
@@ -4678,6 +4725,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (!ctrl && (key === 'r' || key === 'R')) { setTool('rect'); return; }
             if (!ctrl && (key === 'o' || key === 'O')) { setTool('ellipse'); return; }
             if (!ctrl && (key === 't' || key === 'T')) { setTool('text'); return; }
+            if (!ctrl && e.shiftKey && (key === 'l' || key === 'L')) { setTool('arrow'); return; }
+            if (!ctrl && (key === 'l' || key === 'L')) { setTool('line'); return; }
             if (!ctrl && (key === 'c' || key === 'C')) { setTool('comment'); return; }
             if (!ctrl && (key === 'e' || key === 'E')) { toggleReactionSelector(); return; }
 
@@ -4999,7 +5048,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           });
 
           function handleShapeDrawStart(e) {
-            if (!['frame', 'rect', 'ellipse', 'text'].includes(currentTool)) return;
+            if (!DRAW_TOOLS.includes(currentTool)) return;
             if (e.button !== 0) return;
             const fw = document.getElementById('frame-wrapper');
             if (!fw) return;
@@ -5028,6 +5077,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 previewEl.style.border = '1.5px dashed #38bdf8';
                 previewEl.style.background = 'rgba(56, 189, 248, 0.08)';
                 previewEl.style.borderRadius = '2px';
+              } else if (currentTool === 'line' || currentTool === 'arrow') {
+                previewEl.style.border = '1px solid #e2e8f0';
+                previewEl.style.background = 'transparent';
+                previewEl.style.borderRadius = '0px';
+              } else if (currentTool === 'polygon' || currentTool === 'star') {
+                previewEl.style.border = '2px solid #fbbf24';
+                previewEl.style.background = 'rgba(251, 191, 36, 0.15)';
+                previewEl.style.borderRadius = '0px';
               }
               previewEl.style.left = startX + 'px';
               previewEl.style.top = startY + 'px';
@@ -5048,7 +5105,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               e.preventDefault();
               return;
             }
-            if (['frame', 'rect', 'ellipse', 'text'].includes(currentTool) && !isDrawingShape) {
+            if (DRAW_TOOLS.includes(currentTool) && !isDrawingShape) {
               handleShapeDrawStart(e);
               if (isDrawingShape) {
                 try { canvasContainer.setPointerCapture(e.pointerId); } catch (err) {}
@@ -5312,17 +5369,50 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const endX = Math.round((e.clientX - fwRect.left) / zoomLevel);
             const endY = Math.round((e.clientY - fwRect.top) / zoomLevel);
             const left = Math.min(drawStart.x, endX);
-            const top = Math.min(drawStart.y, endY);
+            let top = Math.min(drawStart.y, endY);
             let width = Math.abs(endX - drawStart.x);
             let height = Math.abs(endY - drawStart.y);
 
             // Minimum dimensions threshold: if clicked without dragging, use default size
             const drawn = width >= 10 || height >= 10;
-            if (!drawn) {
+            const shape = {};
+            if (currentTool === 'line' || currentTool === 'arrow') {
+              if (!drawn) {
+                width = 100;
+                height = currentTool === 'line' ? 1 : 12;
+                shape.axis = 'horizontal';
+                shape.x1 = 0;
+                shape.y1 = currentTool === 'line' ? 0 : 6;
+                shape.x2 = 100;
+                shape.y2 = shape.y1;
+              } else if (currentTool === 'line' && Math.abs(endY - drawStart.y) <= 8) {
+                shape.axis = 'horizontal';
+                height = 0;
+                shape.x1 = 0; shape.y1 = 0; shape.x2 = width; shape.y2 = 0;
+              } else if (currentTool === 'line' && Math.abs(endX - drawStart.x) <= 8) {
+                shape.axis = 'vertical';
+                width = 0;
+                shape.x1 = 0; shape.y1 = 0; shape.x2 = 0; shape.y2 = height;
+              } else {
+                shape.axis = 'diagonal';
+                if (width < 1) width = 1;
+                if (currentTool === 'arrow' && height < 12) {
+                  top = Math.round(top + height / 2 - 6);
+                  height = 12;
+                }
+                if (height < 1) height = 1;
+                shape.x1 = drawStart.x - left;
+                shape.y1 = drawStart.y - top;
+                shape.x2 = endX - left;
+                shape.y2 = endY - top;
+              }
+            } else if (!drawn) {
               width = currentTool === 'text' ? 120 : 100;
               height = currentTool === 'text' ? 32 : 100;
             }
-            dispatchShapeInsert(currentTool, left, top, width, height, drawn);
+            if (currentTool === 'polygon') shape.sides = 3;
+            if (currentTool === 'star') { shape.sides = 5; shape.inner = 0.4; }
+            dispatchShapeInsert(currentTool, left, top, width, height, drawn, shape);
           }
 
           // Ask the app page a question. With the editor's origin the document is read directly;
@@ -5368,7 +5458,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             for (let tries = 0; tries < 30 && !getFileDigest(file); tries++) await new Promise(resolve => setTimeout(resolve, 100));
           }
 
-          async function dispatchShapeInsert(tool, x, y, width, height, drawn = true) {
+          async function dispatchShapeInsert(tool, x, y, width, height, drawn = true, shape) {
             // A new drawing may start while the page answers; keep the point where this one started.
             const origin = { x: drawStart.x, y: drawStart.y };
             const detached = !insideFrame(origin.x, origin.y);
@@ -5388,7 +5478,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               rect: 'rectangle',
               ellipse: 'ellipse',
               frame: 'frame',
-              text: 'text'
+              text: 'text',
+              line: 'line',
+              arrow: 'arrow',
+              polygon: 'polygon',
+              star: 'star'
             };
             const elementType = elemTypeMap[tool] || 'rectangle';
 
@@ -5407,7 +5501,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 authoringRepresentation: mutationScope.capture({ type: 'style' }).authoringRepresentation,
                 drawn,
                 width: Math.round(width),
-                height: Math.round(height)
+                height: Math.round(height),
+                ...(shape || {})
               }));
               showToast('info', 'Saving ' + elementType + ' to source…');
             } else {
@@ -7795,6 +7890,16 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (typeof lucide !== 'undefined') lucide.createIcons();
             }
 
+            const shapeSec = document.getElementById('section-shape');
+            if (shapeSec) {
+              const sides = styles.shapeSides || '';
+              shapeSec.style.display = sides ? 'block' : 'none';
+              if (sides && activeEl?.id !== 'prop-sides') setVal('prop-sides', sides);
+              const innerRow = document.getElementById('shape-inner-row');
+              if (innerRow) innerRow.style.display = styles.shapeInner ? '' : 'none';
+              if (styles.shapeInner && activeEl?.id !== 'prop-inner') setVal('prop-inner', styles.shapeInner);
+            }
+
             renderEffects(styles || {});
             const strokePos = document.getElementById('prop-stroke-position');
             if (strokePos && document.activeElement !== strokePos) {
@@ -8202,6 +8307,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               }
             });
           }
+          const elSides = document.getElementById('prop-sides');
+          if (elSides) elSides.addEventListener('change', (e) => { sendEdit({ type: 'attribute', property: 'data-sides', value: String(e.target.value || '3') }); });
+          const elInner = document.getElementById('prop-inner');
+          if (elInner) elInner.addEventListener('change', (e) => { sendEdit({ type: 'attribute', property: 'data-inner', value: String(e.target.value || '0.4') }); });
 
           function strokePosition() {
             const el = document.getElementById('prop-stroke-position');

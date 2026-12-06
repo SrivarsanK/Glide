@@ -4,7 +4,7 @@
  * slot is refused, because the destination does not bind the same names.
  */
 import { updateClassString } from '@srivarsank/ast-writer';
-import { camelToKebab, type TailwindTheme } from '@srivarsank/core';
+import { camelToKebab, drawnShape, type DrawnShape, type TailwindTheme } from '@srivarsank/core';
 
 export interface TemplateSpan {
   line: number;
@@ -35,6 +35,13 @@ interface Change {
   detached?: boolean;
   drawn?: boolean;
   authoringRepresentation?: string;
+  axis?: string;
+  x1?: number;
+  y1?: number;
+  x2?: number;
+  y2?: number;
+  sides?: number;
+  inner?: number;
 }
 
 function parentOf(spans: TemplateSpan[], child: TemplateSpan): TemplateSpan | undefined {
@@ -89,8 +96,38 @@ function remove(code: string, span: TemplateSpan): { code: string; from: number;
   return { code: code.slice(0, from) + code.slice(to), from, to };
 }
 
+function htmlShapeAttrs(attrs: Record<string, string>): string {
+  return Object.entries(attrs).map(([name, value]) => {
+    const key = name === 'strokeWidth' ? 'stroke-width' : name;
+    return ` ${key}="${String(value).replace(/"/g, '&quot;')}"`;
+  }).join('');
+}
+
+function shapeMarkup(shape: DrawnShape, change: Change, theme: TailwindTheme): string {
+  if (shape.tag === 'div') {
+    const css = Object.entries(shape.styles).map(([key, value]) => `${camelToKebab(key)}: ${value}`).join('; ');
+    return `<div style="${css.replace(/"/g, '&quot;')}"></div>`;
+  }
+  const tailwind = change.authoringRepresentation === 'tailwind' || (!change.authoringRepresentation && theme.version !== null);
+  let attr = htmlShapeAttrs(shape.attrs ?? {});
+  if (Object.keys(shape.styles).length) {
+    if (tailwind) {
+      let classes = '';
+      for (const [property, value] of Object.entries(shape.styles)) classes = updateClassString(classes, property, value, undefined, undefined, theme);
+      if (classes) attr += ` class="${classes.replace(/"/g, '&quot;')}"`;
+    } else {
+      const css = Object.entries(shape.styles).map(([key, value]) => `${camelToKebab(key)}: ${value}`).join('; ');
+      attr += ` style="${css.replace(/"/g, '&quot;')}"`;
+    }
+  }
+  const inner = (shape.children ?? []).map(child => `<${child.tag}${htmlShapeAttrs(child.attrs)} />`).join('');
+  return `<svg${attr}>${inner}</svg>`;
+}
+
 function markupFor(change: Change, theme: TailwindTheme): string {
   if (change.detached) throw new Error('UNSUPPORTED_OPERATION: The pasteboard is for JSX files. Draw inside the page.');
+  const shape = drawnShape(change);
+  if (shape) return shapeMarkup(shape, change, theme);
   if (!['rectangle', 'ellipse', 'frame', 'text'].includes(change.elementType || '')) throw new Error('UNSUPPORTED_OPERATION: Unknown inserted element type.');
   for (const size of [change.width, change.height]) {
     if (size !== undefined && (typeof size !== 'number' || !Number.isFinite(size) || size <= 0 || size > 10000)) throw new Error('INVALID_OPERATION: Invalid inserted dimensions.');

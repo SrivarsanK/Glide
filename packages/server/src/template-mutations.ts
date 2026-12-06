@@ -1,5 +1,5 @@
 import { checkAttributeValue, checkRetag, layoutStyles, RETAG_TARGETS, templateAttributeName, updateClassString, type JSXMutation, type RetagSurroundings } from '@srivarsank/ast-writer';
-import { assertTransitionResult, checkTransitionName, clearNullTransitionName, mutationVariants, nameSetters, transitionNameOf, type TailwindTheme } from '@srivarsank/core';
+import { assertTransitionResult, checkTransitionName, clampShapeCount, clampShapeInner, clearNullTransitionName, mutationVariants, nameSetters, polygonPoints, transitionNameOf, type TailwindTheme } from '@srivarsank/core';
 import { acceptVue, listVueElements, listVueSpans, readVueAttribute, readVueClass, readVueTag, renameVueTag, updateVueSFCAttribute, updateVueSFCClass, updateVueSFCStyle, updateVueSFCText } from '@srivarsank/adapter-vue';
 import { assertAstroTemplate, listAstroElements, listAstroSpans, readAstroAttributeAt, readAstroClassAt, readAstroTagAt, renameAstroTagAt, setAstroAttributeAt, setAstroClassAt, setAstroStyleAt, setAstroTextAt } from '@srivarsank/adapter-astro';
 import { acceptSvelte, listSvelteElements, listSvelteSpans, readSvelteAttributeAt, readSvelteClassAt, readSvelteTagAt, renameSvelteTagAt, setSvelteAttributeAt, setSvelteClassAt, setSvelteStyleAt, setSvelteTextAt } from '@srivarsank/adapter-svelte';
@@ -63,7 +63,9 @@ export function isTemplateFile(file: string): boolean {
 function writeAttribute(writer: TemplateWriter, code: string, line: number, column: number, property: unknown, raw: unknown): string {
   const name = templateAttributeName(String(property ?? ''));
   if (!name) throw new Error(`UNSUPPORTED_OPERATION: ${property} is not an attribute the editor can set. Edit it in source.`);
-  const value = checkAttributeValue(name, raw);
+  let value = checkAttributeValue(name, raw);
+  if (name === 'data-sides' && typeof value === 'string') value = String(clampShapeCount(value, 3));
+  if (name === 'data-inner' && typeof value === 'string') value = String(clampShapeInner(value));
   if (name === 'id' && typeof value === 'string') {
     // shortcut: a text match, so an id inside a script string also counts; refusing errs on the safe side.
     // Quoted or unquoted (`id=hero`, which HTML allows).
@@ -71,6 +73,18 @@ function writeAttribute(writer: TemplateWriter, code: string, line: number, colu
     if (uses > (writer.readAttribute(code, line, column, 'id') === value ? 1 : 0)) throw new Error(`INVALID_PROP: The id "${value}" is already used in this file.`);
   }
   code = writer.setAttribute(code, line, column, name, value);
+  // One attribute edit redraws the polygon. points is computed, so it does not go through the allowlist.
+  if ((name === 'data-sides' || name === 'data-inner') && value !== null && writer.readTag(code, line, column).name.toLowerCase() === 'polygon') {
+    const read = (key: string) => writer.readAttribute(code, line, column, key);
+    const width = read('data-width');
+    const height = read('data-height');
+    const sides = read('data-sides');
+    const inner = read('data-inner');
+    if (typeof width === 'string' && typeof height === 'string' && typeof sides === 'string') {
+      const points = polygonPoints(Number(width), Number(height), Number(sides), typeof inner === 'string' ? Number(inner) : undefined);
+      code = writer.setAttribute(code, line, column, 'points', points);
+    }
+  }
   // A new tab must not get a handle on this page.
   if (name === 'target' && value === '_blank') {
     const rel = writer.readAttribute(code, line, column, 'rel');
