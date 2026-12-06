@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { transformJSXBatch, type JSXMutation } from '@srivarsank/ast-writer';
-import { ensureViewTransition, findMainStylesheet, loadTailwindTheme, type TailwindTheme } from '@srivarsank/core';
+import { ensureViewTransition, findMainStylesheet, loadTailwindTheme, writeV4Theme, type TailwindTheme } from '@srivarsank/core';
 import { parse } from '@babel/parser';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
@@ -27,6 +27,13 @@ function retryBusy(rename: typeof fs.renameSync): typeof fs.renameSync {
   };
 }
 
+export interface ThemeChange {
+  type: 'theme';
+  kind: 'color' | 'font';
+  name: string;
+  value: string;
+}
+
 export interface MutationOperation extends Pick<JSXMutation, 'breakpoint' | 'pseudoState' | 'authoringRepresentation'> {
   operationId: string;
   filePath: string;
@@ -34,7 +41,11 @@ export interface MutationOperation extends Pick<JSXMutation, 'breakpoint' | 'pse
   line: number;
   column: number;
   hash?: string;
-  change: JSXMutation['change'];
+  change: JSXMutation['change'] | ThemeChange;
+}
+
+function isThemeChange(change: MutationOperation['change'] | undefined): change is ThemeChange {
+  return !!change && change.type === 'theme' && 'kind' in change && (change.kind === 'color' || change.kind === 'font');
 }
 
 export interface MutationResult {
@@ -160,8 +171,10 @@ export class MutationService {
           throw new Error('INVALID_TARGET: Source coordinates are missing.');
         }
         const css = path.extname(op.filePath).toLowerCase() === '.css';
-        // A page transition's stylesheet is restored with the element. It is not an edit target.
-        if (css && !restoration) throw new Error('UNSUPPORTED_OPERATION: Glide cannot save edits to this file type yet. Edit it in source.');
+        const themeWrite = isThemeChange(op.change);
+        // A page transition's stylesheet is restored with history. A theme token is the edit a stylesheet accepts.
+        if (css && !restoration && !themeWrite) throw new Error('UNSUPPORTED_OPERATION: Glide cannot save edits to this file type yet. Edit it in source.');
+        if (themeWrite && !css) throw new Error('INVALID_TARGET: A theme token is written in a stylesheet.');
         const file = css ? this.paths.sourceFile(op.filePath) : this.resolveFile(op.filePath);
         let buffer = buffers.get(file);
         if (!buffer) {
@@ -184,9 +197,19 @@ export class MutationService {
           continue;
         }
         const edits = operations.filter((_, index) => targets[index] === buffer);
+        if (path.extname(buffer.file).toLowerCase() === '.css') {
+          let next = buffer.before;
+          for (const edit of edits) {
+            if (!isThemeChange(edit.change)) throw new Error('INVALID_OPERATION: A change kind is required.');
+            next = writeV4Theme(next, edit.change);
+          }
+          buffer.after = next;
+          continue;
+        }
         for (const edit of edits) {
           const change = edit.change;
           if (!change || typeof change.type !== 'string') throw new Error('INVALID_OPERATION: A change kind is required.');
+          if (isThemeChange(change)) throw new Error('INVALID_TARGET: A theme token is written in a stylesheet.');
           const refs = [change.source, change.parentId, change.siblingId, ...(change.sources || [])].filter(Boolean);
           for (const ref of refs) {
             if (typeof ref !== 'string') throw new Error('INVALID_TARGET: Invalid source reference.');
@@ -216,7 +239,7 @@ export class MutationService {
           })));
         }
       }
-      if (!restoration && operations.some(op => op.change?.pageTransition === 'dissolve')) {
+      if (!restoration && operations.some(op => !isThemeChange(op.change) && op.change.pageTransition === 'dissolve')) {
         const cssFile = findMainStylesheet(this.projectRoot);
         if (!cssFile) throw new Error('UNSUPPORTED_OPERATION: Add a stylesheet before turning on page transitions.');
         const file = this.paths.sourceFile(cssFile);

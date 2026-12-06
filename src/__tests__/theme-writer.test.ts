@@ -1,0 +1,106 @@
+import { afterEach, expect, test } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { loadTailwindTheme } from '../../packages/core/src/tailwind-theme.js';
+import { writeV4Theme } from '../../packages/core/src/theme-writer.js';
+import { HistoryStore } from '../../packages/server/src/history-manager.js';
+import { MutationService, contentDigest, type MutationOperation, type ThemeChange } from '../../packages/server/src/mutation-service.js';
+
+const roots: string[] = [];
+afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
+
+const styled = `@import "tailwindcss";
+
+/* brand */
+@theme {
+  --color-ink: #111111; /* keep */
+  --font-sans: Georgia, serif;
+  --font-weight-normal: 400;
+}
+`;
+
+function project(files: Record<string, string>): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-theme-write-'));
+  roots.push(root);
+  for (const [file, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), content);
+  }
+  return root;
+}
+
+test('a v4 theme edit keeps comments and formatting, and undo restores the stylesheet', async () => {
+  const edited = writeV4Theme(styled, { kind: 'color', name: 'ink', value: '#0ea5e9' });
+  expect(edited).toBe(styled.replace('#111111', '#0ea5e9'));
+  const added = writeV4Theme(edited, { kind: 'color', name: 'brand-500', value: 'oklch(62.8% 0.2577 29.23)' });
+  expect(added).toBe(edited.replace('  --font-weight-normal: 400;\n', '  --font-weight-normal: 400;\n  --color-brand-500: oklch(62.8% 0.2577 29.23);\n'));
+  const font = writeV4Theme(added, { kind: 'font', name: 'sans', value: '"Newsreader", serif' });
+  expect(font).toContain('--font-sans: "Newsreader", serif;');
+  expect(font).toContain('/* brand */');
+  expect(font).toContain('/* keep */');
+  expect(font).toContain('--font-weight-normal: 400;');
+
+  const odd = '@import "tailwindcss";\n@theme {\n   --color-ink: #111;\n}\n';
+  expect(writeV4Theme(odd, { kind: 'color', name: 'brand', value: 'red' })).toBe(odd.replace('   --color-ink: #111;\n', '   --color-ink: #111;\n   --color-brand: red;\n'));
+
+  const later = '@import "tailwindcss";\n@theme {\n  --color-ink: #111;\n}\n@theme {\n  --color-ink: #222;\n}\n';
+  const replaced = writeV4Theme(later, { kind: 'color', name: 'ink', value: '#333' });
+  expect(replaced).toContain('--color-ink: #111;');
+  expect(replaced).toContain('--color-ink: #333;');
+  expect(replaced).not.toContain('#222');
+
+  const root = project({ 'src/app.css': styled });
+  const file = path.join(root, 'src', 'app.css');
+  const store = new HistoryStore();
+  const service = new MutationService(root, { onPersist: diffs => store.push({ description: 'Theme', diffs }) });
+  const run = (id: string, change: ThemeChange, digest: string) => service.execute(id, [{
+    operationId: id, filePath: 'src/app.css', expectedDigest: digest, line: 1, column: 1, change,
+  } satisfies MutationOperation]);
+
+  const first = await run('edit', { type: 'theme', kind: 'color', name: 'ink', value: '#0ea5e9' }, contentDigest(styled));
+  expect(first.error).toBeUndefined();
+  expect(fs.readFileSync(file, 'utf8')).toBe(edited);
+  const second = await run('add', { type: 'theme', kind: 'color', name: 'brand-500', value: '#0ea5e9' }, contentDigest(edited));
+  expect(second.success).toBe(true);
+  const withToken = fs.readFileSync(file, 'utf8');
+  expect(withToken).toContain('--color-brand-500: #0ea5e9;');
+  expect(withToken).toContain('/* keep */');
+  const theme = loadTailwindTheme(root);
+  expect(theme.colors.get('brand-500')).toBe('#0ea5e9');
+  expect(theme.projectColors.has('brand-500')).toBe(true);
+
+  const undone = await service.restoreHistory('undo-add', store, 'undo');
+  expect(undone.success).toBe(true);
+  expect(fs.readFileSync(file, 'utf8')).toBe(edited);
+  expect(loadTailwindTheme(root).colors.has('brand-500')).toBe(false);
+  expect((await service.restoreHistory('undo-edit', store, 'undo')).success).toBe(true);
+  expect(fs.readFileSync(file, 'utf8')).toBe(styled);
+
+  const bareRoot = project({ 'src/app.css': '@import "tailwindcss";\n/* stay */\n' });
+  const bareFile = path.join(bareRoot, 'src', 'app.css');
+  const bareStore = new HistoryStore();
+  const bare = new MutationService(bareRoot, { onPersist: diffs => bareStore.push({ description: 'Theme', diffs }) });
+  const created = await bare.execute('create', [{
+    operationId: 'create', filePath: 'src/app.css', expectedDigest: contentDigest('@import "tailwindcss";\n/* stay */\n'),
+    line: 1, column: 1, change: { type: 'theme', kind: 'color', name: 'brand-500', value: '#0ea5e9' },
+  }]);
+  expect(created.success).toBe(true);
+  expect(fs.readFileSync(bareFile, 'utf8')).toBe('@import "tailwindcss";\n/* stay */\n\n@theme {\n  --color-brand-500: #0ea5e9;\n}\n');
+  expect((await bare.restoreHistory('undo-create', bareStore, 'undo')).success).toBe(true);
+  expect(fs.readFileSync(bareFile, 'utf8')).toBe('@import "tailwindcss";\n/* stay */\n');
+});
+
+test('a theme value cannot close the block or name more than one shade', () => {
+  const css = '@import "tailwindcss";\n';
+  expect(() => writeV4Theme(styled, { kind: 'color', name: 'Brand', value: '#0ea5e9' })).toThrow(/one shade/);
+  expect(() => writeV4Theme(styled, { kind: 'color', name: 'brand-blue-500', value: '#0ea5e9' })).toThrow(/one shade/);
+  expect(() => writeV4Theme(styled, { kind: 'font', name: 'weight-normal', value: 'sans-serif' })).toThrow(/one shade/);
+  expect(() => writeV4Theme(styled, { kind: 'color', name: 'ink', value: '#0ea5e9; } body { color: red' })).toThrow(/color value/);
+  expect(() => writeV4Theme(styled, { kind: 'color', name: 'brand', value: 'var(--brand)' })).toThrow(/color value/);
+  expect(() => writeV4Theme(styled, { kind: 'font', name: 'display', value: 'sans-serif; } * { color: red' })).toThrow(/not raw CSS/);
+  expect(() => writeV4Theme(styled, { kind: 'font', name: 'display', value: 'var(--font)' })).toThrow(/not raw CSS/);
+  expect(() => writeV4Theme('body { color: red; }\n', { kind: 'color', name: 'brand', value: '#0ea5e9' })).toThrow(/Tailwind stylesheet/);
+  expect(() => writeV4Theme('}', { kind: 'color', name: 'brand', value: '#0ea5e9' })).toThrow(/could not be parsed/);
+  expect(writeV4Theme(css, { kind: 'font', name: 'display', value: '"Oswald", sans-serif' })).toContain('--font-display: "Oswald", sans-serif;');
+});
