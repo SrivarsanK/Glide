@@ -5491,6 +5491,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const parsed = parseSource(source);
               if (parsed && parsed.file && !parsed.cstSelector) {
                 currentFile = parsed.file;
+                if (typeof ownerProofs !== 'undefined') ownerProofs.delete(parsed.file + ':' + parsed.line + ':' + parsed.column);
               }
             }
 
@@ -5549,8 +5550,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             pendingResolve = null;
             if (!message.success || typeof message.stamp !== 'string' || !message.stamp) return;
             if (!selectedElement || selectedElement.source !== previous) return;
-            if (typeof ownerProofs !== 'undefined' && typeof message.digest === 'string' && typeof message.hash === 'string') {
-              ownerProofs.set(message.stamp, { digest: message.digest, hash: message.hash });
+            if (typeof ownerProofs !== 'undefined') {
+              if (typeof message.digest === 'string' && typeof message.hash === 'string') {
+                ownerProofs.delete(message.stamp);
+                ownerProofs.set(message.stamp, { digest: message.digest, hash: message.hash });
+                if (ownerProofs.size > 500) ownerProofs.delete(ownerProofs.keys().next().value);
+              } else {
+                ownerProofs.delete(message.stamp);
+              }
             }
             const index = selectedSources.indexOf(previous);
             if (index !== -1) selectedSources[index] = message.stamp;

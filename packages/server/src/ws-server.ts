@@ -571,6 +571,16 @@ export class GlideServer {
     const normPath = normalizePathKey(filePath);
     // Clear stale self-write digest so a subsequent external revert back to that revision is never suppressed.
     this.lastSelfWrites.delete(normPath);
+    // Clear stale owner-stack read-only verdicts for the changed file so later stamped or re-mapped positions are not poisoned.
+    try {
+      const canonical = fs.existsSync(filePath) ? fs.realpathSync.native(filePath) : filePath;
+      const full = this.projectPaths.resolve(canonical, false);
+      const relative = path.relative(this.projectPaths.root, full).split(path.sep).join('/');
+      const prefix = `${relative}:`;
+      for (const key of this.ownerReadonly.keys()) {
+        if (key.startsWith(prefix)) this.ownerReadonly.delete(key);
+      }
+    } catch { /* ignore outside paths */ }
     this.fileGenerations.set(normPath, (this.fileGenerations.get(normPath) || 0) + 1);
     console.log(`[Glide] File drift detected on ${normPath}, bumping generation counter to ${this.fileGenerations.get(normPath)}`);
 
@@ -862,10 +872,10 @@ export class GlideServer {
                   };
                   if (typeof assessed === 'string') {
                     this.ownerProof.delete(stamp);
-                    this.ownerReadonly.set(stamp, assessed);
+                    this.putBounded(this.ownerReadonly, stamp, assessed, 500);
                   } else {
                     this.ownerReadonly.delete(stamp);
-                    this.ownerProof.set(stamp, assessed);
+                    this.putBounded(this.ownerProof, stamp, assessed, 500);
                     reply.digest = assessed.digest;
                     reply.hash = assessed.hash;
                   }
@@ -1489,7 +1499,7 @@ export class GlideServer {
         try { text = fs.readFileSync(full, 'utf8'); } catch { continue; }
         for (const mark of text.matchAll(/[#@]\s*sourceURL=([^\s"'\\]+)/g)) {
           const spec = mark[1].split('?')[0];
-          if (spec.startsWith('webpack-internal://')) this.webpackModules.set(spec, full);
+          if (spec.startsWith('webpack-internal://')) this.putBounded(this.webpackModules, spec, full, 1000);
         }
         if (this.webpackModules.get(url) === full) return text;
         // shortcut: a .next with more than 400 scripts needs an index, not a wider scan
@@ -1497,6 +1507,12 @@ export class GlideServer {
       }
     }
     return null;
+  }
+
+  private putBounded<V>(map: Map<string, V>, key: string, value: V, limit: number): void {
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > limit) map.delete(map.keys().next().value!);
   }
 
   private ownerKey(file: string, line: number, column: number): string | null {

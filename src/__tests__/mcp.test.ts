@@ -324,4 +324,11 @@ test('an owner position that is not the element stays read-only', async () => {
   const broken = 'const App = () => (\n  <main>\n    <div>\n';
   fs.writeFileSync(path.join(root, 'App.tsx'), broken);
   expect(glide.assessOwner({ file: 'App.tsx', line: 3, column: 5, sourcesContent: broken }, 'div')).toBe('UNMAPPED_SOURCE: no element starts at that position');
+
+  fs.writeFileSync(path.join(root, 'Other.tsx'), 'export const Other = () => <div />;\n');
+  glide.putBounded(glide.ownerReadonly, 'App.tsx:3:5', 'UNMAPPED_SOURCE: old', 500);
+  glide.putBounded(glide.ownerReadonly, 'Other.tsx:1:1', 'UNMAPPED_SOURCE: keep', 500);
+  glide.announceDrift(path.join(root, 'App.tsx'));
+  expect(glide.ownerEditError('App.tsx', 3, 5)).toBeNull();
+  expect(glide.ownerEditError('Other.tsx', 1, 1)).toBe('UNMAPPED_SOURCE: keep');
 });
