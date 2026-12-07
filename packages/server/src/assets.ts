@@ -299,19 +299,38 @@ export function listProjectAssets(projectRoot: string): ProjectAsset[] {
   }
 
   if (assets.length > 0) {
-    // Build needle variants for each asset and scan source files once.
+    // Build needle variants for each asset and scan source files once with path-boundary checks.
+    const isPathChar = (ch: string | undefined) => !!ch && /[A-Za-z0-9._-]/.test(ch);
+    const hasPathMatch = (text: string, needle: string, leadingSlash: boolean): boolean => {
+      let from = 0;
+      while (true) {
+        const idx = text.indexOf(needle, from);
+        if (idx === -1) return false;
+        const before = idx > 0 ? text[idx - 1] : undefined;
+        const after = idx + needle.length < text.length ? text[idx + needle.length] : undefined;
+        const okBefore = leadingSlash ? !isPathChar(before) && before !== '/' : !isPathChar(before);
+        const okAfter = !isPathChar(after) && after !== '/';
+        if (okBefore && okAfter) return true;
+        from = idx + 1;
+      }
+    };
+
     const needles = assets.map(asset => {
-      const set = new Set<string>();
-      set.add(asset.relPath);
+      const items: Array<{ needle: string; leadingSlash: boolean }> = [{ needle: asset.relPath, leadingSlash: false }];
+      const seen = new Set<string>([asset.relPath]);
+      const add = (needle: string, leadingSlash: boolean) => {
+        if (!needle || seen.has(needle)) return;
+        seen.add(needle);
+        items.push({ needle, leadingSlash });
+      };
       if (asset.directory === 'public' || asset.directory === 'static') {
         const rawUrl = '/' + asset.relPath.slice(asset.directory.length + 1);
-        set.add(rawUrl);
-        set.add(asset.webUrl);
+        add(rawUrl, true);
+        add(asset.webUrl, true);
       } else if (asset.relPath.startsWith('src/')) {
-        set.add(asset.relPath.slice('src/'.length));
-        set.add('/' + asset.relPath.slice('src/'.length));
+        add(asset.relPath.slice('src/'.length), false);
       }
-      return [...set].filter(Boolean);
+      return items;
     });
 
     const sourceFiles = collectSourceSearchFiles(root);
@@ -324,7 +343,7 @@ export function listProjectAssets(projectRoot: string): ProjectAsset[] {
       const relSource = path.relative(root, file).split(path.sep).join('/');
       for (let i = 0; i < assets.length; i++) {
         if (assets[i].usedIn.length >= 25) continue;
-        if (needles[i].some(needle => text.includes(needle))) {
+        if (needles[i].some(item => hasPathMatch(text, item.needle, item.leadingSlash))) {
           assets[i].usedIn.push(relSource);
         }
       }

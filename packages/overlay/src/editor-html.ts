@@ -11120,7 +11120,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           async function insertAssetFromButton(asset) {
             if (!asset.insertable) return;
             const selSource = selectedElement && selectedElement.source ? selectedElement.source : null;
-            const selTag = String((selectedElement && selectedElement.tagName) || '').toLowerCase();
+            const selTag = selectedElementTag();
             if (selSource && selTag === 'img') {
               placeAssetOnTarget(asset, { mode: 'replace-img', source: selSource });
               return;
@@ -11167,7 +11167,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               return;
             }
 
-            const selIsImg = !!(selectedElement && selectedElement.source && String(selectedElement.tagName || '').toLowerCase() === 'img');
+            const selIsImg = !!(selectedElement && selectedElement.source && selectedElementTag() === 'img');
             const frag = document.createDocumentFragment();
             for (let i = 0; i < filtered.length; i++) {
               const asset = filtered[i];
@@ -11199,6 +11199,12 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 img.alt = asset.name;
                 img.loading = 'lazy';
                 img.draggable = false;
+                img.addEventListener('error', () => {
+                  const fallback = document.createElement('span');
+                  fallback.className = 'asset-thumb-badge';
+                  fallback.textContent = asset.ext.replace(/^\\./, '') || asset.category;
+                  thumbBox.replaceChildren(fallback);
+                });
                 thumbBox.appendChild(img);
               } else {
                 const badge = document.createElement('span');

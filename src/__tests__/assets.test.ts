@@ -139,7 +139,7 @@ describe('E5 asset discovery, dimensions, and preview safety', () => {
 
     fs.writeFileSync(
       path.join(root, 'src', 'components', 'Hero.tsx'),
-      'import badge from "../assets/badge.svg";\nexport function Hero() { return <img src="/assets/hero.png" alt="Hero" />; }\n',
+      'import badge from "../assets/badge.svg";\nexport function Hero() { return <><img src="/assets/hero.png" alt="Hero" /><img src="/extra/logo.svg" /><img src="/logo.svg.bak" /></>; }\n',
     );
     fs.writeFileSync(
       path.join(root, 'src', 'styles.css'),
