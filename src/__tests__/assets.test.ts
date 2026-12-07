@@ -1,10 +1,13 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, test } from 'vitest';
+import vm from 'node:vm';
+import { parse } from '@babel/parser';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import WebSocket from 'ws';
 import { DEFAULT_CONFIG } from '@srivarsank/core';
-import { GlideServer, listProjectAssets, readImageDimensions, readProjectAsset } from '@srivarsank/server';
+import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
+import { GlideServer, listProjectAssets, readImageDimensions, readProjectAsset, saveUploadedAsset } from '@srivarsank/server';
 import { contentDigest } from '../../packages/server/src/mutation-service.js';
 
 const tempRoots: string[] = [];
@@ -12,6 +15,45 @@ afterEach(() => {
   while (tempRoots.length) {
     fs.rmSync(tempRoots.pop()!, { recursive: true, force: true });
   }
+});
+
+function saveFixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-assets-'));
+  tempRoots.push(root);
+  const project = path.join(root, 'project');
+  const source = path.join(root, 'photo.png');
+  fs.mkdirSync(project);
+  fs.writeFileSync(source, 'image bytes');
+  return { root, project, source };
+}
+
+test('copies an asset into the project and preserves existing uploads', () => {
+  const f = saveFixture();
+  expect(saveUploadedAsset(f.project, f.source, 'logo.png')).toBe('/assets/logo.png');
+  const destination = path.join(f.project, 'public/assets/logo.png');
+  expect(fs.readFileSync(destination, 'utf8')).toBe('image bytes');
+  fs.writeFileSync(f.source, 'new bytes');
+  expect(() => saveUploadedAsset(f.project, f.source, 'logo.png')).toThrow();
+  expect(fs.readFileSync(destination, 'utf8')).toBe('image bytes');
+});
+
+test('rejects filename traversal and a public directory linked outside the project', () => {
+  const f = saveFixture();
+  for (const name of ['../escape.tsx', '..\\escape.tsx', '/escape.tsx', 'logo.png:stream', 'logo.png.']) {
+    expect(() => saveUploadedAsset(f.project, f.source, name)).toThrow('INVALID_PATH');
+  }
+  fs.symlinkSync(f.root, path.join(f.project, 'public'), process.platform === 'win32' ? 'junction' : 'dir');
+  expect(() => saveUploadedAsset(f.project, f.source, 'logo.png')).toThrow('INVALID_PATH');
+  expect(fs.existsSync(path.join(f.root, 'assets'))).toBe(false);
+});
+
+test('rejects scriptable/executable extensions and URL-encodes asset URLs', () => {
+  const f = saveFixture();
+  for (const name of ['evil.html', 'icon.svg', 'payload.js', 'mod.mjs', 'noext']) {
+    expect(() => saveUploadedAsset(f.project, f.source, name)).toThrow('INVALID_ASSET');
+  }
+  expect(saveUploadedAsset(f.project, f.source, 'hero #1.png')).toBe('/assets/hero%20%231.png');
+  expect(fs.existsSync(path.join(f.project, 'public/assets/hero #1.png'))).toBe(true);
 });
 
 function makePngHeader(width: number, height: number): Buffer {
@@ -273,5 +315,51 @@ describe('E5 server asset routes and WS placement', () => {
     } finally {
       await server.stop();
     }
+  });
+});
+
+describe('E5 editor Assets board markup and shortcut', () => {
+  test('serves Assets board UI, drop shield, upload input, and toggles via Ctrl+Alt+A', () => {
+    const html = getEditorHTML();
+    expect(html).toContain('id="btn-toggle-assets"');
+    expect(html).toContain('id="glide-assets"');
+    expect(html).toContain('id="btn-asset-upload"');
+    expect(html).toContain('id="asset-upload-input"');
+    expect(html).toContain('id="asset-search-input"');
+    expect(html).toContain('id="assets-category-tabs"');
+    expect(html).toContain('id="asset-drop-shield"');
+
+    const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)![1];
+    const ast = parse(script);
+    let handlerSrc = '';
+    const walk = (node: any) => {
+      if (!node || typeof node !== 'object' || handlerSrc) return;
+      if (node.type === 'CallExpression' && node.callee?.property?.name === 'addEventListener'
+        && node.arguments[0]?.value === 'keydown') {
+        const cb = node.arguments[1];
+        const slice = script.slice(cb.start, cb.end);
+        if (slice.includes('toggleAssets')) handlerSrc = slice;
+      }
+      for (const v of Object.values(node)) {
+        if (Array.isArray(v)) v.forEach(walk);
+        else if (v && typeof v === 'object') walk(v);
+      }
+    };
+    walk(ast);
+    expect(handlerSrc).toBeTruthy();
+
+    const toggleAssets = vi.fn();
+    const ctx = vm.createContext({
+      toggleAssets,
+      document: { querySelector: () => null },
+    });
+    const handle = vm.runInContext('(' + handlerSrc + ')', ctx);
+    const e = {
+      key: 'a', code: '', ctrlKey: true, metaKey: false, shiftKey: false, altKey: true,
+      target: { closest: () => null }, preventDefault: vi.fn(),
+    };
+    handle(e);
+    expect(toggleAssets).toHaveBeenCalledTimes(1);
+    expect(e.preventDefault).toHaveBeenCalledTimes(1);
   });
 });

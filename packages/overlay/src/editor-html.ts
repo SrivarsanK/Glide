@@ -1634,6 +1634,168 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           .tok-attr { color: #c4b5fd; }
           .tok-number { color: #fdba74; }
           .tok-punctuation { color: #94a3b8; }
+
+          /* Assets Board Panel (E5) */
+          .assets-toolbar {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding: 8px 10px;
+            border-bottom: 1px solid var(--border-color);
+            flex-shrink: 0;
+          }
+          .assets-search {
+            width: 100%;
+            box-sizing: border-box;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid var(--border-color);
+            border-radius: 5px;
+            padding: 5px 8px;
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 11px;
+            outline: none;
+          }
+          .assets-cats {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+          }
+          .assets-cat-btn {
+            border: 1px solid var(--border-color);
+            background: transparent;
+            color: var(--text-secondary);
+            border-radius: 4px;
+            padding: 2px 6px;
+            font-family: inherit;
+            font-size: 10px;
+            font-weight: 600;
+            cursor: pointer;
+          }
+          .assets-cat-btn.active {
+            color: var(--text-primary);
+            background: var(--bg-element);
+            border-color: var(--accent-color);
+          }
+          .assets-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 8px;
+            padding: 10px;
+            overflow-y: auto;
+            flex: 1;
+            min-height: 0;
+            align-content: start;
+          }
+          .asset-card {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            padding: 8px;
+          }
+          .asset-card[draggable="true"] {
+            cursor: grab;
+          }
+          .asset-card[draggable="true"]:hover {
+            border-color: rgba(13, 153, 255, 0.6);
+          }
+          .asset-thumb-box {
+            height: 76px;
+            border-radius: 4px;
+            background: #141418;
+            border: 1px solid rgba(255, 255, 255, 0.07);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+          }
+          .asset-thumb-box img {
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+            display: block;
+          }
+          .asset-thumb-badge {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--text-secondary);
+            text-transform: uppercase;
+            padding: 4px 8px;
+            border-radius: 4px;
+            background: rgba(255, 255, 255, 0.06);
+          }
+          .asset-name {
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--text-primary);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .asset-sub {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            font-size: 10px;
+            color: var(--text-secondary);
+          }
+          .asset-usage {
+            font-size: 10px;
+            padding: 1px 5px;
+            border-radius: 4px;
+            background: rgba(34, 197, 94, 0.14);
+            color: #86efac;
+            white-space: nowrap;
+          }
+          .asset-usage.unused {
+            background: rgba(255, 255, 255, 0.06);
+            color: var(--text-secondary);
+          }
+          .asset-actions {
+            display: flex;
+            gap: 6px;
+          }
+          .asset-btn {
+            flex: 1;
+            height: 24px;
+            border-radius: 5px;
+            border: 1px solid var(--border-color);
+            background: var(--bg-element);
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 10.5px;
+            font-weight: 500;
+            cursor: pointer;
+          }
+          .asset-btn:hover {
+            background: rgba(255, 255, 255, 0.1);
+          }
+          .asset-drop-shield {
+            position: absolute;
+            inset: 0;
+            z-index: 15;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            background: rgba(13, 153, 255, 0.12);
+            border: 2px dashed var(--accent-color);
+            box-sizing: border-box;
+          }
+          .asset-drop-pill {
+            background: #141418;
+            color: #e2e8f0;
+            border: 1px solid var(--accent-color);
+            border-radius: 999px;
+            padding: 6px 12px;
+            font-size: 12px;
+            font-weight: 600;
+            pointer-events: none;
+          }
           ${editorChromeCSS}
         </style>
       </head>
@@ -1656,6 +1818,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             </button>
             <button id="btn-toggle-code" class="header-sidebar-btn" title="Code Panel (Ctrl+Alt+C)" aria-pressed="false">
               <i data-lucide="code" id="icon-toggle-code" style="width: 16px; height: 16px;"></i>
+            </button>
+            <button id="btn-toggle-assets" class="header-sidebar-btn" title="Assets Board (Ctrl+Alt+A)" aria-pressed="false">
+              <i data-lucide="image" id="icon-toggle-assets" style="width: 16px; height: 16px;"></i>
             </button>
             <div style="width: 1px; height: 20px; background: var(--border-color); margin: 0 4px;"></div>
             <div style="display: flex; flex-direction: column; align-items: flex-start; justify-content: center; line-height: 1.2;">
@@ -1825,6 +1990,33 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 </div>
               </div>
             </div>
+            <!-- LEFT SIDEBAR — ASSETS BOARD (overlays layers panel when visible) -->
+            <div id="glide-assets" style="display: none; position: absolute; inset: 0; z-index: 101; background: var(--bg-surface); flex-direction: column;">
+              <div class="history-header" style="padding: 10px 14px; display: flex; align-items: center; border-bottom: 1px solid var(--border-color); flex-shrink: 0; height: 38px; box-sizing: border-box; justify-content: space-between;">
+                <button type="button" id="btn-assets-back" style="background: transparent; border: none; color: var(--text-secondary); cursor: pointer; font-size: 11px; padding: 0;">← back</button>
+                <span style="font-weight: 700; color: var(--text-primary); font-size: 11px; letter-spacing: 0.6px; text-transform: uppercase;">ASSETS</span>
+                <button type="button" id="btn-asset-upload" style="background: var(--bg-element); border: 1px solid var(--border-color); color: var(--text-primary); border-radius: 4px; cursor: pointer; font-size: 10.5px; font-weight: 600; padding: 2px 7px;">Upload</button>
+                <input id="asset-upload-input" type="file" multiple accept="image/*,video/*,audio/*,.woff,.woff2,.ttf,.otf,.svg" style="display: none;">
+              </div>
+              <div class="assets-toolbar">
+                <input id="asset-search-input" class="assets-search" type="text" placeholder="Search assets...">
+                <div class="assets-cats" id="assets-category-tabs" role="tablist" aria-label="Asset categories">
+                  <button type="button" class="assets-cat-btn active" data-asset-cat="all">All</button>
+                  <button type="button" class="assets-cat-btn" data-asset-cat="image">Images</button>
+                  <button type="button" class="assets-cat-btn" data-asset-cat="icon">Icons</button>
+                  <button type="button" class="assets-cat-btn" data-asset-cat="media">Video</button>
+                  <button type="button" class="assets-cat-btn" data-asset-cat="font">Fonts</button>
+                </div>
+              </div>
+              <div class="assets-grid" id="assets-list">
+                <div style="padding:20px;text-align:center;color:var(--text-secondary);font-size:12px;line-height:1.5;">
+                  Loading project assets…
+                </div>
+              </div>
+              <div style="padding: 6px 10px; border-top: 1px solid var(--border-color); font-size: 10px; color: var(--text-secondary); flex-shrink: 0;">
+                Drag images onto canvas or click Insert.
+              </div>
+            </div>
           </div>
 
           <!-- CANVAS -->
@@ -1852,6 +2044,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 <div id="workspace-objects" style="position:absolute;inset:0;pointer-events:none;z-index:8;overflow:visible"></div>
                 <!-- Transparent blocker shown during resize/drag to prevent iframe eating pointer events -->
                 <div id="iframe-blocker" style="position:absolute;inset:0;z-index:9;display:none;cursor:inherit;"></div>
+                <!-- Drop shield shown only while dragging an asset card from the Assets board -->
+                <div id="asset-drop-shield" class="asset-drop-shield"><span class="asset-drop-pill">Drop image to place or replace &lt;img&gt;</span></div>
                 <!-- Draw preview for creation tools (Frame/Rect/Text/Ellipse) -->
                 <div id="draw-preview" style="position:absolute;z-index:11;display:none;pointer-events:none;box-sizing:border-box;"></div>
                 <svg id="pen-overlay" style="position:absolute;inset:0;z-index:12;display:none;pointer-events:none;overflow:visible;"></svg>
@@ -3564,6 +3758,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   return;
                 }
                 if (message.type === 'routes') { renderRoutes(message.routes || []); return; }
+                if (message.type === 'assets') {
+                  if (typeof renderAssetsPanel === 'function') renderAssetsPanel(message.assets || []);
+                  return;
+                }
                 if (message.type === 'theme') {
                   renderThemePanel(message);
                   if (pendingThemeAdd) {
@@ -3715,6 +3913,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                     if (selectedElement) {
                       sourceProps.request();
                       if (typeof refreshCodePanel === 'function') refreshCodePanel();
+                    }
+                    if (typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof requestProjectAssets === 'function') {
+                      requestProjectAssets();
                     }
                     if (typeof message.generation === 'number') {
                       currentGeneration = message.generation;
@@ -5281,6 +5482,12 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (ctrl && e.altKey && (key === 'c' || key === 'C')) {
               e.preventDefault();
               toggleCodePanel();
+              return;
+            }
+            // Toggle assets board: Ctrl+Alt+A
+            if (ctrl && e.altKey && (key === 'a' || key === 'A')) {
+              e.preventDefault();
+              toggleAssets();
               return;
             }
 
@@ -7319,6 +7526,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           function toggleHistory() {
             historyPanelVisible = !historyPanelVisible;
+            if (historyPanelVisible && typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof toggleAssets === 'function') {
+              toggleAssets(false);
+            }
             const historyEl = document.getElementById('glide-history');
             const toggleBtn = document.getElementById('btn-toggle-history');
             if (historyEl) historyEl.style.display = historyPanelVisible ? 'flex' : 'none';
@@ -8179,6 +8389,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (typeof codePanelActive !== 'undefined' && codePanelActive && typeof renderCodePanelEmpty === 'function') {
               renderCodePanelEmpty('Select an element on the canvas to inspect its source code.');
             }
+            if (typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof renderAssetsPanel === 'function') {
+              renderAssetsPanel(cachedProjectAssets);
+            }
           }
 
           function showPropsPanel(tagName) {
@@ -8203,6 +8416,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             sourceProps.request();
             requestEditScopes();
             if (typeof refreshCodePanel === 'function') refreshCodePanel();
+            if (typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof renderAssetsPanel === 'function') {
+              renderAssetsPanel(cachedProjectAssets);
+            }
             document.getElementById('no-selection-msg').style.display = 'none';
             document.getElementById('props-content').style.display = 'block';
             document.getElementById('selected-tag').textContent = '<' + (tagName || '?') + '>';
@@ -10814,6 +11030,328 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 line: codePanelState.line,
                 column: codePanelState.column,
               }));
+            });
+          }
+
+          // ── Assets Board (E5) ──
+          let assetsPanelVisible = false;
+          let assetsCategory = 'all';
+          let assetsSearchQuery = '';
+          let cachedProjectAssets = [];
+          let draggedAsset = null;
+          let assetListSeq = 0;
+
+          function formatAssetBytes(size) {
+            if (!size || size < 1024) return (size || 0) + ' B';
+            if (size < 1024 * 1024) return (size / 1024).toFixed(1).replace(/\\.0$/, '') + ' KB';
+            return (size / (1024 * 1024)).toFixed(1).replace(/\\.0$/, '') + ' MB';
+          }
+
+          function requestProjectAssets() {
+            if (!socket || socket.readyState !== WebSocket.OPEN) return;
+            socket.send(JSON.stringify({ type: 'list-assets', requestId: ++assetListSeq }));
+          }
+
+          function placeAssetOnTarget(asset, target) {
+            if (!asset || !asset.insertable || !target || !target.source) return;
+            if (!socket || socket.readyState !== WebSocket.OPEN) {
+              showToast('error', 'Not connected to Glide server.');
+              return;
+            }
+            const parsed = parseSource(target.source);
+            if (!parsed) {
+              showToast('error', 'Select an authored element to place this asset.');
+              return;
+            }
+            const targetFile = parsed.file || currentFile;
+            const digest = typeof getFileDigest === 'function' ? getFileDigest(targetFile) : fileDigests.get(normalizePathSlash(targetFile));
+            if (target.mode === 'replace-img') {
+              socket.send(JSON.stringify({
+                type: 'edit',
+                file: targetFile,
+                line: parsed.line,
+                column: parsed.column,
+                hash: parsed.hash,
+                expectedDigest: digest,
+                change: { type: 'attribute', property: 'src', value: asset.webUrl },
+              }));
+              showToast('info', 'Updating image source...');
+              return;
+            }
+            const alt = window.prompt('Alt text for image (leave blank if decorative):', '');
+            if (alt === null) return;
+            socket.send(JSON.stringify({
+              type: 'insert-asset',
+              file: targetFile,
+              line: parsed.line,
+              column: parsed.column,
+              hash: parsed.hash,
+              expectedDigest: digest,
+              webUrl: asset.webUrl,
+              alt: alt,
+              width: asset.width,
+              height: asset.height,
+              placement: target.placement === 'after' ? 'after' : 'inside',
+              siblingId: target.siblingId,
+              position: target.position,
+            }));
+            showToast('info', 'Inserting image...');
+          }
+
+          async function insertAssetFromButton(asset) {
+            if (!asset.insertable) return;
+            const selSource = selectedElement && selectedElement.source ? selectedElement.source : null;
+            const selTag = String((selectedElement && selectedElement.tagName) || '').toLowerCase();
+            if (selSource && selTag === 'img') {
+              placeAssetOnTarget(asset, { mode: 'replace-img', source: selSource });
+              return;
+            }
+            let targetSource = selSource;
+            let placement = 'inside';
+            if (targetSource) {
+              if (selTag && !PASTE_CONTAINERS.includes(selTag)) placement = 'after';
+            } else {
+              const first = await frameAsk('first-container').catch(() => null);
+              targetSource = first && first.parentId ? first.parentId : null;
+            }
+            if (!targetSource) {
+              showToast('error', 'Select a container on the canvas to insert this image.');
+              return;
+            }
+            placeAssetOnTarget(asset, { mode: 'insert', source: targetSource, placement: placement });
+          }
+
+          function renderAssetsPanel(list) {
+            cachedProjectAssets = Array.isArray(list) ? list : [];
+            const container = document.getElementById('assets-list');
+            if (!container) return;
+            const query = assetsSearchQuery.trim().toLowerCase();
+            const filtered = cachedProjectAssets.filter(asset => {
+              if (assetsCategory === 'media') {
+                if (asset.category !== 'video' && asset.category !== 'audio') return false;
+              } else if (assetsCategory !== 'all' && asset.category !== assetsCategory) {
+                return false;
+              }
+              if (query && asset.name.toLowerCase().indexOf(query) === -1 && asset.relPath.toLowerCase().indexOf(query) === -1) {
+                return false;
+              }
+              return true;
+            });
+
+            if (filtered.length === 0) {
+              const empty = document.createElement('div');
+              empty.style.cssText = 'padding:20px 10px;text-align:center;color:var(--text-secondary);font-size:12px;line-height:1.5;';
+              empty.textContent = cachedProjectAssets.length === 0
+                ? 'No assets found in public/, static/, or src/assets/. Click Upload to add one.'
+                : 'No assets match the current filter.';
+              container.replaceChildren(empty);
+              return;
+            }
+
+            const selIsImg = !!(selectedElement && selectedElement.source && String(selectedElement.tagName || '').toLowerCase() === 'img');
+            const frag = document.createDocumentFragment();
+            for (let i = 0; i < filtered.length; i++) {
+              const asset = filtered[i];
+              const card = document.createElement('div');
+              card.className = 'asset-card';
+              if (asset.insertable) {
+                card.setAttribute('draggable', 'true');
+                card.addEventListener('dragstart', (ev) => {
+                  draggedAsset = asset;
+                  if (ev.dataTransfer) {
+                    ev.dataTransfer.effectAllowed = 'copy';
+                    ev.dataTransfer.setData('text/plain', asset.webUrl);
+                  }
+                  const shield = document.getElementById('asset-drop-shield');
+                  if (shield) shield.style.display = 'flex';
+                });
+                card.addEventListener('dragend', () => {
+                  draggedAsset = null;
+                  const shield = document.getElementById('asset-drop-shield');
+                  if (shield) shield.style.display = 'none';
+                });
+              }
+
+              const thumbBox = document.createElement('div');
+              thumbBox.className = 'asset-thumb-box';
+              if (asset.category === 'image' || asset.category === 'icon') {
+                const img = document.createElement('img');
+                img.src = asset.previewUrl;
+                img.alt = asset.name;
+                img.loading = 'lazy';
+                img.draggable = false;
+                thumbBox.appendChild(img);
+              } else {
+                const badge = document.createElement('span');
+                badge.className = 'asset-thumb-badge';
+                badge.textContent = asset.ext.replace(/^\\./, '') || asset.category;
+                thumbBox.appendChild(badge);
+              }
+              card.appendChild(thumbBox);
+
+              const nameEl = document.createElement('div');
+              nameEl.className = 'asset-name';
+              nameEl.textContent = asset.name;
+              nameEl.title = asset.relPath;
+              card.appendChild(nameEl);
+
+              const subEl = document.createElement('div');
+              subEl.className = 'asset-sub';
+              const metaSpan = document.createElement('span');
+              const dimsText = asset.width && asset.height ? (asset.width + '\u00d7' + asset.height + ' \u00b7 ') : '';
+              metaSpan.textContent = dimsText + formatAssetBytes(asset.sizeBytes);
+              subEl.appendChild(metaSpan);
+
+              const usageSpan = document.createElement('span');
+              const usedCount = Array.isArray(asset.usedIn) ? asset.usedIn.length : 0;
+              usageSpan.className = usedCount > 0 ? 'asset-usage' : 'asset-usage unused';
+              usageSpan.textContent = usedCount > 0 ? ('Used in ' + usedCount) : 'Unused';
+              usageSpan.title = usedCount > 0 ? ('Referenced in:\\n' + asset.usedIn.join('\\n')) : 'No source references found';
+              subEl.appendChild(usageSpan);
+              card.appendChild(subEl);
+
+              const actions = document.createElement('div');
+              actions.className = 'asset-actions';
+              if (asset.insertable) {
+                const placeBtn = document.createElement('button');
+                placeBtn.type = 'button';
+                placeBtn.className = 'asset-btn';
+                placeBtn.textContent = selIsImg ? 'Replace <img>' : 'Insert';
+                placeBtn.addEventListener('click', () => { insertAssetFromButton(asset); });
+                actions.appendChild(placeBtn);
+              }
+              const copyBtn = document.createElement('button');
+              copyBtn.type = 'button';
+              copyBtn.className = 'asset-btn';
+              copyBtn.textContent = 'Copy path';
+              copyBtn.addEventListener('click', () => {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                  navigator.clipboard.writeText(asset.webUrl)
+                    .then(() => showToast('success', 'Copied ' + asset.webUrl))
+                    .catch(() => showToast('error', 'Could not access clipboard.'));
+                }
+              });
+              actions.appendChild(copyBtn);
+              card.appendChild(actions);
+
+              frag.appendChild(card);
+            }
+            container.replaceChildren(frag);
+          }
+
+          function toggleAssets(forceState) {
+            assetsPanelVisible = typeof forceState === 'boolean' ? forceState : !assetsPanelVisible;
+            if (assetsPanelVisible && historyPanelVisible) {
+              historyPanelVisible = false;
+              const historyEl = document.getElementById('glide-history');
+              const historyBtn = document.getElementById('btn-toggle-history');
+              if (historyEl) historyEl.style.display = 'none';
+              if (historyBtn) historyBtn.classList.remove('active');
+            }
+            const panel = document.getElementById('glide-assets');
+            const toggleBtn = document.getElementById('btn-toggle-assets');
+            if (panel) panel.style.display = assetsPanelVisible ? 'flex' : 'none';
+            if (toggleBtn) {
+              toggleBtn.classList.toggle('active', assetsPanelVisible);
+              toggleBtn.setAttribute('aria-pressed', String(assetsPanelVisible));
+            }
+            if (assetsPanelVisible) {
+              if (leftSidebar && leftSidebar.classList.contains('collapsed')) {
+                leftSidebar.classList.remove('collapsed');
+                if (btnLeft) btnLeft.classList.add('active');
+              }
+              requestProjectAssets();
+            }
+          }
+
+          const btnToggleAssets = document.getElementById('btn-toggle-assets');
+          if (btnToggleAssets) btnToggleAssets.addEventListener('click', () => toggleAssets());
+          const btnAssetsBack = document.getElementById('btn-assets-back');
+          if (btnAssetsBack) btnAssetsBack.addEventListener('click', () => toggleAssets(false));
+          const assetSearchInput = document.getElementById('asset-search-input');
+          if (assetSearchInput) {
+            assetSearchInput.addEventListener('input', (ev) => {
+              assetsSearchQuery = String(ev.target.value || '');
+              renderAssetsPanel(cachedProjectAssets);
+            });
+          }
+          document.querySelectorAll('#assets-category-tabs .assets-cat-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+              assetsCategory = btn.dataset.assetCat || 'all';
+              document.querySelectorAll('#assets-category-tabs .assets-cat-btn').forEach(b => b.classList.toggle('active', b === btn));
+              renderAssetsPanel(cachedProjectAssets);
+            });
+          });
+          const btnAssetUpload = document.getElementById('btn-asset-upload');
+          const assetUploadInput = document.getElementById('asset-upload-input');
+          if (btnAssetUpload && assetUploadInput) {
+            btnAssetUpload.addEventListener('click', () => assetUploadInput.click());
+            assetUploadInput.addEventListener('change', async () => {
+              const files = assetUploadInput.files ? Array.from(assetUploadInput.files) : [];
+              assetUploadInput.value = '';
+              if (!files.length) return;
+              let uploaded = 0;
+              for (let i = 0; i < files.length; i++) {
+                const file = files[i];
+                try {
+                  const dataBase64 = await readBlobBase64(file);
+                  const res = await fetch('/__glide/upload-asset', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-Glide-Token': glideSessionToken },
+                    body: JSON.stringify({ fileName: file.name, dataBase64: dataBase64 }),
+                  });
+                  const payload = await res.json();
+                  if (!res.ok || !payload.url) throw new Error(payload.error || 'Upload failed.');
+                  uploaded++;
+                } catch (err) {
+                  showToast('error', 'Upload failed (' + file.name + '): ' + (err && err.message ? err.message : String(err)));
+                }
+              }
+              if (uploaded > 0) {
+                showToast('success', 'Uploaded ' + uploaded + ' asset' + (uploaded === 1 ? '' : 's'));
+                requestProjectAssets();
+              }
+            });
+          }
+          const assetDropShield = document.getElementById('asset-drop-shield');
+          if (assetDropShield) {
+            assetDropShield.addEventListener('dragover', (ev) => {
+              if (!draggedAsset) return;
+              ev.preventDefault();
+              if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+            });
+            assetDropShield.addEventListener('drop', async (ev) => {
+              ev.preventDefault();
+              const asset = draggedAsset;
+              draggedAsset = null;
+              assetDropShield.style.display = 'none';
+              if (!asset || !asset.insertable) return;
+              const point = framePointFromClient(ev.clientX, ev.clientY);
+              if (!insideFrame(point.x, point.y)) return;
+              const [hit, container] = await Promise.all([
+                frameAsk('element-at', point).catch(() => null),
+                frameAsk('container-at', point).catch(() => null),
+              ]);
+              if (hit && hit.source && String(hit.tag || '').toLowerCase() === 'img') {
+                placeAssetOnTarget(asset, { mode: 'replace-img', source: hit.source });
+                return;
+              }
+              if (container && container.parentId) {
+                placeAssetOnTarget(asset, {
+                  mode: 'insert',
+                  source: container.parentId,
+                  placement: 'inside',
+                  siblingId: container.siblingId,
+                  position: container.position,
+                });
+                return;
+              }
+              const first = await frameAsk('first-container').catch(() => null);
+              if (first && first.parentId) {
+                placeAssetOnTarget(asset, { mode: 'insert', source: first.parentId, placement: 'inside' });
+              } else {
+                showToast('error', 'Could not find a container at drop target.');
+              }
             });
           }
 
