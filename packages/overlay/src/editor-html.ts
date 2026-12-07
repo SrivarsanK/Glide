@@ -12,6 +12,7 @@ import { snapArtboard, placeArtboard, readArtboardLayout } from './artboard-layo
 import { editorNavigationHTML, createEditorNavigation } from './editor-navigation.js';
 import { previewWidths } from './previews.js';
 import { routeParams, fillRoute } from './artboards.js';
+import { createLayerSeparation } from './layer-separation.js';
 
 /**
  * The served editor. `hosted` means the dev server itself serves the editor at
@@ -496,6 +497,40 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             z-index: 4;
           }
           #breakpoint-mirrors.on { display: flex; }
+          .layer-artboard-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 8px;
+            margin-top: 2px;
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--text-primary);
+            background: rgba(255, 255, 255, 0.03);
+            border-top: 1px solid rgba(255, 255, 255, 0.06);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+            cursor: pointer;
+            user-select: none;
+          }
+          .layer-artboard-row:hover { background: rgba(255, 255, 255, 0.06); }
+          .layer-artboard-row.active {
+            background: rgba(13, 153, 255, 0.14);
+            border-left: 2px solid var(--accent-color);
+            padding-left: 6px;
+          }
+          .layer-artboard-meta {
+            margin-left: auto;
+            font-size: 10px;
+            font-weight: 400;
+            color: var(--text-secondary);
+          }
+          .layer-artboard-badge {
+            font-size: 9px;
+            padding: 1px 4px;
+            border-radius: 3px;
+            background: rgba(245, 158, 11, 0.18);
+            color: #fcd34d;
+          }
           /* The column is exactly the artboard, so the editing stage can move into it; the title hangs above. */
           .breakpoint-column { position: absolute; pointer-events: auto; }
           .breakpoint-head { position: absolute; left: 0; bottom: calc(100% + 6px); display: flex; gap: 4px; pointer-events: auto; }
@@ -2619,6 +2654,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             win.postMessage({ type: 'glide:update-user-guides', guides: guides }, '*');
             // A page that reloaded has lost the scheme it was given.
             if (frame.dataset && frame.dataset.scheme && frame.dataset.scheme !== 'auto') win.postMessage({ type: 'glide:set-color-scheme', scheme: frame.dataset.scheme }, '*');
+            if (typeof syncArtboardLayerFlags === 'function') syncArtboardLayerFlags(frame);
           }
           function clearEditorSelection() {
             isPendingPositionUpdate = false;
@@ -2652,6 +2688,12 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             syncArtboard(frame);
             highlightMirrors();
             drawRulers();
+            if (typeof expandedArtboards !== 'undefined') {
+              expandedArtboards.add(frame === homePreview() ? 'home' : ((frame.dataset && frame.dataset.key) || 'home'));
+            }
+            if (typeof renderLayersTree === 'function' && typeof layerTree !== 'undefined' && layerTree !== null) {
+              renderLayersTree(layerTree);
+            }
           }
           function mirrorItems() {
             const all = previewWidths(projectBreakpoints);
@@ -2858,6 +2900,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             });
             layoutArtboards(specs);
             highlightMirrors();
+            if (typeof syncArtboardLayersAfterRender === 'function') syncArtboardLayersAfterRender(wanted);
           }
           function pageArtboardRect() {
             const page = homePreview();
@@ -5168,8 +5211,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // with another origin (the hosted editor) the bridge in the page answers.
           var frameQueryWaiters = new Map();
           var frameQuerySequence = 0;
-          function frameAsk(query, payload) {
-            const frame = primaryPreview();
+          function frameAskTo(frame, query, payload) {
             if (!frame || !frame.contentWindow) return Promise.resolve(null);
             let doc = null;
             try { doc = frame.contentDocument; } catch (_) {}
@@ -5184,6 +5226,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               frame.contentWindow.postMessage({ type: 'glide:query', id, query, payload: payload || {} }, '*');
               setTimeout(() => { if (frameQueryWaiters.delete(id)) resolve(null); }, 3000);
             });
+          }
+          function frameAsk(query, payload) {
+            return frameAskTo(primaryPreview(), query, payload);
           }
 
           function resolveParentAtPoint(x, y) {
@@ -5955,7 +6000,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (!data || !data.type) return;
             const action = (${artboardMessageAction.toString()})(data, sender === primaryPreview(), stageLocked());
             if (action === 'ignore') return;
-            if (action === 'ready') { syncArtboard(sender); return; }
+            if (action === 'ready') {
+              syncArtboard(sender);
+              if (typeof requestArtboardTree === 'function') requestArtboardTree(sender);
+              return;
+            }
             if (action === 'size') { setArtboardHeight(sender, data.height); return; }
             if (holdPageMessage(event)) return;
             if (action === 'activate') activateArtboard(sender);
@@ -6539,6 +6588,61 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             });
           }
 
+          // ── E3 LAYER SEPARATION (WORKSPACE-ONLY LOCK/HIDE + ARTBOARD TREES) ──
+          const layerStorage = (() => { try { return window.localStorage; } catch (_) { return null; } })();
+          const layerStorageKey = 'glide_layer_workspace_v1:' + window.location.origin + ':' + ${JSON.stringify(Number(config.targetPort) || 5173)};
+          const layerSeparation = (${createLayerSeparation.toString()})(layerStorage, layerStorageKey);
+          const artboardTrees = new Map();
+          const expandedArtboards = new Set(['home']);
+
+          function artboardKeyForFrame(frame) {
+            if (!frame || frame === homePreview()) return 'home';
+            return (frame.dataset && frame.dataset.key) || 'home';
+          }
+
+          function syncArtboardLayerFlags(frame) {
+            if (!frame || !frame.contentWindow) return;
+            const key = artboardKeyForFrame(frame);
+            const flags = layerSeparation.flagsFor(key);
+            frame.contentWindow.postMessage({ type: 'glide:set-layer-flags', locked: flags.locked, hidden: flags.hidden }, '*');
+          }
+
+          function requestArtboardTree(frame) {
+            if (!frame || !frame.contentWindow) return;
+            const key = artboardKeyForFrame(frame);
+            frameAskTo(frame, 'dom-tree').then(nodes => {
+              if (!Array.isArray(nodes)) return;
+              artboardTrees.set(key, nodes);
+              if (nodes.length && !expandedNodeIds.has(key + ':' + nodes[0].id)) {
+                const expandTop = list => {
+                  (list || []).forEach(n => {
+                    expandedNodeIds.add(key + ':' + n.id);
+                    if (n.children && n.children.length) expandTop(n.children);
+                  });
+                };
+                expandTop(nodes);
+              }
+              if (layerTree !== null || artboardTrees.size > 0) renderLayersTree(layerTree);
+            });
+          }
+
+          function syncArtboardLayersAfterRender(wantedKeys) {
+            const valid = ['home'];
+            wantedKeys.forEach(k => valid.push(k));
+            for (const k of Array.from(artboardTrees.keys())) {
+              if (!valid.includes(k)) artboardTrees.delete(k);
+            }
+            const host = document.getElementById('breakpoint-mirrors');
+            if (host) {
+              host.querySelectorAll('iframe.breakpoint-mirror').forEach(frame => {
+                const key = artboardKeyForFrame(frame);
+                if (!artboardTrees.has(key)) requestArtboardTree(frame);
+                syncArtboardLayerFlags(frame);
+              });
+            }
+            if (layerTree !== null || artboardTrees.size > 0) renderLayersTree(layerTree);
+          }
+
           let layerTree = null;
 
           function renderLayersTree(tree) {
@@ -6567,12 +6671,36 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               return false;
             }
 
+            const activeFrame = primaryPreview();
+            const hostEl = document.getElementById('breakpoint-mirrors');
+            const homeLabel = currentFile ? currentFile.replace(/\\\\/g, '/').split('/').pop() : 'Page';
+            const groups = [{
+              key: 'home',
+              label: homeLabel || 'Page',
+              meta: iframeWidth.current + 'px',
+              frame: homePreview(),
+              nodes: (tree && tree.length) ? tree : (artboardTrees.get('home') || []),
+            }];
+            artboardSpecs().forEach(spec => {
+              const mirrorFrame = hostEl ? hostEl.querySelector('iframe[data-key="' + spec.key.replace(/"/g, '') + '"]') : null;
+              groups.push({
+                key: spec.key,
+                label: spec.name,
+                meta: spec.width + 'px',
+                frame: mirrorFrame,
+                nodes: artboardTrees.get(spec.key) || [],
+              });
+            });
+
             let totalCount = 0;
-            function renderNode(node, depth) {
+            function renderNode(node, depth, group) {
               if (filterVal && !hasMatchingDescendant(node, filterVal)) {
                 return;
               }
               totalCount++;
+
+              const isHome = group.key === 'home';
+              const expandKey = isHome ? node.id : (group.key + ':' + node.id);
 
               const item = document.createElement('div');
               item.className = 'layer-item';
@@ -6584,18 +6712,19 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 }
               });
               item.dataset.nodeId = node.id;
+              item.dataset.artboardKey = group.key;
 
-              const nodeSource = convertNodeIdToSource(node.id, currentFile);
+              const nodeSource = isHome ? convertNodeIdToSource(node.id, currentFile) : node.id;
               item.dataset.source = nodeSource;
 
-              const isLocked = lockedIds.has(node.id);
+              const isLocked = layerSeparation.isLocked(group.key, nodeSource);
               if (isLocked) item.classList.add('locked-node');
 
               // Component root highlight
               const isComponent = node.name.length > 0 && node.name[0].toUpperCase() === node.name[0] && node.name[0] !== node.name[0].toLowerCase();
               if (isComponent) {
                 item.classList.add('component-root');
-                componentRootSources.add(nodeSource);
+                if (isHome) componentRootSources.add(nodeSource);
               }
 
               // Group container highlight
@@ -6603,8 +6732,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 item.classList.add('group-container');
               }
 
-              // Active state
-              if (isSourceSelected(nodeSource, selectedSources)) {
+              // Active state (belongs to the artboard that holds the editing stage)
+              if (group.frame === activeFrame && isSourceSelected(nodeSource, selectedSources)) {
                 item.classList.add('active');
               }
 
@@ -6650,10 +6779,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 secondaryType = classTag;
               }
 
-              const isHidden = hiddenIds.has(node.id);
+              const isHidden = layerSeparation.isHidden(group.key, nodeSource);
               if (isHidden) item.classList.add('hidden-node');
 
-              const isExpanded = expandedNodeIds.has(node.id);
+              const isExpanded = expandedNodeIds.has(expandKey);
               const caretSVG = hasChildren
                 ? '<span class="layer-caret">' +
                     '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="transform:' + (isExpanded ? 'rotate(90deg)' : 'none') + ';transition:transform 0.15s ease"><polyline points="9 18 15 12 9 6"></polyline></svg>' +
@@ -6687,8 +6816,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 '<div class="layer-actions">' +
                   jumpActionHTML +
                   '<button class="layer-action-btn edit-btn" data-node-id="' + escapeHtml(node.id) + '" title="Edit text directly">' + editSVG + '</button>' +
-                  '<button class="layer-action-btn lock-btn' + (isLocked ? ' locked-state' : '') + '" data-node-id="' + escapeHtml(node.id) + '" title="Toggle lock">' + lockSVG + '</button>' +
-                  '<button class="layer-action-btn eye-btn' + (isHidden ? ' hidden-state' : '') + '" data-node-id="' + escapeHtml(node.id) + '" title="Toggle visibility">' + eyeSVG + '</button>' +
+                  '<button class="layer-action-btn lock-btn' + (isLocked ? ' locked-state' : '') + '" data-node-id="' + escapeHtml(node.id) + '" title="' + (isLocked ? 'Unlock layer on canvas' : 'Lock layer (clicks pass through on canvas)') + '" aria-pressed="' + String(isLocked) + '">' + lockSVG + '</button>' +
+                  '<button class="layer-action-btn eye-btn' + (isHidden ? ' hidden-state' : '') + '" data-node-id="' + escapeHtml(node.id) + '" title="' + (isHidden ? 'Show layer on canvas' : 'Hide layer on canvas only (never edits source)') + '" aria-pressed="' + String(isHidden) + '">' + eyeSVG + '</button>' +
                 '</div>';
 
               if (isComponent) {
@@ -6713,18 +6842,21 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (hasChildren) {
                 item.querySelector('.layer-caret').addEventListener('click', (e) => {
                   e.stopPropagation();
-                  if (expandedNodeIds.has(node.id)) {
-                    expandedNodeIds.delete(node.id);
+                  if (expandedNodeIds.has(expandKey)) {
+                    expandedNodeIds.delete(expandKey);
                   } else {
-                    expandedNodeIds.add(node.id);
+                    expandedNodeIds.add(expandKey);
                   }
                   renderLayersTree(layerTree);
                 });
               }
 
-              // Click → select (with multi-select modifier)
+              // Click → activate owning artboard if needed, then select
               item.addEventListener('click', (e) => {
                 if (e.target.closest('.layer-actions') || e.target.closest('.layer-caret')) return;
+                if (group.frame && group.frame !== primaryPreview()) {
+                  activateArtboard(group.frame);
+                }
                 if (isComponent) {
                   selectedElement = { source: nodeSource };
                   selectedSources = [nodeSource];
@@ -6751,7 +6883,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 } else {
                   item.classList.toggle('active');
                 }
-                const iframe = primaryPreview();
+                const iframe = group.frame || primaryPreview();
                 if (iframe && iframe.contentWindow) {
                   iframe.contentWindow.postMessage({
                     type: 'glide:select-element-by-id',
@@ -6763,8 +6895,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
               // Hover handlers to sync with canvas
               item.addEventListener('mouseenter', () => {
-                const iframe = primaryPreview();
-                if (iframe && iframe.contentWindow) {
+                const iframe = group.frame;
+                if (iframe && iframe === primaryPreview() && iframe.contentWindow) {
                   iframe.contentWindow.postMessage({
                     type: 'glide:hover-element-by-id',
                     id: nodeSource
@@ -6772,83 +6904,75 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 }
               });
               item.addEventListener('mouseleave', () => {
-                const iframe = primaryPreview();
-                if (iframe && iframe.contentWindow) {
+                const iframe = group.frame;
+                if (iframe && iframe === primaryPreview() && iframe.contentWindow) {
                   iframe.contentWindow.postMessage({
                     type: 'glide:hover-element-exit'
                   }, '*');
                 }
               });
 
-              // Lock button click
+              // Workspace-only Lock button (clicks pass through on canvas; never touches source)
               item.querySelector('.lock-btn').addEventListener('click', (e) => {
                 e.stopPropagation();
-                const nid = e.currentTarget.dataset.nodeId;
-                if (lockedIds.has(nid)) {
-                  lockedIds.delete(nid);
-                } else {
-                  lockedIds.add(nid);
-                }
+                layerSeparation.toggleLock(group.key, nodeSource);
+                if (group.frame) syncArtboardLayerFlags(group.frame);
                 renderLayersTree(layerTree);
               });
 
-              // Eye button click
+              // Workspace-only Hide button (hides on canvas only; never touches source)
               item.querySelector('.eye-btn').addEventListener('click', (e) => {
                 e.stopPropagation();
-                const nid = e.currentTarget.dataset.nodeId;
-                if (hiddenIds.has(nid)) {
-                  hiddenIds.delete(nid);
-                  sendStyleChange(nodeSource, 'display', '');
-                } else {
-                  hiddenIds.add(nid);
-                  sendStyleChange(nodeSource, 'display', 'none');
-                }
+                layerSeparation.toggleHide(group.key, nodeSource);
+                if (group.frame) syncArtboardLayerFlags(group.frame);
                 renderLayersTree(layerTree);
               });
-              // Drag-and-drop reorder
-              item.setAttribute('draggable', 'true');
-              item.addEventListener('dragstart', (e) => {
-                e.dataTransfer.setData('text/plain', nodeSource);
-                item.style.opacity = '0.4';
-                e.stopPropagation();
-              });
-              item.addEventListener('dragend', () => { item.style.opacity = ''; });
-              item.addEventListener('dragover', (e) => {
-                e.preventDefault();
-                const rect = item.getBoundingClientRect();
-                const mid = (e.clientY - rect.top) < rect.height / 2;
-                item.style.borderTop = mid ? '2px solid var(--accent-color)' : '';
-                item.style.borderBottom = mid ? '' : '2px solid var(--accent-color)';
-              });
-              item.addEventListener('dragleave', () => {
-                item.style.borderTop = '';
-                item.style.borderBottom = '';
-              });
-              item.addEventListener('drop', (e) => {
-                e.preventDefault();
-                item.style.borderTop = '';
-                item.style.borderBottom = '';
-                const draggedSource = e.dataTransfer.getData('text/plain');
-                if (!draggedSource || draggedSource === nodeSource) return;
-                const rect = item.getBoundingClientRect();
+              // Drag-and-drop reorder (home artboard source tree only)
+              if (isHome) {
+                item.setAttribute('draggable', 'true');
+                item.addEventListener('dragstart', (e) => {
+                  e.dataTransfer.setData('text/plain', nodeSource);
+                  item.style.opacity = '0.4';
+                  e.stopPropagation();
+                });
+                item.addEventListener('dragend', () => { item.style.opacity = ''; });
+                item.addEventListener('dragover', (e) => {
+                  e.preventDefault();
+                  const rect = item.getBoundingClientRect();
+                  const mid = (e.clientY - rect.top) < rect.height / 2;
+                  item.style.borderTop = mid ? '2px solid var(--accent-color)' : '';
+                  item.style.borderBottom = mid ? '' : '2px solid var(--accent-color)';
+                });
+                item.addEventListener('dragleave', () => {
+                  item.style.borderTop = '';
+                  item.style.borderBottom = '';
+                });
+                item.addEventListener('drop', (e) => {
+                  e.preventDefault();
+                  item.style.borderTop = '';
+                  item.style.borderBottom = '';
+                  const draggedSource = e.dataTransfer.getData('text/plain');
+                  if (!draggedSource || draggedSource === nodeSource) return;
+                  const rect = item.getBoundingClientRect();
 
-                // Direct DOM order matching (natural visual order)
-                const mid = (e.clientY - rect.top) < rect.height / 2;
-                const position = mid ? 'before' : 'after';
+                  // Direct DOM order matching (natural visual order)
+                  const mid = (e.clientY - rect.top) < rect.height / 2;
+                  const position = mid ? 'before' : 'after';
 
-                const parentNode = findParentNodeInTree(layerTree, node.id);
-                if (parentNode && socket && socket.readyState === WebSocket.OPEN) {
-                  const parentSource = convertNodeIdToSource(parentNode.id, currentFile);
-                  socket.send(JSON.stringify({
-                    type: 'reorder',
-                    file: currentFile,
-                    targetId: draggedSource,
-                    parentId: parentSource,
-                    siblingId: nodeSource,
-                    position
-                  }));
-                }
-              });
+                  const parentNode = findParentNodeInTree(layerTree, node.id);
+                  if (parentNode && socket && socket.readyState === WebSocket.OPEN) {
+                    const parentSource = convertNodeIdToSource(parentNode.id, currentFile);
+                    socket.send(JSON.stringify({
+                      type: 'reorder',
+                      file: currentFile,
+                      targetId: draggedSource,
+                      parentId: parentSource,
+                      siblingId: nodeSource,
+                      position
+                    }));
+                  }
+                });
+              }
 
               // Direct inline text editing from Layers tab
               function startInlineTextEdit() {
@@ -6933,17 +7057,86 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
               list.appendChild(item);
 
-              if (hasChildren && expandedNodeIds.has(node.id)) {
+              if (hasChildren && expandedNodeIds.has(expandKey)) {
                 // Natural DOM order (top-to-bottom) for easy web-page hierarchy
-                node.children.forEach(child => renderNode(child, depth + 1));
+                node.children.forEach(child => renderNode(child, depth + 1, group));
               }
             }
 
-            if (tree && tree.length > 0) {
-              tree.forEach(node => renderNode(node, 0));
-              document.getElementById('layer-count').textContent = totalCount + ' elements';
-            } else {
-              list.innerHTML = '<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:12px;">No elements found</div>';
+            groups.forEach(group => {
+              const groupExpanded = expandedArtboards.has(group.key) || (!!filterVal && group.nodes.some(n => hasMatchingDescendant(n, filterVal)));
+              const flags = layerSeparation.flagsFor(group.key);
+              const flagCount = flags.locked.length + flags.hidden.length;
+              const header = document.createElement('div');
+              header.className = 'layer-artboard-row' + (group.frame === activeFrame ? ' active' : '');
+              header.dataset.artboardKey = group.key;
+              header.setAttribute('role', 'button');
+              header.tabIndex = 0;
+
+              const caret = document.createElement('span');
+              caret.className = 'layer-caret';
+              caret.innerHTML = '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="transform:' + (groupExpanded ? 'rotate(90deg)' : 'none') + ';transition:transform 0.15s ease"><polyline points="9 18 15 12 9 6"></polyline></svg>';
+              caret.addEventListener('click', e => {
+                e.stopPropagation();
+                if (expandedArtboards.has(group.key)) {
+                  expandedArtboards.delete(group.key);
+                } else {
+                  expandedArtboards.add(group.key);
+                  if (!group.nodes.length && group.frame) requestArtboardTree(group.frame);
+                }
+                renderLayersTree(layerTree);
+              });
+
+              const title = document.createElement('span');
+              title.textContent = group.label;
+              title.style.overflow = 'hidden';
+              title.style.textOverflow = 'ellipsis';
+              title.style.whiteSpace = 'nowrap';
+
+              header.append(caret, title);
+              if (flagCount > 0) {
+                const badge = document.createElement('span');
+                badge.className = 'layer-artboard-badge';
+                badge.textContent = flagCount + ' hidden/locked';
+                badge.title = flags.locked.length + ' locked, ' + flags.hidden.length + ' hidden on canvas';
+                header.append(badge);
+              }
+              const meta = document.createElement('span');
+              meta.className = 'layer-artboard-meta';
+              meta.textContent = group.meta;
+              header.append(meta);
+
+              header.addEventListener('click', () => {
+                if (group.frame && group.frame !== primaryPreview()) activateArtboard(group.frame);
+                if (!expandedArtboards.has(group.key)) {
+                  expandedArtboards.add(group.key);
+                  if (!group.nodes.length && group.frame) requestArtboardTree(group.frame);
+                  renderLayersTree(layerTree);
+                }
+              });
+              header.addEventListener('keydown', e => {
+                if (e.target === header && (e.key === 'Enter' || e.key === ' ')) {
+                  e.preventDefault(); header.click();
+                }
+              });
+              list.appendChild(header);
+
+              if (groupExpanded && group.nodes && group.nodes.length > 0) {
+                group.nodes.forEach(node => renderNode(node, 1, group));
+              }
+            });
+
+            const countEl = document.getElementById('layer-count');
+            if (countEl) {
+              countEl.textContent = groups.length > 1
+                ? groups.length + ' artboards · ' + totalCount + ' elements'
+                : totalCount + ' elements';
+            }
+            if (totalCount === 0 && groups.length <= 1) {
+              const empty = document.createElement('div');
+              empty.style.cssText = 'padding:16px;text-align:center;color:var(--text-secondary);font-size:12px;';
+              empty.textContent = 'No elements found';
+              list.appendChild(empty);
             }
 
             // Sync component roots list to iframe
