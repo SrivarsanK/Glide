@@ -21,8 +21,10 @@ import { resolveLivePreviewUrl } from './live-preview.js';
  * otherwise the app loads through Glide's proxy and the socket is at the root.
  */
 export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken = '', options: { hosted?: boolean; projectKey?: string } = {}): string {
-  // Artboard layout is kept per project; the key is a hash the server gives, never a path.
-  const artboardLayoutKey = 'glide_artboards:' + (/^[a-f0-9]{1,64}$/.test(options.projectKey || '') ? options.projectKey : 'default');
+  // Artboard layout and workspace layer flags are kept per project; the key is a hash the server gives, never a path.
+  const projectSuffix = /^[a-f0-9]{1,64}$/.test(options.projectKey || '') ? options.projectKey : 'default';
+  const artboardLayoutKey = 'glide_artboards:' + projectSuffix;
+  const layerWorkspaceKey = 'glide_layer_workspace_v1:' + (projectSuffix !== 'default' ? projectSuffix : String(Number(config.targetPort) || 5173));
   const appBase = options.hosted ? '' : '/__glide_proxy__';
   const socketPath = options.hosted ? '/__glide/ws' : '';
   return `
@@ -3141,7 +3143,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // and moves when a click selects somewhere else. primaryPreview() is the active artboard;
           // homePreview() is the page itself, which owns the route, the viewport size and Preview.
           var activeArtboard = null;
-          const STAGE_IDS = ['grid-overlay', 'iframe-blocker', 'draw-preview', 'overlay-svg', 'comments-container'];
+          const STAGE_IDS = ['grid-overlay', 'iframe-blocker', 'draw-preview', 'overlay-svg', 'comments-container', 'asset-drop-shield'];
           function homePreview() {
             return document.getElementById('app-iframe');
           }
@@ -5835,7 +5837,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               e.preventDefault();
               return;
             }
-            if (currentTool === 'pen' && e.button === 0 && !interactionPreview) {
+            if (currentTool === 'pen' && e.button === 0) {
               const point = penFramePoint(e);
               if (!point) return;
               penPoints.push(point);
@@ -7708,7 +7710,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           // ── E3 LAYER SEPARATION (WORKSPACE-ONLY LOCK/HIDE + ARTBOARD TREES) ──
           const layerStorage = (() => { try { return window.localStorage; } catch (_) { return null; } })();
-          const layerStorageKey = 'glide_layer_workspace_v1:' + window.location.origin + ':' + ${JSON.stringify(Number(config.targetPort) || 5173)};
+          const layerStorageKey = ${JSON.stringify(layerWorkspaceKey)};
           const layerSeparation = (${createLayerSeparation.toString()})(layerStorage, layerStorageKey);
           const artboardTrees = new Map();
           const expandedArtboards = new Set(['home']);
@@ -10166,7 +10168,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             return null;
           }
           window.addEventListener('paste', async (e) => {
-            if (typeof interactionPreview !== 'undefined' && interactionPreview) return;
             const active = document.activeElement;
             if (active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || active.isContentEditable || (active.closest && active.closest('dialog[open]')))) return;
             const dt = e.clipboardData;
@@ -10695,17 +10696,19 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           function replaySelectedAnimation() {
             if (!selectedElement || !selectedElement.source) return;
+            const source = selectedElement.source;
             const liveFrame = document.getElementById('live-preview-iframe');
-            const target = liveFrame && liveFrame.isConnected && liveFrame.contentWindow
-              ? liveFrame.contentWindow
-              : (typeof interactionPreview !== 'undefined' && interactionPreview && primaryPreview() && primaryPreview().contentWindow)
-                ? primaryPreview().contentWindow
-                : null;
-            if (!target) {
-              showToast('info', 'Switch to Preview or open Live Preview to replay animations.');
+            if (!liveFrame) return;
+            if (!livePreviewOpen) {
+              setLivePreviewOpen(true);
+              liveFrame.addEventListener('load', () => {
+                if (liveFrame.contentWindow) liveFrame.contentWindow.postMessage({ type: 'glide:replay-animation', source }, '*');
+              }, { once: true });
               return;
             }
-            target.postMessage({ type: 'glide:replay-animation', source: selectedElement.source }, '*');
+            if (liveFrame.contentWindow) {
+              liveFrame.contentWindow.postMessage({ type: 'glide:replay-animation', source }, '*');
+            }
           }
 
           const animTriggerEl = document.getElementById('anim-trigger');
