@@ -39,7 +39,13 @@ An element moved off the page. It stays in the source and does not render in the
 An element drawn with the Frame tool (`elementType: 'frame'`). In source it is a flex column. The live app is the preview.
 
 **preview**
-The app iframe, `#app-iframe`, read through `primaryPreview()`. `createFrameQueries` asks that iframe a question. `frame-wrapper` is the canvas chrome around it.
+The app iframe, `#app-iframe`, read through `homePreview()`. It is the page, the first artboard.
+
+**artboard**
+A page of the app the editor shows and listens to: the preview, then each breakpoint mirror. `trustedArtboard` trusts each one by its own window and origin, and only on the page's origin. The editor's own frames are the whole set, so no message can add one.
+
+**editing stage** (`activeArtboard`)
+The selection, handles, guides and tools sit on one artboard, the page until a click selects in another. `primaryPreview()` returns it, and `createFrameQueries` asks its iframe. `frame-wrapper` is the id of the element around it that holds the stage. Preview and every tool but Select put the stage back on the page.
 
 **bridge**
 The script injected into the app page, `buildBridgeScript` around `glideBridge`. The Vite plugin and the standalone proxy use the same script for selection, drag, and queries.

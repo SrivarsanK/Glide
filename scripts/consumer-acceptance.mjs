@@ -157,7 +157,7 @@ try {
   const mirrors = page.frameLocator('#breakpoint-mirrors iframe');
   for (let i = 0; i < mirrorCount; i++) {
     await mirrors.nth(i).getByRole('button', { name: 'Consumer button' }).waitFor();
-    assert.equal(await page.locator('#breakpoint-mirrors iframe').nth(i).evaluate(el => getComputedStyle(el).pointerEvents), 'none');
+    assert.equal(await page.locator('#breakpoint-mirrors iframe').nth(i).evaluate(el => getComputedStyle(el).pointerEvents), 'auto', 'a mirror is an artboard: it takes clicks');
   }
   await page.locator('#edit-representation').selectOption('inline');
   const width = page.locator('#prop-w');

@@ -91,12 +91,13 @@ test('a breakpoint the theme adds after the defaults still sorts by width', () =
 
 test('mirrors with unchanged widths stay in place instead of reloading', () => {
   const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
-  const names = ['previewWidths', 'primaryPreview', 'mirrorItems', 'mirrorPageSrc', 'highlightMirrors', 'renderBreakpointMirrors'];
+  const names = ['previewWidths', 'homePreview', 'primaryPreview', 'artboardFrames', 'mirrorItems', 'mirrorPageSrc', 'highlightMirrors', 'renderBreakpointMirrors'];
   const functions = names.map(name => declared(script, name)).join('\n');
   const context = vm.createContext({});
   vm.runInContext(`
     let breakpointsOn = true, projectBreakpoints = null, displaced = null, mirrorFollowPrimary = false;
     let lastBridgeHref = '', selectedElement = null, detached = 0;
+    var activeArtboard = null;
     const iframeWidth = { current: 1440 };
     function node() {
       const children = [];

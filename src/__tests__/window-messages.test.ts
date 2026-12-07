@@ -108,3 +108,9 @@ test('a preview or a gesture in progress keeps the stage where it is', () => {
   expect(artboardMessageAction({ type: 'glide:ready' }, false, true)).toBe('ready');
   expect(artboardMessageAction({ type: 'glide:element-selected' }, true, true)).toBe('process');
 });
+
+test('the served shell embeds the artboard rule next to the page rule', () => {
+  const html = getEditorHTML();
+  expect(html).toContain('originOf(frame) !== originOf(frames[0])');
+  expect(html).toContain("data.type === 'glide:marquee-start'");
+});

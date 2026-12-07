@@ -1,4 +1,4 @@
-import { GlideConfig, DEFAULT_CONFIG, trustedWindowMessage, createFrameQueries, fitScreenshot, exportMarkup, drawExport } from '@srivarsank/core';
+import { GlideConfig, DEFAULT_CONFIG, trustedWindowMessage, trustedArtboard, artboardMessageAction, createFrameQueries, fitScreenshot, exportMarkup, drawExport } from '@srivarsank/core';
 import { createSourceMapping } from './source-mapping.js';
 import { createComments } from './comments.js';
 import { createMutationTransport } from './mutation-transport.js';
@@ -494,8 +494,12 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             z-index: 4;
           }
           #breakpoint-mirrors.on { display: flex; }
-          .breakpoint-column { display: flex; flex-direction: column; gap: 6px; }
+          /* The column is exactly the artboard, so the editing stage can move into it; the title hangs above. */
+          .breakpoint-column { position: relative; pointer-events: auto; }
           .breakpoint-label {
+            position: absolute;
+            left: 0;
+            bottom: calc(100% + 6px);
             pointer-events: auto;
             height: 22px;
             padding: 0 8px;
@@ -513,8 +517,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             background: #fff;
             border-radius: 6px;
             box-shadow: 0 25px 50px -12px rgba(0,0,0,0.8), 0 0 0 1px rgba(255,255,255,0.08);
-            pointer-events: none;
           }
+          /* Preview runs the page itself, and a gesture that began in the editor must not be handed to a page. */
+          #breakpoint-mirrors.inert .breakpoint-mirror, #breakpoint-mirrors.gesture .breakpoint-mirror { pointer-events: none; }
+          #canvas-container.panning iframe { pointer-events: none; }
           #btn-breakpoints[aria-pressed="true"] {
             background: rgba(13, 153, 255, 0.16);
             color: #7cc4ff;
@@ -2542,8 +2548,37 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           let displaced = null;
           let mirrorFollowPrimary = false;
           ${previewWidths.toString()}
-          function primaryPreview() {
+          // ── ARTBOARDS (E1b) ─────────────────────────────────────────────
+          // The page is the first artboard and each breakpoint mirror another. All are real pages with
+          // the bridge in them, trusted one by one (trustedArtboard) and never added by a message. The
+          // editing stage (selection, handles, guides, tools) sits on one of them, the active artboard,
+          // and moves when a click selects somewhere else. primaryPreview() is the active artboard;
+          // homePreview() is the page itself, which owns the route, the viewport size and Preview.
+          var activeArtboard = null;
+          const STAGE_IDS = ['grid-overlay', 'iframe-blocker', 'draw-preview', 'overlay-svg', 'comments-container'];
+          function homePreview() {
             return document.getElementById('app-iframe');
+          }
+          function primaryPreview() {
+            return activeArtboard && activeArtboard.isConnected ? activeArtboard : homePreview();
+          }
+          // The stage stays where it is during a preview, a gesture, another tool or a pan.
+          function stageLocked() {
+            return interactionPreview || isDragging || isResizing || currentTool !== 'select' || spaceHeld;
+          }
+          function artboardFrames() {
+            const host = document.getElementById('breakpoint-mirrors');
+            return [homePreview()].concat(host ? Array.from(host.querySelectorAll('iframe.breakpoint-mirror')) : []);
+          }
+          // What the editor holds for a page it embeds: the canvas zoom, snapping and guides.
+          function syncArtboard(frame) {
+            const win = frame && frame.contentWindow;
+            if (!win) return;
+            win.postMessage({ type: 'glide:set-zoom', zoom: zoomLevel }, '*');
+            win.postMessage({ type: 'glide:set-snap-object', enabled: snapObjectEnabled }, '*');
+            win.postMessage({ type: 'glide:set-snap-pixel', enabled: snapPixelEnabled }, '*');
+            win.postMessage({ type: 'glide:update-component-roots', roots: Array.from(componentRootSources) }, '*');
+            win.postMessage({ type: 'glide:update-user-guides', guides: guides }, '*');
           }
           function clearEditorSelection() {
             isPendingPositionUpdate = false;
@@ -2557,6 +2592,26 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             clearOverlay();
             showNoSelection();
             document.querySelectorAll('.layer-item').forEach(item => item.classList.remove('active'));
+          }
+          function activateArtboard(frame) {
+            const previous = primaryPreview();
+            const stage = frame && frame.parentElement;
+            if (!stage || frame === previous) return;
+            // A value being typed belongs to the selection it began on.
+            commitFocusedField();
+            // The selection and its handles are measured in one artboard's pixels, so another artboard starts afresh.
+            if (previous && previous.contentWindow) previous.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
+            clearEditorSelection();
+            hoveredElement = null;
+            hoveredRect = null;
+            const from = document.getElementById('frame-wrapper');
+            if (from) from.removeAttribute('id');
+            stage.id = 'frame-wrapper';
+            STAGE_IDS.forEach(id => { const part = document.getElementById(id); if (part) stage.appendChild(part); });
+            activeArtboard = frame === homePreview() ? null : frame;
+            syncArtboard(frame);
+            highlightMirrors();
+            drawRulers();
           }
           function mirrorItems() {
             const all = previewWidths(projectBreakpoints);
@@ -2583,22 +2638,24 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
           }
           function mirrorPageSrc() {
-            const primary = primaryPreview();
+            const primary = homePreview();
             const assigned = (primary && primary.getAttribute('data-glide-src')) || '';
             if (mirrorFollowPrimary || !lastBridgeHref) return assigned;
             return proxyPath(lastBridgeHref, assigned);
           }
+          // The selected element glows in every artboard but the one it is selected in.
           function highlightMirrors() {
-            const host = document.getElementById('breakpoint-mirrors');
-            if (!host) return;
+            const frames = artboardFrames();
+            if (frames.length < 2) return;
             const source = selectedElement && selectedElement.source ? selectedElement.source : '';
-            host.querySelectorAll('iframe.breakpoint-mirror').forEach(frame => {
-              if (frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:highlight', source: source }, '*');
+            const active = primaryPreview();
+            frames.forEach(frame => {
+              if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:highlight', source: frame === active ? '' : source }, '*');
             });
           }
           function syncMirrorSrc() {
             const next = mirrorPageSrc();
-            const primary = primaryPreview();
+            const primary = homePreview();
             if (primary && next && !mirrorFollowPrimary) primary.setAttribute('data-glide-src', next);
             const host = document.getElementById('breakpoint-mirrors');
             if (!host || !next) return;
@@ -2613,7 +2670,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const host = document.getElementById('breakpoint-mirrors');
             if (!host) return;
             host.classList.toggle('on', breakpointsOn);
+            // The stage lives in the artboard it is on, so it goes back to the page before a mirror is removed or moved.
             if (!breakpointsOn) {
+              if (activeArtboard) activateArtboard(homePreview());
               host.replaceChildren();
               return;
             }
@@ -2623,7 +2682,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (host.dataset.widths === key && host.childElementCount === items.length) return;
             host.dataset.widths = key;
             const next = mirrorPageSrc();
-            const frame = primaryPreview();
+            const frame = homePreview();
+            if (activeArtboard) activateArtboard(homePreview());
             const height = frame ? (frame.style.height || (frame.offsetHeight >= 100 ? frame.offsetHeight + 'px' : '')) : '';
             const kept = new Map();
             host.querySelectorAll('iframe.breakpoint-mirror').forEach(mirror => kept.set(mirror.dataset.width, mirror));
@@ -3879,7 +3939,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           });
 
           function setIframeWidth(px) {
-            const frame = primaryPreview();
+            const frame = homePreview();
             if (frame && Number.isFinite(px) && px >= 100 && px <= 4000) {
               frame.style.width = px + 'px';
               iframeWidth.current = px;
@@ -3889,7 +3949,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
 
           function setIframeHeight(px) {
-            const frame = primaryPreview();
+            const frame = homePreview();
             if (frame && Number.isFinite(px) && px >= 100 && px <= 4000) {
               frame.style.height = px + 'px';
               const wrapper = document.getElementById('frame-wrapper');
@@ -4113,7 +4173,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           function fitToScreen() {
             const container = document.getElementById('canvas-container');
-            const frame = primaryPreview();
+            const frame = homePreview();
             if (!container || !frame) return;
             const cw = Math.max(1, container.clientWidth - 80);
             const ch = Math.max(1, container.clientHeight - 80);
@@ -4226,6 +4286,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               return;
             }
             currentTool = name;
+            syncMirrorInput();
             document.querySelectorAll('.tool-btn').forEach(b => {
               b.classList.remove('active');
               b.setAttribute('aria-pressed', String(b.dataset.tool === name));
@@ -4486,8 +4547,17 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // ═══════════════════════════════════════════════════════════════
           const canvasContainer = document.getElementById('canvas-container');
           let interactionPreview = false;
+          // Only the Select tool works inside an artboard other than the page. A preview or any other tool acts on the
+          // page alone: the stage goes back to it and the other artboards stop taking pointer events.
+          function syncMirrorInput() {
+            const pageOnly = interactionPreview || currentTool !== 'select';
+            if (pageOnly && activeArtboard) activateArtboard(homePreview());
+            const mirrors = document.getElementById('breakpoint-mirrors');
+            if (mirrors) mirrors.classList.toggle('inert', pageOnly);
+          }
           function syncInteractionMode() {
-            const frame = primaryPreview();
+            syncMirrorInput();
+            const frame = homePreview();
             if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:set-interaction-mode', enabled: interactionPreview }, '*');
             document.getElementById('btn-interaction-preview').textContent = interactionPreview ? 'Back to design' : 'Preview';
             document.getElementById('btn-interaction-preview').setAttribute('aria-pressed', String(interactionPreview));
@@ -4497,6 +4567,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           document.getElementById('btn-interaction-preview').addEventListener('click', () => {
             interactionPreview = !interactionPreview; syncInteractionMode();
           });
+          // A gesture that begins in the editor (a handle, a tool, a pan) must not be handed to the page it passes over.
+          // Pages never deliver their own pointer events to the editor, so a press seen here began on the editor.
+          const setGesture = on => { const mirrors = document.getElementById('breakpoint-mirrors'); if (mirrors) mirrors.classList.toggle('gesture', on); };
+          window.addEventListener('pointerdown', () => setGesture(true), true);
+          ['pointerup', 'pointercancel', 'blur'].forEach(type => window.addEventListener(type, () => setGesture(false), true));
           function canvasPoint(event) {
             return framePointFromClient(event.clientX, event.clientY);
           }
@@ -4871,7 +4946,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
             return new Promise(resolve => {
               const id = ++frameQuerySequence;
-              frameQueryWaiters.set(id, resolve);
+              frameQueryWaiters.set(id, { frame, resolve });
               frame.contentWindow.postMessage({ type: 'glide:query', id, query, payload: payload || {} }, '*');
               setTimeout(() => { if (frameQueryWaiters.delete(id)) resolve(null); }, 3000);
             });
@@ -4950,6 +5025,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           function releaseSpacePan() {
             if (!spaceHeld) return;
             spaceHeld = false;
+            canvasContainer.classList.remove('panning');
             const cfg = TOOL_CONFIGS[currentTool] || TOOL_CONFIGS.select;
             canvasContainer.style.cursor = cfg.cursor;
             const blocker = document.getElementById('iframe-blocker');
@@ -4971,6 +5047,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             // No pan while the page drags an element: the pan's pointer blocker would take the rest of that drag.
             if (e.code === 'Space' && !spaceHeld && !isDragging && !(typeof interactionPreview !== 'undefined' && interactionPreview) && !(e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog[open], button'))) {
               spaceHeld = true;
+              canvasContainer.classList.add('panning');
               canvasContainer.style.cursor = 'grab';
               const blocker = document.getElementById('iframe-blocker');
               if (blocker) {
@@ -5637,15 +5714,21 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           window.addEventListener('message', onPageMessage);
           function onPageMessage(event) {
-            const frame = primaryPreview();
-            if (!(${trustedWindowMessage.toString()})(event, frame?.contentWindow, frame?.src, window.location.href)) return;
+            // Each artboard is trusted on its own window and origin; see trustedArtboard. Only the active one is heard in full.
+            const sender = (${trustedArtboard.toString()})(event, artboardFrames(), ${trustedWindowMessage.toString()}, window.location.href);
+            if (!sender) return;
             const data = event.data;
             if (!data || !data.type) return;
+            const action = (${artboardMessageAction.toString()})(data, sender === primaryPreview(), stageLocked());
+            if (action === 'ignore') return;
+            if (action === 'ready') { syncArtboard(sender); return; }
             if (holdPageMessage(event)) return;
+            if (action === 'activate') activateArtboard(sender);
 
             if (data.type === 'glide:query-result') {
               const waiter = frameQueryWaiters.get(data.id);
-              if (waiter) { frameQueryWaiters.delete(data.id); waiter(data.result === undefined ? null : data.result); }
+              // Only the artboard that was asked can answer.
+              if (waiter && waiter.frame === sender) { frameQueryWaiters.delete(data.id); waiter.resolve(data.result === undefined ? null : data.result); }
               return;
             }
 
@@ -6758,7 +6841,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
 
           function loadApp(url) {
-            var iframe = primaryPreview();
+            // The route belongs to the page: its ready message has to be heard in full, so the page takes the stage back first.
+            if (activeArtboard) activateArtboard(homePreview());
+            var iframe = homePreview();
             var loading = document.getElementById('canvas-loading');
             var statusEl = document.getElementById('load-status');
 
@@ -7297,7 +7382,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const swatch = document.getElementById(swatchId);
               if (swatch) swatch.style.background = hex;
               if (hexId === 'prop-page-bg-hex') {
-                const fw = document.getElementById('frame-wrapper');
+                const fw = homePreview().parentElement;
                 if (fw) fw.style.backgroundColor = hex;
                 return;
               }
@@ -7588,7 +7673,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               return;
             }
             if (hexInputId === 'prop-page-bg-hex') {
-              const fw = document.getElementById('frame-wrapper');
+              const fw = homePreview().parentElement;
               if (fw) fw.style.backgroundColor = hex;
             } else if (selectedElement) {
               if (isGradient) {
@@ -9544,7 +9629,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 row.className = 'dropdown-item';
                 row.style.cssText = 'padding: 6px 12px; font-size: 11px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; color: #e0e0e0; transition: background 0.1s, color 0.1s;';
 
-                const isSelected = (iframeWidth.current === item.width && primaryPreview().style.height === item.height + 'px');
+                const isSelected = (iframeWidth.current === item.width && homePreview().style.height === item.height + 'px');
                 if (isSelected) {
                   row.style.background = 'rgba(13, 153, 255, 0.15)';
                   row.style.color = '#0d99ff';
@@ -9721,7 +9806,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           if (btnTogglePageVisibility) {
             btnTogglePageVisibility.addEventListener('click', () => {
               pageBgVisible = !pageBgVisible;
-              const fw = document.getElementById('frame-wrapper');
+              const fw = homePreview().parentElement;
               if (fw) {
                 if (pageBgVisible) {
                   const hex = document.getElementById('prop-page-bg-hex')?.value || '#1E1E1E';

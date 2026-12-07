@@ -7,7 +7,7 @@ const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? 
 const ast = parse(script);
 const functionNames = new Set([
   'framePointFromClient', 'zoomCanvasTo', 'applyTransform', 'scaleSelectionLabel',
-  'setIframeWidth', 'setIframeHeight', 'fitToScreen', 'primaryPreview',
+  'setIframeWidth', 'setIframeHeight', 'fitToScreen', 'primaryPreview', 'homePreview',
 ]);
 const functions = ast.program.body
   .filter(node => node.type === 'FunctionDeclaration' && functionNames.has(node.id?.name ?? ''))
@@ -75,6 +75,7 @@ function canvasHarness() {
     let layerTree = [{ id: 'existing' }];
     let expandedNodeIds = new Set();
     const snapObjectEnabled = true, snapPixelEnabled = true;
+    var activeArtboard = null;
     function renderLayersTree() {}
     function pageRendered() {}
     ${functions}

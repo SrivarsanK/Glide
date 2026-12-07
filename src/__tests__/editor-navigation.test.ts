@@ -44,7 +44,7 @@ function harness({ zoomMenuOpen = false } = {}) {
     socket: { readyState: 1, send: (value: string) => calls.send(JSON.parse(value)) },
     WebSocket: { OPEN: 1 }, showToast: calls.toast, setTool: calls.tool,
     selectedElement: null, selectedSources: [],
-    spaceHeld: false, isDragging: false, canvasContainer: { style: { cursor: 'default' } },
+    spaceHeld: false, isDragging: false, canvasContainer: (() => { const classes = new Set<string>(); return { style: { cursor: 'default' }, classes, classList: { add: (name: string) => classes.add(name), remove: (name: string) => classes.delete(name) } }; })(),
   });
   return { calls, context, handle: vm.runInContext('(' + mainHandler + ')', context) };
 }
@@ -116,8 +116,11 @@ test('Space in a textarea preserves text entry; canvas Space enables panning', (
   handle(typing);
   expect(typing.preventDefault).not.toHaveBeenCalled();
   expect(vm.runInContext('spaceHeld', context)).toBe(false);
+  expect(vm.runInContext('canvasContainer.classes.has("panning")', context)).toBe(false);
   const canvas = event(' ', { code: 'Space' });
   handle(canvas);
   expect(canvas.preventDefault).toHaveBeenCalledTimes(1);
   expect(vm.runInContext('canvasContainer.style.cursor', context)).toBe('grab');
+  // A pan lets every artboard's pointer events fall through to the canvas.
+  expect(vm.runInContext('canvasContainer.classes.has("panning")', context)).toBe(true);
 });
