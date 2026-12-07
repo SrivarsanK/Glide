@@ -13,18 +13,6 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   if (window.__glide_initialized__) return;
   window.__glide_initialized__ = true;
 
-  // ── STATIC FREEZE (E1a) ──────────────────────────────────────────────
-  // Save the native frame and timer APIs before the app can run, then hand the app wrapped ones.
-  // Every bridge loop below uses these saved natives, so selection, drag and mutation frames keep
-  // running while the app's own animations and timers are frozen.
-  var staticFreeze = createStaticFreeze(window);
-  var nativeRaf = staticFreeze.natives.raf;
-  var nativeCancelRaf = staticFreeze.natives.cancelRaf;
-  var nativeSetTimeout = staticFreeze.natives.setTimeout;
-  var nativeClearTimeout = staticFreeze.natives.clearTimeout;
-  var nativeSetInterval = staticFreeze.natives.setInterval;
-  var nativeClearInterval = staticFreeze.natives.clearInterval;
-
   // shortcut: a published page does not load this bridge, so a "none" link still cross-fades there.
   var skipViewTransition = false;
   document.addEventListener('click', function (event) {
@@ -39,6 +27,70 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     if (skipViewTransition && event.viewTransition && event.viewTransition.skipTransition) event.viewTransition.skipTransition();
     skipViewTransition = false;
   });
+
+  function replayElementAnimation(sourceId) {
+    var norm = typeof sourceId === 'string'
+      ? sourceId.replace(/^(.+?:\d+:\d+):[a-fA-F0-9]+$/, '$1').replace(/\\/g, '/').toLowerCase().trim()
+      : '';
+    if (!norm) return;
+    var nodes = document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]');
+    for (var ri = 0; ri < nodes.length; ri++) {
+      var rNode = nodes[ri];
+      var attr = rNode.getAttribute('__GLIDE_SOURCE_ATTR__') || '';
+      var key = attr.replace(/^(.+?:\d+:\d+):[a-fA-F0-9]+$/, '$1').replace(/\\/g, '/').toLowerCase().trim();
+      if (key !== norm) continue;
+      var prevAnim = rNode.style ? rNode.style.animation : '';
+      if (rNode.style) {
+        rNode.style.animation = 'none';
+        void rNode.offsetWidth;
+        rNode.style.animation = prevAnim;
+      }
+      if (typeof rNode.getAnimations === 'function') {
+        try {
+          var anims = rNode.getAnimations();
+          for (var ra = 0; ra < anims.length; ra++) {
+            anims[ra].currentTime = 0;
+            anims[ra].play();
+          }
+        } catch (_) {}
+      }
+    }
+  }
+
+  // ── E2 LIVE PREVIEW FRAME ─────────────────────────────────────────────
+  // The dedicated Live Preview iframe runs the real app un-frozen and un-intercepted:
+  // no static freeze, no design-mode CSS, no selection hooks, and no outbound postMessage
+  // traffic. It listens only to trusted editor commands to reload or replay animations.
+  if (window.name === '__glide_live_preview__') {
+    window.__glide_frozen__ = false;
+    window.addEventListener('message', function(e) {
+      var locOrigin = window.location && window.location.origin && window.location.origin !== 'null' ? window.location.origin : '';
+      var editorUrl = (window.location && window.location.ancestorOrigins && window.location.ancestorOrigins[0]) || document.referrer || locOrigin;
+      if (!trustedWindowMessage(e, window.parent, editorUrl)) return;
+      if (!e.data) return;
+      if (e.data.type === 'glide:reload') {
+        try { window.location.reload(); } catch (_) {}
+        return;
+      }
+      if (e.data.type === 'glide:replay-animation') {
+        replayElementAnimation(e.data.source || '');
+        return;
+      }
+    });
+    return;
+  }
+
+  // ── STATIC FREEZE (E1a) ──────────────────────────────────────────────
+  // Save the native frame and timer APIs before the app can run, then hand the app wrapped ones.
+  // Every bridge loop below uses these saved natives, so selection, drag and mutation frames keep
+  // running while the app's own animations and timers are frozen.
+  var staticFreeze = createStaticFreeze(window);
+  var nativeRaf = staticFreeze.natives.raf;
+  var nativeCancelRaf = staticFreeze.natives.cancelRaf;
+  var nativeSetTimeout = staticFreeze.natives.setTimeout;
+  var nativeClearTimeout = staticFreeze.natives.clearTimeout;
+  var nativeSetInterval = staticFreeze.natives.setInterval;
+  var nativeClearInterval = staticFreeze.natives.clearInterval;
 
   // Inject highlight styles
   var style = document.createElement('style');
@@ -1858,6 +1910,14 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
           if (!schemeRoot.classList.contains(scheme)) { schemeRoot.classList.add(scheme); schemeAdded.push(scheme); }
         }
       }
+      return;
+    }
+    if (e.data.type === 'glide:reload') {
+      try { window.location.reload(); } catch (_) {}
+      return;
+    }
+    if (e.data.type === 'glide:replay-animation') {
+      replayElementAnimation(e.data.source || '');
       return;
     }
     if (e.data.type === 'glide:set-interaction-mode') {
