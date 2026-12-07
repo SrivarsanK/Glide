@@ -177,6 +177,66 @@ try {
     assert.equal(shown, '240px', 'A saved edit shows in every preview after hot reload');
     await mirrors.nth(i).locator('[data-glide-highlight]').waitFor();
   }
+  // A click in a mirror takes the editing stage: the selection, its handles and the next edit are that artboard's.
+  const stageHolder = () => page.evaluate(() => {
+    const stage = document.getElementById('frame-wrapper');
+    return { holdsPage: stage.contains(document.getElementById('app-iframe')), holdsMirror: stage.querySelectorAll('iframe.breakpoint-mirror').length,
+      parts: ['overlay-svg', 'draw-preview', 'iframe-blocker', 'grid-overlay'].every(id => document.getElementById(id).parentElement === stage) };
+  });
+  assert.deepEqual(await stageHolder(), { holdsPage: true, holdsMirror: 0, parts: true }, 'the page has the stage until another artboard is clicked');
+  const mirrorButton = mirrors.first().getByRole('button', { name: 'Consumer button' });
+  await mirrorButton.click();
+  await page.waitForFunction(() => !document.getElementById('frame-wrapper').contains(document.getElementById('app-iframe')));
+  assert.deepEqual(await stageHolder(), { holdsPage: false, holdsMirror: 1, parts: true }, 'the stage moves into the mirror that was clicked');
+  assert.equal(await page.evaluate(() => primaryPreview().classList.contains('breakpoint-mirror')), true);
+  await page.waitForFunction(selected => selectedElement && selectedElement.source === selected, selectedSource);
+  const mirrorOutline = await page.locator("#selection-group > rect").first().boundingBox();
+  const inMirror = await mirrorButton.boundingBox();
+  assert.ok(Math.abs(mirrorOutline.x - inMirror.x) < 3 && Math.abs(mirrorOutline.y - inMirror.y) < 3 && Math.abs(mirrorOutline.width - inMirror.width) < 3,
+    `the selection outline sits on the element in the mirror: ${JSON.stringify(mirrorOutline)} vs ${JSON.stringify(inMirror)}`);
+  // An edit made on the mirror is written once, and the page shows it.
+  await page.locator('#prop-w').fill('250');
+  await page.locator('#prop-w').press('Enter');
+  await waitForSource(project, code => code.includes('250'));
+  assert.equal((fs.readFileSync(path.join(project, 'App.tsx'), 'utf8').match(/250/g) || []).length, 1, 'an edit on a mirror is one write');
+  // The later checks start from the 240px width.
+  await page.locator('#prop-w').fill('240');
+  await page.locator('#prop-w').press('Enter');
+  await waitForSource(project, code => code.includes('240') && !code.includes('250'));
+  // Clicking the page gives the stage back, and a preview of the page leaves the mirrors still.
+  await frame.getByRole('button', { name: 'Consumer button' }).click();
+  await page.waitForFunction(() => document.getElementById('frame-wrapper').contains(document.getElementById('app-iframe')));
+  assert.deepEqual(await stageHolder(), { holdsPage: true, holdsMirror: 0, parts: true });
+  await mirrorButton.click();
+  await page.waitForFunction(() => !document.getElementById('frame-wrapper').contains(document.getElementById('app-iframe')));
+  await page.locator('#btn-interaction-preview').click();
+  assert.deepEqual(await stageHolder(), { holdsPage: true, holdsMirror: 0, parts: true }, 'a preview runs the page alone');
+  assert.equal(await page.locator('#breakpoint-mirrors iframe').first().evaluate(el => getComputedStyle(el).pointerEvents), 'none', 'mirrors are still in a preview');
+  await page.locator('#btn-interaction-preview').click();
+  assert.equal(await page.locator('#breakpoint-mirrors iframe').first().evaluate(el => getComputedStyle(el).pointerEvents), 'auto');
+  // Any tool but Select, and a pan, act on the page alone: the stage goes back to it and no artboard takes the pointer.
+  const pointerOf = selector => page.locator(selector).first().evaluate(el => getComputedStyle(el).pointerEvents);
+  await mirrorButton.click();
+  await page.waitForFunction(() => !document.getElementById('frame-wrapper').contains(document.getElementById('app-iframe')));
+  await page.evaluate(() => setTool('rect'));
+  assert.deepEqual(await stageHolder(), { holdsPage: true, holdsMirror: 0, parts: true }, 'a drawing tool acts on the page');
+  assert.equal(await pointerOf('#breakpoint-mirrors iframe'), 'none', 'mirrors do not take the pointer while another tool is chosen');
+  await page.evaluate(() => setTool('select'));
+  assert.equal(await pointerOf('#breakpoint-mirrors iframe'), 'auto');
+  await page.evaluate(() => { window.focus(); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); });
+  await page.keyboard.down('Space');
+  assert.equal(await pointerOf('#breakpoint-mirrors iframe'), 'none', 'a pan passes over the mirrors');
+  assert.equal(await pointerOf('#app-iframe'), 'none', 'and over the page');
+  await page.keyboard.up('Space');
+  assert.equal(await pointerOf('#breakpoint-mirrors iframe'), 'auto');
+  assert.equal(await pointerOf('#app-iframe'), 'auto');
+  // Loading a route is the page's: its ready message must be heard in full.
+  await mirrorButton.click();
+  await page.waitForFunction(() => !document.getElementById('frame-wrapper').contains(document.getElementById('app-iframe')));
+  await page.evaluate(() => loadApp(document.getElementById('app-url').value));
+  assert.deepEqual(await stageHolder(), { holdsPage: true, holdsMirror: 0, parts: true }, 'loading a route takes the stage back to the page');
+  await frame.getByRole('button', { name: 'Consumer button' }).waitFor();
+  console.log('PASS: a click in a mirror takes the editing stage, an edit there is one write, the page, Preview, other tools, a pan and a route load take it back');
   await page.locator('#breakpoint-mirrors .breakpoint-label').first().click();
   assert.equal(await page.locator('#app-iframe').evaluate(el => parseFloat(el.style.width)), 375);
   assert.equal(await page.locator('#edit-breakpoint').inputValue(), '', 'A preset width suggests Base when it is under every named breakpoint');

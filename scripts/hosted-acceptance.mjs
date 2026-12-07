@@ -2,6 +2,7 @@
 // different origins, edits still work, and app scripts cannot reach the editor. Run after npm run build.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -146,6 +147,77 @@ try {
   await page.waitForTimeout(250);
   assert.equal(await page.evaluate(() => window.__glideXssCheck), false, 'Layers panel must escape node.id in innerHTML');
   console.log('PASS: app scripts cannot read the editor page, fetch the token, or open the editor socket');
+
+  // Artboards: a mirror of the page is a second window the editor listens to. It is trusted on its own origin, the
+  // page's origin and nothing else, and it is heard in full only while it holds the editing stage.
+  await page.evaluate(() => setTool('select'));
+  await page.locator('#btn-breakpoints').click();
+  const mirrorIframe = page.locator('#breakpoint-mirrors iframe').first();
+  assert.equal(new URL(await mirrorIframe.getAttribute('src'), page.url()).origin, `http://localhost:${port}`, 'a mirror loads on the preview origin, never the editor origin');
+  assert.equal(await page.evaluate(() => { try { return !!document.querySelector('#breakpoint-mirrors iframe').contentDocument; } catch { return false; } }), false,
+    'the editor cannot read a mirror either');
+  const mirrorFrame = await (await mirrorIframe.elementHandle()).contentFrame();
+  await mirrorFrame.getByRole('button', { name: 'Hosted button' }).waitFor();
+  const holdsPage = () => page.evaluate(() => document.getElementById('frame-wrapper').contains(document.getElementById('app-iframe')));
+  await frame.getByRole('button', { name: 'Hosted button' }).click();
+  const hostedSource = await (await page.waitForFunction(() => selectedElement && selectedElement.source)).jsonValue();
+  assert.equal(await holdsPage(), true);
+  const diskBefore = read();
+  // Everything the editor's own listener is offered, so a message that was delivered and then ignored can be told from one that never came.
+  await page.evaluate(() => { window.__delivered = []; window.addEventListener('message', event => window.__delivered.push(event.data && event.data.source), true); });
+  const delivered = source => page.waitForFunction(source => window.__delivered.includes(source), source);
+  const reset = () => page.evaluate(() => { discardStagedEdits(); layerTree = []; altPressed = false; window.__delivered.length = 0; });
+  const seen = () => page.evaluate(() => ({ staged: getStagedCount() > 0, forgedTree: JSON.stringify(layerTree).includes('forged-node'),
+    forgedSelection: JSON.stringify(selectedSources).includes('Forged.tsx'), alt: altPressed }));
+  await reset();
+  const forge = (target, source) => target.evaluate(source => {
+    const post = message => window.parent.postMessage(message, '*');
+    post({ type: 'glide:inline-text-edit', source, value: 'Forged text' });
+    post({ type: 'glide:element-drag-end', source, clientX: 10, clientY: 10, dx: 500, dy: 500, rect: { x: 500, y: 500, width: 10, height: 10 } });
+    post({ type: 'glide:dom-tree', tree: [{ id: 'forged-node', name: 'forged', children: [] }] });
+    post({ type: 'glide:alt-state', pressed: true });
+    // A frame inside an artboard is not an artboard, however it is dressed.
+    const nested = document.createElement('iframe');
+    nested.srcdoc = '<script>top.postMessage({ type: "glide:element-selected", source: "Forged.tsx:1:1", rect: { x: 1, y: 1, width: 5, height: 5 } }, "*")<\/script>';
+    document.body.appendChild(nested);
+  }, source);
+  // The page holds the stage, so what the page says is heard. This proves the forged messages do their work when they come from the right window.
+  await forge(appFrame, hostedSource);
+  await delivered('Forged.tsx:1:1');
+  await page.waitForTimeout(300);
+  assert.deepEqual(await seen(), { staged: true, forgedTree: true, forgedSelection: false, alt: true }, 'the page, which holds the stage, is heard; a frame nested in it is not');
+  await reset();
+  // The same messages from a mirror that does not hold the stage change nothing.
+  await forge(mirrorFrame, hostedSource);
+  await delivered('Forged.tsx:1:1');
+  await page.waitForTimeout(300);
+  assert.deepEqual(await seen(), { staged: false, forgedTree: false, forgedSelection: false, alt: false }, 'a mirror that does not hold the stage cannot stage an edit, replace the layers, or select');
+  assert.equal(await holdsPage(), true, 'a frame inside an artboard cannot take the stage');
+  assert.equal(read(), diskBefore, 'nothing was written');
+  // A mirror that really is on another origin is not an artboard, even when its messages carry the origin it truly has.
+  const foreign = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html');
+    res.end('<script>setInterval(() => parent.postMessage({ type: "glide:element-selected", source: "Foreign.tsx:1:1", rect: { x: 1, y: 1, width: 5, height: 5 } }, "*"), 100)</script>');
+  });
+  await new Promise(resolve => foreign.listen(0, '127.0.0.1', resolve));
+  try {
+    await page.evaluate(url => { document.querySelector('#breakpoint-mirrors iframe').src = url; }, `http://127.0.0.1:${foreign.address().port}/`);
+    await delivered('Foreign.tsx:1:1');
+    await page.waitForTimeout(300);
+    assert.equal(await holdsPage(), true, 'an artboard on another origin cannot take the stage');
+    assert.equal(await page.evaluate(() => JSON.stringify(selectedSources).includes('Foreign.tsx')), false, 'nor select');
+  } finally { foreign.close(); }
+  // A mirror on the page's origin takes the stage when it is clicked, across the editor's own origin.
+  await page.evaluate(() => { document.getElementById('btn-breakpoints').click(); document.getElementById('btn-breakpoints').click(); });
+  const freshMirror = await (await page.locator('#breakpoint-mirrors iframe').first().elementHandle()).contentFrame();
+  await freshMirror.getByRole('button', { name: 'Hosted button' }).click();
+  await page.waitForFunction(() => !document.getElementById('frame-wrapper').contains(document.getElementById('app-iframe')));
+  await page.waitForFunction(source => selectedElement && selectedElement.source === source, hostedSource);
+  // The mirrors go while one holds the stage: it returns to the page first and is never left in a removed column.
+  await page.locator('#btn-breakpoints').click();
+  assert.equal(await holdsPage(), true, 'removing the mirrors returns the stage to the page');
+  assert.equal(await page.evaluate(() => ['overlay-svg', 'draw-preview', 'iframe-blocker'].every(id => document.getElementById('frame-wrapper').contains(document.getElementById(id)))), true);
+  console.log('PASS: mirrors are artboards: trusted per window and origin, heard only while they hold the stage, never from another origin');
   assert.deepEqual(errors, [], 'no browser errors');
   console.log('PASS: no browser errors');
 } finally {
