@@ -263,6 +263,7 @@ function mirrorHost() {
     function applyArtboard(item, spec) { calls.push('apply ' + spec.key); }
     function highlightMirrors() {}
     function activateArtboard(frame) { calls.push(frame === home ? 'stage to page' : 'stage elsewhere'); activeArtboard = null; }
+    function layoutArtboards() {}
     ${fn('renderBreakpointMirrors')}
   `, context);
   return (code: string) => vm.runInContext(code, context);
@@ -357,7 +358,7 @@ function routeHost() {
   const context = vm.createContext({ URL });
   vm.runInContext(`
     const window = { location: { href: 'http://127.0.0.1:7777/__glide/' }, prompt: text => answers.shift() };
-    const answers = [], toasts = [], posts = [], rendered = [];
+    const answers = [], toasts = [], posts = [], rendered = [], saves = [];
     const home = { getAttribute: () => assigned };
     let assigned = 'http://localhost:7777/__glide_proxy__/start?x=1', breakpointsOn = true, routeArtboards = [], routeArtboardSeq = 0, knownRoutes = [];
     const MAX_ROUTE_ARTBOARDS = 2;
@@ -367,6 +368,8 @@ function routeHost() {
     function mirrorItems() { return items; }
     function showToast(kind, text) { toasts.push(text); }
     function renderBreakpointMirrors() { rendered.push(routeArtboards.length); }
+    function saveArtboardLayout() { saves.push(routeArtboards.map(art => art.path)); }
+    ${fn('commitArtboards')}
     ${fn('routeParams')}
     ${fn('fillRoute')}
     ${fn('artboardSpecs')}
@@ -374,7 +377,7 @@ function routeHost() {
     ${fn('setArtboardHeight')}
     ${fn('applyArtboard')}
     ${fn('addRouteArtboard')}
-    const frameOf = () => ({ style: {}, dataset: {}, contentWindow: { postMessage: (data) => posts.push(data) } });
+    const frameOf = () => ({ style: {}, dataset: {}, getAttribute(name) { return this[name] || null; }, contentWindow: { postMessage: (data) => posts.push(data) } });
   `, context);
   return (code: string) => vm.runInContext(code, context);
 }
@@ -470,4 +473,26 @@ test('only a route the server listed becomes a page artboard, and a bad value is
   run(`assigned = ''; addRouteArtboard('/about')`);
   expect(run('routeArtboards.length')).toBe(0);
   expect(run('toasts.length')).toBe(3);
+});
+
+// ── E1d: layout is workspace state ───────────────────────────────────────────────────────────────
+test('a page artboard restored before the app loaded gets its address once the page has one, and then keeps it', () => {
+  const run = routeHost();
+  run(`assigned = '';
+       const label = { textContent: '' }, view = frameOf();
+       const column = { querySelector: selector => selector === 'iframe' ? view : label };
+       const spec = { kind: 'route', name: '/about', path: '/about', width: 800, height: 0, scheme: 'auto' };
+       applyArtboard(column, spec, '700px');`);
+  expect(run('view.src')).toBeUndefined();
+  run(`assigned = 'http://localhost:7777/__glide_proxy__/'; applyArtboard(column, spec, '700px')`);
+  expect(run('view.src')).toBe('http://localhost:7777/__glide_proxy__/about');
+  run(`assigned = 'http://localhost:9999/__glide_proxy__/'; applyArtboard(column, spec, '700px')`);
+  expect(run('view.src')).toBe('http://localhost:7777/__glide_proxy__/about');
+});
+
+test('adding a page artboard is one save and one render', () => {
+  const run = routeHost();
+  run(`knownRoutes = [{ path: '/about' }]; addRouteArtboard('/about')`);
+  expect(run('saves')).toEqual([['/about']]);
+  expect(run('rendered')).toEqual([1]);
 });

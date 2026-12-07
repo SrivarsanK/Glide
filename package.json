@@ -41,7 +41,8 @@
   },
   "files": [
     "dist",
-    "skills"
+    "skills",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

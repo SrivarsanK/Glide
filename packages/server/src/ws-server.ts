@@ -3,7 +3,7 @@ import { createServer, Server, request as httpRequest, type ClientRequest, type 
 import type { Duplex } from 'stream';
 import { Server as TlsServer } from 'node:tls';
 import * as fs from 'fs';
-import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { getEditorHTML } from '@srivarsank/overlay';
 import { buildComponentTree, buildBridgeScript, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findThemeStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel } from '@srivarsank/core';
 import * as path from 'path';
@@ -716,7 +716,9 @@ export class GlideServer {
             }
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'no-store',
               'Cross-Origin-Resource-Policy': 'same-origin' });
-            res.end(getEditorHTML(this.config, this.sessionToken, { hosted: !!this.hosted }));
+            // The editor keeps artboard layout per project under a hash of the root, so the path itself never reaches the page.
+            const projectKey = createHash('sha256').update(this.projectPaths.root).digest('hex').slice(0, 16);
+            res.end(getEditorHTML(this.config, this.sessionToken, { hosted: !!this.hosted, projectKey }));
             return;
           }
           if (this.hosted) {

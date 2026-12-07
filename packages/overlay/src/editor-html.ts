@@ -8,6 +8,7 @@ import { createInteractions } from './interactions.js';
 import { createSelectionFeedback } from './selection-feedback.js';
 import { createWorkspaceCanvas } from './workspace-canvas.js';
 import { editorChromeCSS } from './editor-chrome.js';
+import { snapArtboard, placeArtboard, readArtboardLayout } from './artboard-layout.js';
 import { editorNavigationHTML, createEditorNavigation } from './editor-navigation.js';
 import { previewWidths } from './previews.js';
 import { routeParams, fillRoute } from './artboards.js';
@@ -17,7 +18,9 @@ import { routeParams, fillRoute } from './artboards.js';
  * /__glide/, so the app loads from the same origin and the socket is /__glide/ws;
  * otherwise the app loads through Glide's proxy and the socket is at the root.
  */
-export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken = '', options: { hosted?: boolean } = {}): string {
+export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken = '', options: { hosted?: boolean; projectKey?: string } = {}): string {
+  // Artboard layout is kept per project; the key is a hash the server gives, never a path.
+  const artboardLayoutKey = 'glide_artboards:' + (/^[a-f0-9]{1,64}$/.test(options.projectKey || '') ? options.projectKey : 'default');
   const appBase = options.hosted ? '' : '/__glide_proxy__';
   const socketPath = options.hosted ? '/__glide/ws' : '';
   return `
@@ -486,17 +489,15 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           #breakpoint-mirrors {
             display: none;
             position: absolute;
-            left: 100%;
+            left: 0;
             top: 0;
-            margin-left: 24px;
-            gap: 24px;
             align-items: flex-start;
             pointer-events: none;
             z-index: 4;
           }
           #breakpoint-mirrors.on { display: flex; }
           /* The column is exactly the artboard, so the editing stage can move into it; the title hangs above. */
-          .breakpoint-column { position: relative; pointer-events: auto; }
+          .breakpoint-column { position: absolute; pointer-events: auto; }
           .breakpoint-head { position: absolute; left: 0; bottom: calc(100% + 6px); display: flex; gap: 4px; pointer-events: auto; }
           .artboard-settings {
             position: absolute; left: 0; top: calc(100% + 12px); z-index: 30; display: grid; gap: 6px; padding: 8px;
@@ -526,6 +527,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           /* Preview runs the page itself, and a gesture that began in the editor must not be handed to a page. */
           #breakpoint-mirrors.inert .breakpoint-mirror, #breakpoint-mirrors.gesture .breakpoint-mirror { pointer-events: none; }
           #canvas-container.panning iframe { pointer-events: none; }
+          /* An artboard being dragged by its name: no page takes the pointer, and the snap guides show. */
+          #canvas-container.artboard-dragging iframe { pointer-events: none; }
+          .breakpoint-head > .breakpoint-label:first-child { cursor: grab; }
+          #canvas-container.artboard-dragging .breakpoint-label { cursor: grabbing; }
+          .artboard-guide { position: absolute; background: #f24e1e; pointer-events: none; z-index: 40; }
           #btn-breakpoints[aria-pressed="true"] {
             background: rgba(13, 153, 255, 0.16);
             color: #7cc4ff;
@@ -2558,6 +2564,28 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           ${previewWidths.toString()}
           ${routeParams.toString()}
           ${fillRoute.toString()}
+          ${snapArtboard.toString()}
+          ${placeArtboard.toString()}
+          ${readArtboardLayout.toString()}
+          // Where artboards sit and the pages the user added are workspace state: saved for this project in this browser, never in source.
+          const ARTBOARD_LAYOUT_KEY = ${JSON.stringify(artboardLayoutKey)};
+          const ARTBOARD_GAP = 60;
+          let artboardPositions = Object.create(null);
+          {
+            let saved = null;
+            try { saved = localStorage.getItem(ARTBOARD_LAYOUT_KEY); } catch (e) {}
+            const layout = readArtboardLayout(saved, MAX_ROUTE_ARTBOARDS);
+            routeArtboards = layout.routes; routeArtboardSeq = layout.seq; artboardPositions = layout.positions;
+          }
+          function saveArtboardLayout() {
+            const routes = routeArtboards.map(art => ({ id: art.id, template: art.template, path: art.path, width: art.width, height: art.height, scheme: art.scheme }));
+            try { localStorage.setItem(ARTBOARD_LAYOUT_KEY, JSON.stringify({ version: 1, seq: routeArtboardSeq, routes, positions: artboardPositions })); } catch (e) {}
+          }
+          // A change to the page artboards is one save and one render.
+          function commitArtboards() {
+            saveArtboardLayout();
+            renderBreakpointMirrors();
+          }
           // ── ARTBOARDS (E1b) ─────────────────────────────────────────────
           // The page is the first artboard and each breakpoint mirror another. All are real pages with
           // the bridge in them, trusted one by one (trustedArtboard) and never added by a message. The
@@ -2722,6 +2750,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             mirror.style.width = spec.width + 'px';
             mirror.dataset.fit = route && !spec.height ? '1' : '';
             mirror.style.height = route && spec.height ? spec.height + 'px' : route && mirror.dataset.documentHeight ? mirror.dataset.documentHeight + 'px' : homeHeight;
+            if (route && !mirror.getAttribute('src')) {
+              const src = routeSrc(spec.path);
+              if (src) mirror.src = src;
+            }
             if ((mirror.dataset.scheme || 'auto') !== spec.scheme) {
               mirror.dataset.scheme = spec.scheme;
               if (mirror.contentWindow) mirror.contentWindow.postMessage({ type: 'glide:set-color-scheme', scheme: spec.scheme }, '*');
@@ -2736,6 +2768,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const label = document.createElement('button');
             label.type = 'button';
             label.className = 'breakpoint-label';
+            label.title = 'Drag to move';
+            // A drag that ends on the name is not a click on it.
+            label.addEventListener('click', event => { if (artboardDragged) { artboardDragged = false; event.stopImmediatePropagation(); } }, true);
+            label.addEventListener('pointerdown', event => startArtboardDrag(event, column, spec.key));
             head.append(label);
             const mirror = document.createElement('iframe');
             mirror.className = 'breakpoint-mirror';
@@ -2753,10 +2789,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               gear.addEventListener('click', () => toggleArtboardSettings(spec.id, head));
               const close = document.createElement('button');
               close.type = 'button'; close.className = 'breakpoint-label'; close.textContent = '×'; close.title = 'Remove this artboard'; close.setAttribute('aria-label', 'Remove artboard');
-              close.addEventListener('click', () => { routeArtboards = routeArtboards.filter(art => art.id !== spec.id); renderBreakpointMirrors(); });
+              close.addEventListener('click', () => { routeArtboards = routeArtboards.filter(art => art.id !== spec.id); delete artboardPositions[spec.key]; commitArtboards(); });
               head.append(gear, close);
-              const src = routeSrc(spec.path);
-              if (src) mirror.src = src;
             }
             column.append(head, mirror);
             return column;
@@ -2777,14 +2811,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             width.addEventListener('change', () => {
               const next = Number(width.value);
               if (Number.isInteger(next) && next >= 100 && next <= 4000) art.width = next; else width.value = art.width;
-              renderBreakpointMirrors();
+              commitArtboards();
             });
             height.addEventListener('change', () => {
               const next = height.value === '' ? 0 : Number(height.value);
               if (next === 0 || (Number.isInteger(next) && next >= 200 && next <= 20000)) art.height = next; else height.value = art.height || '';
-              renderBreakpointMirrors();
+              commitArtboards();
             });
-            scheme.addEventListener('change', () => { art.scheme = scheme.value; renderBreakpointMirrors(); });
+            scheme.addEventListener('change', () => { art.scheme = scheme.value; commitArtboards(); });
             head.append(panel);
           }
           /** Adds a route that list-routes returned as an artboard; a dynamic one asks for its values first. */
@@ -2802,7 +2836,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (path === null) { showToast('error', 'That value cannot be used in ' + route.path + '.'); return; }
             if (!routeSrc(path)) { showToast('error', 'Load the app before adding a page.'); return; }
             routeArtboards.push({ id: ++routeArtboardSeq, template: route.path, path, width: iframeWidth.current, height: 0, scheme: 'auto' });
-            renderBreakpointMirrors();
+            commitArtboards();
           }
           function renderBreakpointMirrors() {
             const host = document.getElementById('breakpoint-mirrors');
@@ -2822,7 +2856,99 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (!column) { column = buildArtboard(spec); host.append(column); }
               applyArtboard(column, spec, height);
             });
+            layoutArtboards(specs);
             highlightMirrors();
+          }
+          function pageArtboardRect() {
+            const page = homePreview();
+            return { x: 0, y: 0, width: (page && page.offsetWidth) || iframeWidth.current, height: (page && page.offsetHeight) || 0 };
+          }
+          function columnRect(column) {
+            return { x: parseFloat(column.style.left) || 0, y: parseFloat(column.style.top) || 0, width: column.offsetWidth, height: column.offsetHeight };
+          }
+          function placeColumn(column, point) {
+            column.style.left = point.x + 'px';
+            column.style.top = point.y + 'px';
+          }
+          // Positions are canvas units from the page's top-left corner. A saved place wins; every other artboard goes in the
+          // row to the right of the page, or the first free place near it (placeArtboard), so none covers another.
+          function layoutArtboards(specs) {
+            const host = document.getElementById('breakpoint-mirrors');
+            if (!host) return;
+            const columns = new Map();
+            host.querySelectorAll('.breakpoint-column').forEach(column => columns.set(column.dataset.key, column));
+            const page = pageArtboardRect();
+            const placed = [page];
+            specs.forEach(spec => {
+              const column = columns.get(spec.key), point = artboardPositions[spec.key];
+              if (column && point) { placeColumn(column, point); placed.push(columnRect(column)); }
+            });
+            let rowRight = page.width;
+            specs.forEach(spec => {
+              const column = columns.get(spec.key);
+              if (!column || artboardPositions[spec.key]) return;
+              const point = placeArtboard({ x: rowRight + ARTBOARD_GAP, y: 0, width: column.offsetWidth, height: column.offsetHeight }, placed, ARTBOARD_GAP);
+              placeColumn(column, point);
+              placed.push(columnRect(column));
+              rowRight = Math.max(rowRight, point.x + column.offsetWidth);
+            });
+          }
+          function drawArtboardGuides(lines) {
+            const host = document.getElementById('breakpoint-mirrors');
+            if (!host) return;
+            host.querySelectorAll('.artboard-guide').forEach(line => line.remove());
+            const thick = 1 / (zoomLevel || 1);
+            lines.forEach(line => {
+              const guide = document.createElement('div');
+              guide.className = 'artboard-guide';
+              const length = line.end - line.start;
+              Object.assign(guide.style, line.orientation === 'vertical'
+                ? { left: line.position + 'px', top: line.start + 'px', width: thick + 'px', height: length + 'px' }
+                : { left: line.start + 'px', top: line.position + 'px', width: length + 'px', height: thick + 'px' });
+              host.append(guide);
+            });
+          }
+          // An artboard moves by its name: 5 screen pixels before it does, in canvas units under any zoom, snapping to the
+          // others unless Ctrl or Cmd is held. Its place is saved once, when the pointer is released.
+          let artboardDragged = false;
+          function startArtboardDrag(event, column, key) {
+            if (event.button !== 0 || currentTool !== 'select') return;
+            event.stopPropagation();
+            const handle = event.currentTarget;
+            const container = document.getElementById('canvas-container');
+            const startX = event.clientX, startY = event.clientY;
+            const from = columnRect(column);
+            let moved = false;
+            try { handle.setPointerCapture(event.pointerId); } catch (e) {}
+            const move = e => {
+              if (e.pointerId !== event.pointerId) return;
+              if (!moved && Math.hypot(e.clientX - startX, e.clientY - startY) < 5) return;
+              if (!moved) { moved = true; if (container) container.classList.add('artboard-dragging'); }
+              const drag = { x: from.x + (e.clientX - startX) / zoomLevel, y: from.y + (e.clientY - startY) / zoomLevel, width: from.width, height: from.height };
+              const others = [pageArtboardRect()];
+              document.querySelectorAll('#breakpoint-mirrors .breakpoint-column').forEach(other => { if (other !== column) others.push(columnRect(other)); });
+              const snapped = e.ctrlKey || e.metaKey ? { x: drag.x, y: drag.y, lines: [] } : snapArtboard(drag, others, 12);
+              placeColumn(column, snapped);
+              drawArtboardGuides(snapped.lines);
+            };
+            const end = e => {
+              if (e.pointerId !== event.pointerId) return;
+              handle.removeEventListener('pointermove', move);
+              handle.removeEventListener('pointerup', end);
+              handle.removeEventListener('pointercancel', end);
+              drawArtboardGuides([]);
+              if (container) container.classList.remove('artboard-dragging');
+              if (!moved) return;
+              artboardDragged = true;
+              setTimeout(() => { artboardDragged = false; }, 0);
+              const rect = columnRect(column);
+              artboardPositions[key] = { x: Math.round(rect.x), y: Math.round(rect.y) };
+              placeColumn(column, artboardPositions[key]);
+              saveArtboardLayout();
+            };
+            handle.addEventListener('pointermove', move);
+            handle.addEventListener('pointerup', end);
+            handle.addEventListener('pointercancel', end);
           }
           function suggestBreakpoint(width) {
             const select = document.getElementById('edit-breakpoint');
@@ -6946,6 +7072,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             mirrorFollowPrimary = true;
             iframe.src = url;
             syncMirrorSrc();
+            // Page artboards restored before the app had an address get theirs now.
+            if (routeArtboards.length) renderBreakpointMirrors();
           }
 
           function loadApp(url) {

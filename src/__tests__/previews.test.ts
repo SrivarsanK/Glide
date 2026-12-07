@@ -92,17 +92,20 @@ test('a breakpoint the theme adds after the defaults still sorts by width', () =
 test('mirrors with unchanged widths stay in place instead of reloading', () => {
   const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
   const names = ['previewWidths', 'homePreview', 'primaryPreview', 'artboardFrames', 'mirrorItems', 'mirrorPageSrc', 'highlightMirrors',
-    'artboardSpecs', 'applyArtboard', 'buildArtboard', 'renderBreakpointMirrors'];
+    'artboardSpecs', 'applyArtboard', 'buildArtboard', 'renderBreakpointMirrors', 'layoutArtboards', 'pageArtboardRect', 'columnRect', 'placeColumn', 'placeArtboard'];
   const functions = names.map(name => declared(script, name)).join('\n');
   const context = vm.createContext({});
   vm.runInContext(`
     let breakpointsOn = true, projectBreakpoints = null, displaced = null, mirrorFollowPrimary = false, routeArtboards = [];
-    let lastBridgeHref = '', selectedElement = null, detached = 0;
+    let lastBridgeHref = '', selectedElement = null, detached = 0, artboardPositions = Object.create(null);
+    const ARTBOARD_GAP = 60;
     var activeArtboard = null;
     const iframeWidth = { current: 1440 };
     function node(tag) {
       const children = [];
       const self = { tag, style: {}, dataset: {}, children, className: '', textContent: '', parent: null, classList: { toggle() {} },
+        get offsetWidth() { return tag === 'iframe' ? parseFloat(this.style.width) || 0 : Math.max(0, ...children.map(item => item.offsetWidth)); },
+        get offsetHeight() { return tag === 'iframe' ? parseFloat(this.style.height) || 0 : Math.max(0, ...children.map(item => item.offsetHeight)); },
         setAttribute(name, value) { this[name] = value; }, getAttribute(name) { return this[name] || null; },
         addEventListener() {}, append(...items) { items.forEach(item => { item.parent = self; children.push(item); }); },
         remove() { detached++; if (self.parent) self.parent.children.splice(self.parent.children.indexOf(self), 1); },
@@ -123,6 +126,10 @@ test('mirrors with unchanged widths stay in place instead of reloading', () => {
   vm.runInContext('iframeWidth.current = 768; renderBreakpointMirrors()', context);
   expect(vm.runInContext('host.children.map(column => column.children[1].style.width)', context)).toEqual(['375px', '1440px']);
   expect(vm.runInContext('detached', context)).toBe(1);
+  // They stand in a row right of the page (768 wide now), 60 apart; a saved place wins and the row closes up around it.
+  expect(vm.runInContext('host.children.map(column => column.style.left + " " + column.style.top)', context)).toEqual(['828px 0px', '1263px 0px']);
+  vm.runInContext('artboardPositions[host.children[0].dataset.key] = { x: -500, y: 1200 }; renderBreakpointMirrors()', context);
+  expect(vm.runInContext('host.children.map(column => column.style.left + " " + column.style.top)', context)).toEqual(['-500px 1200px', '828px 0px']);
 });
 
 test('the editor reaches the preview through one helper and can show mirrors', () => {
