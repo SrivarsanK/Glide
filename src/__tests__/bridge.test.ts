@@ -673,4 +673,50 @@ describe('Bridge Script Syntax & Integrity', () => {
     send({ type: 'glide:clear-optimistic', settle: false });
     expect(el.textContent).toBe('Current');
   });
+
+  test('an artboard takes a colour scheme inside its own document and gives it back', () => {
+    const scriptCode = buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 5);
+    const winListeners: Record<string, Function[]> = {};
+    const classes = new Set<string>(['light', 'app']);
+    const styles = new Map<string, string>();
+    const root: any = {
+      tagName: 'HTML', setAttribute: () => {}, removeAttribute: () => {},
+      classList: { add: (n: string) => classes.add(n), remove: (n: string) => classes.delete(n), contains: (n: string) => classes.has(n) },
+      style: { setProperty: (n: string, v: string) => styles.set(n, v), removeProperty: (n: string) => styles.delete(n) },
+    };
+    const parentWindow = { postMessage: () => {} };
+    const sandbox: any = {
+      window: {
+        __glide_initialized__: false, get top() { return {}; }, parent: parentWindow,
+        location: { href: 'http://localhost:5173/', ancestorOrigins: ['http://localhost:5173'] },
+        addEventListener: (ev: string, fn: Function) => { (winListeners[ev] ||= []).push(fn); },
+        removeEventListener: () => {}, getComputedStyle: () => ({ position: 'static', transform: 'none' }), getSelection: () => null,
+      },
+      document: {
+        head: { appendChild: () => {} }, referrer: 'http://localhost:5173/', createElement: () => ({ id: '', textContent: '', appendChild: () => {}, sheet: { cssRules: [], insertRule() { return 0; } } }),
+        getElementById: () => null, addEventListener: () => {}, readyState: 'complete',
+        body: { tagName: 'BODY', children: [], querySelectorAll: () => [] }, documentElement: root,
+        querySelectorAll: () => [], querySelector: () => null,
+      },
+      URL, Set, Map, setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+      requestAnimationFrame: () => 1, cancelAnimationFrame: () => {}, Math, String, Number, Boolean, Array, Object, parseInt, isFinite, console,
+    };
+    sandbox.window.window = sandbox.window;
+    sandbox.window.document = sandbox.document;
+    new vm.Script(scriptCode).runInContext(vm.createContext(sandbox));
+    const send = (data: any, source: any = parentWindow) => (winListeners.message || []).forEach(fn => fn({ source, origin: 'http://localhost:5173', data }));
+
+    send({ type: 'glide:set-color-scheme', scheme: 'dark' });
+    expect(styles.get('color-scheme')).toBe('dark');
+    expect([...classes].sort()).toEqual(['app', 'dark']);
+    // Auto puts back what the page had, and nothing else.
+    send({ type: 'glide:set-color-scheme', scheme: 'auto' });
+    expect(styles.has('color-scheme')).toBe(false);
+    expect([...classes].sort()).toEqual(['app', 'light']);
+    // Anything but light, dark or auto, and anything from a window that is not the parent, changes nothing.
+    send({ type: 'glide:set-color-scheme', scheme: 'red; background: url(x)' });
+    send({ type: 'glide:set-color-scheme', scheme: 'dark' }, {});
+    expect(styles.size).toBe(0);
+    expect([...classes].sort()).toEqual(['app', 'light']);
+  });
 });

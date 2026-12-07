@@ -55,6 +55,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   ].join(' ');
   document.head.appendChild(style);
   var interactionMode = false;
+  var schemeAdded = [], schemeRemoved = [];
   if (document.documentElement) document.documentElement.setAttribute('data-glide-design-mode', '');
   staticFreeze.setStatic(true);
 
@@ -1725,6 +1726,24 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         answer = createFrameQueries(window, { source: '__GLIDE_SOURCE_ATTR__', selected: '__GLIDE_SELECTED_ATTR__', hover: '__GLIDE_HOVER_ATTR__' })(e.data.query, e.data.payload);
       } catch (_) {}
       window.parent.postMessage({ type: 'glide:query-result', id: e.data.id, result: answer }, '*');
+      return;
+    }
+    if (e.data.type === 'glide:set-color-scheme') {
+      // An artboard's scheme lives in this document only (color-scheme and the dark/light class on <html>), never in the app's storage,
+      // so the other artboards of the same origin keep theirs. Media queries on prefers-color-scheme are not reachable from a page.
+      var schemeRoot = document.documentElement, scheme = e.data.scheme;
+      if (schemeRoot && (scheme === 'light' || scheme === 'dark' || scheme === 'auto')) {
+        for (var sa = 0; sa < schemeAdded.length; sa++) schemeRoot.classList.remove(schemeAdded[sa]);
+        for (var sr = 0; sr < schemeRemoved.length; sr++) schemeRoot.classList.add(schemeRemoved[sr]);
+        schemeAdded = []; schemeRemoved = [];
+        schemeRoot.style.removeProperty('color-scheme');
+        if (scheme !== 'auto') {
+          var otherScheme = scheme === 'dark' ? 'light' : 'dark';
+          schemeRoot.style.setProperty('color-scheme', scheme);
+          if (schemeRoot.classList.contains(otherScheme)) { schemeRoot.classList.remove(otherScheme); schemeRemoved.push(otherScheme); }
+          if (!schemeRoot.classList.contains(scheme)) { schemeRoot.classList.add(scheme); schemeAdded.push(scheme); }
+        }
+      }
       return;
     }
     if (e.data.type === 'glide:set-interaction-mode') {
