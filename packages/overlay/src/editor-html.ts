@@ -10048,6 +10048,16 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
 
           const PASTE_CONTAINERS = ['div', 'section', 'main', 'article', 'aside', 'header', 'footer', 'nav', 'form', 'ul', 'ol', 'li', 'figure'];
+          function selectedElementTag() {
+            if (selectedElement && selectedElement.tagName) return String(selectedElement.tagName).toLowerCase();
+            if (selectedElement && selectedElement.source && typeof layerTree !== 'undefined' && layerTree && typeof findNodeBySource === 'function') {
+              const found = findNodeBySource(layerTree, selectedElement.source);
+              if (found && found.name) return String(found.name).toLowerCase();
+            }
+            const tagEl = document.getElementById('selected-tag');
+            if (tagEl && tagEl.textContent) return tagEl.textContent.replace(/[<>]/g, '').trim().toLowerCase();
+            return '';
+          }
           function readBlobBase64(blob) {
             return new Promise((resolve, reject) => {
               const reader = new FileReader();
@@ -10106,7 +10116,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             let targetSource = selectedElement && selectedElement.source ? selectedElement.source : null;
             let placement = 'inside';
             if (targetSource) {
-              const selTag = String((selectedElement && selectedElement.tagName) || '').toLowerCase();
+              const selTag = selectedElementTag();
               if (selTag && !PASTE_CONTAINERS.includes(selTag)) placement = 'after';
             } else {
               const first = await frameAsk('first-container').catch(() => null);

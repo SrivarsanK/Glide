@@ -151,10 +151,15 @@ test('multi-element paste inserts all elements in one transaction and placement=
   expect(after.indexOf('<h2>Heading</h2>')).toBeLessThan(after.indexOf('<p>Body copy</p>'));
 });
 
-test('plain text paste escapes JSX braces safely', () => {
+test('plain text paste escapes JSX braces and HTML entity sequences safely', () => {
   const jsx = plainTextToJsx('Price {USD} < $100');
   const inserted = transformJSXBatch(app, [{ ...at(app, '<main'), change: { type: 'insert-markup', markup: jsx } as any }]).code;
   expect(inserted).toContain('Price {USD} < $100');
+
+  const entityJsx = plainTextToJsx('Use &lt;div&gt; &amp; &copy;');
+  expect(entityJsx).toBe('<p>{"Use &lt;div&gt; &amp; &copy;"}</p>');
+  const insertedEntity = transformJSXBatch(app, [{ ...at(app, '<main'), change: { type: 'insert-markup', markup: entityJsx } as any }]).code;
+  expect(insertedEntity).toContain('Use &lt;div&gt; &amp; &copy;');
 });
 
 test('saveUploadedAssetBuffer writes unique files safely and rejects disallowed extensions', () => {

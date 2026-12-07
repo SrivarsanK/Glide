@@ -265,7 +265,7 @@ function formatJsxStyle(style: Record<string, string>): string {
 
 function formatJsxText(text: string): string {
   if (!text) return '';
-  if (!/[{}<>]/.test(text) && !/^\s+$/.test(text)) return text;
+  if (!/[{}<>]/.test(text) && !/&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);/i.test(text) && !/^\s+$/.test(text)) return text;
   if (!text.trim()) return ' ';
   return `{${JSON.stringify(text)}}`;
 }
