@@ -1,8 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { transformJSXBatch, v3ColorVariable, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
-import { checkedThemeToken, ensureViewTransition, findMainStylesheet, findVariableStylesheet, loadTailwindTheme, v4ColorVariable, writeColorVariable, writeV4Theme, type TailwindTheme } from '@srivarsank/core';
+import { transformJSXBatch, v3ColorVariable, writeV3Animation, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
+import { checkedAnimationSpec, checkedThemeToken, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type AnimationFormat, type AnimationSpec, type TailwindTheme } from '@srivarsank/core';
 import { parse } from '@babel/parser';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
@@ -282,6 +282,47 @@ export class MutationService {
           buffers.set(file, css);
         }
         css.after = ensureViewTransition(css.after);
+      }
+      if (!restoration) {
+        const ensureBuffer = (targetFile: string): BufferState => {
+          const resolved = this.paths.sourceFile(targetFile);
+          let existing = buffers.get(resolved);
+          if (!existing) {
+            const before = fs.readFileSync(resolved, 'utf8');
+            existing = { file: resolved, before, after: before, mode: fs.statSync(resolved).mode };
+            buffers.set(resolved, existing);
+          }
+          return existing;
+        };
+        for (const op of operations) {
+          const effect = !isThemeChange(op.change)
+            ? (op.change as { animationEffect?: { spec: AnimationSpec; format: AnimationFormat } } | undefined)?.animationEffect
+            : undefined;
+          if (!effect) continue;
+          const spec = checkedAnimationSpec(effect.spec);
+          if (effect.format === 'tailwind-v4') {
+            const cssFile = findThemeStylesheet(this.projectRoot);
+            if (!cssFile) throw new Error('UNSUPPORTED_OPERATION: Add a Tailwind stylesheet before adding an animation.');
+            const css = ensureBuffer(cssFile);
+            css.after = writeV4Animation(css.after, spec);
+          } else if (effect.format === 'tailwind-v3') {
+            const cfgFile = themeConfigFile(this.projectRoot);
+            if (!cfgFile) throw new Error('UNSUPPORTED_OPERATION: Add a Tailwind config file before adding an animation.');
+            const cfg = ensureBuffer(cfgFile);
+            cfg.after = writeV3Animation(cfg.after, spec);
+            if (spec.trigger === 'in-view') {
+              const cssFile = findMainStylesheet(this.projectRoot);
+              if (!cssFile) throw new Error('UNSUPPORTED_OPERATION: Add a stylesheet before adding an in-view scroll animation.');
+              const css = ensureBuffer(cssFile);
+              css.after = ensureViewTimelineRule(css.after);
+            }
+          } else if (effect.format === 'css') {
+            const cssFile = findMainStylesheet(this.projectRoot);
+            if (!cssFile) throw new Error('UNSUPPORTED_OPERATION: Add a stylesheet before adding an animation.');
+            const css = ensureBuffer(cssFile);
+            css.after = writePlainCssAnimation(css.after, spec);
+          }
+        }
       }
       for (const buffer of buffers.values()) {
         if (buffer.after !== buffer.before) {

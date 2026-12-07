@@ -2513,6 +2513,81 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 </div>
               </div>
 
+              <!-- Animation Layer (E4) — CSS enter, in-view, and loop presets written directly to source -->
+              <div class="props-section" id="section-animation" style="display:none;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
+                  <div class="props-section-title" style="margin-bottom:0;">Animation</div>
+                  <div style="display:flex;align-items:center;gap:4px;">
+                    <button type="button" class="icon-btn" id="btn-anim-play" title="Replay this animation in Live Preview" style="height:20px;padding:0 6px;font-size:10px;display:none;">Play</button>
+                    <button type="button" class="icon-btn" id="btn-anim-clear" title="Remove animation classes from this element" style="height:20px;padding:0 6px;font-size:10px;display:none;">Clear</button>
+                  </div>
+                </div>
+                <div id="anim-js-notice" style="display:none;margin-bottom:6px;padding:6px 8px;border-radius:4px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.1);color:#fcd34d;font-size:11px;line-height:1.4;"></div>
+                <div id="anim-custom-notice" style="display:none;margin-bottom:6px;padding:5px 8px;border-radius:4px;border:1px solid var(--border-color);background:var(--bg-secondary);color:var(--text-secondary);font-size:10px;line-height:1.4;"></div>
+                <div id="anim-form">
+                  <div class="props-row">
+                    <span class="props-label" style="min-width:60px;">Trigger</span>
+                    <select id="anim-trigger" class="props-select" style="flex:1;" aria-label="Animation trigger">
+                      <option value="none">None</option>
+                      <option value="enter">Enter</option>
+                      <option value="in-view">In view (scroll)</option>
+                      <option value="loop">Loop</option>
+                    </select>
+                  </div>
+                  <div id="anim-controls" style="display:none;">
+                    <div class="props-row">
+                      <span class="props-label" style="min-width:60px;">Preset</span>
+                      <select id="anim-preset" class="props-select" style="flex:1;" aria-label="Animation preset">
+                        <option value="fade">Fade</option>
+                        <option value="slide-up">Slide up</option>
+                        <option value="slide-down">Slide down</option>
+                        <option value="slide-left">Slide left</option>
+                        <option value="slide-right">Slide right</option>
+                        <option value="scale">Scale</option>
+                        <option value="blur">Blur</option>
+                      </select>
+                    </div>
+                    <div class="props-grid" style="margin-bottom:6px;">
+                      <div class="props-field">
+                        <span class="props-label" style="width:auto;padding-right:4px;">Dur</span>
+                        <input id="anim-duration" class="props-input" type="number" min="10" max="60000" step="50" value="500" aria-label="Animation duration in ms">
+                        <span style="font-size:10px;color:var(--text-secondary);">ms</span>
+                      </div>
+                      <div class="props-field">
+                        <span class="props-label" style="width:auto;padding-right:4px;">Delay</span>
+                        <input id="anim-delay" class="props-input" type="number" min="0" max="60000" step="50" value="0" aria-label="Animation delay in ms">
+                        <span style="font-size:10px;color:var(--text-secondary);">ms</span>
+                      </div>
+                    </div>
+                    <div class="props-grid" style="margin-bottom:6px;">
+                      <div class="props-field">
+                        <select id="anim-easing" class="props-select" aria-label="Animation easing">
+                          <option value="ease-out">Ease out</option>
+                          <option value="ease-in-out">Ease in-out</option>
+                          <option value="ease-in">Ease in</option>
+                          <option value="linear">Linear</option>
+                          <option value="cubic-bezier(0.34,1.56,0.64,1)">Spring</option>
+                          <option value="cubic-bezier(0.2,0,0,1)">Snappy</option>
+                        </select>
+                      </div>
+                      <div class="props-field">
+                        <select id="anim-repeat" class="props-select" aria-label="Animation repeat count">
+                          <option value="1">1x</option>
+                          <option value="2">2x</option>
+                          <option value="3">3x</option>
+                          <option value="5">5x</option>
+                          <option value="infinite">Infinite</option>
+                        </select>
+                      </div>
+                    </div>
+                    <small id="anim-hint" style="display:block;color:var(--text-secondary);font-size:10px;line-height:1.4;margin-bottom:6px;"></small>
+                  </div>
+                  <div class="props-row">
+                    <button type="button" class="icon-btn" id="btn-anim-apply" style="flex:1;">Apply animation</button>
+                  </div>
+                </div>
+              </div>
+
               <!-- Component — extract the selected markup into a named component -->
               <div class="props-section" id="section-extract" style="display:none;">
                 <div class="props-section-title">Component</div>
@@ -3738,6 +3813,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   if (cb) { pendingElementSources.delete(message.requestId); cb(message); }
                   return;
                 }
+                if (message.type === 'element-animation') {
+                  if (typeof handleElementAnimation === 'function') handleElementAnimation(message);
+                  return;
+                }
                 if (message.type === 'open_component_status') {
                   if (message.success && message.opened) showToast('success', 'Opened in editor');
                   else if (message.success) showToast('info', 'No VS Code or Cursor CLI found on PATH.');
@@ -3821,6 +3900,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 }
                 if ((firstDigest || digestChanged) && selectedElement && typeof refreshCodePanel === 'function') {
                   refreshCodePanel();
+                }
+                if ((firstDigest || digestChanged) && selectedElement && typeof refreshAnimationPanel === 'function') {
+                  refreshAnimationPanel();
                 }
                 if (message.type === 'tree') {
                   lastRequestedTreeFile = null;
@@ -3919,6 +4001,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                     if (selectedElement) {
                       sourceProps.request();
                       if (typeof refreshCodePanel === 'function') refreshCodePanel();
+                      if (typeof refreshAnimationPanel === 'function') refreshAnimationPanel();
                     }
                     if (typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof requestProjectAssets === 'function') {
                       requestProjectAssets();
@@ -3930,7 +4013,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                       socket.send(JSON.stringify({ type: 'get-tree', file: currentFile }));
                     }
                     (message.changedFiles || []).forEach(file => {
-                      if (!isSourceMatch(file.path, currentFile)) socket.send(JSON.stringify({ type: 'get-tree', file: file.path }));
+                      if (!isSourceMatch(file.path, currentFile) && !/\\.(css|scss|sass|less)$/i.test(file.path) && !/tailwind\\.config\\./i.test(file.path)) {
+                        socket.send(JSON.stringify({ type: 'get-tree', file: file.path }));
+                      }
                     });
                     if (message.action === 'undo' || message.action === 'redo') {
                       showToast('success', message.message || 'Action completed');
@@ -6976,6 +7061,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             drawOverlay();
             updateLayersPanel({ type: 'glide:element-selected', source: message.stamp });
             if (typeof refreshCodePanel === 'function') refreshCodePanel();
+            if (typeof refreshAnimationPanel === 'function') refreshAnimationPanel();
           }
           // The duplicate in flight, then the copy its save made, which the next render selects.
           let duplicateTransaction = null;
@@ -8398,6 +8484,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof renderAssetsPanel === 'function') {
               renderAssetsPanel(cachedProjectAssets);
             }
+            const animSection = document.getElementById('section-animation');
+            if (animSection) animSection.style.display = 'none';
           }
 
           function showPropsPanel(tagName) {
@@ -8440,6 +8528,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               tagPicker.dataset.current = tag;
             }
             refreshInteractions();
+            if (typeof refreshAnimationPanel === 'function') refreshAnimationPanel();
             // Extraction writes a function component, so only JSX and TSX files offer it.
             const jsxSource = !!(selectedElement && /\\.[jt]sx?$/i.test((parseSource(selectedElement.source) || {}).file || ''));
             document.getElementById('section-extract').style.display = retaggable && jsxSource ? 'block' : 'none';
@@ -10473,6 +10562,221 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               expectedDigest: getFileDigest(parsed.file), generation: currentGeneration,
               change: interactions.plan(choice, interactionInfo) }));
           });
+
+          // ── ANIMATION LAYER (E4) ───────────────────────────────────────
+          let animationReqSeq = 0;
+          let animationLastReqId = null;
+          let animationCurrentSource = null;
+          let animationHasActive = false;
+          let animationProjectFormat = 'css';
+          let animationJsLocked = false;
+
+          function syncAnimationControls() {
+            const triggerEl = document.getElementById('anim-trigger');
+            const controlsEl = document.getElementById('anim-controls');
+            const repeatEl = document.getElementById('anim-repeat');
+            const hintEl = document.getElementById('anim-hint');
+            const applyBtn = document.getElementById('btn-anim-apply');
+            if (!triggerEl || !controlsEl) return;
+            const trigger = triggerEl.value;
+            controlsEl.style.display = trigger === 'none' ? 'none' : 'block';
+            if (repeatEl) {
+              const infOpt = repeatEl.querySelector('option[value="infinite"]');
+              if (infOpt) infOpt.disabled = trigger === 'in-view';
+              if (trigger === 'in-view' && repeatEl.value === 'infinite') repeatEl.value = '1';
+            }
+            if (hintEl) {
+              const rep = document.getElementById('edit-representation')?.value;
+              const effectiveFormat = rep === 'inline' ? 'css' : animationProjectFormat;
+              if (trigger === 'in-view') {
+                hintEl.textContent = effectiveFormat === 'css'
+                  ? 'Writes @keyframes + @supports (animation-timeline: view()) inside prefers-reduced-motion. Stays visible when unsupported.'
+                  : 'Writes motion-safe:supports-[animation-timeline:view()]:animate-* + @keyframes. Stays visible when unsupported.';
+              } else if (trigger !== 'none') {
+                hintEl.textContent = effectiveFormat === 'css'
+                  ? 'Writes @keyframes + class inside @media (prefers-reduced-motion: no-preference).'
+                  : 'Writes motion-safe:animate-* and ' + (effectiveFormat === 'tailwind-v3' ? 'tailwind.config' : '@theme') + ' keyframes.';
+              }
+            }
+            if (applyBtn) {
+              applyBtn.textContent = trigger === 'none' ? 'Remove animation' : 'Apply animation';
+              applyBtn.disabled = animationJsLocked || (trigger === 'none' && !animationHasActive);
+            }
+          }
+
+          function handleElementAnimation(message) {
+            if (!message || message.requestId !== animationLastReqId) return;
+            const section = document.getElementById('section-animation');
+            const jsNotice = document.getElementById('anim-js-notice');
+            const customNotice = document.getElementById('anim-custom-notice');
+            const formEl = document.getElementById('anim-form');
+            const playBtn = document.getElementById('btn-anim-play');
+            const clearBtn = document.getElementById('btn-anim-clear');
+            if (!section) return;
+            if (!message.success) {
+              section.style.display = 'none';
+              return;
+            }
+            animationProjectFormat = message.projectFormat || 'css';
+            animationJsLocked = !!message.jsAnimation;
+            animationHasActive = !!message.animation;
+            if (jsNotice) {
+              jsNotice.textContent = message.jsAnimation ? message.jsAnimation.reason + ' Glide leaves JS animations untouched.' : '';
+              jsNotice.style.display = message.jsAnimation ? 'block' : 'none';
+            }
+            if (formEl) {
+              formEl.style.opacity = animationJsLocked ? '0.45' : '';
+              formEl.querySelectorAll('select, input, button').forEach(el => { el.disabled = animationJsLocked; });
+            }
+            if (customNotice) {
+              customNotice.textContent = !animationJsLocked && !message.animation && message.customAnimation
+                ? 'Existing CSS animation: ' + message.customAnimation + ' (apply a preset to replace it).'
+                : '';
+              customNotice.style.display = customNotice.textContent ? 'block' : 'none';
+            }
+            const triggerEl = document.getElementById('anim-trigger');
+            const presetEl = document.getElementById('anim-preset');
+            const durationEl = document.getElementById('anim-duration');
+            const delayEl = document.getElementById('anim-delay');
+            const easingEl = document.getElementById('anim-easing');
+            const repeatEl = document.getElementById('anim-repeat');
+            if (message.animation) {
+              const anim = message.animation;
+              if (triggerEl) triggerEl.value = anim.trigger || 'enter';
+              if (presetEl) presetEl.value = anim.preset || 'fade';
+              if (durationEl) durationEl.value = String(parseInt(anim.duration, 10) || 500);
+              if (delayEl) delayEl.value = String(parseInt(anim.delay, 10) || 0);
+              if (easingEl && anim.easing) {
+                if (![...easingEl.options].some(opt => opt.value === anim.easing)) {
+                  easingEl.append(new Option(anim.easing, anim.easing));
+                }
+                easingEl.value = anim.easing;
+              }
+              if (repeatEl && anim.repeat) {
+                if (![...repeatEl.options].some(opt => opt.value === anim.repeat)) {
+                  repeatEl.append(new Option(anim.repeat + 'x', anim.repeat));
+                }
+                repeatEl.value = anim.repeat;
+              }
+            } else {
+              if (triggerEl) triggerEl.value = 'none';
+              if (presetEl) presetEl.value = 'fade';
+              if (durationEl) durationEl.value = '500';
+              if (delayEl) delayEl.value = '0';
+              if (easingEl) easingEl.value = 'ease-out';
+              if (repeatEl) repeatEl.value = '1';
+            }
+            if (playBtn) playBtn.style.display = (animationHasActive || !!message.customAnimation) && !animationJsLocked ? 'inline-flex' : 'none';
+            if (clearBtn) clearBtn.style.display = (animationHasActive || !!message.customAnimation) && !animationJsLocked ? 'inline-flex' : 'none';
+            syncAnimationControls();
+            section.style.display = 'block';
+          }
+
+          function refreshAnimationPanel() {
+            const section = document.getElementById('section-animation');
+            const parsed = selectedElement && parseSource(selectedElement.source);
+            if (!section || !parsed || !socket || socket.readyState !== WebSocket.OPEN) {
+              if (section) section.style.display = 'none';
+              animationCurrentSource = null;
+              return;
+            }
+            animationCurrentSource = selectedElement.source;
+            const reqId = 'anim-' + (++animationReqSeq);
+            animationLastReqId = reqId;
+            socket.send(JSON.stringify({
+              type: 'inspect-animation',
+              requestId: reqId,
+              source: selectedElement.source,
+              file: parsed.file,
+              line: parsed.line,
+              column: parsed.column,
+            }));
+          }
+
+          function replaySelectedAnimation() {
+            if (!selectedElement || !selectedElement.source) return;
+            const liveFrame = document.getElementById('live-preview-iframe');
+            const target = liveFrame && liveFrame.isConnected && liveFrame.contentWindow
+              ? liveFrame.contentWindow
+              : (typeof interactionPreview !== 'undefined' && interactionPreview && primaryPreview() && primaryPreview().contentWindow)
+                ? primaryPreview().contentWindow
+                : null;
+            if (!target) {
+              showToast('info', 'Switch to Preview or open Live Preview to replay animations.');
+              return;
+            }
+            target.postMessage({ type: 'glide:replay-animation', source: selectedElement.source }, '*');
+          }
+
+          const animTriggerEl = document.getElementById('anim-trigger');
+          if (animTriggerEl) {
+            animTriggerEl.addEventListener('change', () => {
+              const trigger = animTriggerEl.value;
+              const durationEl = document.getElementById('anim-duration');
+              const easingEl = document.getElementById('anim-easing');
+              const repeatEl = document.getElementById('anim-repeat');
+              if (trigger === 'loop') {
+                if (durationEl && durationEl.value === '500') durationEl.value = '1500';
+                if (easingEl && easingEl.value === 'ease-out') easingEl.value = 'ease-in-out';
+                if (repeatEl && repeatEl.value === '1') repeatEl.value = 'infinite';
+              } else if (trigger === 'enter' || trigger === 'in-view') {
+                if (durationEl && durationEl.value === '1500') durationEl.value = '500';
+                if (easingEl && easingEl.value === 'ease-in-out') easingEl.value = 'ease-out';
+                if (repeatEl && repeatEl.value === 'infinite') repeatEl.value = '1';
+              }
+              syncAnimationControls();
+            });
+          }
+
+          const animApplyBtn = document.getElementById('btn-anim-apply');
+          if (animApplyBtn) {
+            animApplyBtn.addEventListener('click', () => {
+              if (animationJsLocked) return;
+              const parsed = selectedElement && parseSource(selectedElement.source);
+              if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
+              const trigger = document.getElementById('anim-trigger').value;
+              const rep = document.getElementById('edit-representation')?.value;
+              const payload = {
+                type: 'apply-animation',
+                file: parsed.file,
+                line: parsed.line,
+                column: parsed.column,
+                expectedDigest: getFileDigest(parsed.file),
+                ...(rep ? { authoringRepresentation: rep } : {}),
+                animation: trigger === 'none' ? null : {
+                  trigger,
+                  preset: document.getElementById('anim-preset').value,
+                  duration: String(Math.max(10, parseInt(document.getElementById('anim-duration').value, 10) || 500)) + 'ms',
+                  delay: String(Math.max(0, parseInt(document.getElementById('anim-delay').value, 10) || 0)) + 'ms',
+                  easing: document.getElementById('anim-easing').value,
+                  repeat: document.getElementById('anim-repeat').value,
+                },
+              };
+              socket.send(JSON.stringify(payload));
+            });
+          }
+
+          const animClearBtn = document.getElementById('btn-anim-clear');
+          if (animClearBtn) {
+            animClearBtn.addEventListener('click', () => {
+              if (animationJsLocked) return;
+              const parsed = selectedElement && parseSource(selectedElement.source);
+              if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
+              socket.send(JSON.stringify({
+                type: 'apply-animation',
+                file: parsed.file,
+                line: parsed.line,
+                column: parsed.column,
+                expectedDigest: getFileDigest(parsed.file),
+                animation: null,
+              }));
+            });
+          }
+
+          const animPlayBtn = document.getElementById('btn-anim-play');
+          if (animPlayBtn) animPlayBtn.addEventListener('click', replaySelectedAnimation);
+          const editRepForAnim = document.getElementById('edit-representation');
+          if (editRepForAnim) editRepForAnim.addEventListener('change', syncAnimationControls);
 
           document.getElementById('btn-extract').addEventListener('click', () => {
             const parsed = selectedElement && parseSource(selectedElement.source);

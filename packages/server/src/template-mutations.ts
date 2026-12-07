@@ -1,5 +1,5 @@
 import { checkAttributeValue, checkRetag, layoutStyles, RETAG_TARGETS, templateAttributeName, updateClassString, type JSXMutation, type RetagSurroundings } from '@srivarsank/ast-writer';
-import { assertTransitionResult, checkTransitionName, clampShapeCount, clampShapeInner, clearNullTransitionName, mutationVariants, nameSetters, polygonPoints, transitionNameOf, type TailwindTheme } from '@srivarsank/core';
+import { assertTransitionResult, checkTransitionName, clampShapeCount, clampShapeInner, clearNullTransitionName, detectTemplateJsAnimation, mutationVariants, nameSetters, polygonPoints, transitionNameOf, type JsAnimationDetection, type TailwindTheme } from '@srivarsank/core';
 import { acceptVue, listVueElements, listVueSpans, readVueAttribute, readVueClass, readVueTag, renameVueTag, updateVueSFCAttribute, updateVueSFCClass, updateVueSFCStyle, updateVueSFCText } from '@srivarsank/adapter-vue';
 import { assertAstroTemplate, listAstroElements, listAstroSpans, readAstroAttributeAt, readAstroClassAt, readAstroTagAt, renameAstroTagAt, setAstroAttributeAt, setAstroClassAt, setAstroStyleAt, setAstroTextAt } from '@srivarsank/adapter-astro';
 import { acceptSvelte, listSvelteElements, listSvelteSpans, readSvelteAttributeAt, readSvelteClassAt, readSvelteTagAt, renameSvelteTagAt, setSvelteAttributeAt, setSvelteClassAt, setSvelteStyleAt, setSvelteTextAt } from '@srivarsank/adapter-svelte';
@@ -69,6 +69,36 @@ export function findTemplateElementRange(file: string, code: string, line: numbe
   } catch {
     return null;
   }
+}
+
+/** Inspect a template element's authored class attribute and check for JS animation directives/hooks. */
+export function inspectTemplateAnimation(
+  file: string,
+  code: string,
+  line: number,
+  column: number,
+): { className: string | null; jsAnimation: JsAnimationDetection | null } {
+  const writer = writerFor(file);
+  if (!writer) throw new Error('UNSUPPORTED_OPERATION: Glide cannot inspect animations in this file type.');
+  const span = writer.spans(code).find(item => item.line === line && item.column === column);
+  if (!span) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
+  let end = span.start;
+  let quote = '';
+  for (let i = span.start; i < code.length; i++) {
+    const ch = code[i];
+    if (quote) { if (ch === '\\') { i++; continue; } if (ch === quote) quote = ''; continue; }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+    if (ch === '>') { end = i + 1; break; }
+  }
+  const openingTag = code.slice(span.start, end);
+  const className = writer.readClass(code, line, column);
+  const idAttr = writer.readAttribute(code, line, column, 'id');
+  const refAttr = writer.readAttribute(code, line, column, 'ref');
+  const jsAnimation = detectTemplateJsAnimation(openingTag, code, {
+    id: typeof idAttr === 'string' ? idAttr : null,
+    ref: typeof refAttr === 'string' ? refAttr : null,
+  });
+  return { className, jsAnimation };
 }
 
 /** Add, change or remove one attribute with the same rules as JSX (props.ts), with names as HTML spells them. */

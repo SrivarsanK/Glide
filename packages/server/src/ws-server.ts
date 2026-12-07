@@ -5,10 +5,10 @@ import { Server as TlsServer } from 'node:tls';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { getEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, buildBridgeScript, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findThemeStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel, SVG_INLINE_LIMIT_BYTES, plainTextToJsx, sanitizeClipboardMarkup, CODE_PANEL_MAX_BYTES, detectCodeLanguage, offsetToLineColumn } from '@srivarsank/core';
+import { buildComponentTree, buildBridgeScript, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findThemeStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel, SVG_INLINE_LIMIT_BYTES, plainTextToJsx, sanitizeClipboardMarkup, CODE_PANEL_MAX_BYTES, detectCodeLanguage, offsetToLineColumn, projectStylesheets, animationTokens, checkedAnimationSpec, extractAnimationClasses, readPlainCssAnimation, readV4Animation, type AnimationFormat, type InspectedAnimation } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
-import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants, jsxElementRange, computeNodeHash } from '@srivarsank/ast-writer';
+import { parseJSXElements, inspectJSXProps, inspectJSXAnimation, listWorkspaceObjects, forwardsClassName, activeVariants, jsxElementRange, computeNodeHash, readV3Animation } from '@srivarsank/ast-writer';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { HistoryStore } from './history-manager.js';
@@ -21,7 +21,7 @@ import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { getEditorAsset } from './editor-assets.js';
 import { listProjectAssets, readProjectAsset, saveUploadedAssetBuffer } from './assets.js';
-import { isTemplateFile, findTemplateElementRange } from './template-mutations.js';
+import { isTemplateFile, findTemplateElementRange, inspectTemplateAnimation } from './template-mutations.js';
 import { maintainRegistryFile } from './registry-file.js';
 import type { MutationScope } from '@srivarsank/core';
 
@@ -1252,6 +1252,92 @@ export class GlideServer {
                 return;
               }
 
+              if (message.type === 'inspect-animation') {
+                try {
+                  const file = this.projectPaths.sourceFile(message.file);
+                  const line = Number(message.line), column = Number(message.column);
+                  if (!Number.isInteger(line) || line < 1 || !Number.isInteger(column) || column < 1) {
+                    throw new Error('INVALID_TARGET: Source coordinates are missing.');
+                  }
+                  const inspected = this.inspectAnimationAt(file, line, column);
+                  const loaded = loadTailwindTheme(this.projectPaths.root);
+                  const projectFormat: AnimationFormat = loaded.version === 4 ? 'tailwind-v4' : loaded.version === 3 ? 'tailwind-v3' : 'css';
+                  ws.send(JSON.stringify({
+                    type: 'element-animation',
+                    requestId: message.requestId,
+                    success: true,
+                    source: message.source || `${path.relative(this.projectPaths.root, file).split(path.sep).join('/')}:${line}:${column}`,
+                    projectFormat,
+                    ...inspected,
+                  }));
+                } catch (error: any) {
+                  ws.send(JSON.stringify({
+                    type: 'element-animation',
+                    requestId: message.requestId,
+                    success: false,
+                    error: error.message,
+                  }));
+                }
+                return;
+              }
+
+              if (message.type === 'apply-animation') {
+                try {
+                  const file = this.projectPaths.sourceFile(message.file);
+                  const line = Number(message.line), column = Number(message.column);
+                  if (!Number.isInteger(line) || line < 1 || !Number.isInteger(column) || column < 1) {
+                    throw new Error('INVALID_TARGET: Source coordinates are missing.');
+                  }
+                  const inspected = this.inspectAnimationAt(file, line, column);
+                  if (inspected.jsAnimation) {
+                    throw new Error(`UNSUPPORTED_OPERATION: ${inspected.jsAnimation.reason} Edit JavaScript animations in source.`);
+                  }
+                  const expectedDigest = typeof message.expectedDigest === 'string' && message.expectedDigest
+                    ? message.expectedDigest
+                    : contentDigest(fs.readFileSync(file, 'utf8'));
+                  const rawAnim = message.animation;
+                  if (rawAnim === null || rawAnim === undefined || rawAnim.trigger === 'none') {
+                    await this.handleSourceMutation(ws, {
+                      type: 'edit',
+                      transactionId: message.transactionId || randomUUID(),
+                      operationId: 'apply-animation',
+                      file: message.file,
+                      line,
+                      column,
+                      expectedDigest,
+                      hash: message.hash,
+                      change: { type: 'class', property: 'animation', value: '' },
+                    });
+                    return;
+                  }
+                  const spec = checkedAnimationSpec(rawAnim);
+                  const loaded = loadTailwindTheme(this.projectPaths.root);
+                  let format: AnimationFormat = loaded.version === 4 ? 'tailwind-v4' : loaded.version === 3 ? 'tailwind-v3' : 'css';
+                  if (message.authoringRepresentation === 'inline') format = 'css';
+                  const tokens = animationTokens(spec);
+                  const classValue = format === 'css' ? tokens.cssClasses : tokens.tailwindClasses;
+                  await this.handleSourceMutation(ws, {
+                    type: 'edit',
+                    transactionId: message.transactionId || randomUUID(),
+                    operationId: 'apply-animation',
+                    file: message.file,
+                    line,
+                    column,
+                    expectedDigest,
+                    hash: message.hash,
+                    change: {
+                      type: 'class',
+                      property: 'animation',
+                      value: classValue,
+                      animationEffect: { spec, format },
+                    },
+                  });
+                } catch (error: any) {
+                  ws.send(JSON.stringify({ type: 'status', action: 'apply-animation', success: false, error: error.message }));
+                }
+                return;
+              }
+
               if (message.type === 'inspect-props') {
                 try {
                   const file = this.projectPaths.sourceFile(message.file);
@@ -1884,6 +1970,86 @@ export class GlideServer {
       if (!range || computeNodeHash(code.slice(range.start, range.end)) !== proof.hash) return 'STALE_NODE: Reference is stale. Select the element again.';
     } catch { return 'STALE_DIGEST: File changed before operation. Select the element again.'; }
     return null;
+  }
+
+  /** Inspect an element's authored animation from disk (source file + project CSS/Tailwind config). */
+  private inspectAnimationAt(file: string, line: number, column: number): InspectedAnimation {
+    const code = fs.readFileSync(file, 'utf8');
+    const info = isTemplateFile(file)
+      ? inspectTemplateAnimation(file, code, line, column)
+      : inspectJSXAnimation(code, line, column);
+    if (info.jsAnimation) {
+      return {
+        animation: null,
+        sourceFormat: null,
+        className: info.className,
+        keyframeName: null,
+        jsAnimation: info.jsAnimation,
+        customAnimation: null,
+      };
+    }
+    const extracted = extractAnimationClasses(info.className || '');
+    const root = this.projectPaths.root;
+    if (extracted.tailwindToken) {
+      const sheets = projectStylesheets(root);
+      for (let i = sheets.length - 1; i >= 0; i--) {
+        try {
+          const parsed = readV4Animation(fs.readFileSync(sheets[i], 'utf8'), extracted.tailwindToken, extracted.hasViewTimeline);
+          if (parsed) {
+            return {
+              animation: parsed,
+              sourceFormat: 'tailwind-v4',
+              className: info.className,
+              keyframeName: animationTokens(parsed).keyframeName,
+              jsAnimation: null,
+              customAnimation: extracted.customClass,
+            };
+          }
+        } catch { /* skip unreadable sheet */ }
+      }
+      const cfg = themeConfigFile(root);
+      if (cfg) {
+        try {
+          const parsed = readV3Animation(fs.readFileSync(cfg, 'utf8'), extracted.tailwindToken, extracted.hasViewTimeline);
+          if (parsed) {
+            return {
+              animation: parsed,
+              sourceFormat: 'tailwind-v3',
+              className: info.className,
+              keyframeName: animationTokens(parsed).keyframeName,
+              jsAnimation: null,
+              customAnimation: extracted.customClass,
+            };
+          }
+        } catch { /* skip unreadable config */ }
+      }
+    }
+    if (extracted.cssClass) {
+      const sheets = projectStylesheets(root);
+      for (let i = sheets.length - 1; i >= 0; i--) {
+        try {
+          const parsed = readPlainCssAnimation(fs.readFileSync(sheets[i], 'utf8'), extracted.cssClass);
+          if (parsed) {
+            return {
+              animation: parsed,
+              sourceFormat: 'css',
+              className: info.className,
+              keyframeName: animationTokens(parsed).keyframeName,
+              jsAnimation: null,
+              customAnimation: extracted.customClass,
+            };
+          }
+        } catch { /* skip unreadable sheet */ }
+      }
+    }
+    return {
+      animation: null,
+      sourceFormat: null,
+      className: info.className,
+      keyframeName: null,
+      jsAnimation: null,
+      customAnimation: extracted.customClass,
+    };
   }
 
   private async handleSourceMutation(ws: WebSocket, message: any): Promise<void> {
