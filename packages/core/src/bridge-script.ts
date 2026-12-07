@@ -51,11 +51,63 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     // removed here: "animation: none" would leave entrance content at its hidden start. The static
     // freeze finishes or pauses them instead.
     'html[data-glide-design-mode] *, html[data-glide-design-mode] *::before, html[data-glide-design-mode] *::after { transition: none !important; caret-color: transparent; }',
-    'html[data-glide-design-mode] [contenteditable="true"] { caret-color: auto; }'
+    'html[data-glide-design-mode] [contenteditable="true"] { caret-color: auto; }',
+    // E3 workspace-only lock & hide: active only in design mode, never mutates authored source or Preview.
+    'html[data-glide-design-mode] [data-glide-locked="1"], html[data-glide-design-mode] [data-glide-locked="1"] * { pointer-events: none !important; }',
+    'html[data-glide-design-mode] [data-glide-hidden="1"] { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }',
+    'html[data-glide-design-mode] [data-glide-hidden="1"] * { pointer-events: none !important; }'
   ].join(' ');
   document.head.appendChild(style);
   var interactionMode = false;
   var schemeAdded = [], schemeRemoved = [];
+  var workspaceLocked = Object.create(null);
+  var workspaceHidden = Object.create(null);
+  function isWorkspaceBlocked(el) {
+    var cur = el;
+    while (cur && cur.nodeType === 1) {
+      if (cur.getAttribute && (cur.getAttribute('data-glide-locked') === '1' || cur.getAttribute('data-glide-hidden') === '1')) return true;
+      cur = cur.parentElement || cur.parentNode;
+    }
+    return false;
+  }
+  function normLayerId(id) {
+    return typeof id === 'string' ? stripSourceHash(id).replace(/\\/g, '/').toLowerCase().trim() : '';
+  }
+  function applyWorkspaceLayerFlags() {
+    var prevLocked = document.querySelectorAll('[data-glide-locked="1"]');
+    for (var pl = 0; pl < prevLocked.length; pl++) prevLocked[pl].removeAttribute('data-glide-locked');
+    var prevHidden = document.querySelectorAll('[data-glide-hidden="1"]');
+    for (var ph = 0; ph < prevHidden.length; ph++) prevHidden[ph].removeAttribute('data-glide-hidden');
+    var allStamped = document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]');
+    for (var i = 0; i < allStamped.length; i++) {
+      var node = allStamped[i];
+      var key = normLayerId(node.getAttribute('__GLIDE_SOURCE_ATTR__') || '');
+      if (!key) continue;
+      if (workspaceLocked[key]) node.setAttribute('data-glide-locked', '1');
+      if (workspaceHidden[key]) node.setAttribute('data-glide-hidden', '1');
+    }
+    var cstApply = function(map, attr) {
+      for (var k in map) {
+        if (k.indexOf('__glide_cst_') !== 0) continue;
+        try {
+          var hit = document.querySelector(k.slice('__glide_cst_'.length));
+          if (hit) hit.setAttribute(attr, '1');
+        } catch (_) {}
+      }
+    };
+    cstApply(workspaceLocked, 'data-glide-locked');
+    cstApply(workspaceHidden, 'data-glide-hidden');
+    if (hovered && isWorkspaceBlocked(hovered)) {
+      hovered.removeAttribute('__GLIDE_HOVER_ATTR__');
+      hovered = null;
+      window.parent.postMessage({ type: 'glide:element-hover-exit' }, '*');
+    }
+    if (selected && isWorkspaceBlocked(selected)) {
+      selected.removeAttribute('__GLIDE_SELECTED_ATTR__');
+      selected = null;
+      window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
+    }
+  }
   if (document.documentElement) document.documentElement.setAttribute('data-glide-design-mode', '');
   staticFreeze.setStatic(true);
 
@@ -120,24 +172,61 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   // Resolves the deepest meaningful target element at (x, y).
   // Priority: sourceAttr ancestor → direct elementFromPoint → walk up to first
   // non-glide element with a non-zero bounding rect.
+  function collectStackedElements(x, y) {
+    var raw = typeof document.elementsFromPoint === 'function' ? document.elementsFromPoint(x, y) : [];
+    var stamped = [];
+    var fallback = [];
+    for (var i = 0; i < raw.length; i++) {
+      var node = raw[i];
+      if (!node || node.nodeType !== 1 || node === document.body || node === document.documentElement) continue;
+      if (node.id === '__glide_styles__' || (node.hasAttribute && node.hasAttribute('data-glide-bridge'))) continue;
+      if (isWorkspaceBlocked(node)) continue;
+      if (node.hasAttribute && node.hasAttribute('__GLIDE_SOURCE_ATTR__')) {
+        if (stamped.indexOf(node) < 0) stamped.push(node);
+      } else {
+        var r = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+        if (r && r.width > 0 && r.height > 0 && fallback.indexOf(node) < 0) fallback.push(node);
+      }
+    }
+    return stamped.length ? stamped : fallback;
+  }
+
+  function resolveSelectBehind(x, y, currentSelected) {
+    var stack = collectStackedElements(x, y);
+    if (!stack.length) return null;
+    if (!currentSelected) return stack[0];
+    var idx = stack.indexOf(currentSelected);
+    if (idx < 0) return stack[0];
+    return stack[(idx + 1) % stack.length];
+  }
+
   function resolveElementAtPoint(x, y, preferSrc) {
+    var stacked = collectStackedElements(x, y);
+    if (stacked.length) {
+      if (preferSrc !== false) {
+        for (var si = 0; si < stacked.length; si++) {
+          if (stacked[si].hasAttribute && stacked[si].hasAttribute('__GLIDE_SOURCE_ATTR__')) return stacked[si];
+        }
+      }
+      return stacked[0];
+    }
     var direct = document.elementFromPoint(x, y);
-    if (!direct || direct === document.body || direct === document.documentElement) return null;
+    if (!direct || direct === document.body || direct === document.documentElement || isWorkspaceBlocked(direct)) return null;
     // Prefer source-attributed ancestor if any
     if (preferSrc !== false) {
       var src = direct.closest && direct.closest('[__GLIDE_SOURCE_ATTR__]');
-      if (src) return src;
+      if (src && !isWorkspaceBlocked(src)) return src;
     }
     // Walk up until we find an element with a non-trivial bounding rect
     var cur = direct;
     while (cur && cur !== document.body) {
-      if (cur.nodeType === 1) {
+      if (cur.nodeType === 1 && !isWorkspaceBlocked(cur)) {
         var r = cur.getBoundingClientRect();
         if (r.width > 0 && r.height > 0) return cur;
       }
       cur = cur.parentNode;
     }
-    return direct;
+    return isWorkspaceBlocked(direct) ? null : direct;
   }
 
   function getElementTextContent(el) {
@@ -1108,15 +1197,20 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
     var target = e.target;
     if (target.nodeType === 3) target = target.parentNode;
-    // ── CST DETECTION: prefer sourceAttr ancestor, fall back to point-at ──
-    var el = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
-    if (!el) {
-      // No stamp → resolve via elementFromPoint (CST mode)
-      el = resolveElementAtPoint(e.clientX, e.clientY, false);
-      if (el && (el === document.body || el === document.documentElement)) el = null;
-    }
     var isShift = !!e.shiftKey;
     var isCmdClick = !!(e.metaKey || e.ctrlKey);
+    // ── CST DETECTION: prefer sourceAttr ancestor, fall back to point-at ──
+    var el = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
+    if (el && isWorkspaceBlocked(el)) el = null;
+    if (isCmdClick && !isShift) {
+      var behind = resolveSelectBehind(e.clientX, e.clientY, selected);
+      if (behind) el = behind;
+    }
+    if (!el) {
+      // No stamp (or hit a workspace-locked/hidden element) → resolve via elementsFromPoint/elementFromPoint
+      el = resolveElementAtPoint(e.clientX, e.clientY, true);
+      if (el && (el === document.body || el === document.documentElement)) el = null;
+    }
 
     if (el) {
       // Clear hover when starting a drag
@@ -1285,8 +1379,9 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       if (target.nodeType === 3) target = target.parentNode;
       // ── CST HOVER DETECTION ───────────────────────────────────────────
       var el = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
+      if (el && isWorkspaceBlocked(el)) el = null;
       if (!el) {
-        el = resolveElementAtPoint(e.clientX, e.clientY, false);
+        el = resolveElementAtPoint(e.clientX, e.clientY, true);
         if (el && (el === document.body || el === document.documentElement)) el = null;
       }
       if (el) {
@@ -1441,9 +1536,10 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     if (target.nodeType === 3) target = target.parentNode;
     // Try sourceAttr walk-up first
     var srcEl = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
+    if (srcEl && isWorkspaceBlocked(srcEl)) srcEl = null;
     if (!srcEl) {
       // CST fallback
-      srcEl = resolveElementAtPoint(e.clientX, e.clientY, false);
+      srcEl = resolveElementAtPoint(e.clientX, e.clientY, true);
       if (srcEl && (srcEl === document.body || srcEl === document.documentElement)) srcEl = null;
     }
     if (srcEl) {
@@ -1474,7 +1570,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     var target = e.target;
     if (target.nodeType === 3) target = target.parentNode;
     var el = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
-    if (!el) el = resolveElementAtPoint(e.clientX, e.clientY, false);
+    if (el && isWorkspaceBlocked(el)) el = null;
+    if (!el) el = resolveElementAtPoint(e.clientX, e.clientY, true);
     var isShift = e.shiftKey || e.ctrlKey || e.metaKey;
     if (el) {
       e.preventDefault();
@@ -1496,7 +1593,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     var target = e.target;
     if (target.nodeType === 3) target = target.parentNode;
     var el = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
-    if (!el) el = resolveElementAtPoint(e.clientX, e.clientY, false);
+    if (el && isWorkspaceBlocked(el)) el = null;
+    if (!el) el = resolveElementAtPoint(e.clientX, e.clientY, true);
     if (el) {
       e.preventDefault();
       e.stopPropagation();
@@ -1726,6 +1824,22 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         answer = createFrameQueries(window, { source: '__GLIDE_SOURCE_ATTR__', selected: '__GLIDE_SELECTED_ATTR__', hover: '__GLIDE_HOVER_ATTR__' })(e.data.query, e.data.payload);
       } catch (_) {}
       window.parent.postMessage({ type: 'glide:query-result', id: e.data.id, result: answer }, '*');
+      return;
+    }
+    if (e.data.type === 'glide:set-layer-flags') {
+      workspaceLocked = Object.create(null);
+      workspaceHidden = Object.create(null);
+      var lockList = Array.isArray(e.data.locked) ? e.data.locked : [];
+      var hideList = Array.isArray(e.data.hidden) ? e.data.hidden : [];
+      for (var li = 0; li < lockList.length; li++) {
+        var lk = normLayerId(lockList[li]);
+        if (lk) workspaceLocked[lk] = true;
+      }
+      for (var hi = 0; hi < hideList.length; hi++) {
+        var hk = normLayerId(hideList[hi]);
+        if (hk) workspaceHidden[hk] = true;
+      }
+      applyWorkspaceLayerFlags();
       return;
     }
     if (e.data.type === 'glide:set-color-scheme') {
@@ -2119,7 +2233,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       var relevant = false;
       var contentChanged = false;
       records.forEach(function(record) {
-        if (record.type === 'attributes' && (record.attributeName === '__GLIDE_HOVER_ATTR__' || record.attributeName === '__GLIDE_SELECTED_ATTR__' || record.attributeName === 'data-glide-design-mode' || record.attributeName === 'data-glide-optimistic')) return;
+        if (record.type === 'attributes' && (record.attributeName === '__GLIDE_HOVER_ATTR__' || record.attributeName === '__GLIDE_SELECTED_ATTR__' || record.attributeName === 'data-glide-design-mode' || record.attributeName === 'data-glide-optimistic' || record.attributeName === 'data-glide-locked' || record.attributeName === 'data-glide-hidden')) return;
         var target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
         if (target && ((target.id || '').indexOf('__glide_') === 0 || (target.closest && target.closest('[data-glide-bridge]')))) return;
         relevant = true;
@@ -2136,6 +2250,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         sendReadyState();
         // The tree goes first: it tells the editor the page re-rendered, so the stamps that follow are current.
         if (treeDirty) { treeDirty = false; sendDOMTree(stampsDirty); stampsDirty = false; }
+        applyWorkspaceLayerFlags();
         window.__glide_update_selection_node__();
         if (selected && !interactionMode) sendMsg('glide:element-selected', selected, false, true);
         if (hovered && !interactionMode) sendMsg('glide:element-hovered', hovered);
