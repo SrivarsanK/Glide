@@ -23,7 +23,7 @@ export * from './staged-edits.js';
 export { resolveComponentDefinition } from './resolve.js';
 export type { ResolveComponentOptions } from './resolve.js';
 
-export { trustedWindowMessage } from './window-messages.js';
+export { trustedWindowMessage, trustedArtboard, artboardMessageAction } from './window-messages.js';
 export { createFrameQueries } from './frame-queries.js';
 export { SCREENSHOT_LONG_SIDE, fitScreenshot, exportMarkup, drawExport } from './screenshot.js';
 export { glideBridge } from './bridge-script.js';
