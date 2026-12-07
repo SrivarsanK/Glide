@@ -5,6 +5,7 @@
 
 import * as fs from 'node:fs';
 import postcss, { type AtRule, type Declaration, type Root, type Rule } from 'postcss';
+import { animationTokens, parseAnimationShorthand, VIEW_TIMELINE_CLASS, VIEW_TIMELINE_RANGE, type AnimationSpec } from './animations.js';
 import { colorVariableRef, parseColor } from './tailwind-tokens.js';
 import { projectStylesheets } from './tailwind-theme.js';
 import { findMainStylesheet } from './view-transition.js';
@@ -165,6 +166,26 @@ export function writeColorVariable(css: string, variable: string, value: string,
   return root.toString();
 }
 
+function ensureThemeBlock(root: Root): AtRule {
+  const themes: AtRule[] = [];
+  root.walkAtRules('theme', rule => { themes.push(rule); });
+  let block: AtRule | undefined;
+  for (let i = themes.length - 1; i >= 0; i--) {
+    if (themes[i].parent?.type === 'root') { block = themes[i]; break; }
+  }
+  block ??= themes[0];
+  if (!block) {
+    if (!importsTailwind(root)) throw new Error('UNSUPPORTED_OPERATION: Add a Tailwind stylesheet before creating a theme token.');
+    block = postcss.atRule({ name: 'theme' });
+    block.raws.before = '\n\n';
+    block.raws.between = ' ';
+    block.raws.after = '\n';
+    block.raws.semicolon = true;
+    root.append(block);
+  }
+  return block;
+}
+
 /** Replace or add one `--color-*` or `--font-*` declaration. */
 export function writeV4Theme(css: string, edit: ThemeTokenWrite): string {
   const value = checkedThemeToken(edit);
@@ -194,24 +215,207 @@ export function writeV4Theme(css: string, edit: ThemeTokenWrite): string {
     return root.toString();
   }
   // A later top-level @theme wins, so a new token is added there.
-  let block: AtRule | undefined;
-  for (let i = themes.length - 1; i >= 0; i--) {
-    if (themes[i].parent?.type === 'root') { block = themes[i]; break; }
-  }
-  block ??= themes[0];
-  if (!block) {
-    if (!importsTailwind(root)) throw new Error('UNSUPPORTED_OPERATION: Add a Tailwind stylesheet before creating a theme token.');
-    block = postcss.atRule({ name: 'theme' });
-    block.raws.before = '\n\n';
-    block.raws.between = ' ';
-    block.raws.after = '\n';
-    block.raws.semicolon = true;
-    root.append(block);
-  }
+  const block = ensureThemeBlock(root);
   const sample = directDecl(block);
   const decl = postcss.decl({ prop, value });
   decl.raws.before = sample?.raws.before ?? '\n  ';
   decl.raws.between = sample?.raws.between ?? ': ';
   block.append(decl);
   return root.toString();
+}
+
+function appendKeyframesIfMissing(root: Root, name: string, steps: Record<string, Record<string, string>>): void {
+  let exists = false;
+  root.walkAtRules('keyframes', rule => {
+    if (rule.params.trim() === name) exists = true;
+  });
+  if (exists) return;
+  const kf = postcss.atRule({ name: 'keyframes', params: name });
+  kf.raws.before = root.nodes.length ? '\n\n' : '';
+  kf.raws.between = ' ';
+  kf.raws.after = '\n';
+  for (const [selector, props] of Object.entries(steps)) {
+    const frame = postcss.rule({ selector });
+    frame.raws.before = '\n  ';
+    frame.raws.between = ' ';
+    frame.raws.after = '\n  ';
+    frame.raws.semicolon = true;
+    for (const [prop, val] of Object.entries(props)) {
+      const decl = postcss.decl({ prop, value: val });
+      decl.raws.before = '\n    ';
+      decl.raws.between = ': ';
+      frame.append(decl);
+    }
+    kf.append(frame);
+  }
+  root.append(kf);
+}
+
+function ensureReducedMotionContainer(root: Root): AtRule {
+  let found: AtRule | undefined;
+  root.each(node => {
+    if (node.type === 'atrule' && node.name.toLowerCase() === 'media'
+      && /^\(\s*prefers-reduced-motion\s*:\s*no-preference\s*\)$/i.test(node.params.trim())) {
+      found = node;
+    }
+  });
+  if (found) return found;
+  const media = postcss.atRule({ name: 'media', params: '(prefers-reduced-motion: no-preference)' });
+  media.raws.before = root.nodes.length ? '\n\n' : '';
+  media.raws.between = ' ';
+  media.raws.after = '\n';
+  root.append(media);
+  return media;
+}
+
+function ensureSupportsViewContainer(parent: AtRule): AtRule {
+  let found: AtRule | undefined;
+  parent.each(node => {
+    if (node.type === 'atrule' && node.name.toLowerCase() === 'supports'
+      && /^\(\s*animation-timeline\s*:\s*view\(\)\s*\)$/i.test(node.params.trim())) {
+      found = node;
+    }
+  });
+  if (found) return found;
+  const supports = postcss.atRule({ name: 'supports', params: '(animation-timeline: view())' });
+  supports.raws.before = '\n  ';
+  supports.raws.between = ' ';
+  supports.raws.after = '\n  ';
+  parent.append(supports);
+  return supports;
+}
+
+function upsertClassRule(container: AtRule, selector: string, decls: Record<string, string>, indent: string): void {
+  let target: Rule | undefined;
+  container.each(node => {
+    if (node.type === 'rule' && node.selectors.some(sel => sel.trim() === selector)) target = node;
+  });
+  if (!target) {
+    target = postcss.rule({ selector });
+    target.raws.before = `\n${indent}`;
+    target.raws.between = ' ';
+    target.raws.after = `\n${indent}`;
+    target.raws.semicolon = true;
+    container.append(target);
+  }
+  for (const [prop, value] of Object.entries(decls)) {
+    const existing = directDecl(target, prop);
+    if (existing) {
+      existing.value = value;
+    } else {
+      const decl = postcss.decl({ prop, value });
+      decl.raws.before = `\n${indent}  `;
+      decl.raws.between = ': ';
+      target.append(decl);
+    }
+  }
+}
+
+function ensureViewTimelineOnRoot(root: Root): void {
+  const media = ensureReducedMotionContainer(root);
+  const supports = ensureSupportsViewContainer(media);
+  upsertClassRule(supports, `.${VIEW_TIMELINE_CLASS}`, {
+    'animation-timeline': 'view()',
+    'animation-range': VIEW_TIMELINE_RANGE,
+  }, '    ');
+}
+
+/** Ensure the reduced-motion + `@supports (animation-timeline: view())` helper rule exists in CSS. */
+export function ensureViewTimelineRule(css: string): string {
+  let root: Root;
+  try { root = postcss.parse(css); } catch {
+    throw new Error('UNSUPPORTED_OPERATION: This stylesheet could not be parsed.');
+  }
+  ensureViewTimelineOnRoot(root);
+  return root.toString();
+}
+
+/** Write a Tailwind v4 animation (`--animate-*` in `@theme`, `@keyframes`, and optional `view()` rule). */
+export function writeV4Animation(css: string, spec: AnimationSpec): string {
+  const tokens = animationTokens(spec);
+  const prop = `--animate-${tokens.tokenName}`;
+  let root: Root;
+  try { root = postcss.parse(css); } catch {
+    throw new Error('UNSUPPORTED_OPERATION: This stylesheet could not be parsed.');
+  }
+  let existing: Declaration | undefined;
+  root.walkAtRules('theme', rule => {
+    const decl = directDecl(rule, prop);
+    if (decl) existing = decl;
+  });
+  if (existing) {
+    existing.value = tokens.cssValue;
+  } else {
+    const block = ensureThemeBlock(root);
+    const sample = directDecl(block);
+    const decl = postcss.decl({ prop, value: tokens.cssValue });
+    decl.raws.before = sample?.raws.before ?? '\n  ';
+    decl.raws.between = sample?.raws.between ?? ': ';
+    block.append(decl);
+  }
+  appendKeyframesIfMissing(root, tokens.keyframeName, tokens.keyframeSteps);
+  if (tokens.spec.trigger === 'in-view') {
+    ensureViewTimelineOnRoot(root);
+  }
+  return root.toString();
+}
+
+/** Write a plain CSS animation (`@keyframes` + reduced-motion class rule, plus `@supports` for in-view). */
+export function writePlainCssAnimation(css: string, spec: AnimationSpec): string {
+  const tokens = animationTokens(spec);
+  let root: Root;
+  try { root = postcss.parse(css); } catch {
+    throw new Error('UNSUPPORTED_OPERATION: This stylesheet could not be parsed.');
+  }
+  appendKeyframesIfMissing(root, tokens.keyframeName, tokens.keyframeSteps);
+  const media = ensureReducedMotionContainer(root);
+  if (tokens.spec.trigger === 'in-view') {
+    const supports = ensureSupportsViewContainer(media);
+    upsertClassRule(supports, `.${tokens.cssClassName}`, {
+      animation: tokens.cssValue,
+      'animation-timeline': 'view()',
+      'animation-range': VIEW_TIMELINE_RANGE,
+    }, '    ');
+  } else {
+    upsertClassRule(media, `.${tokens.cssClassName}`, {
+      animation: tokens.cssValue,
+    }, '  ');
+  }
+  return root.toString();
+}
+
+/** Read a Tailwind v4 `--animate-<token>` declaration back into an AnimationSpec. */
+export function readV4Animation(css: string, tokenName: string, hasViewTimeline = false): AnimationSpec | null {
+  let root: Root;
+  try { root = postcss.parse(css); } catch { return null; }
+  const prop = `--animate-${tokenName}`;
+  let existing: Declaration | undefined;
+  root.walkAtRules('theme', rule => {
+    const decl = directDecl(rule, prop);
+    if (decl) existing = decl;
+  });
+  return existing ? parseAnimationShorthand(existing.value, hasViewTimeline) : null;
+}
+
+/** Read a plain CSS `.glide-anim-*` class rule back into an AnimationSpec. */
+export function readPlainCssAnimation(css: string, cssClassName: string): AnimationSpec | null {
+  let root: Root;
+  try { root = postcss.parse(css); } catch { return null; }
+  const selector = `.${cssClassName}`;
+  let matched: { shorthand: string; hasView: boolean } | null = null;
+  root.walkRules(rule => {
+    if (!rule.selectors.some(sel => sel.trim() === selector)) return;
+    const decl = directDecl(rule, 'animation');
+    if (!decl) return;
+    let hasView = !!directDecl(rule, 'animation-timeline')?.value.includes('view(');
+    for (let parent = rule.parent; parent && parent.type !== 'root'; parent = parent.parent) {
+      if (parent.type === 'atrule' && parent.name.toLowerCase() === 'supports' && /animation-timeline\s*:\s*view\(\)/i.test(parent.params)) {
+        hasView = true;
+      }
+    }
+    matched = { shorthand: decl.value, hasView };
+  });
+  if (!matched) return null;
+  const found = matched as { shorthand: string; hasView: boolean };
+  return parseAnimationShorthand(found.shorthand, found.hasView);
 }

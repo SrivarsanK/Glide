@@ -12,7 +12,7 @@ import { layoutStyles } from './layout.js';
 import { readClassExpression, type BindingScope, type ClassPiece, type VariantOption } from './class-expression.js';
 import { spliceChanges } from './splice.js';
 import { assertTransitionResult, checkTransitionName, clearNullTransitionName, transitionNameOf, mutationVariants, splitClassVariants, defaultTailwindTheme, isColorValue, isFontSizeValue, colorToken,
-  spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, type MutationScope, type TailwindTheme } from '@srivarsank/core';
+  spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, isValidAnimationClassList, VIEW_TIMELINE_CLASS, type JsAnimationDetection, type MutationScope, type TailwindTheme } from '@srivarsank/core';
 
 const tsxParser = {
   parse(source: string, options?: any) {
@@ -273,6 +273,8 @@ function matchesProperty(c: string, property: string, theme: TailwindTheme = DEF
       return name.startsWith('rotate-') || unsigned.startsWith('rotate-');
     case 'outline':
       return name === 'outline' || name.startsWith('outline-');
+    case 'animation':
+      return name === VIEW_TIMELINE_CLASS || name.startsWith('animate-') || name.startsWith('glide-anim-');
     default:
       return false;
   }
@@ -346,6 +348,12 @@ function getNewClass(property: string, value: any, theme: TailwindTheme = DEFAUL
     }
     case 'outline':
       return clean === 'none' ? 'outline-[none]' : `outline-[${arbitraryValue}]`;
+    case 'animation':
+      if (!clean) return '';
+      if (!isValidAnimationClassList(clean)) {
+        throw new Error('INVALID_OPERATION: Animation classes must be allowlisted animate-*, glide-view-timeline, or glide-anim-* classes.');
+      }
+      return clean.split(/\s+/).filter(Boolean).join(' ');
   }
 
   const colorPrefix = COLOR_PREFIXES[property];
@@ -469,11 +477,16 @@ interface ClassEditPlan {
   overlapsPartial(prefix: string): boolean;
 }
 
+const ANIMATION_WRAPPER_VARIANTS = new Set(['motion-safe', 'supports-[animation-timeline:view()]']);
+
 function planClassEdit(classes: string[], property: string, value: any, breakpoint?: string, pseudoState?: string,
   theme: TailwindTheme = DEFAULT_THEME, preferred?: string): ClassEditPlan | null {
   const variants = mutationVariants({ breakpoint, pseudoState }, [...theme.breakpoints.keys()]);
   const inScope = (token: string) => {
-    const prefixes = splitClassVariants(token).slice(0, -1);
+    let prefixes = splitClassVariants(token).slice(0, -1);
+    if (property === 'animation') {
+      prefixes = prefixes.filter(prefix => !ANIMATION_WRAPPER_VARIANTS.has(prefix));
+    }
     return prefixes.length === variants.length && variants.every(variant => prefixes.includes(variant));
   };
 
@@ -1172,4 +1185,137 @@ export function updateJSXStyleProp(
   }
 
   return updatedSourceCode;
+}
+
+const FRAMER_MOTION_PROPS = new Set([
+  'initial', 'animate', 'exit', 'whileInView', 'whileHover',
+  'whileTap', 'whileFocus', 'whileDrag', 'variants', 'layoutId',
+]);
+
+function jsxTagParts(name: t.JSXIdentifier | t.JSXMemberExpression | t.JSXNamespacedName): { root: string; full: string } {
+  if (t.isJSXIdentifier(name)) return { root: name.name, full: name.name };
+  if (t.isJSXNamespacedName(name)) return { root: name.namespace.name, full: `${name.namespace.name}:${name.name.name}` };
+  const parts: string[] = [];
+  let current: t.JSXMemberExpression | t.JSXIdentifier = name;
+  while (t.isJSXMemberExpression(current)) {
+    parts.unshift(current.property.name);
+    current = current.object;
+  }
+  parts.unshift(current.name);
+  return { root: current.name, full: parts.join('.') };
+}
+
+/** Inspect a JSX element's authored className and check whether it is driven by a JS animation library. */
+export function inspectJSXAnimation(
+  sourceCode: string,
+  line: number,
+  column: number,
+): { className: string | null; dynamicClassName: boolean; jsAnimation: JsAnimationDetection | null } {
+  const ast = babelParse(sourceCode, {
+    sourceType: 'module',
+    plugins: ['jsx', 'typescript'],
+  });
+
+  let importsGsap = false;
+  let targetPath: any = null;
+  traverse(ast, {
+    ImportDeclaration(p: any) {
+      const src = p.node.source?.value;
+      if (typeof src === 'string' && (src === 'gsap' || src.startsWith('gsap/') || src === '@gsap/react')) {
+        importsGsap = true;
+      }
+    },
+    JSXElement(p: any) {
+      const loc = p.node.openingElement?.loc;
+      if (loc && loc.start.line === line && loc.start.column === column - 1) {
+        targetPath = p;
+      }
+    },
+  });
+
+  if (!targetPath) {
+    throw new Error(`NODE_NOT_FOUND: No JSX element exists at ${line}:${column}.`);
+  }
+
+  const opening: t.JSXOpeningElement = targetPath.node.openingElement;
+  const tag = jsxTagParts(opening.name);
+  let jsAnimation: JsAnimationDetection | null = null;
+
+  if (t.isJSXMemberExpression(opening.name) && (tag.root === 'motion' || tag.root === 'm' || tag.root === 'animated')) {
+    jsAnimation = {
+      library: tag.root === 'animated' ? 'motion-js' : 'framer-motion',
+      reason: `Element <${tag.full}> is animated in JavaScript.`,
+    };
+  }
+
+  const motionProps: string[] = [];
+  let refName: string | null = null;
+  let staticId: string | null = null;
+  let classAttr: t.JSXAttribute | undefined;
+
+  for (const attr of opening.attributes) {
+    if (!t.isJSXAttribute(attr) || !t.isJSXIdentifier(attr.name)) continue;
+    const attrName = attr.name.name;
+    if (FRAMER_MOTION_PROPS.has(attrName)) motionProps.push(attrName);
+    if (attrName === 'data-aos' && !jsAnimation) {
+      jsAnimation = { library: 'motion-js', reason: 'Element is animated by AOS (data-aos).' };
+    }
+    if (attrName === 'data-gsap' && !jsAnimation) {
+      jsAnimation = { library: 'gsap', reason: 'Element is marked for GSAP animation (data-gsap).' };
+    }
+    if (attrName === 'ref' && t.isJSXExpressionContainer(attr.value) && t.isIdentifier(attr.value.expression)) {
+      refName = attr.value.expression.name;
+    }
+    if (attrName === 'id') {
+      if (t.isStringLiteral(attr.value)) staticId = attr.value.value;
+      else if (t.isJSXExpressionContainer(attr.value) && t.isStringLiteral(attr.value.expression)) staticId = attr.value.expression.value;
+    }
+    if (attrName === 'className') classAttr = attr;
+  }
+
+  if (!jsAnimation && motionProps.length) {
+    jsAnimation = {
+      library: 'framer-motion',
+      reason: `Element uses Framer Motion animation props (${motionProps.join(', ')}).`,
+    };
+  }
+
+  if (!jsAnimation && importsGsap) {
+    const escapedId = staticId ? staticId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+    const escapedRef = refName ? refName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+    const targetsId = !!escapedId && new RegExp(`['"]#${escapedId}['"]`).test(sourceCode);
+    const targetsRef = !!escapedRef && new RegExp(`\\bgsap\\.(?:to|from|fromTo|set)\\s*\\(\\s*${escapedRef}(?:\\.current)?\\b`).test(sourceCode);
+    if (targetsId || targetsRef) {
+      jsAnimation = {
+        library: 'gsap',
+        reason: `Element is targeted by GSAP in this file (${targetsRef ? refName : `#${staticId}`}).`,
+      };
+    }
+  }
+
+  let className: string | null = '';
+  let dynamicClassName = false;
+  if (classAttr) {
+    if (t.isStringLiteral(classAttr.value)) {
+      className = classAttr.value.value;
+    } else if (t.isJSXExpressionContainer(classAttr.value)) {
+      const expr = classAttr.value.expression;
+      if (t.isStringLiteral(expr)) {
+        className = expr.value;
+      } else if (t.isExpression(expr)) {
+        try {
+          const { pieces } = readClassExpression(expr, targetPath.scope);
+          className = pieces
+            .filter(piece => !piece.condition)
+            .flatMap(piece => piece.tokens.filter(tok => !tok.partial).map(tok => tok.name))
+            .join(' ');
+        } catch {
+          className = null;
+          dynamicClassName = true;
+        }
+      }
+    }
+  }
+
+  return { className, dynamicClassName, jsAnimation };
 }

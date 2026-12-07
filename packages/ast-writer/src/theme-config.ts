@@ -9,7 +9,7 @@ import * as t from '@babel/types';
 import { parse as recastParse } from 'recast';
 import * as babelParser from 'recast/parsers/babel.js';
 import getBabelOptions from 'recast/parsers/_babel_options.js';
-import { checkedThemeToken, colorVariableRef, type ThemeTokenWrite } from '@srivarsank/core';
+import { animationTokens, checkedThemeToken, colorVariableRef, parseAnimationShorthand, type AnimationSpec, type ThemeTokenWrite } from '@srivarsank/core';
 import { printEdited } from './writer.js';
 
 const configParser = {
@@ -215,4 +215,59 @@ export function writeV3Theme(source: string, edit: ThemeTokenWrite): string {
     throw new Error('UNSUPPORTED_OPERATION: The edited Tailwind config could not be parsed.');
   }
   return printed;
+}
+
+function buildKeyframeObject(steps: Record<string, Record<string, string>>): t.ObjectExpression {
+  return t.objectExpression(
+    Object.entries(steps).map(([frameKey, decls]) =>
+      t.objectProperty(
+        keyNode(frameKey),
+        t.objectExpression(
+          Object.entries(decls).map(([prop, val]) =>
+            t.objectProperty(keyNode(prop), t.stringLiteral(val)),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/** Add or update a Tailwind v3 `theme.extend.animation` and `theme.extend.keyframes` entry. */
+export function writeV3Animation(source: string, spec: AnimationSpec): string {
+  const tokens = animationTokens(spec);
+  let ast: t.File;
+  try { ast = recastParse(source, { parser: configParser }) as t.File; } catch {
+    throw new Error('UNSUPPORTED_OPERATION: This Tailwind config could not be parsed.');
+  }
+  const extend = ensureObject(ensureObject(configObject(ast.program), 'theme'), 'extend');
+  const animations = ensureObject(extend, 'animation');
+  setTokenValue(animations, tokens.tokenName, tokens.cssValue, 'color');
+  const keyframes = ensureObject(extend, 'keyframes');
+  assertPlain(keyframes);
+  if (!findProp(keyframes, tokens.keyframeName)) {
+    keyframes.properties.push(t.objectProperty(keyNode(tokens.keyframeName), buildKeyframeObject(tokens.keyframeSteps)));
+  }
+  const printed = printEdited(source, ast);
+  try { babelParse(printed, { sourceType: 'module', plugins: ['typescript'] }); } catch {
+    throw new Error('UNSUPPORTED_OPERATION: The edited Tailwind config could not be parsed.');
+  }
+  return printed;
+}
+
+/** Read a Tailwind v3 `theme.extend.animation` (or `theme.animation`) entry back into an AnimationSpec. */
+export function readV3Animation(source: string, tokenName: string, hasViewTimeline = false): AnimationSpec | null {
+  try {
+    const ast = recastParse(source, { parser: configParser }) as t.File;
+    const theme = plainChild(configObject(ast.program), 'theme');
+    if (!theme) return null;
+    const extend = plainChild(theme, 'extend');
+    const extendAnim = extend && plainChild(extend, 'animation');
+    const fromExtend = extendAnim ? literalString(findProp(extendAnim, tokenName)?.value) : null;
+    if (fromExtend) return parseAnimationShorthand(fromExtend, hasViewTimeline);
+    const baseAnim = plainChild(theme, 'animation');
+    const fromBase = baseAnim ? literalString(findProp(baseAnim, tokenName)?.value) : null;
+    return fromBase ? parseAnimationShorthand(fromBase, hasViewTimeline) : null;
+  } catch {
+    return null;
+  }
 }
