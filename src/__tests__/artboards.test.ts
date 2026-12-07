@@ -288,19 +288,19 @@ test('the page has the stage already when artboards change, so nothing moves', (
   expect(run('calls')).toEqual(['on false', 'remove bp:Tablet:768']);
 });
 
-// ── The stage stays put during a preview, a gesture, another tool or a pan ───────────────────────
-test('the stage is locked for a preview, a drag, a resize, any tool but Select, and a pan', () => {
+// ── The stage stays put during a gesture, another tool or a pan ──────────────────────────────────
+test('the stage is locked for a drag, a resize, any tool but Select, and a pan', () => {
   const context = vm.createContext({});
   vm.runInContext(`
-    let interactionPreview = false, isDragging = false, isResizing = false, currentTool = 'select', spaceHeld = false;
+    let isDragging = false, isResizing = false, currentTool = 'select', spaceHeld = false;
     ${fn('stageLocked')}
   `, context);
   const run = (code: string) => vm.runInContext(code, context);
   expect(run('stageLocked()')).toBe(false);
-  for (const lock of ['interactionPreview = true', 'isDragging = true', 'isResizing = true', "currentTool = 'rect'", "currentTool = 'hand'", 'spaceHeld = true']) {
+  for (const lock of ['isDragging = true', 'isResizing = true', "currentTool = 'rect'", "currentTool = 'hand'", 'spaceHeld = true']) {
     run(lock);
     expect(run('stageLocked()'), lock).toBe(true);
-    run(`interactionPreview = isDragging = isResizing = spaceHeld = false; currentTool = 'select'`);
+    run(`isDragging = isResizing = spaceHeld = false; currentTool = 'select'`);
   }
 });
 
@@ -312,25 +312,13 @@ function mirrorInput() {
     const document = { getElementById: () => el() };
     const home = { contentWindow: { postMessage(message) { calls.push(message); } } };
     var activeArtboard = { name: 'mirror' };
-    let interactionPreview = false, currentTool = 'select';
+    let currentTool = 'select';
     function homePreview() { return home; }
     function activateArtboard(frame) { calls.push(frame === home ? 'stage to page' : 'stage elsewhere'); activeArtboard = null; }
-    function setTool() {} function clearOverlay() {}
-    ${fn('syncMirrorInput')} ${fn('syncInteractionMode')}
+    ${fn('syncMirrorInput')}
   `, context);
   return (code: string) => vm.runInContext(code, context);
 }
-
-test('Preview takes the stage back to the page, runs the page only, and leaves the mirrors inert', () => {
-  const run = mirrorInput();
-  run('interactionPreview = true; syncInteractionMode()');
-  expect(run('calls')).toEqual(['stage to page', { type: 'glide:set-interaction-mode', enabled: true }]);
-  expect(run('inert')).toContain('inert:true');
-  // Back to design: the page is frozen again and the mirrors answer clicks.
-  run('calls.length = 0; inert.length = 0; interactionPreview = false; syncInteractionMode()');
-  expect(run('calls')).toEqual([{ type: 'glide:set-interaction-mode', enabled: false }]);
-  expect(run('inert')).toContain('inert:false');
-});
 
 test('any tool but Select puts the stage on the page and keeps the mirrors out of the way', () => {
   const run = mirrorInput();

@@ -133,20 +133,41 @@ try {
   assert.ok(selections.some(rect => rect.left >= 120), 'the bridge must report the moved selection while the app is frozen');
   console.log('PASS: bridge loops keep running while the app is frozen');
 
-  // Preview mode runs the app again: held timers and frames resume.
-  await page.locator('#btn-interaction-preview').click();
-  await waitInFrame(frame, () => window.__glide_frozen__ === false);
-  await waitInFrame(frame, () => document.getElementById('slide').textContent !== 'Slide 0', 5000);
-  await waitInFrame(frame, () => !/Chain [01]$/.test(document.getElementById('slide-chain').textContent), 5000);
-  // The control for the stillness check above: the same capture sees a running page move.
-  const moving = await iframe.screenshot();
+  // Live Preview (E2): runs live in its own panel beside the canvas — animations, timers, and GSAP-style
+  // scroll parallax run freely there while the artboard for the same route stays frozen and editable.
+  await page.locator('#btn-live-preview').click();
+  await page.locator('#live-preview-panel.open').waitFor();
+  const liveIframe = page.locator('#live-preview-iframe');
+  await page.frameLocator('#live-preview-iframe').locator('#slide').waitFor();
+  const liveFrame = await (await liveIframe.elementHandle()).contentFrame();
+  await waitInFrame(liveFrame, () => window.__glide_frozen__ === false, 5000);
+  await waitInFrame(liveFrame, () => document.getElementById('slide').textContent !== 'Slide 0', 5000);
+  await waitInFrame(liveFrame, () => !/Chain [01]$/.test(document.getElementById('slide-chain').textContent), 5000);
+  // The control for the stillness check above: the same capture sees the Live Preview page move.
+  const moving = await liveIframe.screenshot();
   await new Promise(r => setTimeout(r, 1000));
-  assert.ok(!moving.equals(await iframe.screenshot()), 'the screenshot comparison must see a running page change');
-  console.log('PASS: Preview resumes intervals and timer chains');
+  assert.ok(!moving.equals(await liveIframe.screenshot()), 'Live Preview must keep running animations and timers');
 
-  await page.locator('#btn-interaction-preview').click();
-  await waitInFrame(frame, () => window.__glide_frozen__ === true, 10000);
-  console.log('PASS: back to design freezes again');
+  // Scroll the GSAP-style parallax fixture in Live Preview -> parallax moves while the artboard stays still and editable.
+  await page.evaluate(() => fitToScreen());
+  await liveFrame.evaluate(() => window.scrollTo(0, 400));
+  await waitInFrame(liveFrame, () => {
+    const m = (document.getElementById('parallax').style.transform || '').match(/translateY\(([0-9.]+)px\)/);
+    return !!m && parseFloat(m[1]) >= 150;
+  }, 5000);
+  assert.equal(await frame.evaluate(() => window.__glide_frozen__), true, 'the artboard must stay frozen while Live Preview scrolls');
+  assert.equal(await frame.evaluate(() => document.getElementById('parallax').style.transform), 'translateY(0px)', 'artboard parallax must stay at rest while Live Preview scrolls');
+  const artboardBefore = await iframe.screenshot();
+  await new Promise(r => setTimeout(r, 800));
+  assert.ok(artboardBefore.equals(await iframe.screenshot()), 'the artboard must stay visually still while Live Preview runs parallax');
+  await frame.locator('#tw-pulse').click();
+  await page.waitForFunction(() => selectedElement && /tw-pulse|p/.test(JSON.stringify(selectedElement)));
+  console.log('PASS: Live Preview runs animations, timers, and GSAP-style scroll parallax while artboard stays frozen and editable');
+
+  await page.locator('#btn-live-preview-close').click();
+  await page.waitForFunction(() => !document.getElementById('live-preview-panel').classList.contains('open'));
+  assert.equal(await frame.evaluate(() => window.__glide_frozen__), true);
+  console.log('PASS: Live Preview closes cleanly while artboard remains frozen');
 
   assert.deepEqual(errors, [], 'no page errors');
 } finally {

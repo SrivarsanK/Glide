@@ -236,6 +236,24 @@ try {
   await page.locator('#breakpoint-mirrors button[aria-label="Remove artboard"]').click();
   assert.equal(await routeIframe.count(), 0);
   console.log('PASS: page artboards load on the preview origin and are heard only while they hold the stage');
+  // Live Preview loads on the preview origin, runs unfrozen, and is never trusted by the editor.
+  await page.locator('#btn-live-preview').click();
+  const liveIframe = page.locator('#live-preview-iframe');
+  await page.locator('#live-preview-panel.open').waitFor();
+  await page.waitForFunction(() => (document.getElementById('live-preview-iframe').getAttribute('src') || '').startsWith('http://localhost:'));
+  const liveUrl = new URL(await liveIframe.getAttribute('src'), page.url());
+  assert.equal(liveUrl.origin, `http://localhost:${port}`, 'Live Preview loads on the preview origin');
+  const liveFrame = await (await liveIframe.elementHandle()).contentFrame();
+  await liveFrame.getByRole('button', { name: 'Hosted button' }).waitFor();
+  assert.equal(await liveFrame.evaluate(() => window.__glide_frozen__), false, 'Live Preview runs unfrozen');
+  await reset();
+  await forge(liveFrame, hostedSource);
+  await delivered('Forged.tsx:1:1');
+  await page.waitForTimeout(300);
+  assert.deepEqual(await seen(), { staged: false, forgedTree: false, forgedSelection: false, alt: false }, 'Live Preview is never trusted to stage edits, replace layers, or select');
+  assert.equal(read(), diskBefore, 'nothing was written from Live Preview');
+  await page.locator('#btn-live-preview-close').click();
+  console.log('PASS: Live Preview loads on the preview origin, runs unfrozen, and is never trusted by the editor');
   assert.deepEqual(errors, [], 'no browser errors');
   console.log('PASS: no browser errors');
 } finally {

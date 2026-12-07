@@ -291,11 +291,11 @@ test('drawSelectionBox has no duplicate window resize listeners and resize emits
   expect(committed[1].styles).toEqual({ width: '10px', left: '110px' });
 });
 
-test('preview mode ignores glide:overlay and blocks Escape/Delete leaks', () => {
+test('active drag/resize ignores glide:overlay and Escape clears selection cleanly', () => {
   const context = vm.createContext({ createSourceMapping });
   vm.runInContext(`
     const sourceMapping = createSourceMapping();
-    let currentFile = 'App.tsx', isResizing = false, isDragging = false, interactionPreview = true;
+    let currentFile = 'App.tsx', isResizing = true, isDragging = false;
     let selectedElement = null, selectedRect = null, selectedComputedStyles = null, selectedComputedSource = null;
     let selectedSources = [], selectedRects = [], pendingStampRemaps = [];
     const selectionSnapshots = new Map();

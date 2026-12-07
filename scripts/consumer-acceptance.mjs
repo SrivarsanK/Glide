@@ -203,17 +203,17 @@ try {
   await page.locator('#prop-w').fill('240');
   await page.locator('#prop-w').press('Enter');
   await waitForSource(project, code => code.includes('240') && !code.includes('250'));
-  // Clicking the page gives the stage back, and a preview of the page leaves the mirrors still.
+  // Clicking the page gives the stage back; opening Live Preview leaves artboards frozen and mirrors interactive for Select.
   await frame.getByRole('button', { name: 'Consumer button' }).click();
   await page.waitForFunction(() => document.getElementById('frame-wrapper').contains(document.getElementById('app-iframe')));
   assert.deepEqual(await stageHolder(), { holdsPage: true, holdsMirror: 0, parts: true });
   await mirrorButton.click();
   await page.waitForFunction(() => !document.getElementById('frame-wrapper').contains(document.getElementById('app-iframe')));
-  await page.locator('#btn-interaction-preview').click();
-  assert.deepEqual(await stageHolder(), { holdsPage: true, holdsMirror: 0, parts: true }, 'a preview runs the page alone');
-  assert.equal(await page.locator('#breakpoint-mirrors iframe').first().evaluate(el => getComputedStyle(el).pointerEvents), 'none', 'mirrors are still in a preview');
-  await page.locator('#btn-interaction-preview').click();
+  await page.locator('#btn-live-preview').click();
+  await page.locator('#live-preview-panel.open').waitFor();
   assert.equal(await page.locator('#breakpoint-mirrors iframe').first().evaluate(el => getComputedStyle(el).pointerEvents), 'auto');
+  await page.locator('#btn-live-preview').click();
+  await page.waitForFunction(() => !document.getElementById('live-preview-panel').classList.contains('open'));
   // Any tool but Select, and a pan, act on the page alone: the stage goes back to it and no artboard takes the pointer.
   const pointerOf = selector => page.locator(selector).first().evaluate(el => getComputedStyle(el).pointerEvents);
   await mirrorButton.click();
@@ -478,12 +478,12 @@ try {
   await waitForSource(project, code => !/data-gl-workspace-id/.test(code));
   await shape.waitFor();
   assert.deepEqual(await shape.evaluate(measure), shapeStyle);
-  await page.locator('#btn-interaction-preview').click();
-  await frame.locator('html:not([data-glide-design-mode])').waitFor();
-  await page.locator('#btn-interaction-preview').click();
+  await page.locator('#btn-live-preview').click();
+  await page.frameLocator('#live-preview-iframe').locator('html:not([data-glide-design-mode])').waitFor();
   await frame.locator('html[data-glide-design-mode]').waitFor();
+  await page.locator('#btn-live-preview-close').click();
   assert.equal(await page.locator('#app-iframe').evaluate(el => el.clientHeight), 600);
-  console.log('PASS: drawn coordinates, source-backed detach/reload/restore, preview mode, fixed viewport');
+  console.log('PASS: drawn coordinates, source-backed detach/reload/restore, Live Preview panel, fixed viewport');
 
   await page.evaluate(() => { zoomCanvasTo(0.5); setTool('text'); });
   const zoomedFrame = await page.locator('#app-iframe').boundingBox();
