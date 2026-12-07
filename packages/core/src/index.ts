@@ -37,5 +37,13 @@ export {
   type ClipboardInput,
   type ClipboardClassification,
 } from './clipboard.js';
+export {
+  CODE_PANEL_MAX_BYTES,
+  detectCodeLanguage,
+  offsetToLineColumn,
+  createCodeHighlighter,
+  type CodeLanguage,
+  type CodeToken,
+} from './code-highlight.js';
 export { glideBridge } from './bridge-script.js';
 export { buildBridgeScript } from './bridge.js';

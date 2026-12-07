@@ -81,14 +81,18 @@ export function findJSXElementAt(
 }
 
 /** The JSX element whose `<` is at this 1-based position, or null when the column is not that bracket. */
-export function jsxElementRange(sourceCode: string, line: number, column: number): { name: string; start: number; end: number } | null {
+export function jsxElementRange(
+  sourceCode: string,
+  line: number,
+  column: number,
+): { name: string; start: number; end: number; startLine: number; startColumn: number; endLine: number; endColumn: number } | null {
   let ast: any;
   try {
     ast = babelParse(sourceCode, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
   } catch {
     return null;
   }
-  let found: { name: string; start: number; end: number } | null = null;
+  let found: { name: string; start: number; end: number; startLine: number; startColumn: number; endLine: number; endColumn: number } | null = null;
   traverse(ast, {
     JSXElement(path: any) {
       const opening = path.node.openingElement;
@@ -98,7 +102,18 @@ export function jsxElementRange(sourceCode: string, line: number, column: number
       const id = opening.name;
       const name = id?.type === 'JSXIdentifier' ? String(id.name) : '';
       const end = typeof path.node.end === 'number' ? path.node.end : (typeof opening.end === 'number' ? opening.end : opening.start);
-      found = { name, start: opening.start, end };
+      const nodeLoc = path.node.loc;
+      const endLine = nodeLoc?.end?.line ?? loc.end?.line ?? line;
+      const endColumn = (nodeLoc?.end?.column ?? loc.end?.column ?? loc.start.column) + 1;
+      found = {
+        name,
+        start: opening.start,
+        end,
+        startLine: loc.start.line,
+        startColumn: loc.start.column + 1,
+        endLine,
+        endColumn,
+      };
       path.stop();
     },
   });
