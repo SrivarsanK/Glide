@@ -91,35 +91,38 @@ test('a breakpoint the theme adds after the defaults still sorts by width', () =
 
 test('mirrors with unchanged widths stay in place instead of reloading', () => {
   const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
-  const names = ['previewWidths', 'homePreview', 'primaryPreview', 'artboardFrames', 'mirrorItems', 'mirrorPageSrc', 'highlightMirrors', 'renderBreakpointMirrors'];
+  const names = ['previewWidths', 'homePreview', 'primaryPreview', 'artboardFrames', 'mirrorItems', 'mirrorPageSrc', 'highlightMirrors',
+    'artboardSpecs', 'applyArtboard', 'buildArtboard', 'renderBreakpointMirrors'];
   const functions = names.map(name => declared(script, name)).join('\n');
   const context = vm.createContext({});
   vm.runInContext(`
-    let breakpointsOn = true, projectBreakpoints = null, displaced = null, mirrorFollowPrimary = false;
+    let breakpointsOn = true, projectBreakpoints = null, displaced = null, mirrorFollowPrimary = false, routeArtboards = [];
     let lastBridgeHref = '', selectedElement = null, detached = 0;
     var activeArtboard = null;
     const iframeWidth = { current: 1440 };
-    function node() {
+    function node(tag) {
       const children = [];
-      return { style: {}, dataset: {}, children, classList: { toggle() {} },
-        get childElementCount() { return children.length; },
+      const self = { tag, style: {}, dataset: {}, children, className: '', textContent: '', parent: null, classList: { toggle() {} },
         setAttribute(name, value) { this[name] = value; }, getAttribute(name) { return this[name] || null; },
-        addEventListener() {}, append(...items) { children.push(...items); },
-        replaceChildren() { detached += children.length; children.length = 0; },
-        querySelectorAll() { return children.flatMap(child => child.children.filter(item => item.className === 'breakpoint-mirror')); } };
+        addEventListener() {}, append(...items) { items.forEach(item => { item.parent = self; children.push(item); }); },
+        remove() { detached++; if (self.parent) self.parent.children.splice(self.parent.children.indexOf(self), 1); },
+        querySelector(selector) { return children.find(item => selector[0] === '.' ? item.className === selector.slice(1) : item.tag === selector) || children.flatMap(item => item.children).find(item => selector[0] === '.' ? item.className === selector.slice(1) : item.tag === selector) || null; },
+        querySelectorAll(selector) { return children.filter(item => item.className === selector.slice(1)); } };
+      return self;
     }
-    const host = node(), frame = node();
+    const host = node('div'), frame = node('iframe');
     frame.setAttribute('data-glide-src', '/');
     frame.style.height = '800px';
     const document = { getElementById: id => id === 'breakpoint-mirrors' ? host : id === 'app-iframe' ? frame : null, createElement: node };
     ${functions}
   `, context);
   vm.runInContext('renderBreakpointMirrors()', context);
-  expect(vm.runInContext('host.childElementCount', context)).toBe(2);
+  expect(vm.runInContext('host.children.length', context)).toBe(2);
   vm.runInContext('frame.style.height = "900px"; renderBreakpointMirrors(); renderBreakpointMirrors()', context);
   expect(vm.runInContext('detached', context)).toBe(0);
   vm.runInContext('iframeWidth.current = 768; renderBreakpointMirrors()', context);
-  expect(vm.runInContext('host.children.map(column => column.children[1].dataset.width)', context)).toEqual(['375', '1440']);
+  expect(vm.runInContext('host.children.map(column => column.children[1].style.width)', context)).toEqual(['375px', '1440px']);
+  expect(vm.runInContext('detached', context)).toBe(1);
 });
 
 test('the editor reaches the preview through one helper and can show mirrors', () => {

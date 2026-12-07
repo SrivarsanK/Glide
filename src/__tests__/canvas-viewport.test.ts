@@ -7,7 +7,7 @@ const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? 
 const ast = parse(script);
 const functionNames = new Set([
   'framePointFromClient', 'zoomCanvasTo', 'applyTransform', 'scaleSelectionLabel',
-  'setIframeWidth', 'setIframeHeight', 'fitToScreen', 'primaryPreview', 'homePreview',
+  'setIframeWidth', 'setIframeHeight', 'setArtboardHeight', 'fitToScreen', 'primaryPreview', 'homePreview',
 ]);
 const functions = ast.program.body
   .filter(node => node.type === 'FunctionDeclaration' && functionNames.has(node.id?.name ?? ''))

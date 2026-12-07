@@ -46,6 +46,7 @@ function router() {
     function syncArtboard(frame) { log.push('sync ' + frame.name); }
     function activateArtboard(frame) { log.push('activate ' + frame.name); active = frame; }
     function holdPageMessage() { return held; }
+    function setArtboardHeight(frame, height) { log.push('size ' + frame.name + ' ' + height); }
     ${gate}
     const send = (frame, data, origin = '${ORIGIN}') => onPageMessage({ source: frame.contentWindow, origin, data });
   `, context);
@@ -244,47 +245,46 @@ test('the page and every mirror are the artboards, the page first', () => {
   expect(run('artboardFrames().map(frame => frame.name)')).toEqual(['home', 'mirror', 'second']);
 });
 
-// ── Mirrors that are about to go give the stage back to the page first ─────────────────────────
+// ── Artboards that are about to go give the stage back to the page first ───────────────────────
 function mirrorHost() {
   const context = vm.createContext({});
   vm.runInContext(`
     const calls = [];
-    const el = () => ({ className: '', dataset: {}, style: {}, append() {}, setAttribute() {}, addEventListener() {} });
-    const host = Object.assign(el(), { childElementCount: 0, classList: { toggle() {} }, querySelectorAll: () => [], replaceChildren() { calls.push('remove mirrors'); } });
-    const document = { getElementById: () => host, createElement: () => el() };
+    let specs = [{ key: 'bp:Tablet:768' }];
+    const column = key => ({ dataset: { key }, remove() { calls.push('remove ' + key); host.columns = host.columns.filter(item => item.dataset.key !== key); } });
+    const host = { columns: [column('bp:Tablet:768')], classList: { toggle(name, on) { calls.push('on ' + on); } },
+      querySelectorAll() { return this.columns.slice(); }, append(item) { calls.push('add ' + item.dataset.key); this.columns.push(item); } };
+    const document = { getElementById: () => host };
     const home = { style: {}, offsetHeight: 0 };
-    var activeArtboard = { name: 'mirror' };
-    let breakpointsOn = true, items = [{ name: 'Tablet', width: 768 }];
+    var activeArtboard = { dataset: { key: 'bp:Tablet:768' } };
     function homePreview() { return home; }
-    function mirrorItems() { return items; }
-    function mirrorPageSrc() { return ''; }
+    function artboardSpecs() { return specs; }
+    function buildArtboard(spec) { return column(spec.key); }
+    function applyArtboard(item, spec) { calls.push('apply ' + spec.key); }
     function highlightMirrors() {}
-    function swapWithPrimary() {}
     function activateArtboard(frame) { calls.push(frame === home ? 'stage to page' : 'stage elsewhere'); activeArtboard = null; }
     ${fn('renderBreakpointMirrors')}
   `, context);
   return (code: string) => vm.runInContext(code, context);
 }
 
-test('turning breakpoints off while a mirror has the stage returns it to the page before the mirror goes', () => {
+test('removing the artboard that has the stage returns it to the page before the artboard goes', () => {
   const run = mirrorHost();
-  run('breakpointsOn = false; renderBreakpointMirrors()');
-  expect(run('calls')).toEqual(['stage to page', 'remove mirrors']);
+  run('specs = []; renderBreakpointMirrors()');
+  expect(run('calls')).toEqual(['on false', 'stage to page', 'remove bp:Tablet:768']);
 });
 
-test('a rebuilt set of mirrors returns the stage to the page first, and an unchanged set leaves it where it is', () => {
+test('an artboard that stays keeps the stage and its place, and a new one is appended after it', () => {
   const run = mirrorHost();
-  run('renderBreakpointMirrors()');
-  expect(run('calls')).toEqual(['stage to page', 'remove mirrors']);
-  run('calls.length = 0; activeArtboard = { name: "mirror" }; host.dataset.widths = "Tablet:768"; host.childElementCount = 1; renderBreakpointMirrors()');
-  expect(run('calls')).toEqual([]);
-  expect(run('activeArtboard.name')).toBe('mirror');
+  run('specs = [{ key: "bp:Tablet:768" }, { key: "route:1" }]; renderBreakpointMirrors()');
+  expect(run('calls')).toEqual(['on true', 'apply bp:Tablet:768', 'add route:1', 'apply route:1']);
+  expect(run('activeArtboard.dataset.key')).toBe('bp:Tablet:768');
 });
 
-test('the page has the stage already when mirrors change, so nothing moves', () => {
+test('the page has the stage already when artboards change, so nothing moves', () => {
   const run = mirrorHost();
-  run('activeArtboard = null; breakpointsOn = false; renderBreakpointMirrors()');
-  expect(run('calls')).toEqual(['remove mirrors']);
+  run('activeArtboard = null; specs = []; renderBreakpointMirrors()');
+  expect(run('calls')).toEqual(['on false', 'remove bp:Tablet:768']);
 });
 
 // ── The stage stays put during a preview, a gesture, another tool or a pan ───────────────────────
@@ -344,4 +344,103 @@ test('any tool but Select puts the stage on the page and keeps the mirrors out o
 // ── The served shell keeps the pieces these tests read ───────────────────────────────────────────
 test('the only place that reads the page iframe by id is homePreview, so nothing else can pick a stale one', () => {
   expect(script.match(/document\.getElementById\('app-iframe'\)/g)).toHaveLength(1);
+});
+
+// ── E1c: page artboards ──────────────────────────────────────────────────────────────────────────
+test('an inactive artboard may report its height and nothing else', () => {
+  const run = router();
+  run(`send(mirror, { type: 'glide:document-height', height: 900 }); send(mirror, { type: 'glide:dom-tree', tree: [] })`);
+  expect(run('log')).toEqual(['size mirror 900']);
+});
+
+function routeHost() {
+  const context = vm.createContext({ URL });
+  vm.runInContext(`
+    const window = { location: { href: 'http://127.0.0.1:7777/__glide/' }, prompt: text => answers.shift() };
+    const answers = [], toasts = [], posts = [], rendered = [];
+    const home = { getAttribute: () => assigned };
+    let assigned = 'http://localhost:7777/__glide_proxy__/start?x=1', breakpointsOn = true, routeArtboards = [], routeArtboardSeq = 0, knownRoutes = [];
+    const MAX_ROUTE_ARTBOARDS = 2;
+    const iframeWidth = { current: 1280 };
+    let items = [{ name: 'Phone', width: 375 }];
+    function homePreview() { return home; }
+    function mirrorItems() { return items; }
+    function showToast(kind, text) { toasts.push(text); }
+    function renderBreakpointMirrors() { rendered.push(routeArtboards.length); }
+    ${fn('routeParams')}
+    ${fn('fillRoute')}
+    ${fn('artboardSpecs')}
+    ${fn('routeSrc')}
+    ${fn('setArtboardHeight')}
+    ${fn('applyArtboard')}
+    ${fn('addRouteArtboard')}
+    const frameOf = () => ({ style: {}, dataset: {}, contentWindow: { postMessage: (data) => posts.push(data) } });
+  `, context);
+  return (code: string) => vm.runInContext(code, context);
+}
+
+test('breakpoint previews come first, then the pages the user added, each with a key that survives a render', () => {
+  const run = routeHost();
+  run(`routeArtboards.push({ id: 4, path: '/about', width: 800, height: 0, scheme: 'dark' })`);
+  expect(run('artboardSpecs().map(spec => spec.key)')).toEqual(['bp:Phone:375', 'route:4']);
+  run('breakpointsOn = false');
+  expect(run('artboardSpecs().map(spec => spec.kind + spec.width)')).toEqual(['route800']);
+});
+
+test('a page artboard is on the origin of the page, never one a route can name', () => {
+  const run = routeHost();
+  expect(run(`routeSrc('/about?x=1')`)).toBe('http://localhost:7777/__glide_proxy__/about?x=1');
+  for (const bad of ['//evil.example/x', 'about', 'http://evil.example/', '', null]) {
+    expect(run(`routeSrc(${JSON.stringify(bad)})`), String(bad)).toBeNull();
+  }
+  run(`assigned = ''`);
+  expect(run(`routeSrc('/about')`)).toBeNull();
+});
+
+test('a fit-content artboard follows the page height past a few pixels, within limits, and a fixed one does not', () => {
+  const run = routeHost();
+  run(`const fit = frameOf(); fit.dataset.fit = '1'; fit.style.height = '800px'; const fixed = frameOf(); fixed.style.height = '500px';`);
+  run('setArtboardHeight(fit, 802); setArtboardHeight(fixed, 3000)');
+  expect(run('fit.style.height')).toBe('800px');
+  expect(run('fixed.style.height')).toBe('500px');
+  expect(run('fixed.dataset.documentHeight')).toBe('3000');
+  run('setArtboardHeight(fit, 1500)');
+  expect(run('fit.style.height')).toBe('1500px');
+  run('setArtboardHeight(fit, 999999)');
+  expect(run('fit.style.height')).toBe('20000px');
+  run('setArtboardHeight(fit, 3); setArtboardHeight(fit, NaN); setArtboardHeight(null, 500)');
+  expect(run('fit.style.height')).toBe('200px');
+});
+
+test('an artboard is given its colour scheme once, and again only when it changes', () => {
+  const run = routeHost();
+  run(`const column = { querySelector: selector => selector === 'iframe' ? view : label };
+       const label = { textContent: '' }, view = frameOf(); view.contentWindow.postMessage = data => posts.push(data);
+       const spec = { kind: 'route', name: '/about', width: 800, height: 0, scheme: 'dark' };
+       applyArtboard(column, spec, '700px'); applyArtboard(column, spec, '700px');`);
+  expect(run('posts')).toEqual([{ type: 'glide:set-color-scheme', scheme: 'dark' }]);
+  expect(run('view.style.width + view.dataset.fit + label.textContent')).toBe('800px1/about · 800');
+  run(`spec.scheme = 'auto'; spec.height = 640; applyArtboard(column, spec, '700px')`);
+  expect(run('posts.length')).toBe(2);
+  expect(run('view.style.height + "|" + view.dataset.fit')).toBe('640px|');
+});
+
+test('only a route the server listed becomes a page artboard, and a bad value is refused', () => {
+  const run = routeHost();
+  run(`knownRoutes = [{ path: '/about' }, { path: '/blog/[slug]' }]`);
+  run(`addRouteArtboard('/missing'); addRouteArtboard('/about')`);
+  expect(run('routeArtboards.map(art => art.path + art.width)')).toEqual(['/about1280']);
+  run(`answers.push('hello'); addRouteArtboard('/blog/[slug]')`);
+  expect(run('routeArtboards.map(art => art.path)')).toEqual(['/about', '/blog/hello']);
+  // The limit holds, a cancelled prompt adds nothing, and a value with a slash is refused.
+  run(`addRouteArtboard('/about')`);
+  expect(run('toasts')).toEqual(['At most 2 page artboards.']);
+  run(`routeArtboards.length = 0; answers.push(null); addRouteArtboard('/blog/[slug]')`);
+  expect(run('routeArtboards.length')).toBe(0);
+  run(`answers.push('a/b'); addRouteArtboard('/blog/[slug]')`);
+  expect(run('routeArtboards.length')).toBe(0);
+  expect(run('toasts.length')).toBe(2);
+  run(`assigned = ''; addRouteArtboard('/about')`);
+  expect(run('routeArtboards.length')).toBe(0);
+  expect(run('toasts.length')).toBe(3);
 });

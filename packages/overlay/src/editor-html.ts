@@ -10,6 +10,7 @@ import { createWorkspaceCanvas } from './workspace-canvas.js';
 import { editorChromeCSS } from './editor-chrome.js';
 import { editorNavigationHTML, createEditorNavigation } from './editor-navigation.js';
 import { previewWidths } from './previews.js';
+import { routeParams, fillRoute } from './artboards.js';
 
 /**
  * The served editor. `hosted` means the dev server itself serves the editor at
@@ -496,10 +497,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           #breakpoint-mirrors.on { display: flex; }
           /* The column is exactly the artboard, so the editing stage can move into it; the title hangs above. */
           .breakpoint-column { position: relative; pointer-events: auto; }
+          .breakpoint-head { position: absolute; left: 0; bottom: calc(100% + 6px); display: flex; gap: 4px; pointer-events: auto; }
+          .artboard-settings {
+            position: absolute; left: 0; top: calc(100% + 12px); z-index: 30; display: grid; gap: 6px; padding: 8px;
+            border-radius: 6px; border: 1px solid rgba(255,255,255,0.14); background: rgba(15, 18, 28, 0.98); color: #e8e8e8; font-size: 11px;
+          }
+          .artboard-settings label { display: grid; grid-template-columns: 52px 110px; align-items: center; gap: 6px; }
+          .artboard-settings input, .artboard-settings select { background: #0b0e14; color: #e8e8e8; border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; padding: 2px 4px; font: inherit; }
           .breakpoint-label {
-            position: absolute;
-            left: 0;
-            bottom: calc(100% + 6px);
             pointer-events: auto;
             height: 22px;
             padding: 0 8px;
@@ -2544,10 +2549,15 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
            const iframeWidth = { current: 1440 };
           let breakpointsOn = false;
+          // Pages the user added as artboards: { id, template, path, width, height (0 = fit content), scheme }. Editor state only.
+          let routeArtboards = [], routeArtboardSeq = 0, knownRoutes = [];
+          const MAX_ROUTE_ARTBOARDS = 12;
           let projectBreakpoints = null;
           let displaced = null;
           let mirrorFollowPrimary = false;
           ${previewWidths.toString()}
+          ${routeParams.toString()}
+          ${fillRoute.toString()}
           // ── ARTBOARDS (E1b) ─────────────────────────────────────────────
           // The page is the first artboard and each breakpoint mirror another. All are real pages with
           // the bridge in them, trusted one by one (trustedArtboard) and never added by a message. The
@@ -2579,6 +2589,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             win.postMessage({ type: 'glide:set-snap-pixel', enabled: snapPixelEnabled }, '*');
             win.postMessage({ type: 'glide:update-component-roots', roots: Array.from(componentRootSources) }, '*');
             win.postMessage({ type: 'glide:update-user-guides', guides: guides }, '*');
+            // A page that reloaded has lost the scheme it was given.
+            if (frame.dataset && frame.dataset.scheme && frame.dataset.scheme !== 'auto') win.postMessage({ type: 'glide:set-color-scheme', scheme: frame.dataset.scheme }, '*');
           }
           function clearEditorSelection() {
             isPendingPositionUpdate = false;
@@ -2659,60 +2671,147 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (primary && next && !mirrorFollowPrimary) primary.setAttribute('data-glide-src', next);
             const host = document.getElementById('breakpoint-mirrors');
             if (!host || !next) return;
-            host.querySelectorAll('iframe.breakpoint-mirror').forEach(frame => {
+            host.querySelectorAll('iframe.breakpoint-mirror:not([data-kind="route"])').forEach(frame => {
               if (frame.getAttribute('data-glide-src') !== next) {
                 frame.setAttribute('data-glide-src', next);
                 frame.src = next;
               }
             });
           }
+          // Every artboard but the page: the breakpoint previews of D3 (the page's route at other widths, while the
+          // Breakpoints button is on) and the pages the user added. One list, one renderer.
+          function artboardSpecs() {
+            const specs = breakpointsOn ? mirrorItems().map(item => ({ kind: 'breakpoint', key: 'bp:' + item.name + ':' + item.width,
+              name: item.name, width: item.width, height: 0, scheme: 'auto' })) : [];
+            routeArtboards.forEach(art => specs.push({ kind: 'route', key: 'route:' + art.id, id: art.id, name: art.path, path: art.path, width: art.width, height: art.height, scheme: art.scheme }));
+            return specs;
+          }
+          // A route of the page's own app, on the page's own origin: the origin is taken from the page, never from the route.
+          function routeSrc(path) {
+            try {
+              const assigned = homePreview().getAttribute('data-glide-src') || '';
+              if (!assigned || typeof path !== 'string' || path.charAt(0) !== '/' || path.charAt(1) === '/') return null;
+              const base = new URL(assigned, window.location.href);
+              const prefix = ${JSON.stringify(appBase)};
+              if (prefix && base.pathname.indexOf(prefix) !== 0) return null;
+              const src = base.origin + prefix + path;
+              return new URL(src).origin === base.origin ? src : null;
+            } catch (err) { return null; }
+          }
+          function setArtboardHeight(frame, height) {
+            if (!frame || !Number.isFinite(height)) return;
+            const next = Math.min(20000, Math.max(200, Math.round(height)));
+            frame.dataset.documentHeight = String(next);
+            // Fit content follows the page; a few pixels of change are not a reason to resize, which keeps a page that is as tall as its frame from growing.
+            if (frame.dataset.fit === '1' && Math.abs((parseFloat(frame.style.height) || 0) - next) >= 4) frame.style.height = next + 'px';
+          }
+          function applyArtboard(column, spec, homeHeight) {
+            const mirror = column.querySelector('iframe');
+            const route = spec.kind === 'route';
+            column.querySelector('.breakpoint-label').textContent = spec.name + ' · ' + spec.width;
+            mirror.title = spec.name;
+            mirror.style.width = spec.width + 'px';
+            mirror.dataset.fit = route && !spec.height ? '1' : '';
+            mirror.style.height = route && spec.height ? spec.height + 'px' : route && mirror.dataset.documentHeight ? mirror.dataset.documentHeight + 'px' : homeHeight;
+            if ((mirror.dataset.scheme || 'auto') !== spec.scheme) {
+              mirror.dataset.scheme = spec.scheme;
+              if (mirror.contentWindow) mirror.contentWindow.postMessage({ type: 'glide:set-color-scheme', scheme: spec.scheme }, '*');
+            }
+          }
+          function buildArtboard(spec) {
+            const column = document.createElement('div');
+            column.className = 'breakpoint-column';
+            column.dataset.key = spec.key;
+            const head = document.createElement('div');
+            head.className = 'breakpoint-head';
+            const label = document.createElement('button');
+            label.type = 'button';
+            label.className = 'breakpoint-label';
+            head.append(label);
+            const mirror = document.createElement('iframe');
+            mirror.className = 'breakpoint-mirror';
+            mirror.setAttribute('tabindex', '-1');
+            mirror.dataset.key = spec.key;
+            mirror.dataset.kind = spec.kind;
+            mirror.addEventListener('load', () => highlightMirrors());
+            if (spec.kind === 'breakpoint') {
+              label.addEventListener('click', () => swapWithPrimary({ name: spec.name, width: spec.width }));
+              const next = mirrorPageSrc();
+              if (next) { mirror.dataset.glideSrc = next; mirror.src = next; }
+            } else {
+              const gear = document.createElement('button');
+              gear.type = 'button'; gear.className = 'breakpoint-label'; gear.textContent = 'Settings'; gear.title = 'Width, height and colour scheme';
+              gear.addEventListener('click', () => toggleArtboardSettings(spec.id, head));
+              const close = document.createElement('button');
+              close.type = 'button'; close.className = 'breakpoint-label'; close.textContent = '×'; close.title = 'Remove this artboard'; close.setAttribute('aria-label', 'Remove artboard');
+              close.addEventListener('click', () => { routeArtboards = routeArtboards.filter(art => art.id !== spec.id); renderBreakpointMirrors(); });
+              head.append(gear, close);
+              const src = routeSrc(spec.path);
+              if (src) mirror.src = src;
+            }
+            column.append(head, mirror);
+            return column;
+          }
+          function toggleArtboardSettings(id, head) {
+            const open = head.querySelector('.artboard-settings');
+            if (open) { open.remove(); return; }
+            const art = routeArtboards.find(item => item.id === id);
+            if (!art) return;
+            const panel = document.createElement('div');
+            panel.className = 'artboard-settings';
+            const field = (text, control) => { const row = document.createElement('label'); row.append(text, control); panel.append(row); return control; };
+            const width = field('Width', Object.assign(document.createElement('input'), { type: 'number', min: 100, max: 4000, value: art.width }));
+            const height = field('Height', Object.assign(document.createElement('input'), { type: 'number', min: 200, max: 20000, placeholder: 'Fit content', value: art.height || '' }));
+            const scheme = field('Scheme', document.createElement('select'));
+            ['auto', 'light', 'dark'].forEach(name => scheme.append(new Option(name, name)));
+            scheme.value = art.scheme;
+            width.addEventListener('change', () => {
+              const next = Number(width.value);
+              if (Number.isInteger(next) && next >= 100 && next <= 4000) art.width = next; else width.value = art.width;
+              renderBreakpointMirrors();
+            });
+            height.addEventListener('change', () => {
+              const next = height.value === '' ? 0 : Number(height.value);
+              if (next === 0 || (Number.isInteger(next) && next >= 200 && next <= 20000)) art.height = next; else height.value = art.height || '';
+              renderBreakpointMirrors();
+            });
+            scheme.addEventListener('change', () => { art.scheme = scheme.value; renderBreakpointMirrors(); });
+            head.append(panel);
+          }
+          /** Adds a route that list-routes returned as an artboard; a dynamic one asks for its values first. */
+          function addRouteArtboard(templatePath) {
+            const route = knownRoutes.find(item => item.path === templatePath);
+            if (!route) return;
+            if (routeArtboards.length >= MAX_ROUTE_ARTBOARDS) { showToast('error', 'At most ' + MAX_ROUTE_ARTBOARDS + ' page artboards.'); return; }
+            const values = [];
+            for (const param of routeParams(route.path)) {
+              const answer = window.prompt('Value for ' + param.name + ' in ' + route.path + (param.rest ? ' (parts separated by /)' : '') + (param.optional ? ' (may be empty)' : ''), '');
+              if (answer === null) return;
+              values.push(answer);
+            }
+            const path = fillRoute(route.path, values);
+            if (path === null) { showToast('error', 'That value cannot be used in ' + route.path + '.'); return; }
+            if (!routeSrc(path)) { showToast('error', 'Load the app before adding a page.'); return; }
+            routeArtboards.push({ id: ++routeArtboardSeq, template: route.path, path, width: iframeWidth.current, height: 0, scheme: 'auto' });
+            renderBreakpointMirrors();
+          }
           function renderBreakpointMirrors() {
             const host = document.getElementById('breakpoint-mirrors');
             if (!host) return;
-            host.classList.toggle('on', breakpointsOn);
-            // The stage lives in the artboard it is on, so it goes back to the page before a mirror is removed or moved.
-            if (!breakpointsOn) {
-              if (activeArtboard) activateArtboard(homePreview());
-              host.replaceChildren();
-              return;
-            }
-            const items = mirrorItems();
-            // Moving an iframe reloads it. The same widths keep their mirrors where they are.
-            const key = items.map(item => item.name + ':' + item.width).join('|');
-            if (host.dataset.widths === key && host.childElementCount === items.length) return;
-            host.dataset.widths = key;
-            const next = mirrorPageSrc();
+            const specs = artboardSpecs();
+            host.classList.toggle('on', specs.length > 0);
+            const wanted = new Set(specs.map(spec => spec.key));
+            // The stage lives in the artboard it is on, so it goes back to the page before that artboard is removed.
+            if (activeArtboard && !wanted.has(activeArtboard.dataset.key)) activateArtboard(homePreview());
+            // An artboard that stays keeps its place: moving an iframe reloads it, so only removed ones leave and new ones are appended.
+            const existing = new Map();
+            host.querySelectorAll('.breakpoint-column').forEach(column => { if (wanted.has(column.dataset.key)) existing.set(column.dataset.key, column); else column.remove(); });
             const frame = homePreview();
-            if (activeArtboard) activateArtboard(homePreview());
             const height = frame ? (frame.style.height || (frame.offsetHeight >= 100 ? frame.offsetHeight + 'px' : '')) : '';
-            const kept = new Map();
-            host.querySelectorAll('iframe.breakpoint-mirror').forEach(mirror => kept.set(mirror.dataset.width, mirror));
-            host.replaceChildren();
-            items.forEach(item => {
-              const column = document.createElement('div');
-              column.className = 'breakpoint-column';
-              const label = document.createElement('button');
-              label.type = 'button';
-              label.className = 'breakpoint-label';
-              label.textContent = item.name + ' · ' + item.width;
-              label.addEventListener('click', () => swapWithPrimary(item));
-              let mirror = kept.get(String(item.width));
-              if (!mirror) {
-                mirror = document.createElement('iframe');
-                mirror.className = 'breakpoint-mirror';
-                mirror.setAttribute('tabindex', '-1');
-                mirror.addEventListener('load', () => highlightMirrors());
-              }
-              mirror.title = item.name;
-              mirror.dataset.width = String(item.width);
-              mirror.style.width = item.width + 'px';
-              mirror.style.height = height;
-              if (next && mirror.dataset.glideSrc !== next) {
-                mirror.dataset.glideSrc = next;
-                mirror.src = next;
-              }
-              column.append(label, mirror);
-              host.append(column);
+            specs.forEach(spec => {
+              let column = existing.get(spec.key);
+              if (!column) { column = buildArtboard(spec); host.append(column); }
+              applyArtboard(column, spec, height);
             });
             highlightMirrors();
           }
@@ -3955,7 +4054,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const wrapper = document.getElementById('frame-wrapper');
               if (wrapper) wrapper.style.removeProperty('height');
               const host = document.getElementById('breakpoint-mirrors');
-              if (host) host.querySelectorAll('iframe').forEach(mirror => { mirror.style.height = frame.style.height; });
+              if (host) host.querySelectorAll('iframe[data-kind="breakpoint"]').forEach(mirror => { mirror.style.height = frame.style.height; });
               drawRulers();
             }
           }
@@ -5722,6 +5821,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const action = (${artboardMessageAction.toString()})(data, sender === primaryPreview(), stageLocked());
             if (action === 'ignore') return;
             if (action === 'ready') { syncArtboard(sender); return; }
+            if (action === 'size') { setArtboardHeight(sender, data.height); return; }
             if (holdPageMessage(event)) return;
             if (action === 'activate') activateArtboard(sender);
 
@@ -5739,6 +5839,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 }
                 lastBridgeHref = data.href;
               }
+              syncArtboard(sender);
               syncInteractionMode();
               importPageNotes();
               const loadingEl = document.getElementById('canvas-loading');
@@ -5771,10 +5872,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
             if (data.type === 'glide:document-height') {
               const iframe = primaryPreview();
-              if (iframe && Number.isFinite(data.height)) {
-                // Content extent is metadata. The selected viewport controls layout and media queries.
-                iframe.dataset.documentHeight = String(data.height);
-              }
+              // Content extent is metadata. The selected viewport controls layout and media queries; only an artboard set to fit its content follows it.
+              if (iframe) setArtboardHeight(iframe, data.height);
               return;
             }
 
@@ -8480,6 +8579,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           /** Lists the app's file routes in the Pages panel; apps without file routes keep the current page. */
           function renderRoutes(routes) {
             const list = document.getElementById('pages-list');
+            knownRoutes = routes;
             document.getElementById('route-options').replaceChildren(...routes.filter(route => !route.dynamic).map(route => new Option(route.path, route.path)));
             if (!routes.length) return;
             list.replaceChildren(...routes.map(route => {
@@ -8499,7 +8599,16 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 bar.value = next;
                 loadApp(next);
               });
-              return item;
+              // Add the page to the canvas as an artboard of its own.
+              const add = document.createElement('button');
+              add.type = 'button'; add.className = 'page-add'; add.textContent = '+'; add.title = 'Add ' + route.path + ' to the canvas'; add.setAttribute('aria-label', 'Add ' + route.path + ' as an artboard');
+              add.style.cssText = 'flex:none;width:24px;background:transparent;border:none;color:var(--text-secondary);cursor:pointer;font-size:14px;';
+              add.addEventListener('click', () => addRouteArtboard(route.path));
+              const row = document.createElement('div');
+              row.style.cssText = 'display:flex;align-items:center;';
+              item.style.flex = '1';
+              row.append(item, add);
+              return row;
             }));
           }
 
