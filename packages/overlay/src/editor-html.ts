@@ -6076,7 +6076,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             });
           }
           function readPen(d) {
-            const tokens = String(d || '').trim().split(' ');
+            const tokens = String(d || '').trim().split(/\\s+/);
             if (tokens.length < 5 || tokens[0] !== 'M') return null;
             const points = [];
             let i = 1;

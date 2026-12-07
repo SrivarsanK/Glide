@@ -145,4 +145,13 @@ test('the editor offers the shape tools and the page reports the shape fields', 
   expect(glideBridge.toString()).toContain('shapeSides');
   expect(glideBridge.toString()).toContain('data-inner');
   expect(glideBridge.toString()).toContain('pathD');
+
+  const readPenMatch = script.match(/function readPen\(d\) \{[\s\S]*?\n\s{10}\}/);
+  expect(readPenMatch).not.toBeNull();
+  const readPen = new Function(readPenMatch![0] + '\nreturn readPen;')();
+  expect(readPen('M 0 0  L 10\n20\tL 30 40')).toEqual([
+    { x: 0, y: 0 },
+    { x: 10, y: 20 },
+    { x: 30, y: 40 },
+  ]);
 });
