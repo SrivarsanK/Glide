@@ -280,7 +280,77 @@ try {
     assert.equal(await routeFrames.count(), left - 1);
   }
   console.log('PASS: page artboards take their own width, height and colour scheme, dynamic routes ask for a value, and none of it reloads the others');
-  await page.locator('#breakpoint-mirrors .breakpoint-label').first().click();
+  // E1d: an artboard moves by its name, 5 px before it does, in canvas units under zoom; it snaps unless Ctrl or Cmd is held,
+  // and its place is saved once, when the pointer is released. Layout is workspace state: nothing reaches the source.
+  const sourceBeforeLayout = fs.readFileSync(path.join(project, 'App.tsx'), 'utf8');
+  await page.evaluate(() => {
+    window.__layoutWrites = 0;
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) { if (String(key).indexOf('glide_artboards:') === 0) window.__layoutWrites++; return set.call(this, key, value); };
+  });
+  const layoutWrites = () => page.evaluate(() => window.__layoutWrites);
+  const phoneColumn = page.locator('#breakpoint-mirrors .breakpoint-column[data-key="bp:Phone:375"]');
+  const placeOf = locator => locator.evaluate(el => [parseFloat(el.style.left), parseFloat(el.style.top)]);
+  const pageWidth = await page.locator('#app-iframe').evaluate(el => el.offsetWidth);
+  const startPlace = await placeOf(phoneColumn);
+  assert.deepEqual(startPlace, [pageWidth + 60, 0], 'artboards start in a row right of the page');
+  // Bring the artboard into view: earlier checks left the canvas panned elsewhere.
+  const centreOn = locator => locator.evaluate(el => {
+    const box = el.getBoundingClientRect(), view = document.getElementById('canvas-container').getBoundingClientRect();
+    panX += view.left + view.width / 2 - (box.left + box.width / 2);
+    panY += view.top + view.height / 2 - (box.top + box.height / 2);
+    applyTransform();
+  });
+  const zoomBeforeLayout = await page.evaluate(() => zoomLevel);
+  await page.evaluate(() => zoomCanvasTo(0.5));
+  await centreOn(phoneColumn);
+  const zoom = await page.evaluate(() => zoomLevel);
+  assert.equal(zoom, 0.5);
+  const grabName = async () => { const box = await phoneColumn.locator('.breakpoint-label').first().boundingBox(); return { x: box.x + 8, y: box.y + box.height / 2 }; };
+  const widthBeforeDrag = await page.locator('#app-iframe').evaluate(el => el.style.width);
+  let grab = await grabName();
+  await page.keyboard.down('Control');
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.down();
+  await page.mouse.move(grab.x + 3, grab.y);
+  assert.deepEqual(await placeOf(phoneColumn), startPlace, 'a move inside the dead zone is not a drag');
+  await page.mouse.move(grab.x + 3, grab.y + 200 * zoom, { steps: 6 });
+  assert.equal(await layoutWrites(), 0, 'nothing is saved while the artboard is moving');
+  await page.mouse.up();
+  await page.keyboard.up('Control');
+  const draggedPlace = await placeOf(phoneColumn);
+  assert.ok(Math.abs(draggedPlace[0] - (startPlace[0] + 3 / zoom)) <= 1 && Math.abs(draggedPlace[1] - 200) <= 1, `moved by the pointer under zoom: ${draggedPlace}`);
+  assert.equal(await layoutWrites(), 1, 'one save when the pointer is released');
+  assert.equal(await page.locator('#app-iframe').evaluate(el => el.style.width), widthBeforeDrag, 'a drag that ends on the name is not a click on it');
+  // Without Ctrl, a left edge 6 units from the page's right edge snaps onto it, with a guide while the pointer is down.
+  grab = await grabName();
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.down();
+  await page.mouse.move(grab.x + (pageWidth + 6 - draggedPlace[0]) * zoom, grab.y, { steps: 6 });
+  assert.ok(await page.locator('#breakpoint-mirrors .artboard-guide').count() >= 1, 'a snap shows its guide');
+  await page.mouse.up();
+  const snappedPlace = await placeOf(phoneColumn);
+  assert.deepEqual(snappedPlace, [pageWidth, draggedPlace[1]], 'the artboard snapped to the page edge');
+  assert.equal(await page.locator('#breakpoint-mirrors .artboard-guide').count(), 0);
+  assert.equal(await layoutWrites(), 2);
+  await page.evaluate(value => zoomCanvasTo(value), zoomBeforeLayout);
+  // A page artboard and every place come back after a reload, for this project only.
+  await addPage(0);
+  await routeFrames.first().waitFor();
+  const layoutKey = await page.evaluate(() => Object.keys(localStorage).find(key => key.indexOf('glide_artboards:') === 0));
+  assert.match(layoutKey, /^glide_artboards:[a-f0-9]{16}$/, 'the layout is kept per project, under a hash');
+  await page.reload();
+  await frame.getByRole('button', { name: 'Consumer button' }).waitFor();
+  await page.locator('#btn-breakpoints').click();
+  await phoneColumn.waitFor();
+  await page.waitForFunction(() => { const el = document.querySelector('#breakpoint-mirrors iframe[data-kind="route"]'); return el && el.src; });
+  assert.deepEqual(await placeOf(phoneColumn), snappedPlace, 'a moved artboard is where it was left after a reload');
+  assert.ok(new URL(await routeFrames.first().evaluate(el => el.src)).pathname.endsWith('/about'), 'a page artboard comes back after a reload');
+  assert.equal(fs.readFileSync(path.join(project, 'App.tsx'), 'utf8'), sourceBeforeLayout, 'layout never reaches the source');
+  await page.locator('#breakpoint-mirrors button[aria-label="Remove artboard"]').click();
+  await page.evaluate(key => localStorage.removeItem(key), layoutKey);
+  console.log('PASS: artboards drag by their name with a dead zone, zoom and Ctrl-to-free; they snap with a guide; one save on release; layout survives a reload and stays out of source');
+  await phoneColumn.locator('.breakpoint-label').first().click();
   assert.equal(await page.locator('#app-iframe').evaluate(el => parseFloat(el.style.width)), 375);
   assert.equal(await page.locator('#edit-breakpoint').inputValue(), '', 'A preset width suggests Base when it is under every named breakpoint');
   await page.evaluate(() => setIframeWidth(1440));
