@@ -3795,6 +3795,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   return;
                 }
                 const firstDigest = message.type === 'tree' && message.digest && message.requestedFile && !getFileDigest(message.requestedFile);
+                const digestChanged = message.type === 'tree' && message.digest && (
+                  (message.file && getFileDigest(message.file) !== message.digest)
+                  || (message.requestedFile && getFileDigest(message.requestedFile) !== message.digest)
+                );
                 if (message.file && message.digest) setFileDigest(message.file, message.digest);
                 if (message.type === 'tree' && message.file) {
                   sourceFileAliases.set(normalizePathSlash(message.file), normalizePathSlash(message.file));
@@ -3814,7 +3818,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 // The first selection in a file asks for its props before the file's digest arrives; ask again.
                 if (firstDigest && selectedElement) {
                   sourceProps.request();
-                  if (typeof refreshCodePanel === 'function') refreshCodePanel();
+                }
+                if ((firstDigest || digestChanged) && selectedElement && typeof refreshCodePanel === 'function') {
+                  refreshCodePanel();
                 }
                 if (message.type === 'tree') {
                   lastRequestedTreeFile = null;

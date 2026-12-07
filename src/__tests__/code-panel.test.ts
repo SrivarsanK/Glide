@@ -108,6 +108,15 @@ describe('E6 code panel core helpers', () => {
     expect(cssLines[1].some(t => t.type === 'number' && t.text === '#0ea5e9')).toBe(true);
     expect(cssLines[2].some(t => t.type === 'number' && t.text === '16px')).toBe(true);
     expect(CODE_PANEL_MAX_BYTES).toBe(512 * 1024);
+
+    // Multi-line template literals stay highlighted as strings across lines without flipping trailing code.
+    const tpl = 'const msg = `hello\nreturn world`;\nconst x = 1;';
+    const tplLines = highlighter.tokenizeLines(tpl, 'tsx');
+    expect(tplLines[1]).toEqual([
+      { type: 'string', text: 'return world`' },
+      { type: 'punctuation', text: ';' },
+    ]);
+    expect(tplLines[2].some(t => t.type === 'keyword' && t.text === 'const')).toBe(true);
   });
 });
 

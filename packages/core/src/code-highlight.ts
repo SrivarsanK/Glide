@@ -79,6 +79,7 @@ export function createCodeHighlighter() {
 
     let inBlockComment = false;
     let inHtmlComment = false;
+    let inTemplateString = false;
     let inTag = false;
     let tagBraceDepth = 0;
 
@@ -112,6 +113,25 @@ export function createCodeHighlighter() {
             i = end + 3;
             inHtmlComment = false;
           }
+          continue;
+        }
+
+        if (inTemplateString) {
+          let j = i;
+          while (j < n) {
+            if (line[j] === '\\' && j + 1 < n) {
+              j += 2;
+              continue;
+            }
+            if (line[j] === BACKTICK) {
+              j++;
+              inTemplateString = false;
+              break;
+            }
+            j++;
+          }
+          pushToken(tokens, 'string', line.slice(i, j));
+          i = j;
           continue;
         }
 
@@ -151,10 +171,11 @@ export function createCodeHighlighter() {
           continue;
         }
 
-        // Quoted strings (and single-line template strings)
+        // Quoted strings and single/multi-line template strings
         if (ch === '"' || ch === "'" || (hasJs && ch === BACKTICK)) {
           const quote = ch;
           let j = i + 1;
+          let closed = false;
           while (j < n) {
             if (line[j] === '\\' && j + 1 < n) {
               j += 2;
@@ -162,10 +183,12 @@ export function createCodeHighlighter() {
             }
             if (line[j] === quote) {
               j++;
+              closed = true;
               break;
             }
             j++;
           }
+          if (quote === BACKTICK && !closed) inTemplateString = true;
           pushToken(tokens, 'string', line.slice(i, j));
           i = j;
           continue;
