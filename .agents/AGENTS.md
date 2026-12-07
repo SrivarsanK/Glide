@@ -133,7 +133,7 @@ Never output all changes in one block and leave sequencing to the user.
 
 Whenever requested to publish or release a new version (`X.Y.Z`):
 1. **Auto-Bump Version**: Increment the patch version in `package.json` and `package-lock.json` via `npm version <patch|minor|major> --no-git-tag-version` (default `patch`, or `minor`/`major` if specified). `README.md` uses a dynamic shields.io npm badge, so only update static version references if present.
-2. **Verify Release**: Execute `npm run verify:release` (`build`, `typecheck`, `test`, `test:artifact`, `test:consumer`, `test:hosted`) and confirm all checks pass.
+2. **Verify Release**: Execute `npm run verify:release` (`build`, `typecheck`, `test`, `test:artifact`, `test:consumer`, `test:hosted`, `test:freeze`) and confirm all checks pass.
 3. **Commit, Tag & Push**: Commit the version bump with `chore: bump version to X.Y.Z`, create git tag (`git tag vX.Y.Z`), and push `main` & tags to GitHub (`git push origin main --tags`).
 4. **Create GitHub Release & Auto-Publish (npm + GitHub Packages)**:
    - Create the GitHub Release via `gh release create vX.Y.Z` (bypass invalid `GITHUB_TOKEN` env var on Windows using `$env:GITHUB_TOKEN=""` so keyring auth is used).

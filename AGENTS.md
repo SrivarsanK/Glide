@@ -17,7 +17,8 @@ Run these from the repository root. Build before `npm run typecheck`: workspace 
 | `npm run build && npm run test:artifact` | After a change to `packages/overlay/src/editor-html.ts` or `packages/core/src/frame-queries.ts`. |
 | `npm run test:consumer` | Packaged CLI and editor, in Chromium. |
 | `npm run test:hosted` | Editor hosted by Vite, in Chromium. |
-| `npm run verify:release` | Before a release. Build, typecheck, tests, artifact, consumer, and hosted. |
+| `npm run test:freeze` | Design mode holds a settled page still, in Chromium. |
+| `npm run verify:release` | Before a release. Build, typecheck, tests, artifact, consumer, hosted, and freeze. |
 | `npm run knip` | Unused files, exports, and dependencies. CI runs this after the build. |
 
 A hand check uses a local app that is not part of this repository. Rebuild Glide first. An installed `glide-test-apps` package can be an older build. The commands above are the checks that live here.

@@ -47,4 +47,4 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Browser acceptance checks
-        run: npm run test:consumer && npm run test:hosted
+        run: npm run test:consumer && npm run test:hosted && npm run test:freeze

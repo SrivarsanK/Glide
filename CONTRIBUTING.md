@@ -71,6 +71,7 @@ React editing goes through the AST writer. `packages/overlay/src/editor-html.ts`
 | `npm run test:artifact` | Check the built editor script and mutation transport |
 | `npm run test:consumer` | Install the packed tarball in isolation and exercise the CLI and editor in Chromium |
 | `npm run test:hosted` | Exercise the editor hosted by Vite, and cross-origin isolation, in Chromium |
+| `npm run test:freeze` | Check that Design mode holds a settled page still, with entrance content visible, in Chromium |
 | `npm run verify:release` | Build, then run every release check above |
 
 Before the browser checks, install Chromium with `npx playwright install chromium` (Linux CI adds `--with-deps`). The consumer check needs access to npm to install the packed tarball's dependencies.
