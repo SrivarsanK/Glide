@@ -44,14 +44,14 @@ Use npm for this repository, and commit `package-lock.json` with any dependency 
 
 | Location | Responsibility |
 | --- | --- |
-| `packages/core/src/` | Shared types, config, source discovery, tree building, tokens |
-| `packages/ast-writer/src/` | JSX/TSX source edits and formatting preservation |
+| `packages/core/src/` | Shared types, config, source discovery, tree, routes, Tailwind/theme tokens, CSS animations, shapes, clipboard, MCP tool schemas, page bridge and static freeze |
+| `packages/ast-writer/src/` | JSX/TSX source edits, class expressions, edit scopes and formatting preservation |
 | `packages/adapters/{vue,svelte,astro}/src/` | Template edits; the Astro adapter also edits HTML files |
-| `packages/overlay/src/` | Editor page, browser modules, canvas, selection and snapping |
-| `packages/server/src/` | HTTP and WebSocket endpoints, transactions, history, file access |
-| `packages/vite-plugin/src/` | Source stamping, the browser bridge, and the editor at `/__glide/` |
+| `packages/overlay/src/` | Editor page, artboards, Live Preview panel, Layers, Assets board, Design/Code tabs, selection and snapping |
+| `packages/server/src/` | HTTP and WebSocket endpoints, transactions, multi-file history, asset serving/upload, Git branch publish, React source-map resolution and MCP endpoint |
+| `packages/vite-plugin/src/` | Source stamping, bridge injection and the hosted editor at `/__glide/` |
 | `packages/babel-plugin/src/` | JSX source-location stamping |
-| `packages/cli/src/` | The `glide` command and skill installation |
+| `packages/cli/src/` | The `glide` command, skill installer (`install-skills`) and stdio MCP bridge (`mcp`) |
 | `src/index.ts` | Public library exports |
 | `src/__tests__/` | All Vitest suites and their helpers |
 | `scripts/` | Build, typecheck and packaged-product acceptance checks |
@@ -107,6 +107,6 @@ The figures in the README and in this guide live in [`.github/assets/docs/`](.gi
 
 `.github/workflows/publish.yml` runs when a GitHub Release is published or when the workflow is started by hand. A tag push alone does not start it. The workflow gates both registry publish jobs on `npm run verify:release`.
 
-`publish-npm` uses `NPM_TOKEN` and publishes with provenance. `publish-github` uses the repository `GITHUB_TOKEN`; the repository `.npmrc` pins the `@srivarsank` scope to npmjs, so it passes `--@srivarsank:registry` rather than `--registry`. To finish a release whose GitHub Packages job failed, start the workflow by hand: the npm job skips a version npm already has. CI on every pull request builds, checks the types of all workspaces, runs the source tests, checks the bundled editor, and runs the consumer and hosted browser checks.
+`publish-npm` uses `NPM_TOKEN` and publishes with provenance. `publish-github` uses the repository `GITHUB_TOKEN`; the repository `.npmrc` pins the `@srivarsank` scope to npmjs, so it passes `--@srivarsank:registry` rather than `--registry`. To finish a release whose GitHub Packages job failed, start the workflow by hand: the npm job skips a version npm already has. CI on every pull request builds, checks unused code (`npm run knip`), typechecks all workspaces, runs the Vitest suite, verifies the bundled editor artifact, and runs the consumer, hosted and freeze Chromium checks.
 
 The manual publishing scripts (`publish:npm`, `publish:gpr`, `publish:all` and `release`) publish the existing build output and do not check it. Run `npm run verify:release` first.

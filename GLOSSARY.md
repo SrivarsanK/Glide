@@ -68,6 +68,24 @@ The Vite plugin serves the editor at `/__glide/` on the dev server. The socket i
 **branch mode**
 Visual edits go to a git branch Glide creates, then Finalize commits them. The dialog is `#branching-modal`.
 
+**branch publish** (`git-branch-publish`)
+Pushing the active branch-mode branch and optionally opening a GitHub pull request (`gh pr create`) from `#branching-modal`.
+
+**animation layer**
+CSS keyframe animations authored from the Animation panel (`enter`, `in-view` via `@supports (animation-timeline: view())`, and `loop`) into Tailwind v4 `@theme`, Tailwind v3 `tailwind.config`, or plain CSS, always gated by `prefers-reduced-motion` and written/undone atomically across the stylesheet and component file. Elements driven by JS libraries (Framer Motion, GSAP, AOS, Svelte transitions, Vue `v-motion`) are kept read-only.
+
+**asset board**
+The project media browser (`Ctrl Alt A`) scanning `public/`, `static/` and `src/assets/` for images, icons, video and fonts, with Used-In tracking, sandboxed previews, uploads and click/drag insertion into artboards.
+
+**code panel**
+The read-only **Code** inspector tab (`Ctrl Alt C`) beside **Design**, displaying syntax-highlighted source scrolled to the selected element's exact line span with Copy and Open in editor.
+
+**theme tokens**
+Project color, spacing, radius and font definitions read from and written back to Tailwind v4 `@theme`, Tailwind v3 config, or shadcn/CSS custom property stylesheets (`packages/core/src/tailwind-theme.ts`, `theme-writer.ts`).
+
+**agent request**
+A user note pinned to a canvas element for an AI coding agent to pick up via `get_requests` and close via `resolve_request` with a one-line status note. If the element is deleted before resolution, the request is flagged `detached`.
+
 **registry**
 `glide-components.json` at the project root. Glide indexes components into it so an agent can find one by name.
 
@@ -79,6 +97,9 @@ The skills shipped in `skills/`: `glide`, `glide-component-segregator`, and `gli
 
 **agent badge**
 The `#agent-badge` line the editor shows while an agent calls a Glide tool. It names the tool and the element, then hides after 15 seconds. `showAgentActivity` draws it.
+
+**owner-stack resolution** (`UNMAPPED_SOURCE`)
+Plugin-free source lookup used on React dev servers such as Next.js. The bridge reads React's owner stack and `packages/server/src/source-map-resolve.ts` traces it through the dev server's source map, verifying the resolved position is the element's opening `<` before writing. Component call sites (`<Card>`) and stale maps are refused with `UNMAPPED_SOURCE`.
 
 **refusal**
 `CODE: message`, and the file is left unchanged. The edit was not applied.

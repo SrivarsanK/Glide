@@ -14,7 +14,7 @@ Run these from the repository root. Build before `npm run typecheck`: workspace 
 | --- | --- |
 | `npm test` | Every change. Vitest only loads `src/__tests__/**/*.test.ts`. |
 | `npm run typecheck` | Every change, after a build. |
-| `npm run build && npm run test:artifact` | After a change to `packages/overlay/src/editor-html.ts` or `packages/core/src/frame-queries.ts`. |
+| `npm run build && npm run test:artifact` | After a change to `packages/overlay/src/editor-html.ts` or any injected bridge script (`packages/core/src/bridge-script.ts`, `frame-queries.ts`, `static-freeze.ts`). |
 | `npm run test:consumer` | Packaged CLI and editor, in Chromium. |
 | `npm run test:hosted` | Editor hosted by Vite, in Chromium. |
 | `npm run test:freeze` | Design mode holds a settled page still, in Chromium. |
@@ -27,14 +27,14 @@ A hand check uses a local app that is not part of this repository. Rebuild Glide
 
 | Location | Responsibility |
 | --- | --- |
-| `packages/core` | Shared types, config, discovery, tree, tokens, the page bridge |
-| `packages/ast-writer` | JSX and TSX edits |
+| `packages/core` | Shared types, config, discovery, tree, routes, theme/tokens, CSS animations, shapes, clipboard, MCP tool schemas, page bridge and static freeze |
+| `packages/ast-writer` | JSX and TSX edits, class expressions, and edit scopes |
 | `packages/adapters/{vue,svelte,astro}` | Template edits. The Astro adapter also edits HTML |
-| `packages/overlay` | The editor page |
-| `packages/server` | HTTP, WebSocket, transactions, history |
-| `packages/vite-plugin` | Stamping, the bridge, and the editor at `/__glide/` |
+| `packages/overlay` | The editor page: artboards, Live Preview, Layers, Assets board, Design/Code tabs |
+| `packages/server` | HTTP, WebSocket, transactions, multi-file history, assets, Git publish, source-map resolution, MCP |
+| `packages/vite-plugin` | Stamping, bridge injection, and the hosted editor at `/__glide/` |
 | `packages/babel-plugin` | JSX source-location stamping |
-| `packages/cli` | The `glide` command and skill installation |
+| `packages/cli` | The `glide` command, `install-skills`, and `mcp` stdio bridge |
 | `src/index.ts` | Public exports |
 | `src/__tests__/` | Every Vitest suite |
 | `scripts/` | Build, typecheck, and acceptance checks |
@@ -42,7 +42,7 @@ A hand check uses a local app that is not part of this repository. Rebuild Glide
 
 ## Ground rules
 
-- The source file is the only record. Store no design or interaction data anywhere else. A feature reads itself back from the source.
+- The source file is the only record. Store no design or interaction data anywhere else. A feature reads itself back from the source. Workspace-only editor UI state (artboard positions/settings, Layers lock/hide flags, Live Preview width) stays strictly in per-project editor `localStorage` and never writes to source.
 - One writer. JSX goes through `transformJSXBatch` in `packages/ast-writer` (`mutateClass`, `mutateStyle`, or `mutateStructure`). Vue, Svelte, Astro, and HTML go through `transformTemplateBatch`. Inserts and edits of one kind produce the same code.
 - Refuse what cannot be done exactly. Throw `CODE: message` (`UNSUPPORTED_OPERATION`, `INVALID_OPERATION`, `STALE_NODE`, and the rest) and leave the file unchanged.
 - Static source only. Dynamic expressions and spreads are refused.
@@ -63,7 +63,7 @@ A hand check uses a local app that is not part of this repository. Rebuild Glide
 ## Gotchas
 
 - `packages/overlay/src/editor-html.ts` builds the editor as one template literal. The inline script cannot contain a raw backtick or `${`. Put testable helpers in a small module and inject them with `${fn.toString()}` (see `createMutationScope`).
-- `packages/core/src/frame-queries.ts` is injected as source text into the editor and the page bridge. It stays self-contained: no imports and no outside references.
+- `packages/core/src/bridge-script.ts`, `packages/core/src/frame-queries.ts`, `packages/core/src/static-freeze.ts`, and `packages/core/src/window-messages.ts` are injected as source text by `buildBridgeScript` (`packages/core/src/bridge.ts`). Each function serialized this way must stay self-contained: no imports and no references to outer module declarations.
 - Write files with LF line endings.
 - `defaultTailwindTheme()` has `version: null`, and its palette shade values are empty strings. Auto then writes inline styles. A test that expects Tailwind passes a versioned theme (see the "project format" test in `src/__tests__/transaction-structures.test.ts`).
 - Recast wraps new style objects across lines. Assert with a regex or by element order, not an exact string.

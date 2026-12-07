@@ -12,6 +12,7 @@
   <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache%202.0-273042?style=for-the-badge&labelColor=161b26"></a>
   <br>
   <a href="#quick-start"><img alt="Supports React" src="https://img.shields.io/badge/React-161b26?style=for-the-badge&logo=react&logoColor=eef1f5"></a>
+  <a href="#nextjs-and-other-dev-servers"><img alt="Supports Next.js" src="https://img.shields.io/badge/Next.js-161b26?style=for-the-badge&logo=nextdotjs&logoColor=eef1f5"></a>
   <a href="#quick-start"><img alt="Supports Vue" src="https://img.shields.io/badge/Vue-161b26?style=for-the-badge&logo=vuedotjs&logoColor=eef1f5"></a>
   <a href="#quick-start"><img alt="Supports Svelte" src="https://img.shields.io/badge/Svelte-161b26?style=for-the-badge&logo=svelte&logoColor=eef1f5"></a>
   <a href="#quick-start"><img alt="Supports Astro" src="https://img.shields.io/badge/Astro-161b26?style=for-the-badge&logo=astro&logoColor=eef1f5"></a>
@@ -27,9 +28,11 @@
   &nbsp;·&nbsp;
   <a href="#how-it-works"><b>How it works</b></a>
   &nbsp;·&nbsp;
+  <a href="#features"><b>Workspace</b></a>
+  &nbsp;·&nbsp;
   <a href="#edits-you-can-review"><b>Safe edits</b></a>
   &nbsp;·&nbsp;
-  <a href="#ai-agent-skills"><b>Agent skills</b></a>
+  <a href="#mcp-server"><b>MCP &amp; Skills</b></a>
   &nbsp;·&nbsp;
   <a href="https://www.glidesrc.com/contact"><b>Contact &amp; Contribute</b></a>
 </p>
@@ -49,7 +52,7 @@ There is no design file to keep in sync and no export step. Your source files ar
 
 ## Quick start
 
-Glide works with Vite projects and needs Node.js 22.22 or later.
+Glide works with Vite projects (React, Vue, Svelte, Astro and plain HTML) and [Next.js dev servers](#nextjs-and-other-dev-servers). It needs Node.js 22.22 or later.
 
 **1. Install it as a dev dependency.**
 
@@ -214,14 +217,14 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
   <img src=".github/assets/docs/write-path.svg" alt="The write path. A transaction must come from a trusted request, find its source unchanged, and be an edit Glide can make exactly. If any check fails, the edit is refused with a code such as STALE_DIGEST and the file is left as it was. If all pass, Glide writes every file through a temp file and a rename." width="100%">
 </p>
 
-- **Exact targeting.** Each element is found by its file, line and column. JSX elements also carry a content hash, so an edit to an element that changed since you selected it is refused (`STALE_NODE`).
+- **Exact targeting.** Each element is found by its file, line and column. JSX elements also carry a content hash, so an edit to an element that changed since you selected it is refused (`STALE_NODE`). In Next.js dev servers without the Vite plugin, React owner-stack locations are traced through dev source maps and verified against the opening tag before writing (`UNMAPPED_SOURCE`).
 - **Stale-file checks.** Each transaction carries a SHA-256 digest of every file it touches. If a file changed since you selected the element, the edit is refused (`STALE_DIGEST`).
-- **All or nothing.** A transaction writes all of its files or none of them, each through a temp file and a rename.
+- **All or nothing.** A transaction writes all of its files or none of them, each through a temp file and a rename. Multi-file edits—such as writing a CSS `@keyframes` rule alongside a component class—are committed and undone together.
 - **Class expressions.** In JSX, Glide edits classes inside `cn(...)`, `clsx(...)`, `cva(...)` and template literals. It refuses an edit that a condition or a shared definition would override.
 - **Edit scopes.** For an element inside a component, you choose where a class goes: the component definition, one usage, or one `cva` variant.
 - **Instant or staged.** Write each edit as you make it, or stage many edits, preview them, and apply them in one transaction.
 - **Layout-safe drag and resize.** Results are written as layout styles. Elements in normal flow get `position: relative`, so flex and grid layout keeps working.
-- **Local only.** The server listens on `127.0.0.1`, checks the `Host` and `Origin` of each request, and accepts a socket only after a session token handshake.
+- **Local only.** The server listens on `127.0.0.1`, checks the `Host` and `Origin` of each request, and accepts a socket only after a session token handshake. Artboards stay anchored to the page's origin, and Live Preview never sends edits or selection to the editor.
 
 ## Features
 
@@ -230,6 +233,12 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
   <br>
   <sub>Open the image for full size. The keyboard shortcuts are listed below the feature table.</sub>
 </p>
+
+### How the workspace works
+
+- **Frozen artboards, separate Live Preview.** In Design mode, every artboard settles to its resting look: finite entrance animations finish visible (`opacity: 1`) while loops, scroll-driven effects, media and repeating timers pause, and Vite HMR stays live. When you want to test real motion, parallax or click flows, open the **Live Preview** side panel or pop-out window—it runs your app unfrozen, follows the active artboard's route, reloads after writes, and replays animations on demand.
+- **Multi-artboard routes and breakpoints.** Add route artboards or responsive breakpoint mirrors side by side, each with its own width, height (fixed or fit-content) and color scheme. Drag artboards by their title bar with both-axis snapping; canvas layout and Layers lock/hide flags live only in per-project editor `localStorage` and never touch your source.
+- **Design and Code, Assets, Animations and Theme tokens.** Switch between the **Design** and read-only **Code** inspector tabs (`Ctrl Alt C`) to view the exact source span of the selected element. Browse, upload and drag project media from the **Asset board** (`Ctrl Alt A`). Author enter, in-view (`@supports (animation-timeline: view())`) and loop CSS keyframe animations with `prefers-reduced-motion` support (JS-driven animations are detected and kept read-only), tweak shadows/blurs/strokes, edit Tailwind v3/v4 and CSS-variable theme tokens, draw inline SVG shapes or Pen paths, copy/paste through the system clipboard (JSX), and commit, push or open a pull request from Branch mode.
 
 <table>
 <tr>
@@ -324,13 +333,49 @@ Glide never installs skills by itself. When they are missing, the `glide` comman
 
 ### MCP server
 
-Glide also includes a local stdio MCP server (`npx -y @srivarsank/glide mcp`) with 18 tools so coding agents can read the active canvas selection, capture resting-state screenshots (`capture_screenshot`), inspect computed layout (`inspect_element`), work through element-pinned user requests (`get_requests`, `resolve_request`), and apply edits through the same transaction server and undo stack (`update_styles`, `set_text`, `set_attribute`, `retag`, `insert_markup`, `duplicate_element`, `move_element`, `extract_component`, `delete_element`).
+Glide includes a local stdio MCP server (`npx -y @srivarsank/glide mcp`) with 18 tools so coding agents can read the active canvas selection, take resting-state screenshots, inspect computed layout, resolve element-pinned user requests, and apply edits through the same transaction server and undo stack.
 
-Register it for Claude Code, Cursor, and VS Code from your project root:
+Register it for Claude Code (`.mcp.json`), Cursor (`.cursor/mcp.json`), and VS Code (`.vscode/mcp.json`) from your project root:
 
 ```bash
 npx @srivarsank/glide mcp install --agent all
 ```
+
+For Codex CLI:
+
+```bash
+codex mcp add glide -- npx -y @srivarsank/glide mcp
+```
+
+Other MCP clients can run `npx -y @srivarsank/glide mcp` directly as a stdio server. While Glide is not running, the bridge still answers `initialize` and `tools/list` so agents can start up cleanly.
+
+<details>
+<summary><b>All 18 MCP tools</b></summary>
+
+<br>
+
+| Tool | Purpose |
+|---|---|
+| `get_project_info` | Framework, Tailwind version, entry file and discovered routes |
+| `get_guide` | Conventions that keep source editable from the Glide canvas |
+| `get_selection` | Currently selected canvas elements with source references and computed styles |
+| `capture_screenshot` | PNG of one element or the visible viewport (long side capped at 1568 px) |
+| `inspect_element` | Tag, classes, page box, computed styles and child count of one element |
+| `get_requests` | Open user requests pinned to canvas elements (including `detached` flags) |
+| `resolve_request` | Mark a pinned request done with a one-line note shown on its pin |
+| `get_tree` | Element tree of one source file with source references |
+| `get_source` | Exact source (or up to 20-line template excerpt) and SHA-256 file digest |
+| `update_styles` | Write Tailwind classes or inline styles for camelCase CSS properties, with optional `breakpoint` and `state` |
+| `set_text` | Replace the literal text of an element |
+| `set_attribute` | Add, change or remove an allowlisted HTML attribute (`href`, `target`, `rel`, `id`, `popover*`, `aria-*`, etc.) |
+| `retag` | Change an HTML tag name and optionally set attributes in the same edit |
+| `insert_markup` | Insert static JSX markup inside an element, before/after a sibling or last |
+| `duplicate_element` | Duplicate an element right after itself |
+| `move_element` | Move an element into a parent in the same file, before/after a sibling or last |
+| `extract_component` | Extract an element into a new PascalCase component function in the same file |
+| `delete_element` | Delete an element and its children from source |
+
+</details>
 
 <details>
 <summary><b>The component registry, <code>glide-components.json</code></b></summary>
@@ -377,13 +422,14 @@ glide-components.json
 
 Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setting up a checkout, the package map, the checks to run and how to open a pull request.
 
-- The [documentation index](docs/README.md) links to the installation guide, bundled skills, and test suite docs.
-- [`skills/glide/references/`](skills/glide/references/) describes the architecture, the WebSocket protocol, and the write-back rules for each file type.
+- The [documentation index](docs/README.md) links to the [installation guide](docs/INSTALL.md), [glossary](GLOSSARY.md), [changelog](CHANGELOG.md), bundled skills, and [test suite guide](src/__tests__/README.md).
+- [AGENTS.md](AGENTS.md) lists repository commands, package boundaries, ground rules and gotchas for contributors and coding agents.
+- [`skills/glide/references/`](skills/glide/references/) documents the architecture, the WebSocket protocol, Tailwind token rewriting and write-back rules for each file type.
 - Report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-[Apache License 2.0](LICENSE)
+[Apache License 2.0](LICENSE). Adapted third-party code is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Star history
 

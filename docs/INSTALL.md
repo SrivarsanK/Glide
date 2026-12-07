@@ -136,13 +136,19 @@ Install the three bundled coding-agent skills (`glide`, `glide-component-segrega
 npx @srivarsank/glide install-skills --agent all
 ```
 
-Register Glide's 18-tool stdio MCP server for Claude Code, Cursor, and VS Code:
+Register Glide's 18-tool stdio MCP server for Claude Code (`.mcp.json`), Cursor (`.cursor/mcp.json`), and VS Code (`.vscode/mcp.json`):
 
 ```bash
 npx @srivarsank/glide mcp install --agent all
 ```
 
-Or run the MCP bridge directly:
+For Codex CLI:
+
+```bash
+codex mcp add glide -- npx -y @srivarsank/glide mcp
+```
+
+Or run the MCP bridge directly in any stdio-compatible client:
 
 ```bash
 npx -y @srivarsank/glide mcp
