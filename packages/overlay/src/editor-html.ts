@@ -2689,7 +2689,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             highlightMirrors();
             drawRulers();
             if (typeof expandedArtboards !== 'undefined') {
-              expandedArtboards.add(frame === homePreview() ? 'home' : ((frame.dataset && frame.dataset.key) || 'home'));
+              const activatedKey = frame === homePreview() ? 'home' : ((frame.dataset && frame.dataset.key) || 'home');
+              expandedArtboards.add(activatedKey);
+              if (frame !== homePreview() && typeof requestArtboardTree === 'function' && typeof artboardTrees !== 'undefined' && !(artboardTrees.get(activatedKey) || []).length) {
+                requestArtboardTree(frame);
+              }
             }
             if (typeof renderLayersTree === 'function' && typeof layerTree !== 'undefined' && layerTree !== null) {
               renderLayersTree(layerTree);
@@ -6005,7 +6009,13 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (typeof requestArtboardTree === 'function') requestArtboardTree(sender);
               return;
             }
-            if (action === 'size') { setArtboardHeight(sender, data.height); return; }
+            if (action === 'size') {
+              setArtboardHeight(sender, data.height);
+              if (typeof requestArtboardTree === 'function' && typeof artboardTrees !== 'undefined' && !(artboardTrees.get(artboardKeyForFrame(sender)) || []).length) {
+                requestArtboardTree(sender);
+              }
+              return;
+            }
             if (holdPageMessage(event)) return;
             if (action === 'activate') activateArtboard(sender);
 
@@ -6024,6 +6034,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 lastBridgeHref = data.href;
               }
               syncArtboard(sender);
+              if (typeof sender !== 'undefined' && sender && sender !== homePreview() && typeof requestArtboardTree === 'function') requestArtboardTree(sender);
               syncInteractionMode();
               importPageNotes();
               const loadingEl = document.getElementById('canvas-loading');
@@ -6158,20 +6169,36 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (loadingEl) loadingEl.style.display = 'none';
 
               if (!data.tree || !Array.isArray(data.tree)) return;
-              // Only adopt DOM tree if layerTree is currently empty
-              if (!layerTree || layerTree.length === 0) {
-                layerTree = data.tree;
-                if (expandedNodeIds.size === 0 && layerTree.length > 0) {
-                  function expandAllCST(nodes) {
-                    if (!nodes || !Array.isArray(nodes)) return;
-                    nodes.forEach(function(n) {
-                      expandedNodeIds.add(n.id);
-                      if (n.children && n.children.length > 0) expandAllCST(n.children);
+              if (typeof sender !== 'undefined' && sender && sender !== homePreview() && typeof artboardTrees !== 'undefined' && typeof artboardKeyForFrame === 'function') {
+                const senderKey = artboardKeyForFrame(sender);
+                if (data.tree.length > 0) {
+                  artboardTrees.set(senderKey, data.tree);
+                  const expandMirror = list => {
+                    (list || []).forEach(n => {
+                      expandedNodeIds.add(senderKey + ':' + n.id);
+                      if (n.children && n.children.length) expandMirror(n.children);
                     });
-                  }
-                  expandAllCST(layerTree);
+                  };
+                  expandMirror(data.tree);
+                  renderLayersTree(layerTree);
                 }
-                renderLayersTree(layerTree);
+              } else {
+                if (data.tree.length > 0 && typeof artboardTrees !== 'undefined') artboardTrees.set('home', data.tree);
+                // Only adopt DOM tree if layerTree is currently empty
+                if (!layerTree || layerTree.length === 0) {
+                  layerTree = data.tree;
+                  if (expandedNodeIds.size === 0 && layerTree.length > 0) {
+                    function expandAllCST(nodes) {
+                      if (!nodes || !Array.isArray(nodes)) return;
+                      nodes.forEach(function(n) {
+                        expandedNodeIds.add(n.id);
+                        if (n.children && n.children.length > 0) expandAllCST(n.children);
+                      });
+                    }
+                    expandAllCST(layerTree);
+                  }
+                  renderLayersTree(layerTree);
+                }
               }
               drawRulers();
               // Sync iframe with current snap settings
@@ -6609,11 +6636,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           function requestArtboardTree(frame) {
             if (!frame || !frame.contentWindow) return;
+            try {
+              if (frame.contentDocument && frame.contentDocument.URL === 'about:blank' && frame.getAttribute('src')) return;
+            } catch (_) {}
             const key = artboardKeyForFrame(frame);
             frameAskTo(frame, 'dom-tree').then(nodes => {
-              if (!Array.isArray(nodes)) return;
+              if (!Array.isArray(nodes) || nodes.length === 0) return;
               artboardTrees.set(key, nodes);
-              if (nodes.length && !expandedNodeIds.has(key + ':' + nodes[0].id)) {
+              if (!expandedNodeIds.has(key + ':' + nodes[0].id)) {
                 const expandTop = list => {
                   (list || []).forEach(n => {
                     expandedNodeIds.add(key + ':' + n.id);

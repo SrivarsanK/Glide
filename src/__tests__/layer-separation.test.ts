@@ -258,5 +258,7 @@ describe('E3 editor Layers panel wiring', () => {
     expect(html).toContain('layerSeparation.toggleHide');
     const eyeHandler = html.slice(html.indexOf("item.querySelector('.eye-btn')"), html.indexOf("item.querySelector('.eye-btn')") + 400);
     expect(eyeHandler).not.toContain('sendStyleChange');
+    expect(html).toContain('.layer-item.locked-node .layer-actions');
+    expect(html).toContain('.layer-item.hidden-node .layer-actions');
   });
 });
