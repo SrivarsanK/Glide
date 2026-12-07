@@ -45,5 +45,24 @@ export {
   type CodeLanguage,
   type CodeToken,
 } from './code-highlight.js';
+export {
+  ANIMATION_TRIGGERS,
+  ANIMATION_PRESETS,
+  VIEW_TIMELINE_CLASS,
+  VIEW_TIMELINE_RANGE,
+  checkedAnimationSpec,
+  animationTokens,
+  parseAnimationShorthand,
+  isValidAnimationClassList,
+  extractAnimationClasses,
+  detectTemplateJsAnimation,
+  type AnimationTrigger,
+  type AnimationPreset,
+  type AnimationFormat,
+  type AnimationSpec,
+  type AnimationTokens,
+  type JsAnimationDetection,
+  type InspectedAnimation,
+} from './animations.js';
 export { glideBridge } from './bridge-script.js';
 export { buildBridgeScript } from './bridge.js';
