@@ -2639,12 +2639,16 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const current = new URL(assigned || window.location.href, window.location.href);
               const readyPath = ready.pathname + ready.search + ready.hash;
               const currentPath = current.pathname + current.search + current.hash;
-              if (assigned && readyPath === currentPath) return assigned;
+              if (assigned && readyPath === currentPath && ready.origin === current.origin) return assigned;
               const prefix = ${JSON.stringify(appBase)};
-              if (ready.origin === window.location.origin) return readyPath;
-              if (assigned && ready.origin === current.origin) return ready.href;
-              if (prefix && readyPath.indexOf(prefix) !== 0) return prefix + readyPath;
-              return readyPath;
+              if (assigned && ready.origin === current.origin) {
+                if (prefix && readyPath !== prefix && readyPath.indexOf(prefix + '/') !== 0) return assigned;
+                return current.origin === window.location.origin ? readyPath : ready.href;
+              }
+              if (prefix && current.origin === window.location.origin) {
+                return (readyPath === prefix || readyPath.indexOf(prefix + '/') === 0) ? readyPath : prefix + readyPath;
+              }
+              return assigned;
             } catch (err) {
               return assigned;
             }
@@ -2689,13 +2693,18 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // A route of the page's own app, on the page's own origin: the origin is taken from the page, never from the route.
           function routeSrc(path) {
             try {
-              const assigned = homePreview().getAttribute('data-glide-src') || '';
-              if (!assigned || typeof path !== 'string' || path.charAt(0) !== '/' || path.charAt(1) === '/') return null;
-              const base = new URL(assigned, window.location.href);
+              const home = homePreview();
+              const anchor = (home && (home.src || home.getAttribute('data-glide-src'))) || '';
+              if (!anchor || typeof path !== 'string' || path.charAt(0) !== '/' || path.charAt(1) === '/' || path.indexOf('\\\\') >= 0) return null;
+              const base = new URL(anchor, window.location.href);
+              if (base.origin === 'null') return null;
               const prefix = ${JSON.stringify(appBase)};
-              if (prefix && base.pathname.indexOf(prefix) !== 0) return null;
+              if (prefix && base.pathname !== prefix && base.pathname.indexOf(prefix + '/') !== 0) return null;
               const src = base.origin + prefix + path;
-              return new URL(src).origin === base.origin ? src : null;
+              const parsed = new URL(src);
+              if (parsed.origin !== base.origin) return null;
+              if (prefix && parsed.pathname !== prefix && parsed.pathname.indexOf(prefix + '/') !== 0) return null;
+              return src;
             } catch (err) { return null; }
           }
           function setArtboardHeight(frame, height) {

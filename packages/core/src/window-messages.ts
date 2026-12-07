@@ -22,10 +22,10 @@ type ArtboardFrame = { src: string; contentWindow: unknown } | null | undefined;
 export function trustedArtboard<T extends ArtboardFrame>(
   event: { source: unknown; origin: string; data: any }, frames: T[], trusted: typeof trustedWindowMessage, base?: string,
 ): T | null {
-  const originOf = (frame: ArtboardFrame) => { try { return new URL(frame!.src, base).origin; } catch { return ''; } };
+  const originOf = (frame: ArtboardFrame) => { if (!frame || !frame.src) return ''; try { return new URL(frame.src, base).origin; } catch { return ''; } };
   for (const frame of frames) {
     if (!frame || !frame.contentWindow || frame.contentWindow !== event.source) continue;
-    if (frame !== frames[0] && originOf(frame) !== originOf(frames[0])) return null;
+    if (frame !== frames[0] && (!originOf(frames[0]) || originOf(frames[0]) === 'null' || originOf(frame) !== originOf(frames[0]))) return null;
     return trusted(event, frame.contentWindow, frame.src, base) ? frame : null;
   }
   return null;

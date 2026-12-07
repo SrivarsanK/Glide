@@ -390,11 +390,38 @@ test('breakpoint previews come first, then the pages the user added, each with a
 test('a page artboard is on the origin of the page, never one a route can name', () => {
   const run = routeHost();
   expect(run(`routeSrc('/about?x=1')`)).toBe('http://localhost:7777/__glide_proxy__/about?x=1');
-  for (const bad of ['//evil.example/x', 'about', 'http://evil.example/', '', null]) {
+  for (const bad of ['//evil.example/x', 'about', 'http://evil.example/', '', null, '/../../__glide/', '/a\\b']) {
     expect(run(`routeSrc(${JSON.stringify(bad)})`), String(bad)).toBeNull();
   }
-  run(`assigned = ''`);
+  // home.src takes precedence over a mutated data-glide-src attribute.
+  run(`home.src = 'http://localhost:7777/__glide_proxy__/'; assigned = 'http://127.0.0.1:7777/__glide/'`);
+  expect(run(`routeSrc('/about')`)).toBe('http://localhost:7777/__glide_proxy__/about');
+  run(`home.src = ''; assigned = ''`);
   expect(run(`routeSrc('/about')`)).toBeNull();
+});
+
+test('proxyPath refuses editor-origin and cross-origin hrefs in hosted mode and proxy escapes in standalone mode', () => {
+  const hostedScript = getEditorHTML(undefined, undefined, { hosted: true }).match(/<script>\s*([\s\S]*?)<\/script>/)![1];
+  const hostedAst = parse(hostedScript);
+  let hostedProxyPath = '';
+  (function walk(node: any) {
+    if (!node || typeof node !== 'object' || hostedProxyPath) return;
+    if (node.type === 'FunctionDeclaration' && node.id?.name === 'proxyPath') { hostedProxyPath = hostedScript.slice(node.start, node.end); return; }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) value.forEach(walk);
+      else if (value && typeof value === 'object') walk(value);
+    }
+  })(hostedAst);
+  const hostedCtx = vm.createContext({ URL, window: { location: { href: 'http://127.0.0.1:5173/__glide/', origin: 'http://127.0.0.1:5173' } } });
+  vm.runInContext(hostedProxyPath, hostedCtx);
+  expect(vm.runInContext(`proxyPath('http://localhost:5173/about', 'http://localhost:5173/')`, hostedCtx)).toBe('http://localhost:5173/about');
+  expect(vm.runInContext(`proxyPath('http://127.0.0.1:5173/__glide/', 'http://localhost:5173/')`, hostedCtx)).toBe('http://localhost:5173/');
+  expect(vm.runInContext(`proxyPath('https://evil.example/x', 'http://localhost:5173/')`, hostedCtx)).toBe('http://localhost:5173/');
+
+  const standaloneCtx = vm.createContext({ URL, window: { location: { href: 'http://localhost:7777/', origin: 'http://localhost:7777' } } });
+  vm.runInContext(fn('proxyPath'), standaloneCtx);
+  expect(vm.runInContext(`proxyPath('http://localhost:5173/pricing', '/__glide_proxy__/')`, standaloneCtx)).toBe('/__glide_proxy__/pricing');
+  expect(vm.runInContext(`proxyPath('http://localhost:7777/__glide/', '/__glide_proxy__/')`, standaloneCtx)).toBe('/__glide_proxy__/');
 });
 
 test('a fit-content artboard follows the page height past a few pixels, within limits, and a fixed one does not', () => {

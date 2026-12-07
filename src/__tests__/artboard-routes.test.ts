@@ -36,5 +36,11 @@ test('a value cannot leave its segment, add a query, a fragment, an origin or an
 });
 
 test('only a path that starts with one slash is a route', () => {
-  for (const bad of ['', 'about', '//evil.example/x', 'https://evil.example/', '/a\\b']) expect(fillRoute(bad, []), bad).toBeNull();
+  for (const bad of ['', 'about', '//evil.example/x', 'https://evil.example/', '/a\\b', '/a?x=1', '/a#top', '/a\u0000/b', '/a/../b']) {
+    expect(fillRoute(bad, []), JSON.stringify(bad)).toBeNull();
+  }
+  // Optional segments adjacent to dots must not collapse into dot segments, and lone surrogates must return null.
+  expect(fillRoute('/[[a]].[[b]]', ['', ''])).toBeNull();
+  expect(fillRoute('/[[a]]..[[b]]', ['', ''])).toBeNull();
+  expect(fillRoute('/blog/[slug]', ['\uD800'])).toBeNull();
 });

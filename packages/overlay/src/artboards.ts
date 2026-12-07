@@ -15,7 +15,7 @@ export function routeParams(route: string): { name: string; rest: boolean; optio
  * percent-encoded, so a value can never add a query, a fragment, another origin or another path.
  */
 export function fillRoute(route: string, values: string[]): string | null {
-  if (typeof route !== 'string' || route.charAt(0) !== '/' || route.charAt(1) === '/' || route.indexOf('\\') >= 0) return null;
+  if (typeof route !== 'string' || route.charAt(0) !== '/' || route.charAt(1) === '/' || /[\u0000-\u001f\u007f\\?#]/.test(route)) return null;
   let index = 0, valid = true;
   const filled = route.replace(/\[(\[)?(\.\.\.)?([^\[\]\/]+)\](\])?/g, (_all, optional, rest) => {
     const raw = String(values[index] == null ? '' : values[index]).trim();
@@ -24,9 +24,13 @@ export function fillRoute(route: string, values: string[]): string | null {
     if (!rest && raw.indexOf('/') >= 0) { valid = false; return ''; }
     const parts = raw.split('/').map(part => {
       if (!part || part === '.' || part === '..' || /[\u0000-\u001f\u007f\\]/.test(part)) { valid = false; return ''; }
-      return encodeURIComponent(part);
+      try { return encodeURIComponent(part); } catch { valid = false; return ''; }
     });
     return parts.join('/');
   });
-  return valid ? filled.replace(/\/?\u0000/g, '') || '/' : null;
+  if (!valid) return null;
+  const result = filled.replace(/\/?\u0000/g, '') || '/';
+  if (result.charAt(0) !== '/' || result.charAt(1) === '/') return null;
+  if (result.split('/').some(segment => segment === '.' || segment === '..')) return null;
+  return result;
 }

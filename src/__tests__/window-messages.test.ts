@@ -85,6 +85,15 @@ test('without a page there is nothing to anchor an artboard to', () => {
   expect(trustedBy(from(mirror), [null, mirror])).toBeNull();
   expect(trustedBy(from(mirror), [undefined, mirror])).toBeNull();
   expect(trustedBy(from(mirror), [])).toBeNull();
+  // An unloaded page (empty src) must never fall back to the editor base origin.
+  const emptyPage = artboard('');
+  const editorOriginArtboard = artboard('http://127.0.0.1:7777/__glide/');
+  expect(trustedArtboard(
+    from(editorOriginArtboard, { origin: 'http://127.0.0.1:7777' }),
+    [emptyPage, editorOriginArtboard],
+    trustedWindowMessage,
+    'http://127.0.0.1:7777/__glide/',
+  )).toBeNull();
 });
 
 test('only the active artboard is heard in full; another may report ready, answer a query, or take the stage by a click', () => {
