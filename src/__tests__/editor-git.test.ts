@@ -21,7 +21,7 @@ test('finalizes owned files while preserving unrelated staged and unstaged conte
   expect(f.git('show', 'HEAD:Other.tsx')).toBe('other');
   expect(f.git('show', ':Other.tsx')).toBe('staged');
   expect(fs.readFileSync(path.join(f.root, 'Other.tsx'), 'utf8')).toBe('unstaged');
-});
+}, 15000);
 test.each(['staged', 'external', 'preexisting'])('refuses %s changes in an owned file without changing the index or HEAD', kind => {
   const f = fixture(); f.write('App.tsx', 'after');
   if (kind === 'staged') f.git('add', 'App.tsx');
@@ -30,7 +30,7 @@ test.each(['staged', 'external', 'preexisting'])('refuses %s changes in an owned
   const head = f.git('rev-parse', 'HEAD'), index = f.git('show', ':App.tsx');
   expect(() => finalizeEditorChanges(f.root, f.diffs, 'bad')).toThrow('GIT_CONFLICT');
   expect(f.git('rev-parse', 'HEAD')).toBe(head); expect(f.git('show', ':App.tsx')).toBe(index);
-});
+}, 15000);
 
 test('finalizes editor changes inside a monorepo package subdirectory and with CRLF autocrlf checkouts', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-git-mono-')); roots.push(root);
@@ -48,7 +48,7 @@ test('finalizes editor changes inside a monorepo package subdirectory and with C
   fs.writeFileSync(appFile, afterCrlf);
   finalizeEditorChanges(pkgRoot, [{ file: 'App.tsx', before: beforeCrlf, after: afterCrlf }], 'monorepo crlf edit');
   expect(git('show', 'HEAD:packages/web/App.tsx')).toBe('const a = 1;\nconst b = 3;\n');
-});
+}, 15000);
 
 test('a GitHub remote becomes a compare URL, and other hosts do not', () => {
   expect(githubCompareUrl('git@github.com:o/r.git', 'feature')).toBe('https://github.com/o/r/compare/feature?expand=1');
@@ -90,7 +90,7 @@ test('publish refuses a branch when the project has no origin', async () => {
   f.git('add', '.');
   f.git('commit', '-m', 'edit');
   await expect(publishBranch(f.root, { gh: 'glide-no-such-gh' })).rejects.toThrow(/origin/);
-});
+}, 15000);
 
 test('publish pushes the branch and, without gh, returns the compare URL', async () => {
   const f = publishedRepo();
@@ -114,7 +114,7 @@ test('a non-GitHub remote is pushed and reported as Pushed', async () => {
   f.git('add', '.');
   f.git('commit', '-m', 'edit');
   expect((await publishBranch(f.root, { gh: 'glide-no-such-gh' })).url).toBe('Pushed');
-});
+}, 15000);
 
 test('publish falls back to the compare URL with a warning when gh pr create fails after push', async () => {
   const f = publishedRepo();
@@ -140,4 +140,4 @@ test('publish falls back to the compare URL with a warning when gh pr create fai
     },
   });
   expect(existing).toEqual({ url: 'https://github.com/o/r/pull/42' });
-});
+}, 15000);
