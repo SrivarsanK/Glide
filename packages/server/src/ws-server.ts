@@ -27,6 +27,12 @@ import type { MutationScope } from '@srivarsank/core';
 
 const execFileAsync = promisify(execFile);
 
+function jsxStringAttr(value: string): string {
+  return /["'\r\n\\]|&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);/i.test(value)
+    ? `{${JSON.stringify(value)}}`
+    : JSON.stringify(value);
+}
+
 function findProjectEntryFile(projectDir: string): string | null {
   try {
     const regPath = path.join(projectDir, 'glide-components.json');
@@ -1150,7 +1156,7 @@ export class GlideServer {
                     const sanitized = sanitizeClipboardMarkup(raw, 'svg');
                     if (Buffer.byteLength(raw, 'utf8') > SVG_INLINE_LIMIT_BYTES) {
                       const url = saveUploadedAssetBuffer(this.projectPaths.root, Buffer.from(sanitized.svgXml!, 'utf8'), 'pasted-graphic.svg', { allowSvg: true });
-                      markup = `<img src=${JSON.stringify(url)} alt=${JSON.stringify(alt)} />`;
+                      markup = `<img src=${jsxStringAttr(url)} alt=${jsxStringAttr(alt)} />`;
                     } else {
                       markup = sanitized.jsx;
                     }
@@ -1163,7 +1169,7 @@ export class GlideServer {
                     if (!/^\/assets\/[A-Za-z0-9._~%-]+$/.test(url)) {
                       throw new Error('INVALID_ASSET: Pasted image URL must point to /assets/.');
                     }
-                    markup = `<img src=${JSON.stringify(url)} alt=${JSON.stringify(alt)} />`;
+                    markup = `<img src=${jsxStringAttr(url)} alt=${jsxStringAttr(alt)} />`;
                   } else {
                     throw new Error('INVALID_OPERATION: Unknown clipboard paste kind.');
                   }
@@ -1216,7 +1222,7 @@ export class GlideServer {
                   const alt = typeof message.alt === 'string' ? message.alt : '';
                   const width = Number.isInteger(message.width) && message.width > 0 && message.width <= 16384 ? message.width : null;
                   const height = Number.isInteger(message.height) && message.height > 0 && message.height <= 16384 ? message.height : null;
-                  const attrs = [`src=${JSON.stringify(webUrl)}`, `alt=${JSON.stringify(alt)}`];
+                  const attrs = [`src=${jsxStringAttr(webUrl)}`, `alt=${jsxStringAttr(alt)}`];
                   if (width !== null) attrs.push(`width=${JSON.stringify(String(width))}`);
                   if (height !== null) attrs.push(`height=${JSON.stringify(String(height))}`);
                   const markup = `<img ${attrs.join(' ')} />`;

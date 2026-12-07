@@ -281,6 +281,24 @@ describe('E5 server asset routes and WS placement', () => {
       expect((await undoPromise).success).toBe(true);
       expect(fs.readFileSync(appPath, 'utf8')).toBe(initialApp);
 
+      // Alt text with quotes or entities uses a JSX expression container so Babel never throws SyntaxError
+      const quotedPromise = waitFor(m => m.type === 'status' && m.transactionId === 'e5-tx-quoted');
+      ws.send(JSON.stringify({
+        type: 'insert-asset',
+        transactionId: 'e5-tx-quoted',
+        file: 'src/App.tsx',
+        line: 3,
+        column: 5,
+        webUrl: '/assets/hero.png',
+        alt: '24" Display &amp; Stand',
+      }));
+      expect((await quotedPromise).success).toBe(true);
+      expect(fs.readFileSync(appPath, 'utf8')).toContain('alt={"24\\" Display &amp; Stand"}');
+      const undoQuoted = waitFor(m => m.type === 'status' && m.action === 'undo');
+      ws.send(JSON.stringify({ type: 'undo' }));
+      expect((await undoQuoted).success).toBe(true);
+      expect(fs.readFileSync(appPath, 'utf8')).toBe(initialApp);
+
       // Dropping onto existing <img> replaces its src via A2 attribute edit
       const replacePromise = waitFor(m => m.type === 'status' && m.transactionId === 'e5-tx-2');
       ws.send(JSON.stringify({
