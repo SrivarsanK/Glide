@@ -34,15 +34,17 @@ export function trustedArtboard<T extends ArtboardFrame>(
 /**
  * What the editor does with a message from a trusted artboard. Only the active artboard, the one
  * that owns the selection and the editing stage, is heard in full. Another artboard may say it is
- * ready, answer a query the editor asked it, or take the stage with a click (never a re-report of a
- * selection it was told to drop). Anything else is ignored: its coordinates belong to a stage that
- * is not on it. `locked` is a preview or a gesture in progress, when the stage must stay where it is.
+ * ready, report its content height (the editor sizes only that artboard's own frame with it), answer
+ * a query the editor asked it, or take the stage with a click (never a re-report of a selection it
+ * was told to drop). Anything else is ignored: its coordinates belong to a stage that is not on it.
+ * `locked` is a preview or a gesture in progress, when the stage must stay where it is.
  */
 export function artboardMessageAction(
   data: { type: string; refresh?: boolean }, active: boolean, locked: boolean,
-): 'process' | 'ready' | 'activate' | 'ignore' {
+): 'process' | 'ready' | 'size' | 'activate' | 'ignore' {
   if (active || data.type === 'glide:query-result') return 'process';
   if (data.type === 'glide:ready') return 'ready';
+  if (data.type === 'glide:document-height') return 'size';
   if (locked || data.refresh) return 'ignore';
   return data.type === 'glide:element-selected' || data.type === 'glide:marquee-start' ? 'activate' : 'ignore';
 }

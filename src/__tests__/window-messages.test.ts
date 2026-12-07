@@ -93,8 +93,9 @@ test('only the active artboard is heard in full; another may report ready, answe
   // Edits an artboard proposes, its hover and its tree are all in the coordinates of a stage that is elsewhere.
   for (const type of ['glide:element-hovered', 'glide:overlay', 'glide:dom-tree', 'glide:shortcut', 'glide:inline-text-edit', 'glide:text-edited',
     'glide:element-drag-start', 'glide:element-drag-end', 'glide:contextmenu', 'glide:resolve-source', 'glide:clear-selection', 'glide:element-deselected',
-    'glide:marquee-move', 'glide:marquee-end', 'glide:document-height', 'glide:unknown']) expect(action({ type }, false), type).toBe('ignore');
+    'glide:marquee-move', 'glide:marquee-end', 'glide:unknown']) expect(action({ type }, false), type).toBe('ignore');
   expect(action({ type: 'glide:ready' }, false)).toBe('ready');
+  expect(action({ type: 'glide:document-height' }, false)).toBe('size');
   expect(action({ type: 'glide:query-result' }, false)).toBe('process');
   expect(action({ type: 'glide:element-selected' }, false)).toBe('activate');
   expect(action({ type: 'glide:marquee-start' }, false)).toBe('activate');
@@ -106,6 +107,8 @@ test('a preview or a gesture in progress keeps the stage where it is', () => {
   expect(artboardMessageAction({ type: 'glide:element-selected' }, false, true)).toBe('ignore');
   expect(artboardMessageAction({ type: 'glide:marquee-start' }, false, true)).toBe('ignore');
   expect(artboardMessageAction({ type: 'glide:ready' }, false, true)).toBe('ready');
+  expect(artboardMessageAction({ type: 'glide:document-height' }, false, true)).toBe('size');
+  expect(artboardMessageAction({ type: 'glide:document-height' }, true, true)).toBe('process');
   expect(artboardMessageAction({ type: 'glide:element-selected' }, true, true)).toBe('process');
 });
 
