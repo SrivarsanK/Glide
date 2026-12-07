@@ -237,6 +237,49 @@ try {
   assert.deepEqual(await stageHolder(), { holdsPage: true, holdsMirror: 0, parts: true }, 'loading a route takes the stage back to the page');
   await frame.getByRole('button', { name: 'Consumer button' }).waitFor();
   console.log('PASS: a click in a mirror takes the editing stage, an edit there is one write, the page, Preview, other tools, a pan and a route load take it back');
+  // E1c: a page of the app is an artboard of its own, with its own width, height and colour scheme.
+  await page.evaluate(() => {
+    document.querySelectorAll('#breakpoint-mirrors iframe').forEach(el => { el.__kept = true; });
+    renderRoutes([{ path: '/about', file: 'about.tsx', dynamic: false }, { path: '/blog/[slug]', file: 'blog.tsx', dynamic: true }]);
+  });
+  const routeFrames = page.locator('#breakpoint-mirrors iframe[data-kind="route"]');
+  const addPage = index => page.evaluate(i => document.querySelectorAll('.page-add')[i].click(), index);
+  await addPage(0);
+  await routeFrames.first().waitFor();
+  const aboutSrc = await routeFrames.first().evaluate(el => el.src);
+  const pageSrc = await page.locator('#app-iframe').evaluate(el => el.src);
+  assert.equal(new URL(aboutSrc).origin, new URL(pageSrc).origin, 'a page artboard is on the origin of the page');
+  assert.ok(new URL(aboutSrc).pathname.endsWith('/about'), aboutSrc);
+  await page.frameLocator('#breakpoint-mirrors iframe[data-kind="route"]').first().getByRole('button', { name: 'Consumer button' }).waitFor();
+  assert.equal(await page.locator('#breakpoint-mirrors iframe[data-kind="breakpoint"]').evaluateAll(list => list.every(el => el.__kept)), true, 'adding a page does not reload the breakpoint previews');
+  const routeColumn = page.locator('#breakpoint-mirrors .breakpoint-column:has(iframe[data-kind="route"])').first();
+  await routeColumn.getByRole('button', { name: 'Settings' }).click();
+  await routeColumn.getByLabel('Width').fill('500');
+  await routeColumn.getByLabel('Width').dispatchEvent('change');
+  await routeColumn.getByLabel('Height').fill('640');
+  await routeColumn.getByLabel('Height').dispatchEvent('change');
+  assert.deepEqual(await routeFrames.first().evaluate(el => [el.style.width, el.style.height]), ['500px', '640px']);
+  await routeColumn.getByLabel('Scheme').selectOption('dark');
+  const schemeIn = selector => page.frameLocator(selector).first().locator('html').evaluate(el => el.style.colorScheme);
+  const routeSelector = '#breakpoint-mirrors iframe[data-kind="route"]';
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline && (await schemeIn(routeSelector)) !== 'dark') await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(await schemeIn(routeSelector), 'dark');
+  assert.equal(await schemeIn('#app-iframe'), '', 'a colour scheme is set in its artboard only');
+  assert.equal(await routeFrames.first().evaluate(el => el.__kept), undefined);
+  await routeFrames.first().evaluate(el => { el.__kept = true; });
+  await page.locator('#btn-breakpoints').click();
+  await page.locator('#btn-breakpoints').click();
+  assert.equal(await routeFrames.first().evaluate(el => el.__kept), true, 'turning breakpoints off and on leaves a page artboard where it is');
+  page.once('dialog', dialog => dialog.accept('hello'));
+  await addPage(1);
+  await page.waitForFunction(() => document.querySelectorAll('#breakpoint-mirrors iframe[data-kind="route"]').length === 2);
+  assert.ok(new URL(await routeFrames.nth(1).evaluate(el => el.src)).pathname.endsWith('/blog/hello'));
+  for (let left = 2; left > 0; left--) {
+    await page.locator('#breakpoint-mirrors button[aria-label="Remove artboard"]').first().click();
+    assert.equal(await routeFrames.count(), left - 1);
+  }
+  console.log('PASS: page artboards take their own width, height and colour scheme, dynamic routes ask for a value, and none of it reloads the others');
   await page.locator('#breakpoint-mirrors .breakpoint-label').first().click();
   assert.equal(await page.locator('#app-iframe').evaluate(el => parseFloat(el.style.width)), 375);
   assert.equal(await page.locator('#edit-breakpoint').inputValue(), '', 'A preset width suggests Base when it is under every named breakpoint');

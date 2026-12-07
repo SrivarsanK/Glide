@@ -218,6 +218,24 @@ try {
   assert.equal(await holdsPage(), true, 'removing the mirrors returns the stage to the page');
   assert.equal(await page.evaluate(() => ['overlay-svg', 'draw-preview', 'iframe-blocker'].every(id => document.getElementById('frame-wrapper').contains(document.getElementById(id)))), true);
   console.log('PASS: mirrors are artboards: trusted per window and origin, heard only while they hold the stage, never from another origin');
+  // A page artboard is on the preview origin, never the editor's, and it is as untrusted as a mirror while it does not hold the stage.
+  await page.evaluate(() => { renderRoutes([{ path: '/about', file: 'about.tsx', dynamic: false }]); document.querySelector('.page-add').click(); });
+  const routeIframe = page.locator('#breakpoint-mirrors iframe[data-kind="route"]');
+  await routeIframe.waitFor();
+  const routeUrl = new URL(await routeIframe.getAttribute('src'), page.url());
+  assert.equal(routeUrl.origin, `http://localhost:${port}`, 'a page artboard loads on the preview origin');
+  assert.equal(routeUrl.pathname, '/about');
+  const routeFrame = await (await routeIframe.elementHandle()).contentFrame();
+  await routeFrame.getByRole('button', { name: 'Hosted button' }).waitFor();
+  await reset();
+  await forge(routeFrame, hostedSource);
+  await delivered('Forged.tsx:1:1');
+  await page.waitForTimeout(300);
+  assert.deepEqual(await seen(), { staged: false, forgedTree: false, forgedSelection: false, alt: false }, 'a page artboard that does not hold the stage changes nothing');
+  assert.equal(read(), diskBefore, 'nothing was written');
+  await page.locator('#breakpoint-mirrors button[aria-label="Remove artboard"]').click();
+  assert.equal(await routeIframe.count(), 0);
+  console.log('PASS: page artboards load on the preview origin and are heard only while they hold the stage');
   assert.deepEqual(errors, [], 'no browser errors');
   console.log('PASS: no browser errors');
 } finally {
