@@ -20,8 +20,8 @@ body:
       label: Steps to Reproduce
       description: Steps to reproduce the behavior.
       placeholder: |
-        1. Run 'npx @srivarsank/glide 5173'
-        2. Click on component '...'
+        1. Open http://127.0.0.1:5173/__glide/ (or run 'npx @srivarsank/glide 3000')
+        2. Click on element '...'
         3. Edit property '...'
         4. See error '...'
     validations:
@@ -37,8 +37,8 @@ body:
     id: environment
     attributes:
       label: Environment Info
-      description: Node.js version, OS, browser, and framework (React / Vue / Svelte / Astro).
-      placeholder: "Node 20.x, Windows 11, Chrome 124, React 19 + Vite 6"
+      description: Glide version, Node.js version, OS, browser, editor mode (`/__glide/` or standalone `glide`), and framework (React / Next.js / Vue / Svelte / Astro / HTML).
+      placeholder: "Glide 3.1.0, Node 22.22+, Windows 11, Chrome, /__glide/, React 19 + Vite 8"
     validations:
       required: true
   - type: textarea

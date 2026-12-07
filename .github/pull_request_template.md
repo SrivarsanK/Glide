@@ -18,7 +18,10 @@
 ## Verification Checklist
 
 - [ ] Code compiles cleanly (`npm run build`)
-- [ ] Unit tests pass (`npm test`)
+- [ ] Unused code check passes (`npm run knip`)
 - [ ] TypeScript check passes (`npm run typecheck`)
-- [ ] Added tests for new features / bug fixes where applicable
-- [ ] Updated documentation if public behavior changed
+- [ ] Unit tests pass (`npm test`)
+- [ ] Bundled editor artifact check passes (`npm run test:artifact`)
+- [ ] Browser checks pass when changing the editor, bridge, or CLI (`npm run test:consumer && npm run test:hosted && npm run test:freeze`)
+- [ ] Added tests under `src/__tests__/` for new features / bug fixes where applicable
+- [ ] Updated documentation and bundled skills if public behavior changed

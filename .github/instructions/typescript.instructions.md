@@ -19,7 +19,7 @@ Adapted (modified) from the `ts_js_tsx_jsx` rules of [alibaba/open-code-review](
 - **Duplication:** shared logic that should be extracted.
 - **Comments:** complex logic should explain why; obvious code needs no comment.
 - **Hard-coded values:** URLs, ports or magic numbers that belong in a constant or config.
-- **`var`:** use `let` or `const`. Exception: the injected browser scripts in `bridge.ts`, `ws-server.ts` and `editor-html.ts`.
+- **`var`:** use `let` or `const`. Exception: the injected browser scripts in `packages/core/src/bridge-script.ts`, `packages/core/src/frame-queries.ts`, `packages/core/src/static-freeze.ts` and `packages/overlay/src/editor-html.ts`.
 - **Equality:** use `===` and `!==`, not `==` and `!=`.
 - **`any`:** a new `any` needs a comment saying why.
 - **Null checks:** check before reading or destructuring a value that can be missing.

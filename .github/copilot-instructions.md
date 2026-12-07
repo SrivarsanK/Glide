@@ -28,12 +28,13 @@ Glide runs on the developer's machine and rewrites their source, so these deserv
 - A web page or script that can send edits to the Glide server without the user's action.
 - A request that can read or write a file outside the project folder.
 - Any way to get the editor session token from another origin.
+- An artboard pointing outside the home artboard's origin, or Live Preview (`#live-preview-iframe` / pop-out) being trusted to send edits or selection to the editor.
 - An edit that loses or corrupts the user's code: formatting, comments or unrelated code changed by a write.
 
 ### Not defects in this codebase
 
 - Inline `style` values: writing styles into the user's source is what Glide does.
-- `var` and older JavaScript inside the browser scripts Glide injects as strings (`packages/vite-plugin/src/bridge.ts`, `packages/server/src/ws-server.ts`, `packages/overlay/src/editor-html.ts`).
+- `var` and older JavaScript inside the browser scripts Glide injects as strings (`packages/core/src/bridge-script.ts`, `packages/core/src/frame-queries.ts`, `packages/core/src/static-freeze.ts`, `packages/overlay/src/editor-html.ts`).
 - `innerHTML` that builds the editor's own static markup. Flag it when page- or user-controlled data reaches it unescaped, or reaches a URL attribute such as `href` or `src` without a check on its scheme: escaping does not stop a `javascript:` URL.
 
 ## Deeper local review
