@@ -6,6 +6,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [3.1.0] — 2026-12-07
+
+### Added
+- **Static frozen artboards & canvas layout (E1a–E1d)**: Design mode freezes settled pages (finishing finite CSS/WAAPI entrances and pausing loops, media, scroll-driven animations, and repeating timers/rAF while keeping bridge loops and HMR alive). Add route and breakpoint artboards with per-artboard width, height (fixed or fit-content), and isolated color scheme; drag artboards by title with both-axis snapping and per-project `localStorage` persistence (includes `THIRD_PARTY_NOTICES.md` for Onlook v1 Apache-2.0 snap/placement helpers).
+- **Live Preview panel & pop-out (E2)**: Separate always-interactive Live Preview panel (`#live-preview-iframe`) beside the canvas and `noopener,noreferrer` pop-out window so animations, GSAP/scroll parallax, and interactions run freely while artboards remain frozen and editable. Follows the active artboard's route, reloads after writes, and handles `glide:replay-animation`.
+- **Layer separation (E3)**: Top-level Layers panel grouped by canvas artboards expanding into each artboard's element tree, with workspace-only Lock (click-through), canvas-only Hide (never writes to source), and `Ctrl/Cmd+click` select-behind cycling.
+- **Animation layer (E4)**: Author enter, in-view (`@supports (animation-timeline: view())` with visible fallback), and loop CSS keyframe animations in Tailwind v4 (`@theme`), Tailwind v3 (`tailwind.config`), or plain CSS with mandatory `prefers-reduced-motion` support, atomic multi-file undo, JS-animation detection/refusal, and Play replay in Live Preview.
+- **Asset board (E5)**: Browse `public/`, `static/`, and `src/assets/` (`Ctrl+Alt+A`) with zero-dep image dimensions, Used-In scan, sandboxed preview route, multi-file upload, click-to-insert/replace, and multi-artboard drag-and-drop.
+- **Read-only Code panel (E6)**: Paper-style Design/Code inspector tabs (`Ctrl+Alt+C`) showing syntax-highlighted source scrolled to the selected element's exact span with Copy and Open in editor.
+- **Effects, System clipboard & SVG tools (E7–E9)**: Author drop/inner shadows, layer/background blur, rotation, and inside/outside strokes; copy/paste JSX source, images, sanitized HTML/SVG, and plain text via the system clipboard (JSX-only); draw Line, Arrow, Polygon, Star, and straight Pen (`P`) paths.
+- **MCP agent tools, React owner stacks, Theme tokens & Branch publish (D1–D7)**: Added `capture_screenshot`, `inspect_element`, and element-pinned `get_requests`/`resolve_request` MCP tools; plugin-free React owner-stack source resolution (Next.js support); Theme tokens & fonts panel for Tailwind v3/v4 and shadcn CSS variables; Git push & PR publish from branch mode; root `AGENTS.md`, `GLOSSARY.md`, and `knip` dead-code CI check.
+
+### Fixed
+- **Artboard & Live Preview origin hardening**: Anchored `trustedArtboard`, `proxyPath`, `routeSrc`, and `resolveLivePreviewUrl` strictly to the home artboard's origin and proxy prefix; hardened `fillRoute` against control characters, dot-segment collapses, and lone surrogates; excluded `#live-preview-iframe` and pop-out windows from editor message trust.
+- **Browser & Windows reliability**: Added `npm run test:freeze` to CI and `verify:release`; resolved Windows `editor-git.test.ts` parallel subprocess timeouts; verified all 78 test suites (854 tests) and Chromium acceptance checks (`consumer`, `hosted`, `freeze`).
+
+---
+
 ## [3.0.0] — 2026-11-28
 
 ### Breaking
