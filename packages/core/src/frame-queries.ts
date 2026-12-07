@@ -191,6 +191,71 @@ export function createFrameQueries(win: any, attributes: { source: string; selec
       }
       case 'export': return exportData(typeof payload.source === 'string' ? payload.source : undefined, payload.strict === true, payload.viewport === true);
       case 'inspect': return inspectElement(typeof payload.source === 'string' ? payload.source : '');
+      case 'dom-tree': {
+        const skip: Record<string, number> = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, META: 1, LINK: 1, TITLE: 1 };
+        const serialize = (el: any, depth: number): any => {
+          if (!el || el.nodeType !== 1) return null;
+          if (skip[el.tagName]) return null;
+          if (el.hasAttribute && el.hasAttribute('data-glide-bridge')) return null;
+          if (el.id === '__glide_styles__' || el.id === '__glide_workspace_layers__') return null;
+          const tag = String(el.tagName || '').toLowerCase();
+          const stamped = el.getAttribute ? el.getAttribute(attributes.source) : null;
+          let id = stamped || '';
+          if (!id) {
+            if (el.id && /^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(el.id)) id = '#' + el.id;
+            else {
+              const parts: string[] = [];
+              let cur = el;
+              while (cur && cur !== doc.body && cur !== doc.documentElement && parts.length < 6) {
+                const t = String(cur.tagName || '').toLowerCase();
+                const parent = cur.parentNode;
+                let idx = 1;
+                if (parent && parent.children) {
+                  for (let k = 0; k < parent.children.length; k++) {
+                    if (parent.children[k] === cur) break;
+                    if (parent.children[k].tagName === cur.tagName) idx++;
+                  }
+                }
+                parts.unshift(t + ':nth-of-type(' + idx + ')');
+                cur = parent;
+              }
+              id = parts.join(' > ') || tag;
+            }
+          }
+          const cls = (typeof el.className === 'string' ? el.className : (el.getAttribute ? (el.getAttribute('class') || '') : '')).trim();
+          let text = '';
+          if (el.childNodes) {
+            for (let c = 0; c < el.childNodes.length; c++) {
+              if (el.childNodes[c].nodeType === 3) text += el.childNodes[c].textContent || '';
+            }
+          }
+          text = text.trim().replace(/\s+/g, ' ').slice(0, 60);
+          const children: any[] = [];
+          if (depth < 12 && el.children) {
+            for (let i = 0; i < el.children.length; i++) {
+              const child = serialize(el.children[i], depth + 1);
+              if (child) children.push(child);
+            }
+          }
+          return {
+            id,
+            name: tag,
+            className: cls,
+            text: text || undefined,
+            alt: tag === 'img' && el.getAttribute ? (el.getAttribute('alt') || undefined) : undefined,
+            src: tag === 'img' && el.getAttribute ? (el.getAttribute('src') || undefined) : undefined,
+            children,
+          };
+        };
+        const out: any[] = [];
+        if (doc.body && doc.body.children) {
+          for (let i = 0; i < doc.body.children.length; i++) {
+            const node = serialize(doc.body.children[i], 0);
+            if (node) out.push(node);
+          }
+        }
+        return out;
+      }
       case 'print': win.focus(); win.print(); return true;
       // The editor kept canvas notes in this origin's storage before it moved to its own origin.
       case 'notes': return win.localStorage.getItem('glide_canvas_comments');
