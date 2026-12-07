@@ -13,6 +13,7 @@ import { editorNavigationHTML, createEditorNavigation } from './editor-navigatio
 import { previewWidths } from './previews.js';
 import { routeParams, fillRoute } from './artboards.js';
 import { createLayerSeparation } from './layer-separation.js';
+import { resolveLivePreviewUrl } from './live-preview.js';
 
 /**
  * The served editor. `hosted` means the dev server itself serves the editor at
@@ -1500,7 +1501,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
             <!-- Three-state Connection Status Button -->
             <button class="connection-btn disconnected" id="btn-load">Disconnected</button>
-            <button class="connection-btn" id="btn-interaction-preview" aria-pressed="false" title="Run page interactions and animations">Preview</button>
+            <button class="connection-btn" id="btn-live-preview" aria-pressed="false" title="Open the Live Preview panel (animations, parallax, scrolling, and interactions)">Live Preview</button>
             <button class="connection-btn" id="btn-breakpoints" aria-pressed="false" title="Show this page at every breakpoint">Breakpoints</button>
             <button class="connection-btn" id="btn-move-to-canvas" title="Keep the selected element in source, outside the rendered frame">Move to canvas</button>
 
@@ -1814,6 +1815,24 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               <button class="reaction-btn" data-emoji="💯" title="100 (8)">💯</button>
             </div>
           </div>
+
+          <!-- LIVE PREVIEW PANEL (E2: always interactive, never edited, untrusted) -->
+          <section id="live-preview-panel" aria-label="Live Preview">
+            <div id="live-preview-resizer" role="separator" aria-orientation="vertical" aria-label="Resize Live Preview"></div>
+            <div class="live-preview-header">
+              <div class="live-preview-title">
+                <span class="live-preview-dot" aria-hidden="true"></span>
+                <span>Live Preview</span>
+                <span id="live-preview-route">/</span>
+              </div>
+              <div class="live-preview-actions">
+                <button type="button" class="live-preview-btn" id="btn-live-preview-reload" title="Reload Live Preview">Reload</button>
+                <button type="button" class="live-preview-btn" id="btn-live-preview-popout" title="Pop out Live Preview in its own window">Pop out</button>
+                <button type="button" class="live-preview-btn" id="btn-live-preview-close" aria-label="Close Live Preview" title="Close Live Preview">&times;</button>
+              </div>
+            </div>
+            <iframe id="live-preview-iframe" name="__glide_live_preview__" title="Live Preview"></iframe>
+          </section>
 
           <!-- RIGHT SIDEBAR — PROPERTIES -->
           <div class="sidebar sidebar-right" id="glide-properties">
@@ -2635,9 +2654,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           function primaryPreview() {
             return activeArtboard && activeArtboard.isConnected ? activeArtboard : homePreview();
           }
-          // The stage stays where it is during a preview, a gesture, another tool or a pan.
+          // The stage stays where it is during a gesture, another tool or a pan.
           function stageLocked() {
-            return interactionPreview || isDragging || isResizing || currentTool !== 'select' || spaceHeld;
+            return isDragging || isResizing || currentTool !== 'select' || spaceHeld;
           }
           function artboardFrames() {
             const host = document.getElementById('breakpoint-mirrors');
@@ -2698,6 +2717,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (typeof renderLayersTree === 'function' && typeof layerTree !== 'undefined' && layerTree !== null) {
               renderLayersTree(layerTree);
             }
+            if (typeof syncLivePreview === 'function') syncLivePreview();
           }
           function mirrorItems() {
             const all = previewWidths(projectBreakpoints);
@@ -2755,6 +2775,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 frame.src = next;
               }
             });
+            if (typeof syncLivePreview === 'function') syncLivePreview();
           }
           // Every artboard but the page: the breakpoint previews of D3 (the page's route at other widths, while the
           // Breakpoints button is on) and the pages the user added. One list, one renderer.
@@ -3279,6 +3300,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                       // Save feedback: subtle pulse on canvas border
                       showSaveFlash();
                     }
+                    if (typeof scheduleLivePreviewReload === 'function') scheduleLivePreviewReload();
                   } else {
                     console.error('[Glide] Server error:', message.error);
                     workspaceCanvas.refresh();
@@ -4648,17 +4670,15 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               return;
             }
 
-            // Tool shortcuts (disabled in interaction preview mode)
-            if (!(typeof interactionPreview !== 'undefined' && interactionPreview)) {
-              if (!ctrl && key === 'v') { setTool('select'); return; }
-              if (!ctrl && (key === 'h' || key === 'H')) { setTool('hand'); return; }
-              if (!ctrl && (key === 'f' || key === 'F' || key === 'a' || key === 'A')) { setTool('frame'); return; }
-              if (!ctrl && (key === 'r' || key === 'R')) { setTool('rect'); return; }
-              if (!ctrl && (key === 'o' || key === 'O')) { setTool('ellipse'); return; }
-              if (!ctrl && (key === 't' || key === 'T')) { setTool('text'); return; }
-              if (!ctrl && (key === 'c' || key === 'C')) { setTool('comment'); return; }
-              if (!ctrl && (key === 'e' || key === 'E')) { toggleReactionSelector(); return; }
-            }
+            // Tool shortcuts
+            if (!ctrl && key === 'v') { setTool('select'); return; }
+            if (!ctrl && (key === 'h' || key === 'H')) { setTool('hand'); return; }
+            if (!ctrl && (key === 'f' || key === 'F' || key === 'a' || key === 'A')) { setTool('frame'); return; }
+            if (!ctrl && (key === 'r' || key === 'R')) { setTool('rect'); return; }
+            if (!ctrl && (key === 'o' || key === 'O')) { setTool('ellipse'); return; }
+            if (!ctrl && (key === 't' || key === 'T')) { setTool('text'); return; }
+            if (!ctrl && (key === 'c' || key === 'C')) { setTool('comment'); return; }
+            if (!ctrl && (key === 'e' || key === 'E')) { toggleReactionSelector(); return; }
 
             // Number keys 1-8 for reaction picker
             const reactionEmojis = ['👍', '❤️', '🔥', '🎉', '🚀', '👀', '💡', '💯'];
@@ -4803,9 +4823,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (ctrl && key === '0') { e.preventDefault(); fitToScreen(); return; }
             if (ctrl && key === '1') { e.preventDefault(); zoomLevel = 1; panX = 0; panY = 0; applyTransform(); return; }
 
-            // Editing/destructive shortcuts are disabled in Preview mode
-            if (typeof interactionPreview !== 'undefined' && interactionPreview) return;
-
             // Arrow nudge (needs selected element)
             if (!selectedElement) return;
             const nudge = e.shiftKey ? 10 : 1;
@@ -4827,27 +4844,124 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // CANVAS INTERACTIONS & SHAPE DRAWING
           // ═══════════════════════════════════════════════════════════════
           const canvasContainer = document.getElementById('canvas-container');
-          let interactionPreview = false;
-          // Only the Select tool works inside an artboard other than the page. A preview or any other tool acts on the
+          // Only the Select tool works inside an artboard other than the page. Any other tool acts on the
           // page alone: the stage goes back to it and the other artboards stop taking pointer events.
           function syncMirrorInput() {
-            const pageOnly = interactionPreview || currentTool !== 'select';
+            const pageOnly = currentTool !== 'select';
             if (pageOnly && activeArtboard) activateArtboard(homePreview());
             const mirrors = document.getElementById('breakpoint-mirrors');
             if (mirrors) mirrors.classList.toggle('inert', pageOnly);
           }
-          function syncInteractionMode() {
-            syncMirrorInput();
-            const frame = homePreview();
-            if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:set-interaction-mode', enabled: interactionPreview }, '*');
-            document.getElementById('btn-interaction-preview').textContent = interactionPreview ? 'Back to design' : 'Preview';
-            document.getElementById('btn-interaction-preview').setAttribute('aria-pressed', String(interactionPreview));
-            document.getElementById('workspace-objects').style.display = interactionPreview ? 'none' : '';
-            if (interactionPreview) { setTool('select'); clearOverlay(); }
+
+          // ── E2 LIVE PREVIEW PANEL & POP-OUT ──────────────────────────────
+          // Artboards stay frozen in design mode; the running app lives in #live-preview-iframe
+          // (or a popped-out window) and is never trusted to send edits or selection to the editor.
+          let livePreviewOpen = false;
+          let livePreviewReloadTimer = null;
+          const livePreviewWidthKey = 'glide_live_preview_width_v1';
+          function resolveLivePreviewTarget() {
+            const home = homePreview();
+            const homeUrl = (home && (home.getAttribute('data-glide-src') || home.src)) || '';
+            if (!homeUrl) return null;
+            const active = primaryPreview();
+            let activeUrl = homeUrl;
+            if (active && active !== home && active.dataset && active.dataset.kind === 'route') {
+              activeUrl = active.getAttribute('data-glide-src') || active.src || homeUrl;
+            } else if (typeof mirrorPageSrc === 'function') {
+              activeUrl = mirrorPageSrc() || homeUrl;
+            }
+            return (${resolveLivePreviewUrl.toString()})(activeUrl, homeUrl, window.location.href, ${JSON.stringify(appBase)});
           }
-          document.getElementById('btn-interaction-preview').addEventListener('click', () => {
-            interactionPreview = !interactionPreview; syncInteractionMode();
-          });
+          function syncLivePreview(forceReload) {
+            const panel = document.getElementById('live-preview-panel');
+            const frame = document.getElementById('live-preview-iframe');
+            const routeEl = document.getElementById('live-preview-route');
+            const btn = document.getElementById('btn-live-preview');
+            if (btn) btn.setAttribute('aria-pressed', String(livePreviewOpen));
+            if (panel) panel.classList.toggle('open', livePreviewOpen);
+            if (!livePreviewOpen) {
+              if (frame && frame.getAttribute('src') && frame.getAttribute('src') !== 'about:blank') {
+                frame.removeAttribute('data-glide-src');
+                frame.src = 'about:blank';
+              }
+              return;
+            }
+            const target = resolveLivePreviewTarget();
+            if (!target || !frame) return;
+            if (routeEl) routeEl.textContent = target.routeLabel || '/';
+            const prevSrc = frame.getAttribute('data-glide-src') || '';
+            if (prevSrc !== target.iframeUrl) {
+              frame.setAttribute('data-glide-src', target.iframeUrl);
+              frame.src = target.iframeUrl;
+            } else if (forceReload) {
+              if (frame.contentWindow) {
+                frame.contentWindow.postMessage({ type: 'glide:reload' }, '*');
+              } else {
+                frame.src = target.iframeUrl;
+              }
+            }
+          }
+          function setLivePreviewOpen(open) {
+            livePreviewOpen = !!open;
+            if (livePreviewOpen) {
+              const panel = document.getElementById('live-preview-panel');
+              try {
+                const saved = Number(window.localStorage.getItem(livePreviewWidthKey));
+                if (panel && Number.isFinite(saved) && saved >= 280 && saved <= 960) panel.style.width = saved + 'px';
+              } catch (_) {}
+            }
+            syncLivePreview(false);
+            if (typeof drawRulers === 'function') drawRulers();
+          }
+          function scheduleLivePreviewReload() {
+            if (!livePreviewOpen) return;
+            if (livePreviewReloadTimer) clearTimeout(livePreviewReloadTimer);
+            livePreviewReloadTimer = setTimeout(() => {
+              livePreviewReloadTimer = null;
+              syncLivePreview(true);
+            }, 150);
+          }
+          function popOutLivePreview() {
+            const target = resolveLivePreviewTarget();
+            if (!target) { showToast('info', 'Load the app before popping out Live Preview.'); return; }
+            window.open(target.popoutUrl, '_blank', 'noopener,noreferrer');
+          }
+          const livePreviewBtn = document.getElementById('btn-live-preview');
+          if (livePreviewBtn) livePreviewBtn.addEventListener('click', () => setLivePreviewOpen(!livePreviewOpen));
+          const livePreviewCloseBtn = document.getElementById('btn-live-preview-close');
+          if (livePreviewCloseBtn) livePreviewCloseBtn.addEventListener('click', () => setLivePreviewOpen(false));
+          const livePreviewReloadBtn = document.getElementById('btn-live-preview-reload');
+          if (livePreviewReloadBtn) livePreviewReloadBtn.addEventListener('click', () => syncLivePreview(true));
+          const livePreviewPopoutBtn = document.getElementById('btn-live-preview-popout');
+          if (livePreviewPopoutBtn) livePreviewPopoutBtn.addEventListener('click', popOutLivePreview);
+          const livePreviewResizer = document.getElementById('live-preview-resizer');
+          if (livePreviewResizer) {
+            livePreviewResizer.addEventListener('pointerdown', (e) => {
+              const panel = document.getElementById('live-preview-panel');
+              if (!panel || e.button !== 0) return;
+              e.preventDefault();
+              const startX = e.clientX;
+              const startWidth = panel.getBoundingClientRect().width || 420;
+              panel.classList.add('resizing');
+              let finalWidth = startWidth;
+              const onMove = (ev) => {
+                const maxW = Math.min(960, Math.max(320, Math.round(window.innerWidth * 0.6)));
+                finalWidth = Math.max(280, Math.min(maxW, Math.round(startWidth + (startX - ev.clientX))));
+                panel.style.width = finalWidth + 'px';
+              };
+              const onUp = () => {
+                panel.classList.remove('resizing');
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+                window.removeEventListener('pointercancel', onUp);
+                try { window.localStorage.setItem(livePreviewWidthKey, String(finalWidth)); } catch (_) {}
+                if (typeof drawRulers === 'function') drawRulers();
+              };
+              window.addEventListener('pointermove', onMove);
+              window.addEventListener('pointerup', onUp);
+              window.addEventListener('pointercancel', onUp);
+            });
+          }
           // A gesture that begins in the editor (a handle, a tool, a pan) must not be handed to the page it passes over.
           // Pages never deliver their own pointer events to the editor, so a press seen here began on the editor.
           const setGesture = on => { const mirrors = document.getElementById('breakpoint-mirrors'); if (mirrors) mirrors.classList.toggle('gesture', on); };
@@ -4884,7 +4998,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           });
 
           function handleShapeDrawStart(e) {
-            if (interactionPreview) return;
             if (!['frame', 'rect', 'ellipse', 'text'].includes(currentTool)) return;
             if (e.button !== 0) return;
             const fw = document.getElementById('frame-wrapper');
@@ -5328,7 +5441,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               drawOverlay();
             }
             // No pan while the page drags an element: the pan's pointer blocker would take the rest of that drag.
-            if (e.code === 'Space' && !spaceHeld && !isDragging && !(typeof interactionPreview !== 'undefined' && interactionPreview) && !(e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog[open], button'))) {
+            if (e.code === 'Space' && !spaceHeld && !isDragging && !(e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog[open], button'))) {
               spaceHeld = true;
               canvasContainer.classList.add('panning');
               canvasContainer.style.cursor = 'grab';
@@ -6035,7 +6148,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               }
               syncArtboard(sender);
               if (typeof sender !== 'undefined' && sender && sender !== homePreview() && typeof requestArtboardTree === 'function') requestArtboardTree(sender);
-              syncInteractionMode();
+              syncMirrorInput();
               importPageNotes();
               const loadingEl = document.getElementById('canvas-loading');
               if (loadingEl) loadingEl.style.display = 'none';
@@ -6230,7 +6343,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (data.type === 'glide:overlay') {
               // Bounds are runtime observations, not source writes. Never discard
               // the final observation during a save: the bridge may not send it again.
-              if ((typeof interactionPreview !== 'undefined' && interactionPreview) || isResizing || isDragging) return;
+              if (isResizing || isDragging) return;
               if (data.isHover) {
                 hoveredElement = { source: data.source };
                 hoveredRect = data.rect;
