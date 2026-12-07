@@ -753,12 +753,13 @@ describe('served scripts', () => {
     };
     const requestAnimationFrame = (fn: Function) => frames.push(fn);
     const MutationObserver = class { constructor(fn: Function) { observers.push(fn); } observe() {} disconnect() {} };
-    // Runs at once and returns null, so a throttle that clears its timer inside the callback sees it cleared.
-    const context = vm.createContext({ window, document, setTimeout: (fn: any) => { fn(); return null; }, clearTimeout: () => {},
+    // Timers wait for flush(), as in a browser: the static freeze polls on one until the page is quiet.
+    const timers: Function[] = [];
+    const context = vm.createContext({ window, document, setTimeout: (fn: any) => { timers.push(fn); return null; }, clearTimeout: () => {},
       setInterval: () => 1, clearInterval: () => {}, requestAnimationFrame, cancelAnimationFrame: () => {}, MutationObserver, Math, String, console });
     Object.assign(window, { window, document, requestAnimationFrame, cancelAnimationFrame: () => {}, MutationObserver });
     vm.runInContext(code, context);
-    const flush = () => frames.splice(0).forEach(fn => fn(0));
+    const flush = () => { frames.splice(0).forEach(fn => fn(0)); timers.splice(0).forEach(fn => fn()); };
     const click = () => (listeners.pointerdown || listeners.mousedown || []).forEach(listener => listener({ target: el, shiftKey: false,
       ctrlKey: false, metaKey: false, button: 0, clientX: 20, clientY: 20, pointerId: 1, preventDefault() {}, stopPropagation() {} }));
     return { messages, listeners, el, observers, flush, click, stamped };

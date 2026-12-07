@@ -116,8 +116,13 @@ try {
   await frame.locator('main').waitFor();
   assert.equal(await Promise.race([hmrConnected, new Promise(resolve => setTimeout(resolve, 10000, false))]), true,
     'Preview HMR socket must reach the dev server through the editor port');
+  // Design mode finishes entrance animations: the content shows at its end state, not removed or at opacity 0.
+  for (let deadline = Date.now() + 10000; !(await frame.locator('html').evaluate(() => window.__glide_frozen__));) {
+    assert.ok(Date.now() < deadline, 'Design mode must settle the page');
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
   assert.equal(await frame.locator('main').evaluate(el => getComputedStyle(el).opacity), '1', 'Design mode must not freeze entrance animations at opacity zero');
-  assert.equal(await frame.locator('main').evaluate(el => getComputedStyle(el).animationName), 'none');
+  assert.equal(await frame.locator('main').evaluate(el => getComputedStyle(el).animationName), 'entrance', 'the authored animation stays; it is finished, not removed');
   await page.locator('#btn-help-floating').click();
   await page.locator('#editor-shortcut-dialog').waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Close shortcuts' }).click();

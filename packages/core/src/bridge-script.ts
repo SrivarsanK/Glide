@@ -4,7 +4,7 @@
  * function's source text, so the body must not use imports or anything declared outside it.
  * __GLIDE_*_ATTR__ strings are replaced with the configured attribute names.
  */
-export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries) {
+export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createStaticFreeze) {
   // ── GUARD: Only activate inside the Glide editor iframe ──────────────
   // When accessed directly in a browser tab (localhost:5173), window === window.top.
   // We bail out immediately so end-users see a normal, uneditable page.
@@ -12,6 +12,18 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   if (window.__glide_initialized__) return;
   window.__glide_initialized__ = true;
+
+  // ── STATIC FREEZE (E1a) ──────────────────────────────────────────────
+  // Save the native frame and timer APIs before the app can run, then hand the app wrapped ones.
+  // Every bridge loop below uses these saved natives, so selection, drag and mutation frames keep
+  // running while the app's own animations and timers are frozen.
+  var staticFreeze = createStaticFreeze(window);
+  var nativeRaf = staticFreeze.natives.raf;
+  var nativeCancelRaf = staticFreeze.natives.cancelRaf;
+  var nativeSetTimeout = staticFreeze.natives.setTimeout;
+  var nativeClearTimeout = staticFreeze.natives.clearTimeout;
+  var nativeSetInterval = staticFreeze.natives.setInterval;
+  var nativeClearInterval = staticFreeze.natives.clearInterval;
 
   // shortcut: a published page does not load this bridge, so a "none" link still cross-fades there.
   var skipViewTransition = false;
@@ -35,13 +47,16 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     '[__GLIDE_HOVER_ATTR__]{outline:2px solid rgba(56,189,248,0.6)!important;outline-offset:1px;}',
     '[__GLIDE_SELECTED_ATTR__]{outline:2px solid #38bdf8!important;outline-offset:2px;}',
     '[data-glide-highlight]{outline:2px solid #f59e0b!important;outline-offset:2px;}',
-    // Editing must preserve authored layout, typography and gradient paint.
-    'html[data-glide-design-mode] *, html[data-glide-design-mode] *::before, html[data-glide-design-mode] *::after { animation: none !important; transition: none !important; caret-color: transparent; }',
+    // Editing must preserve authored layout, typography and gradient paint. Animations are not
+    // removed here: "animation: none" would leave entrance content at its hidden start. The static
+    // freeze finishes or pauses them instead.
+    'html[data-glide-design-mode] *, html[data-glide-design-mode] *::before, html[data-glide-design-mode] *::after { transition: none !important; caret-color: transparent; }',
     'html[data-glide-design-mode] [contenteditable="true"] { caret-color: auto; }'
   ].join(' ');
   document.head.appendChild(style);
   var interactionMode = false;
   if (document.documentElement) document.documentElement.setAttribute('data-glide-design-mode', '');
+  staticFreeze.setStatic(true);
 
   var hovered = null;
   var selected = null;
@@ -336,7 +351,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       window.parent.postMessage({ type: 'glide:ready', source: src, href: (window.location && window.location.href) || '' }, '*');
       sendDOMTree(true);
       readyStateSent = true;
-      if (readyInterval) { clearInterval(readyInterval); readyInterval = null; }
+      if (readyInterval) { nativeClearInterval(readyInterval); readyInterval = null; }
     }
   }
 
@@ -1081,7 +1096,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     dragEl.style.transform = 'translate(' + snappedDx + 'px, ' + snappedDy + 'px)' + (dragBaseTransform ? ' ' + dragBaseTransform : '');
     dragEl.style.zIndex = '9999';
     window.parent.postMessage({ type: 'glide:drag-delta', dx: snappedDx, dy: snappedDy, guides: snap.guides }, '*');
-    rafId = requestAnimationFrame(rafDragLoop);
+    rafId = nativeRaf(rafDragLoop);
   }
 
   document.addEventListener('pointerdown', function(e) {
@@ -1221,7 +1236,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
           }
         }, '*');
 
-        if (!rafId) rafId = requestAnimationFrame(rafDragLoop);
+        if (!rafId) rafId = nativeRaf(rafDragLoop);
       }
     }
 
@@ -1292,7 +1307,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   // blocker covers the page), so it ends a drag too, at the last position this page saw.
   function finishDrag(clientX, clientY, pointerId) {
     isDragging = false;
-    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    if (rafId) { nativeCancelRaf(rafId); rafId = null; }
     try { dragEl.releasePointerCapture(pointerId); } catch(err) {}
 
     // Apply snap to get the final snapped deltas.
@@ -1378,7 +1393,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         marqueePointerId = null;
       }
       wasMarqueeing = true;
-      setTimeout(function() { wasMarqueeing = false; }, 50);
+      nativeSetTimeout(function() { wasMarqueeing = false; }, 50);
       var isShift = e.shiftKey || e.ctrlKey || e.metaKey;
       window.parent.postMessage({
         type: 'glide:marquee-end',
@@ -1393,7 +1408,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       e.stopPropagation();
     } else {
       if (dragCandidate) {
-        if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+        if (rafId) { nativeCancelRaf(rafId); rafId = null; }
         dragCandidate = null;
       }
       dragEl = null;
@@ -1402,7 +1417,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   }, true);
 
   document.addEventListener('pointercancel', function() {
-    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    if (rafId) { nativeCancelRaf(rafId); rafId = null; }
     // The editor counts a drag as open until it hears of its end.
     if (isDragging && dragEl) window.parent.postMessage({ type: 'glide:element-drag-cancel' }, '*');
     if (dragEl) restoreInlineStyles(dragEl, dragOriginalStyles);
@@ -1691,7 +1706,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   }
   function settleOptimistic() {
     if (!optimisticSettle) return;
-    clearTimeout(optimisticSettle.timer);
+    nativeClearTimeout(optimisticSettle.timer);
     var settled = optimisticSettle;
     optimisticSettle = null;
     clearOptimistic(settled.upTo, settled.saved);
@@ -1714,6 +1729,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
     if (e.data.type === 'glide:set-interaction-mode') {
       interactionMode = !!e.data.enabled;
+      staticFreeze.setStatic(!interactionMode);
       if (document.documentElement) {
         if (interactionMode) document.documentElement.removeAttribute('data-glide-design-mode');
         else document.documentElement.setAttribute('data-glide-design-mode', '');
@@ -1783,9 +1799,9 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     // A failed save drops its previews now. A saved one waits for the page to re-render from source, which
     // can not be told apart from other page updates: the next one, or a second, whichever comes first.
     if (e.data.type === 'glide:clear-optimistic') {
-      if (optimisticSettle) clearTimeout(optimisticSettle.timer);
+      if (optimisticSettle) nativeClearTimeout(optimisticSettle.timer);
       optimisticSettle = { upTo: optimisticSeq, saved: !!e.data.settle, timer: null };
-      if (e.data.settle) optimisticSettle.timer = setTimeout(settleOptimistic, 1000);
+      if (e.data.settle) optimisticSettle.timer = nativeSetTimeout(settleOptimistic, 1000);
       else settleOptimistic();
     }
     if (e.data.type === 'glide:preview-style') {
@@ -1841,8 +1857,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     if (e.data.type === 'glide:resize-end') {
       var el = resolveElementById(e.data.source);
       if (el) {
-        requestAnimationFrame(function() {
-          requestAnimationFrame(function() {
+        nativeRaf(function() {
+          nativeRaf(function() {
             if (el) {
               restoreInlineStyles(el, el.__glide_resize_styles__);
               delete el.__glide_resize_styles__;
@@ -2060,9 +2076,9 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     } else {
       lastSentRect = null;
     }
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(updateSelectionLoop);
+    if (typeof nativeRaf === 'function') nativeRaf(updateSelectionLoop);
   }
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(updateSelectionLoop);
+  if (typeof nativeRaf === 'function') nativeRaf(updateSelectionLoop);
 
   // Ignore our highlight bookkeeping and coalesce application updates once per
   // animation frame. Telemetry must never feed back into another DOM refresh.
@@ -2082,17 +2098,20 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
     var observer = new MutationObserver(function(records) {
       var relevant = false;
+      var contentChanged = false;
       records.forEach(function(record) {
         if (record.type === 'attributes' && (record.attributeName === '__GLIDE_HOVER_ATTR__' || record.attributeName === '__GLIDE_SELECTED_ATTR__' || record.attributeName === 'data-glide-design-mode' || record.attributeName === 'data-glide-optimistic')) return;
         var target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
         if (target && ((target.id || '').indexOf('__glide_') === 0 || (target.closest && target.closest('[data-glide-bridge]')))) return;
         relevant = true;
+        if (record.type !== 'attributes' || record.attributeName === 'class') contentChanged = true;
         if (record.type !== 'attributes' || record.attributeName === '__GLIDE_SOURCE_ATTR__' || record.attributeName === 'class' || record.attributeName === 'data-gl-name') treeDirty = true;
         if (rendersSource(record)) stampsDirty = true;
       });
       if (relevant && optimisticSettle) settleOptimistic();
+      if (relevant) staticFreeze.noteMutation(contentChanged);
       if (!relevant || mutationFrame !== null) return;
-      mutationFrame = requestAnimationFrame(function() {
+      mutationFrame = nativeRaf(function() {
         mutationFrame = null;
         if (isDragging || window.__glide_inline_editing__) return;
         sendReadyState();
@@ -2125,10 +2144,10 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   if (typeof ResizeObserver !== 'undefined' && document.body) {
     new ResizeObserver(sendHeight).observe(document.body);
   }
-  if (typeof setInterval === 'function') {
-    setInterval(sendHeight, 500);
+  if (typeof nativeSetInterval === 'function') {
+    nativeSetInterval(sendHeight, 500);
     // Start polling to send ready state as soon as elements exist
-    readyInterval = setInterval(sendReadyState, 200);
+    readyInterval = nativeSetInterval(sendReadyState, 200);
   }
   if (document.readyState === 'complete' || document.readyState === 'interactive') {
     sendReadyState();

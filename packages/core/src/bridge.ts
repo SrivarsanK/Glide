@@ -1,6 +1,7 @@
 import { trustedWindowMessage } from './window-messages.js';
 import { createFrameQueries } from './frame-queries.js';
 import { glideBridge } from './bridge-script.js';
+import { createStaticFreeze } from './static-freeze.js';
 
 /**
  * Inline bridge script injected into the browser — zero Node.js dependencies.
@@ -13,7 +14,7 @@ export function buildBridgeScript(
   selectedAttr: string,
   snapThresholdPx: number
 ): string {
-  const call = `(${glideBridge.toString()})(${snapThresholdPx}, ${trustedWindowMessage.toString()}, ${createFrameQueries.toString()});`;
+  const call = `(${glideBridge.toString()})(${snapThresholdPx}, ${trustedWindowMessage.toString()}, ${createFrameQueries.toString()}, ${createStaticFreeze.toString()});`;
   // Replacer functions insert the names literally; a replacement string would expand `$&`.
   return '\n' + call
     .replace(/__GLIDE_SOURCE_ATTR__/g, () => sourceAttr)
