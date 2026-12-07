@@ -20,7 +20,7 @@ Glide is an npm workspace that publishes one package, `@srivarsank/glide`. The p
 
 ## Set up a checkout
 
-You need Node.js 20 (the CI version, also in `.nvmrc`), npm and Git. The published package's engine requirement stays in `package.json`. Local development needs no API key and no `.env` file.
+You need Node.js 22 (`>= 22.22.0`, matching `.nvmrc` and `package.json`), npm and Git. Local development needs no API key and no `.env` file.
 
 ```sh
 git clone https://github.com/YOUR-USERNAME/Glide.git
@@ -72,6 +72,7 @@ React editing goes through the AST writer. `packages/overlay/src/editor-html.ts`
 | `npm run test:consumer` | Install the packed tarball in isolation and exercise the CLI and editor in Chromium |
 | `npm run test:hosted` | Exercise the editor hosted by Vite, and cross-origin isolation, in Chromium |
 | `npm run test:freeze` | Check that Design mode holds a settled page still, with entrance content visible, in Chromium |
+| `npm run knip` | Check for unused files, exports, and dependencies (run in CI after a build) |
 | `npm run verify:release` | Build, then run every release check above |
 
 Before the browser checks, install Chromium with `npx playwright install chromium` (Linux CI adds `--with-deps`). The consumer check needs access to npm to install the packed tarball's dependencies.

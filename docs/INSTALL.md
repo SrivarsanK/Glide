@@ -1,12 +1,19 @@
-# Glide — Installation & Integration Guide
+# Glide Installation & Integration Guide
 
-Add **Glide** (`@srivarsank/glide`) — a local code-native visual editor — to any React, Vue, Svelte, Astro, or HTML Vite project.
+Add **Glide** (`@srivarsank/glide`) — a local code-native visual editor — to Vite projects (React, Vue, Svelte, Astro, or plain HTML) or Next.js dev servers.
 
-> **For AI Agents**: See the comprehensive setup skill at `skills/glide-setup/SKILL.md` for autonomous 1-prompt installation with prerequisite checks, troubleshooting, and verification.
+> **For AI Agents**: See [skills/glide-setup/SKILL.md](../skills/glide-setup/SKILL.md) for autonomous setup, preflight checks, and troubleshooting.
 
 ---
 
-## Quick Start (3 Steps)
+## Requirements
+
+- **Node.js 22.22.0 or later** (`node -v`)
+- **Vite 6, 7, or 8** (including Astro and SvelteKit), **or** a **Next.js** dev server (standalone mode, no Vite plugin required)
+
+---
+
+## Quick Start (Vite & Astro)
 
 ### 1. Install
 
@@ -14,87 +21,162 @@ Add **Glide** (`@srivarsank/glide`) — a local code-native visual editor — to
 npm install -D @srivarsank/glide
 ```
 
-### 2. Add Vite Plugin
+### 2. Add the Vite Plugin
 
-> ⚠️ The export name is **`glideSourceStamping`** — not `glide`.
+> The export name is **`glideSourceStamping`** — not `glide`. Keep your existing framework plugin in place.
 
 ```ts
 // vite.config.ts
 import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';              // ← your framework plugin
+import react from '@vitejs/plugin-react';
 import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
 
 export default defineConfig({
-  plugins: [
-    react(),              // your existing framework plugin
-    glideSourceStamping() // ← add this
-  ],
+  plugins: [react(), glideSourceStamping()],
 });
 ```
 
 <details>
-<summary><strong>Vue / Svelte / Astro / HTML examples</strong></summary>
+<summary><strong>Vue, Svelte, Astro, and plain HTML examples</strong></summary>
 
-**Vue**:
+**Vue** (`vite.config.ts`):
 ```ts
+import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
+
 export default defineConfig({ plugins: [vue(), glideSourceStamping()] });
 ```
 
-**Svelte**:
+**Svelte** (`vite.config.ts`):
 ```ts
+import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
+
 export default defineConfig({ plugins: [svelte(), glideSourceStamping()] });
 ```
 
 **Astro** (`astro.config.mjs`):
 ```ts
+import { defineConfig } from 'astro/config';
 import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
-export default defineConfig({ vite: { plugins: [glideSourceStamping()] } });
+
+export default defineConfig({
+  vite: { plugins: [glideSourceStamping()] },
+});
 ```
 
-**Plain HTML** (no framework plugin needed):
+**Plain HTML** (`vite.config.ts`, no framework plugin needed):
 ```ts
+import { defineConfig } from 'vite';
 import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
+
 export default defineConfig({ plugins: [glideSourceStamping()] });
 ```
 
 </details>
 
-### 3. Launch
+In production builds, `glideSourceStamping()` is a complete no-op: zero `data-gl-source` attributes, bridge scripts, or editor assets are emitted.
 
-```bash
-# Terminal 1 — Start your app
-npm run dev
+### 3. Ignore the Generated Component Index
 
-# Terminal 2 — Start Glide editor
-npx glide
+Add `glide-components.json` to `.gitignore`:
+
+```gitignore
+glide-components.json
 ```
 
-Open **http://localhost:7777** → visually edit your app and write changes directly to source code.
+### 4. Start Your Dev Server & Open `/__glide/`
+
+```bash
+npm run dev
+```
+
+Vite prints the loopback editor URL in your terminal:
+
+```text
+[Glide] Editor: http://127.0.0.1:5173/__glide/
+```
+
+Open that `127.0.0.1` URL. Glide serves the editor on `127.0.0.1` while loading your app on `localhost` so app scripts stay origin-isolated from the editor session. Opening `http://localhost:5173/__glide/` redirects automatically.
+
+---
+
+## Standalone Mode & Next.js Dev Servers
+
+### Next.js (No Vite Plugin Needed)
+
+Start your Next.js dev server, then attach Glide to its port in a second terminal:
+
+```bash
+npx @srivarsank/glide 3000
+```
+
+In development, Glide resolves elements through React's owner stack and your dev server's source maps. Component call sites (such as `<Card>`) stay read-only; edit the element in the component's own file. Production builds do not carry owner stacks, and Vue, Svelte, and Astro still require `glideSourceStamping()` in Vite.
+
+### Standalone Proxy Mode for Vite
+
+To run the editor on its own port (`http://localhost:7777`) instead of `/__glide/`:
+
+```bash
+npx @srivarsank/glide        # auto-detects common dev server ports
+npx @srivarsank/glide 5173   # explicit target port
+```
+
+Keep `glideSourceStamping()` in your Vite config so elements stay stamped. Pass `glideSourceStamping({ editor: false })` if you want to disable `/__glide/` while keeping source stamping active.
+
+---
+
+## AI Agent Skills & MCP Server
+
+Install the three bundled coding-agent skills (`glide`, `glide-component-segregator`, `glide-setup`):
+
+```bash
+npx @srivarsank/glide install-skills --agent all
+```
+
+Register Glide's 18-tool stdio MCP server for Claude Code, Cursor, and VS Code:
+
+```bash
+npx @srivarsank/glide mcp install --agent all
+```
+
+Or run the MCP bridge directly:
+
+```bash
+npx -y @srivarsank/glide mcp
+```
 
 ---
 
 ## Configuration (Optional)
 
-Create `glide.config.json` in your project root:
+Create `glide.config.json` (or `.ts`, `.js`, `.mjs`) in your project root:
 
 ```json
 {
   "port": 7777,
   "targetPort": 5173,
   "historyLimit": 100,
-  "snapThresholdPx": 4
+  "snapThresholdPx": 4,
+  "defaultViewport": {
+    "width": 1440,
+    "height": 1024
+  }
 }
 ```
 
-Also supports `glide.config.ts`, `glide.config.js`, and `glide.config.mjs`.
+To allow connections from a remote dev host (such as a container or LAN address), configure `remoteAccess`:
 
-If your dev server runs on a non-standard port:
-```bash
-npx glide 3000
+```json
+{
+  "remoteAccess": {
+    "bindAddress": "0.0.0.0",
+    "allowedHosts": ["dev.internal:5173"],
+    "allowedOrigins": ["http://dev.internal:5173"]
+  }
+}
 ```
 
 ---
@@ -103,8 +185,9 @@ npx glide 3000
 
 | File | Purpose | Commit to Git? |
 |---|---|---|
-| `glide-positions.json` | Zero-flicker drag positions (CSS injected via HMR) | Optional — commit to share, `.gitignore` if temporary |
-| `glide-components.json` | Component registry for layer panel | Usually `.gitignore` |
+| `glide-components.json` | Live component registry (refreshes within 300 ms while Glide runs) | No — add to `.gitignore` |
+
+Glide writes drag and resize changes directly into your source files. There is no `glide-positions.json` sidecar file; older projects that still have one can delete it.
 
 ---
 
@@ -113,18 +196,20 @@ npx glide 3000
 | Import Path | Export | Purpose |
 |---|---|---|
 | `@srivarsank/glide` | `GlideServer`, adapters, AST writers | Programmatic API |
-| `@srivarsank/glide/vite-plugin` | `glideSourceStamping()` | Vite plugin (source stamping + bridge injection) |
+| `@srivarsank/glide/vite-plugin` | `glideSourceStamping()` | Vite plugin (source stamping, bridge injection, `/__glide/` editor) |
 | `@srivarsank/glide/babel-plugin` | default export | Babel plugin for JSX `data-gl-source` stamping |
 
 ---
 
 ## Troubleshooting
 
-| Problem | Solution |
+| Problem | Cause & Solution |
 |---|---|
-| `{ glide } is not exported` | Use `{ glideSourceStamping }` — that's the actual export name |
-| Blank canvas | Start `npm run dev` first, then `npx glide` |
-| Elements not selectable | Ensure `glideSourceStamping()` is in your Vite plugins |
-| Port conflict on 7777 | Set `PORT=8888 npx glide` or use `glide.config.json` |
-| Edits not writing back | Check target port matches your dev server: `npx glide 3000` |
-| 502 Bad Gateway / Infinite Loading | Handled automatically in v1.0.30 via dual-stack (`localhost` / `127.0.0.1`) proxy fallback |
+| `{ glide } is not exported` | Import `{ glideSourceStamping }` from `@srivarsank/glide/vite-plugin`. |
+| No `[Glide] Editor:` line on startup | Add `glideSourceStamping()` to the active Vite/Astro config and restart `npm run dev`. |
+| Elements select, properties disabled | The dev server was not restarted after adding the plugin, or a Next.js page is running a production build. Restart `npm run dev`. |
+| `UNMAPPED_SOURCE` (Next.js) | The owner-stack position is a component call site or the source map is stale. Re-select the element or edit the component file directly. |
+| `STALE_DIGEST` / `STALE_NODE` | The file changed on disk after selection. Re-select the element on the canvas. |
+| `UNSUPPORTED_OPERATION` | Target uses a dynamic binding (`:class`, `class:list`, `{...spread}`) or an unsupported template operation. Edit directly in source. |
+| Editor says `Disconnected` | Open the exact `http://127.0.0.1:<port>/__glide/` URL printed in your terminal, or allow the host via `remoteAccess` in `glide.config.json`. |
+| Port conflict on `7777` | Run `PORT=8888 npx @srivarsank/glide` or set `"port"` in `glide.config.json`. |

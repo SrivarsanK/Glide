@@ -29,10 +29,13 @@ Glide's surgical rewriter:
 | Padding X / Y | `px-`, `py-` | `px-3` | `px-5` |
 | Margin | `m-`, `mx-`, `my-` | `mb-2` | `mb-4` |
 | Border Radius | `rounded-` | `rounded-md` | `rounded-xl` |
-| Border Width | `border-` | `border` | `border-2` |
-| Border Color | `border-` | `border-gray-200` | `border-indigo-500` |
-| Shadow | `shadow-` | `shadow-sm` | `shadow-2xl` |
+| Inside Stroke (Border) | `border-` | `border-gray-200` | `border-indigo-500` |
+| Outside Stroke (Outline) | `outline-` | `outline-1` | `outline-2 outline-sky-400` |
+| Drop / Inner Shadow | `shadow-`, `inset-shadow-` | `shadow-sm` | `shadow-2xl` |
+| Layer / Backdrop Blur | `blur-`, `backdrop-blur-` | `blur-none` | `backdrop-blur-md` |
+| Rotation | `rotate-` | `rotate-0` | `rotate-6` |
 | Opacity | `opacity-` | `opacity-75` | `opacity-100` |
+| CSS Animation | `animate-` (with `motion-safe:`) | — | `motion-safe:animate-glide-fade` |
 
 ---
 
@@ -54,7 +57,7 @@ Tokens with prefixes like `hover:bg-blue-600` or `md:w-1/2` are separate variant
 Supported pseudo-states: `hover`, `focus`, `focus-visible`, `active`, `disabled`. Breakpoints come from the project theme.
 
 ### Theme Tokens
-Glide reads the project theme (Tailwind v3 config or v4 `@theme` CSS). A value that matches a theme token is written as that token (`p-4`, `bg-brand-500`); other values are written as arbitrary values (`p-[18px]`).
+Glide reads the project theme (Tailwind v3 config or v4 `@theme` CSS). A value that matches a theme token is written as that token (`p-4`, `bg-brand-500`); other values are written as arbitrary values (`p-[18px]`). You can also edit or add theme tokens directly from the Theme panel.
 
 ### Class Expressions (JSX)
 In `cn(...)`, `clsx(...)`, `cva(...)` and template literals, only classes that always apply are edited. An edit is refused when a condition, a runtime-built class or a shared definition would override it.

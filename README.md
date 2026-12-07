@@ -226,7 +226,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 ## Features
 
 <p align="center">
-  <img src=".github/assets/docs/editor-guide.png" alt="A labelled map of the Glide editor. Top bar: panel and history toggles, Preview and Move to canvas, Instant or Staged writes, canvas toggles for snapping, grid, rulers and branch mode, device presets and frame size, and zoom. Left: the URL and connection status, Pages, and Layers. Right: where edits go (breakpoint, state, format), authored props, align, position and layout, and appearance with the sections below it. Bottom: the selection on the canvas, the tools bar, and the status bar." width="100%">
+  <img src=".github/assets/docs/editor-guide.png" alt="A labelled map of the Glide v3.1 editor. Top bar: panel, history, code and asset toggles, Live Preview, Breakpoints and Move to canvas, Instant or Staged writes, canvas toggles for snapping, grid, rulers and branch mode, device presets and size, and zoom. Left: URL and connection status, Pages and Artboards, and artboard-grouped Layers. Right: Design and Code tabs, where edits go (breakpoint, state, format, scope), Authored props and Theme tokens, position, layout and flex, and interactions, animations, effects and export. Bottom: selection on the canvas, 13-tool bar including SVG shapes and Pen, and the status bar." width="100%">
   <br>
   <sub>Open the image for full size. The keyboard shortcuts are listed below the feature table.</sub>
 </p>
@@ -261,6 +261,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - Insert, delete, move, group and reparent in JSX
 - System clipboard copy and paste for JSX, images, SVG, sanitized HTML and plain text (JSX only)
 - CSS keyframe animations in Tailwind v4 (`@theme`), Tailwind v3 (`tailwind.config`) and plain CSS with `prefers-reduced-motion`
+- Theme tokens & fonts editor for Tailwind v3/v4 and CSS variables
 - Jump from a component usage to its definition
 
 </td>
@@ -269,9 +270,9 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - Instant writes or staged edits
 - Undo and redo for the whole session, with a history panel
 - Canvas updates when you edit code, without a reload
-- Branch mode for trying changes on a Git branch
-- Comments, reactions, and PNG or JPG export
-- A component registry and skills for AI coding agents
+- Branch mode for editing, committing and opening a pull request on a Git branch
+- Comments, element-pinned agent requests, reactions, and PNG or JPG export
+- Component registry, 3 bundled skills, and an 18-tool MCP server for AI coding agents
 
 </td>
 </tr>
@@ -320,6 +321,16 @@ This copies the skills into `.agents/skills/`. If the project uses Claude Code (
 | `glide-setup` | install and configure Glide, and fix a setup that does not work |
 
 Glide never installs skills by itself. When they are missing, the `glide` command prints a one-line tip.
+
+### MCP server
+
+Glide also includes a local stdio MCP server (`npx -y @srivarsank/glide mcp`) with 18 tools so coding agents can read the active canvas selection, capture resting-state screenshots (`capture_screenshot`), inspect computed layout (`inspect_element`), work through element-pinned user requests (`get_requests`, `resolve_request`), and apply edits through the same transaction server and undo stack (`update_styles`, `set_text`, `set_attribute`, `retag`, `insert_markup`, `duplicate_element`, `move_element`, `extract_component`, `delete_element`).
+
+Register it for Claude Code, Cursor, and VS Code from your project root:
+
+```bash
+npx @srivarsank/glide mcp install --agent all
+```
 
 <details>
 <summary><b>The component registry, <code>glide-components.json</code></b></summary>
