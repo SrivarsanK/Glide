@@ -45,7 +45,13 @@ The app iframe, `#app-iframe`, read through `homePreview()`. It is the page, the
 A page of the app the editor shows and listens to: the preview, then each breakpoint mirror and each page artboard (a route from `list-routes` the user added, on the page's origin, with its own width, height and colour scheme). `trustedArtboard` trusts each one by its own window and origin, and only on the page's origin. The editor's own frames are the whole set, so no message can add one.
 
 **editing stage** (`activeArtboard`)
-The selection, handles, guides and tools sit on one artboard, the page until a click selects in another. `primaryPreview()` returns it, and `createFrameQueries` asks its iframe. `frame-wrapper` is the id of the element around it that holds the stage. Preview and every tool but Select put the stage back on the page.
+The selection, handles, guides, asset drop shield and tools sit on one artboard, the page until a click selects in another. `primaryPreview()` returns it, and `createFrameQueries` asks its iframe. `frame-wrapper` is the id of the element around it that holds the stage. Every tool but Select puts the stage back on the page.
+
+**live preview** (`#live-preview-iframe`)
+The separate running-app panel beside the canvas (and its `noopener,noreferrer` pop-out window). Always interactive and unfrozen, follows the active artboard's route, reloads after writes, and replays animations on `glide:replay-animation`. Never included in `artboardFrames()` and never trusted to send edits or selection to the editor.
+
+**workspace state**
+Editor-only state stored per project in editor `localStorage` (artboard positions and route settings under `glide_artboards:<hash>`, layer lock/hide flags under `glide_layer_workspace_v1:<hash>`, Live Preview panel width). Never written to source files and never handed to agents as design.
 
 **bridge**
 The script injected into the app page, `buildBridgeScript` around `glideBridge`. The Vite plugin and the standalone proxy use the same script for selection, drag, and queries.

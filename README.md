@@ -240,13 +240,14 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 <tr>
 <td valign="top">
 
-- Select, drag, resize, zoom and pan on the live page
-- Snapping to siblings, centers and the pixel grid, with guides
-- Layers panel for each file's element tree
-- Properties for size, layout, spacing, type, fill, borders and shadows
+- Static frozen artboards for routes and breakpoints: drag to arrange and snap, with per-artboard size and color scheme
+- Separate Live Preview panel and pop-out window where animations, parallax, scrolling and interactions run
+- Artboard-grouped Layers panel with workspace-only lock, canvas-only hide and `Ctrl/Cmd+click` select-behind
+- Properties for size, layout, spacing, type, fill, borders, effects (shadows, blurs, rotation, inside/outside strokes) and CSS animations (enter, in-view, loop with Play replay)
 - Color picker with presets, hex input and the eyedropper
-- Device presets and custom canvas sizes
-- Frame, rectangle, ellipse and text tools
+- Frame, rectangle, ellipse, line, arrow, polygon, star, pen and text tools
+- Asset board (`Ctrl Alt A`) to browse, upload, insert and drop project images, icons, video and fonts
+- Read-only Code panel (`Ctrl Alt C`) scrolled to the selected element's exact source span
 - A pasteboard: move an element off the page and it stays in source without rendering
 
 </td>
@@ -258,6 +259,8 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - `cn`, `clsx`, `cva` and template-literal classes
 - Edit scopes for components and `cva` variants
 - Insert, delete, move, group and reparent in JSX
+- System clipboard copy and paste for JSX, images, SVG, sanitized HTML and plain text (JSX only)
+- CSS keyframe animations in Tailwind v4 (`@theme`), Tailwind v3 (`tailwind.config`) and plain CSS with `prefers-reduced-motion`
 - Jump from a component usage to its definition
 
 </td>
@@ -290,10 +293,11 @@ The color picker has 16 presets, hex input and the eyedropper. On some Chromium 
 | `F` or `A` | Frame | `Ctrl C` / `Ctrl V` | Copy / paste | `[` / `]` | Toggle left / right panel |
 | `R` | Rectangle | `Ctrl D` | Duplicate | `\` | Toggle both panels |
 | `O` | Ellipse | `Delete` or `Backspace` | Delete | `Ctrl Alt H` | History panel |
-| `T` | Text | `Ctrl G` / `Ctrl Shift G` | Group / ungroup | `Ctrl E` | Export |
-| `C` | Comment | `]` / `[` | Bring to front / send to back | `Esc` | Cancel or deselect |
-| `E` | Reactions (`1` to `8` sends one) | `Ctrl ]` / `Ctrl [` | Forward / backward | | |
-| | | Arrow keys | Nudge 1 px (`Shift`: 10 px) | | |
+| `T` | Text | `Ctrl G` / `Ctrl Shift G` | Group / ungroup | `Ctrl Alt A` | Asset board |
+| `L` / `Shift L` | Line / Arrow | `]` / `[` | Bring to front / send to back | `Ctrl Alt C` | Code panel |
+| `P` | Pen (straight path) | `Ctrl ]` / `Ctrl [` | Forward / backward | `Ctrl E` | Export |
+| `C` | Comment | Arrow keys | Nudge 1 px (`Shift`: 10 px) | `Esc` | Cancel or deselect |
+| `E` | Reactions (`1` to `8` sends one) | `Ctrl+click` | Select behind stacked layers | | |
 
 With an element selected, `[` and `]` arrange it; with nothing selected, they toggle the panels.
 

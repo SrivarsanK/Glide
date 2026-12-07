@@ -25,7 +25,7 @@ that Glide and the user can keep working with, and (3) explain Glide's behavior 
 If your tool list has Glide's MCP tools (`get_selection`, `get_source`, `update_styles`, …), use them: `get_selection`
 tells you what the user is pointing at on the canvas, and the edit tools write through Glide, so the change keeps the
 project's style format and joins the user's undo history. Set them up with `npx @srivarsank/glide mcp install --agent claude` (also `cursor`, `vscode`, `all`)
-or run `npx -y @srivarsank/glide mcp` as a stdio server. Call `get_guide` once for the conventions, and build new sections with `insert_markup`. After a visual edit, call `capture_screenshot` on the element and check the picture before you describe it. In Design mode the page holds still once it settles: entrance animations show their end state, and loops, repeating timers and media are paused, so the screenshot shows the resting design, not a frame of motion. `inspect_element` gives its tag, classes, box, computed styles and child count. For anything the tools don't cover, edit the files.
+or run `npx -y @srivarsank/glide mcp` as a stdio server. Call `get_guide` once for the conventions, and build new sections with `insert_markup`. After a visual edit, call `capture_screenshot` on the element and check the picture before you describe it. In Design mode, every artboard holds still once it settles: entrance animations show their end state, and loops, repeating timers and media are paused, so the screenshot shows the resting design, not a frame of motion. Running animations, scroll parallax and interactions play in the separate Live Preview panel or its pop-out window. Artboard positions, settings, and Layers panel lock/hide flags are workspace state kept in editor `localStorage` and never written to source. `inspect_element` gives its tag, classes, box, computed styles and child count. For anything the tools don't cover, edit the files.
 
 When the user says "do my Glide requests", call `get_requests`, make each change, then call `resolve_request` with its id and a one-line note on what you did. A `detached` request's element is gone: ask the user before you guess.
 
@@ -73,6 +73,8 @@ is unique on its page. A name starts with a letter, then letters, digits and hyp
 **Leave the pasteboard alone.** A block like
 `{false && <div data-gl-workspace-id="..." data-gl-workspace-x="..." ...>}` is an element the user
 moved off the page to keep for later. It never renders. Do not delete it as dead code.
+
+**Keep CSS animations readable by the Animation panel.** Animations added in the editor are written as CSS keyframes (Tailwind v4 `@theme` `--animate-*` + `@keyframes`, Tailwind v3 `theme.extend.animation` + `keyframes`, or plain CSS `.glide-anim-*`) with `motion-safe:` / `prefers-reduced-motion: no-preference` and `@supports (animation-timeline: view())` for `in-view` triggers. Elements animated with JavaScript libraries (Framer Motion, GSAP, AOS, Svelte transitions, Vue `v-motion`) are detected and intentionally left read-only in the Animation panel. Effects (drop/inner shadows, layer/background blur, rotation, inside/outside strokes), inline `<svg>` shapes/pen paths, Asset board inserts, and system clipboard paste (JSX-only) all write plain source markup and classes through the same atomic writer.
 
 **Expect a conflict after you write.** Each canvas edit carries a digest of the file. If you change
 a file after the user selected an element in it, their next save is refused with `STALE_DIGEST` and
