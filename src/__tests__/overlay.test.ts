@@ -86,3 +86,8 @@ test('the editor stylesheet has no rule left open around later rules', () => {
   });
   expect(nested).toEqual([]);
 });
+
+test('header action buttons (Live Preview, Breakpoints, Move to canvas) share editor chrome styling', () => {
+  const css = getEditorHTML().match(/<style>([\s\S]*?)<\/style>/)![1];
+  expect(css).toContain('#btn-live-preview, #btn-breakpoints, #btn-move-to-canvas');
+});

@@ -27,11 +27,11 @@ export const editorChromeCSS = `
   .header-sidebar-btn { width: 32px; height: 32px; border-radius: 6px; }
   .header-sidebar-btn.active { background: var(--chrome-selected); color: var(--text-primary); }
   .connection-btn { height: 32px; padding: 0 10px; font-size: 12px; }
-  #btn-live-preview, #btn-move-to-canvas {
+  #btn-live-preview, #btn-breakpoints, #btn-move-to-canvas {
     background: var(--chrome-field); border-color: var(--border-color); color: var(--text-primary);
   }
-  #btn-live-preview[aria-pressed="true"] { background: var(--chrome-selected); border-color: var(--accent-color); }
-  #btn-live-preview:hover, #btn-move-to-canvas:hover { background: var(--chrome-hover); }
+  #btn-live-preview[aria-pressed="true"], #btn-breakpoints[aria-pressed="true"] { background: var(--chrome-selected); border-color: var(--accent-color); color: var(--text-primary); }
+  #btn-live-preview:hover, #btn-breakpoints:hover, #btn-move-to-canvas:hover { background: var(--chrome-hover); }
   #live-preview-panel {
     display: none; flex-direction: column; width: 420px; min-width: 280px; max-width: 60vw;
     flex-shrink: 0; background: var(--bg-panel); border-left: 1px solid var(--border-color);
