@@ -5,7 +5,7 @@ import { Server as TlsServer } from 'node:tls';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { getEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, buildBridgeScript, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findThemeStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel, SVG_INLINE_LIMIT_BYTES, plainTextToJsx, sanitizeClipboardMarkup } from '@srivarsank/core';
+import { buildComponentTree, buildBridgeScript, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findThemeStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel, SVG_INLINE_LIMIT_BYTES, plainTextToJsx, sanitizeClipboardMarkup, CODE_PANEL_MAX_BYTES, detectCodeLanguage, offsetToLineColumn } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import { parseJSXElements, inspectJSXProps, listWorkspaceObjects, forwardsClassName, activeVariants, jsxElementRange, computeNodeHash } from '@srivarsank/ast-writer';
@@ -21,7 +21,7 @@ import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { getEditorAsset } from './editor-assets.js';
 import { saveUploadedAssetBuffer } from './assets.js';
-import { isTemplateFile } from './template-mutations.js';
+import { isTemplateFile, findTemplateElementRange } from './template-mutations.js';
 import { maintainRegistryFile } from './registry-file.js';
 import type { MutationScope } from '@srivarsank/core';
 
@@ -1022,26 +1022,87 @@ export class GlideServer {
               if (message.type === 'get-element-source') {
                 try {
                   const file = this.projectPaths.sourceFile(message.file);
+                  const relFile = path.relative(this.projectPaths.root, file).split(path.sep).join('/');
                   const code = fs.readFileSync(file, 'utf8');
                   const line = Number(message.line), column = Number(message.column);
+                  const lines = code.split(/\r?\n/);
+                  const totalLines = lines.length;
                   let snippet = '';
+                  let span: { start: number; end: number; startLine: number; startColumn: number; endLine: number; endColumn: number };
                   if (/\.[jt]sx?$/.test(file)) {
                     const range = jsxElementRange(code, line, column);
                     if (!range) throw new Error('INVALID_TARGET: No JSX element starts at that position.');
                     snippet = code.slice(range.start, range.end);
+                    span = {
+                      start: range.start,
+                      end: range.end,
+                      startLine: range.startLine,
+                      startColumn: range.startColumn,
+                      endLine: range.endLine,
+                      endColumn: range.endColumn,
+                    };
                   } else {
-                    snippet = code.split('\n').slice(Math.max(0, line - 1), line + 19).join('\n');
+                    const tplRange = findTemplateElementRange(file, code, line, column);
+                    if (tplRange) {
+                      snippet = code.slice(tplRange.start, tplRange.end);
+                      const startPos = offsetToLineColumn(code, tplRange.start);
+                      const endPos = offsetToLineColumn(code, tplRange.end);
+                      span = {
+                        start: tplRange.start,
+                        end: tplRange.end,
+                        startLine: startPos.line,
+                        startColumn: startPos.column,
+                        endLine: endPos.line,
+                        endColumn: endPos.column,
+                      };
+                    } else {
+                      const startLine = Math.max(1, Math.min(totalLines, Number.isFinite(line) && line >= 1 ? Math.floor(line) : 1));
+                      const endLine = Math.min(totalLines, startLine + 19);
+                      snippet = lines.slice(startLine - 1, endLine).join('\n');
+                      span = {
+                        start: 0,
+                        end: 0,
+                        startLine,
+                        startColumn: Math.max(1, Number.isFinite(column) && column >= 1 ? Math.floor(column) : 1),
+                        endLine,
+                        endColumn: (lines[endLine - 1]?.length ?? 0) + 1,
+                      };
+                    }
+                  }
+                  const includeFile = message.includeFile === true;
+                  let fullCode: string | undefined;
+                  let truncated = false;
+                  if (includeFile) {
+                    if (Buffer.byteLength(code, 'utf8') > CODE_PANEL_MAX_BYTES) {
+                      truncated = true;
+                      const kept: string[] = [];
+                      let bytes = 0;
+                      for (const l of lines) {
+                        const nextBytes = Buffer.byteLength(l, 'utf8') + 1;
+                        if (bytes + nextBytes > CODE_PANEL_MAX_BYTES) break;
+                        kept.push(l);
+                        bytes += nextBytes;
+                      }
+                      fullCode = kept.join('\n');
+                    } else {
+                      fullCode = code;
+                    }
                   }
                   ws.send(JSON.stringify({
                     type: 'element-source',
                     requestId: message.requestId,
                     success: true,
-                    source: message.source || `${message.file}:${line}:${column}`,
+                    source: message.source || `${relFile}:${line}:${column}`,
                     file: message.file,
+                    relFile,
                     line,
                     column,
+                    language: detectCodeLanguage(file),
+                    span,
+                    totalLines,
                     code: snippet,
                     digest: contentDigest(code),
+                    ...(includeFile ? { fullCode, truncated } : {}),
                   }));
                 } catch (error: any) {
                   ws.send(JSON.stringify({ type: 'element-source', requestId: message.requestId, success: false, error: error.message }));

@@ -1,11 +1,25 @@
-import { describe, expect, test } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, test } from 'vitest';
+import WebSocket from 'ws';
 import { jsxElementRange } from '@srivarsank/ast-writer';
 import {
   CODE_PANEL_MAX_BYTES,
+  DEFAULT_CONFIG,
   createCodeHighlighter,
   detectCodeLanguage,
   offsetToLineColumn,
 } from '@srivarsank/core';
+import { GlideServer } from '@srivarsank/server';
+
+const tempRoots: string[] = [];
+afterEach(() => {
+  while (tempRoots.length) {
+    const dir = tempRoots.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe('E6 code panel core helpers', () => {
   test('detectCodeLanguage maps framework and stylesheet extensions', () => {
@@ -91,5 +105,122 @@ describe('E6 code panel core helpers', () => {
     expect(cssLines[1].some(t => t.type === 'number' && t.text === '#0ea5e9')).toBe(true);
     expect(cssLines[2].some(t => t.type === 'number' && t.text === '16px')).toBe(true);
     expect(CODE_PANEL_MAX_BYTES).toBe(512 * 1024);
+  });
+});
+
+describe('E6 server get-element-source full file and exact spans', () => {
+  test('returns exact spans, language, and full file for TSX, Vue, Svelte, Astro, and HTML; caps huge files and refuses traversal', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-e6-srv-'));
+    tempRoots.push(root);
+    const tsxCode = [
+      'export function App() {',
+      '  return (',
+      '    <main className="p-6">',
+      '      <button type="button">',
+      '        Click',
+      '      </button>',
+      '    </main>',
+      '  );',
+      '}',
+      '',
+    ].join('\n');
+    const vueCode = '<template>\n  <section>\n    <p class="lead">Hi</p>\n  </section>\n</template>\n';
+    const svelteCode = '<main>\n  <h2>Title</h2>\n</main>\n';
+    const astroCode = '---\nconst title = "Hi";\n---\n<article>\n  <p>{title}</p>\n</article>\n';
+    const htmlCode = '<!doctype html>\n<html>\n<body>\n  <div class="box"><span>OK</span></div>\n</body>\n</html>\n';
+    const hugeCode = 'export function Big() {\n  return (\n    <div>ok</div>\n  );\n}\n' + '// ' + 'x'.repeat(CODE_PANEL_MAX_BYTES + 2048) + '\n';
+
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'src', 'App.tsx'), tsxCode);
+    fs.writeFileSync(path.join(root, 'src', 'Card.vue'), vueCode);
+    fs.writeFileSync(path.join(root, 'src', 'Hero.svelte'), svelteCode);
+    fs.writeFileSync(path.join(root, 'src', 'Page.astro'), astroCode);
+    fs.writeFileSync(path.join(root, 'index.html'), htmlCode);
+    fs.writeFileSync(path.join(root, 'src', 'Huge.tsx'), hugeCode);
+
+    const server = new GlideServer(0, 5173, DEFAULT_CONFIG, root);
+    await server.start();
+    try {
+      const port = (server as any).servedPort();
+      const token = (server as any).sessionToken;
+      const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Origin: `http://127.0.0.1:${port}` } });
+      await new Promise<void>(resolve => ws.once('open', () => resolve()));
+
+      let reqSeq = 0;
+      const ask = (payload: Record<string, unknown>) => new Promise<any>((resolve, reject) => {
+        const requestId = ++reqSeq;
+        const timer = setTimeout(() => reject(new Error('WS timeout')), 5000);
+        const onMsg = (raw: WebSocket.RawData) => {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'element-source' && msg.requestId === requestId) {
+            clearTimeout(timer);
+            ws.off('message', onMsg);
+            resolve(msg);
+          }
+        };
+        ws.on('message', onMsg);
+        ws.send(JSON.stringify({ type: 'get-element-source', requestId, ...payload }));
+      });
+
+      ws.send(JSON.stringify({ type: 'hello', token }));
+      await new Promise(resolve => setTimeout(resolve, 40));
+
+      // TSX with includeFile: true
+      const tsx = await ask({ file: 'src/App.tsx', line: 4, column: 7, includeFile: true });
+      expect(tsx.success).toBe(true);
+      expect(tsx.relFile).toBe('src/App.tsx');
+      expect(tsx.language).toBe('tsx');
+      expect(tsx.span.startLine).toBe(4);
+      expect(tsx.span.endLine).toBe(6);
+      expect(tsx.code).toBe('<button type="button">\n        Click\n      </button>');
+      expect(tsx.fullCode).toBe(tsxCode);
+      expect(tsx.truncated).toBe(false);
+
+      // Without includeFile, fullCode stays omitted (lightweight for E8 copy)
+      const brief = await ask({ file: 'src/App.tsx', line: 4, column: 7 });
+      expect(brief.success).toBe(true);
+      expect(brief.fullCode).toBeUndefined();
+
+      // Vue, Svelte, Astro, HTML exact template spans
+      const vue = await ask({ file: 'src/Card.vue', line: 3, column: 5, includeFile: true });
+      expect(vue.success).toBe(true);
+      expect(vue.language).toBe('vue');
+      expect(vue.code).toBe('<p class="lead">Hi</p>');
+      expect(vue.span.startLine).toBe(3);
+      expect(vue.span.endLine).toBe(3);
+
+      const svelte = await ask({ file: 'src/Hero.svelte', line: 2, column: 3, includeFile: true });
+      expect(svelte.success).toBe(true);
+      expect(svelte.language).toBe('svelte');
+      expect(svelte.code).toBe('<h2>Title</h2>');
+      expect(svelte.span.startLine).toBe(2);
+
+      const astro = await ask({ file: 'src/Page.astro', line: 4, column: 1, includeFile: true });
+      expect(astro.success).toBe(true);
+      expect(astro.language).toBe('astro');
+      expect(astro.code).toBe('<article>\n  <p>{title}</p>\n</article>');
+      expect(astro.span.startLine).toBe(4);
+      expect(astro.span.endLine).toBe(6);
+
+      const html = await ask({ file: 'index.html', line: 4, column: 3, includeFile: true });
+      expect(html.success).toBe(true);
+      expect(html.language).toBe('html');
+      expect(html.code).toBe('<div class="box"><span>OK</span></div>');
+      expect(html.span.startLine).toBe(4);
+
+      // Oversized file gets truncated cleanly at line boundary
+      const huge = await ask({ file: 'src/Huge.tsx', line: 3, column: 5, includeFile: true });
+      expect(huge.success).toBe(true);
+      expect(huge.truncated).toBe(true);
+      expect(Buffer.byteLength(huge.fullCode, 'utf8')).toBeLessThanOrEqual(CODE_PANEL_MAX_BYTES);
+
+      // Path traversal refused
+      const escape = await ask({ file: '../outside.tsx', line: 1, column: 1, includeFile: true });
+      expect(escape.success).toBe(false);
+
+      ws.close();
+    } finally {
+      await server.stop();
+    }
   });
 });

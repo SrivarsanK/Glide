@@ -59,6 +59,18 @@ export function isTemplateFile(file: string): boolean {
   return !!writerFor(file);
 }
 
+/** Find the exact source byte span for an element in a Vue, Svelte, Astro, or HTML template. */
+export function findTemplateElementRange(file: string, code: string, line: number, column: number): { start: number; end: number } | null {
+  const writer = writerFor(file);
+  if (!writer) return null;
+  try {
+    const span = writer.spans(code).find(item => item.line === line && item.column === column);
+    return span ? { start: span.start, end: span.end } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Add, change or remove one attribute with the same rules as JSX (props.ts), with names as HTML spells them. */
 function writeAttribute(writer: TemplateWriter, code: string, line: number, column: number, property: unknown, raw: unknown): string {
   const name = templateAttributeName(String(property ?? ''));
