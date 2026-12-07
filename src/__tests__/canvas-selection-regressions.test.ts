@@ -153,7 +153,7 @@ test('clearing selection empties selectionSnapshots and computed styles', () => 
     const selectionSnapshots = new Map();
     const document = { querySelectorAll() { return []; } };
     function populatePropsFromComputed() {} function commitFocusedField() {} function clearOverlay() {} function showNoSelection() {}
-    ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('acceptSelection')}
+    ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('acceptSelection')} ${fn('clearEditorSelection')}
     const rect = { x: 0, y: 0, width: 10, height: 10 };
     acceptSelection({ source: 'App.tsx:1:1', rect, computedStyles: { tagName: 'h1' }, textContent: 'Title' });
     const data = { type: 'glide:clear-selection' };

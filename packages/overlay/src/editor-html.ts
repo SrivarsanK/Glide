@@ -2545,6 +2545,19 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           function primaryPreview() {
             return document.getElementById('app-iframe');
           }
+          function clearEditorSelection() {
+            isPendingPositionUpdate = false;
+            selectedSources = [];
+            selectedRects = [];
+            selectionSnapshots.clear();
+            selectedElement = null;
+            selectedRect = null;
+            selectedComputedStyles = null;
+            selectedComputedSource = null;
+            clearOverlay();
+            showNoSelection();
+            document.querySelectorAll('.layer-item').forEach(item => item.classList.remove('active'));
+          }
           function mirrorItems() {
             const all = previewWidths(projectBreakpoints);
             const primary = iframeWidth.current;
@@ -5881,17 +5894,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               });
             }
             if (data.type === 'glide:clear-selection') {
-              isPendingPositionUpdate = false;
-              selectedSources = [];
-              selectedRects = [];
-              selectionSnapshots.clear();
-              selectedElement = null;
-              selectedRect = null;
-              selectedComputedStyles = null;
-              selectedComputedSource = null;
-              clearOverlay();
-              showNoSelection();
-              document.querySelectorAll('.layer-item').forEach(item => item.classList.remove('active'));
+              clearEditorSelection();
             }
             if (data.type === 'glide:element-hover-exit') {
               hoveredElement = null;
