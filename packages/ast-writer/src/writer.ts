@@ -151,7 +151,8 @@ const OTHER_PREFIXES: Record<string, string> = {
   opacity: 'opacity-', borderRadius: 'rounded-', borderTopLeftRadius: 'rounded-tl-', borderTopRightRadius: 'rounded-tr-',
   borderBottomRightRadius: 'rounded-br-', borderBottomLeftRadius: 'rounded-bl-', borderWidth: 'border-',
 };
-const SHADOW_SIZES = new Set(['shadow', 'shadow-none', 'shadow-inner', 'shadow-xs', 'shadow-sm', 'shadow-md', 'shadow-lg', 'shadow-xl', 'shadow-2xl']);
+const SHADOW_SIZES = new Set(['shadow', 'shadow-none', 'shadow-inner', 'shadow-2xs', 'shadow-xs', 'shadow-sm', 'shadow-md', 'shadow-lg', 'shadow-xl', 'shadow-2xl']);
+const INSET_SHADOW_SIZES = new Set(['inset-shadow-none', 'inset-shadow-2xs', 'inset-shadow-xs', 'inset-shadow-sm']);
 const ROTATE_STEPS = new Set([0, 1, 2, 3, 6, 12, 45, 90, 180]);
 // v4 inserted an `xs` step and shifted the old names up. Bare `blur` is the v3 8px step only.
 const BLUR_V3: Record<number, string> = { 0: 'none', 4: 'sm', 8: '', 12: 'md', 16: 'lg', 24: 'xl', 40: '2xl', 64: '3xl' };
@@ -177,11 +178,22 @@ function blurUtility(clean: string, theme: TailwindTheme, backdrop: boolean): st
   return `${kind}-[${clean.replace(/\s+/g, '_')}]`;
 }
 
+function hasTopLevelComma(value: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === '(') depth++;
+    else if (ch === ')' && depth > 0) depth--;
+    else if (ch === ',' && depth === 0) return true;
+  }
+  return false;
+}
+
 /** One shadow class, plus `shadow-<color>` when a single outer shadow uses a theme color. */
 function shadowUtility(clean: string, theme: TailwindTheme): string {
   if (clean === 'none') return 'shadow-none';
   const arbitrary = `shadow-[${clean.replace(/,\s+/g, ',').replace(/\s+/g, '_')}]`;
-  if (clean.includes(',') || /\binset\b/.test(clean)) return arbitrary;
+  if (hasTopLevelComma(clean) || /\binset\b/.test(clean)) return arbitrary;
   const color = clean.match(/(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\)|hsla?\([^)]*\))$/);
   const token = color ? colorToken(color[1], theme) : null;
   // shortcut: both classes are written; Tailwind's stylesheet order decides which shadow paints, upgrade when Glide owns utility order.
@@ -247,7 +259,12 @@ function matchesProperty(c: string, property: string, theme: TailwindTheme = DEF
     case 'right': return unsigned.startsWith('right-');
     case 'bottom': return unsigned.startsWith('bottom-');
     case 'boxShadow':
-      return SHADOW_SIZES.has(name) || name.startsWith('shadow-[') || (name.startsWith('shadow-') && isColorValue(name.slice(7), theme));
+      return SHADOW_SIZES.has(name)
+        || INSET_SHADOW_SIZES.has(name)
+        || name.startsWith('shadow-[')
+        || name.startsWith('inset-shadow-[')
+        || (name.startsWith('shadow-') && isColorValue(name.slice(7), theme))
+        || (name.startsWith('inset-shadow-') && isColorValue(name.slice(13), theme));
     case 'filter':
       return name === 'blur' || name === 'filter' || name.startsWith('blur-') || name.startsWith('filter-');
     case 'backdropFilter':

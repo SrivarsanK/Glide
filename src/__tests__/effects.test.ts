@@ -120,3 +120,44 @@ test('the effects list commits every type in one write and reads computed shadow
     { type: 'inner', x: 1, y: 2, blur: 3, spread: 4, color: 'rgb(1, 2, 3)' },
   ]);
 });
+
+test('Tailwind v4 shadow-2xs and inset-shadow-* classes are replaced, rgb() shadow color still matches theme token, and removing a freshly added shadow clears it', () => {
+  const clearedV4 = edit(app('className="shadow-2xs inset-shadow-sm p-2"'), '<section', effect('boxShadow', 'none'), v4);
+  expect(clearedV4).toContain('className="p-2 shadow-none"');
+  expect(clearedV4).not.toContain('shadow-2xs');
+  expect(clearedV4).not.toContain('inset-shadow-sm');
+
+  const rgbBlack = edit(app('className="p-2"'), '<section', effect('boxShadow', '0px 4px 12px 0px rgb(0, 0, 0)'));
+  expect(rgbBlack).toContain('shadow-[0px_4px_12px_0px_rgb(0,0,0)]');
+  expect(rgbBlack).toContain('shadow-black');
+
+  // Adding a shadow to an element that had none and immediately removing it must emit boxShadow: 'none'.
+  const html = getEditorHTML();
+  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)![1];
+  let applySrc = '';
+  const walk = (node: any) => {
+    if (!node || typeof node !== 'object' || applySrc) return;
+    if (node.type === 'FunctionDeclaration' && node.id?.name === 'applyShadowsToElement') applySrc = script.slice(node.start, node.end);
+    for (const value of Object.values(node)) Array.isArray(value) ? value.forEach(walk) : walk(value);
+  };
+  walk(parse(script));
+  const sentCalls: any[] = [];
+  const ctx = vm.createContext({
+    selectedElement: { source: 'App.tsx:1:1' },
+    sendMultiClassChange: (_s: string, styles: any) => sentCalls.push(styles),
+    document: { getElementById: () => list },
+  });
+  let rows: any[] = [{
+    dataset: { shadowColor: '#000000' },
+    querySelector: (sel: string) => sel === '.effect-type' ? { value: 'drop' } : null,
+    querySelectorAll: () => [{ value: '0' }, { value: '4' }, { value: '12' }, { value: '0' }],
+  }];
+  const list = { dataset: { hadShadow: '', hadBlur: '', hadBackdrop: '' }, querySelectorAll: () => rows };
+  vm.runInContext(applySrc + '; applyShadowsToElement();', ctx);
+  rows = [];
+  vm.runInContext('applyShadowsToElement();', ctx);
+  expect(sentCalls).toEqual([
+    { boxShadow: '0px 4px 12px 0px #000000' },
+    { boxShadow: 'none' },
+  ]);
+});

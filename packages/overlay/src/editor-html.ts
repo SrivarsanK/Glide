@@ -9406,6 +9406,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (shadows.length || list.dataset.hadShadow === '1') styles.boxShadow = shadows.length ? shadows.join(', ') : 'none';
             if (blurs.length || list.dataset.hadBlur === '1') styles.filter = blurs.length ? blurs.join(' ') : 'none';
             if (backs.length || list.dataset.hadBackdrop === '1') styles.backdropFilter = backs.length ? backs.join(' ') : 'none';
+            list.dataset.hadShadow = shadows.length ? '1' : '';
+            list.dataset.hadBlur = blurs.length ? '1' : '';
+            list.dataset.hadBackdrop = backs.length ? '1' : '';
             if (Object.keys(styles).length) sendMultiClassChange(selectedElement.source, styles);
           }
 
