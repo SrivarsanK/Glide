@@ -190,6 +190,7 @@ try {
   assert.deepEqual(await stageHolder(), { holdsPage: false, holdsMirror: 1, parts: true }, 'the stage moves into the mirror that was clicked');
   assert.equal(await page.evaluate(() => primaryPreview().classList.contains('breakpoint-mirror')), true);
   await page.waitForFunction(selected => selectedElement && selectedElement.source === selected, selectedSource);
+  await page.locator('#selection-group > rect').first().waitFor();
   const mirrorOutline = await page.locator("#selection-group > rect").first().boundingBox();
   const inMirror = await mirrorButton.boundingBox();
   assert.ok(Math.abs(mirrorOutline.x - inMirror.x) < 3 && Math.abs(mirrorOutline.y - inMirror.y) < 3 && Math.abs(mirrorOutline.width - inMirror.width) < 3,
