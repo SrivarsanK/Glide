@@ -2,7 +2,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
-import { listProjectAssets, readImageDimensions, readProjectAsset } from '@srivarsank/server';
+import WebSocket from 'ws';
+import { DEFAULT_CONFIG } from '@srivarsank/core';
+import { GlideServer, listProjectAssets, readImageDimensions, readProjectAsset } from '@srivarsank/server';
+import { contentDigest } from '../../packages/server/src/mutation-service.js';
 
 const tempRoots: string[] = [];
 afterEach(() => {
@@ -154,5 +157,121 @@ describe('E5 asset discovery, dimensions, and preview safety', () => {
     expect(readProjectAsset(root, 'src/secret.ts')).toBeNull();
     expect(readProjectAsset(root, '.env')).toBeNull();
     expect(readProjectAsset(root, 'public/../.env')).toBeNull();
+  });
+});
+
+describe('E5 server asset routes and WS placement', () => {
+  test('serves project-asset with sandbox CSP on SVG, lists assets, inserts <img> with dimensions, undoes in one step, and replaces <img> src via A2', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-e5-srv-'));
+    tempRoots.push(root);
+    fs.mkdirSync(path.join(root, 'public', 'assets'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'public', 'assets', 'hero.png'), makePngHeader(800, 600));
+    fs.writeFileSync(path.join(root, 'public', 'mark.svg'), '<svg viewBox="0 0 24 24"><rect width="24" height="24"/></svg>');
+    const appPath = path.join(root, 'src', 'App.tsx');
+    const initialApp = [
+      'export function App() {',
+      '  return (',
+      '    <main>',
+      '      <img src="/old.png" alt="Old" />',
+      '    </main>',
+      '  );',
+      '}',
+      '',
+    ].join('\n');
+    fs.writeFileSync(appPath, initialApp);
+    fs.writeFileSync(path.join(root, 'src', 'Card.vue'), '<template><main><p>Hi</p></main></template>\n');
+
+    const server = new GlideServer(0, 5173, DEFAULT_CONFIG, root);
+    await server.start();
+    try {
+      const port = (server as any).servedPort();
+      const token = (server as any).sessionToken;
+
+      const svgRes = await fetch(`http://127.0.0.1:${port}/__glide/project-asset?path=${encodeURIComponent('public/mark.svg')}`);
+      expect(svgRes.status).toBe(200);
+      expect(svgRes.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(svgRes.headers.get('content-security-policy')).toContain('sandbox');
+
+      const blockedRes = await fetch(`http://127.0.0.1:${port}/__glide/project-asset?path=${encodeURIComponent('src/App.tsx')}`);
+      expect(blockedRes.status).toBe(404);
+
+      const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Origin: `http://127.0.0.1:${port}` } });
+      await new Promise<void>(resolve => ws.once('open', () => resolve()));
+      const waitFor = (pred: (m: any) => boolean) => new Promise<any>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('WS timeout')), 5000);
+        const onMsg = (raw: WebSocket.RawData) => {
+          const msg = JSON.parse(raw.toString());
+          if (pred(msg)) { clearTimeout(timer); ws.off('message', onMsg); resolve(msg); }
+        };
+        ws.on('message', onMsg);
+      });
+
+      ws.send(JSON.stringify({ type: 'hello', token }));
+      await new Promise(resolve => setTimeout(resolve, 40));
+
+      const listedPromise = waitFor(m => m.type === 'assets' && m.requestId === 1);
+      ws.send(JSON.stringify({ type: 'list-assets', requestId: 1 }));
+      const listed = await listedPromise;
+      expect(listed.assets.map((a: any) => a.webUrl)).toEqual(['/assets/hero.png', '/mark.svg']);
+
+      // Insert image into <main> with width, height, and alt
+      const insertedPromise = waitFor(m => m.type === 'status' && m.transactionId === 'e5-tx-1');
+      ws.send(JSON.stringify({
+        type: 'insert-asset',
+        transactionId: 'e5-tx-1',
+        file: 'src/App.tsx',
+        line: 3,
+        column: 5,
+        webUrl: '/assets/hero.png',
+        alt: 'Hero banner',
+        width: 800,
+        height: 600,
+      }));
+      const inserted = await insertedPromise;
+      expect(inserted.success).toBe(true);
+      const afterInsert = fs.readFileSync(appPath, 'utf8');
+      expect(afterInsert).toContain('<img src="/assets/hero.png" alt="Hero banner" width="800" height="600" />');
+
+      // Undo restores file cleanly in one step
+      const undoPromise = waitFor(m => m.type === 'status' && m.action === 'undo');
+      ws.send(JSON.stringify({ type: 'undo' }));
+      expect((await undoPromise).success).toBe(true);
+      expect(fs.readFileSync(appPath, 'utf8')).toBe(initialApp);
+
+      // Dropping onto existing <img> replaces its src via A2 attribute edit
+      const replacePromise = waitFor(m => m.type === 'status' && m.transactionId === 'e5-tx-2');
+      ws.send(JSON.stringify({
+        type: 'edit',
+        transactionId: 'e5-tx-2',
+        file: 'src/App.tsx',
+        line: 4,
+        column: 7,
+        expectedDigest: contentDigest(initialApp),
+        change: { type: 'attribute', property: 'src', value: '/assets/hero.png' },
+      }));
+      const replaced = await replacePromise;
+      expect(replaced.error).toBeUndefined();
+      expect(replaced.success).toBe(true);
+      expect(fs.readFileSync(appPath, 'utf8')).toContain('<img src="/assets/hero.png" alt="Old" />');
+
+      // Template insert refused cleanly
+      const tplPromise = waitFor(m => m.type === 'status' && m.action === 'insert-asset');
+      ws.send(JSON.stringify({
+        type: 'insert-asset',
+        file: 'src/Card.vue',
+        line: 1,
+        column: 11,
+        webUrl: '/assets/hero.png',
+        alt: 'Hi',
+      }));
+      const tpl = await tplPromise;
+      expect(tpl.success).toBe(false);
+      expect(tpl.error).toContain('UNSUPPORTED_OPERATION');
+
+      ws.close();
+    } finally {
+      await server.stop();
+    }
   });
 });

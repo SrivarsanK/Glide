@@ -20,7 +20,7 @@ import { trustedRequest, validateMessage } from './session-security.js';
 import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js';
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { getEditorAsset } from './editor-assets.js';
-import { saveUploadedAssetBuffer } from './assets.js';
+import { listProjectAssets, readProjectAsset, saveUploadedAssetBuffer } from './assets.js';
 import { isTemplateFile, findTemplateElementRange } from './template-mutations.js';
 import { maintainRegistryFile } from './registry-file.js';
 import type { MutationScope } from '@srivarsank/core';
@@ -736,6 +736,32 @@ export class GlideServer {
             });
             return;
           }
+          if (pathname === '/__glide/project-asset') {
+            if (req.method !== 'GET' && req.method !== 'HEAD') {
+              res.writeHead(405, { Allow: 'GET, HEAD', 'Content-Type': 'text/plain' });
+              res.end('Method not allowed.');
+              return;
+            }
+            let relPath = '';
+            try { relPath = new URL(url, 'http://localhost').searchParams.get('path') || ''; } catch { relPath = ''; }
+            const asset = readProjectAsset(this.projectPaths.root, relPath);
+            if (!asset) {
+              res.writeHead(404, { 'Content-Type': 'text/plain', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
+              res.end('Asset not found.');
+              return;
+            }
+            const headers: Record<string, string> = {
+              'Content-Type': asset.contentType,
+              'X-Content-Type-Options': 'nosniff',
+              'Cache-Control': 'no-store',
+            };
+            if (asset.isSvg) {
+              headers['Content-Security-Policy'] = "default-src 'none'; sandbox";
+            }
+            res.writeHead(200, headers);
+            res.end(req.method === 'HEAD' ? undefined : asset.body);
+            return;
+          }
           if (pathname.startsWith('/__glide_assets__/')) {
             try {
               const asset = getEditorAsset(pathname);
@@ -1163,6 +1189,59 @@ export class GlideServer {
                   });
                 } catch (error: any) {
                   ws.send(JSON.stringify({ type: 'status', action: 'clipboard-paste', success: false, error: error.message }));
+                }
+                return;
+              }
+
+              if (message.type === 'list-assets') {
+                try {
+                  const assets = listProjectAssets(this.projectPaths.root);
+                  ws.send(JSON.stringify({ type: 'assets', requestId: message.requestId, assets }));
+                } catch (error: any) {
+                  ws.send(JSON.stringify({ type: 'assets', requestId: message.requestId, assets: [], error: error.message }));
+                }
+                return;
+              }
+
+              if (message.type === 'insert-asset') {
+                try {
+                  const file = this.projectPaths.sourceFile(message.file);
+                  if (isTemplateFile(file)) {
+                    throw new Error('UNSUPPORTED_OPERATION: Inserting new images into Vue, Svelte, Astro, and HTML templates is not supported yet; drop onto an existing <img> to replace its src, or add the tag in source.');
+                  }
+                  const webUrl = String(message.webUrl ?? '');
+                  if (!/^\/(?!\/)[A-Za-z0-9._~%/+-]+$/.test(webUrl) || webUrl.includes('..')) {
+                    throw new Error('INVALID_ASSET: Asset URL must be a safe project-relative static path starting with /.');
+                  }
+                  const alt = typeof message.alt === 'string' ? message.alt : '';
+                  const width = Number.isInteger(message.width) && message.width > 0 && message.width <= 16384 ? message.width : null;
+                  const height = Number.isInteger(message.height) && message.height > 0 && message.height <= 16384 ? message.height : null;
+                  const attrs = [`src=${JSON.stringify(webUrl)}`, `alt=${JSON.stringify(alt)}`];
+                  if (width !== null) attrs.push(`width=${JSON.stringify(String(width))}`);
+                  if (height !== null) attrs.push(`height=${JSON.stringify(String(height))}`);
+                  const markup = `<img ${attrs.join(' ')} />`;
+                  const expectedDigest = typeof message.expectedDigest === 'string' && message.expectedDigest
+                    ? message.expectedDigest
+                    : contentDigest(fs.readFileSync(file, 'utf8'));
+                  await this.handleSourceMutation(ws, {
+                    type: 'edit',
+                    transactionId: message.transactionId || randomUUID(),
+                    operationId: 'insert-asset',
+                    file: message.file,
+                    line: message.line,
+                    column: message.column,
+                    expectedDigest,
+                    hash: message.hash,
+                    change: {
+                      type: 'insert-markup',
+                      markup,
+                      placement: message.placement === 'after' ? 'after' : 'inside',
+                      siblingId: message.siblingId,
+                      position: message.position,
+                    },
+                  });
+                } catch (error: any) {
+                  ws.send(JSON.stringify({ type: 'status', action: 'insert-asset', success: false, error: error.message }));
                 }
                 return;
               }
