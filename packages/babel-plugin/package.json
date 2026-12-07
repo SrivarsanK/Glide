@@ -9,7 +9,7 @@
     "dev": "tsc --watch"
   },
   "dependencies": {
-    "@babel/core": "^7.24.0"
+    "@babel/core": "^8.1.4"
   },
   "devDependencies": {
     "@types/babel__core": "^7.20.5",
