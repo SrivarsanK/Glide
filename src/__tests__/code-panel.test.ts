@@ -1,7 +1,9 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, test } from 'vitest';
+import vm from 'node:vm';
+import { parse } from '@babel/parser';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import WebSocket from 'ws';
 import { jsxElementRange } from '@srivarsank/ast-writer';
 import {
@@ -11,6 +13,7 @@ import {
   detectCodeLanguage,
   offsetToLineColumn,
 } from '@srivarsank/core';
+import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { GlideServer } from '@srivarsank/server';
 
 const tempRoots: string[] = [];
@@ -222,5 +225,58 @@ describe('E6 server get-element-source full file and exact spans', () => {
     } finally {
       await server.stop();
     }
+  });
+});
+
+describe('E6 editor Code panel markup and shortcut', () => {
+  test('serves Design/Code tabs, read-only actions, and toggles via Ctrl+Alt+C without clashing with Ctrl+C', () => {
+    const html = getEditorHTML();
+    expect(html).toContain('id="tab-inspector-design"');
+    expect(html).toContain('id="tab-inspector-code"');
+    expect(html).toContain('id="glide-code-panel"');
+    expect(html).toContain('id="btn-toggle-code"');
+    expect(html).toContain('id="btn-code-copy"');
+    expect(html).toContain('id="btn-code-open"');
+
+    const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)![1];
+    const ast = parse(script);
+    let handlerSrc = '';
+    const walk = (node: any) => {
+      if (!node || typeof node !== 'object' || handlerSrc) return;
+      if (node.type === 'CallExpression' && node.callee?.property?.name === 'addEventListener'
+        && node.arguments[0]?.value === 'keydown') {
+        const cb = node.arguments[1];
+        const slice = script.slice(cb.start, cb.end);
+        if (slice.includes('toggleCodePanel')) handlerSrc = slice;
+      }
+      for (const v of Object.values(node)) {
+        if (Array.isArray(v)) v.forEach(walk);
+        else if (v && typeof v === 'object') walk(v);
+      }
+    };
+    walk(ast);
+    expect(handlerSrc).toBeTruthy();
+
+    const toggleCodePanel = vi.fn();
+    const triggerCopy = vi.fn();
+    const ctx = vm.createContext({
+      toggleCodePanel,
+      triggerCopy,
+      selectedElement: { source: 'src/App.tsx:4:7' },
+      document: { querySelector: () => null },
+    });
+    const handle = vm.runInContext('(' + handlerSrc + ')', ctx);
+    const mkEvt = (key: string, extra: Record<string, unknown>) => ({
+      key, code: '', ctrlKey: false, metaKey: false, shiftKey: false, altKey: false,
+      target: { closest: () => null }, preventDefault: vi.fn(), ...extra,
+    });
+
+    handle(mkEvt('c', { ctrlKey: true, altKey: true }));
+    expect(toggleCodePanel).toHaveBeenCalledTimes(1);
+    expect(triggerCopy).not.toHaveBeenCalled();
+
+    handle(mkEvt('c', { ctrlKey: true }));
+    expect(triggerCopy).toHaveBeenCalledTimes(1);
+    expect(toggleCodePanel).toHaveBeenCalledTimes(1);
   });
 });

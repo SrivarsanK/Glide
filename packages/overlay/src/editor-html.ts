@@ -1,4 +1,4 @@
-import { GlideConfig, DEFAULT_CONFIG, trustedWindowMessage, trustedArtboard, artboardMessageAction, createFrameQueries, fitScreenshot, exportMarkup, drawExport } from '@srivarsank/core';
+import { GlideConfig, DEFAULT_CONFIG, trustedWindowMessage, trustedArtboard, artboardMessageAction, createFrameQueries, fitScreenshot, exportMarkup, drawExport, createCodeHighlighter } from '@srivarsank/core';
 import { createSourceMapping } from './source-mapping.js';
 import { createComments } from './comments.js';
 import { createMutationTransport } from './mutation-transport.js';
@@ -1466,6 +1466,174 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             color: var(--accent-color);
             background: rgba(13, 153, 255, 0.12);
           }
+
+          /* Inspector Design | Code Tabs & Paper-style Read-only Code Panel (E6) */
+          .inspector-tabs {
+            display: flex;
+            gap: 2px;
+            padding: 6px 8px;
+            border-bottom: 1px solid var(--border-color);
+            background: var(--bg-surface);
+            flex-shrink: 0;
+          }
+          .inspector-tab {
+            flex: 1;
+            height: 24px;
+            border: 1px solid transparent;
+            border-radius: 5px;
+            background: transparent;
+            color: var(--text-secondary);
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.12s, color 0.12s;
+          }
+          .inspector-tab:hover {
+            color: var(--text-primary);
+            background: rgba(255, 255, 255, 0.05);
+          }
+          .inspector-tab.active {
+            color: var(--text-primary);
+            background: var(--bg-element);
+            border-color: var(--border-color);
+          }
+          .code-panel {
+            display: none;
+            flex-direction: column;
+            flex: 1;
+            min-height: 0;
+            background: #141418;
+          }
+          .code-panel-bar {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding: 8px 10px;
+            border-bottom: 1px solid var(--border-color);
+            background: var(--bg-surface);
+            flex-shrink: 0;
+          }
+          .code-panel-meta {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            min-width: 0;
+          }
+          .code-panel-file {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 11px;
+            color: var(--text-primary);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            min-width: 0;
+          }
+          .code-panel-lines {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 10px;
+            color: #93c5fd;
+            background: rgba(13, 153, 255, 0.14);
+            border: 1px solid rgba(13, 153, 255, 0.35);
+            border-radius: 4px;
+            padding: 1px 5px;
+            white-space: nowrap;
+            flex-shrink: 0;
+          }
+          .code-panel-actions {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+          }
+          .code-panel-btn {
+            height: 24px;
+            padding: 0 8px;
+            border-radius: 5px;
+            border: 1px solid var(--border-color);
+            background: var(--bg-element);
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 500;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+          }
+          .code-panel-btn:hover:not(:disabled) {
+            background: rgba(255, 255, 255, 0.1);
+          }
+          .code-panel-btn:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+          }
+          .code-panel-badge {
+            margin-left: auto;
+            font-size: 10px;
+            color: var(--text-secondary);
+          }
+          .code-panel-notice {
+            padding: 6px 10px;
+            font-size: 11px;
+            color: #fde68a;
+            background: rgba(245, 158, 11, 0.12);
+            border-bottom: 1px solid rgba(245, 158, 11, 0.3);
+            flex-shrink: 0;
+          }
+          .code-panel-scroll {
+            flex: 1;
+            min-height: 0;
+            overflow: auto;
+            padding: 8px 0;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 11.5px;
+            line-height: 1.55;
+            tab-size: 2;
+            color: #e2e8f0;
+          }
+          .code-panel-empty {
+            padding: 24px 14px;
+            text-align: center;
+            color: var(--text-secondary);
+            font-family: inherit;
+            font-size: 12px;
+            line-height: 1.5;
+          }
+          .code-line {
+            display: flex;
+            align-items: stretch;
+            padding: 0 10px 0 0;
+            border-left: 2px solid transparent;
+            white-space: pre;
+            min-width: max-content;
+          }
+          .code-line.active {
+            background: rgba(13, 153, 255, 0.15);
+            border-left-color: var(--accent-color);
+          }
+          .code-ln {
+            width: 38px;
+            padding: 0 8px 0 6px;
+            text-align: right;
+            color: #6b7280;
+            user-select: none;
+            flex-shrink: 0;
+          }
+          .code-line.active .code-ln {
+            color: #93c5fd;
+            font-weight: 600;
+          }
+          .code-txt {
+            white-space: pre;
+          }
+          .tok-comment { color: #9ca3af; font-style: italic; }
+          .tok-string { color: #86efac; }
+          .tok-keyword { color: #f9a8d4; }
+          .tok-tag { color: #7dd3fc; }
+          .tok-attr { color: #c4b5fd; }
+          .tok-number { color: #fdba74; }
+          .tok-punctuation { color: #94a3b8; }
           ${editorChromeCSS}
         </style>
       </head>
@@ -1485,6 +1653,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             </button>
             <button id="btn-toggle-history" class="header-sidebar-btn" title="History (Ctrl+Alt+H)">
               <i data-lucide="clock" id="icon-toggle-history" style="width: 16px; height: 16px;"></i>
+            </button>
+            <button id="btn-toggle-code" class="header-sidebar-btn" title="Code Panel (Ctrl+Alt+C)" aria-pressed="false">
+              <i data-lucide="code" id="icon-toggle-code" style="width: 16px; height: 16px;"></i>
             </button>
             <div style="width: 1px; height: 20px; background: var(--border-color); margin: 0 4px;"></div>
             <div style="display: flex; flex-direction: column; align-items: flex-start; justify-content: center; line-height: 1.2;">
@@ -1851,8 +2022,30 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             <iframe id="live-preview-iframe" name="__glide_live_preview__" title="Live Preview"></iframe>
           </section>
 
-          <!-- RIGHT SIDEBAR — PROPERTIES -->
-          <div class="sidebar sidebar-right" id="glide-properties">
+          <!-- RIGHT SIDEBAR — PROPERTIES & CODE PANEL -->
+          <div class="sidebar sidebar-right" id="glide-properties" style="overflow: hidden;">
+            <div class="inspector-tabs" role="tablist" aria-label="Inspector mode">
+              <button type="button" id="tab-inspector-design" class="inspector-tab active" role="tab" aria-selected="true">Design</button>
+              <button type="button" id="tab-inspector-code" class="inspector-tab" role="tab" aria-selected="false">Code</button>
+            </div>
+            <div id="glide-code-panel" class="code-panel" role="tabpanel" aria-labelledby="tab-inspector-code">
+              <div class="code-panel-bar">
+                <div class="code-panel-meta">
+                  <span id="code-panel-file" class="code-panel-file" title="">No element selected</span>
+                  <span id="code-panel-lines" class="code-panel-lines" style="display:none;"></span>
+                </div>
+                <div class="code-panel-actions">
+                  <button type="button" id="btn-code-copy" class="code-panel-btn" title="Copy selected element source" disabled>Copy</button>
+                  <button type="button" id="btn-code-open" class="code-panel-btn" title="Open file in your editor at this element" disabled>Open in editor</button>
+                  <span class="code-panel-badge">Read-only</span>
+                </div>
+              </div>
+              <div id="code-panel-notice" class="code-panel-notice" style="display:none;"></div>
+              <div id="code-panel-scroll" class="code-panel-scroll">
+                <div class="code-panel-empty">Select an element on the canvas to inspect its source code.</div>
+              </div>
+            </div>
+            <div id="glide-design-panel" style="display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto;">
             <div id="source-mapping-error" role="alert" hidden style="padding: 12px; color: #fecaca; background: #451a1a; font-size: 12px;"></div>
             <div style="display: flex; gap: 6px; padding: 8px;">
               <select id="edit-breakpoint" aria-label="Edit breakpoint" title="Tailwind breakpoint">
@@ -2449,6 +2642,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               </div>
 
             </div><!-- end #props-content -->
+            </div><!-- end #glide-design-panel -->
           </div>
 
         </div><!-- end .main-container -->
@@ -3092,9 +3286,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
 
           const glideSessionToken = ${JSON.stringify(sessionToken)};
+          const codeHighlighter = (${createCodeHighlighter.toString()})();
           let elementSourceSeq = 0;
           const pendingElementSources = new Map();
-          function requestElementSource(parsed) {
+          function requestElementSource(parsed, options) {
             if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return Promise.resolve(null);
             const id = ++elementSourceSeq;
             return new Promise(resolve => {
@@ -3107,8 +3302,176 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 line: parsed.line,
                 column: parsed.column,
                 source: (parsed.file || currentFile) + ':' + parsed.line + ':' + parsed.column,
+                includeFile: !!(options && options.includeFile),
               }));
             });
+          }
+
+          let codePanelActive = false;
+          let codePanelReqSeq = 0;
+          let codePanelState = null;
+
+          function renderCodePanelEmpty(text) {
+            codePanelState = null;
+            const fileEl = document.getElementById('code-panel-file');
+            const linesEl = document.getElementById('code-panel-lines');
+            const noticeEl = document.getElementById('code-panel-notice');
+            const copyBtn = document.getElementById('btn-code-copy');
+            const openBtn = document.getElementById('btn-code-open');
+            const scrollEl = document.getElementById('code-panel-scroll');
+            if (fileEl) { fileEl.textContent = 'No source selected'; fileEl.title = ''; }
+            if (linesEl) { linesEl.style.display = 'none'; linesEl.textContent = ''; }
+            if (noticeEl) { noticeEl.style.display = 'none'; noticeEl.textContent = ''; }
+            if (copyBtn) copyBtn.disabled = true;
+            if (openBtn) openBtn.disabled = true;
+            if (scrollEl) {
+              const empty = document.createElement('div');
+              empty.className = 'code-panel-empty';
+              empty.textContent = text || 'Select an element on the canvas to inspect its source code.';
+              scrollEl.replaceChildren(empty);
+            }
+          }
+
+          function renderCodePanelSource(reply) {
+            const fileEl = document.getElementById('code-panel-file');
+            const linesEl = document.getElementById('code-panel-lines');
+            const noticeEl = document.getElementById('code-panel-notice');
+            const copyBtn = document.getElementById('btn-code-copy');
+            const openBtn = document.getElementById('btn-code-open');
+            const scrollEl = document.getElementById('code-panel-scroll');
+            if (!scrollEl) return;
+
+            const span = reply.span || { startLine: reply.line || 1, endLine: reply.line || 1 };
+            const relFile = reply.relFile || reply.file || '';
+            codePanelState = {
+              file: relFile,
+              line: span.startLine || reply.line || 1,
+              column: span.startColumn || reply.column || 1,
+              snippet: typeof reply.code === 'string' ? reply.code : '',
+              fullCode: typeof reply.fullCode === 'string' ? reply.fullCode : '',
+              span: span,
+            };
+
+            if (fileEl) { fileEl.textContent = relFile || 'Source'; fileEl.title = relFile; }
+            if (linesEl) {
+              linesEl.textContent = span.endLine && span.endLine !== span.startLine
+                ? ('L' + span.startLine + '\u2013' + span.endLine)
+                : ('L' + span.startLine);
+              linesEl.style.display = '';
+            }
+            if (noticeEl) {
+              if (reply.truncated) {
+                noticeEl.textContent = 'File exceeds 512 KB — showing first 512 KB. Use Open in editor for the complete file.';
+                noticeEl.style.display = '';
+              } else {
+                noticeEl.style.display = 'none';
+                noticeEl.textContent = '';
+              }
+            }
+            if (copyBtn) copyBtn.disabled = !codePanelState.snippet;
+            if (openBtn) openBtn.disabled = !relFile;
+
+            const sourceText = typeof reply.fullCode === 'string' ? reply.fullCode : (reply.code || '');
+            const tokenized = codeHighlighter.tokenizeLines(sourceText, reply.language || 'tsx');
+            const frag = document.createDocumentFragment();
+            let firstActiveRow = null;
+
+            for (let idx = 0; idx < tokenized.length; idx++) {
+              const lineNo = idx + 1;
+              const isActive = lineNo >= span.startLine && lineNo <= (span.endLine || span.startLine);
+              const row = document.createElement('div');
+              row.className = isActive ? 'code-line active' : 'code-line';
+              row.dataset.line = String(lineNo);
+              if (isActive && !firstActiveRow) firstActiveRow = row;
+
+              const ln = document.createElement('span');
+              ln.className = 'code-ln';
+              ln.textContent = String(lineNo);
+              row.appendChild(ln);
+
+              const txt = document.createElement('span');
+              txt.className = 'code-txt';
+              const toks = tokenized[idx];
+              if (toks.length === 0) {
+                txt.textContent = ' ';
+              } else {
+                for (let t = 0; t < toks.length; t++) {
+                  const tok = toks[t];
+                  if (tok.type === 'plain') {
+                    txt.appendChild(document.createTextNode(tok.text));
+                  } else {
+                    const el = document.createElement('span');
+                    el.className = 'tok-' + tok.type;
+                    el.textContent = tok.text;
+                    txt.appendChild(el);
+                  }
+                }
+              }
+              row.appendChild(txt);
+              frag.appendChild(row);
+            }
+
+            scrollEl.replaceChildren(frag);
+            if (firstActiveRow) {
+              scrollEl.scrollTop = Math.max(0, firstActiveRow.offsetTop - Math.floor(scrollEl.clientHeight * 0.35));
+            }
+          }
+
+          function refreshCodePanel() {
+            if (!codePanelActive) return;
+            if (!selectedElement || !selectedElement.source) {
+              renderCodePanelEmpty('Select an element on the canvas to inspect its source code.');
+              return;
+            }
+            const parsed = parseSource(selectedElement.source);
+            if (!parsed) {
+              renderCodePanelEmpty('Selected element has no authored source mapping.');
+              return;
+            }
+            const seq = ++codePanelReqSeq;
+            requestElementSource(parsed, { includeFile: true }).then(reply => {
+              if (seq !== codePanelReqSeq || !codePanelActive) return;
+              if (!reply || !reply.success) {
+                renderCodePanelEmpty((reply && reply.error) || 'Could not read source for the selected element.');
+                return;
+              }
+              renderCodePanelSource(reply);
+            });
+          }
+
+          function setInspectorTab(mode) {
+            const wantCode = mode === 'code';
+            codePanelActive = wantCode;
+            const designTab = document.getElementById('tab-inspector-design');
+            const codeTab = document.getElementById('tab-inspector-code');
+            const designPanel = document.getElementById('glide-design-panel');
+            const codePanel = document.getElementById('glide-code-panel');
+            const headerBtn = document.getElementById('btn-toggle-code');
+            if (designTab) {
+              designTab.classList.toggle('active', !wantCode);
+              designTab.setAttribute('aria-selected', String(!wantCode));
+            }
+            if (codeTab) {
+              codeTab.classList.toggle('active', wantCode);
+              codeTab.setAttribute('aria-selected', String(wantCode));
+            }
+            if (designPanel) designPanel.style.display = wantCode ? 'none' : 'flex';
+            if (codePanel) codePanel.style.display = wantCode ? 'flex' : 'none';
+            if (headerBtn) {
+              headerBtn.classList.toggle('active', wantCode);
+              headerBtn.setAttribute('aria-pressed', String(wantCode));
+            }
+            if (wantCode) {
+              if (rightSidebar && rightSidebar.classList.contains('collapsed')) {
+                rightSidebar.classList.remove('collapsed');
+                if (btnRight) btnRight.classList.add('active');
+              }
+              refreshCodePanel();
+            }
+          }
+
+          function toggleCodePanel() {
+            setInspectorTab(codePanelActive ? 'design' : 'code');
           }
 
           // ═══════════════════════════════════════════════════════════════
@@ -3181,6 +3544,12 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   if (cb) { pendingElementSources.delete(message.requestId); cb(message); }
                   return;
                 }
+                if (message.type === 'open_component_status') {
+                  if (message.success && message.opened) showToast('success', 'Opened in editor');
+                  else if (message.success) showToast('info', 'No VS Code or Cursor CLI found on PATH.');
+                  else showToast('error', message.error || 'Could not open file in editor.');
+                  return;
+                }
                 sourceProps.accept(message);
                 acceptEditScopes(message);
                 if (message.type === 'authenticated') {
@@ -3245,7 +3614,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   });
                 }
                 // The first selection in a file asks for its props before the file's digest arrives; ask again.
-                if (firstDigest && selectedElement) sourceProps.request();
+                if (firstDigest && selectedElement) {
+                  sourceProps.request();
+                  if (typeof refreshCodePanel === 'function') refreshCodePanel();
+                }
                 if (message.type === 'tree') {
                   lastRequestedTreeFile = null;
                   if (!message.tree) {
@@ -3340,7 +3712,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   }
                   if (message.success) {
                     applyTransactionMappings(message);
-                    if (selectedElement) sourceProps.request();
+                    if (selectedElement) {
+                      sourceProps.request();
+                      if (typeof refreshCodePanel === 'function') refreshCodePanel();
+                    }
                     if (typeof message.generation === 'number') {
                       currentGeneration = message.generation;
                     }
@@ -4902,6 +5277,12 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               toggleHistory();
               return;
             }
+            // Toggle code panel: Ctrl+Alt+C
+            if (ctrl && e.altKey && (key === 'c' || key === 'C')) {
+              e.preventDefault();
+              toggleCodePanel();
+              return;
+            }
 
             // Ctrl+Z = undo, Ctrl+Shift+Z / Ctrl+Y = redo
             if (ctrl && (key === 'z' || key === 'Z') && !e.shiftKey) {
@@ -4934,7 +5315,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (key === 'ArrowRight') { e.preventDefault(); sendEdit({ type: 'class', property: 'marginLeft', value: '+=' + nudge + 'px' }); return; }
 
             // Copy / Duplicate / Delete / Export (Ctrl+V leaves native paste event unblocked for system clipboard)
-            if (ctrl && (key === 'c' || key === 'C') && !e.shiftKey) { e.preventDefault(); triggerCopy(); return; }
+            if (ctrl && !e.altKey && (key === 'c' || key === 'C') && !e.shiftKey) { e.preventDefault(); triggerCopy(); return; }
             if (ctrl && (key === 'd' || key === 'D') && !e.shiftKey) { e.preventDefault(); triggerDuplicate(); return; }
             if (ctrl && (key === 'e' || key === 'E') && !e.shiftKey) { e.preventDefault(); triggerExport(); return; }
             if ((key === 'Delete' || key === 'Backspace') && !ctrl) { e.preventDefault(); triggerDelete(); return; }
@@ -6381,6 +6762,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             selectedElement = { source: message.stamp, owners: selectedElement.owners || [], tagName: selectedElement.tagName };
             drawOverlay();
             updateLayersPanel({ type: 'glide:element-selected', source: message.stamp });
+            if (typeof refreshCodePanel === 'function') refreshCodePanel();
           }
           // The duplicate in flight, then the copy its save made, which the next render selects.
           let duplicateTransaction = null;
@@ -7794,6 +8176,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const jumpBtn = document.getElementById('btn-jump-definition');
             if (jumpBtn) jumpBtn.style.display = 'none';
             highlightMirrors();
+            if (typeof codePanelActive !== 'undefined' && codePanelActive && typeof renderCodePanelEmpty === 'function') {
+              renderCodePanelEmpty('Select an element on the canvas to inspect its source code.');
+            }
           }
 
           function showPropsPanel(tagName) {
@@ -7817,6 +8202,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
             sourceProps.request();
             requestEditScopes();
+            if (typeof refreshCodePanel === 'function') refreshCodePanel();
             document.getElementById('no-selection-msg').style.display = 'none';
             document.getElementById('props-content').style.display = 'block';
             document.getElementById('selected-tag').textContent = '<' + (tagName || '?') + '>';
@@ -10394,6 +10780,42 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           if (btnLeft) btnLeft.addEventListener('click', toggleLeft);
           if (btnRight) btnRight.addEventListener('click', toggleRight);
+
+          const btnToggleCode = document.getElementById('btn-toggle-code');
+          if (btnToggleCode) btnToggleCode.addEventListener('click', toggleCodePanel);
+          const tabInspectorDesign = document.getElementById('tab-inspector-design');
+          if (tabInspectorDesign) tabInspectorDesign.addEventListener('click', () => setInspectorTab('design'));
+          const tabInspectorCode = document.getElementById('tab-inspector-code');
+          if (tabInspectorCode) tabInspectorCode.addEventListener('click', () => setInspectorTab('code'));
+          const btnCodeCopy = document.getElementById('btn-code-copy');
+          if (btnCodeCopy) {
+            btnCodeCopy.addEventListener('click', () => {
+              if (!codePanelState || !codePanelState.snippet) return;
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(codePanelState.snippet)
+                  .then(() => showToast('success', 'Copied element source'))
+                  .catch(() => showToast('error', 'Could not access clipboard.'));
+              } else {
+                showToast('error', 'Clipboard API is unavailable.');
+              }
+            });
+          }
+          const btnCodeOpen = document.getElementById('btn-code-open');
+          if (btnCodeOpen) {
+            btnCodeOpen.addEventListener('click', () => {
+              if (!codePanelState || !codePanelState.file) return;
+              if (!socket || socket.readyState !== WebSocket.OPEN) {
+                showToast('error', 'Not connected to Glide server.');
+                return;
+              }
+              socket.send(JSON.stringify({
+                type: 'open_component',
+                file: codePanelState.file,
+                line: codePanelState.line,
+                column: codePanelState.column,
+              }));
+            });
+          }
 
           const mCopy = document.getElementById('menu-copy');
           if (mCopy) mCopy.addEventListener('click', triggerCopy);
