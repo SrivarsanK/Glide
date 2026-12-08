@@ -18,18 +18,9 @@
   <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache%202.0-272930?style=for-the-badge&labelColor=0E0F12"></a>
 </p>
 
-<table align="center">
-  <tr>
-    <td align="center" width="84"><a href="#quick-start"><img src=".github/assets/brand/tiles/react.svg" width="28" height="28" alt="React"><br><sub><b>React</b></sub></a></td>
-    <td align="center" width="84"><a href="#nextjs-and-other-dev-servers"><img src=".github/assets/brand/tiles/nextjs.svg" width="28" height="28" alt="Next.js"><br><sub><b>Next.js</b></sub></a></td>
-    <td align="center" width="84"><a href="#quick-start"><img src=".github/assets/brand/tiles/vue.svg" width="28" height="28" alt="Vue"><br><sub><b>Vue</b></sub></a></td>
-    <td align="center" width="84"><a href="#quick-start"><img src=".github/assets/brand/tiles/svelte.svg" width="28" height="28" alt="Svelte"><br><sub><b>Svelte</b></sub></a></td>
-    <td align="center" width="84"><a href="#quick-start"><img src=".github/assets/brand/tiles/astro.svg" width="28" height="28" alt="Astro"><br><sub><b>Astro</b></sub></a></td>
-    <td align="center" width="84"><a href="#quick-start"><img src=".github/assets/brand/tiles/html.svg" width="28" height="28" alt="HTML"><br><sub><b>HTML</b></sub></a></td>
-    <td align="center" width="84"><a href="#edits-you-can-review"><img src=".github/assets/brand/tiles/tailwind.svg" width="28" height="28" alt="Tailwind CSS"><br><sub><b>Tailwind</b></sub></a></td>
-    <td align="center" width="84"><a href="#quick-start"><img src=".github/assets/brand/tiles/vite.svg" width="28" height="28" alt="Vite"><br><sub><b>Vite</b></sub></a></td>
-  </tr>
-</table>
+<p align="center">
+  <a href="#quick-start"><img src=".github/assets/brand/stack/react.svg" width="84" height="58" alt="React"></a><a href="#nextjs-and-other-dev-servers"><img src=".github/assets/brand/stack/nextjs.svg" width="84" height="58" alt="Next.js"></a><a href="#quick-start"><img src=".github/assets/brand/stack/vue.svg" width="84" height="58" alt="Vue"></a><a href="#quick-start"><img src=".github/assets/brand/stack/svelte.svg" width="84" height="58" alt="Svelte"></a><a href="#quick-start"><img src=".github/assets/brand/stack/astro.svg" width="84" height="58" alt="Astro"></a><a href="#quick-start"><img src=".github/assets/brand/stack/html.svg" width="84" height="58" alt="HTML"></a><a href="#edits-you-can-review"><img src=".github/assets/brand/stack/tailwind.svg" width="84" height="58" alt="Tailwind CSS"></a><a href="#quick-start"><img src=".github/assets/brand/stack/vite.svg" width="84" height="58" alt="Vite"></a>
+</p>
 
 <p align="center">
   <a href="https://www.glidesrc.com"><b>Website</b></a>
@@ -62,6 +53,8 @@ There is no design file to keep in sync and no export step. Open Glide on your d
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
+
+<a id="quick-start"></a>
 
 ## <img src=".github/assets/brand/tiles/spark.svg" width="24" height="24" align="absmiddle" alt=""> Quick start
 
@@ -206,6 +199,8 @@ In development, Glide reads React's owner stack and traces it through the dev se
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
+<a id="workspace-tour"></a>
+
 ## <img src=".github/assets/brand/tiles/target.svg" width="24" height="24" align="absmiddle" alt=""> Workspace tour
 
 <p>
@@ -255,6 +250,8 @@ In development, Glide reads React's owner stack and traces it through the dev se
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
+<a id="how-it-works"></a>
+
 ## <img src=".github/assets/brand/tiles/glide.svg" width="24" height="24" align="absmiddle" alt=""> How it works
 
 <p align="center">
@@ -282,6 +279,8 @@ Glide refuses any edit it cannot make exactly—such as a dynamic `:class` bindi
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
+
+<a id="edits-you-can-review"></a>
 
 ## <img src=".github/assets/brand/tiles/shield.svg" width="24" height="24" align="absmiddle" alt=""> Edits you can review
 
@@ -316,6 +315,8 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
+
+<a id="features"></a>
 
 ## <img src=".github/assets/brand/tiles/splice.svg" width="24" height="24" align="absmiddle" alt=""> Features
 
@@ -400,6 +401,8 @@ With an element selected, `[` and `]` arrange it; with nothing selected, they to
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
+
+<a id="ai-agent-skills"></a>
 
 ## <img src=".github/assets/brand/tiles/mcp.svg" width="24" height="24" align="absmiddle" alt=""> AI agent skills
 
@@ -512,6 +515,8 @@ glide-components.json
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
+<a id="contributing"></a>
+
 ## <img src=".github/assets/brand/tiles/braces.svg" width="24" height="24" align="absmiddle" alt=""> Contributing &amp; Documentation
 
 Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for checkout setup, the package dependency graph, verification checks, and PR rules.
@@ -535,6 +540,8 @@ Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for che
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
+
+<a id="star-history"></a>
 
 ## <img src=".github/assets/brand/tiles/star.svg" width="24" height="24" align="absmiddle" alt=""> Star history
 
