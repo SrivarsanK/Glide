@@ -47,7 +47,7 @@ There is no design file to keep in sync and no export step. Open Glide on your d
 <p align="center">
   <a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><img src=".github/assets/docs/demo-video.png" alt="Watch the Glide demo on YouTube (2 minutes 22 seconds). A still from the video shows the editor beside App.tsx, with the new text-brand-500 class highlighted in the source." width="100%"></a>
   <br>
-  <a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><img src=".github/assets/brand/tiles/youtube.svg" width="16" height="16" align="absmiddle" alt=""> <sub><b>Watch the 2-minute walkthrough:</b> install Glide, edit the live page, and watch each diff land in source.</sub></a>
+  <sub><a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><img src=".github/assets/brand/tiles/youtube.svg" width="11" height="11" alt="YouTube"></a>&nbsp;&nbsp;<a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><b>Watch the 2-minute walkthrough:</b> install Glide, edit the live page, and watch each diff land in source.</a></sub>
 </p>
 
 <p align="center">
@@ -56,10 +56,10 @@ There is no design file to keep in sync and no export step. Open Glide on your d
 
 <a id="quick-start"></a>
 
-## <img src=".github/assets/brand/tiles/spark.svg" width="24" height="24" align="absmiddle" alt=""> Quick start
+## <img src=".github/assets/brand/tiles/spark.svg" width="20" height="20" alt=""> Quick start
 
 <p>
-  <img src=".github/assets/brand/bubbles/one-click.svg" height="24" align="absmiddle" alt="1 Click">
+  <img src=".github/assets/brand/bubbles/one-click.svg" height="20" alt="1 Click">
   &nbsp;
   Glide works with Vite projects (React, Vue, Svelte, Astro and plain HTML) and <a href="#nextjs-and-other-dev-servers">Next.js dev servers</a>. Requires <b>Node.js 22.22 or later</b>.
 </p>
@@ -201,10 +201,10 @@ In development, Glide reads React's owner stack and traces it through the dev se
 
 <a id="workspace-tour"></a>
 
-## <img src=".github/assets/brand/tiles/target.svg" width="24" height="24" align="absmiddle" alt=""> Workspace tour
+## <img src=".github/assets/brand/tiles/target.svg" width="20" height="20" alt=""> Workspace tour
 
 <p>
-  <img src=".github/assets/brand/bubbles/live.svg" height="24" align="absmiddle" alt="Live">
+  <img src=".github/assets/brand/bubbles/live.svg" height="20" alt="Live">
   &nbsp;
   Four real editor workflows captured straight from the running v3.1 studio (click any card for full resolution):
 </p>
@@ -252,7 +252,7 @@ In development, Glide reads React's owner stack and traces it through the dev se
 
 <a id="how-it-works"></a>
 
-## <img src=".github/assets/brand/tiles/glide.svg" width="24" height="24" align="absmiddle" alt=""> How it works
+## <img src=".github/assets/brand/tiles/glide.svg" width="20" height="20" alt=""> How it works
 
 <p align="center">
   <img src=".github/assets/docs/edit-loop.svg" alt="The edit loop. Vite stamps your source files and serves a live preview to the Glide editor. The editor sends each edit as a transaction to the Glide server, which writes it atomically back to the source file." width="100%">
@@ -282,12 +282,12 @@ Glide refuses any edit it cannot make exactly—such as a dynamic `:class` bindi
 
 <a id="edits-you-can-review"></a>
 
-## <img src=".github/assets/brand/tiles/shield.svg" width="24" height="24" align="absmiddle" alt=""> Edits you can review
+## <img src=".github/assets/brand/tiles/shield.svg" width="20" height="20" alt=""> Edits you can review
 
 <p>
-  <img src=".github/assets/brand/bubbles/zero-reformats.svg" height="24" align="absmiddle" alt="0 Reformats">
+  <img src=".github/assets/brand/bubbles/zero-reformats.svg" height="20" alt="0 Reformats">
   &nbsp;
-  <img src=".github/assets/brand/bubbles/atomic-rename.svg" height="24" align="absmiddle" alt="Atomic Rename">
+  <img src=".github/assets/brand/bubbles/atomic-rename.svg" height="20" alt="Atomic Rename">
 </p>
 
 <p align="center">
@@ -318,7 +318,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 
 <a id="features"></a>
 
-## <img src=".github/assets/brand/tiles/splice.svg" width="24" height="24" align="absmiddle" alt=""> Features
+## <img src=".github/assets/brand/tiles/splice.svg" width="20" height="20" alt=""> Features
 
 - **Frozen artboards, separate Live Preview.** In Design mode, settled artboards finish finite entrance animations visible (`opacity: 1`) while loops, scroll-driven effects, media and repeating timers pause and Vite HMR stays live. Open **Live Preview** (side panel or pop-out) anytime to test real motion, parallax, and clicks.
 - **Multi-artboard routes and breakpoints.** Arrange route artboards and breakpoint mirrors side by side with per-artboard width, height (fixed or fit-content) and color scheme; canvas layout and Layers lock/hide flags live strictly in per-project editor `localStorage` and never write to source.
@@ -326,9 +326,9 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 
 <table>
 <tr>
-<th align="left" width="33%"><img src=".github/assets/brand/tiles/target.svg" width="18" height="18" align="absmiddle" alt=""> &nbsp;On the canvas</th>
-<th align="left" width="33%"><img src=".github/assets/brand/tiles/splice.svg" width="18" height="18" align="absmiddle" alt=""> &nbsp;In your source</th>
-<th align="left" width="33%"><img src=".github/assets/brand/tiles/spark.svg" width="18" height="18" align="absmiddle" alt=""> &nbsp;Around your workflow</th>
+<th align="left" width="33%"><img src=".github/assets/brand/tiles/target.svg" width="14" height="14" alt=""> &nbsp;On the canvas</th>
+<th align="left" width="33%"><img src=".github/assets/brand/tiles/splice.svg" width="14" height="14" alt=""> &nbsp;In your source</th>
+<th align="left" width="33%"><img src=".github/assets/brand/tiles/spark.svg" width="14" height="14" alt=""> &nbsp;Around your workflow</th>
 </tr>
 <tr>
 <td valign="top">
@@ -404,10 +404,10 @@ With an element selected, `[` and `]` arrange it; with nothing selected, they to
 
 <a id="ai-agent-skills"></a>
 
-## <img src=".github/assets/brand/tiles/mcp.svg" width="24" height="24" align="absmiddle" alt=""> AI agent skills
+## <img src=".github/assets/brand/tiles/mcp.svg" width="20" height="20" alt=""> AI agent skills
 
 <p>
-  <img src=".github/assets/brand/bubbles/mcp-ready.svg" height="24" align="absmiddle" alt="MCP Ready">
+  <img src=".github/assets/brand/bubbles/mcp-ready.svg" height="20" alt="MCP Ready">
   &nbsp;
   Bundled coding-agent skills, live component index, and an 18-tool stdio MCP server sharing one atomic undo stack.
 </p>
@@ -517,7 +517,7 @@ glide-components.json
 
 <a id="contributing"></a>
 
-## <img src=".github/assets/brand/tiles/braces.svg" width="24" height="24" align="absmiddle" alt=""> Contributing &amp; Documentation
+## <img src=".github/assets/brand/tiles/braces.svg" width="20" height="20" alt=""> Contributing &amp; Documentation
 
 Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for checkout setup, the package dependency graph, verification checks, and PR rules.
 
@@ -543,7 +543,7 @@ Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for che
 
 <a id="star-history"></a>
 
-## <img src=".github/assets/brand/tiles/star.svg" width="24" height="24" align="absmiddle" alt=""> Star history
+## <img src=".github/assets/brand/tiles/star.svg" width="20" height="20" alt=""> Star history
 
 <a href="https://www.star-history.com/?repos=srivarsank%2Fglide&type=date&legend=bottom-right">
   <picture>
@@ -562,11 +562,11 @@ Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for che
 </p>
 
 <p align="center">
-  <a href="https://www.glidesrc.com"><img src=".github/assets/brand/tiles/globe.svg" width="20" height="20" align="absmiddle" alt="Website"> <b>glidesrc.com</b></a>
+  <a href="https://www.glidesrc.com"><img src=".github/assets/brand/tiles/globe.svg" width="14" height="14" alt="Website"></a>&nbsp;<a href="https://www.glidesrc.com"><b>glidesrc.com</b></a>
   &nbsp;&nbsp;·&nbsp;&nbsp;
-  <a href="https://www.npmjs.com/package/@srivarsank/glide"><img src=".github/assets/brand/tiles/npm.svg" width="20" height="20" align="absmiddle" alt="npm"> <b>@srivarsank/glide</b></a>
+  <a href="https://www.npmjs.com/package/@srivarsank/glide"><img src=".github/assets/brand/tiles/npm.svg" width="14" height="14" alt="npm"></a>&nbsp;<a href="https://www.npmjs.com/package/@srivarsank/glide"><b>@srivarsank/glide</b></a>
   &nbsp;&nbsp;·&nbsp;&nbsp;
-  <a href="https://github.com/SrivarsanK/Glide"><img src=".github/assets/brand/tiles/github.svg" width="20" height="20" align="absmiddle" alt="GitHub"> <b>GitHub</b></a>
+  <a href="https://github.com/SrivarsanK/Glide"><img src=".github/assets/brand/tiles/github.svg" width="14" height="14" alt="GitHub"></a>&nbsp;<a href="https://github.com/SrivarsanK/Glide"><b>GitHub</b></a>
   &nbsp;&nbsp;·&nbsp;&nbsp;
-  <a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><img src=".github/assets/brand/tiles/youtube.svg" width="20" height="20" align="absmiddle" alt="YouTube"> <b>Demo</b></a>
+  <a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><img src=".github/assets/brand/tiles/youtube.svg" width="14" height="14" alt="YouTube"></a>&nbsp;<a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><b>Demo</b></a>
 </p>
