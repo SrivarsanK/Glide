@@ -43,10 +43,18 @@ const writers: Record<string, TemplateWriter> = {
     setClass: setAstroClassAt, setStyle: setAstroStyleAt, setText: setAstroTextAt,
     readAttribute: readAstroAttributeAt, setAttribute: setAstroAttributeAt, readTag: readAstroTagAt, renameTag: renameAstroTagAt },
   // Plain HTML uses the same tag scanner; it has no expressions, so braces in text are literal.
-  '.html': { label: 'HTML', list: listAstroElements, spans: code => listAstroSpans(code, false), accept: assertAstroTemplate, readClass: readAstroClassAt,
-    setClass: setAstroClassAt, setStyle: setAstroStyleAt,
-    setText: (code, line, column, text) => setAstroTextAt(code, line, column, text, true),
-    readAttribute: readAstroAttributeAt, setAttribute: setAstroAttributeAt, readTag: readAstroTagAt, renameTag: renameAstroTagAt },
+  '.html': { label: 'HTML',
+    list: code => listAstroElements(code, false),
+    spans: code => listAstroSpans(code, false),
+    accept: code => assertAstroTemplate(code, false),
+    readClass: (code, line, column) => readAstroClassAt(code, line, column, false),
+    setClass: (code, line, column, classes) => setAstroClassAt(code, line, column, classes, false),
+    setStyle: (code, line, column, styles) => setAstroStyleAt(code, line, column, styles, false),
+    setText: (code, line, column, text) => setAstroTextAt(code, line, column, text, true, false),
+    readAttribute: (code, line, column, name) => readAstroAttributeAt(code, line, column, name, false),
+    setAttribute: (code, line, column, name, value) => setAstroAttributeAt(code, line, column, name, value, false),
+    readTag: (code, line, column) => readAstroTagAt(code, line, column, false),
+    renameTag: (code, line, column, to) => renameAstroTagAt(code, line, column, to, false) },
 };
 
 function writerFor(file: string): TemplateWriter | undefined {

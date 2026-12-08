@@ -24,6 +24,28 @@ const SKIP_STAMP_TAGS = new Set([
 // Raw-text / metadata elements whose inner body must not be scanned for child tags.
 const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title', 'svelte:head']);
 
+const ASTRO_VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+const REGEX_PREFIX_KEYWORDS = new Set(['return', 'case', 'typeof', 'in', 'new', 'void', 'delete', 'throw', 'else', 'yield', 'await', 'do', 'if']);
+
+function scanRegexLiteral(code: string, open: number): number {
+  let inClass = false;
+  for (let i = open + 1; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === '\\') { i++; continue; }
+    if (ch === '[') inClass = true;
+    else if (ch === ']') inClass = false;
+    else if (ch === '/' && !inClass) return i;
+    else if (ch === '\n' || ch === '\r') return -1;
+  }
+  return -1;
+}
+
+function sameAstroTag(open: string, close: string): boolean {
+  if (open === close) return true;
+  const html = (name: string) => name === name.toLowerCase() || name === name.toUpperCase();
+  return html(open) && html(close) && open.toLowerCase() === close.toLowerCase();
+}
+
 function skipTemplateString(code: string, start: number): number {
   for (let i = start + 1; i < code.length; i++) {
     const ch = code[i];
@@ -43,22 +65,78 @@ function skipTemplateString(code: string, start: number): number {
 
 function skipBraceExpr(code: string, open: number): number {
   let depth = 0;
+  let regexAllowed = true;
+  let afterDot = false;
   for (let i = open; i < code.length; i++) {
     const ch = code[i];
+    if (/\s/.test(ch)) continue;
     if (ch === '"' || ch === "'") {
       for (i++; i < code.length && code[i] !== ch; i++) {
         if (code[i] === '\\') i++;
       }
       if (i >= code.length) return -1;
-    } else if (ch === '`') {
+      regexAllowed = false;
+      afterDot = false;
+      continue;
+    }
+    if (ch === '`') {
       const end = skipTemplateString(code, i);
       if (end < 0) return -1;
       i = end - 1;
-    } else if (ch === '{') {
-      depth++;
-    } else if (ch === '}') {
-      if (--depth === 0) return i + 1;
+      regexAllowed = false;
+      afterDot = false;
+      continue;
     }
+    if (ch === '/' && code[i + 1] === '/') {
+      const nl = code.indexOf('\n', i + 2);
+      if (nl < 0) return -1;
+      i = nl;
+      regexAllowed = true;
+      afterDot = false;
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '*') {
+      const end = code.indexOf('*/', i + 2);
+      if (end < 0) return -1;
+      i = end + 1;
+      continue;
+    }
+    if (ch === '/' && regexAllowed) {
+      const end = scanRegexLiteral(code, i);
+      if (end < 0) return -1;
+      i = end;
+      regexAllowed = false;
+      afterDot = false;
+      continue;
+    }
+    if (ch === '{') {
+      depth++;
+      regexAllowed = true;
+      afterDot = false;
+      continue;
+    }
+    if (ch === '}') {
+      if (--depth === 0) return i + 1;
+      regexAllowed = false;
+      afterDot = false;
+      continue;
+    }
+    if (/[a-zA-Z0-9_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < code.length && /[a-zA-Z0-9_$]/.test(code[end])) end++;
+      regexAllowed = !afterDot && REGEX_PREFIX_KEYWORDS.has(code.slice(i, end));
+      afterDot = false;
+      i = end - 1;
+      continue;
+    }
+    if ((ch === '+' && code[i + 1] === '+') || (ch === '-' && code[i + 1] === '-')) {
+      i++;
+      regexAllowed = false;
+      afterDot = false;
+      continue;
+    }
+    afterDot = ch === '.';
+    regexAllowed = /[([,;?:=!&|^~+\-*%<>]/.test(ch);
   }
   return -1;
 }
@@ -99,6 +177,23 @@ export function stampHTMLTemplate(code: string, filepath: string, sourceAttribut
   let line = 1;
   let lineStart = 0;
   let scannedLinePos = 0;
+  let astroExprDepth = 0;
+  let astroRegexAllowed = true;
+  let astroAfterDot = false;
+  const astroElements: { name: string; openDepth: number }[] = [];
+  const inAstroElementText = () => {
+    const top = astroElements[astroElements.length - 1];
+    return !!top && astroExprDepth === top.openDepth;
+  };
+  const inAstroJs = () => isAstro && astroExprDepth > 0 && !inAstroElementText();
+  const popAstroElement = (closeName: string) => {
+    for (let s = astroElements.length - 1; s >= 0; s--) {
+      if (sameAstroTag(astroElements[s].name, closeName)) {
+        astroElements.length = s;
+        break;
+      }
+    }
+  };
 
   const positionAt = (index: number): { line: number; col: number } => {
     while (scannedLinePos < index) {
@@ -120,6 +215,11 @@ export function stampHTMLTemplate(code: string, filepath: string, sourceAttribut
     }
 
     if (isSvelte && ch === '{') {
+      if (/^\{\s*\/(?:if|each|await|key|snippet)\b/.test(code.slice(i, i + 24))) {
+        const close = code.indexOf('}', i + 2);
+        i = close >= 0 ? close + 1 : code.length;
+        continue;
+      }
       const end = skipBraceExpr(code, i);
       if (end > i) {
         i = end;
@@ -127,6 +227,166 @@ export function stampHTMLTemplate(code: string, filepath: string, sourceAttribut
       }
       i++;
       continue;
+    }
+
+    if (inAstroJs()) {
+      if (/\s/.test(ch)) {
+        i++;
+        continue;
+      }
+      if (ch === '/' && code[i + 1] === '/') {
+        const nl = code.indexOf('\n', i + 2);
+        i = nl < 0 ? code.length : nl + 1;
+        astroRegexAllowed = true;
+        astroAfterDot = false;
+        continue;
+      }
+      if (ch === '/' && code[i + 1] === '*') {
+        const end = code.indexOf('*/', i + 2);
+        i = end < 0 ? code.length : end + 2;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        for (i++; i < code.length && code[i] !== ch; i++) {
+          if (code[i] === '\\') i++;
+        }
+        i = i < code.length ? i + 1 : code.length;
+        astroRegexAllowed = false;
+        astroAfterDot = false;
+        continue;
+      }
+      if (ch === '`') {
+        const end = skipTemplateString(code, i);
+        i = end < 0 ? code.length : end;
+        astroRegexAllowed = false;
+        astroAfterDot = false;
+        continue;
+      }
+      if (ch === '/' && astroRegexAllowed) {
+        const end = scanRegexLiteral(code, i);
+        if (end >= 0) {
+          i = end + 1;
+          astroRegexAllowed = false;
+          astroAfterDot = false;
+          continue;
+        }
+      }
+      if (ch === '{') {
+        astroExprDepth++;
+        astroRegexAllowed = true;
+        astroAfterDot = false;
+        i++;
+        continue;
+      }
+      if (ch === '}') {
+        astroExprDepth = Math.max(0, astroExprDepth - 1);
+        while (astroElements.length && astroElements[astroElements.length - 1].openDepth > astroExprDepth) {
+          astroElements.pop();
+        }
+        astroRegexAllowed = false;
+        astroAfterDot = false;
+        i++;
+        continue;
+      }
+      if (ch === '<') {
+        if (code[i + 1] === '/') {
+          const fragClose = /^<\/\s*>/.exec(code.slice(i, i + 16));
+          if (fragClose && astroElements.length) {
+            popAstroElement('');
+            i += fragClose[0].length;
+            astroRegexAllowed = false;
+            astroAfterDot = false;
+            continue;
+          }
+          const tagClose = /^<\/([a-zA-Z][a-zA-Z0-9:.-]*)\s*>/.exec(code.slice(i, i + 128));
+          if (tagClose && astroElements.length) {
+            popAstroElement(tagClose[1]);
+            i += tagClose[0].length;
+            astroRegexAllowed = false;
+            astroAfterDot = false;
+            continue;
+          }
+        }
+        if (astroRegexAllowed && code[i + 1] === '>') {
+          astroElements.push({ name: '', openDepth: astroExprDepth });
+          i += 2;
+          astroRegexAllowed = false;
+          astroAfterDot = false;
+          continue;
+        }
+        if (!astroRegexAllowed || !/[a-zA-Z]/.test(code[i + 1] ?? '')) {
+          if (code[i + 1] === '<') i++;
+          astroRegexAllowed = true;
+          astroAfterDot = false;
+          i++;
+          continue;
+        }
+        // Valid JSX opening tag inside expression: fall through to tag scanner below.
+      } else {
+        if (/[a-zA-Z0-9_$]/.test(ch)) {
+          let end = i + 1;
+          while (end < code.length && /[a-zA-Z0-9_$]/.test(code[end])) end++;
+          astroRegexAllowed = !astroAfterDot && REGEX_PREFIX_KEYWORDS.has(code.slice(i, end));
+          astroAfterDot = false;
+          i = end;
+          continue;
+        }
+        if ((ch === '+' && code[i + 1] === '+') || (ch === '-' && code[i + 1] === '-')) {
+          i += 2;
+          astroRegexAllowed = false;
+          astroAfterDot = false;
+          continue;
+        }
+        astroAfterDot = ch === '.';
+        astroRegexAllowed = /[([,;?:=!&|^~+\-*%<>]/.test(ch);
+        i++;
+        continue;
+      }
+    } else if (isAstro) {
+      if (ch === '{') {
+        astroExprDepth++;
+        astroRegexAllowed = true;
+        astroAfterDot = false;
+        i++;
+        continue;
+      }
+      if (ch === '}' && astroExprDepth > 0) {
+        astroExprDepth = Math.max(0, astroExprDepth - 1);
+        while (astroElements.length && astroElements[astroElements.length - 1].openDepth > astroExprDepth) {
+          astroElements.pop();
+        }
+        astroRegexAllowed = false;
+        astroAfterDot = false;
+        i++;
+        continue;
+      }
+      if (ch === '<' && astroExprDepth > 0) {
+        if (code[i + 1] === '>') {
+          astroElements.push({ name: '', openDepth: astroExprDepth });
+          i += 2;
+          astroRegexAllowed = false;
+          astroAfterDot = false;
+          continue;
+        }
+        if (code[i + 1] === '/') {
+          const fragClose = /^<\/\s*>/.exec(code.slice(i, i + 16));
+          if (fragClose) {
+            popAstroElement('');
+            i += fragClose[0].length;
+            astroRegexAllowed = false;
+            astroAfterDot = false;
+            continue;
+          }
+          const tagClose = /^<\/([a-zA-Z][a-zA-Z0-9:.-]*)\s*>/.exec(code.slice(i, i + 128));
+          if (tagClose) {
+            popAstroElement(tagClose[1]);
+            i += tagClose[0].length;
+            astroRegexAllowed = false;
+            astroAfterDot = false;
+            continue;
+          }
+        }
+      }
     }
 
     if (ch !== '<') {
@@ -182,6 +442,7 @@ export function stampHTMLTemplate(code: string, filepath: string, sourceAttribut
     // Require a valid tag-name boundary (`[\s/>]`) so `a<foo_bar` or `a<b(c)` is never treated as a tag.
     const afterName = code[nameEnd];
     if (!afterName || !/[\s/>]/.test(afterName)) {
+      if (isAstro && astroExprDepth > 0) astroRegexAllowed = true;
       i++;
       continue;
     }
@@ -250,6 +511,7 @@ export function stampHTMLTemplate(code: string, filepath: string, sourceAttribut
     }
 
     if (!closed) {
+      if (isAstro && astroExprDepth > 0) astroRegexAllowed = true;
       i++;
       continue;
     }
@@ -269,6 +531,13 @@ export function stampHTMLTemplate(code: string, filepath: string, sourceAttribut
         pos: nameEnd,
         text: ` ${sourceAttribute}="${filepath}:${tagLine}:${col}"`,
       });
+    }
+
+    if (isAstro && astroExprDepth > 0) {
+      if (!selfClosing && !ASTRO_VOID_TAGS.has(lowerFull) && !RAW_TEXT_TAGS.has(lowerFull)) {
+        astroElements.push({ name: fullName, openDepth: astroExprDepth });
+      }
+      astroRegexAllowed = false;
     }
 
     i = j;

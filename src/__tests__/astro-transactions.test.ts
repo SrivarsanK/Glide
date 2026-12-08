@@ -189,3 +189,59 @@ test('Astro scanner handles attrs with <, {a<b}, spaced =, unquoted />, scripts,
   const { setAstroAttributeAt } = await import('../../packages/adapters/astro/src/template.js');
   expect(() => setAstroAttributeAt(shorthand, 1, 1, 'id', 'hero')).toThrow(/dynamic Astro id/);
 });
+
+test('Astro stamper and scanner ignore TS generics, JS strings/comments, and nested template braces inside expressions', async () => {
+  const { listAstroElements, listAstroSpans, readAstroTagAt } = await import('../../packages/adapters/astro/src/template.js');
+  const { defaultTailwindTheme } = await import('../../packages/core/src/tailwind-tokens.js');
+  const { transformTemplateBatch } = await import('../../packages/server/src/template-mutations.js');
+
+  const astro = [
+    '<section>',
+    '  {items.map<string>(x => <li>{x}</li>)}',
+    '  {(val as Promise<number>)}',
+    '  {new Map<string, Array<boolean>>()}',
+    '  {ok ? "<span>fake</span>" : <p>real</p>}',
+    '  {/* <div>comment</div> */ <em>live</em>}',
+    '  {`a ${ok ? `}` : ""}` && <i>expr</i>}',
+    '</section>',
+    '<aside>After</aside>',
+    '',
+  ].join('\n');
+
+  const stamped = stampHTMLTemplate(astro, 'Page.astro');
+  expect(stamped).not.toContain('<string data-gl-source');
+  expect(stamped).not.toContain('<number data-gl-source');
+  expect(stamped).not.toContain('<boolean data-gl-source');
+  expect(stamped).toContain('"<span>fake</span>"');
+  expect(stamped).not.toContain('<span data-gl-source');
+  expect(stamped).not.toContain('<div data-gl-source');
+  expect(stamped).toContain('<li data-gl-source="Page.astro:2:27">{x}</li>');
+  expect(stamped).toContain('<p data-gl-source="Page.astro:5:31">real</p>');
+  expect(stamped).toContain('<em data-gl-source="Page.astro:6:29">live</em>');
+  expect(stamped).toContain('<i data-gl-source="Page.astro:7:28">expr</i>');
+  expect(stamped).toContain('<aside data-gl-source="Page.astro:9:1">After</aside>');
+
+  const elements = listAstroElements(astro);
+  expect(elements).toEqual([
+    { line: 1, column: 1 },
+    { line: 2, column: 27 },
+    { line: 5, column: 31 },
+    { line: 6, column: 29 },
+    { line: 7, column: 28 },
+    { line: 9, column: 1 },
+  ]);
+  expect(readAstroTagAt(astro, 1, 1).childTags).toEqual(['li', 'p', 'em', 'i']);
+  expect(readAstroTagAt(astro, 9, 1).ancestors).toEqual([]);
+
+  const spans = listAstroSpans(astro);
+  expect(spans.find(s => s.line === 7 && s.column === 28)?.inExpression).toBe(true);
+  expect(() => transformTemplateBatch('Page.astro', astro, [{
+    line: 7, column: 28, change: { type: 'delete' },
+  }], defaultTailwindTheme())).toThrow(/inside an expression/);
+
+  const edited = transformTemplateBatch('Page.astro', astro, [{
+    line: 9, column: 1, change: { type: 'text', value: 'Updated' },
+  }], defaultTailwindTheme()).code;
+  expect(edited).toContain('<aside>Updated</aside>');
+  expect(edited).toContain('items.map<string>');
+});

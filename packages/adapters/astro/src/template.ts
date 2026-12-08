@@ -9,7 +9,7 @@ interface Attribute { name: string; start: number; end: number; value: string | 
 interface Tag { name: string; start: number; end: number; selfClosing: boolean; attributes: Attribute[]; spread: boolean }
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
-const REGEX_KEYWORDS = new Set(['return', 'case', 'typeof', 'in', 'of', 'new', 'void', 'delete', 'throw', 'else', 'yield', 'await', 'do']);
+const REGEX_KEYWORDS = new Set(['return', 'case', 'typeof', 'in', 'new', 'void', 'delete', 'throw', 'else', 'yield', 'await', 'do']);
 const invalid = (): never => { throw new Error('UNSUPPORTED_OPERATION: This tag has a form Glide cannot read safely. Edit it in source.'); };
 
 /** Treat lowercase and ALL-CAPS HTML void tags (`<br>`, `<BR>`, `<IMG>`) as void, keeping PascalCase Astro components (`<Link>`). */
@@ -170,8 +170,8 @@ function mask(code: string): string {
   return out.join('');
 }
 
-function tagStarts(code: string): number[] {
-  return tree(code).map(node => node.start);
+function tagStarts(code: string, expressions = true): number[] {
+  return tree(code, expressions).map(node => node.start);
 }
 
 function position(code: string, offset: number): { line: number; column: number } {
@@ -274,8 +274,8 @@ function readTag(code: string, start: number, anyName = false): Tag {
   return tryReadTag(code, start, anyName) ?? invalid();
 }
 
-function target(code: string, line: number, column: number): Tag | null {
-  const start = tagStarts(code).find(offset => {
+function target(code: string, line: number, column: number, expressions = true): Tag | null {
+  const start = tagStarts(code, expressions).find(offset => {
     const at = position(code, offset);
     return at.line === line && at.column === column;
   });
@@ -295,58 +295,213 @@ function staticAttribute(tag: Tag, name: string): Attribute | null {
   return matches[0] ?? null;
 }
 
-function checked(before: string, after: string): string {
-  if (tagStarts(after).length !== tagStarts(before).length) throw new Error('INVALID_OUTPUT: The edit changed the template structure.');
+function checked(before: string, after: string, expressions = true): string {
+  if (tagStarts(after, expressions).length !== tagStarts(before, expressions).length) throw new Error('INVALID_OUTPUT: The edit changed the template structure.');
   return after;
 }
 
 function setAttribute(code: string, line: number, column: number, name: string, next: (current: string) => string,
-  escape = (value: string) => value.replace(/"/g, '&quot;')): string {
-  const tag = target(code, line, column);
+  escape = (value: string) => value.replace(/"/g, '&quot;'), expressions = true): string {
+  const tag = target(code, line, column, expressions);
   if (!tag) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   const current = staticAttribute(tag, name);
   const text = `${name}="${escape(next(current?.value ?? ''))}"`;
-  if (current) return checked(code, code.slice(0, current.start) + text + code.slice(current.end));
+  if (current) return checked(code, code.slice(0, current.start) + text + code.slice(current.end), expressions);
   const offset = tag.start + 1 + tag.name.length;
-  return checked(code, code.slice(0, offset) + ' ' + text + code.slice(offset));
+  return checked(code, code.slice(0, offset) + ' ' + text + code.slice(offset), expressions);
 }
 
 interface TreeNode { name: string; start: number; parent: number; close: number | null; focusable: boolean }
 
 /** Elements matched to their closing tags. `close` is the offset of `</name`, null for self-closing and void tags. */
-function tree(code: string): TreeNode[] {
+function tree(code: string, expressions = true): TreeNode[] {
   const clean = mask(code), nodes: TreeNode[] = [], open: number[] = [];
+  let depth = 0, regexAllowed = true, afterDot = false;
+  const jsxStack: { name: string; openDepth: number }[] = [];
+  const inElementText = () => {
+    const top = jsxStack[jsxStack.length - 1];
+    return !!top && depth === top.openDepth;
+  };
+  const inJs = () => expressions && depth > 0 && !inElementText();
+  const popOpen = (name: string) => {
+    if (!['template', 'script', 'style'].includes(name.toLowerCase())) {
+      let depthIdx = open.length - 1;
+      while (depthIdx >= 0) {
+        if (sameTag(nodes[open[depthIdx]].name, name)) break;
+        depthIdx--;
+      }
+      // A stray closing tag closes nothing; unclosed elements in between keep close = null.
+      if (depthIdx >= 0) return depthIdx;
+    }
+    return -1;
+  };
+  const popJsx = (name: string) => {
+    for (let s = jsxStack.length - 1; s >= 0; s--) {
+      if (sameTag(jsxStack[s].name, name)) { jsxStack.length = s; break; }
+    }
+  };
   for (let i = 0; i < clean.length;) {
+    const ch = clean[i];
+    if (inJs()) {
+      if (/\s/.test(ch)) { i++; continue; }
+      if (ch === '/' && clean[i + 1] === '/') {
+        const nl = clean.indexOf('\n', i + 2);
+        i = nl < 0 ? clean.length : nl + 1;
+        regexAllowed = true;
+        afterDot = false;
+        continue;
+      }
+      if (ch === '/' && clean[i + 1] === '*') {
+        const end = clean.indexOf('*/', i + 2);
+        i = end < 0 ? clean.length : end + 2;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        for (i++; i < clean.length && clean[i] !== ch; i++) if (clean[i] === '\\') i++;
+        i = i < clean.length ? i + 1 : clean.length;
+        regexAllowed = false;
+        afterDot = false;
+        continue;
+      }
+      if (ch === '`') {
+        const end = findCloseTemplate(clean, i);
+        i = end < 0 ? clean.length : end;
+        regexAllowed = false;
+        afterDot = false;
+        continue;
+      }
+      if (ch === '/' && regexAllowed) {
+        const end = scanRegex(clean, i);
+        if (end >= 0) { i = end + 1; regexAllowed = false; afterDot = false; continue; }
+      }
+      if (ch === '{') { depth++; regexAllowed = true; afterDot = false; i++; continue; }
+      if (ch === '}') {
+        depth = Math.max(0, depth - 1);
+        while (jsxStack.length && jsxStack[jsxStack.length - 1].openDepth > depth) jsxStack.pop();
+        regexAllowed = false;
+        afterDot = false;
+        i++;
+        continue;
+      }
+      if (ch === '<') {
+        if (clean[i + 1] === '/') {
+          const fragClose = /^<\/\s*>/.exec(clean.slice(i, i + 16));
+          if (fragClose && jsxStack.length) {
+            popJsx('');
+            i += fragClose[0].length;
+            regexAllowed = false;
+            afterDot = false;
+            continue;
+          }
+          const closeMatch = /^<\/([a-zA-Z][a-zA-Z0-9.-]*)\s*>/.exec(clean.slice(i, i + 128));
+          if (closeMatch && jsxStack.length) {
+            const name = closeMatch[1];
+            const idx = popOpen(name);
+            if (idx >= 0) { nodes[open[idx]].close = i; open.length = idx; }
+            popJsx(name);
+            i += closeMatch[0].length;
+            regexAllowed = false;
+            afterDot = false;
+            continue;
+          }
+        }
+        if (regexAllowed && clean[i + 1] === '>') {
+          jsxStack.push({ name: '', openDepth: depth });
+          i += 2;
+          regexAllowed = false;
+          afterDot = false;
+          continue;
+        }
+        if (!regexAllowed || !/[a-zA-Z]/.test(clean[i + 1] ?? '')) {
+          if (clean[i + 1] === '<') i++;
+          regexAllowed = true;
+          afterDot = false;
+          i++;
+          continue;
+        }
+      } else {
+        if (/[a-zA-Z0-9_$]/.test(ch)) {
+          let end = i + 1;
+          while (end < clean.length && /[a-zA-Z0-9_$]/.test(clean[end])) end++;
+          regexAllowed = !afterDot && REGEX_KEYWORDS.has(clean.slice(i, end));
+          afterDot = false;
+          i = end;
+          continue;
+        }
+        if ((ch === '+' && clean[i + 1] === '+') || (ch === '-' && clean[i + 1] === '-')) {
+          i += 2;
+          regexAllowed = false;
+          afterDot = false;
+          continue;
+        }
+        afterDot = ch === '.';
+        regexAllowed = /[([,;?:=!&|^~+\-*%<>]/.test(ch);
+        i++;
+        continue;
+      }
+    } else if (expressions) {
+      if (ch === '{') { depth++; regexAllowed = true; i++; continue; }
+      if (ch === '}' && depth > 0) {
+        depth = Math.max(0, depth - 1);
+        while (jsxStack.length && jsxStack[jsxStack.length - 1].openDepth > depth) jsxStack.pop();
+        regexAllowed = false;
+        i++;
+        continue;
+      }
+      if (ch === '<' && depth > 0) {
+        if (clean[i + 1] === '>') {
+          jsxStack.push({ name: '', openDepth: depth });
+          i += 2;
+          regexAllowed = false;
+          continue;
+        }
+        if (clean[i + 1] === '/') {
+          const fragClose = /^<\/\s*>/.exec(clean.slice(i, i + 16));
+          if (fragClose) {
+            popJsx('');
+            i += fragClose[0].length;
+            regexAllowed = false;
+            continue;
+          }
+        }
+      }
+    }
+
     if (clean[i] !== '<') { i++; continue; }
     if (clean[i + 1] === '/') {
       const closeMatch = /^<\/([a-zA-Z][a-zA-Z0-9.-]*)\s*>/.exec(clean.slice(i, i + 128));
       if (!closeMatch) { i++; continue; }
       const name = closeMatch[1];
-      if (!['template', 'script', 'style'].includes(name.toLowerCase())) {
-        let depth = open.length - 1;
-        while (depth >= 0) {
-          const openName = nodes[open[depth]].name;
-          const matches = /^[a-z]/.test(openName) || openName === openName.toUpperCase()
-            ? openName.toLowerCase() === name.toLowerCase()
-            : openName === name;
-          if (matches) break;
-          depth--;
-        }
-        // A stray closing tag closes nothing; unclosed elements in between keep close = null.
-        if (depth >= 0) { nodes[open[depth]].close = i; open.length = depth; }
-      }
+      const idx = popOpen(name);
+      if (idx >= 0) { nodes[open[idx]].close = i; open.length = idx; }
+      if (expressions && depth > 0) popJsx(name);
       i += closeMatch[0].length;
+      regexAllowed = false;
       continue;
     }
     const openMatch = /^<([a-zA-Z][a-zA-Z0-9.-]*)(?=[\s/>])/.exec(clean.slice(i, i + 128));
-    if (!openMatch) { i++; continue; }
+    if (!openMatch) {
+      if (expressions && depth > 0) regexAllowed = true;
+      i++;
+      continue;
+    }
     const name = openMatch[1];
     const tag = tryReadTag(code, i, true);
-    if (!tag) { i++; continue; }
+    if (!tag) {
+      if (expressions && depth > 0) regexAllowed = true;
+      i++;
+      continue;
+    }
     if (!['template', 'script', 'style'].includes(name.toLowerCase())) {
       nodes.push({ name, start: i, parent: open.length ? open[open.length - 1] : -1, close: null,
         focusable: tag.attributes.some(item => item.name.toLowerCase() === 'tabindex') });
       if (!tag.selfClosing && !isVoidTag(name)) open.push(nodes.length - 1);
+    }
+    if (expressions && depth > 0) {
+      if (!tag.selfClosing && !isVoidTag(name) && !TEXT_ONLY.has(name.toLowerCase())) {
+        jsxStack.push({ name, openDepth: depth });
+      }
+      regexAllowed = false;
     }
     i = tag.end;
   }
@@ -354,10 +509,10 @@ function tree(code: string): TreeNode[] {
 }
 
 /** The element at line:column with what a retag checks: its ancestors (nearest first), children and descendants. */
-export function readAstroTagAt(code: string, line: number, column: number) {
-  const tag = target(code, line, column);
+export function readAstroTagAt(code: string, line: number, column: number, expressions = true) {
+  const tag = target(code, line, column, expressions);
   if (!tag) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
-  const nodes = tree(code), index = nodes.findIndex(node => node.start === tag.start);
+  const nodes = tree(code, expressions), index = nodes.findIndex(node => node.start === tag.start);
   if (index < 0) invalid();
   const ancestors: string[] = [];
   for (let parent = nodes[index].parent; parent >= 0; parent = nodes[parent].parent) ancestors.push(nodes[parent].name);
@@ -367,43 +522,43 @@ export function readAstroTagAt(code: string, line: number, column: number) {
 }
 
 /** Rename the element at line:column, opening and closing tag together. */
-export function renameAstroTagAt(code: string, line: number, column: number, to: string): string {
-  const tag = target(code, line, column);
+export function renameAstroTagAt(code: string, line: number, column: number, to: string, expressions = true): string {
+  const tag = target(code, line, column, expressions);
   if (!tag) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   if (isVoidTag(tag.name)) throw new Error(`UNSUPPORTED_OPERATION: <${tag.name}> has no content to keep; replace it in source.`);
-  const close = tree(code).find(node => node.start === tag.start)?.close ?? null;
+  const close = tree(code, expressions).find(node => node.start === tag.start)?.close ?? null;
   if (!tag.selfClosing && close === null) throw new Error(`UNSUPPORTED_OPERATION: <${tag.name}> has no closing tag Glide can find; add one in source.`);
   let next = code;
   if (close !== null) next = next.slice(0, close + 2) + to + next.slice(close + 2 + tag.name.length);
-  return checked(code, next.slice(0, tag.start + 1) + to + next.slice(tag.start + 1 + tag.name.length));
+  return checked(code, next.slice(0, tag.start + 1) + to + next.slice(tag.start + 1 + tag.name.length), expressions);
 }
 
 /** A static attribute's value (true when it has none) or null when it is absent; throws when it is dynamic. */
-export function readAstroAttributeAt(code: string, line: number, column: number, name: string): string | true | null {
-  const tag = target(code, line, column);
+export function readAstroAttributeAt(code: string, line: number, column: number, name: string, expressions = true): string | true | null {
+  const tag = target(code, line, column, expressions);
   if (!tag) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   const current = staticAttribute(tag, name);
   return current ? current.value ?? true : null;
 }
 
 /** Add, change (text, or true for a bare attribute) or remove (null) a static attribute. */
-export function setAstroAttributeAt(code: string, line: number, column: number, name: string, value: string | true | null): string {
+export function setAstroAttributeAt(code: string, line: number, column: number, name: string, value: string | true | null, expressions = true): string {
   // The value is the text the attribute should hold, so markup characters are written as references.
   if (typeof value === 'string') return setAttribute(code, line, column, name, () => value,
-    text => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'));
-  const tag = target(code, line, column);
+    text => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'), expressions);
+  const tag = target(code, line, column, expressions);
   if (!tag) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   const current = staticAttribute(tag, name);
   if (value === true) {
-    if (current) return checked(code, code.slice(0, current.start) + name + code.slice(current.end));
+    if (current) return checked(code, code.slice(0, current.start) + name + code.slice(current.end), expressions);
     const offset = tag.start + 1 + tag.name.length;
-    return checked(code, code.slice(0, offset) + ' ' + name + code.slice(offset));
+    return checked(code, code.slice(0, offset) + ' ' + name + code.slice(offset), expressions);
   }
   if (!current) return code;
   let start = current.start;
   while (start > 0 && /\s/.test(code[start - 1])) start--;
   const sep = start < current.start && code[current.end] && !/[\s/>]/.test(code[current.end]) ? ' ' : '';
-  return checked(code, code.slice(0, start) + sep + code.slice(current.end));
+  return checked(code, code.slice(0, start) + sep + code.slice(current.end), expressions);
 }
 
 function closingLength(code: string, name: string, close: number): number {
@@ -458,6 +613,7 @@ function expressionStarts(code: string, regex: boolean): Set<number> {
   let block = false;
   let line = false;
   let regexAllowed = true;
+  let afterDot = false;
   const elements: { name: string; openDepth: number }[] = [];
   const inElementText = () => {
     const top = elements[elements.length - 1];
@@ -466,24 +622,49 @@ function expressionStarts(code: string, regex: boolean): Set<number> {
   const inJs = () => depth > 0 && !inElementText();
   for (let i = 0; i < clean.length; i++) {
     const ch = clean[i];
-    if (line) { if (ch === '\n') { line = false; regexAllowed = true; } continue; }
-    if (block) { if (clean.startsWith('*/', i)) { block = false; i++; regexAllowed = false; } continue; }
+    if (line) { if (ch === '\n') { line = false; regexAllowed = true; afterDot = false; } continue; }
+    if (block) { if (clean.startsWith('*/', i)) { block = false; i++; } continue; }
     if (quote) {
       if (ch === '\\') { i++; continue; }
-      if (ch === quote) { quote = ''; regexAllowed = false; }
+      if (ch === quote) { quote = ''; regexAllowed = false; afterDot = false; }
       continue;
     }
+    if (inJs() && /\s/.test(ch)) continue;
     if (inJs() && clean.startsWith('/*', i)) { block = true; i++; continue; }
     if (inJs() && clean.startsWith('//', i)) { line = true; i++; continue; }
-    if (inJs() && (ch === '"' || ch === "'" || ch === '`')) { quote = ch; continue; }
+    if (inJs() && (ch === '"' || ch === "'")) { quote = ch; continue; }
+    if (inJs() && ch === '`') {
+      const end = findCloseTemplate(clean, i);
+      if (end < 0) break;
+      i = end - 1;
+      regexAllowed = false;
+      afterDot = false;
+      continue;
+    }
     if (regex && inJs() && ch === '/' && regexAllowed) {
       const end = scanRegex(clean, i);
-      if (end >= 0) { i = end; regexAllowed = false; continue; }
+      if (end >= 0) { i = end; regexAllowed = false; afterDot = false; continue; }
     }
-    if (ch === '{') { depth++; regexAllowed = true; continue; }
-    if (ch === '}') { depth = Math.max(0, depth - 1); regexAllowed = false; continue; }
+    if (ch === '{') { depth++; regexAllowed = true; afterDot = false; continue; }
+    if (ch === '}') {
+      depth = Math.max(0, depth - 1);
+      while (elements.length && elements[elements.length - 1].openDepth > depth) elements.pop();
+      regexAllowed = false;
+      afterDot = false;
+      continue;
+    }
     if (ch === '<') {
       if (clean[i + 1] === '/') {
+        const fragClose = /^<\/\s*>/.exec(clean.slice(i, i + 16));
+        if (fragClose && depth > 0 && elements.length) {
+          for (let s = elements.length - 1; s >= 0; s--) {
+            if (elements[s].name === '') { elements.length = s; break; }
+          }
+          i += fragClose[0].length - 1;
+          regexAllowed = false;
+          afterDot = false;
+          continue;
+        }
         const match = /^<\/([A-Za-z][A-Za-z0-9:.-]*)/.exec(clean.slice(i));
         if (match) {
           for (let s = elements.length - 1; s >= 0; s--) {
@@ -492,33 +673,50 @@ function expressionStarts(code: string, regex: boolean): Set<number> {
           const gt = clean.indexOf('>', i);
           if (gt >= 0) i = gt;
           regexAllowed = false;
+          afterDot = false;
           continue;
         }
+      } else if (depth > 0 && clean[i + 1] === '>' && (inElementText() || regexAllowed)) {
+        elements.push({ name: '', openDepth: depth });
+        i++;
+        regexAllowed = false;
+        afterDot = false;
+        continue;
       } else if (/[A-Za-z]/.test(clean[i + 1] ?? '')) {
-        const tag = tryReadTag(code, i, true);
-        if (tag) {
-          if (depth > 0) owned.add(i);
-          const container = !tag.selfClosing && !isVoidTag(tag.name) && !TEXT_ONLY.has(tag.name.toLowerCase());
-          if (container && depth > 0) elements.push({ name: tag.name, openDepth: depth });
-          i = tag.end - 1;
-          regexAllowed = false;
-          continue;
+        if (!inJs() || regexAllowed) {
+          const tag = tryReadTag(code, i, true);
+          if (tag) {
+            if (depth > 0) owned.add(i);
+            const container = !tag.selfClosing && !isVoidTag(tag.name) && !TEXT_ONLY.has(tag.name.toLowerCase());
+            if (container && depth > 0) elements.push({ name: tag.name, openDepth: depth });
+            i = tag.end - 1;
+            regexAllowed = false;
+            afterDot = false;
+            continue;
+          }
+        } else if (!regex && depth > 0) {
+          owned.add(i);
         }
+      } else if (inJs() && !regexAllowed && clean[i + 1] === '<') {
+        i++;
       }
     }
     if (!inJs()) continue;
     if (/[A-Za-z0-9_$]/.test(ch)) {
       let end = i + 1;
       while (end < clean.length && /[A-Za-z0-9_$]/.test(clean[end])) end++;
-      regexAllowed = REGEX_KEYWORDS.has(clean.slice(i, end));
+      regexAllowed = !afterDot && REGEX_KEYWORDS.has(clean.slice(i, end));
+      afterDot = false;
       i = end - 1;
       continue;
     }
     if ((ch === '+' && clean[i + 1] === '+') || (ch === '-' && clean[i + 1] === '-')) {
       i++;
       regexAllowed = false;
+      afterDot = false;
       continue;
     }
+    afterDot = ch === '.';
     regexAllowed = /[([,;?:=!&|^~+\-*%<>]/.test(ch);
   }
   return owned;
@@ -529,7 +727,7 @@ export function listAstroSpans(code: string, expressions = true): AstroSpan[] {
   // Whether `/` starts a regex depends on context the scanner cannot see, so an element counts as inside an
   // expression when either reading says it is. Refusing too much is safe; editing inside JavaScript is not.
   const owned = expressions ? new Set([...expressionStarts(code, true), ...expressionStarts(code, false)]) : null;
-  return tree(code).map(node => {
+  return tree(code, expressions).map(node => {
     const at = position(code, node.start);
     const tag = tryReadTag(code, node.start, true);
     if (!tag) throw new Error('UNSUPPORTED_OPERATION: This tag has a form Glide cannot read safely. Edit it in source.');
@@ -542,8 +740,8 @@ export function listAstroSpans(code: string, expressions = true): AstroSpan[] {
 }
 
 /** Re-read after a structural edit. Markup the scanner cannot read is refused rather than written. */
-export function assertAstroTemplate(code: string): void {
-  try { listAstroSpans(code); }
+export function assertAstroTemplate(code: string, expressions = true): void {
+  try { listAstroSpans(code, expressions); }
   catch (error) {
     if (error instanceof Error && error.message.startsWith('INVALID_OUTPUT')) throw error;
     throw new Error('INVALID_OUTPUT: The edit produced an unreadable template.');
@@ -551,28 +749,28 @@ export function assertAstroTemplate(code: string): void {
 }
 
 /** Every stamped template element in document order, with the one-based position of its opening tag. */
-export function listAstroElements(code: string): { line: number; column: number }[] {
-  return tagStarts(code).map(offset => position(code, offset));
+export function listAstroElements(code: string, expressions = true): { line: number; column: number }[] {
+  return tagStarts(code, expressions).map(offset => position(code, offset));
 }
 
 /** The static class of the element at line:column, or null when no such element exists. */
-export function readAstroClassAt(code: string, line: number, column: number): string | null {
-  const tag = target(code, line, column);
+export function readAstroClassAt(code: string, line: number, column: number, expressions = true): string | null {
+  const tag = target(code, line, column, expressions);
   return tag ? staticAttribute(tag, 'class')?.value ?? '' : null;
 }
 
-export function setAstroClassAt(code: string, line: number, column: number, classes: string): string {
-  return setAttribute(code, line, column, 'class', () => classes);
+export function setAstroClassAt(code: string, line: number, column: number, classes: string, expressions = true): string {
+  return setAttribute(code, line, column, 'class', () => classes, undefined, expressions);
 }
 
-export function setAstroStyleAt(code: string, line: number, column: number, styles: Record<string, string>): string {
+export function setAstroStyleAt(code: string, line: number, column: number, styles: Record<string, string>, expressions = true): string {
   return setAttribute(code, line, column, 'style', current => mergeInlineStyle(current, styles),
-    text => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;'));
+    text => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;'), expressions);
 }
 
 /** Replace the text of an element whose only content is literal text. In plain HTML, braces are literal text. */
-export function setAstroTextAt(code: string, line: number, column: number, text: string, literalBraces = false): string {
-  const tag = target(code, line, column);
+export function setAstroTextAt(code: string, line: number, column: number, text: string, literalBraces = false, expressions = true): string {
+  const tag = target(code, line, column, expressions);
   if (!tag) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   if (tag.attributes.some(item => item.name.startsWith('set:'))) throw new Error('UNSUPPORTED_OPERATION: Text is controlled by a directive.');
   const close = code.indexOf('<', tag.end);
@@ -583,5 +781,5 @@ export function setAstroTextAt(code: string, line: number, column: number, text:
   }
   const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/{/g, '&#123;').replace(/}/g, '&#125;');
   const [lead, trail] = formattingWhitespace(raw);
-  return checked(code, code.slice(0, tag.end) + lead + escaped + trail + code.slice(close));
+  return checked(code, code.slice(0, tag.end) + lead + escaped + trail + code.slice(close), expressions);
 }

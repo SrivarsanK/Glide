@@ -104,3 +104,13 @@ test('with a framework, index.html is a mount point and gets no stamps', () => {
   expect(page).not.toContain('index.html:');
   expect(page).toContain('__glide_initialized__');
 });
+
+test('plain HTML treats unmatched braces in text as literal text', async () => {
+  const { transformTemplateBatch } = await import('../../packages/server/src/template-mutations.js');
+  const { defaultTailwindTheme } = await import('../../packages/core/src/tailwind-tokens.js');
+  const html = '<body>\n  <p>Cost {approx</p>\n  <section>Keep</section>\n</body>\n';
+  const result = transformTemplateBatch('index.html', html, [{
+    line: 3, column: 3, change: { type: 'text', value: 'Updated' },
+  }], defaultTailwindTheme());
+  expect(result.code).toBe('<body>\n  <p>Cost {approx</p>\n  <section>Updated</section>\n</body>\n');
+});
