@@ -116,3 +116,18 @@ test('Svelte adapter guards style:/class:/bind: directives, refuses void retag, 
   expect(edited).toContain('<main class="p-4">Hi</main>');
   expect(edited).toContain('$accent: #6d28d9;');
 });
+
+test('stamping scans Svelte mustache expressions inside quoted attributes without breaking on matching quotes or >', () => {
+  const svelte = [
+    '<div class="p-4 {active ? "bg-blue-500" : "bg-zinc-900"}">Hi</div>',
+    '<div title="a {x > y ? "<span>fake</span>" : "<b>fake</b>"}" id="ok"><span>Real</span></div>',
+    "<div class='a {ok ? 'x' : 'y'}'>Single</div>",
+    '<div class="a {broken">Broken</div>',
+  ].join('\n');
+  const stamped = stampHTMLTemplate(svelte, 'App.svelte');
+  expect(stamped).toContain('<div data-gl-source="App.svelte:1:1" class="p-4 {active ? "bg-blue-500" : "bg-zinc-900"}">Hi</div>');
+  expect(stamped).toContain('<div data-gl-source="App.svelte:2:1" title="a {x > y ? "<span>fake</span>" : "<b>fake</b>"}" id="ok"><span data-gl-source="App.svelte:2:70">Real</span></div>');
+  expect(stamped).not.toContain('<span data-gl-source="App.svelte:2:26">');
+  expect(stamped).toContain("<div data-gl-source=\"App.svelte:3:1\" class='a {ok ? 'x' : 'y'}'>Single</div>");
+  expect(stamped).toContain('<div class="a {broken">Broken</div>');
+});

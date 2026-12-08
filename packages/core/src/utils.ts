@@ -487,7 +487,24 @@ export function stampHTMLTemplate(code: string, filepath: string, sourceAttribut
         while (j < code.length && /\s/.test(code[j])) j++;
         const q = code[j];
         if (q === '"' || q === "'") {
-          const closeQ = code.indexOf(q, j + 1);
+          let closeQ = -1;
+          if (isSvelte) {
+            for (let k = j + 1; k < code.length;) {
+              if (code[k] === '{') {
+                const end = skipBraceExpr(code, k);
+                if (end < 0) break;
+                k = end;
+                continue;
+              }
+              if (code[k] === q) {
+                closeQ = k;
+                break;
+              }
+              k++;
+            }
+          } else {
+            closeQ = code.indexOf(q, j + 1);
+          }
           if (closeQ === -1) break;
           j = closeQ + 1;
         } else if (q === '{') {
