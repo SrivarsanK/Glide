@@ -15,7 +15,7 @@
     "dev": "tsc --watch"
   },
   "dependencies": {
-    "@babel/generator": "^7.24.0",
+    "@babel/generator": "^8.1.4",
     "@babel/traverse": "^7.24.0",
     "@babel/types": "^7.24.0",
     "@srivarsank/core": "^1.0.1",
