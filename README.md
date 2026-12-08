@@ -4,19 +4,19 @@
 
 
 <p align="center">
-  <a href="https://www.glidesrc.com"><img alt="Glide website" src="https://img.shields.io/badge/website-glidesrc.com-42D7FF?style=for-the-badge&labelColor=110D4D"></a>
-  <a href="https://www.npmjs.com/package/@srivarsank/glide"><img alt="npm version" src="https://img.shields.io/npm/v/@srivarsank/glide?style=for-the-badge&label=npm&logo=npm&logoColor=eef1f5&labelColor=110D4D&color=B19BFF"></a>
-  <a href="https://github.com/SrivarsanK/Glide/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/SrivarsanK/Glide?style=for-the-badge&label=stars&logo=github&logoColor=eef1f5&labelColor=110D4D&color=19146F"></a>
-  <a href="https://github.com/SrivarsanK/Glide/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/SrivarsanK/Glide/ci.yml?branch=main&style=for-the-badge&label=ci&logo=githubactions&logoColor=eef1f5&labelColor=110D4D&color=19146F"></a>
-  <img alt="Node.js 22.22 or later" src="https://img.shields.io/badge/node-%E2%89%A5%2022.22-19146F?style=for-the-badge&logo=nodedotjs&logoColor=eef1f5&labelColor=110D4D">
-  <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache%202.0-19146F?style=for-the-badge&labelColor=110D4D"></a>
+  <a href="https://www.glidesrc.com"><img alt="Glide website" src="https://img.shields.io/badge/website-glidesrc.com-F5F6F8?style=for-the-badge&labelColor=0E0F12"></a>
+  <a href="https://www.npmjs.com/package/@srivarsank/glide"><img alt="npm version" src="https://img.shields.io/npm/v/@srivarsank/glide?style=for-the-badge&label=npm&logo=npm&logoColor=F5F6F8&labelColor=0E0F12&color=272930"></a>
+  <a href="https://github.com/SrivarsanK/Glide/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/SrivarsanK/Glide?style=for-the-badge&label=stars&logo=github&logoColor=F5F6F8&labelColor=0E0F12&color=272930"></a>
+  <a href="https://github.com/SrivarsanK/Glide/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/SrivarsanK/Glide/ci.yml?branch=main&style=for-the-badge&label=ci&logo=githubactions&logoColor=F5F6F8&labelColor=0E0F12&color=272930"></a>
+  <img alt="Node.js 22.22 or later" src="https://img.shields.io/badge/node-%E2%89%A5%2022.22-272930?style=for-the-badge&logo=nodedotjs&logoColor=F5F6F8&labelColor=0E0F12">
+  <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache%202.0-272930?style=for-the-badge&labelColor=0E0F12"></a>
   <br>
-  <a href="#quick-start"><img alt="Supports React" src="https://img.shields.io/badge/React-110D4D?style=for-the-badge&logo=react&logoColor=B8F1FC"></a>
-  <a href="#nextjs-and-other-dev-servers"><img alt="Supports Next.js" src="https://img.shields.io/badge/Next.js-110D4D?style=for-the-badge&logo=nextdotjs&logoColor=FBB8FA"></a>
-  <a href="#quick-start"><img alt="Supports Vue" src="https://img.shields.io/badge/Vue-110D4D?style=for-the-badge&logo=vuedotjs&logoColor=B8F1FC"></a>
-  <a href="#quick-start"><img alt="Supports Svelte" src="https://img.shields.io/badge/Svelte-110D4D?style=for-the-badge&logo=svelte&logoColor=FBB8FA"></a>
-  <a href="#quick-start"><img alt="Supports Astro" src="https://img.shields.io/badge/Astro-110D4D?style=for-the-badge&logo=astro&logoColor=FFE066"></a>
-  <a href="#quick-start"><img alt="Supports plain HTML" src="https://img.shields.io/badge/HTML-110D4D?style=for-the-badge&logo=html5&logoColor=B8F1FC"></a>
+  <a href="#quick-start"><img alt="Supports React" src="https://img.shields.io/badge/React-16181F?style=for-the-badge&logo=react&logoColor=F5F6F8"></a>
+  <a href="#nextjs-and-other-dev-servers"><img alt="Supports Next.js" src="https://img.shields.io/badge/Next.js-16181F?style=for-the-badge&logo=nextdotjs&logoColor=F5F6F8"></a>
+  <a href="#quick-start"><img alt="Supports Vue" src="https://img.shields.io/badge/Vue-16181F?style=for-the-badge&logo=vuedotjs&logoColor=F5F6F8"></a>
+  <a href="#quick-start"><img alt="Supports Svelte" src="https://img.shields.io/badge/Svelte-16181F?style=for-the-badge&logo=svelte&logoColor=F5F6F8"></a>
+  <a href="#quick-start"><img alt="Supports Astro" src="https://img.shields.io/badge/Astro-16181F?style=for-the-badge&logo=astro&logoColor=F5F6F8"></a>
+  <a href="#quick-start"><img alt="Supports plain HTML" src="https://img.shields.io/badge/HTML-16181F?style=for-the-badge&logo=html5&logoColor=F5F6F8"></a>
 </p>
 
 <p align="center">
