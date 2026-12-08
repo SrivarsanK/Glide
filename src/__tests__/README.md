@@ -20,7 +20,7 @@
 
 # Glide Test Suite Architecture
 
-Glide maintains a centralized test suite under `src/__tests__/` executing across all workspace packages (`@srivarsank/*`) with Vitest, plus four end-to-end verification scripts under `scripts/`.
+Glide maintains a centralized test suite under `src/__tests__/` executing across all workspace packages (`@srivarsank/*`) with Vitest, plus four verification scripts under `scripts/` (one Node VM bundle/transport check and three headless Chromium acceptance checks).
 
 ## Why Centralized Tests?
 
@@ -38,20 +38,20 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 
 ### 1. Core (`packages/core`)
 - `animation-layer.test.ts` — CSS keyframe animation inspection, Tailwind v3/v4 and plain CSS writing, `prefers-reduced-motion`, JS animation refusal, and atomic multi-file undo.
+- `bridge.test.ts` — Injected bridge script parsing, initialization guard, and runtime messaging (`buildBridgeScript`).
 - `clipboard.test.ts` — System clipboard classification, SVG inline thresholds, HTML sanitization, and JSX paste writes.
 - `code-panel.test.ts` — Syntax highlighting (`code-highlight.ts`), source span extraction, and read-only Code tab behavior.
 - `component-registry.test.ts` — Component discovery, project metadata, and file watching.
 - `component-resolve.test.ts` — Component definition and call-site resolution.
 - `frame-queries.test.ts` — Page queries shared by the editor and the bridge.
-- `meta.test.ts` — Framework, style dialect, and project metadata detection.
-- `mutation-scope.test.ts` — Responsive breakpoint and pseudo-state mutation scopes.
-- `routes.test.ts` — Route discovery across React, Next.js, Vue, Svelte, Astro, and static HTML projects.
+- `meta.test.ts` — Project metadata detection (`detectProjectMeta`: `framework`, `metaFramework`, and `srcDir` for Next.js/React and Nuxt/Vue).
+- `mutation-scope.test.ts` — Responsive breakpoint and pseudo-state mutation scopes, plus unmapped selection inspector guarding.
+- `routes.test.ts` — File-based route discovery for Next.js (App/Pages), Astro (`src/pages`), and SvelteKit (`src/routes`), plus empty results for plain Vite apps.
 - `screenshot.test.ts` — Element and viewport PNG capture sizing and 1568 px long-side cap.
 - `shapes.test.ts` — Inline SVG polygon, star, line, arrow, and straight Pen path generators and writers.
 - `static-freeze.test.ts` — Design-mode animation settling, loop/media/timer pausing, and HMR preservation.
-- `tailwind-theme.test.ts` — Tailwind v3/v4 theme token loading and token matching.
-- `theme-config.test.ts` — Color parsing and Tailwind theme configuration loading.
-- `theme-writer.test.ts` — Writing updated tokens and fonts back to Tailwind v4 `@theme` and CSS variable stylesheets.
+- `tailwind-theme.test.ts` — Tailwind v3/v4 theme token loading, color parsing, and token matching.
+- `theme-writer.test.ts` — Writing updated color and font tokens back to Tailwind v4 `@theme` and CSS variable stylesheets.
 - `tree.test.ts` — Component hierarchy and nesting paths.
 - `universal-tree.test.ts` — Universal component tree model across frameworks.
 - `view-transition.test.ts` — `@view-transition` insertion and `view-transition-name` validation/usage scans.
@@ -72,6 +72,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `props.test.ts` — Typed component prop inspection and literal updates.
 - `retag.test.ts` — HTML tag renaming with attribute updates and invalid-HTML refusal.
 - `text-safety.test.ts` — Text updates preserving mixed children, markup, and expressions.
+- `theme-config.test.ts` — Tailwind v3 `tailwind.config.*` editing (`writeV3Theme`), shadcn v3 `:root`/`.dark` CSS variable writes, and undo rollback.
 - `transaction-structures.test.ts` — JSX structural operations (delete, duplicate, paste, arrange, group, ungroup, reorder, reparent).
 - `workspace-structures.test.ts` — Pasteboard `detach`, `attach`, and `workspace-position` operations.
 - `writer.test.ts` & `writer-safety.test.ts` — Exact node targeting, dynamic expression preservation, and atomic batch mutations.
@@ -79,27 +80,27 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 ### 3. Server & Storage (`packages/server`)
 - `assets.test.ts` — Asset board scanning, image dimensions, Used-In references, sandboxed previews, and uploads.
 - `editor-git.test.ts` — Branch mode isolation, scoped commits, push, and PR publish.
-- `history.test.ts` — Undo/redo stack, multi-file restore, history jump validation, and transaction digest verification.
+- `history.test.ts` — Single-file `HistoryStore` push/undo/redo, redo clearing, and typing-squash contiguity.
 - `hmr-proxy.test.ts` — Standalone HTTP/WebSocket proxy forwarding and HMR upgrades.
 - `hosted-editor.test.ts` — Hosted `/__glide/` loopback isolation, redirects, and origin guards.
-- `mcp.test.ts` — All 18 MCP tools, stdio bridge forwarding, offline replies, and `mcp install` config generation.
-- `mutation-service.test.ts` — Atomic transaction lifecycle, digest gates, idempotency, and rollbacks.
+- `mcp.test.ts` — HTTP `/__glide/mcp` endpoint auth, all 18 MCP tool handlers, and React owner-stack proof checks.
+- `mutation-service.test.ts` — Atomic transaction lifecycle, digest gates, idempotency, multi-file restore, and rollbacks.
 - `project-paths.test.ts` — Path canonicalization, Windows 8.3 handling, symlink/hard-link blocking, and allowlists.
 - `server.test.ts` — WebSocket server lifecycles, message validation, and broadcast handlers.
 - `server-security.test.ts` — Localhost binding, `Host`/`Origin` checks, session handshake, and escape attempts.
 - `source-map-resolve.test.ts` — React owner-stack source-map resolution and opening-tag verification (`UNMAPPED_SOURCE`).
-- `stress.test.ts` — Concurrency, burst requests, and revision-checked write stress tests.
+- `staged-edits.test.ts` — `StagedPatch` / `BatchEditMessage` serialization (`packages/core/src/staged-edits.ts`) and server rejection of digest-less/empty `batch-edit` requests.
+- `stress.test.ts` — Concurrency, burst requests, history jump validation, and revision-checked write stress tests.
 - *Test Helpers*: `server-fixture.ts`, `ws-client.ts`.
 
 ### 4. Overlay & Browser Runtime (`packages/overlay`)
-- `artboard-layout.test.ts` — Multi-artboard non-overlapping placement and both-axis drag snapping.
+- `artboard-layout.test.ts` — Multi-artboard non-overlapping placement, both-axis drag snapping, and `localStorage` layout read/validation.
 - `artboard-routes.test.ts` — Route URL normalization, `fillRoute` encoding/hardening, and same-origin artboard guards.
-- `artboards.test.ts` — Artboard store state, sizing modes, color schemes, and `localStorage` persistence.
-- `bridge.test.ts` — Injected bridge script parsing, initialization guard, and runtime messaging.
-- `canvas-selection-regressions.test.ts` — Uninstrumented runtime node feedback and inspector guarding.
+- `artboards.test.ts` — `onPageMessage` trust/routing, editing stage activation/locking, `routeSrc`/`proxyPath` origin guards, fit/fixed height, color schemes, and route artboard addition.
+- `canvas-selection-regressions.test.ts` — Editor UI regressions (inline text commit, hover focus, multi-select, workspace detach staging, Space panning, resize clamp, fill/border/shadow controls, staged Before/After live DOM preview, Windows path casing).
 - `canvas-viewport.test.ts` — Canvas zoom, pan, fit-to-screen, and coordinate conversions.
 - `comments.test.ts` — Canvas comments, element-pinned agent requests, and detached-pin tracking.
-- `editor-navigation.test.ts` — URL bar handling, port expansion, and route-scoped selection reset.
+- `editor-navigation.test.ts` — Editor keyboard shortcuts (`Ctrl+G`, `Ctrl/Cmd+Shift+Z`, `Shift+G`, `Shift+1`/`Shift+2`, `?` help dialog), input/popover shortcut suppression, and `Space` panning.
 - `interactions.test.ts` — Link, anchor, new-tab, popover, and view-transition UI logic.
 - `layer-separation.test.ts` — Artboard-grouped Layers panel, workspace-only Lock/Hide, and `Ctrl/Cmd+click` select-behind.
 - `live-preview.test.ts` — Live Preview panel/pop-out URL anchoring, write reload, animation replay, and untrusted-frame isolation.
@@ -107,24 +108,23 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `overlay.test.ts` — Served editor HTML/CSS generation, chrome controls, and inline script syntax.
 - `previews.test.ts` — Breakpoint preview mirrors and viewport widths.
 - `source-mapping.test.ts` — `data-gl-source` parsing and coordinate remapping after writes.
-- `staged-edits.test.ts` — Staging buffer, Before/After preview, and multi-element batches.
 
 ### 5. Framework Adapters (`packages/adapters/*`)
-- `astro-transactions.test.ts` — End-to-end Astro template class, style, text, attribute, retag, and structural transactions.
-- `html-transactions.test.ts` — End-to-end plain HTML class, style, text, attribute, retag, and structural transactions.
-- `svelte-transactions.test.ts` — End-to-end Svelte SFC parsing, class/style/text/attribute/retag edits, and structural transactions.
+- `astro-transactions.test.ts` — End-to-end Astro template class, style, text, attribute, and delete transactions.
+- `html-transactions.test.ts` — End-to-end plain HTML class, style, text, and delete transactions.
+- `svelte-transactions.test.ts` — End-to-end Svelte SFC parsing, class/style/text/attribute edits, and delete transactions.
 - `template-attributes.test.ts` — Static attribute editing, retagging, and dynamic-binding refusals across Vue, Svelte, Astro, and HTML.
 - `template-structure.test.ts` — Template insert, delete, and move rules, plus loop/slot/component refusals across adapters.
 - `vue.test.ts` — Vue SFC `@vue/compiler-sfc` writer unit tests and dynamic directive refusals.
 - `vue-transactions.test.ts` — End-to-end Vue SFC transactions, rollback, and undo/redo.
 
 ### 6. Integration, CLI & Acceptance
-- `cli.test.ts` — CLI argument parsing (`--help`, `--version`, `mcp`, `install-skills`, port handling).
+- `cli.test.ts` — CLI entry helpers, `parseMcpArgs`, `forwardMcp`, `installMcpConfig`, `serveMcpStdio`, skill installation routing, and port resolution/validation.
 - `index.test.ts` — Root package exports, versions, and public library contract.
 - `installer.test.ts` — Bundled AI agent skill installation (`--agent`, Cursor rule generation, idempotent updates).
-- `plugin.test.ts` — Vite plugin source stamping, bridge injection, Astro/Svelte/HTML guards, and hosted `/__glide/` mounting.
+- `plugin.test.ts` — Vite plugin source stamping, bridge injection, Astro/Svelte/HTML guards, and Babel plugin Fragment/production guards.
 - `test-app-regressions.test.ts` — Cross-framework regression cases reproduced from real React, Vue, Svelte, Astro, and HTML apps.
-- `scripts/check-editor-artifact.mjs` (`npm run test:artifact`) — Built editor inline script parsing and VM transport check.
-- `scripts/consumer-acceptance.mjs` (`npm run test:consumer`) — Headless Chromium end-to-end test installing the packed npm tarball in isolation.
+- `scripts/check-editor-artifact.mjs` (`npm run test:artifact`) — Built `getEditorHTML()` inline script parsing and Node VM transport check.
+- `scripts/consumer-acceptance.mjs` (`npm run test:consumer`) — Headless Chromium end-to-end test installing the packed npm tarball in isolation (including `--help`/`--version` CLI checks).
 - `scripts/hosted-acceptance.mjs` (`npm run test:hosted`) — Headless Chromium check of `/__glide/` hosted mode and cross-origin isolation attacks.
 - `scripts/freeze-acceptance.mjs` (`npm run test:freeze`) — Headless Chromium check that Design mode settles entrance animations visible and holds loops/timers still while Live Preview runs freely.

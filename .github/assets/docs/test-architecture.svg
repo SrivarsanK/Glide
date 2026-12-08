@@ -75,9 +75,9 @@
   <text class="m" x="76" y="340" fill="#f5f6f8" font-size="12" font-weight="500">npm run build</text>
   <text class="s" x="76" y="362" fill="#8c909c" font-size="11">dist/ + skills</text>
   <rect x="236" y="296" width="148" height="80" rx="4" fill="#16171c" stroke="#2f323b" stroke-width="1"/>
-  <text class="k" x="248" y="316" fill="#8c909c" font-size="8">02 STATIC</text>
-  <text class="m" x="248" y="340" fill="#f5f6f8" font-size="12" font-weight="500">typecheck + knip</text>
-  <text class="s" x="248" y="362" fill="#8c909c" font-size="11">types · dead code</text>
+  <text class="k" x="248" y="316" fill="#8c909c" font-size="8">02 TYPES</text>
+  <text class="m" x="248" y="340" fill="#f5f6f8" font-size="12" font-weight="500">typecheck</text>
+  <text class="s" x="248" y="362" fill="#8c909c" font-size="11">workspaces + dist</text>
   <rect x="408" y="296" width="148" height="80" rx="4" fill="#16171c" stroke="#2f323b" stroke-width="1"/>
   <text class="k" x="420" y="316" fill="#8c909c" font-size="8">03 UNIT</text>
   <text class="m" x="420" y="340" fill="#f5f6f8" font-size="12" font-weight="500">npm test</text>
@@ -85,7 +85,7 @@
   <rect x="580" y="296" width="148" height="80" rx="4" fill="#16171c" stroke="#2f323b" stroke-width="1"/>
   <text class="k" x="592" y="316" fill="#8c909c" font-size="8">04 BUNDLE</text>
   <text class="m" x="592" y="340" fill="#f5f6f8" font-size="12" font-weight="500">test:artifact</text>
-  <text class="s" x="592" y="362" fill="#8c909c" font-size="11">editor transport</text>
+  <text class="s" x="592" y="362" fill="#8c909c" font-size="11">editor VM check</text>
   <rect x="752" y="296" width="152" height="80" rx="4" fill="#22242b" stroke="#e4e6ec" stroke-width="1.5"/>
   <rect x="752" y="296" width="4" height="4" fill="#e4e6ec"/>
 <rect x="900" y="296" width="4" height="4" fill="#e4e6ec"/>

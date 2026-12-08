@@ -155,7 +155,7 @@ Vite serves the editor itself, so artboards load your app directly and hot modul
 
 <br>
 
-Start your app, then start Glide in a second terminal and open `http://localhost:7777`. With no port argument, Glide detects your dev server automatically.
+Start your app, then start Glide in a second terminal and open `http://localhost:7777` (which redirects to `http://127.0.0.1:7777/` for loopback origin isolation while the proxied app stays on `localhost`). With no port argument, Glide detects your dev server automatically.
 
 ```bash
 npx @srivarsank/glide          # or: npx @srivarsank/glide 5173
@@ -193,7 +193,7 @@ Next.js does not use the Vite plugin. Start the app, then attach Glide to its po
 npx @srivarsank/glide 3000
 ```
 
-In development, Glide reads React's owner stack and traces it through the dev server's source map. An edit writes only when the resolved position is the element's opening `<` and the file still matches the copy from selection time. Component call sites (such as `<Card>`) stay read-only (`UNMAPPED_SOURCE`). Vue, Svelte, Astro, and production builds still require `glideSourceStamping()`.
+In development, Glide reads React's owner stack and traces it through the dev server's source map. An edit writes only when the resolved position is the element's opening `<` and the file still matches the copy from selection time. Component call sites (such as `<Card>`) stay read-only (`UNMAPPED_SOURCE`). Production builds are not editable by Glide (both owner stacks and `glideSourceStamping()` are dev-only), and Vue, Svelte, and Astro still require `glideSourceStamping()` in Vite.
 
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
@@ -274,7 +274,7 @@ Edits you make in your code editor travel around the exact same loop—from file
 | **Vue, Svelte, Astro** | Yes | Insert, delete, move |
 | **HTML** | Yes, in projects with no UI framework | Insert, delete, move |
 
-Glide refuses any edit it cannot make exactly—such as a dynamic `:class` binding or `{...spread}`—returns a clear reason, and leaves the file untouched. In Vue, Svelte, Astro and HTML, group, duplicate, paste and the pasteboard stay JSX-only, and moves into or out of a loop or slot are refused.
+Glide refuses any edit it cannot make exactly—such as a dynamic `:class` binding or `{...spread}`—returns a clear reason, and leaves the file untouched. In Vue, Svelte, Astro and HTML, `group`, `ungroup`, `arrange`, `duplicate`, `paste`, `extract_component`, `insert_markup`, the pasteboard (`detach`/`attach`), Asset board new-image insertion, and system clipboard paste stay JSX-only, and moves into or out of a loop or slot are refused.
 
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
@@ -364,7 +364,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - Full-session undo/redo with visual history panel
 - Code-to-canvas HMR sync without page reload
 - Branch mode for editing, committing, pushing and opening GitHub PRs
-- Comments, element-pinned agent requests, reactions, and PNG/JPG export
+- Comments, element-pinned agent requests, reactions, and PNG, JPG, SVG, or PDF export
 - Component registry (`glide-components.json`), 3 bundled skills, and an 18-tool MCP server for AI agents
 
 </td>
@@ -383,16 +383,16 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 
 | Tools | | Editing | | View | |
 |---|---|---|---|---|---|
-| `V` | Select | `Ctrl Z` | Undo | `Ctrl 0` | Fit to screen |
-| `H` | Hand | `Ctrl Shift Z` or `Ctrl Y` | Redo | `Ctrl 1` | Zoom to 100% |
-| `F` or `A` | Frame | `Ctrl C` / `Ctrl V` | Copy / paste | `[` / `]` | Toggle left / right panel |
-| `R` | Rectangle | `Ctrl D` | Duplicate | `\` | Toggle both panels |
-| `O` | Ellipse | `Delete` or `Backspace` | Delete | `Ctrl Alt H` | History panel |
-| `T` | Text | `Ctrl G` / `Ctrl Shift G` | Group / ungroup | `Ctrl Alt A` | Asset board |
-| `L` / `Shift L` | Line / Arrow | `]` / `[` | Bring to front / send to back | `Ctrl Alt C` | Code panel |
-| `P` | Pen (straight path) | `Ctrl ]` / `Ctrl [` | Forward / backward | `Ctrl E` | Export |
-| `C` | Comment | Arrow keys | Nudge 1 px (`Shift`: 10 px) | `Esc` | Cancel or deselect |
-| `E` | Reactions (`1` to `8`) | `Ctrl+click` | Select behind stacked layers | | |
+| `V` | Select | `Ctrl Z` | Undo | `Ctrl 0` or `Shift 1` | Fit to screen |
+| `H` | Hand | `Ctrl Shift Z` or `Ctrl Y` | Redo | `Shift 2` | Fit selection |
+| `F` or `A` | Frame | `Ctrl C` / `Ctrl V` | Copy / paste | `Ctrl 1` | Zoom to 100% |
+| `R` | Rectangle | `Ctrl D` | Duplicate | `Ctrl + scroll` | Zoom at pointer |
+| `O` | Ellipse | `Delete` or `Backspace` | Delete | `Space + drag` | Pan canvas |
+| `T` | Text | `Ctrl G` / `Ctrl Shift G` | Group / ungroup | `[` / `]` | Toggle left / right panel |
+| `L` / `Shift L` | Line / Arrow | `]` / `[` | Bring to front / send to back | `\` | Toggle both panels |
+| `P` (`Enter` finishes) | Pen (straight path) | `Ctrl ]` / `Ctrl [` | Forward / backward | `Shift G` / `Ctrl ;` | Toggle grid / rulers |
+| `C` | Comment | Arrow keys | Nudge 1 px (`Shift`: 10 px) | `Ctrl Alt H` / `A` / `C` | History / Assets / Code |
+| `E` | Reactions (`1` to `8`) | `Ctrl+click` | Select behind stacked layers | `Ctrl E` / `?` / `Esc` | Export / Shortcuts / Cancel |
 
 With an element selected, `[` and `]` arrange it; with nothing selected, they toggle panels.
 
@@ -487,17 +487,21 @@ When Glide starts, it indexes every component in your project into `glide-compon
 
 ```json
 {
+  "projectRoot": "/path/to/your-app",
+  "generatedAt": "2026-12-08T12:00:00.000Z",
+  "framework": "react",
   "buckets": [
     {
       "name": "Card",
-      "file": "/src/components/Card.tsx",
+      "file": "/path/to/your-app/src/components/Card.tsx",
       "exportType": "named",
       "line": 12,
+      "column": 0,
       "elements": [
-        { "id": "src/Card.tsx:13:4", "tagName": "div", "isRoot": true, "classNames": ["card"] },
-        { "id": "src/Card.tsx:14:6", "tagName": "h2", "isRoot": false }
+        { "id": "/path/to/your-app/src/components/Card.tsx:13:4", "tagName": "div", "line": 13, "column": 4, "isRoot": true, "classNames": ["card"] },
+        { "id": "/path/to/your-app/src/components/Card.tsx:14:6", "tagName": "h2", "line": 14, "column": 6, "isRoot": false, "classNames": [] }
       ],
-      "cssFiles": ["/src/components/Card.module.css"]
+      "cssFiles": ["/path/to/your-app/src/components/Card.module.css"]
     }
   ]
 }

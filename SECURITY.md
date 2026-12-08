@@ -50,3 +50,6 @@ Glide is a local development tool that writes to your source files. Trust bounda
 | **In scope** | A request that reads or writes a file outside the project folder |
 | **In scope** | A way to get the editor session token from another origin |
 | **Out of scope** | A problem that requires a person to run a command on your machine |
+
+> [!NOTE]
+> Local MCP clients authenticate against `POST /__glide/mcp` with a per-session bearer token written to `node_modules/.cache/glide/mcp.json` (blocked from Vite static serving; requests carrying an `Origin` header are rejected with `403`). Enabling `remoteAccess` in `glide.config.*` intentionally disables `127.0.0.1`/`localhost` cross-origin isolation and should only allow trusted hosts and origins.

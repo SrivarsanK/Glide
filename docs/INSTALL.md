@@ -149,11 +149,11 @@ Start your Next.js dev server, then attach Glide to its port in a second termina
 npx @srivarsank/glide 3000
 ```
 
-In development, Glide resolves elements through React's owner stack and your dev server's source maps. Component call sites (such as `<Card>`) stay read-only; edit the element in the component's own file. Production builds do not carry owner stacks, and Vue, Svelte, and Astro still require `glideSourceStamping()` in Vite.
+In development, Glide resolves elements through React's owner stack and your dev server's source maps. Component call sites (such as `<Card>`) stay read-only; edit the element in the component's own file. Production builds are not editable by Glide (both owner stacks and `glideSourceStamping()` are dev-only), and Vue, Svelte, and Astro still require `glideSourceStamping()` in Vite.
 
 ### Standalone Proxy Mode for Vite
 
-To run the editor on its own port (`http://localhost:7777`) instead of `/__glide/`:
+To run the editor on its own port (`http://localhost:7777`, which redirects to `http://127.0.0.1:7777/` for loopback origin isolation while the proxied app stays on `localhost`) instead of `/__glide/`:
 
 ```bash
 npx @srivarsank/glide        # auto-detects common dev server ports
@@ -217,6 +217,8 @@ Create `glide.config.json` (or `.ts`, `.js`, `.mjs`) in your project root:
 }
 ```
 
+Additional optional `GlideConfig` keys include `selfWriteDebounceMs`, `maxGapDetection`, `maxDistanceIndicator`, `sourceAttribute`, `hoverAttribute`, `selectedAttribute`, `editorTheme`, and `sidebarWidth`.
+
 To allow connections from a remote dev host (such as a container or LAN address), configure `remoteAccess`:
 
 ```json
@@ -228,6 +230,9 @@ To allow connections from a remote dev host (such as a container or LAN address)
   }
 }
 ```
+
+> [!WARNING]
+> Configuring `remoteAccess` disables the default `127.0.0.1` / `localhost` cross-origin isolation between the editor and the app preview. Only allow hosts and origins you trust.
 
 <p align="center">
   <img src="../.github/assets/docs/divider.svg" alt="" width="100%">

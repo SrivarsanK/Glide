@@ -36,7 +36,7 @@ Run these from the repository root. Build before `npm run typecheck`: workspace 
 | --- | --- |
 | `npm test` | Every change. Vitest only loads `src/__tests__/**/*.test.ts`. |
 | `npm run typecheck` | Every change, after a build. |
-| `npm run build && npm run test:artifact` | After a change to `packages/overlay/src/editor-html.ts` or any injected bridge script (`packages/core/src/bridge-script.ts`, `frame-queries.ts`, `static-freeze.ts`). |
+| `npm run build && npm run test:artifact` | After a change to `packages/overlay/src/editor-html.ts` (checks the built `getEditorHTML()` script and VM transport). Bridge script changes (`packages/core/src/bridge-script.ts`, `frame-queries.ts`, `static-freeze.ts`, `window-messages.ts`) are verified by `npm test` (`bridge.test.ts`, `window-messages.test.ts`). |
 | `npm run test:consumer` | Packaged CLI and editor, in Chromium. |
 | `npm run test:hosted` | Editor hosted by Vite, in Chromium. |
 | `npm run test:freeze` | Design mode holds a settled page still, in Chromium. |
@@ -76,7 +76,7 @@ A hand check uses a local app that is not part of this repository. Rebuild Glide
 
 ## Ground rules
 
-- The source file is the only record. Store no design or interaction data anywhere else. A feature reads itself back from the source. Workspace-only editor UI state (artboard positions/settings, Layers lock/hide flags, Live Preview width) stays strictly in per-project editor `localStorage` and never writes to source.
+- The source file is the only record. Store no design or interaction data anywhere else. A feature reads itself back from the source. Workspace-only editor UI state stays strictly in editor `localStorage` and never writes to source (artboard positions/settings and Layers lock/hide flags are keyed per project; Live Preview width, writeback mode, and canvas comment prefs are global per editor origin).
 - One writer. JSX goes through `transformJSXBatch` in `packages/ast-writer` (`mutateClass`, `mutateStyle`, or `mutateStructure`). Vue, Svelte, Astro, and HTML go through `transformTemplateBatch`. Inserts and edits of one kind produce the same code.
 - Refuse what cannot be done exactly. Throw `CODE: message` (`UNSUPPORTED_OPERATION`, `INVALID_OPERATION`, `STALE_NODE`, and the rest) and leave the file unchanged.
 - Static source only. Dynamic expressions and spreads are refused.
