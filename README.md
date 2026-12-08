@@ -5,12 +5,6 @@
 </p>
 
 <p align="center">
-  <a href="https://www.glidesrc.com"><img src=".github/assets/brand/glide-wordmark.svg" alt="Glide" width="132"></a>
-  &nbsp;&nbsp;
-  <img src=".github/assets/brand/mascot.svg" alt="Glide mascot" width="38">
-</p>
-
-<p align="center">
   <b>Visual editor for the app you already run — stop making mockups.</b><br>
   Select any element on your running page, edit visually like a design tool, and write surgical AST diffs straight back to JSX, Vue, Svelte, Astro, or HTML.
 </p>
