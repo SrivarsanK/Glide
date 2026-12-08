@@ -2,7 +2,7 @@ import { Plugin } from 'vite';
 import * as babel from '@babel/core';
 import * as path from 'path';
 import glideSourceStampingPlugin from '@srivarsank/babel-plugin';
-import { loadConfigFromDisk, detectProjectMeta, DEFAULT_CONFIG, buildBridgeScript, stampHTMLTemplate as stampTemplate, type GlideConfig } from '@srivarsank/core';
+import { loadConfigFromDisk, detectProjectMeta, DEFAULT_CONFIG, buildBridgeScript, findAstroFrontmatterEnd, stampHTMLTemplate as stampTemplate, type GlideConfig } from '@srivarsank/core';
 import { GlideServer } from '@srivarsank/server';
 
 export { buildBridgeScript };
@@ -301,8 +301,7 @@ export function glideSourceStamping(options: { editor?: boolean } = {}): Plugin 
           // into the page or layout that has the <head>. It is added after stamping: the stamps
           // hold positions in the file on disk. `is:inline` keeps Astro from processing the script.
           if (isAstro) {
-            const fm = /^\s*---(?:\r?\n[\s\S]*?)?\r?\n---(?=\r?\n|$)/.exec(stampedCode);
-            const bodyStart = fm ? fm[0].length : 0;
+            const bodyStart = findAstroFrontmatterEnd(stampedCode);
             const template = stampedCode.slice(bodyStart);
             let idx = 0;
             while (idx < template.length) {

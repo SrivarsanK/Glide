@@ -3,7 +3,7 @@
  * exactly at line:column; its attributes are scanned with quotes and `{}`
  * expressions respected. Anything dynamic or ambiguous is refused, not guessed.
  */
-import { formattingWhitespace, mergeInlineStyle } from '@srivarsank/core';
+import { findAstroFrontmatterEnd, formattingWhitespace, mergeInlineStyle } from '@srivarsank/core';
 
 interface Attribute { name: string; start: number; end: number; value: string | null; dynamic: boolean }
 interface Tag { name: string; start: number; end: number; selfClosing: boolean; attributes: Attribute[]; spread: boolean }
@@ -107,10 +107,10 @@ function mask(code: string): string {
   const out: string[] = [];
   let cursor = 0;
   let i = 0;
-  const fm = /^\s*---(?:\r?\n[\s\S]*?)?\r?\n---(?=\r?\n|$)/.exec(code);
-  if (fm) {
-    out.push(blank(fm[0]));
-    i = cursor = fm[0].length;
+  const fmEnd = findAstroFrontmatterEnd(code);
+  if (fmEnd > 0) {
+    out.push(blank(code.slice(0, fmEnd)));
+    i = cursor = fmEnd;
   }
   const flush = (from: number, to: number, replaceWithBlank: boolean) => {
     if (from > cursor) out.push(code.slice(cursor, from));

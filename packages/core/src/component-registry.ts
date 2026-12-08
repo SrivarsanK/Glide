@@ -25,6 +25,7 @@ import { parse as parseVueSFC } from '@vue/compiler-sfc';
 import parseDOMModule from 'html-dom-parser';
 import type { FrameworkId } from './types.js';
 import { detectProjectMeta } from './detect.js';
+import { findAstroFrontmatterEnd } from './utils.js';
 
 // CJS interop
 const traverse = (_traverse as any).default ?? _traverse;
@@ -453,7 +454,8 @@ function scanAstroFile(filePath: string): ComponentBucket[] {
   let code: string;
   try { code = fs.readFileSync(filePath, 'utf-8'); } catch { return []; }
 
-  const templateCode = code.replace(/^\s*---(?:\r?\n[\s\S]*?)?\r?\n---(?=\r?\n|$)/, blankPreservingNewlines);
+  const fmEnd = findAstroFrontmatterEnd(code);
+  const templateCode = fmEnd > 0 ? blankPreservingNewlines(code.slice(0, fmEnd)) + code.slice(fmEnd) : code;
 
   const dom = parseDOM(templateCode, { withStartIndices: true });
   const elements: RegistryElement[] = [];

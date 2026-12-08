@@ -5,7 +5,7 @@
 
 import _traverse from '@babel/traverse';
 import { parseTSX } from './tsx-parser.js';
-import { computeNodeHash, stampHTMLTemplate } from './utils.js';
+import { computeNodeHash, findAstroFrontmatterEnd, stampHTMLTemplate } from './utils.js';
 import parseDOMModule from 'html-dom-parser';
 import { parse as parseVueSFC } from '@vue/compiler-sfc';
 
@@ -32,7 +32,8 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
       }
     } else if (isAstro) {
       // Mask frontmatter block (--- ... ---) so HTML DOM parser receives clean markup
-      templateContent = templateContent.replace(/^\s*---[\s\S]*?\n---/m, match => ' '.repeat(match.length));
+      const fmEnd = findAstroFrontmatterEnd(templateContent);
+      if (fmEnd > 0) templateContent = templateContent.slice(0, fmEnd).replace(/[^\n]/g, ' ') + templateContent.slice(fmEnd);
     }
 
     const dom = parseDOM(templateContent);

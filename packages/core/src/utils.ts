@@ -160,6 +160,105 @@ function skipVueMustache(code: string, open: number): number {
   return code.length;
 }
 
+/** Return the offset immediately after a leading Astro `---` frontmatter block, or 0 when absent/unclosed. */
+export function findAstroFrontmatterEnd(code: string): number {
+  const open = /^\uFEFF?\s*---[ \t]*(?=\r?\n|$)/.exec(code);
+  if (!open) return 0;
+  let i = open[0].length;
+  if (code[i] === '\r') i++;
+  if (code[i] === '\n') i++;
+  else return 0;
+
+  let atLineStart = true;
+  let regexAllowed = true;
+  let afterDot = false;
+
+  while (i < code.length) {
+    const ch = code[i];
+    if (atLineStart && code.startsWith('---', i)) {
+      let end = i + 3;
+      while (end < code.length && (code[end] === ' ' || code[end] === '\t')) end++;
+      if (end === code.length || code[end] === '\r' || code[end] === '\n') return end;
+    }
+    if (ch === '\r' || ch === '\n') {
+      atLineStart = true;
+      afterDot = false;
+      i++;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t') {
+      atLineStart = false;
+      i++;
+      continue;
+    }
+    atLineStart = false;
+    if (ch === '/' && code[i + 1] === '/') {
+      const nl = code.indexOf('\n', i + 2);
+      if (nl < 0) return 0;
+      i = nl;
+      regexAllowed = true;
+      afterDot = false;
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '*') {
+      const end = code.indexOf('*/', i + 2);
+      if (end < 0) return 0;
+      i = end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      for (i++; i < code.length && code[i] !== ch && code[i] !== '\n' && code[i] !== '\r'; i++) {
+        if (code[i] === '\\') {
+          if (code[i + 1] === '\r' && code[i + 2] === '\n') i += 2;
+          else i++;
+        }
+      }
+      if (i >= code.length) return 0;
+      if (code[i] === ch) {
+        i++;
+        regexAllowed = false;
+        afterDot = false;
+      }
+      continue;
+    }
+    if (ch === '`') {
+      const end = skipTemplateString(code, i);
+      if (end < 0) return 0;
+      i = end;
+      regexAllowed = false;
+      afterDot = false;
+      continue;
+    }
+    if (ch === '/' && regexAllowed) {
+      const end = scanRegexLiteral(code, i);
+      if (end >= 0) {
+        i = end + 1;
+        regexAllowed = false;
+        afterDot = false;
+        continue;
+      }
+    }
+    if (/[a-zA-Z0-9_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < code.length && /[a-zA-Z0-9_$]/.test(code[end])) end++;
+      regexAllowed = !afterDot && REGEX_PREFIX_KEYWORDS.has(code.slice(i, end));
+      afterDot = false;
+      i = end;
+      continue;
+    }
+    if ((ch === '+' && code[i + 1] === '+') || (ch === '-' && code[i + 1] === '-')) {
+      i += 2;
+      regexAllowed = false;
+      afterDot = false;
+      continue;
+    }
+    afterDot = ch === '.';
+    regexAllowed = /[([,;?:=!&|^~+\-*%<>]/.test(ch);
+    i++;
+  }
+  return 0;
+}
+
 export function stampHTMLTemplate(code: string, filepath: string, sourceAttribute: string = 'data-gl-source'): string {
   const lowerPath = filepath.toLowerCase();
   const isAstro = lowerPath.endsWith('.astro');
@@ -169,8 +268,7 @@ export function stampHTMLTemplate(code: string, filepath: string, sourceAttribut
   let i = 0;
   // Strip Astro frontmatter only at the start of .astro files (never mid-file `---`).
   if (isAstro) {
-    const fm = /^\s*---(?:\r?\n[\s\S]*?)?\r?\n---(?=\r?\n|$)/.exec(code);
-    if (fm) i = fm[0].length;
+    i = findAstroFrontmatterEnd(code);
   }
 
   const insertions: { pos: number; text: string }[] = [];

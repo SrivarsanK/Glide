@@ -250,6 +250,7 @@ describe('glideSourceStamping Vite Plugin', () => {
       const astroPage = [
         '---',
         'const fake = "<head><title>Not real</title></head>";',
+        'const md = `\n---\n<head><title>Nested</title></head>\n---\n`;',
         '---',
         '<!-- <head>commented</head> -->',
         '<html>',
@@ -259,6 +260,7 @@ describe('glideSourceStamping Vite Plugin', () => {
       ].join('\n');
       const astroRes = plugin.transform.handler.call({}, astroPage, path.join(tmpRoot, 'src', 'pages', 'index.astro'));
       expect(astroRes.code).toContain('const fake = "<head><title>Not real</title></head>";');
+      expect(astroRes.code).toContain('<head><title>Nested</title></head>');
       expect(astroRes.code).toContain('<!-- <head>commented</head> -->');
       expect(astroRes.code).toContain('  <head><script is:inline>');
     } finally {

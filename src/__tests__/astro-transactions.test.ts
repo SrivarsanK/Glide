@@ -245,3 +245,43 @@ test('Astro stamper and scanner ignore TS generics, JS strings/comments, and nes
   expect(edited).toContain('<aside>Updated</aside>');
   expect(edited).toContain('items.map<string>');
 });
+
+test('Astro frontmatter scanner skips --- fences inside template literals, strings, comments, and regexes', async () => {
+  const { defaultTailwindTheme } = await import('../../packages/core/src/tailwind-tokens.js');
+  const { buildComponentTree } = await import('../../packages/core/src/tree.js');
+  const { transformTemplateBatch } = await import('../../packages/server/src/template-mutations.js');
+
+  const page = [
+    '---',
+    'const markdown = `',
+    '---',
+    'title: Fake Frontmatter',
+    '---',
+    '<div class="fake"><head></head></div>',
+    '`;',
+    '/* multi-line comment',
+    '---',
+    '*/',
+    'const re = /"/.source;',
+    '---',
+    '<section class="p-2">Real body</section>',
+    '',
+  ].join('\n');
+
+  const stamped = stampHTMLTemplate(page, 'Front.astro');
+  expect(stamped).toContain('<div class="fake"><head></head></div>');
+  expect(stamped).not.toContain('title: Fake Frontmatter\n---\n<div data-gl-source');
+  expect(stamped).toContain('<section data-gl-source="Front.astro:13:1" class="p-2">Real body</section>');
+
+  const tree = buildComponentTree(page, 'Front.astro');
+  expect(tree.map(node => node.name)).toEqual(['section']);
+
+  const edited = transformTemplateBatch('Front.astro', page, [{
+    line: 13, column: 1, change: { type: 'class', property: 'padding', value: 16 },
+  }], defaultTailwindTheme()).code;
+  expect(edited).toContain('<section class="p-4">Real body</section>');
+  expect(edited).toContain('<div class="fake"><head></head></div>');
+
+  const emptyFm = stampHTMLTemplate('---\n---\n<main>Empty FM</main>\n', 'Empty.astro');
+  expect(emptyFm).toContain('<main data-gl-source="Empty.astro:3:1">Empty FM</main>');
+});
