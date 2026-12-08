@@ -7,6 +7,11 @@ import { formattingWhitespace, mergeInlineStyle } from '@srivarsank/core';
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 
+function matchClosingTag(source: string, tag: string): RegExpExecArray | null {
+  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`</(${escaped})(\\s*)>$`, 'i').exec(source);
+}
+
 /** Blank non-CSS `<style lang="...">` bodies (preserving newlines and offsets) so Svelte's parser accepts preprocessed styles. */
 function maskPreprocessedStyles(code: string): string {
   return code.replace(
@@ -126,10 +131,14 @@ export function renameSvelteTagAt(code: string, line: number, column: number, to
   const node = target(code, line, column);
   if (!node) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   if (VOID.has(node.name.toLowerCase())) throw new Error(`UNSUPPORTED_OPERATION: <${node.name}> has no content to keep; replace it in source.`);
-  const selfClosing = code.slice(node.end - 2, node.end) === '/>', closing = `</${node.name}>`;
-  if (!selfClosing && !code.slice(node.start, node.end).endsWith(closing)) throw new Error(`UNSUPPORTED_OPERATION: <${node.name}> has no closing tag Glide can find; change it in source.`);
+  const selfClosing = code.slice(node.end - 2, node.end) === '/>';
+  const closeMatch = selfClosing ? null : matchClosingTag(code.slice(node.start, node.end), String(node.name));
+  if (!selfClosing && !closeMatch) throw new Error(`UNSUPPORTED_OPERATION: <${node.name}> has no closing tag Glide can find; change it in source.`);
   let next = code;
-  if (!selfClosing) next = next.slice(0, node.end - closing.length + 2) + to + next.slice(node.end - 1);
+  if (closeMatch) {
+    const closeStart = node.end - closeMatch[0].length;
+    next = next.slice(0, closeStart + 2) + to + next.slice(closeStart + 2 + closeMatch[1].length);
+  }
   return replace(code, 0, code.length, next.slice(0, node.start + 1) + to + next.slice(node.start + 1 + node.name.length));
 }
 
@@ -201,13 +210,14 @@ export function listSvelteSpans(code: string): SvelteSpan[] {
     }
     if (node.type === 'RegularElement' || node.type === 'Component' || node.type === 'TitleElement') {
       const at = position(code, node.start);
-      const name = String(node.name), closing = `</${name}>`;
+      const name = String(node.name);
       const selfClosing = code.slice(node.end - 2, node.end) === '/>';
+      const closeMatch = selfClosing ? null : matchClosingTag(code.slice(node.start, node.end), name);
       const textOnly = TEXT_ONLY.has(name.toLowerCase());
-      const container = node.type === 'RegularElement' && !VOID.has(name.toLowerCase()) && !selfClosing && !textOnly && code.slice(node.start, node.end).endsWith(closing);
+      const container = node.type === 'RegularElement' && !VOID.has(name.toLowerCase()) && !selfClosing && !textOnly && !!closeMatch;
       const binds = (node.attributes || []).some((attr: any) => attr.type === 'LetDirective');
       result.push({
-        line: at.line, column: at.column, start: node.start, end: node.end, innerEnd: container ? node.end - closing.length : node.end, container, scopes, binds,
+        line: at.line, column: at.column, start: node.start, end: node.end, innerEnd: container && closeMatch ? node.end - closeMatch[0].length : node.end, container, scopes, binds,
       });
       if (node.fragment) walk(node.fragment, binds ? [...scopes, node.start] : scopes);
       return;

@@ -114,3 +114,46 @@ test('plain HTML treats unmatched braces in text as literal text', async () => {
   }], defaultTailwindTheme());
   expect(result.code).toBe('<body>\n  <p>Cost {approx</p>\n  <section>Updated</section>\n</body>\n');
 });
+
+test('HTML template mutations enforce node hashes, emit real remap hashes, and honor semantic token preference', async () => {
+  const { transformTemplateBatch } = await import('../../packages/server/src/template-mutations.js');
+  const { defaultTailwindTheme } = await import('../../packages/core/src/tailwind-tokens.js');
+  const { computeNodeHash } = await import('../../packages/core/src/utils.js');
+  const { listAstroSpans } = await import('../../packages/adapters/astro/src/template.js');
+
+  const theme = defaultTailwindTheme();
+  theme.version = 4;
+  theme.colors.set('brand', '#3b82f6');
+  theme.colors.set('accent', '#3b82f6');
+  theme.projectColors.add('brand');
+  theme.projectColors.add('accent');
+
+  const html = '<main><div class="box">Hi</div><section>Keep</section></main>\n';
+  const col = (needle: string) => html.indexOf(needle) + 1;
+
+  expect(() => transformTemplateBatch('index.html', html, [{
+    line: 1, column: col('<div'), hash: 'deadbeef', change: { type: 'text', value: 'Nope' },
+  }], theme)).toThrow('STALE_NODE');
+
+  expect(() => transformTemplateBatch('index.html', html, [{
+    line: 1, column: col('<div'), hash: 'deadbeef', change: { type: 'delete' },
+  }], theme)).toThrow('STALE_NODE');
+
+  const divSpan = listAstroSpans(html, false).find(s => s.line === 1 && s.column === col('<div'))!;
+  const painted = transformTemplateBatch('index.html', html, [{
+    line: 1, column: col('<div'), hash: computeNodeHash(html.slice(divSpan.start, divSpan.end)),
+    change: { type: 'class', property: 'backgroundColor', value: '#3b82f6', token: 'accent' },
+  }], theme);
+  expect(painted.code).toContain('bg-accent');
+  expect(painted.code).not.toContain('bg-brand');
+
+  const sectionRemap = painted.remaps.find(r => r.oldColumn === col('<section'))!;
+  expect(sectionRemap.newHash).toMatch(/^[a-f0-9]{8}$/);
+  expect(sectionRemap.newHash).not.toBe('00000000');
+
+  const followUp = transformTemplateBatch('index.html', painted.code, [{
+    line: sectionRemap.newCoordinates.line, column: sectionRemap.newCoordinates.column, hash: sectionRemap.newHash,
+    change: { type: 'text', value: 'Changed' },
+  }], theme);
+  expect(followUp.code).toContain('<section>Changed</section>');
+});

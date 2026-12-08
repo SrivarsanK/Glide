@@ -4,7 +4,7 @@
  * slot is refused, because the destination does not bind the same names.
  */
 import { updateClassString } from '@srivarsank/ast-writer';
-import { camelToKebab, drawnShape, type DrawnShape, type TailwindTheme } from '@srivarsank/core';
+import { camelToKebab, computeNodeHash, drawnShape, type DrawnShape, type TailwindTheme } from '@srivarsank/core';
 
 export interface TemplateSpan {
   line: number;
@@ -54,13 +54,13 @@ function at(spans: TemplateSpan[], line: number, column: number): TemplateSpan |
   return spans.find(span => span.line === line && span.column === column);
 }
 
-function point(ref: unknown): { line: number; column: number } | null {
+function point(ref: unknown): { line: number; column: number; hash?: string } | null {
   if (typeof ref !== 'string' || !ref) return null;
-  const local = /^line:(\d+):col:(\d+)/.exec(ref);
-  if (local) return { line: Number(local[1]), column: Number(local[2]) };
-  const match = /:(\d+):(\d+)(?::[a-fA-F0-9]+)?$/.exec(ref);
+  const local = /^line:(\d+):col:(\d+)(?::([a-fA-F0-9]+))?$/.exec(ref);
+  if (local) return { line: Number(local[1]), column: Number(local[2]), ...(local[3] ? { hash: local[3] } : {}) };
+  const match = /:(\d+):(\d+)(?::([a-fA-F0-9]+))?$/.exec(ref);
   if (!match) throw new Error('INVALID_TARGET: Select an authored source element. A canvas selector is not a source reference.');
-  return { line: Number(match[1]), column: Number(match[2]) };
+  return { line: Number(match[1]), column: Number(match[2]), ...(match[3] ? { hash: match[3] } : {}) };
 }
 
 function lineStart(code: string, offset: number): number {
@@ -173,6 +173,9 @@ function landing(code: string, spans: TemplateSpan[], parent: TemplateSpan, chan
   if (!sibling || sibling === source || parentOf(spans, sibling) !== parent) {
     throw new Error('INVALID_TARGET: The sibling must be a direct child of the destination.');
   }
+  if (siblingPoint.hash && siblingPoint.hash !== 'nohash' && computeNodeHash(code.slice(sibling.start, sibling.end)) !== siblingPoint.hash) {
+    throw new Error('STALE_NODE: The referenced node changed.');
+  }
   if (change.position === 'after') {
     let end = sibling.end;
     if (code[end] === '\r') end++;
@@ -235,6 +238,9 @@ export function applyTemplateStructure(code: string, spans: TemplateSpan[], line
     const parentPoint = point(change.parentId);
     const parent = parentPoint ? at(spans, parentPoint.line, parentPoint.column) : undefined;
     if (!parent) throw new Error('INVALID_TARGET: A destination parent is required.');
+    if (parentPoint?.hash && parentPoint.hash !== 'nohash' && computeNodeHash(code.slice(parent.start, parent.end)) !== parentPoint.hash) {
+      throw new Error('STALE_NODE: The referenced node changed.');
+    }
     refuseExpression(target);
     refusePartial(target);
     refuseExpression(parent);

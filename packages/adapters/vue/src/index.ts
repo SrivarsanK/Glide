@@ -3,6 +3,11 @@ import { formattingWhitespace, mergeInlineStyle } from '@srivarsank/core';
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 
+function matchClosingTag(source: string, tag: string): RegExpExecArray | null {
+  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`</(${escaped})(\\s*)>$`, 'i').exec(source);
+}
+
 // compiler-sfc 3.5 template AST locations refer to the complete authored SFC.
 function target(code: string, id: string): any {
   const parsed = parse(code);
@@ -102,10 +107,14 @@ export function readVueTag(code: string, id: string) {
 export function renameVueTag(code: string, id: string, to: string): string {
   const node = htmlElement(code, id);
   if (VOID.has(node.tag.toLowerCase())) throw new Error(`UNSUPPORTED_OPERATION: <${node.tag}> has no content to keep; replace it in source.`);
-  const start = node.loc.start.offset, end = node.loc.end.offset, closing = `</${node.tag}>`;
-  if (!node.isSelfClosing && !node.loc.source.endsWith(closing)) throw new Error(`UNSUPPORTED_OPERATION: <${node.tag}> has no closing tag Glide can find; change it in source.`);
+  const start = node.loc.start.offset, end = node.loc.end.offset;
+  const closeMatch = node.isSelfClosing ? null : matchClosingTag(String(node.loc.source), String(node.tag));
+  if (!node.isSelfClosing && !closeMatch) throw new Error(`UNSUPPORTED_OPERATION: <${node.tag}> has no closing tag Glide can find; change it in source.`);
   let next = code;
-  if (!node.isSelfClosing) next = next.slice(0, end - closing.length + 2) + to + next.slice(end - 1);
+  if (closeMatch) {
+    const closeStart = end - closeMatch[0].length;
+    next = next.slice(0, closeStart + 2) + to + next.slice(closeStart + 2 + closeMatch[1].length);
+  }
   return replace(code, 0, code.length, next.slice(0, start + 1) + to + next.slice(start + 1 + node.tag.length));
 }
 export function updateVueSFCClass(code: string, id: string, classes: string): string { return attribute(code, id, 'class', classes); }
@@ -155,12 +164,12 @@ export function listVueSpans(code: string): VueSpan[] {
   const walk = (node: any, scopes: number[]) => {
     if (node.type === 1) {
       const start = node.loc.start.offset as number, end = node.loc.end.offset as number, tag = String(node.tag);
-      const closing = `</${tag}>`;
+      const closeMatch = node.isSelfClosing ? null : matchClosingTag(String(node.loc.source), tag);
       const textOnly = TEXT_ONLY.has(tag.toLowerCase());
-      const container = node.tagType === 0 && !node.isSelfClosing && !VOID.has(tag.toLowerCase()) && !textOnly && String(node.loc.source).endsWith(closing);
+      const container = node.tagType === 0 && !node.isSelfClosing && !VOID.has(tag.toLowerCase()) && !textOnly && !!closeMatch;
       const binds = (node.props || []).some((prop: any) => prop.type === 7 && ['for', 'slot', 'slot-scope'].includes(prop.name));
       result.push({
-        line: node.loc.start.line, column: node.loc.start.column, start, end, innerEnd: container ? end - closing.length : end, container, scopes, binds,
+        line: node.loc.start.line, column: node.loc.start.column, start, end, innerEnd: container && closeMatch ? end - closeMatch[0].length : end, container, scopes, binds,
       });
       for (const child of node.children || []) walk(child, binds ? [...scopes, start] : scopes);
       return;

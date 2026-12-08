@@ -284,3 +284,53 @@ test('Astro frontmatter scanner skips --- fences inside template literals, strin
   const emptyFm = stampHTMLTemplate('---\n---\n<main>Empty FM</main>\n', 'Empty.astro');
   expect(emptyFm).toContain('<main data-gl-source="Empty.astro:3:1">Empty FM</main>');
 });
+
+test('Astro template mutations validate stale hashes, forward color tokens, and scope id checks to markup', async () => {
+  const { defaultTailwindTheme } = await import('../../packages/core/src/tailwind-tokens.js');
+  const { computeNodeHash } = await import('../../packages/core/src/utils.js');
+  const { listAstroSpans } = await import('../../packages/adapters/astro/src/template.js');
+  const { transformTemplateBatch } = await import('../../packages/server/src/template-mutations.js');
+
+  const theme = defaultTailwindTheme();
+  theme.version = 4;
+  theme.colors.set('brand', '#3b82f6');
+  theme.colors.set('accent', '#3b82f6');
+  theme.projectColors.add('brand');
+  theme.projectColors.add('accent');
+
+  const astro = [
+    '---',
+    'const id = "hero";',
+    '---',
+    '<main><div class="box">Hi</div><section>Keep</section></main>',
+    '',
+  ].join('\n');
+  const col = (needle: string) => astro.split('\n')[3].indexOf(needle) + 1;
+
+  expect(() => transformTemplateBatch('Page.astro', astro, [{
+    line: 4, column: col('<div'), hash: 'deadbeef', change: { type: 'text', value: 'Nope' },
+  }], theme)).toThrow('STALE_NODE');
+
+  const divSpan = listAstroSpans(astro).find(s => s.line === 4 && s.column === col('<div'))!;
+  const painted = transformTemplateBatch('Page.astro', astro, [{
+    line: 4, column: col('<div'), hash: computeNodeHash(astro.slice(divSpan.start, divSpan.end)),
+    change: { type: 'style', authoringRepresentation: 'tailwind', value: { backgroundColor: '#3b82f6' }, tokens: { backgroundColor: 'accent' } },
+  }], theme);
+  expect(painted.code).toContain('bg-accent');
+  expect(painted.code).not.toContain('bg-brand');
+
+  const sectionRemap = painted.remaps.find(r => r.oldColumn === col('<section'))!;
+  expect(sectionRemap.newHash).toMatch(/^[a-f0-9]{8}$/);
+  expect(sectionRemap.newHash).not.toBe('00000000');
+
+  const withId = transformTemplateBatch('Page.astro', painted.code, [{
+    line: sectionRemap.newCoordinates.line, column: sectionRemap.newCoordinates.column, hash: sectionRemap.newHash,
+    change: { type: 'attribute', property: 'id', value: 'hero' },
+  }], theme);
+  expect(withId.code).toContain('<section id="hero">Keep</section>');
+
+  expect(() => transformTemplateBatch('Page.astro', withId.code, [{
+    line: 4, column: col('<div'),
+    change: { type: 'attribute', property: 'id', value: 'hero' },
+  }], theme)).toThrow('INVALID_PROP');
+});

@@ -131,3 +131,66 @@ test('stamping scans Svelte mustache expressions inside quoted attributes withou
   expect(stamped).toContain("<div data-gl-source=\"App.svelte:3:1\" class='a {ok ? 'x' : 'y'}'>Single</div>");
   expect(stamped).toContain('<div class="a {broken">Broken</div>');
 });
+
+test('Svelte compiler validates hashes, forwards color tokens, handles spaced closing tags, and scopes id checks to markup', async () => {
+  const { defaultTailwindTheme } = await import('../../packages/core/src/tailwind-tokens.js');
+  const { computeNodeHash } = await import('../../packages/core/src/utils.js');
+  const { listSvelteSpans, renameSvelteTagAt } = await import('../../packages/adapters/svelte/src/template.js');
+  const { transformTemplateBatch } = await import('../../packages/server/src/template-mutations.js');
+
+  const theme = defaultTailwindTheme();
+  theme.version = 4;
+  theme.colors.set('brand', '#3b82f6');
+  theme.colors.set('accent', '#3b82f6');
+  theme.projectColors.add('brand');
+  theme.projectColors.add('accent');
+
+  const svelte = [
+    '<script>',
+    'const id = "hero";',
+    '</script>',
+    '<main class="p-2"><div class="box">Hi</div ><section>Keep</section></main>',
+    '',
+  ].join('\n');
+  const col = (needle: string) => svelte.split('\n')[3].indexOf(needle) + 1;
+
+  expect(() => transformTemplateBatch('App.svelte', svelte, [{
+    line: 4, column: col('<div'), hash: 'deadbeef', change: { type: 'text', value: 'Nope' },
+  }], theme)).toThrow('STALE_NODE');
+
+  expect(() => transformTemplateBatch('App.svelte', svelte, [{
+    line: 4, column: col('<main'),
+    change: { type: 'insert', elementType: 'rectangle', width: 50, height: 50, siblingId: `App.svelte:4:${col('<section')}:deadbeef`, position: 'before' },
+  }], theme)).toThrow('STALE_NODE');
+
+  const divSpan = listSvelteSpans(svelte).find(s => s.line === 4 && s.column === col('<div'))!;
+  const painted = transformTemplateBatch('App.svelte', svelte, [{
+    line: 4, column: col('<div'), hash: computeNodeHash(svelte.slice(divSpan.start, divSpan.end)),
+    change: { type: 'class', property: 'backgroundColor', value: '#3b82f6', token: 'accent' },
+  }], theme);
+  expect(painted.code).toContain('bg-accent');
+  expect(painted.code).not.toContain('bg-brand');
+
+  const sectionRemap = painted.remaps.find(r => r.oldColumn === col('<section'))!;
+  expect(sectionRemap.newHash).toMatch(/^[a-f0-9]{8}$/);
+  expect(sectionRemap.newHash).not.toBe('00000000');
+
+  const withId = transformTemplateBatch('App.svelte', painted.code, [{
+    line: sectionRemap.newCoordinates.line, column: sectionRemap.newCoordinates.column, hash: sectionRemap.newHash,
+    change: { type: 'attribute', property: 'id', value: 'hero' },
+  }], theme);
+  expect(withId.code).toContain('<section id="hero">Keep</section>');
+
+  expect(() => transformTemplateBatch('App.svelte', withId.code, [{
+    line: 4, column: col('<div'),
+    change: { type: 'attribute', property: 'id', value: 'hero' },
+  }], theme)).toThrow('INVALID_PROP');
+
+  // Whitespace in closing tag preserves retag and container child insertion
+  expect(renameSvelteTagAt('<div>Hi</div >\n', 1, 1, 'section')).toBe('<section>Hi</section >\n');
+  const inserted = transformTemplateBatch('App.svelte', '<div class="box">Hi</div >\n', [{
+    line: 1, column: 1, change: { type: 'insert', elementType: 'text', width: 80, height: 24 },
+  }], theme);
+  expect(inserted.code).toContain('New text');
+  expect(inserted.remaps[0]?.newHash).toMatch(/^[a-f0-9]{8}$/);
+});

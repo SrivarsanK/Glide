@@ -1,11 +1,11 @@
 import { checkAttributeValue, checkRetag, layoutStyles, RETAG_TARGETS, templateAttributeName, updateClassString, type JSXMutation, type RetagSurroundings } from '@srivarsank/ast-writer';
-import { assertTransitionResult, checkTransitionName, clampShapeCount, clampShapeInner, clearNullTransitionName, detectTemplateJsAnimation, mutationVariants, nameSetters, polygonPoints, transitionNameOf, type JsAnimationDetection, type TailwindTheme } from '@srivarsank/core';
+import { assertTransitionResult, checkTransitionName, clampShapeCount, clampShapeInner, clearNullTransitionName, computeNodeHash, detectTemplateJsAnimation, mutationVariants, nameSetters, polygonPoints, transitionNameOf, type JsAnimationDetection, type TailwindTheme } from '@srivarsank/core';
 import { acceptVue, listVueElements, listVueSpans, readVueAttribute, readVueClass, readVueTag, renameVueTag, updateVueSFCAttribute, updateVueSFCClass, updateVueSFCStyle, updateVueSFCText } from '@srivarsank/adapter-vue';
 import { assertAstroTemplate, listAstroElements, listAstroSpans, readAstroAttributeAt, readAstroClassAt, readAstroTagAt, renameAstroTagAt, setAstroAttributeAt, setAstroClassAt, setAstroStyleAt, setAstroTextAt } from '@srivarsank/adapter-astro';
 import { acceptSvelte, listSvelteElements, listSvelteSpans, readSvelteAttributeAt, readSvelteClassAt, readSvelteTagAt, renameSvelteTagAt, setSvelteAttributeAt, setSvelteClassAt, setSvelteStyleAt, setSvelteTextAt } from '@srivarsank/adapter-svelte';
 import { alignSpans, applyTemplateStructure, type TemplateSpan } from './template-structure.js';
 
-type Edit = Pick<JSXMutation, 'line' | 'column' | 'change'>;
+type Edit = Pick<JSXMutation, 'line' | 'column' | 'hash' | 'breakpoint' | 'pseudoState' | 'authoringRepresentation' | 'change'>;
 type Remap = { oldLine: number; oldColumn: number; oldHash: string; newHash: string; newCoordinates: { line: number; column: number } };
 type Point = { line: number; column: number };
 
@@ -117,10 +117,15 @@ function writeAttribute(writer: TemplateWriter, code: string, line: number, colu
   if (name === 'data-sides' && typeof value === 'string') value = String(clampShapeCount(value, 3));
   if (name === 'data-inner' && typeof value === 'string') value = String(clampShapeInner(value));
   if (name === 'id' && typeof value === 'string') {
-    // shortcut: a text match, so an id inside a script string also counts; refusing errs on the safe side.
-    // Quoted or unquoted (`id=hero`, which HTML allows).
-    const uses = code.match(new RegExp(`(?<![\\w-])id\\s*=\\s*(["']?)${value}\\1(?![\\w-])`, 'gi'))?.length ?? 0;
-    if (uses > (writer.readAttribute(code, line, column, 'id') === value ? 1 : 0)) throw new Error(`INVALID_PROP: The id "${value}" is already used in this file.`);
+    const duplicate = writer.list(code).some(pos => {
+      if (pos.line === line && pos.column === column) return false;
+      try {
+        return writer.readAttribute(code, pos.line, pos.column, 'id') === value;
+      } catch {
+        return false;
+      }
+    });
+    if (duplicate) throw new Error(`INVALID_PROP: The id "${value}" is already used in this file.`);
   }
   code = writer.setAttribute(code, line, column, name, value);
   // One attribute edit redraws the polygon. points is computed, so it does not go through the allowlist.
@@ -153,6 +158,10 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
     if (edits.length !== 1) throw new Error('UNSUPPORTED_OPERATION: A structural action must have its own transaction.');
     const edit = edits[0];
     const before = writer.spans(source);
+    const targetSpan = before.find(item => item.line === edit.line && item.column === edit.column);
+    if (targetSpan && edit.hash && edit.hash !== 'nohash' && computeNodeHash(source.slice(targetSpan.start, targetSpan.end)) !== edit.hash) {
+      throw new Error('STALE_NODE: Reference is stale. Read the file again.');
+    }
     const applied = applyTemplateStructure(source, before, edit.line, edit.column, edit.change, theme);
     writer.accept(applied.code);
     const aligned = alignSpans(before, writer.spans(applied.code), applied);
@@ -162,11 +171,24 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
       removed: aligned.removed.map(point),
       created: aligned.created.map(point),
       remaps: aligned.remaps.map(item => ({
-        oldLine: item.old.line, oldColumn: item.old.column, oldHash: '00000000', newHash: '00000000', newCoordinates: point(item.next),
+        oldLine: item.old.line,
+        oldColumn: item.old.column,
+        oldHash: computeNodeHash(source.slice(item.old.start, item.old.end)),
+        newHash: computeNodeHash(applied.code.slice(item.next.start, item.next.end)),
+        newCoordinates: point(item.next),
       })),
     };
   }
   const before = writer.list(source);
+  const beforeSpans = writer.spans(source);
+  const beforeSpanByPos = new Map(beforeSpans.map(span => [`${span.line}:${span.column}`, span]));
+  for (const edit of edits) {
+    if (!edit.hash || edit.hash === 'nohash') continue;
+    const span = beforeSpanByPos.get(`${edit.line}:${edit.column}`);
+    if (span && computeNodeHash(source.slice(span.start, span.end)) !== edit.hash) {
+      throw new Error('STALE_NODE: Reference is stale. Read the file again.');
+    }
+  }
   let code = source;
   for (const edit of edits) checkTransitionName(transitionNameOf(edit.change) ?? '');
   // The last name each element is given, and its opening tag when that clears it. Read right after its own
@@ -175,8 +197,14 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
   const cleared = new Map<string, string>();
   // Later positions first: an edit never moves a target that is still to come.
   const ordered = [...edits].sort((a, b) => b.line - a.line || b.column - a.column);
-  for (const { line, column, change: raw } of ordered) {
-    const change = clearNullTransitionName(raw);
+  for (const edit of ordered) {
+    const { line, column, change: raw } = edit;
+    const change = {
+      ...clearNullTransitionName(raw),
+      breakpoint: edit.breakpoint ?? raw.breakpoint,
+      pseudoState: edit.pseudoState ?? raw.pseudoState,
+      authoringRepresentation: edit.authoringRepresentation ?? raw.authoringRepresentation,
+    };
     if (!writer.list(code).some(at => at.line === line && at.column === column)) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
     const scoped = mutationVariants(change, [...theme.breakpoints.keys()]).length > 0;
     const clearsName = (values: Record<string, unknown>) => Object.prototype.hasOwnProperty.call(values, 'viewTransitionName') && (values.viewTransitionName == null || values.viewTransitionName === '');
@@ -197,7 +225,7 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
       const current = writer.readClass(code, line, column) ?? '';
       let classes = current;
       for (const [property, value] of Object.entries(values)) {
-        classes = updateClassString(classes, property, value, change.breakpoint, change.pseudoState, theme);
+        classes = updateClassString(classes, property, value, change.breakpoint, change.pseudoState, theme, change.tokens?.[property] || change.token);
       }
       if (classes !== current) code = writer.setClass(code, line, column, classes);
       // A class clear must also drop an inline name. Do not add style="" when there was none.
@@ -284,7 +312,17 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
   assertTransitionResult(code, names, cleared.values());
   const after = writer.list(code);
   if (after.length !== before.length) throw new Error('INVALID_OUTPUT: The template structure changed unexpectedly.');
-  // Template stamps carry no content hash; a constant keeps remapped references parseable and consistent.
-  return { code, removed: [], created: [], remaps: before.map((node, index) => ({
-    oldLine: node.line, oldColumn: node.column, oldHash: '00000000', newHash: '00000000', newCoordinates: after[index] })) };
+  const afterSpanByPos = new Map(writer.spans(code).map(span => [`${span.line}:${span.column}`, span]));
+  return { code, removed: [], created: [], remaps: before.map((node, index) => {
+    const next = after[index];
+    const oldSpan = beforeSpanByPos.get(`${node.line}:${node.column}`);
+    const newSpan = afterSpanByPos.get(`${next.line}:${next.column}`);
+    return {
+      oldLine: node.line,
+      oldColumn: node.column,
+      oldHash: oldSpan ? computeNodeHash(source.slice(oldSpan.start, oldSpan.end)) : '00000000',
+      newHash: newSpan ? computeNodeHash(code.slice(newSpan.start, newSpan.end)) : '00000000',
+      newCoordinates: next,
+    };
+  }) };
 }

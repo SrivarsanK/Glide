@@ -136,3 +136,105 @@ test('stampHTMLTemplate preserves quoted comparisons, raw text, mustache express
   expect(stampedSvelte).toContain('{#if a<b}');
   expect(stampedSvelte).toContain('<p data-gl-source="src/App.svelte:2:3">ok</p>');
 });
+
+test('Vue compiler validates stale hashes, forwards color tokens, allows spaced/uppercase closing tags, and scopes id checks to template', async () => {
+  const { defaultTailwindTheme } = await import('../../packages/core/src/tailwind-tokens.js');
+  const { computeNodeHash } = await import('../../packages/core/src/utils.js');
+  const { listVueSpans, renameVueTag } = await import('../../packages/adapters/vue/src/index.js');
+  const { transformTemplateBatch } = await import('../../packages/server/src/template-mutations.js');
+
+  const theme = defaultTailwindTheme();
+  theme.version = 4;
+  theme.colors.set('brand', '#3b82f6');
+  theme.colors.set('accent', '#3b82f6');
+  theme.projectColors.add('brand');
+  theme.projectColors.add('accent');
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-vue-f9-'));
+  roots.push(root);
+  const sfc = [
+    '<script setup>',
+    'const id = "hero";',
+    '</script>',
+    '<template>',
+    '  <main class="p-2"><div class="box">Hi</div ><section>Keep</section></main>',
+    '</template>',
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(root, 'App.vue'), sfc);
+  const service = new MutationService(root, { theme: () => theme });
+  const col = (needle: string) => sfc.split('\n')[4].indexOf(needle) + 1;
+
+  // Stale hash rejected on non-structural & structural edits + parentId hash check
+  const staleNonStruct = await service.execute('stale-1', [{
+    operationId: 'a', filePath: 'App.vue', expectedDigest: contentDigest(sfc),
+    line: 5, column: col('<div'), hash: 'deadbeef',
+    change: { type: 'text', value: 'Nope' },
+  }]);
+  expect(staleNonStruct.success).toBe(false);
+  expect(staleNonStruct.error).toContain('STALE_NODE');
+
+  const staleStruct = await service.execute('stale-2', [{
+    operationId: 'a', filePath: 'App.vue', expectedDigest: contentDigest(sfc),
+    line: 5, column: col('<div'), hash: 'deadbeef',
+    change: { type: 'delete' },
+  }]);
+  expect(staleStruct.success).toBe(false);
+  expect(staleStruct.error).toContain('STALE_NODE');
+
+  const staleParent = await service.execute('stale-3', [{
+    operationId: 'a', filePath: 'App.vue', expectedDigest: contentDigest(sfc),
+    line: 5, column: col('<section'),
+    change: { type: 'reparent', parentId: `App.vue:5:${col('<div')}:deadbeef`, position: 'inside' },
+  }]);
+  expect(staleParent.success).toBe(false);
+  expect(staleParent.error).toContain('STALE_NODE');
+
+  // Token preference disambiguation + real newHash reused on follow-up edit
+  const divSpan = listVueSpans(sfc).find(s => s.line === 5 && s.column === col('<div'))!;
+  const divHash = computeNodeHash(sfc.slice(divSpan.start, divSpan.end));
+  const painted = await service.execute('paint-1', [{
+    operationId: 'a', filePath: 'App.vue', expectedDigest: contentDigest(sfc),
+    line: 5, column: col('<div'), hash: divHash,
+    change: { type: 'class', property: 'backgroundColor', value: '#3b82f6', token: 'accent' },
+  }]);
+  expect(painted.error).toBeUndefined();
+  const afterPaint = fs.readFileSync(path.join(root, 'App.vue'), 'utf8');
+  expect(afterPaint).toContain('bg-accent');
+  expect(afterPaint).not.toContain('bg-brand');
+
+  const sectionRemap = painted.selectionRemaps.find(r => r.oldSourceId.endsWith(`App.vue:5:${col('<section')}`))!;
+  expect(sectionRemap.oldHash).toMatch(/^[a-f0-9]{8}$/);
+  expect(sectionRemap.newHash).toMatch(/^[a-f0-9]{8}$/);
+  expect(sectionRemap.newHash).not.toBe('00000000');
+
+  // <script> `const id = "hero"` does not block id="hero" on template <section>
+  const withId = await service.execute('set-id', [{
+    operationId: 'a', filePath: 'App.vue', expectedDigest: contentDigest(afterPaint),
+    line: sectionRemap.newCoordinates.line, column: sectionRemap.newCoordinates.column, hash: sectionRemap.newHash,
+    change: { type: 'attribute', property: 'id', value: 'hero' },
+  }]);
+  expect(withId.error).toBeUndefined();
+  expect(fs.readFileSync(path.join(root, 'App.vue'), 'utf8')).toContain('<section id="hero">Keep</section>');
+
+  // Duplicate template id="hero" on another element still fails
+  const afterId = fs.readFileSync(path.join(root, 'App.vue'), 'utf8');
+  const dupId = await service.execute('dup-id', [{
+    operationId: 'a', filePath: 'App.vue', expectedDigest: contentDigest(afterId),
+    line: 5, column: col('<div'),
+    change: { type: 'attribute', property: 'id', value: 'hero' },
+  }]);
+  expect(dupId.success).toBe(false);
+  expect(dupId.error).toContain('INVALID_PROP');
+
+  // Whitespace and uppercase closing tags support both retag and child insert
+  const upper = '<template><div class="box">Hi</DIV></template>\n';
+  expect(listVueSpans(upper)[0].container).toBe(true);
+  expect(renameVueTag(upper, 'vue:1:11', 'section')).toBe('<template><section class="box">Hi</section></template>\n');
+  expect(renameVueTag('<template><div>Hi</div ></template>\n', 'vue:1:11', 'section')).toBe('<template><section>Hi</section ></template>\n');
+  const inserted = transformTemplateBatch('App.vue', '<template><div class="box">Hi</div ></template>\n', [{
+    line: 1, column: 11, change: { type: 'insert', elementType: 'text', width: 80, height: 24 },
+  }], theme);
+  expect(inserted.code).toContain('New text');
+  expect(inserted.remaps[0]?.newHash).toMatch(/^[a-f0-9]{8}$/);
+});
