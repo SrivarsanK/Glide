@@ -125,10 +125,247 @@ function resolveFileCandidate(basePath: string): string | null {
   return null;
 }
 
+interface PathPatternEntry {
+  prefix: string;
+  suffix: string;
+  hasWildcard: boolean;
+  baseDir: string;
+  targets: string[];
+}
+
+interface TsConfigResolution {
+  baseUrls: string[];
+  paths: PathPatternEntry[];
+}
+
+interface ResolvedExportLocation {
+  file: string;
+  line: number;
+  column: number;
+  exportType: 'default' | 'named' | 'sfc';
+}
+
+const MAX_BARREL_DEPTH = 16;
+
+function stripJsonCommentsAndTrailingCommas(raw: string): string {
+  const src = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
+  let out = '';
+  let i = 0;
+
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '"') {
+      const start = i++;
+      while (i < src.length) {
+        if (src[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (src[i] === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      out += src.slice(start, i);
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '/') {
+      i += 2;
+      while (i < src.length && src[i] !== '\n' && src[i] !== '\r') i++;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
+        if (src[i] === '\n') out += '\n';
+        i++;
+      }
+      if (i < src.length) i += 2;
+      continue;
+    }
+    if (ch === ',') {
+      let k = i + 1;
+      while (k < src.length) {
+        if (/\s/.test(src[k])) { k++; continue; }
+        if (src[k] === '/' && src[k + 1] === '/') {
+          k += 2;
+          while (k < src.length && src[k] !== '\n' && src[k] !== '\r') k++;
+          continue;
+        }
+        if (src[k] === '/' && src[k + 1] === '*') {
+          k += 2;
+          while (k < src.length && !(src[k] === '*' && src[k + 1] === '/')) k++;
+          k += 2;
+          continue;
+        }
+        break;
+      }
+      if (src[k] === '}' || src[k] === ']') {
+        i++;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
+function readJsoncFile(filePath: string): any | null {
+  try {
+    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return null;
+    const raw = fs.readFileSync(filePath, 'utf-8');
+    return JSON.parse(stripJsonCommentsAndTrailingCommas(raw));
+  } catch {
+    return null;
+  }
+}
+
+function resolveConfigFilePath(candidate: string): string | null {
+  const abs = path.resolve(candidate);
+  if (fs.existsSync(abs)) {
+    try {
+      const stat = fs.statSync(abs);
+      if (stat.isFile()) return abs;
+      if (stat.isDirectory()) {
+        const nested = path.join(abs, 'tsconfig.json');
+        if (fs.existsSync(nested) && fs.statSync(nested).isFile()) return nested;
+      }
+    } catch {}
+  }
+  if (!abs.endsWith('.json')) {
+    const withJson = `${abs}.json`;
+    if (fs.existsSync(withJson)) {
+      try {
+        if (fs.statSync(withJson).isFile()) return withJson;
+      } catch {}
+    }
+  }
+  return null;
+}
+
+function collectSingleTsConfig(
+  configPath: string,
+  seenExtends: Set<string>,
+): { baseUrlDir: string | null; paths: Record<string, string[]> | null; pathsDir: string | null; references: string[] } | null {
+  const resolvedPath = resolveConfigFilePath(configPath);
+  if (!resolvedPath || seenExtends.has(resolvedPath)) return null;
+  seenExtends.add(resolvedPath);
+
+  const parsed = readJsoncFile(resolvedPath);
+  if (!parsed || typeof parsed !== 'object') return null;
+
+  const dir = path.dirname(resolvedPath);
+  let baseUrlDir: string | null = null;
+  let paths: Record<string, string[]> | null = null;
+  let pathsDir: string | null = null;
+
+  const extField = parsed.extends;
+  const extList = Array.isArray(extField) ? extField : typeof extField === 'string' ? [extField] : [];
+  for (const extEntry of extList) {
+    if (typeof extEntry !== 'string' || !extEntry) continue;
+    const parent = collectSingleTsConfig(path.resolve(dir, extEntry), seenExtends);
+    if (!parent) continue;
+    if (parent.baseUrlDir) baseUrlDir = parent.baseUrlDir;
+    if (parent.paths) {
+      paths = parent.paths;
+      pathsDir = parent.pathsDir;
+    }
+  }
+
+  const co = parsed.compilerOptions;
+  if (co && typeof co === 'object') {
+    if (typeof co.baseUrl === 'string' && co.baseUrl) {
+      baseUrlDir = path.resolve(dir, co.baseUrl);
+      if (paths && !co.paths) {
+        pathsDir = baseUrlDir;
+      }
+    }
+    if (co.paths && typeof co.paths === 'object' && !Array.isArray(co.paths)) {
+      paths = co.paths as Record<string, string[]>;
+      pathsDir = baseUrlDir ?? dir;
+    }
+  }
+
+  const references: string[] = [];
+  if (Array.isArray(parsed.references)) {
+    for (const ref of parsed.references) {
+      if (ref && typeof ref.path === 'string' && ref.path) {
+        references.push(path.resolve(dir, ref.path));
+      }
+    }
+  }
+
+  return { baseUrlDir, paths, pathsDir, references };
+}
+
+function addConfigResolution(
+  collected: ReturnType<typeof collectSingleTsConfig>,
+  fallbackDir: string,
+  baseUrls: string[],
+  entries: PathPatternEntry[],
+): void {
+  if (!collected) return;
+  if (collected.baseUrlDir && !baseUrls.includes(collected.baseUrlDir)) {
+    baseUrls.push(collected.baseUrlDir);
+  }
+  if (collected.paths) {
+    const baseDir = collected.pathsDir ?? collected.baseUrlDir ?? fallbackDir;
+    for (const [pattern, targets] of Object.entries(collected.paths)) {
+      if (!Array.isArray(targets)) continue;
+      const validTargets = targets.filter((item): item is string => typeof item === 'string');
+      if (!validTargets.length) continue;
+      const star = pattern.indexOf('*');
+      if (star < 0) {
+        entries.push({ prefix: pattern, suffix: '', hasWildcard: false, baseDir, targets: validTargets });
+      } else {
+        entries.push({
+          prefix: pattern.slice(0, star),
+          suffix: pattern.slice(star + 1),
+          hasWildcard: true,
+          baseDir,
+          targets: validTargets,
+        });
+      }
+    }
+  }
+}
+
+function loadTsConfigResolution(projectRoot: string): TsConfigResolution {
+  const baseUrls: string[] = [];
+  const entries: PathPatternEntry[] = [];
+  const rootConfig = ['tsconfig.json', 'jsconfig.json']
+    .map(name => path.join(projectRoot, name))
+    .find(candidate => fs.existsSync(candidate));
+  if (!rootConfig) return { baseUrls, paths: entries };
+
+  const rootParsed = collectSingleTsConfig(rootConfig, new Set());
+  addConfigResolution(rootParsed, path.dirname(rootConfig), baseUrls, entries);
+
+  if (rootParsed && !rootParsed.paths && rootParsed.references.length) {
+    for (const refTarget of rootParsed.references) {
+      const refParsed = collectSingleTsConfig(refTarget, new Set());
+      const resolvedRef = resolveConfigFilePath(refTarget);
+      addConfigResolution(refParsed, resolvedRef ? path.dirname(resolvedRef) : path.dirname(refTarget), baseUrls, entries);
+    }
+  }
+
+  // TypeScript matches exact patterns first, then wildcards ordered by prefix+suffix length descending.
+  entries.sort((a, b) => {
+    if (a.hasWildcard !== b.hasWildcard) return a.hasWildcard ? 1 : -1;
+    return (b.prefix.length + b.suffix.length) - (a.prefix.length + a.suffix.length);
+  });
+
+  return { baseUrls, paths: entries };
+}
+
 function resolveImportPath(
   specifier: string,
   fromFile: string,
-  projectRoot: string
+  projectRoot: string,
+  tsConfig?: TsConfigResolution,
 ): string | null {
   // Relative imports
   if (specifier.startsWith('.')) {
@@ -136,7 +373,38 @@ function resolveImportPath(
     return resolveFileCandidate(path.resolve(dir, specifier));
   }
 
-  // Path alias imports: @/ or ~/
+  // Configured tsconfig/jsconfig paths
+  if (tsConfig) {
+    for (const entry of tsConfig.paths) {
+      if (!entry.hasWildcard) {
+        if (specifier !== entry.prefix) continue;
+        for (const target of entry.targets) {
+          const hit = resolveFileCandidate(path.resolve(entry.baseDir, target));
+          if (hit) return hit;
+        }
+        continue;
+      }
+      if (
+        specifier.startsWith(entry.prefix)
+        && specifier.endsWith(entry.suffix)
+        && specifier.length >= entry.prefix.length + entry.suffix.length
+      ) {
+        const matched = specifier.slice(entry.prefix.length, specifier.length - entry.suffix.length);
+        for (const target of entry.targets) {
+          const substituted = target.includes('*') ? target.replace('*', matched) : target;
+          const hit = resolveFileCandidate(path.resolve(entry.baseDir, substituted));
+          if (hit) return hit;
+        }
+      }
+    }
+
+    for (const baseUrl of tsConfig.baseUrls) {
+      const hit = resolveFileCandidate(path.resolve(baseUrl, specifier));
+      if (hit) return hit;
+    }
+  }
+
+  // Fallback path alias imports: @/ or ~/
   if (specifier.startsWith('@/') || specifier.startsWith('~/')) {
     const subPath = specifier.slice(2);
     // Try <root>/src/<subPath>
@@ -154,98 +422,191 @@ function resolveImportPath(
   return null;
 }
 
-function findExportCoordinatesInFile(
+function resolveExportInFile(
   targetFile: string,
-  targetExport: string
-): { line: number; column: number; exportType: 'default' | 'named' | 'sfc' } {
-  const ext = path.extname(targetFile).toLowerCase();
+  targetExport: string,
+  projectRoot: string,
+  tsConfig: TsConfigResolution,
+  visited = new Set<string>(),
+  depth = 0,
+): ResolvedExportLocation | null {
+  const resolvedTarget = path.resolve(targetFile);
+  const visitKey = `${resolvedTarget}\0${targetExport}`;
+  if (depth > MAX_BARREL_DEPTH || visited.has(visitKey)) return null;
+  visited.add(visitKey);
+
+  const ext = path.extname(resolvedTarget).toLowerCase();
   if (ext === '.vue' || ext === '.svelte' || ext === '.astro' || ext === '.html') {
-    return { line: 1, column: 0, exportType: 'sfc' };
+    return (targetExport === 'default' || targetExport === '*')
+      ? { file: resolvedTarget, line: 1, column: 1, exportType: 'sfc' }
+      : null;
+  }
+
+  if (targetExport === '*') {
+    return { file: resolvedTarget, line: 1, column: 1, exportType: 'named' };
   }
 
   let code: string;
   try {
-    code = fs.readFileSync(targetFile, 'utf-8');
+    code = fs.readFileSync(resolvedTarget, 'utf-8');
   } catch {
-    return { line: 1, column: 0, exportType: targetExport === 'default' ? 'default' : 'named' };
+    return null;
   }
 
   let ast: ReturnType<typeof parseTSX>;
   try {
     ast = parseTSX(code);
   } catch {
-    return { line: 1, column: 0, exportType: targetExport === 'default' ? 'default' : 'named' };
+    return null;
   }
 
-  let foundLoc: { line: number; column: number } | null = null;
-  let resolvedExportType: 'default' | 'named' = targetExport === 'default' ? 'default' : 'named';
+  const localDecls = new Map<string, { line: number; column: number }>();
+  const localImports = new Map<string, { specifier: string; targetExport: string }>();
+  const body = (ast.program?.body ?? []) as any[];
 
-  if (targetExport === 'default') {
-    traverse(ast, {
-      ExportDefaultDeclaration(p: any) {
-        const decl = p.node.declaration;
-        const loc = (decl.loc ?? p.node.loc)?.start;
-        if (loc && !foundLoc) {
-          foundLoc = { line: loc.line, column: loc.column };
+  for (const stmt of body) {
+    if ((stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') && stmt.id?.name && stmt.loc?.start) {
+      if (!localDecls.has(stmt.id.name)) {
+        localDecls.set(stmt.id.name, { line: stmt.loc.start.line, column: stmt.loc.start.column + 1 });
+      }
+    } else if (stmt.type === 'VariableDeclaration') {
+      for (const d of stmt.declarations ?? []) {
+        if (d.id?.type === 'Identifier' && d.id.name && d.loc?.start && !localDecls.has(d.id.name)) {
+          localDecls.set(d.id.name, { line: d.loc.start.line, column: d.loc.start.column + 1 });
         }
       }
-    });
-  } else if (targetExport === '*') {
-    return { line: 1, column: 0, exportType: 'named' };
-  } else {
-    // Look for ExportNamedDeclaration
-    traverse(ast, {
-      ExportNamedDeclaration(p: any) {
-        const decl = p.node.declaration;
-        if (decl) {
-          if (decl.type === 'FunctionDeclaration' && decl.id?.name === targetExport) {
-            const loc = decl.loc?.start;
-            if (loc && !foundLoc) foundLoc = { line: loc.line, column: loc.column };
-          } else if (decl.type === 'VariableDeclaration') {
-            for (const d of decl.declarations) {
-              if (d.id?.name === targetExport) {
-                const loc = d.loc?.start;
-                if (loc && !foundLoc) foundLoc = { line: loc.line, column: loc.column };
-              }
-            }
-          }
-        }
-        if (p.node.specifiers) {
-          for (const s of p.node.specifiers) {
-            const exportedName = s.exported?.name ?? s.exported?.value;
-            if (exportedName === targetExport) {
-              const loc = s.loc?.start;
-              if (loc && !foundLoc) foundLoc = { line: loc.line, column: loc.column };
-            }
-          }
+    } else if (stmt.type === 'ImportDeclaration' && stmt.importKind !== 'type') {
+      const specifier = stmt.source?.value;
+      if (typeof specifier !== 'string') continue;
+      for (const s of stmt.specifiers ?? []) {
+        if (s.importKind === 'type' || !s.local?.name) continue;
+        if (s.type === 'ImportDefaultSpecifier') {
+          localImports.set(s.local.name, { specifier, targetExport: 'default' });
+        } else if (s.type === 'ImportSpecifier') {
+          const importedName = s.imported?.name ?? s.imported?.value ?? s.local.name;
+          localImports.set(s.local.name, { specifier, targetExport: importedName });
+        } else if (s.type === 'ImportNamespaceSpecifier') {
+          localImports.set(s.local.name, { specifier, targetExport: '*' });
         }
       }
-    });
-
-    // If not in an export statement, check top-level function/variable declarations in that file
-    if (!foundLoc) {
-      traverse(ast, {
-        FunctionDeclaration(p: any) {
-          if (p.node.id?.name === targetExport && isTopLevelDeclaration(p)) {
-            const loc = p.node.loc?.start;
-            if (loc && !foundLoc) foundLoc = { line: loc.line, column: loc.column };
-          }
-        },
-        VariableDeclarator(p: any) {
-          if (p.node.id?.name === targetExport && isTopLevelDeclaration(p)) {
-            const loc = p.node.loc?.start;
-            if (loc && !foundLoc) foundLoc = { line: loc.line, column: loc.column };
-          }
-        }
-      });
     }
   }
 
-  return {
-    line: (foundLoc as any)?.line ?? 1,
-    column: (foundLoc as any)?.column ?? 0,
-    exportType: resolvedExportType
+  const followLocalOrImport = (
+    localName: string | undefined,
+    exportType: 'default' | 'named',
+    fallbackLoc: { line: number; column: number } | null,
+  ): ResolvedExportLocation | null => {
+    if (localName) {
+      const declLoc = localDecls.get(localName);
+      if (declLoc) {
+        return { file: resolvedTarget, line: declLoc.line, column: declLoc.column, exportType };
+      }
+      const imp = localImports.get(localName);
+      if (imp) {
+        const nextPath = resolveImportPath(imp.specifier, resolvedTarget, projectRoot, tsConfig);
+        if (nextPath) {
+          const resolved = resolveExportInFile(nextPath, imp.targetExport, projectRoot, tsConfig, visited, depth + 1);
+          if (resolved) return resolved;
+        }
+      }
+    }
+    return fallbackLoc ? { file: resolvedTarget, line: fallbackLoc.line, column: fallbackLoc.column, exportType } : null;
   };
+
+  if (targetExport === 'default') {
+    for (const stmt of body) {
+      if (stmt.type === 'ExportDefaultDeclaration') {
+        const decl = stmt.declaration;
+        if (!decl) continue;
+        if (decl.type === 'Identifier') {
+          const loc = (decl.loc ?? stmt.loc)?.start;
+          const fallback = loc ? { line: loc.line, column: loc.column + 1 } : null;
+          return followLocalOrImport(decl.name, 'default', fallback);
+        }
+        const loc = (decl.loc ?? stmt.loc)?.start;
+        if (loc) {
+          return { file: resolvedTarget, line: loc.line, column: loc.column + 1, exportType: 'default' };
+        }
+      } else if (stmt.type === 'ExportNamedDeclaration' && stmt.exportKind !== 'type') {
+        for (const s of stmt.specifiers ?? []) {
+          if (s.exportKind === 'type') continue;
+          const exportedName = s.exported?.name ?? s.exported?.value;
+          if (exportedName !== 'default') continue;
+          const localName = s.local?.name ?? s.local?.value ?? (s.type === 'ExportDefaultSpecifier' ? 'default' : undefined);
+          const loc = s.loc?.start;
+          const fallback = loc ? { line: loc.line, column: loc.column + 1 } : null;
+          if (stmt.source?.value) {
+            const nextPath = resolveImportPath(stmt.source.value, resolvedTarget, projectRoot, tsConfig);
+            if (!nextPath) return fallback ? { file: resolvedTarget, ...fallback, exportType: 'default' } : null;
+            return resolveExportInFile(nextPath, localName ?? 'default', projectRoot, tsConfig, visited, depth + 1);
+          }
+          return followLocalOrImport(localName, 'default', fallback);
+        }
+      }
+    }
+    return null;
+  }
+
+  const exportAllSources: string[] = [];
+
+  for (const stmt of body) {
+    if (stmt.type === 'ExportNamedDeclaration' && stmt.exportKind !== 'type') {
+      const decl = stmt.declaration;
+      if (decl) {
+        if ((decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') && decl.id?.name === targetExport) {
+          const loc = decl.loc?.start;
+          if (loc) return { file: resolvedTarget, line: loc.line, column: loc.column + 1, exportType: 'named' };
+        } else if (decl.type === 'VariableDeclaration') {
+          for (const d of decl.declarations ?? []) {
+            if (d.id?.name === targetExport) {
+              const loc = d.loc?.start;
+              if (loc) return { file: resolvedTarget, line: loc.line, column: loc.column + 1, exportType: 'named' };
+            }
+          }
+        }
+      }
+      for (const s of stmt.specifiers ?? []) {
+        if (s.exportKind === 'type') continue;
+        const exportedName = s.exported?.name ?? s.exported?.value;
+        if (exportedName !== targetExport) continue;
+        const loc = s.loc?.start;
+        const fallback = loc ? { line: loc.line, column: loc.column + 1 } : null;
+
+        if (stmt.source?.value) {
+          const nextPath = resolveImportPath(stmt.source.value, resolvedTarget, projectRoot, tsConfig);
+          if (!nextPath) {
+            return fallback ? { file: resolvedTarget, ...fallback, exportType: 'named' } : null;
+          }
+          if (s.type === 'ExportNamespaceSpecifier') {
+            return { file: path.resolve(nextPath), line: 1, column: 1, exportType: 'named' };
+          }
+          const localName = s.local?.name ?? s.local?.value ?? (s.type === 'ExportDefaultSpecifier' ? 'default' : targetExport);
+          return resolveExportInFile(nextPath, localName, projectRoot, tsConfig, visited, depth + 1);
+        }
+
+        const localName = s.local?.name ?? targetExport;
+        return followLocalOrImport(localName, 'named', fallback);
+      }
+    } else if (stmt.type === 'ExportAllDeclaration' && stmt.exportKind !== 'type' && stmt.source?.value) {
+      exportAllSources.push(stmt.source.value);
+    }
+  }
+
+  for (const sourceSpec of exportAllSources) {
+    const nextPath = resolveImportPath(sourceSpec, resolvedTarget, projectRoot, tsConfig);
+    if (!nextPath) continue;
+    const hit = resolveExportInFile(nextPath, targetExport, projectRoot, tsConfig, visited, depth + 1);
+    if (hit) return hit;
+  }
+
+  // Fallback for files declaring a top-level binding matching targetExport without export keyword.
+  const declLoc = localDecls.get(targetExport);
+  if (declLoc) {
+    return { file: resolvedTarget, line: declLoc.line, column: declLoc.column, exportType: 'named' };
+  }
+
+  return null;
 }
 
 export function resolveComponentDefinition(
@@ -262,6 +623,7 @@ export function resolveComponentDefinition(
   const projectRoot = options.projectRoot
     ? path.resolve(options.projectRoot)
     : findProjectRoot(path.dirname(resolvedFilepath));
+  const tsConfig = loadTsConfigResolution(projectRoot);
 
   let code = options.sourceCode;
   if (code === undefined) {
@@ -282,19 +644,19 @@ export function resolveComponentDefinition(
         FunctionDeclaration(p: any) {
           if (p.node.id?.name === rootName && isTopLevelDeclaration(p)) {
             const loc = p.node.loc?.start;
-            if (loc && !localLoc) localLoc = { line: loc.line, column: loc.column };
+            if (loc && !localLoc) localLoc = { line: loc.line, column: loc.column + 1 };
           }
         },
         VariableDeclarator(p: any) {
           if (p.node.id?.name === rootName && isTopLevelDeclaration(p)) {
             const loc = p.node.loc?.start;
-            if (loc && !localLoc) localLoc = { line: loc.line, column: loc.column };
+            if (loc && !localLoc) localLoc = { line: loc.line, column: loc.column + 1 };
           }
         },
         ClassDeclaration(p: any) {
           if (p.node.id?.name === rootName && isTopLevelDeclaration(p)) {
             const loc = p.node.loc?.start;
-            if (loc && !localLoc) localLoc = { line: loc.line, column: loc.column };
+            if (loc && !localLoc) localLoc = { line: loc.line, column: loc.column + 1 };
           }
         }
       });
@@ -318,8 +680,10 @@ export function resolveComponentDefinition(
 
       traverse(ast, {
         ImportDeclaration(p: any) {
+          if (p.node.importKind === 'type') return;
           const specifierSource = p.node.source.value;
           for (const s of p.node.specifiers) {
+            if (s.importKind === 'type') continue;
             if (s.local?.name === rootName) {
               if (s.type === 'ImportDefaultSpecifier') {
                 matchedImport = { specifier: specifierSource, targetExport: 'default' };
@@ -337,16 +701,26 @@ export function resolveComponentDefinition(
 
       if (matchedImport) {
         const importInfo = matchedImport as { specifier: string; targetExport: string };
-        const targetPath = resolveImportPath(importInfo.specifier, resolvedFilepath, projectRoot);
+        const targetPath = resolveImportPath(importInfo.specifier, resolvedFilepath, projectRoot, tsConfig);
         if (targetPath) {
-          const coords = findExportCoordinatesInFile(targetPath, importInfo.targetExport);
+          const resolved = resolveExportInFile(targetPath, importInfo.targetExport, projectRoot, tsConfig);
+          if (resolved) {
+            return {
+              componentName,
+              file: resolved.file,
+              line: resolved.line,
+              column: resolved.column,
+              isLocal: resolved.file === resolvedFilepath,
+              exportType: resolved.exportType,
+            };
+          }
           return {
             componentName,
             file: path.resolve(targetPath),
-            line: coords.line,
-            column: coords.column,
+            line: 1,
+            column: 1,
             isLocal: false,
-            exportType: coords.exportType
+            exportType: importInfo.targetExport === 'default' ? 'default' : 'named',
           };
         }
       }
@@ -369,7 +743,7 @@ export function resolveComponentDefinition(
             componentName,
             file: path.resolve(bucket.file),
             line: bucket.line || 1,
-            column: bucket.column || 0,
+            column: typeof bucket.column === 'number' && bucket.column >= 0 ? bucket.column + 1 : 1,
             isLocal: path.resolve(bucket.file) === resolvedFilepath,
             exportType: bucket.exportType || 'named'
           };
