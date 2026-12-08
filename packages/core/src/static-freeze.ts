@@ -39,6 +39,7 @@ export function createStaticFreeze(win) {
   var timers = {};
   var timerSeq = 0x40000000;
   var timerDepth = 0;
+  var timerEpoch = 0;
   var pausedAnimations = [];
   var pausedMedia = [];
   function now() { return Date.now(); }
@@ -46,17 +47,57 @@ export function createStaticFreeze(win) {
   // Promise chains continue a few microtasks after the callback (await sleep(ms) loops), so a
   // timeout scheduled there still counts as recurring.
   function runAppTimer(fn, args) {
+    if (!staticMode) {
+      fn.apply(win, args);
+      return;
+    }
+    var epoch = timerEpoch;
     timerDepth++;
     try { fn.apply(win, args); } finally {
-      var hops = 10;
-      var drop = function() { if (--hops > 0) Promise.resolve().then(drop); else timerDepth--; };
-      Promise.resolve().then(drop);
+      if (typeof Promise === 'function') {
+        var hops = 4;
+        var drop = function() {
+          if (epoch !== timerEpoch) return;
+          if (--hops > 0) Promise.resolve().then(drop);
+          else if (timerDepth > 0) timerDepth--;
+        };
+        Promise.resolve().then(drop);
+      } else if (epoch === timerEpoch && timerDepth > 0) {
+        timerDepth--;
+      }
     }
   }
 
   function startTimeout(id, entry) {
     entry.held = false;
     entry.nid = natives.setTimeout(function() { delete timers[id]; runAppTimer(entry.fn, entry.args); }, entry.ms);
+  }
+
+  function startInterval(id, entry) {
+    if (entry.nid !== null && entry.nid !== undefined) return;
+    entry.nid = natives.setInterval(function() {
+      if (!timers[id] || staticMode) return;
+      runAppTimer(entry.fn, entry.args);
+    }, entry.ms);
+  }
+
+  function pauseIntervals() {
+    Object.keys(timers).forEach(function(id) {
+      var entry = timers[id];
+      if (entry && entry.interval && entry.nid !== null && entry.nid !== undefined) {
+        natives.clearInterval(entry.nid);
+        entry.nid = null;
+      }
+    });
+  }
+
+  function resumeIntervals() {
+    Object.keys(timers).forEach(function(id) {
+      var entry = timers[id];
+      if (entry && entry.interval && (entry.nid === null || entry.nid === undefined)) {
+        startInterval(id, entry);
+      }
+    });
   }
 
   if (raf) {
@@ -90,8 +131,9 @@ export function createStaticFreeze(win) {
     win.setInterval = function(fn, ms) {
       if (typeof fn !== 'function') return natives.setInterval.apply(null, arguments);
       var id = ++timerSeq;
-      var args = Array.prototype.slice.call(arguments, 2);
-      timers[id] = { interval: true, nid: natives.setInterval(function() { if (!staticMode) runAppTimer(fn, args); }, ms) };
+      var entry = { interval: true, fn: fn, args: Array.prototype.slice.call(arguments, 2), ms: ms, nid: null };
+      timers[id] = entry;
+      if (!staticMode) startInterval(id, entry);
       return id;
     };
   }
@@ -120,14 +162,28 @@ export function createStaticFreeze(win) {
     var timing = timingOf(animation);
     return !!timing && timing.endTime === Infinity;
   }
+  function hidesAtEnd(animation) {
+    try {
+      if (!animation.effect || typeof animation.effect.getKeyframes !== 'function') return false;
+      var frames = animation.effect.getKeyframes();
+      if (!frames || frames.length < 2) return false;
+      var first = frames[0];
+      var last = frames[frames.length - 1];
+      var lastOpacity = last && last.opacity !== undefined ? parseFloat(last.opacity) : NaN;
+      var firstOpacity = first && first.opacity !== undefined ? parseFloat(first.opacity) : NaN;
+      if (lastOpacity === 0 && (isNaN(firstOpacity) || firstOpacity > 0)) return true;
+      if (last && last.visibility === 'hidden' && (!first || first.visibility !== 'hidden')) return true;
+      return false;
+    } catch (_) { return false; }
+  }
   function finiteRunning() {
-    return animations().some(function(a) { return a.playState === 'running' && onDocumentTimeline(a) && !endless(a); });
+    return animations().some(function(a) { return a.playState === 'running' && onDocumentTimeline(a) && !endless(a) && !hidesAtEnd(a); });
   }
   function stillAnimations(finishFinite) {
     animations().forEach(function(a) {
       if (pausedAnimations.indexOf(a) >= 0) return;
       try {
-        if (!onDocumentTimeline(a) || endless(a)) {
+        if (!onDocumentTimeline(a) || endless(a) || hidesAtEnd(a)) {
           if (a.playState === 'paused') return;
           // Pause first: a pause still pending from before would land a frame past 0.
           a.pause();
@@ -209,12 +265,15 @@ export function createStaticFreeze(win) {
       on = !!on;
       if (on === staticMode) return;
       staticMode = on;
-      if (on) { pauseAllMedia(); settle(); return; }
+      if (on) { pauseIntervals(); pauseAllMedia(); settle(); return; }
       settleToken++;
+      timerEpoch++;
+      timerDepth = 0;
       frozen = false;
       win.__glide_frozen__ = false;
       releaseFrames();
       Object.keys(timers).forEach(function(id) { if (timers[id].held) startTimeout(id, timers[id]); });
+      resumeIntervals();
       pausedAnimations.forEach(function(a) { try { a.play(); } catch (_) {} });
       pausedAnimations = [];
       pausedMedia.forEach(function(m) { try { var p = m.play(); if (p && p.catch) p.catch(function() {}); } catch (_) {} });

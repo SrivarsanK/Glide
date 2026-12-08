@@ -223,3 +223,94 @@ test('the bridge never calls the frame or timer APIs the app sees', () => {
   const body = glideBridge.toString();
   expect(body).not.toMatch(/(?<![\w.])(requestAnimationFrame|cancelAnimationFrame|setTimeout|clearTimeout|setInterval|clearInterval)\s*\(/);
 });
+
+test('static mode clears native intervals instead of spinning and re-arms surviving ones on resume', () => {
+  const page = fakePage();
+  const clearCalls: number[] = [];
+  const origClearInterval = page.win.clearInterval;
+  page.win.clearInterval = (id: number) => { clearCalls.push(id); return origClearInterval(id); };
+  const setCalls: number[] = [];
+  const origSetInterval = page.win.setInterval;
+  page.win.setInterval = (fn: () => void) => { const id = origSetInterval(fn); setCalls.push(id); return id; };
+
+  const freeze = createStaticFreeze(page.win);
+  let a = 0, b = 0, c = 0;
+  page.win.setInterval(() => a++, 200);
+  const removedId = page.win.setInterval(() => b++, 200);
+  expect(setCalls).toHaveLength(2);
+
+  freeze.setStatic(true);
+  expect(clearCalls).toHaveLength(2);
+  page.tick();
+  page.tick();
+  expect(a).toBe(0);
+  expect(b).toBe(0);
+
+  // Interval scheduled in static mode does not arm a native handle until resume; cleared one stays dead.
+  const duringStatic = page.win.setInterval(() => c++, 200);
+  expect(setCalls).toHaveLength(2);
+  page.win.clearInterval(removedId);
+
+  freeze.setStatic(false);
+  expect(setCalls).toHaveLength(4);
+  expect(duringStatic).toBeGreaterThan(0);
+  page.tick();
+  expect(a).toBe(1);
+  expect(b).toBe(0);
+  expect(c).toBe(1);
+});
+
+test('toggling static mode resets pending timer causality so stale microtasks cannot starve one-shot timers', async () => {
+  const page = fakePage();
+  const freeze = createStaticFreeze(page.win);
+  freeze.setStatic(true);
+  const log: string[] = [];
+  page.win.setTimeout(() => {
+    log.push('outer');
+  }, 50);
+  page.tick();
+  // Toggle off and immediately back on before microtask tail drains.
+  freeze.setStatic(false);
+  freeze.setStatic(true);
+  await microtasks();
+  page.win.setTimeout(() => { log.push('one-shot'); }, 50);
+  page.tick();
+  expect(log).toEqual(['outer', 'one-shot']);
+});
+
+test('exit animations that hide content pause at frame 0 instead of finishing while entrance animations finish', () => {
+  const page = fakePage();
+  const entrance = {
+    ...animation(500),
+    effect: {
+      getComputedTiming: () => ({ endTime: 500 }),
+      getKeyframes: () => [{ opacity: '0' }, { opacity: '1' }],
+    },
+  };
+  const exitFade = {
+    ...animation(500),
+    effect: {
+      getComputedTiming: () => ({ endTime: 500 }),
+      getKeyframes: () => [{ opacity: '1' }, { opacity: '0' }],
+    },
+  };
+  const exitHidden = {
+    ...animation(500),
+    effect: {
+      getComputedTiming: () => ({ endTime: 500 }),
+      getKeyframes: () => [{ visibility: 'visible' }, { visibility: 'hidden' }],
+    },
+  };
+  page.animations.push(entrance, exitFade, exitHidden);
+  const freeze = createStaticFreeze(page.win);
+  freeze.setStatic(true);
+
+  expect(entrance.playState).toBe('finished');
+  expect(exitFade).toMatchObject({ playState: 'paused', currentTime: 0 });
+  expect(exitHidden).toMatchObject({ playState: 'paused', currentTime: 0 });
+
+  freeze.setStatic(false);
+  expect(exitFade.playState).toBe('running');
+  expect(exitHidden.playState).toBe('running');
+  expect(entrance.playState).toBe('finished');
+});
