@@ -867,6 +867,7 @@ export class GlideServer {
             this.broadcast({
               type: 'tree',
               file: filePath,
+              relativeFile: path.relative(this.projectPaths.root, filePath).replace(/\\/g, '/'),
               tree,
               workspaceObjects: listWorkspaceObjects(code, filePath),
               digest: contentDigest(code),
@@ -1266,6 +1267,7 @@ export class GlideServer {
                   ws.send(JSON.stringify({
                     type: 'tree',
                     file,
+                    relativeFile: path.relative(this.projectPaths.root, file).replace(/\\/g, '/'),
                     requestedFile,
                     tree,
                     workspaceObjects: /\.[jt]sx?$/.test(file) ? listWorkspaceObjects(code, file) : [],

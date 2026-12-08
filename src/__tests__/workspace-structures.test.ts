@@ -6,6 +6,7 @@ import { parse } from '@babel/parser';
 import * as t from '@babel/types';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 import { listWorkspaceObjects } from '../../packages/ast-writer/src/workspace.js';
+import { createWorkspaceCanvas } from '../../packages/overlay/src/workspace-canvas.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -209,4 +210,88 @@ test('detaching inside a custom component allows re-attaching back to that same 
   expect(reattached.success, reattached.error).toBe(true);
   expect(f.read()).toContain('<Card><span>Inside</span><OtherCard /></Card>');
   expect(f.read()).not.toContain('data-gl-workspace-id');
+});
+
+test('workspace canvas matches relative and absolute paths for the same source file via sameFile', async () => {
+  const makeEl = (tag: string): any => {
+    const listeners = new Map<string, Array<(ev: any) => void>>();
+    const children: any[] = [];
+    const el: any = {
+      tagName: tag,
+      dataset: {},
+      style: {},
+      children,
+      setAttribute() {},
+      addEventListener(type: string, fn: (ev: any) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        listeners.set(type, (listeners.get(type) ?? []).filter(item => item !== fn));
+      },
+      dispatch(type: string, ev: any) {
+        for (const fn of [...(listeners.get(type) ?? [])]) fn(ev);
+      },
+      setPointerCapture() {},
+      hasPointerCapture: () => false,
+      releasePointerCapture() {},
+      appendChild(child: any) { children.push(child); return child; },
+      append(...items: any[]) { children.push(...items); },
+      replaceChildren(...items: any[]) { children.splice(0, children.length, ...items); },
+      querySelectorAll: () => [],
+    };
+    return el;
+  };
+  const prevDoc = (globalThis as any).document;
+  (globalThis as any).document = { createElement: (tag: string) => makeEl(tag) };
+  try {
+    const mutated: any[] = [];
+    const errors: string[] = [];
+    const host = makeEl('div');
+    const layers = makeEl('div');
+    let destFile = 'App.tsx';
+    const canvas = createWorkspaceCanvas({
+      host,
+      layers,
+      point: (ev: any) => ({ x: ev.clientX, y: ev.clientY }),
+      inside: () => true,
+      destination: () => ({ parentId: `${destFile}:10:1`, file: destFile, x: 50, y: 60 }),
+      mutate: (source, change) => mutated.push({ source, change }),
+      error: msg => errors.push(msg),
+      select() {},
+      sameFile: (a, b) => a === b || (a === 'App.tsx' && b === 'C:/repo/App.tsx') || (a === 'C:/repo/App.tsx' && b === 'App.tsx'),
+    });
+    canvas.update('C:/repo/App.tsx', [{
+      id: 'ws-1',
+      source: 'C:/repo/App.tsx:15:5',
+      file: 'C:/repo/App.tsx',
+      x: -100,
+      y: 20,
+      width: 120,
+      height: 32,
+      tagName: 'span',
+      text: 'Note',
+      styles: {},
+    }]);
+    const el = host.children[0];
+    el.dispatch('pointerdown', { button: 0, clientX: -90, clientY: 30, pointerId: 1, preventDefault() {}, stopPropagation() {} });
+    el.dispatch('pointermove', { clientX: 80, clientY: 90, pointerId: 1 });
+    el.dispatch('pointerup', { type: 'pointerup', clientX: 80, clientY: 90, pointerId: 1 });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(errors).toEqual([]);
+    expect(mutated).toHaveLength(1);
+    expect(mutated[0].change).toMatchObject({ type: 'attach', parentId: 'App.tsx:10:1' });
+
+    // Distinct files must still be rejected.
+    destFile = 'Other.tsx';
+    el.dispatch('pointerdown', { button: 0, clientX: -90, clientY: 30, pointerId: 2, preventDefault() {}, stopPropagation() {} });
+    el.dispatch('pointermove', { clientX: 80, clientY: 90, pointerId: 2 });
+    el.dispatch('pointerup', { type: 'pointerup', clientX: 80, clientY: 90, pointerId: 2 });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(errors).toHaveLength(1);
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = prevDoc;
+  }
 });
