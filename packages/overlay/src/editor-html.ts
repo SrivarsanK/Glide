@@ -3771,6 +3771,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 files.forEach(file => socket.send(JSON.stringify({ type: 'get-tree', file })));
                 showToast('info', 'The file changed outside Glide. Glide reloaded it; make the edit again.');
               },
+              sameFile: (a, b) => typeof sameSourceFile === 'function' ? sameSourceFile(a, b) : normalizePathSlash(a) === normalizePathSlash(b),
               mapping: sourceMapping
             });
             socket.send = data => {
@@ -4798,7 +4799,25 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (selectedComputedSource) selectedComputedSource = remap(selectedComputedSource);
             if (glideClipboard && glideClipboard.source) glideClipboard.source = remap(glideClipboard.source);
             // Edits still waiting to be sent were aimed at the coordinates before this save.
-            _styleTimers.forEach(entry => { entry.target = remap(entry.target); });
+            if (_styleTimers.size) {
+              const remappedTimers = Array.from(_styleTimers.entries());
+              _styleTimers.clear();
+              remappedTimers.forEach(([oldKey, entry]) => {
+                entry.target = remap(entry.target);
+                const nextKey = entry.scopeKey ? (entry.target + ' ' + entry.scopeKey) : oldKey;
+                entry.key = nextKey;
+                const existing = _styleTimers.get(nextKey);
+                if (existing && existing !== entry) {
+                  if (existing.timer) clearTimeout(existing.timer);
+                  entry.change = {
+                    ...entry.change,
+                    value: { ...(existing.change && existing.change.value ? existing.change.value : {}), ...(entry.change && entry.change.value ? entry.change.value : {}) },
+                    tokens: { ...(existing.change && existing.change.tokens ? existing.change.tokens : {}), ...(entry.change && entry.change.tokens ? entry.change.tokens : {}) }
+                  };
+                }
+                _styleTimers.set(nextKey, entry);
+              });
+            }
             _pendingEdits.forEach(item => { item.source = remap(item.source); });
             if (typeof agentWaits !== 'undefined') agentWaits.forEach(payload => {
               const names = [];
@@ -5757,7 +5776,21 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
           // A gesture that begins in the editor (a handle, a tool, a pan) must not be handed to the page it passes over.
           // Pages never deliver their own pointer events to the editor, so a press seen here began on the editor.
-          const setGesture = on => { const mirrors = document.getElementById('breakpoint-mirrors'); if (mirrors) mirrors.classList.toggle('gesture', on); };
+          let activePointerGesture = false;
+          function flushDeferredStyleTimers() {
+            _styleTimers.forEach(entry => {
+              if (!entry.deferred) return;
+              entry.deferred = false;
+              if (entry.timer) clearTimeout(entry.timer);
+              if (typeof entry.flush === 'function') entry.timer = setTimeout(entry.flush, 0);
+            });
+          }
+          const setGesture = on => {
+            activePointerGesture = !!on;
+            const mirrors = document.getElementById('breakpoint-mirrors');
+            if (mirrors) mirrors.classList.toggle('gesture', on);
+            if (!on) flushDeferredStyleTimers();
+          };
           window.addEventListener('pointerdown', () => setGesture(true), true);
           ['pointerup', 'pointercancel', 'blur'].forEach(type => window.addEventListener(type, () => setGesture(false), true));
           function canvasPoint(event) {
@@ -10029,14 +10062,18 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
             const { value, ...scope } = change;
             delete scope.tokens;
-            const key = scoped.source + ' ' + JSON.stringify(scope);
+            const scopeKey = JSON.stringify(scope);
+            const key = scoped.source + ' ' + scopeKey;
             const pending = _styleTimers.get(key);
             // Same element and scope: merge, so a quick second property keeps the first.
-            if (pending) { clearTimeout(pending.timer); change = { ...change, value: { ...pending.change.value, ...value }, tokens: { ...(pending.change.tokens || {}), ...(tokens || {}) } }; }
-            // A save that lands while this waits moves entry.target (applyTransactionMappings).
-            const entry = { target: pending ? pending.target : scoped.source, change };
-            entry.timer = setTimeout(() => {
-              _styleTimers.delete(key);
+            if (pending) {
+              if (pending.timer) clearTimeout(pending.timer);
+              change = { ...change, value: { ...pending.change.value, ...value }, tokens: { ...(pending.change.tokens || {}), ...(tokens || {}) } };
+            }
+            // A save that lands while this waits moves entry.target and re-keys entry.key (applyTransactionMappings).
+            const entry = { key, scopeKey, target: pending ? pending.target : scoped.source, change, deferred: false, timer: null, flush: null };
+            entry.flush = () => {
+              if (_styleTimers.get(entry.key) === entry) _styleTimers.delete(entry.key);
               if (!socket || socket.readyState !== WebSocket.OPEN) return;
               const parsed = parseSource(entry.target);
               if (!parsed) return;
@@ -10048,9 +10085,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 hash: parsed.hash,
                 generation: currentGeneration,
                 viewportWidth: iframeWidth.current,
-                change
+                change: entry.change
               }));
-            }, 150);
+            };
+            if (typeof activePointerGesture !== 'undefined' && activePointerGesture) {
+              entry.deferred = true;
+            } else {
+              entry.timer = setTimeout(entry.flush, 150);
+            }
             _styleTimers.set(key, entry);
           }
 

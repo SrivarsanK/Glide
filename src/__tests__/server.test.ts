@@ -316,3 +316,18 @@ test('JUMP_TO_HISTORY rejects missing/invalid index without redoing, handles no-
   const historyAfterDrift = await driftUpdate;
   expect(historyAfterDrift.stack[0]?.stale).toBe(true);
 });
+
+test('unsupported theme message echoes transactionId on its status error reply', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  const reply = await request(client, {
+    type: 'theme',
+    transactionId: 'theme-unsupported-1',
+    kind: 'color',
+    name: 'brand',
+    value: '#ff0000',
+  });
+  expect(reply.action).toBe('theme');
+  expect(reply.success).toBe(false);
+  expect(reply.transactionId).toBe('theme-unsupported-1');
+  expect(reply.error).toContain('UNSUPPORTED_OPERATION');
+});

@@ -1222,15 +1222,19 @@ export class GlideServer {
                   const error = loaded.version === 3
                     ? 'UNSUPPORTED_OPERATION: Add a Tailwind config file before creating a theme token.'
                     : 'UNSUPPORTED_OPERATION: Add a Tailwind stylesheet before creating a theme token.';
-                  ws.send(JSON.stringify({ type: 'status', action: 'theme', success: false, error }));
+                  ws.send(JSON.stringify({ type: 'status', action: 'theme', transactionId: message.transactionId, success: false, error }));
                   return;
                 }
-                let digest: string;
-                try {
-                  digest = contentDigest(fs.readFileSync(absolute, 'utf8'));
-                } catch {
-                  ws.send(JSON.stringify({ type: 'status', action: 'theme', success: false, error: 'UNSUPPORTED_OPERATION: The theme file could not be read.' }));
-                  return;
+                let digest = typeof message.expectedDigest === 'string' && message.expectedDigest
+                  ? message.expectedDigest
+                  : '';
+                if (!digest) {
+                  try {
+                    digest = contentDigest(fs.readFileSync(absolute, 'utf8'));
+                  } catch {
+                    ws.send(JSON.stringify({ type: 'status', action: 'theme', transactionId: message.transactionId, success: false, error: 'UNSUPPORTED_OPERATION: The theme file could not be read.' }));
+                    return;
+                  }
                 }
                 await this.handleSourceMutation(ws, {
                   type: 'edit',
@@ -1240,6 +1244,7 @@ export class GlideServer {
                   line: 1,
                   column: 1,
                   expectedDigest: digest,
+                  ...(message.sideEffectDigests ? { sideEffectDigests: message.sideEffectDigests } : {}),
                   change: { type: 'theme', kind: message.kind, name: message.name, value: message.value, mode: message.mode },
                 });
                 return;

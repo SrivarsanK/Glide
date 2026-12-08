@@ -117,3 +117,73 @@ test('the served transport releases a cancelled Apply without discarding staged 
     }
   `, context);
 });
+
+test('serializes theme messages behind source edits and blocks history while theme is in flight', () => {
+  const sent: any[] = [], errors: string[] = [];
+  let seq = 0;
+  const transport = createMutationTransport({
+    send: value => sent.push(JSON.parse(value)),
+    digest: () => 'before',
+    currentFile: () => 'App.tsx',
+    id: () => `tx-${++seq}`,
+    error: msg => errors.push(msg),
+    mapping: createSourceMapping(),
+  });
+  transport.connected();
+  transport.send(JSON.stringify({ type: 'edit', file: 'App.tsx', line: 1, column: 5, change: { type: 'text', value: 'A' } }));
+  transport.send(JSON.stringify({ type: 'theme', kind: 'color', name: 'brand', value: '#ff0000' }));
+  transport.send(JSON.stringify({ type: 'edit', file: 'App.tsx', line: 1, column: 5, change: { type: 'text', value: 'B' } }));
+  expect(sent).toHaveLength(1);
+
+  transport.accept({
+    type: 'status',
+    transactionId: 'tx-1',
+    success: true,
+    selectionRemaps: [
+      { oldSourceId: 'App.tsx:1:5', oldHash: 'aaaaaaaa', newHash: 'bbbbbbbb', newDigest: 'after', newCoordinates: { line: 1, column: 5 } },
+    ],
+  });
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toEqual({ type: 'theme', transactionId: 'tx-2', kind: 'color', name: 'brand', value: '#ff0000' });
+
+  transport.send(JSON.stringify({ type: 'undo' }));
+  expect(errors[0]).toContain('Wait');
+
+  transport.accept({ type: 'status', transactionId: 'tx-2', success: true });
+  expect(sent).toHaveLength(3);
+  expect(sent[2].batchId).toBe('tx-3');
+  expect(sent[2].edits[0]).toMatchObject({ hash: 'bbbbbbbb', expectedDigest: 'after' });
+});
+
+test('remaps queued edits and deletion checks across file path aliases using sameFile', () => {
+  const sent: any[] = [], errors: string[] = [];
+  let seq = 0;
+  const sameFile = (a: string, b: string) => {
+    const na = a.replace(/\\/g, '/').toLowerCase();
+    const nb = b.replace(/\\/g, '/').toLowerCase();
+    return na === nb || na.endsWith('/' + nb) || nb.endsWith('/' + na);
+  };
+  const transport = createMutationTransport({
+    send: value => sent.push(JSON.parse(value)),
+    digest: () => 'before',
+    currentFile: () => 'src/App.tsx',
+    id: () => `tx-${++seq}`,
+    error: msg => errors.push(msg),
+    sameFile,
+    mapping: createSourceMapping(),
+  });
+  transport.connected();
+  transport.send(JSON.stringify({ type: 'edit', file: 'C:/proj/src/App.tsx', line: 1, column: 5, change: { type: 'text', value: 'One' } }));
+  transport.send(JSON.stringify({ type: 'edit', file: 'src/App.tsx', line: 1, column: 5, change: { type: 'text', value: 'Two' } }));
+  transport.accept({
+    type: 'status',
+    transactionId: 'tx-1',
+    success: true,
+    selectionRemaps: [
+      { oldSourceId: 'C:/proj/src/App.tsx:1:5', oldHash: 'aaaaaaaa', newHash: 'bbbbbbbb', newDigest: 'after', newCoordinates: { line: 2, column: 7 } },
+    ],
+  });
+  expect(errors).toEqual([]);
+  expect(sent).toHaveLength(2);
+  expect(sent[1].edits[0]).toMatchObject({ file: 'src/App.tsx', line: 2, column: 7, hash: 'bbbbbbbb', expectedDigest: 'after' });
+});

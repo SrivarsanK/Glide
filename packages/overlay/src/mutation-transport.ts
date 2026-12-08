@@ -11,6 +11,7 @@ interface TransportOptions {
   rejected?(transactionId: string): void;
   /** Files whose digest the server no longer matches: they changed outside this editor. */
   stale?(files: string[]): void;
+  sameFile?(a: string, b: string): boolean;
   mapping: Mapping;
 }
 
@@ -22,6 +23,7 @@ export function createMutationTransport(options: TransportOptions) {
   let ready = false;
   const structural = ['insert', 'reorder', 'reparent', 'group', 'ungroup', 'arrange'];
   const history = ['undo', 'UNDO', 'redo', 'REDO', 'JUMP_TO_HISTORY'];
+  const matchFile = options.sameFile || ((a: string, b: string) => a === b);
   function cancelQueue() {
     for (const request of queue.splice(0)) options.rejected?.(request.id);
   }
@@ -32,7 +34,7 @@ export function createMutationTransport(options: TransportOptions) {
   }
   function send(payload: string): void {
     const message = JSON.parse(payload);
-    if (!['edit', 'batch-edit', ...structural, ...history].includes(message.type)) {
+    if (!['edit', 'batch-edit', 'theme', ...structural, ...history].includes(message.type)) {
       options.send(payload);
       return;
     }
@@ -41,6 +43,12 @@ export function createMutationTransport(options: TransportOptions) {
         if (active || queue.length) throw new Error('Wait for source changes before changing history.');
         const id = message.transactionId || options.id();
         queue.push({ id, history: true, message: { ...message, transactionId: id } });
+      } else if (message.type === 'theme') {
+        if (active?.history) throw new Error('Wait for history restoration before editing.');
+        const id = message.transactionId || options.id();
+        if (active?.id === id) { transmit(); return; }
+        if (queue.some(item => item.id === id)) return;
+        queue.push({ id, history: false, message: { ...message, transactionId: id } });
       } else {
         if (active?.history) throw new Error('Wait for history restoration before editing.');
         let edits = message.type === 'batch-edit' ? message.edits : [message];
@@ -83,19 +91,33 @@ export function createMutationTransport(options: TransportOptions) {
     }
     const remaps = message.selectionRemaps || [];
     const deleted = new Set(message.deletedSourceIds || []);
+    const parsedDeleted = [...deleted]
+      .map(entry => options.mapping.parse(entry))
+      .filter((entry): entry is NonNullable<ReturnType<Mapping['parse']>> => !!entry);
+    const isDeleted = (parsed: NonNullable<ReturnType<Mapping['parse']>>) =>
+      deleted.has(`${parsed.file}:${parsed.line}:${parsed.column}`)
+      || parsedDeleted.some(item => matchFile(item.file, parsed.file) && item.line === parsed.line && item.column === parsed.column);
     try {
       for (const request of queue) for (const edit of request.message.edits || []) {
-        const prior = completed.message.edits?.find((item: any) => item.file === edit.file);
+        const prior = completed.message.edits?.find((item: any) => matchFile(item.file, edit.file));
         if (!prior || edit.expectedDigest !== prior.expectedDigest) continue;
         const mapReference = (source: string) => {
           const parsed = options.mapping.parse(source, edit.file);
           if (!parsed) throw new Error('The queued target could not be remapped safely.');
+          if (isDeleted(parsed)) throw new Error('The queued target was deleted. Select another element.');
           const id = `${parsed.file}:${parsed.line}:${parsed.column}`;
-          if (deleted.has(id)) throw new Error('The queued target was deleted. Select another element.');
           const remap = remaps.find((item: any) => item.oldSourceId === id
-            && (!parsed.hash || parsed.hash === item.oldHash));
+            && (!parsed.hash || parsed.hash === item.oldHash))
+            || remaps.find((item: any) => {
+              const rp = options.mapping.parse(item.oldSourceId);
+              return !!rp && matchFile(rp.file, parsed.file) && rp.line === parsed.line && rp.column === parsed.column
+                && (!parsed.hash || parsed.hash === item.oldHash);
+            });
           if (!remap) throw new Error('The queued target could not be remapped safely.');
-          return { source: options.mapping.remap(source, remaps, edit.file), remap };
+          return {
+            source: `${parsed.file}:${remap.newCoordinates.line}:${remap.newCoordinates.column}:${remap.newHash}`,
+            remap,
+          };
         };
         const source = `${edit.file}:${edit.line}:${edit.column}${edit.hash ? ':' + edit.hash : ''}`;
         const { source: updatedSource, remap } = mapReference(source);

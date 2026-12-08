@@ -697,6 +697,39 @@ describe('editor', () => {
     expect(vm.runInContext('sent', context).map((m: any) => m.column)).toEqual([42]);
   });
 
+  test('a follow-up style edit after a save remaps onto the existing coalesced timer', async () => {
+    const context = editor([...styleNames.filter(name => name !== '_styleTimers'), ...saved]);
+    vm.runInContext(`
+      selectedElement = { source: 'src/App.tsx:3:40' };
+      sendStylePropsChange(selectedElement.source, { color: '#111111' });
+      applyTransactionMappings(${moved([[5, 5], [40, 42]])});
+      selectedElement = { source: 'src/App.tsx:3:42:00000000' };
+      sendStylePropsChange(selectedElement.source, { backgroundColor: '#222222' });`, context);
+    await wait(300);
+    const sent = vm.runInContext('sent', context);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].column).toBe(42);
+    expect(sent[0].change.value).toEqual({ color: '#111111', backgroundColor: '#222222' });
+  });
+
+  test('pointer gestures hold style commits until pointerup flushes one merged edit', async () => {
+    const context = editor([...styleNames, 'activePointerGesture', 'flushDeferredStyleTimers']);
+    vm.runInContext(`
+      activePointerGesture = true;
+      selectedElement = { source: 'src/App.tsx:3:5' };
+      sendStylePropsChange(selectedElement.source, { opacity: '0.4' });
+      sendStylePropsChange(selectedElement.source, { opacity: '0.85' });`, context);
+    await wait(220);
+    expect(vm.runInContext('sent', context)).toHaveLength(0);
+    vm.runInContext(`
+      activePointerGesture = false;
+      flushDeferredStyleTimers();`, context);
+    await wait(50);
+    const sent = vm.runInContext('sent', context);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].change.value).toEqual({ opacity: '0.85' });
+  });
+
   test('undo and redo refresh the digest under every spelling of the file, so the next edit can save', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', ...saved]);
     vm.runInContext(`
