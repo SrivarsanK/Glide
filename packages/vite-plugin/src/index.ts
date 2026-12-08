@@ -1,11 +1,97 @@
 import { Plugin } from 'vite';
 import * as babel from '@babel/core';
 import * as path from 'path';
-import glideSourceStampingPlugin from '@srivarsank/babel-plugin';
-import { loadConfigFromDisk, detectProjectMeta, DEFAULT_CONFIG, buildBridgeScript, findAstroFrontmatterEnd, stampHTMLTemplate as stampTemplate, type GlideConfig } from '@srivarsank/core';
+import { isSkippedJSXOpeningElement } from '@srivarsank/babel-plugin';
+import { loadConfigFromDisk, detectProjectMeta, DEFAULT_CONFIG, buildBridgeScript, findAstroFrontmatterEnd, parseTSX, stampHTMLTemplate as stampTemplate, type GlideConfig } from '@srivarsank/core';
 import { GlideServer } from '@srivarsank/server';
 
 export { buildBridgeScript };
+
+const traverse = (babel as any).default?.traverse ?? babel.traverse;
+const VLQ_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function encodeVlq(value: number): string {
+  let vlq = value < 0 ? ((-value) << 1) + 1 : value << 1;
+  let out = '';
+  do {
+    let digit = vlq & 31;
+    vlq >>>= 5;
+    if (vlq > 0) digit |= 32;
+    out += VLQ_CHARS[digit];
+  } while (vlq > 0);
+  return out;
+}
+
+function spliceWithSourceMap(
+  code: string,
+  insertions: { pos: number; text: string }[],
+  sourceName: string,
+): { code: string; map: { version: 3; sources: string[]; names: string[]; mappings: string; sourcesContent: string[] } } {
+  const sorted = [...insertions].sort((a, b) => a.pos - b.pos);
+  let out = '';
+  let last = 0;
+  for (const ins of sorted) {
+    out += code.slice(last, ins.pos) + ins.text;
+    last = ins.pos;
+  }
+  out += code.slice(last);
+
+  const mappingsLines: string[] = [];
+  let insIdx = 0;
+  let lineStart = 0;
+  let origLine = 0;
+  let prevOrigLine = 0;
+  let prevOrigCol = 0;
+
+  while (lineStart <= code.length) {
+    const nl = code.indexOf('\n', lineStart);
+    const lineEnd = nl < 0 ? code.length : nl;
+    const segments: string[] = [];
+    let prevGenCol = 0;
+    let lineDelta = 0;
+
+    segments.push(
+      encodeVlq(0 - prevGenCol)
+      + encodeVlq(0)
+      + encodeVlq(origLine - prevOrigLine)
+      + encodeVlq(0 - prevOrigCol),
+    );
+    prevOrigLine = origLine;
+    prevOrigCol = 0;
+
+    while (insIdx < sorted.length && sorted[insIdx].pos <= lineEnd) {
+      const ins = sorted[insIdx++];
+      const origCol = ins.pos - lineStart;
+      const genColAfter = origCol + lineDelta + ins.text.length;
+      segments.push(
+        encodeVlq(genColAfter - prevGenCol)
+        + encodeVlq(0)
+        + encodeVlq(origLine - prevOrigLine)
+        + encodeVlq(origCol - prevOrigCol),
+      );
+      prevGenCol = genColAfter;
+      prevOrigLine = origLine;
+      prevOrigCol = origCol;
+      lineDelta += ins.text.length;
+    }
+
+    mappingsLines.push(segments.join(','));
+    if (nl < 0) break;
+    lineStart = nl + 1;
+    origLine++;
+  }
+
+  return {
+    code: out,
+    map: {
+      version: 3,
+      sources: [sourceName],
+      names: [],
+      mappings: mappingsLines.join(';'),
+      sourcesContent: [code],
+    },
+  };
+}
 
 function normalizePath(filePath: string, rootDir: string): string {
   const relativePath = path.relative(rootDir, filePath);
@@ -246,21 +332,41 @@ export function glideSourceStamping(options: { editor?: boolean } = {}): Plugin 
         }
 
         if (isJSX) {
-          const result = babel.transformSync(code, {
-            filename: cleanId,
-            configFile: false,
-            babelrc: false,
-            parserOpts: {
-              plugins: ['jsx', 'typescript'],
+          let ast: any;
+          try {
+            ast = parseTSX(code);
+          } catch {
+            return null;
+          }
+
+          const rel = normalizePath(cleanId, rootDir);
+          const stampPath = rel && !rel.startsWith('..') && !path.isAbsolute(rel)
+            ? rel
+            : cleanId.replace(/\\/g, '/');
+          const sourceAttr = glideConfig.sourceAttribute;
+          const insertions: { pos: number; text: string }[] = [];
+
+          traverse(ast, {
+            JSXOpeningElement(p: any) {
+              if (isSkippedJSXOpeningElement(p)) return;
+              const loc = p.node.loc;
+              if (!loc) return;
+              const attrs: any[] = p.node.attributes ?? [];
+              const hasSourceAttr = attrs.some(
+                (attr: any) => attr.type === 'JSXAttribute' && attr.name?.name === sourceAttr,
+              );
+              if (hasSourceAttr) return;
+              const anchor = attrs.length
+                ? attrs[attrs.length - 1]
+                : (p.node.typeParameters ?? p.node.typeArguments ?? p.node.name);
+              if (typeof anchor?.end !== 'number') return;
+              const rawVal = `${stampPath}:${loc.start.line}:${loc.start.column + 1}`;
+              const escaped = rawVal.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+              insertions.push({ pos: anchor.end, text: ` ${sourceAttr}="${escaped}"` });
             },
-            // Stamp with the configured attribute, which the bridge reads on elements and component props.
-            plugins: [
-              [glideSourceStampingPlugin, { sourceAttribute: glideConfig.sourceAttribute }]
-            ],
-            sourceMaps: true,
           });
 
-          if (!result) return null;
+          const spliced = spliceWithSourceMap(code, insertions, cleanId);
 
           // Only return the stamped code — bridge is injected via transformIndexHtml
           const hmrInjection = `
@@ -288,8 +394,8 @@ export function glideSourceStamping(options: { editor?: boolean } = {}): Plugin 
   }
   `;
           return {
-            code: (result.code ?? code) + hmrInjection,
-            map: result.map,
+            code: spliced.code + hmrInjection,
+            map: spliced.map,
           };
         }
 

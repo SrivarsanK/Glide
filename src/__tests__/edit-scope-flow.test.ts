@@ -259,7 +259,7 @@ test('JSX is stamped with the configured source attribute, which the bridge read
       await new Promise(resolve => setTimeout(resolve, 25));
     }
     const stamped = plugin.transform.handler('export const App = () => <Button size="lg" />;', path.join(root, 'App.tsx')).code;
-    expect(stamped).toMatch(/<Button size="lg" data-src="[^"]+App\.tsx:1:26" \/>/);
+    expect(stamped).toMatch(/<Button size="lg" data-src="App\.tsx:1:26" \/>/);
     expect(stamped).not.toContain('data-gl-source');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

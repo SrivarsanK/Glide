@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { decode } from '@jridgewell/sourcemap-codec';
 import * as babel from '@babel/core';
 import * as os from 'os';
 import glideSourceStampingPlugin from '../../packages/babel-plugin/src/index.js';
@@ -37,9 +38,10 @@ describe('glideSourceStamping Vite Plugin', () => {
       expect(result).not.toBeNull();
 
       const transformedCode = (result as any).code;
-      expect(transformedCode).toContain('project/src/App.tsx:4:11"');
-      expect(transformedCode).toContain('project/src/App.tsx:5:13"');
-      expect(transformedCode).toContain('project/src/App.tsx:6:13"');
+      expect(transformedCode).toContain('data-gl-source="src/App.tsx:4:11"');
+      expect(transformedCode).toContain('data-gl-source="src/App.tsx:5:13"');
+      expect(transformedCode).toContain('data-gl-source="src/App.tsx:6:13"');
+      expect(transformedCode).not.toContain('/project/src/App.tsx');
       // Bridge is injected via transformIndexHtml, NOT as a module import
       expect(transformedCode).not.toContain("import { GlideBridge");
     } else {
@@ -266,5 +268,71 @@ describe('glideSourceStamping Vite Plugin', () => {
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  test('skips React non-DOM wrappers and R3F intrinsics while keeping SVG filters, relative rootDir, modern TSX, and V3 source maps intact', () => {
+    const plugin = glideSourceStamping({ editor: false }) as any;
+    plugin.configResolved({ command: 'serve', root: '/repo' });
+
+    const code = [
+      "import cfg from './cfg.json' with { type: 'json' };",
+      "import React, { StrictMode, Profiler, Suspense as Wait } from 'react';",
+      'function dec(_v: any, _ctx: any) {}',
+      'class Model { @dec accessor name = cfg.name; }',
+      'export function Scene() {',
+      '  using _g = { [Symbol.dispose]() {} };',
+      '  return (',
+      '    <Wait fallback={<div />}>',
+      '      <StrictMode><Profiler id="p" onRender={() => {}}><React.Suspense><ThemeContext.Provider value={1}><ThemeContext.Consumer>{() => (',
+      '        <section className="a"><List<string> items={[]}/>',
+      '          <mesh><boxGeometry /><meshStandardMaterial /><ambientLight /></mesh>',
+      '          <svg><defs><linearGradient id="g" /><filter><fePointLight x={1} /><feDistantLight azimuth={2} /></filter></defs></svg>',
+      '          <Button label={new Model().name} />',
+      '        </section>',
+      '      )}</ThemeContext.Consumer></ThemeContext.Provider></React.Suspense></Profiler></StrictMode>',
+      '    </Wait>',
+      '  );',
+      '}',
+      '',
+    ].join('\n');
+
+    // 1. Standalone babel-plugin honors rootDir and skips all non-DOM wrappers & R3F intrinsics.
+    const babelOut = babel.transformSync(code, {
+      filename: '/repo/src/Scene.tsx',
+      configFile: false,
+      babelrc: false,
+      parserOpts: { plugins: ['jsx', 'typescript', 'decorators-legacy', 'decoratorAutoAccessors', 'explicitResourceManagement', 'importAttributes'] },
+      plugins: [[glideSourceStampingPlugin, { rootDir: '/repo' }]],
+    })!.code!;
+    for (const skipped of ['<Wait', '<StrictMode', '<Profiler', '<React.Suspense', '<ThemeContext.Provider', '<ThemeContext.Consumer', '<mesh', '<boxGeometry', '<meshStandardMaterial', '<ambientLight']) {
+      expect(babelOut).toContain(skipped);
+      expect(babelOut).not.toMatch(new RegExp(`${skipped.replace('.', '\\.')}\\b[^{>]*data-gl-source`));
+    }
+    expect(babelOut).toContain('data-gl-source="src/Scene.tsx:');
+
+    // 2. vite-plugin parses modern TSX via offset splicing, stamps SVG fe* filters, and produces accurate V3 sourcemaps.
+    const viteRes = plugin.transform.handler.call({}, code, '/repo/src/Scene.tsx');
+    expect(viteRes).not.toBeNull();
+    const out: string = viteRes.code;
+    for (const skipped of ['<Wait', '<StrictMode', '<Profiler', '<React.Suspense', '<ThemeContext.Provider', '<ThemeContext.Consumer', '<mesh', '<boxGeometry', '<meshStandardMaterial', '<ambientLight']) {
+      expect(out).not.toMatch(new RegExp(`${skipped.replace('.', '\\.')}\\b[^{>]*data-gl-source`));
+    }
+    expect(out).toContain('<List<string> items={[]} data-gl-source="src/Scene.tsx:10:32"/>');
+    expect(out).toContain('<linearGradient id="g" data-gl-source="src/Scene.tsx:12:22" />');
+    expect(out).toContain('<fePointLight x={1} data-gl-source="src/Scene.tsx:12:55" />');
+    expect(out).toContain('<feDistantLight azimuth={2} data-gl-source="src/Scene.tsx:12:77" />');
+    expect(out).toContain('<Button label={new Model().name} data-gl-source="src/Scene.tsx:13:11" />');
+
+    // Verify decoded V3 source map maps same-line elements after an insertion back to original columns.
+    const decoded = decode(viteRes.map.mappings);
+    const line10Orig = code.split('\n')[9];
+    const line10Gen = out.split('\n')[9];
+    const origListCol = line10Orig.indexOf('<List');
+    const genListCol = line10Gen.indexOf('<List');
+    const line10Segments = decoded[9];
+    const postSectionSeg = line10Segments.filter(seg => seg[0] <= genListCol).at(-1)!;
+    expect(postSectionSeg).toBeDefined();
+    expect(genListCol - postSectionSeg[0]).toBe(origListCol - postSectionSeg[3]!);
+    expect(decoded[12][0]).toEqual([0, 0, 12, 0]);
   });
 });
