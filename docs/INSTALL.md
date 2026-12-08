@@ -1,17 +1,49 @@
+<p align="center">
+  <img src="../.github/assets/docs/install-modes.svg" alt="Three ways to run Glide: hosted at /__glide/ inside Vite or Astro, standalone CLI proxy on port 7777, or plugin-free Next.js dev server attachment via React owner stacks." width="100%">
+</p>
+
+<p align="center">
+  <img alt="Node.js 22.22 or later" src="https://img.shields.io/badge/node-%E2%89%A5%2022.22-272930?style=for-the-badge&logo=nodedotjs&logoColor=F5F6F8&labelColor=0E0F12">
+  <img alt="Vite 6 to 8" src="https://img.shields.io/badge/vite-6%20%7C%207%20%7C%208-16181F?style=for-the-badge&logo=vite&logoColor=F5F6F8&labelColor=0E0F12">
+  <img alt="Next.js Dev Servers" src="https://img.shields.io/badge/Next.js-dev%20server-16181F?style=for-the-badge&logo=nextdotjs&logoColor=F5F6F8&labelColor=0E0F12">
+  <img alt="18 MCP Tools" src="https://img.shields.io/badge/MCP-18%20tools-272930?style=for-the-badge&labelColor=0E0F12">
+</p>
+
+<p align="center">
+  <a href="../README.md"><b>README</b></a>
+  &nbsp;·&nbsp;
+  <a href="README.md"><b>Docs index</b></a>
+  &nbsp;·&nbsp;
+  <a href="#quick-start-vite--astro"><b>Vite &amp; Astro</b></a>
+  &nbsp;·&nbsp;
+  <a href="#standalone-mode--nextjs-dev-servers"><b>Next.js &amp; Proxy</b></a>
+  &nbsp;·&nbsp;
+  <a href="#ai-agent-skills--mcp-server"><b>Skills &amp; MCP</b></a>
+  &nbsp;·&nbsp;
+  <a href="#configuration-optional"><b>Config</b></a>
+  &nbsp;·&nbsp;
+  <a href="#troubleshooting"><b>Troubleshooting</b></a>
+</p>
+
 # Glide Installation & Integration Guide
 
 Add **Glide** (`@srivarsank/glide`) — a local code-native visual editor — to Vite projects (React, Vue, Svelte, Astro, or plain HTML) or Next.js dev servers.
 
-> **For AI Agents**: See [skills/glide-setup/SKILL.md](../skills/glide-setup/SKILL.md) for autonomous setup, preflight checks, and troubleshooting.
+> [!TIP]
+> **For AI Agents:** See [skills/glide-setup/SKILL.md](../skills/glide-setup/SKILL.md) for autonomous setup, preflight checks, and troubleshooting.
 
----
+<p align="center">
+  <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 ## Requirements
 
 - **Node.js 22.22.0 or later** (`node -v`)
 - **Vite 6, 7, or 8** (including Astro and SvelteKit), **or** a **Next.js** dev server (standalone mode, no Vite plugin required)
 
----
+<p align="center">
+  <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 ## Quick Start (Vite & Astro)
 
@@ -23,6 +55,7 @@ npm install -D @srivarsank/glide
 
 ### 2. Add the Vite Plugin
 
+> [!IMPORTANT]
 > The export name is **`glideSourceStamping`** — not `glide`. Keep your existing framework plugin in place.
 
 ```ts
@@ -99,9 +132,12 @@ Vite prints the loopback editor URL in your terminal:
 [Glide] Editor: http://127.0.0.1:5173/__glide/
 ```
 
-Open that `127.0.0.1` URL. Glide serves the editor on `127.0.0.1` while loading your app on `localhost` so app scripts stay origin-isolated from the editor session. Opening `http://localhost:5173/__glide/` redirects automatically.
+> [!NOTE]
+> Open that `127.0.0.1` URL. Glide serves the editor on `127.0.0.1` while loading your app on `localhost` so app scripts stay origin-isolated from the editor session. Opening `http://localhost:5173/__glide/` redirects automatically.
 
----
+<p align="center">
+  <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 ## Standalone Mode & Next.js Dev Servers
 
@@ -126,9 +162,15 @@ npx @srivarsank/glide 5173   # explicit target port
 
 Keep `glideSourceStamping()` in your Vite config so elements stay stamped. Pass `glideSourceStamping({ editor: false })` if you want to disable `/__glide/` while keeping source stamping active.
 
----
+<p align="center">
+  <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 ## AI Agent Skills & MCP Server
+
+<p align="center">
+  <img src="../.github/assets/docs/mcp-agents.svg" alt="Glide MCP server and agent skills connecting coding agents to Glide's 18-tool local server and shared undo stack." width="100%">
+</p>
 
 Install the three bundled coding-agent skills (`glide`, `glide-component-segregator`, `glide-setup`):
 
@@ -154,7 +196,9 @@ Or run the MCP bridge directly in any stdio-compatible client:
 npx -y @srivarsank/glide mcp
 ```
 
----
+<p align="center">
+  <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 ## Configuration (Optional)
 
@@ -185,7 +229,9 @@ To allow connections from a remote dev host (such as a container or LAN address)
 }
 ```
 
----
+<p align="center">
+  <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 ## Auto-Generated Files
 
@@ -195,7 +241,9 @@ To allow connections from a remote dev host (such as a container or LAN address)
 
 Glide writes drag and resize changes directly into your source files. There is no `glide-positions.json` sidecar file; older projects that still have one can delete it.
 
----
+<p align="center">
+  <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 ## Package Exports
 
@@ -205,7 +253,9 @@ Glide writes drag and resize changes directly into your source files. There is n
 | `@srivarsank/glide/vite-plugin` | `glideSourceStamping()` | Vite plugin (source stamping, bridge injection, `/__glide/` editor) |
 | `@srivarsank/glide/babel-plugin` | default export | Babel plugin for JSX `data-gl-source` stamping |
 
----
+<p align="center">
+  <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 ## Troubleshooting
 

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/assets/docs/hero.png" alt="Glide. Design visually. Ship real source. Works with React, Next.js, Vue, Svelte, Astro and HTML." width="100%">
+  <img src=".github/assets/docs/hero.svg" alt="Glide. Design visually. Ship real source code. Select, restyle and drag elements on your running app across React, Next.js, Vue, Svelte, Astro and HTML." width="100%">
 </p>
 
 
@@ -22,7 +22,9 @@
 <p align="center">
   <a href="https://www.glidesrc.com"><b>Website</b></a>
   &nbsp;·&nbsp;
-  <a href="https://www.glidesrc.com/docs"><b>Docs</b></a>
+  <a href="docs/README.md"><b>Docs</b></a>
+  &nbsp;·&nbsp;
+  <a href="docs/INSTALL.md"><b>Install</b></a>
   &nbsp;·&nbsp;
   <a href="#quick-start"><b>Quick start</b></a>
   &nbsp;·&nbsp;
@@ -34,7 +36,7 @@
   &nbsp;·&nbsp;
   <a href="#mcp-server"><b>MCP &amp; Skills</b></a>
   &nbsp;·&nbsp;
-  <a href="https://www.glidesrc.com/contact"><b>Contact &amp; Contribute</b></a>
+  <a href="CONTRIBUTING.md"><b>Contributing</b></a>
 </p>
 
 # Glide: Visual website editor - STOP MAKING MOCKUPS ANYMORE!
@@ -48,6 +50,10 @@ There is no design file to keep in sync and no export step. Your source files ar
   <a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><img src=".github/assets/docs/demo-video.png" alt="Watch the Glide demo on YouTube (2 minutes 22 seconds). A still from the video shows the editor beside App.tsx, with the new text-brand-500 class highlighted in the source." width="100%"></a>
   <br>
   <sub>Two minutes: install Glide, edit the page, and watch each change land in the source.</sub>
+</p>
+
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
 ## Quick start
@@ -183,10 +189,16 @@ In development, Glide reads React's owner stack and traces it through the dev se
 
 Vue, Svelte and Astro still need `glideSourceStamping()` in the Vite config. A production build does not include the owner stack, so it needs the plugin too.
 
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
 ## How it works
 
 <p align="center">
   <img src=".github/assets/docs/edit-loop.svg" alt="The edit loop. Vite stamps your source files and serves a live preview to the Glide editor. The editor sends each edit as a transaction to the Glide server, which writes it atomically back to the source file." width="100%">
+  <br>
+  <sub>FIG. 1 — Source files stay the single source of truth; code edits and canvas edits share the same loop.</sub>
 </p>
 
 1. **Stamp.** The Vite plugin marks each element with its source location while your app compiles.
@@ -205,16 +217,24 @@ Edits you make in your code editor go around the same loop, from your files thro
 
 Glide refuses an edit that it cannot make exactly, such as one inside a dynamic `:class` binding or a `{...spread}`. The message gives the reason, and the file stays unchanged. In Vue, Svelte, Astro and HTML, group, duplicate, paste and the pasteboard stay JSX-only. A move into or out of a loop or slot is refused too.
 
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
 ## Edits you can review
 
 <p align="center">
   <img src=".github/assets/docs/one-diff.svg" alt="Setting a button's fill to #38BDF8 in the properties panel changes only bg-slate-800 to bg-sky-400 in Button.tsx. The padding classes, the hover variant and the comment stay as written." width="100%">
+  <br>
+  <sub>FIG. 2 — Surgical source splicing replaces only the changed token, preserving comments, quotes, and Tailwind variants.</sub>
 </p>
 
 Glide changes the text of the edit and nothing else. Formatting, comments and quotes stay as you wrote them. With Tailwind, it replaces only the classes for the property you changed, keeps responsive and state variants such as `md:` and `hover:`, and writes values that match your theme as theme tokens.
 
 <p align="center">
   <img src=".github/assets/docs/write-path.svg" alt="The write path. A transaction must come from a trusted request, find its source unchanged, and be an edit Glide can make exactly. If any check fails, the edit is refused with a code such as STALE_DIGEST and the file is left as it was. If all pass, Glide writes every file through a temp file and a rename." width="100%">
+  <br>
+  <sub>FIG. 3 — Every write passes origin/token trust, SHA-256 digest, and exact-edit checks before atomic temp-and-rename commit.</sub>
 </p>
 
 - **Exact targeting.** Each element is found by its file, line and column. JSX elements also carry a content hash, so an edit to an element that changed since you selected it is refused (`STALE_NODE`). In Next.js dev servers without the Vite plugin, React owner-stack locations are traced through dev source maps and verified against the opening tag before writing (`UNMAPPED_SOURCE`).
@@ -225,6 +245,10 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - **Instant or staged.** Write each edit as you make it, or stage many edits, preview them, and apply them in one transaction.
 - **Layout-safe drag and resize.** Results are written as layout styles. Elements in normal flow get `position: relative`, so flex and grid layout keeps working.
 - **Local only.** The server listens on `127.0.0.1`, checks the `Host` and `Origin` of each request, and accepts a socket only after a session token handshake. Artboards stay anchored to the page's origin, and Live Preview never sends edits or selection to the editor.
+
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 ## Features
 
@@ -313,7 +337,17 @@ With an element selected, `[` and `]` arrange it; with nothing selected, they to
 
 </details>
 
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
 ## AI agent skills
+
+<p align="center">
+  <img src=".github/assets/docs/mcp-agents.svg" alt="Glide MCP server and agent skills. Claude Code, Cursor, VS Code, and Codex connect via glide mcp over stdio and read the three bundled skills and glide-components.json registry, sharing Glide's 18-tool local server, atomic transactions, and canvas undo stack." width="100%">
+  <br>
+  <sub>FIG. 4 — Bundled skills, live component index, and 18 MCP tools write through the same atomic server and undo history.</sub>
+</p>
 
 Glide ships three skills that teach AI coding agents to work in a project that uses Glide. Install them from your project root:
 
@@ -418,18 +452,33 @@ glide-components.json
 
 </details>
 
-## Contributing
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
+## Contributing & Documentation
 
 Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setting up a checkout, the package map, the checks to run and how to open a pull request.
 
-- The [documentation index](docs/README.md) links to the [installation guide](docs/INSTALL.md), [glossary](GLOSSARY.md), [changelog](CHANGELOG.md), bundled skills, and [test suite guide](src/__tests__/README.md).
-- [AGENTS.md](AGENTS.md) lists repository commands, package boundaries, ground rules and gotchas for contributors and coding agents.
-- [`skills/glide/references/`](skills/glide/references/) documents the architecture, the WebSocket protocol, Tailwind token rewriting and write-back rules for each file type.
-- Report security problems privately, as described in [SECURITY.md](SECURITY.md).
+| Document | Covers |
+| --- | --- |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Checkout setup, workspace package map, verification commands, PR checklist, and releases |
+| [docs/README.md](docs/README.md) | Master documentation index linking setup, architecture specs, skills, and governance |
+| [docs/INSTALL.md](docs/INSTALL.md) | Vite, Astro, Next.js, standalone proxy mode, `glide.config.json`, remote access, and troubleshooting |
+| [AGENTS.md](AGENTS.md) | Repository commands, package boundaries, ground rules, `knip` rules, and gotchas |
+| [GLOSSARY.md](GLOSSARY.md) | One definition per term across stamps, transactions, artboards, Live Preview, and MCP |
+| [src/\_\_tests\_\_/README.md](src/__tests__/README.md) | Centralized Vitest suites by domain and Chromium acceptance checks |
+| [skills/glide/references/](skills/glide/references/) | WebSocket protocol, Tailwind token rewriting, staged edits, and framework adapter rules |
+| [SECURITY.md](SECURITY.md) | Loopback trust boundaries and private vulnerability reporting |
+| [CHANGELOG.md](CHANGELOG.md) | Release history and breaking changes by version |
 
 ## License
 
 [Apache License 2.0](LICENSE). Adapted third-party code is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 ## Star history
 

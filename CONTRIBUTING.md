@@ -3,6 +3,16 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/SrivarsanK/Glide/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/SrivarsanK/Glide/ci.yml?branch=main&style=for-the-badge&label=ci&logo=githubactions&logoColor=F5F6F8&labelColor=0E0F12&color=272930"></a>
+  <img alt="Node.js 22.22 or later" src="https://img.shields.io/badge/node-%E2%89%A5%2022.22-272930?style=for-the-badge&logo=nodedotjs&logoColor=F5F6F8&labelColor=0E0F12">
+  <a href="docs/README.md"><img alt="Documentation index" src="https://img.shields.io/badge/docs-index-16181F?style=for-the-badge&labelColor=0E0F12"></a>
+  <a href="SECURITY.md"><img alt="Security policy" src="https://img.shields.io/badge/security-policy-16181F?style=for-the-badge&labelColor=0E0F12"></a>
+  <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache%202.0-272930?style=for-the-badge&labelColor=0E0F12"></a>
+</p>
+
+<p align="center">
+  <a href="README.md"><b>README</b></a>
+  &nbsp;·&nbsp;
   <a href="#set-up-a-checkout"><b>Set up</b></a>
   &nbsp;·&nbsp;
   <a href="#find-your-way-around"><b>Package map</b></a>
@@ -14,7 +24,9 @@
   <a href="#releases-maintainers"><b>Releases</b></a>
 </p>
 
-<br>
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 Glide is an npm workspace that publishes one package, `@srivarsank/glide`. The packages under `packages/` are private modules that the build bundles into it.
 
@@ -32,14 +44,21 @@ npm test
 npm run test:artifact
 ```
 
-Build before you typecheck: internal workspace imports resolve through the generated declarations in `packages/*/dist/`. Tests resolve workspace imports straight to source through `vitest.config.ts`.
+> [!NOTE]
+> **Build before you typecheck:** internal workspace imports resolve through the generated declarations in `packages/*/dist/`. Tests resolve workspace imports straight to source through `vitest.config.ts`.
 
 Use npm for this repository, and commit `package-lock.json` with any dependency change. There is no second task runner or lockfile.
+
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 ## Find your way around
 
 <p align="center">
   <img src=".github/assets/docs/packages.svg" alt="Package map. The cli and vite-plugin entry points import the server. The server imports ast-writer, the Vue, Svelte and Astro adapters, and the overlay editor page. vite-plugin also imports babel-plugin. Every package except babel-plugin imports core." width="100%">
+  <br>
+  <sub>Package dependency graph — every workspace package except <code>babel-plugin</code> shares <code>core</code>.</sub>
 </p>
 
 | Location | Responsibility |
@@ -59,7 +78,17 @@ Use npm for this repository, and commit `package-lock.json` with any dependency 
 
 React editing goes through the AST writer. `packages/overlay/src/editor-html.ts` generates the editor page; its history UI does not use React or Jotai. See the [documentation index](docs/README.md) for the installation guide, bundled skills, and test suite docs.
 
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
 ## Develop and check
+
+<p align="center">
+  <img src=".github/assets/docs/test-architecture.svg" alt="Glide verification and release pipeline. Centralized Vitest suites across six package domains feed into npm run verify:release: build, typecheck and knip, unit tests, artifact check, and Chromium consumer, hosted, and freeze checks." width="100%">
+  <br>
+  <sub>Verification pipeline — centralized Vitest suites in <code>src/__tests__/</code> plus Chromium acceptance checks. See <a href="src/__tests__/README.md">src/__tests__/README.md</a>.</sub>
+</p>
 
 | Command | What it does |
 | --- | --- |
@@ -79,6 +108,10 @@ Before the browser checks, install Chromium with `npx playwright install chromiu
 
 Rebuild after a change when you test the bundled editor or CLI. A build clears the compiled output of the internal packages, so a deleted source module cannot leave a stale file behind. It also copies the three bundled skills into the ignored `.agents/skills/` folder.
 
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
 ## Open a pull request
 
 Keep collaboration respectful. For a substantial change in behavior, open an issue first to agree on it, and keep each pull request to one concern.
@@ -91,17 +124,22 @@ Keep collaboration respectful. For a substantial change in behavior, open an iss
 
 Write atomic commits as `type(scope): imperative summary`, for example `fix(ast-writer): preserve comments during class edits`. Keep formatting changes apart from behavior changes. Do not commit generated `dist/`, `node_modules/`, local agent output, credentials or unrelated files.
 
-Report security problems privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.
+> [!IMPORTANT]
+> Report security problems privately as [SECURITY.md](SECURITY.md) describes — never in a public issue.
 
 ### Images in the docs
 
-The figures in the README and in this guide live in [`.github/assets/docs/`](.github/assets/docs/). They follow one style, adapted from [diagram-design](https://github.com/cathrynlavery/diagram-design). Keep to it when you add or change one:
+The figures in the README, this guide, and the repository docs live in [`.github/assets/docs/`](.github/assets/docs/). They follow one style, adapted from [diagram-design](https://github.com/cathrynlavery/diagram-design). Keep to it when you add or change one:
 
-- **Color.** Paper `#0b0e14`, ink `#eef1f5`, muted `#8b95a7`, and one accent, `#38bdf8`, on at most two elements per figure.
-- **Type.** Instrument Serif for titles, Geist for names, Geist Mono only for code, paths and labels.
-- **Shape.** 1 px borders, 6 px corners on nodes, right-angle connectors, no shadows or glows.
-- **Fonts travel with the file.** Each SVG embeds a Latin-1 subset of its fonts, so you can change its text in a text editor.
+- **Color.** Carbon Obsidian paper `#0e0f12` (surfaces `#16171c` / `#22242b`), chrome ink `#f5f6f8`, muted `#8c909c`, rule `#2f323b`, and brushed-chrome accent `#e4e6ec` on at most two focal elements per figure (restrained semantic green `#4ade80` / red `#f87171` only for diff/gate outcomes).
+- **Type.** Pixelify Sans for titles, Silkscreen for eyebrows and stamps, Geist for node names and body copy, Geist Mono for code, paths, and connector labels.
+- **Shape.** 1 px borders, 4 px corners on nodes (`8px` on frame and zones), rounded right-angle connectors (`r=8`), 4 px layout grid, no shadows or glows.
+- **Fonts travel with the file.** Each diagram SVG embeds a Latin-1 subset of its fonts, so you can edit text in a text editor and GitHub renders exact brand typography. Section dividers (`divider.svg`) stay transparent so they adapt to GitHub light and dark themes.
 - **Screenshots** come from the real editor, 1920 px wide, with the same rounded corners as the figures.
+
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 ## Releases (maintainers)
 

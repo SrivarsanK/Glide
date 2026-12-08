@@ -1,10 +1,35 @@
+<p align="center">
+  <img src=".github/assets/docs/changelog-banner.svg" alt="Glide Changelog. Release history for @srivarsank/glide." width="100%">
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/@srivarsank/glide"><img alt="npm version" src="https://img.shields.io/npm/v/@srivarsank/glide?style=for-the-badge&label=latest&logo=npm&logoColor=F5F6F8&labelColor=0E0F12&color=272930"></a>
+  <a href="https://keepachangelog.com/en/1.0.0/"><img alt="Keep a Changelog" src="https://img.shields.io/badge/format-Keep%20a%20Changelog-16181F?style=for-the-badge&labelColor=0E0F12"></a>
+  <a href="https://semver.org/spec/v2.0.0.html"><img alt="Semantic Versioning" src="https://img.shields.io/badge/versioning-SemVer-16181F?style=for-the-badge&labelColor=0E0F12"></a>
+  <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache%202.0-272930?style=for-the-badge&labelColor=0E0F12"></a>
+</p>
+
+<p align="center">
+  <a href="README.md"><b>README</b></a>
+  &nbsp;·&nbsp;
+  <a href="docs/README.md"><b>Docs</b></a>
+  &nbsp;·&nbsp;
+  <a href="#310--2026-12-07"><b>v3.1.0</b></a>
+  &nbsp;·&nbsp;
+  <a href="#300--2026-11-28"><b>v3.0.0</b></a>
+  &nbsp;·&nbsp;
+  <a href="CONTRIBUTING.md"><b>Contributing</b></a>
+</p>
+
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
 # Changelog
 
 All notable changes to **Glide** (`@srivarsank/glide`) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
----
 
 ## [3.1.0] — 2026-12-07
 

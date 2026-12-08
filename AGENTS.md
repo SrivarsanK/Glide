@@ -1,3 +1,25 @@
+<p align="center">
+  <img src=".github/assets/docs/agents-banner.svg" alt="AGENTS.md. Build rules and map: commands, workspace layout, ground rules, and gotchas." width="100%">
+</p>
+
+<p align="center">
+  <a href="README.md"><b>README</b></a>
+  &nbsp;·&nbsp;
+  <a href="#commands"><b>Commands</b></a>
+  &nbsp;·&nbsp;
+  <a href="#package-layout"><b>Packages</b></a>
+  &nbsp;·&nbsp;
+  <a href="#ground-rules"><b>Ground rules</b></a>
+  &nbsp;·&nbsp;
+  <a href="#unused-code"><b>Unused code</b></a>
+  &nbsp;·&nbsp;
+  <a href="#gotchas"><b>Gotchas</b></a>
+</p>
+
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
 # Glide
 
 Glide is a visual editor for the app you already run. You select an element on the live page and change it the way you would in a design tool, and Glide writes that change into the JSX, Vue, Svelte, Astro, or HTML that rendered it.
@@ -23,7 +45,15 @@ Run these from the repository root. Build before `npm run typecheck`: workspace 
 
 A hand check uses a local app that is not part of this repository. Rebuild Glide first. An installed `glide-test-apps` package can be an older build. The commands above are the checks that live here.
 
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
 ## Package layout
+
+<p align="center">
+  <img src=".github/assets/docs/packages.svg" alt="Package map. The cli and vite-plugin entry points import the server. The server imports ast-writer, the Vue, Svelte and Astro adapters, and the overlay editor page. vite-plugin also imports babel-plugin. Every package except babel-plugin imports core." width="100%">
+</p>
 
 | Location | Responsibility |
 | --- | --- |
@@ -39,6 +69,10 @@ A hand check uses a local app that is not part of this repository. Rebuild Glide
 | `src/__tests__/` | Every Vitest suite |
 | `scripts/` | Build, typecheck, and acceptance checks |
 | `skills/` | Bundled skills: `glide`, `glide-component-segregator`, `glide-setup` |
+
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 ## Ground rules
 

@@ -1,3 +1,23 @@
+<p align="center">
+  <img src="../../.github/assets/docs/test-architecture.svg" alt="Glide verification and test architecture. Centralized Vitest suites across six package domains feed into npm run verify:release." width="100%">
+</p>
+
+<p align="center">
+  <a href="../../README.md"><b>README</b></a>
+  &nbsp;·&nbsp;
+  <a href="../../CONTRIBUTING.md"><b>Contributing</b></a>
+  &nbsp;·&nbsp;
+  <a href="../../docs/README.md"><b>Docs</b></a>
+  &nbsp;·&nbsp;
+  <a href="#why-centralized-tests"><b>Why centralized</b></a>
+  &nbsp;·&nbsp;
+  <a href="#test-suites-by-package-domain"><b>Suites by domain</b></a>
+</p>
+
+<p align="center">
+  <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
 # Glide Test Suite Architecture
 
 Glide maintains a centralized test suite under `src/__tests__/` executing across all workspace packages (`@srivarsank/*`) with Vitest, plus four end-to-end verification scripts under `scripts/`.
@@ -8,7 +28,9 @@ Glide maintains a centralized test suite under `src/__tests__/` executing across
 2. **End-to-End & Cross-Package Integration**: Glide's visual editing spans the browser runtime (`overlay`), Vite plugin (`vite-plugin`), WebSocket transaction and MCP server (`server`), and source writers (`ast-writer`, `core`, `adapters`). Centralized tests exercise these contracts together without cyclic workspace dependencies.
 3. **Workspace Aliasing**: `vitest.config.ts` maps `@srivarsank/<pkg>` directly to active source under `packages/<pkg>/src/index.ts`, so test runs always validate live edits rather than stale `dist/` builds.
 
----
+<p align="center">
+  <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
 ## Test Suites by Package Domain
 
