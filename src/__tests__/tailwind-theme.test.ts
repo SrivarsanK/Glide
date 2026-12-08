@@ -332,3 +332,67 @@ test('the mutation service writes the project theme token', async () => {
   expect(result.success).toBe(true);
   expect(fs.readFileSync(path.join(root, 'A.tsx'), 'utf8')).toContain('className="px-4 bg-primary"');
 });
+
+test('v3 reads static configs via AST without executing user code and isolates dynamic configs in a sanitized subprocess', () => {
+  // 1. Static ESM config must load even if loadConfig would throw.
+  const staticRoot = project({
+    'node_modules/tailwindcss/package.json': JSON.stringify({ name: 'tailwindcss', version: '3.4.17' }),
+    'node_modules/tailwindcss/loadConfig.js': 'module.exports = () => { throw new Error("must not run static config"); };',
+    'node_modules/tailwindcss/resolveConfig.js': `module.exports = config => ({ theme: {
+      colors: { ...(config.theme && config.theme.extend && config.theme.extend.colors) },
+      fontFamily: {},
+    } });`,
+    'tailwind.config.js': `import type { Config } from 'tailwindcss';
+export default {
+  theme: { extend: { colors: { brand: '#123456' } } },
+} satisfies Config;
+`,
+  });
+  const staticTheme = loadTailwindTheme(staticRoot);
+  expect(staticTheme.version).toBe(3);
+  expect(staticTheme.colors.get('brand')).toBe('#123456');
+
+  // 2. Dynamic config runs in an isolated subprocess with stripped secrets and tracks transitive CJS dependencies.
+  const prevSecret = process.env.GLIDE_TEST_SECRET;
+  process.env.GLIDE_TEST_SECRET = 'top-secret';
+  try {
+    const dynRoot = project({
+      'node_modules/tailwindcss/package.json': JSON.stringify({ name: 'tailwindcss', version: '3.4.17' }),
+      'node_modules/tailwindcss/loadConfig.js': 'module.exports = file => require(file);',
+      'node_modules/tailwindcss/resolveConfig.js': `module.exports = config => ({ theme: {
+        colors: { ...(config.theme && config.theme.extend && config.theme.extend.colors) },
+        fontFamily: {},
+      } });`,
+      'tokens.cjs': "module.exports = { primary: '#112233', leaked: process.env.GLIDE_TEST_SECRET || 'none' };\n",
+      'tailwind.config.cjs': `const tokens = require('./tokens.cjs');
+module.exports = {
+  theme: {
+    extend: {
+      colors: {
+        brand: tokens.primary,
+        secretCheck: tokens.leaked,
+        alias: tokens.primary,
+      },
+    },
+  },
+};
+`,
+    });
+
+    const first = loadTailwindTheme(dynRoot);
+    expect(first.version).toBe(3);
+    expect(first.colors.get('brand')).toBe('#112233');
+    expect(first.colors.get('secretCheck')).toBe('none');
+
+    // Editing transitive ./tokens.cjs must invalidate cache without server restart.
+    const tokensFile = path.join(dynRoot, 'tokens.cjs');
+    fs.writeFileSync(tokensFile, "module.exports = { primary: '#abcdef', leaked: process.env.GLIDE_TEST_SECRET || 'none' };\n");
+    fs.utimesSync(tokensFile, new Date(), new Date(Date.now() + 5000));
+
+    const updated = loadTailwindTheme(dynRoot);
+    expect(updated.colors.get('brand')).toBe('#abcdef');
+  } finally {
+    if (prevSecret === undefined) delete process.env.GLIDE_TEST_SECRET;
+    else process.env.GLIDE_TEST_SECRET = prevSecret;
+  }
+});

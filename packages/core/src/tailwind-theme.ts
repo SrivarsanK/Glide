@@ -3,11 +3,13 @@
  * reading `@theme` blocks. Falls back to Tailwind's default token names.
  */
 
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
 import postcss, { type Root } from 'postcss';
 import { colorVariableRef, defaultTailwindTheme, type TailwindTheme } from './tailwind-tokens.js';
+import { parseTSX } from './tsx-parser.js';
 
 const CONFIG_NAMES = ['tailwind.config.js', 'tailwind.config.cjs', 'tailwind.config.mjs', 'tailwind.config.ts',
   'tailwind.config.cts', 'tailwind.config.mts'];
@@ -188,18 +190,198 @@ function flattenColors(colors: any, into: Map<string, string>, prefix = ''): voi
   }
 }
 
-function loadV3(pkgDir: string, configPath: string | undefined, cssFiles: string[]): TailwindTheme {
-  const requireFromTailwind = createRequire(path.join(pkgDir, 'package.json'));
-  let config: any = {};
-  if (configPath) {
-    // Re-read an edited config instead of Node's cached module.
-    delete requireFromTailwind.cache[configPath];
-    let loadConfig: ((file: string) => any) | null = null;
-    try { loadConfig = requireFromTailwind('./loadConfig.js'); } catch { /* Tailwind < 3.3 */ }
-    const loaded = loadConfig ? loadConfig(configPath) : requireFromTailwind(configPath);
-    config = loaded?.default ?? loaded;
+const UNSTATIC = Symbol('unstatic');
+const SUBPROCESS_SAFE_ENV = [
+  'PATH', 'Path', 'PATHEXT', 'SYSTEMROOT', 'SystemRoot', 'WINDIR',
+  'COMSPEC', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'NODE_PATH', 'NODE_ENV',
+];
+
+function unwrapConfigExpr(node: any): any {
+  while (node && (node.type === 'TSSatisfiesExpression' || node.type === 'TSAsExpression'
+    || node.type === 'TSTypeAssertion' || node.type === 'ParenthesizedExpression')) {
+    node = node.expression;
   }
-  const resolved = requireFromTailwind('./resolveConfig.js')(config || {}).theme || {};
+  return node;
+}
+
+function staticPropertyKey(key: any): string | null {
+  if (!key) return null;
+  if (key.type === 'Identifier') return key.name;
+  if (key.type === 'StringLiteral') return key.value;
+  if (key.type === 'NumericLiteral') return String(key.value);
+  return null;
+}
+
+function evalStaticConfigNode(node: any): unknown {
+  const inner = unwrapConfigExpr(node);
+  if (!inner) return UNSTATIC;
+  if (inner.type === 'StringLiteral' || inner.type === 'NumericLiteral' || inner.type === 'BooleanLiteral') {
+    return inner.value;
+  }
+  if (inner.type === 'NullLiteral') return null;
+  if (inner.type === 'TemplateLiteral' && (!inner.expressions || inner.expressions.length === 0) && inner.quasis?.length === 1) {
+    return inner.quasis[0].value?.cooked ?? '';
+  }
+  if (inner.type === 'UnaryExpression' && inner.prefix && (inner.operator === '-' || inner.operator === '+')) {
+    const val = evalStaticConfigNode(inner.argument);
+    return typeof val === 'number' ? (inner.operator === '-' ? -val : +val) : UNSTATIC;
+  }
+  if (inner.type === 'ArrayExpression') {
+    const out: unknown[] = [];
+    for (const el of inner.elements ?? []) {
+      if (!el || el.type === 'SpreadElement') return UNSTATIC;
+      const val = evalStaticConfigNode(el);
+      if (val === UNSTATIC) return UNSTATIC;
+      out.push(val);
+    }
+    return out;
+  }
+  if (inner.type === 'ObjectExpression') {
+    const out: Record<string, unknown> = {};
+    for (const prop of inner.properties ?? []) {
+      if (prop.type !== 'ObjectProperty' || prop.computed) return UNSTATIC;
+      const key = staticPropertyKey(prop.key);
+      if (key === null) return UNSTATIC;
+      const val = evalStaticConfigNode(prop.value);
+      if (val === UNSTATIC) return UNSTATIC;
+      Object.defineProperty(out, key, { value: val, enumerable: true, configurable: true, writable: true });
+    }
+    return out;
+  }
+  return UNSTATIC;
+}
+
+function tryParseStaticV3Config(source: string): Record<string, any> | null {
+  let ast: any;
+  try {
+    ast = parseTSX(source, { jsx: false });
+  } catch {
+    return null;
+  }
+  let exportedExpr: any = null;
+  for (const stmt of ast.program?.body ?? []) {
+    if (!stmt || stmt.type === 'EmptyStatement') continue;
+    if (stmt.type === 'TSTypeAliasDeclaration' || stmt.type === 'TSInterfaceDeclaration'
+      || stmt.type === 'TSDeclareFunction' || stmt.type === 'TSModuleDeclaration') {
+      continue;
+    }
+    if (stmt.type === 'ImportDeclaration') {
+      if (stmt.importKind === 'type' || (stmt.specifiers?.length && stmt.specifiers.every((s: any) => s.importKind === 'type'))) {
+        continue;
+      }
+      return null;
+    }
+    if (stmt.type === 'ExportDefaultDeclaration') {
+      if (exportedExpr !== null) return null;
+      exportedExpr = stmt.declaration;
+      continue;
+    }
+    if (stmt.type === 'ExpressionStatement' && stmt.expression?.type === 'AssignmentExpression' && stmt.expression.operator === '=') {
+      const left = stmt.expression.left;
+      const isModuleExports = left?.type === 'MemberExpression' && !left.computed
+        && left.object?.type === 'Identifier' && left.object.name === 'module'
+        && left.property?.type === 'Identifier' && left.property.name === 'exports';
+      if (!isModuleExports || exportedExpr !== null) return null;
+      exportedExpr = stmt.expression.right;
+      continue;
+    }
+    return null;
+  }
+  if (!exportedExpr) return null;
+  const evaluated = evalStaticConfigNode(exportedExpr);
+  if (!evaluated || typeof evaluated !== 'object' || Array.isArray(evaluated)) return null;
+  const cfg = evaluated as Record<string, any>;
+  if (cfg.plugins !== undefined && (!Array.isArray(cfg.plugins) || cfg.plugins.length > 0)) return null;
+  if (cfg.presets !== undefined && (!Array.isArray(cfg.presets) || cfg.presets.length > 0)) return null;
+  return cfg;
+}
+
+interface ExtractedV3ConfigData {
+  colors: any;
+  fontFamily: any;
+  fontSize: any;
+  spacing: any;
+  screens: any;
+  ownColors: any;
+  ownExtendColors: any;
+  ownFonts: any;
+  ownExtendFonts: any;
+  deps: string[];
+}
+
+function loadDynamicV3InSubprocess(pkgDir: string, configPath: string, projectRoot: string): ExtractedV3ConfigData {
+  const env: Record<string, string> = {};
+  for (const key of SUBPROCESS_SAFE_ENV) {
+    if (process.env[key] !== undefined) env[key] = process.env[key]!;
+  }
+  const loaderScript = [
+    "const path = require('node:path');",
+    "const { createRequire } = require('node:module');",
+    "const [pkgDir, configPath, projectRoot] = process.argv.slice(-3);",
+    "const req = createRequire(path.join(pkgDir, 'package.json'));",
+    "let loadConfig = null;",
+    "try { loadConfig = req('./loadConfig.js'); } catch {}",
+    "const loaded = loadConfig ? loadConfig(configPath) : req(configPath);",
+    "const config = loaded && loaded.default !== undefined ? loaded.default : loaded;",
+    "const resolved = (req('./resolveConfig.js')(config || {}) || {}).theme || {};",
+    "function sanitizeColors(val, seen = new WeakSet()) {",
+    "  if (typeof val === 'string') return val;",
+    "  if (typeof val === 'function') return '';",
+    "  if (!val || typeof val !== 'object' || Array.isArray(val) || seen.has(val)) return undefined;",
+    "  seen.add(val);",
+    "  const out = {};",
+    "  try { for (const [k, v] of Object.entries(val)) { const s = sanitizeColors(v, seen); if (s !== undefined) out[k] = s; } }",
+    "  finally { seen.delete(val); }",
+    "  return out;",
+    "}",
+    "function sanitizeFonts(val, seen = new WeakSet()) {",
+    "  if (typeof val === 'string') return val;",
+    "  if (Array.isArray(val)) return val.filter(item => typeof item === 'string');",
+    "  if (!val || typeof val !== 'object' || seen.has(val)) return undefined;",
+    "  seen.add(val);",
+    "  const out = {};",
+    "  try { for (const [k, v] of Object.entries(val)) { const s = sanitizeFonts(v, seen); if (s !== undefined) out[k] = s; } }",
+    "  finally { seen.delete(val); }",
+    "  return out;",
+    "}",
+    "const fontSize = {};",
+    "for (const [k, v] of Object.entries(resolved.fontSize || {})) { const s = Array.isArray(v) ? v[0] : v; if (typeof s === 'string') fontSize[k] = s; }",
+    "const spacing = {};",
+    "for (const [k, v] of Object.entries(resolved.spacing || {})) { if (typeof v === 'string') spacing[k] = v; }",
+    "const screens = {};",
+    "for (const [k, v] of Object.entries(resolved.screens || {})) { const m = typeof v === 'string' ? v : (v && typeof v.min === 'string' ? v.min : null); if (m) screens[k] = m; }",
+    "const rootResolved = path.resolve(projectRoot).toLowerCase();",
+    "const rootPrefix = rootResolved.endsWith(path.sep) ? rootResolved : rootResolved + path.sep;",
+    "const deps = [];",
+    "for (const key of Object.keys(require.cache)) {",
+    "  const abs = path.resolve(key);",
+    "  const lower = abs.toLowerCase();",
+    "  if ((lower === rootResolved || lower.startsWith(rootPrefix)) && !/[\\\\/]node_modules[\\\\/]/i.test(abs)) deps.push(abs);",
+    "}",
+    "process.stdout.write(JSON.stringify({",
+    "  colors: sanitizeColors(resolved.colors) || {},",
+    "  fontFamily: sanitizeFonts(resolved.fontFamily) || {},",
+    "  fontSize, spacing, screens,",
+    "  ownColors: sanitizeColors(config && config.theme && config.theme.colors) || {},",
+    "  ownExtendColors: sanitizeColors(config && config.theme && config.theme.extend && config.theme.extend.colors) || {},",
+    "  ownFonts: sanitizeFonts(config && config.theme && config.theme.fontFamily) || {},",
+    "  ownExtendFonts: sanitizeFonts(config && config.theme && config.theme.extend && config.theme.extend.fontFamily) || {},",
+    "  deps,",
+    "}));",
+  ].join('\n');
+
+  const raw = execFileSync(process.execPath, ['-e', loaderScript, '--', pkgDir, configPath, projectRoot], {
+    timeout: 5000,
+    maxBuffer: 4 * 1024 * 1024,
+    env,
+    cwd: path.dirname(configPath),
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  return JSON.parse(raw) as ExtractedV3ConfigData;
+}
+
+function populateV3Theme(data: ExtractedV3ConfigData, cssFiles: string[]): TailwindTheme {
   const vars = new Map<string, string>();
   const darkVars = new Map<string, string>();
   for (const file of cssFiles) {
@@ -219,39 +401,80 @@ function loadV3(pkgDir: string, configPath: string | undefined, cssFiles: string
     spacing: new Map(),
     breakpoints: new Map(),
   };
-  flattenColors(resolved.colors, theme.colors);
+  flattenColors(data.colors, theme.colors);
   recordDarkColors(theme, vars, darkVars);
   for (const [name, value] of theme.colors) theme.colors.set(name, finishColor(value, vars));
   const own = new Map<string, string>();
-  flattenColors(config?.theme?.colors, own);
-  flattenColors(config?.theme?.extend?.colors, own);
+  flattenColors(data.ownColors, own);
+  flattenColors(data.ownExtendColors, own);
   for (const name of own.keys()) theme.projectColors.add(name);
-  flattenFonts(resolved.fontFamily, theme.fontFamilies);
+  flattenFonts(data.fontFamily, theme.fontFamilies);
   for (const [name, value] of theme.fontFamilies) theme.fontFamilies.set(name, resolveVars(value, vars));
   const ownFonts = new Map<string, string>();
-  flattenFonts(config?.theme?.fontFamily, ownFonts);
-  flattenFonts(config?.theme?.extend?.fontFamily, ownFonts);
+  flattenFonts(data.ownFonts, ownFonts);
+  flattenFonts(data.ownExtendFonts, ownFonts);
   for (const name of ownFonts.keys()) theme.projectFonts.add(name);
-  for (const [name, value] of Object.entries(resolved.fontSize || {})) {
+  for (const [name, value] of Object.entries(data.fontSize || {})) {
     const size = Array.isArray(value) ? value[0] : value;
     if (typeof size === 'string') theme.fontSizes.set(name, size);
   }
-  for (const [name, value] of Object.entries(resolved.spacing || {})) {
+  for (const [name, value] of Object.entries(data.spacing || {})) {
     if (typeof value === 'string') theme.spacing.set(name, value);
   }
-  for (const [name, value] of Object.entries(resolved.screens || {})) {
+  for (const [name, value] of Object.entries(data.screens || {})) {
     const min = typeof value === 'string' ? value : (value as any)?.min;
     if (typeof min === 'string') theme.breakpoints.set(name, min);
   }
   return theme;
 }
 
-function build(pkg: ReturnType<typeof tailwindPackage>, configPath: string | undefined, cssFiles: string[]): TailwindTheme {
-  if (pkg?.major === 3) return loadV3(pkg.dir, configPath, cssFiles);
+function loadV3(
+  pkgDir: string,
+  configPath: string | undefined,
+  cssFiles: string[],
+  projectRoot: string,
+): { theme: TailwindTheme; extraFiles: string[] } {
+  const staticConfig = configPath ? tryParseStaticV3Config(fs.readFileSync(configPath, 'utf8')) : {};
+  if (staticConfig !== null) {
+    const requireFromTailwind = createRequire(path.join(pkgDir, 'package.json'));
+    const resolved = requireFromTailwind('./resolveConfig.js')(staticConfig).theme || {};
+    return {
+      theme: populateV3Theme({
+        colors: resolved.colors,
+        fontFamily: resolved.fontFamily,
+        fontSize: resolved.fontSize,
+        spacing: resolved.spacing,
+        screens: resolved.screens,
+        ownColors: staticConfig?.theme?.colors,
+        ownExtendColors: staticConfig?.theme?.extend?.colors,
+        ownFonts: staticConfig?.theme?.fontFamily,
+        ownExtendFonts: staticConfig?.theme?.extend?.fontFamily,
+        deps: [],
+      }, cssFiles),
+      extraFiles: [],
+    };
+  }
+  const extracted = loadDynamicV3InSubprocess(pkgDir, configPath!, projectRoot);
+  return {
+    theme: populateV3Theme(extracted, cssFiles),
+    extraFiles: extracted.deps,
+  };
+}
+
+function build(
+  pkg: ReturnType<typeof tailwindPackage>,
+  configPath: string | undefined,
+  cssFiles: string[],
+  projectRoot: string,
+): { theme: TailwindTheme; extraFiles: string[] } {
+  if (pkg?.major === 3) return loadV3(pkg.dir, configPath, cssFiles, projectRoot);
   const usesV4Css = cssFiles.some(file => {
     try { return /@theme\b|@import\s+['"]tailwindcss['"]/.test(fs.readFileSync(file, 'utf8')); } catch { return false; }
   });
-  return pkg?.major === 4 || usesV4Css ? loadV4(pkg?.dir ?? null, cssFiles) : defaultTailwindTheme();
+  return {
+    theme: pkg?.major === 4 || usesV4Css ? loadV4(pkg?.dir ?? null, cssFiles) : defaultTailwindTheme(),
+    extraFiles: [],
+  };
 }
 
 export interface ThemePanelToken { name: string; value: string; dark?: string }
@@ -290,19 +513,25 @@ export function loadTailwindTheme(projectRoot: string): TailwindTheme {
   const pkg = tailwindPackage(root);
   const configPath = CONFIG_NAMES.map(name => path.join(root, name)).find(file => fs.existsSync(file));
   const cssFiles = findCssFiles(root);
-  const files = [...(configPath ? [configPath] : []), ...(pkg ? [path.join(pkg.dir, 'package.json')] : []), ...cssFiles];
-  const stamp = stampOf(files);
-  if (cached && cached.stamp === stamp) {
+  const baseFiles = [...(configPath ? [configPath] : []), ...(pkg ? [path.join(pkg.dir, 'package.json')] : []), ...cssFiles];
+  const cachedExtra = cached ? cached.files.filter(file => !baseFiles.includes(file)) : [];
+  const candidateFiles = cachedExtra.length ? [...baseFiles, ...cachedExtra] : baseFiles;
+  if (cached && stampOf(candidateFiles) === cached.stamp) {
     cached.scannedAt = now;
     return cached.theme;
   }
+  let files = baseFiles;
   let theme: TailwindTheme;
   try {
-    theme = build(pkg, configPath, cssFiles);
+    const built = build(pkg, configPath, cssFiles, root);
+    theme = built.theme;
+    if (built.extraFiles.length) {
+      files = [...new Set([...baseFiles, ...built.extraFiles])];
+    }
   } catch (error) {
     console.warn('[Glide] Could not read the Tailwind theme; using default token names.', error);
     theme = defaultTailwindTheme();
   }
-  cache.set(root, { theme, stamp, files, scannedAt: now });
+  cache.set(root, { theme, stamp: stampOf(files), files, scannedAt: now });
   return theme;
 }
