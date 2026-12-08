@@ -1,7 +1,19 @@
 <p align="center">
-  <img src=".github/assets/docs/hero.svg" alt="Glide. Design visually. Ship real source code. Select, restyle and drag elements on your running app across React, Next.js, Vue, Svelte, Astro and HTML." width="100%">
+  <a href="https://www.glidesrc.com">
+    <img src=".github/assets/docs/hero.svg" alt="Glide. Edit live pages. Ship real source. Frozen artboards, Live Preview, atomic AST diffs, and 18 MCP tools on top of your running Vite or Next.js app." width="100%">
+  </a>
 </p>
 
+<p align="center">
+  <a href="https://www.glidesrc.com"><img src=".github/assets/brand/glide-wordmark.svg" alt="Glide" width="132"></a>
+  &nbsp;&nbsp;
+  <img src=".github/assets/brand/mascot.svg" alt="Glide mascot" width="38">
+</p>
+
+<p align="center">
+  <b>Visual editor for the app you already run — stop making mockups.</b><br>
+  Select any element on your running page, edit visually like a design tool, and write surgical AST diffs straight back to JSX, Vue, Svelte, Astro, or HTML.
+</p>
 
 <p align="center">
   <a href="https://www.glidesrc.com"><img alt="Glide website" src="https://img.shields.io/badge/website-glidesrc.com-F5F6F8?style=for-the-badge&labelColor=0E0F12"></a>
@@ -10,27 +22,31 @@
   <a href="https://github.com/SrivarsanK/Glide/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/SrivarsanK/Glide/ci.yml?branch=main&style=for-the-badge&label=ci&logo=githubactions&logoColor=F5F6F8&labelColor=0E0F12&color=272930"></a>
   <img alt="Node.js 22.22 or later" src="https://img.shields.io/badge/node-%E2%89%A5%2022.22-272930?style=for-the-badge&logo=nodedotjs&logoColor=F5F6F8&labelColor=0E0F12">
   <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache%202.0-272930?style=for-the-badge&labelColor=0E0F12"></a>
-  <br>
-  <a href="#quick-start"><img alt="Supports React" src="https://img.shields.io/badge/React-16181F?style=for-the-badge&logo=react&logoColor=F5F6F8"></a>
-  <a href="#nextjs-and-other-dev-servers"><img alt="Supports Next.js" src="https://img.shields.io/badge/Next.js-16181F?style=for-the-badge&logo=nextdotjs&logoColor=F5F6F8"></a>
-  <a href="#quick-start"><img alt="Supports Vue" src="https://img.shields.io/badge/Vue-16181F?style=for-the-badge&logo=vuedotjs&logoColor=F5F6F8"></a>
-  <a href="#quick-start"><img alt="Supports Svelte" src="https://img.shields.io/badge/Svelte-16181F?style=for-the-badge&logo=svelte&logoColor=F5F6F8"></a>
-  <a href="#quick-start"><img alt="Supports Astro" src="https://img.shields.io/badge/Astro-16181F?style=for-the-badge&logo=astro&logoColor=F5F6F8"></a>
-  <a href="#quick-start"><img alt="Supports plain HTML" src="https://img.shields.io/badge/HTML-16181F?style=for-the-badge&logo=html5&logoColor=F5F6F8"></a>
 </p>
+
+<table align="center">
+  <tr>
+    <td align="center" width="84"><a href="#quick-start"><img src=".github/assets/brand/tiles/react.svg" width="28" height="28" alt="React"><br><sub><b>React</b></sub></a></td>
+    <td align="center" width="84"><a href="#nextjs-and-other-dev-servers"><img src=".github/assets/brand/tiles/nextjs.svg" width="28" height="28" alt="Next.js"><br><sub><b>Next.js</b></sub></a></td>
+    <td align="center" width="84"><a href="#quick-start"><img src=".github/assets/brand/tiles/vue.svg" width="28" height="28" alt="Vue"><br><sub><b>Vue</b></sub></a></td>
+    <td align="center" width="84"><a href="#quick-start"><img src=".github/assets/brand/tiles/svelte.svg" width="28" height="28" alt="Svelte"><br><sub><b>Svelte</b></sub></a></td>
+    <td align="center" width="84"><a href="#quick-start"><img src=".github/assets/brand/tiles/astro.svg" width="28" height="28" alt="Astro"><br><sub><b>Astro</b></sub></a></td>
+    <td align="center" width="84"><a href="#quick-start"><img src=".github/assets/brand/tiles/html.svg" width="28" height="28" alt="HTML"><br><sub><b>HTML</b></sub></a></td>
+    <td align="center" width="84"><a href="#edits-you-can-review"><img src=".github/assets/brand/tiles/tailwind.svg" width="28" height="28" alt="Tailwind CSS"><br><sub><b>Tailwind</b></sub></a></td>
+    <td align="center" width="84"><a href="#quick-start"><img src=".github/assets/brand/tiles/vite.svg" width="28" height="28" alt="Vite"><br><sub><b>Vite</b></sub></a></td>
+  </tr>
+</table>
 
 <p align="center">
   <a href="https://www.glidesrc.com"><b>Website</b></a>
   &nbsp;·&nbsp;
   <a href="docs/README.md"><b>Docs</b></a>
   &nbsp;·&nbsp;
-  <a href="docs/INSTALL.md"><b>Install</b></a>
-  &nbsp;·&nbsp;
   <a href="#quick-start"><b>Quick start</b></a>
   &nbsp;·&nbsp;
-  <a href="#how-it-works"><b>How it works</b></a>
+  <a href="#workspace-tour"><b>Workspace tour</b></a>
   &nbsp;·&nbsp;
-  <a href="#features"><b>Workspace</b></a>
+  <a href="#how-it-works"><b>How it works</b></a>
   &nbsp;·&nbsp;
   <a href="#edits-you-can-review"><b>Safe edits</b></a>
   &nbsp;·&nbsp;
@@ -39,34 +55,39 @@
   <a href="CONTRIBUTING.md"><b>Contributing</b></a>
 </p>
 
-# Glide: Visual website editor - STOP MAKING MOCKUPS ANYMORE!
 <br>
 
-Glide is a visual editor for the app you already run. Open it on your dev server, select an element on the live page, and change it the way you would in a design tool. Glide writes each change into the JSX, Vue, Svelte, Astro or HTML that renders the element, so every edit ends up as an ordinary diff that you review and commit.
-
-There is no design file to keep in sync and no export step. Your source files are the design.
+There is no design file to keep in sync and no export step. Open Glide on your dev server, select an element on the live page, and every change lands as an ordinary, reviewable Git diff in the file that rendered it. **Your source files are the design.**
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><img src=".github/assets/docs/demo-video.png" alt="Watch the Glide demo on YouTube (2 minutes 22 seconds). A still from the video shows the editor beside App.tsx, with the new text-brand-500 class highlighted in the source." width="100%"></a>
   <br>
-  <sub>Two minutes: install Glide, edit the page, and watch each change land in the source.</sub>
+  <a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><img src=".github/assets/brand/tiles/youtube.svg" width="16" height="16" align="absmiddle" alt=""> <sub><b>Watch the 2-minute walkthrough:</b> install Glide, edit the live page, and watch each diff land in source.</sub></a>
 </p>
 
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Quick start
+## <img src=".github/assets/brand/tiles/spark.svg" width="24" height="24" align="absmiddle" alt=""> Quick start
 
-Glide works with Vite projects (React, Vue, Svelte, Astro and plain HTML) and [Next.js dev servers](#nextjs-and-other-dev-servers). It needs Node.js 22.22 or later.
+<p>
+  <img src=".github/assets/brand/bubbles/one-click.svg" height="24" align="absmiddle" alt="1 Click">
+  &nbsp;
+  Glide works with Vite projects (React, Vue, Svelte, Astro and plain HTML) and <a href="#nextjs-and-other-dev-servers">Next.js dev servers</a>. Requires <b>Node.js 22.22 or later</b>.
+</p>
 
-**1. Install it as a dev dependency.**
+<p align="center">
+  <img src=".github/assets/docs/install-modes.svg" alt="Three ways to run Glide: hosted at /__glide/ inside Vite or Astro, standalone CLI proxy on port 7777, or plugin-free Next.js dev server attachment via React owner stacks." width="100%">
+</p>
+
+**1. Install as a dev dependency.**
 
 ```bash
 npm install -D @srivarsank/glide
 ```
 
-**2. Add the plugin to your Vite config.** In development it marks each element with the file, line and column that rendered it.
+**2. Add the plugin to your Vite config.** In development it stamps each element with the file, line and column that rendered it; in production builds it is a complete no-op.
 
 ```ts
 // vite.config.ts
@@ -80,7 +101,7 @@ export default defineConfig({
 ```
 
 <details>
-<summary><b>Vue, Svelte, Astro and plain HTML</b></summary>
+<summary><b>Vue, Svelte, Astro and plain HTML configs</b></summary>
 
 <br>
 
@@ -134,26 +155,26 @@ export default defineConfig({
 
 </details>
 
-**3. Run your dev server as usual and open the editor** at the address it prints, such as `http://127.0.0.1:5173/__glide/`.
+**3. Start your dev server and open the loopback editor URL** it prints, such as `http://127.0.0.1:5173/__glide/`.
 
 ```bash
 npm run dev
 ```
 
-Vite serves the editor itself, so the preview loads your app directly and hot module replacement works as it does without Glide.
+Vite serves the editor itself, so artboards load your app directly and hot module replacement works exactly as it does without Glide.
 
 <details>
 <summary><b>Run the editor as a separate command instead</b></summary>
 
 <br>
 
-Start your app, then start Glide in a second terminal and open `http://localhost:7777`. With no port, Glide looks for your dev server.
+Start your app, then start Glide in a second terminal and open `http://localhost:7777`. With no port argument, Glide detects your dev server automatically.
 
 ```bash
 npx @srivarsank/glide          # or: npx @srivarsank/glide 5173
 ```
 
-To keep it with your other scripts, add `"glide": "glide"` to the `scripts` in `package.json`. In this mode Glide shows your app through a proxy. Keep the plugin in your Vite config so elements can be selected; to turn off the editor at `/__glide/`, pass `glideSourceStamping({ editor: false })`. Set `PORT` to change the editor port. Other settings are read from `glide.config.json`; see the [installation guide](docs/INSTALL.md).
+To keep it alongside your other scripts, add `"glide": "glide"` to `package.json`. Keep `glideSourceStamping()` in your Vite config so elements stay selectable; pass `glideSourceStamping({ editor: false })` to disable `/__glide/`. Set `PORT` to change the editor port. Other settings live in `glide.config.json`; see the [installation guide](docs/INSTALL.md).
 
 </details>
 
@@ -175,25 +196,72 @@ To keep it with your other scripts, add `"glide": "glide"` to the `scripts` in `
 </details>
 
 > [!NOTE]
-> The editor page uses the loopback address (`127.0.0.1`) and the preview loads your app from `localhost`. The browser treats these as different origins, so scripts in your app cannot read the editor page or send edits. If you open `http://localhost:5173/__glide/`, Glide sends you to the IP address.
+> The editor page runs on `127.0.0.1` while artboards load your app on `localhost`. Browsers enforce cross-origin isolation between the two, so scripts inside your app cannot read the editor session or send edits. Opening `http://localhost:5173/__glide/` redirects automatically.
 
-## Next.js and other dev servers
+### Next.js and other dev servers
 
-Next.js does not use the Vite plugin. Start the app, then start Glide on its port:
+Next.js does not use the Vite plugin. Start the app, then attach Glide to its port:
 
 ```bash
 npx @srivarsank/glide 3000
 ```
 
-In development, Glide reads React's owner stack and traces it through the dev server's source map. Selecting an element shows its file and line. An edit is written when that position is the element's opening `<` and the file still matches the copy from when you selected it. A component call site, such as `<Card>`, stays read-only. If the file changes after you select, select the element again.
-
-Vue, Svelte and Astro still need `glideSourceStamping()` in the Vite config. A production build does not include the owner stack, so it needs the plugin too.
+In development, Glide reads React's owner stack and traces it through the dev server's source map. An edit writes only when the resolved position is the element's opening `<` and the file still matches the copy from selection time. Component call sites (such as `<Card>`) stay read-only (`UNMAPPED_SOURCE`). Vue, Svelte, Astro, and production builds still require `glideSourceStamping()`.
 
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## How it works
+## <img src=".github/assets/brand/tiles/target.svg" width="24" height="24" align="absmiddle" alt=""> Workspace tour
+
+<p>
+  <img src=".github/assets/brand/bubbles/live.svg" height="24" align="absmiddle" alt="Live">
+  &nbsp;
+  Four real editor workflows captured straight from the running v3.1 studio (click any card for full resolution):
+</p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href=".github/assets/docs/story-01-live-preview.png"><img src=".github/assets/docs/story-01-live-preview.png" alt="Frozen Artboards and Live Preview side by side in Glide" width="100%"></a>
+      <br>
+      <b>01 · Frozen Artboards &amp; Live Preview</b><br>
+      <sub>Design mode holds settled pages still for deterministic selection; the separate Live Preview panel or pop-out runs real hover, scroll, and animations side by side.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href=".github/assets/docs/story-02-breakpoints.png"><img src=".github/assets/docs/story-02-breakpoints.png" alt="Synced responsive breakpoint artboards in Glide" width="100%"></a>
+      <br>
+      <b>02 · Synced Responsive Breakpoints</b><br>
+      <sub>Inspect Desktop 1440px alongside <code>base</code>, <code>sm</code>, and <code>md</code> mirrors; write exact responsive Tailwind prefixes without breaking desktop.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href=".github/assets/docs/story-03-code-assets.png"><img src=".github/assets/docs/story-03-code-assets.png" alt="Assets Board and Live AST Code Tab in Glide" width="100%"></a>
+      <br>
+      <b>03 · Assets Board &amp; Live AST Code Tab</b><br>
+      <sub>Browse project media with live <code>Used in</code> counts, drag SVGs straight to canvas, and jump directly to the selected source span in the Code tab.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href=".github/assets/docs/story-04-stage-ship.png"><img src=".github/assets/docs/story-04-stage-ship.png" alt="Staged edits, Theme tokens, and Git Branch Mode in Glide" width="100%"></a>
+      <br>
+      <b>04 · Stage, Theme Tokens &amp; Ship to Git</b><br>
+      <sub>Edit Tailwind/CSS theme tokens directly, batch changes in Staged mode, preview before/after, and commit, push, or open a PR from Branch mode.</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src=".github/assets/docs/editor-guide.png" alt="A labelled map of the Glide v3.1 editor. Top bar: panel, history, code and asset toggles, Live Preview, Breakpoints and Move to canvas, Instant or Staged writes, canvas toggles for snapping, grid, rulers and branch mode, device presets and size, and zoom. Left: URL and connection status, Pages and Artboards, and artboard-grouped Layers. Right: Design and Code tabs, where edits go (breakpoint, state, format, scope), Authored props and Theme tokens, position, layout and flex, and interactions, animations, effects and export. Bottom: selection on the canvas, 13-tool bar including SVG shapes and Pen, and the status bar." width="100%">
+  <br>
+  <sub>Full annotated map of the Glide v3.1 workspace — open full size for all 15 callouts. Keyboard shortcuts are below under <a href="#features">Features</a>.</sub>
+</p>
+
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
+## <img src=".github/assets/brand/tiles/glide.svg" width="24" height="24" align="absmiddle" alt=""> How it works
 
 <p align="center">
   <img src=".github/assets/docs/edit-loop.svg" alt="The edit loop. Vite stamps your source files and serves a live preview to the Glide editor. The editor sends each edit as a transaction to the Glide server, which writes it atomically back to the source file." width="100%">
@@ -202,26 +270,32 @@ Vue, Svelte and Astro still need `glideSourceStamping()` in the Vite config. A p
 </p>
 
 1. **Stamp.** The Vite plugin marks each element with its source location while your app compiles.
-2. **Edit.** The editor shows your running app. Each change you make is sent as one transaction to a local server, with a digest of every file it touches.
-3. **Write.** The server checks the transaction, edits only the affected text, and writes the file. Vite's hot reload updates the canvas without reloading the page.
+2. **Edit.** The editor renders your running app. Each change is sent as one transaction to a local server with a SHA-256 digest of every touched file.
+3. **Write.** The server validates the transaction, splices only the affected text, and commits atomically. Vite HMR updates the canvas with no page reload.
 
-Edits you make in your code editor go around the same loop, from your files through Vite to the canvas, so the two stay in sync.
+Edits you make in your code editor travel around the exact same loop—from files through Vite to the canvas—so code and canvas never drift.
 
 ### What Glide can save
 
-| File type | Class, inline style, text, attributes (links, popovers), change tag, drag and resize | Structural edits (insert, delete, move, group) |
-|---|:---:|:---:|
-| JSX / TSX | Yes | Yes |
-| Vue, Svelte, Astro | Yes | Insert, delete, move |
-| HTML | Yes, in projects with no UI framework | Insert, delete, move |
+| File type | Class, inline style, text, attributes (links, popovers), retag, drag &amp; resize | Structural edits (insert, delete, move, group) |
+| --- | :---: | :---: |
+| **JSX / TSX** | Yes | Yes (full suite) |
+| **Vue, Svelte, Astro** | Yes | Insert, delete, move |
+| **HTML** | Yes, in projects with no UI framework | Insert, delete, move |
 
-Glide refuses an edit that it cannot make exactly, such as one inside a dynamic `:class` binding or a `{...spread}`. The message gives the reason, and the file stays unchanged. In Vue, Svelte, Astro and HTML, group, duplicate, paste and the pasteboard stay JSX-only. A move into or out of a loop or slot is refused too.
+Glide refuses any edit it cannot make exactly—such as a dynamic `:class` binding or `{...spread}`—returns a clear reason, and leaves the file untouched. In Vue, Svelte, Astro and HTML, group, duplicate, paste and the pasteboard stay JSX-only, and moves into or out of a loop or slot are refused.
 
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Edits you can review
+## <img src=".github/assets/brand/tiles/shield.svg" width="24" height="24" align="absmiddle" alt=""> Edits you can review
+
+<p>
+  <img src=".github/assets/brand/bubbles/zero-reformats.svg" height="24" align="absmiddle" alt="0 Reformats">
+  &nbsp;
+  <img src=".github/assets/brand/bubbles/atomic-rename.svg" height="24" align="absmiddle" alt="Atomic Rename">
+</p>
 
 <p align="center">
   <img src=".github/assets/docs/one-diff.svg" alt="Setting a button's fill to #38BDF8 in the properties panel changes only bg-slate-800 to bg-sky-400 in Button.tsx. The padding classes, the hover variant and the comment stay as written." width="100%">
@@ -229,7 +303,7 @@ Glide refuses an edit that it cannot make exactly, such as one inside a dynamic 
   <sub>FIG. 2 — Surgical source splicing replaces only the changed token, preserving comments, quotes, and Tailwind variants.</sub>
 </p>
 
-Glide changes the text of the edit and nothing else. Formatting, comments and quotes stay as you wrote them. With Tailwind, it replaces only the classes for the property you changed, keeps responsive and state variants such as `md:` and `hover:`, and writes values that match your theme as theme tokens.
+Glide changes the text of the edit and nothing else. Formatting, comments and quotes stay as you wrote them. With Tailwind, it replaces only the classes for the property you changed, preserves responsive and state variants (`md:`, `hover:`), and writes values that match your theme as theme tokens.
 
 <p align="center">
   <img src=".github/assets/docs/write-path.svg" alt="The write path. A transaction must come from a trusted request, find its source unchanged, and be an edit Glide can make exactly. If any check fails, the edit is refused with a code such as STALE_DIGEST and the file is left as it was. If all pass, Glide writes every file through a temp file and a rename." width="100%">
@@ -237,81 +311,73 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
   <sub>FIG. 3 — Every write passes origin/token trust, SHA-256 digest, and exact-edit checks before atomic temp-and-rename commit.</sub>
 </p>
 
-- **Exact targeting.** Each element is found by its file, line and column. JSX elements also carry a content hash, so an edit to an element that changed since you selected it is refused (`STALE_NODE`). In Next.js dev servers without the Vite plugin, React owner-stack locations are traced through dev source maps and verified against the opening tag before writing (`UNMAPPED_SOURCE`).
-- **Stale-file checks.** Each transaction carries a SHA-256 digest of every file it touches. If a file changed since you selected the element, the edit is refused (`STALE_DIGEST`).
-- **All or nothing.** A transaction writes all of its files or none of them, each through a temp file and a rename. Multi-file edits—such as writing a CSS `@keyframes` rule alongside a component class—are committed and undone together.
-- **Class expressions.** In JSX, Glide edits classes inside `cn(...)`, `clsx(...)`, `cva(...)` and template literals. It refuses an edit that a condition or a shared definition would override.
-- **Edit scopes.** For an element inside a component, you choose where a class goes: the component definition, one usage, or one `cva` variant.
-- **Instant or staged.** Write each edit as you make it, or stage many edits, preview them, and apply them in one transaction.
-- **Layout-safe drag and resize.** Results are written as layout styles. Elements in normal flow get `position: relative`, so flex and grid layout keeps working.
-- **Local only.** The server listens on `127.0.0.1`, checks the `Host` and `Origin` of each request, and accepts a socket only after a session token handshake. Artboards stay anchored to the page's origin, and Live Preview never sends edits or selection to the editor.
+- **Exact targeting.** Elements resolve by file, line and column. JSX elements also carry a content hash so stale targets are refused (`STALE_NODE`). In Next.js dev servers, React owner stacks are traced through dev source maps and verified against the opening `<` before writing (`UNMAPPED_SOURCE`).
+- **Stale-file checks.** Every transaction carries a SHA-256 digest of each file it touches; external changes refuse safely (`STALE_DIGEST`).
+- **All or nothing.** Multi-file transactions—such as writing CSS `@keyframes` alongside a component class—write through temp files and renames and undo together.
+- **Class expressions &amp; edit scopes.** In JSX, Glide edits classes inside `cn(...)`, `clsx(...)`, `cva(...)` and template literals, lets you choose component definition, single usage, or a `cva` variant, and refuses edits that a condition would override.
+- **Instant or staged.** Write immediately or batch edits in Staged mode, preview Before/After, and apply in one transaction.
+- **Layout-safe drag and resize.** Drag/resize changes write layout styles cleanly (normal-flow elements receive `position: relative` so flex and grid layouts stay intact).
+- **Local only.** The server listens on `127.0.0.1`, verifies `Host`, `Origin`, and session-token handshakes, anchors artboards to the page origin, and never trusts Live Preview frames. See [SECURITY.md](SECURITY.md).
 
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Features
+## <img src=".github/assets/brand/tiles/splice.svg" width="24" height="24" align="absmiddle" alt=""> Features
 
-<p align="center">
-  <img src=".github/assets/docs/editor-guide.png" alt="A labelled map of the Glide v3.1 editor. Top bar: panel, history, code and asset toggles, Live Preview, Breakpoints and Move to canvas, Instant or Staged writes, canvas toggles for snapping, grid, rulers and branch mode, device presets and size, and zoom. Left: URL and connection status, Pages and Artboards, and artboard-grouped Layers. Right: Design and Code tabs, where edits go (breakpoint, state, format, scope), Authored props and Theme tokens, position, layout and flex, and interactions, animations, effects and export. Bottom: selection on the canvas, 13-tool bar including SVG shapes and Pen, and the status bar." width="100%">
-  <br>
-  <sub>Open the image for full size. The keyboard shortcuts are listed below the feature table.</sub>
-</p>
-
-### How the workspace works
-
-- **Frozen artboards, separate Live Preview.** In Design mode, every artboard settles to its resting look: finite entrance animations finish visible (`opacity: 1`) while loops, scroll-driven effects, media and repeating timers pause, and Vite HMR stays live. When you want to test real motion, parallax or click flows, open the **Live Preview** side panel or pop-out window—it runs your app unfrozen, follows the active artboard's route, reloads after writes, and replays animations on demand.
-- **Multi-artboard routes and breakpoints.** Add route artboards or responsive breakpoint mirrors side by side, each with its own width, height (fixed or fit-content) and color scheme. Drag artboards by their title bar with both-axis snapping; canvas layout and Layers lock/hide flags live only in per-project editor `localStorage` and never touch your source.
-- **Design and Code, Assets, Animations and Theme tokens.** Switch between the **Design** and read-only **Code** inspector tabs (`Ctrl Alt C`) to view the exact source span of the selected element. Browse, upload and drag project media from the **Asset board** (`Ctrl Alt A`). Author enter, in-view (`@supports (animation-timeline: view())`) and loop CSS keyframe animations with `prefers-reduced-motion` support (JS-driven animations are detected and kept read-only), tweak shadows/blurs/strokes, edit Tailwind v3/v4 and CSS-variable theme tokens, draw inline SVG shapes or Pen paths, copy/paste through the system clipboard (JSX), and commit, push or open a pull request from Branch mode.
+- **Frozen artboards, separate Live Preview.** In Design mode, settled artboards finish finite entrance animations visible (`opacity: 1`) while loops, scroll-driven effects, media and repeating timers pause and Vite HMR stays live. Open **Live Preview** (side panel or pop-out) anytime to test real motion, parallax, and clicks.
+- **Multi-artboard routes and breakpoints.** Arrange route artboards and breakpoint mirrors side by side with per-artboard width, height (fixed or fit-content) and color scheme; canvas layout and Layers lock/hide flags live strictly in per-project editor `localStorage` and never write to source.
+- **Design/Code, Assets, Animations &amp; Theme tokens.** Inspect selected source spans (`Ctrl Alt C`), browse/upload/drop project media (`Ctrl Alt A`), author `enter`, `in-view` (`@supports (animation-timeline: view())`) and `loop` CSS animations with `prefers-reduced-motion` (JS animations stay read-only), tweak shadows/blurs/strokes, edit Tailwind v3/v4 and CSS-variable theme tokens, draw inline SVG shapes or Pen paths, copy/paste via system clipboard (JSX), and commit, push, or open a PR from Branch mode.
 
 <table>
 <tr>
-<th align="left" width="33%">On the canvas</th>
-<th align="left" width="33%">In your source</th>
-<th align="left" width="33%">Around your workflow</th>
+<th align="left" width="33%"><img src=".github/assets/brand/tiles/target.svg" width="18" height="18" align="absmiddle" alt=""> &nbsp;On the canvas</th>
+<th align="left" width="33%"><img src=".github/assets/brand/tiles/splice.svg" width="18" height="18" align="absmiddle" alt=""> &nbsp;In your source</th>
+<th align="left" width="33%"><img src=".github/assets/brand/tiles/spark.svg" width="18" height="18" align="absmiddle" alt=""> &nbsp;Around your workflow</th>
 </tr>
 <tr>
 <td valign="top">
 
-- Static frozen artboards for routes and breakpoints: drag to arrange and snap, with per-artboard size and color scheme
-- Separate Live Preview panel and pop-out window where animations, parallax, scrolling and interactions run
-- Artboard-grouped Layers panel with workspace-only lock, canvas-only hide and `Ctrl/Cmd+click` select-behind
-- Properties for size, layout, spacing, type, fill, borders, effects (shadows, blurs, rotation, inside/outside strokes) and CSS animations (enter, in-view, loop with Play replay)
-- Color picker with presets, hex input and the eyedropper
+- Static frozen artboards for routes and breakpoints with snapping, sizing, and per-artboard color scheme
+- Separate Live Preview panel and pop-out window where animations, parallax, scrolling and clicks run live
+- Artboard-grouped Layers panel with workspace-only Lock, canvas-only Hide and `Ctrl/Cmd+click` select-behind
+- Properties for size, layout, spacing, type, fill, borders, effects (shadows, blurs, rotation, inside/outside strokes) and CSS animations (Play replay)
+- Color picker with 16 presets, hex input and eyedropper
 - Frame, rectangle, ellipse, line, arrow, polygon, star, pen and text tools
-- Asset board (`Ctrl Alt A`) to browse, upload, insert and drop project images, icons, video and fonts
-- Read-only Code panel (`Ctrl Alt C`) scrolled to the selected element's exact source span
-- A pasteboard: move an element off the page and it stays in source without rendering
+- Asset board (`Ctrl Alt A`) to browse, upload, insert and drop project media
+- Read-only Code panel (`Ctrl Alt C`) scrolled to the selected element's exact span
+- Pasteboard: drag an element off-page to keep it in JSX source without rendering
 
 </td>
 <td valign="top">
 
-- Class, inline style, text and layout edits in five file types
-- Tailwind edits per property, with breakpoint (`sm` to `2xl`) and state (`hover`, `focus` and others) targets
+- Class, inline style, text and layout edits across five file types
+- Surgical Tailwind rewriting per property, with breakpoint (`sm`–`2xl`) and state (`hover`, `focus`, etc.) targets
 - Style format: Auto, Tailwind or Inline
 - `cn`, `clsx`, `cva` and template-literal classes
 - Edit scopes for components and `cva` variants
 - Insert, delete, move, group and reparent in JSX
-- System clipboard copy and paste for JSX, images, SVG, sanitized HTML and plain text (JSX only)
+- System clipboard copy/paste for JSX, images, SVG, sanitized HTML and plain text (JSX only)
 - CSS keyframe animations in Tailwind v4 (`@theme`), Tailwind v3 (`tailwind.config`) and plain CSS with `prefers-reduced-motion`
-- Theme tokens & fonts editor for Tailwind v3/v4 and CSS variables
-- Jump from a component usage to its definition
+- Theme tokens &amp; fonts editor for Tailwind v3/v4 and CSS variables
+- Jump from component usage to its definition
 
 </td>
 <td valign="top">
 
-- Instant writes or staged edits
-- Undo and redo for the whole session, with a history panel
-- Canvas updates when you edit code, without a reload
-- Branch mode for editing, committing and opening a pull request on a Git branch
-- Comments, element-pinned agent requests, reactions, and PNG or JPG export
-- Component registry, 3 bundled skills, and an 18-tool MCP server for AI coding agents
+- Instant writes or Staged batches with Before/After preview
+- Full-session undo/redo with visual history panel
+- Code-to-canvas HMR sync without page reload
+- Branch mode for editing, committing, pushing and opening GitHub PRs
+- Comments, element-pinned agent requests, reactions, and PNG/JPG export
+- Component registry (`glide-components.json`), 3 bundled skills, and an 18-tool MCP server for AI agents
 
 </td>
 </tr>
 </table>
 
-The color picker has 16 presets, hex input and the eyedropper. On some Chromium builds the browser's eyedropper does not close; type a hex value or choose a preset instead.
+> [!TIP]
+> On some Chromium builds the native eyedropper does not dismiss cleanly—type a hex value or pick one of the 16 presets instead.
 
 <details>
 <summary><b>Keyboard shortcuts</b></summary>
@@ -331,9 +397,9 @@ The color picker has 16 presets, hex input and the eyedropper. On some Chromium 
 | `L` / `Shift L` | Line / Arrow | `]` / `[` | Bring to front / send to back | `Ctrl Alt C` | Code panel |
 | `P` | Pen (straight path) | `Ctrl ]` / `Ctrl [` | Forward / backward | `Ctrl E` | Export |
 | `C` | Comment | Arrow keys | Nudge 1 px (`Shift`: 10 px) | `Esc` | Cancel or deselect |
-| `E` | Reactions (`1` to `8` sends one) | `Ctrl+click` | Select behind stacked layers | | |
+| `E` | Reactions (`1` to `8`) | `Ctrl+click` | Select behind stacked layers | | |
 
-With an element selected, `[` and `]` arrange it; with nothing selected, they toggle the panels.
+With an element selected, `[` and `]` arrange it; with nothing selected, they toggle panels.
 
 </details>
 
@@ -341,7 +407,13 @@ With an element selected, `[` and `]` arrange it; with nothing selected, they to
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## AI agent skills
+## <img src=".github/assets/brand/tiles/mcp.svg" width="24" height="24" align="absmiddle" alt=""> AI agent skills
+
+<p>
+  <img src=".github/assets/brand/bubbles/mcp-ready.svg" height="24" align="absmiddle" alt="MCP Ready">
+  &nbsp;
+  Bundled coding-agent skills, live component index, and an 18-tool stdio MCP server sharing one atomic undo stack.
+</p>
 
 <p align="center">
   <img src=".github/assets/docs/mcp-agents.svg" alt="Glide MCP server and agent skills. Claude Code, Cursor, VS Code, and Codex connect via glide mcp over stdio and read the three bundled skills and glide-components.json registry, sharing Glide's 18-tool local server, atomic transactions, and canvas undo stack." width="100%">
@@ -349,25 +421,23 @@ With an element selected, `[` and `]` arrange it; with nothing selected, they to
   <sub>FIG. 4 — Bundled skills, live component index, and 18 MCP tools write through the same atomic server and undo history.</sub>
 </p>
 
-Glide ships three skills that teach AI coding agents to work in a project that uses Glide. Install them from your project root:
+Glide ships three skills that teach AI coding agents to work cleanly alongside the visual canvas. Install them from your project root:
 
 ```bash
 npx @srivarsank/glide install-skills
 ```
 
-This copies the skills into `.agents/skills/`. If the project uses Claude Code (it has a `.claude` folder or a `CLAUDE.md`), it also copies them into `.claude/skills/`. Add `--agent claude`, `--agent agents` or `--agent all` to choose the place yourself. With Cursor, the installer also creates `.cursor/rules/glide.mdc`.
+This copies the skills into `.agents/skills/` (and `.claude/skills/` if `.claude` or `CLAUDE.md` is present; Cursor also gets `.cursor/rules/glide.mdc`). Pass `--agent claude`, `--agent agents`, or `--agent all` to choose explicitly.
 
 | Skill | Teaches the agent to |
-|---|---|
-| `glide` | find an element, edit source so the canvas keeps working, and explain a refused edit |
-| `glide-component-segregator` | find a component by name through `glide-components.json` |
-| `glide-setup` | install and configure Glide, and fix a setup that does not work |
-
-Glide never installs skills by itself. When they are missing, the `glide` command prints a one-line tip.
+| --- | --- |
+| `glide` | Find elements, edit source so the canvas keeps working, and diagnose refused edits |
+| `glide-component-segregator` | Locate components, root nodes, and CSS modules via `glide-components.json` |
+| `glide-setup` | Install, configure, and troubleshoot Glide in Vite, Astro, and Next.js apps |
 
 ### MCP server
 
-Glide includes a local stdio MCP server (`npx -y @srivarsank/glide mcp`) with 18 tools so coding agents can read the active canvas selection, take resting-state screenshots, inspect computed layout, resolve element-pinned user requests, and apply edits through the same transaction server and undo stack.
+Glide includes a local stdio MCP server (`npx -y @srivarsank/glide mcp`) with **18 tools** so coding agents can read the active canvas selection, capture resting-state screenshots, inspect computed layout, resolve element-pinned requests, and apply edits through the same transaction server and undo stack.
 
 Register it for Claude Code (`.mcp.json`), Cursor (`.cursor/mcp.json`), and VS Code (`.vscode/mcp.json`) from your project root:
 
@@ -381,7 +451,7 @@ For Codex CLI:
 codex mcp add glide -- npx -y @srivarsank/glide mcp
 ```
 
-Other MCP clients can run `npx -y @srivarsank/glide mcp` directly as a stdio server. While Glide is not running, the bridge still answers `initialize` and `tools/list` so agents can start up cleanly.
+While Glide is not running, the stdio bridge still answers `initialize` and `tools/list` so agents boot cleanly.
 
 <details>
 <summary><b>All 18 MCP tools</b></summary>
@@ -389,7 +459,7 @@ Other MCP clients can run `npx -y @srivarsank/glide mcp` directly as a stdio ser
 <br>
 
 | Tool | Purpose |
-|---|---|
+| --- | --- |
 | `get_project_info` | Framework, Tailwind version, entry file and discovered routes |
 | `get_guide` | Conventions that keep source editable from the Glide canvas |
 | `get_selection` | Currently selected canvas elements with source references and computed styles |
@@ -416,7 +486,7 @@ Other MCP clients can run `npx -y @srivarsank/glide mcp` directly as a stdio ser
 
 <br>
 
-When Glide starts, it indexes every component in your project into `glide-components.json`, so agents can find a component by name instead of searching the file tree. Both the `glide` command and the editor at `/__glide/` write this file, and it updates within 300 ms when you create, rename or delete a component.
+When Glide starts, it indexes every component in your project into `glide-components.json` and updates it within 300 ms when components change, so agents find targets directly without crawling the file tree.
 
 ```json
 {
@@ -436,15 +506,7 @@ When Glide starts, it indexes every component in your project into `glide-compon
 }
 ```
 
-An agent that changes a component visually:
-
-1. reads `glide-components.json`;
-2. finds the bucket for the component, such as `Card`;
-3. picks the target `data-gl-source` id by tag name, root element or classes;
-4. opens the file in `cssFiles` for a CSS module change;
-5. makes the edit and checks it on the canvas.
-
-Add the registry to your `.gitignore`:
+Add `glide-components.json` to your `.gitignore`:
 
 ```gitignore
 glide-components.json
@@ -456,9 +518,9 @@ glide-components.json
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Contributing & Documentation
+## <img src=".github/assets/brand/tiles/braces.svg" width="24" height="24" align="absmiddle" alt=""> Contributing &amp; Documentation
 
-Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setting up a checkout, the package map, the checks to run and how to open a pull request.
+Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for checkout setup, the package dependency graph, verification checks, and PR rules.
 
 | Document | Covers |
 | --- | --- |
@@ -480,7 +542,7 @@ Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setting up 
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Star history
+## <img src=".github/assets/brand/tiles/star.svg" width="24" height="24" align="absmiddle" alt=""> Star history
 
 <a href="https://www.star-history.com/?repos=srivarsank%2Fglide&type=date&legend=bottom-right">
   <picture>
@@ -489,3 +551,21 @@ Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setting up 
     <img alt="Star history chart for SrivarsanK/Glide" src="https://api.star-history.com/chart?repos=srivarsank/glide&type=date&legend=bottom-right" />
   </picture>
 </a>
+
+<br>
+
+<p align="center">
+  <a href="https://www.glidesrc.com">
+    <img src=".github/assets/docs/footer-banner.svg" alt="Glide — Your source files are the design. Open source Apache 2.0 by Srivarsan Kannan. Visit glidesrc.com." width="100%">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://www.glidesrc.com"><img src=".github/assets/brand/tiles/globe.svg" width="20" height="20" align="absmiddle" alt="Website"> <b>glidesrc.com</b></a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="https://www.npmjs.com/package/@srivarsank/glide"><img src=".github/assets/brand/tiles/npm.svg" width="20" height="20" align="absmiddle" alt="npm"> <b>@srivarsank/glide</b></a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="https://github.com/SrivarsanK/Glide"><img src=".github/assets/brand/tiles/github.svg" width="20" height="20" align="absmiddle" alt="GitHub"> <b>GitHub</b></a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><img src=".github/assets/brand/tiles/youtube.svg" width="20" height="20" align="absmiddle" alt="YouTube"> <b>Demo</b></a>
+</p>

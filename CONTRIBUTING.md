@@ -129,7 +129,7 @@ Write atomic commits as `type(scope): imperative summary`, for example `fix(ast-
 
 ### Images in the docs
 
-The figures in the README, this guide, and the repository docs live in [`.github/assets/docs/`](.github/assets/docs/). They follow one style, adapted from [diagram-design](https://github.com/cathrynlavery/diagram-design). Keep to it when you add or change one:
+The figures in the README, this guide, and the repository docs live in [`.github/assets/docs/`](.github/assets/docs/) alongside shared brand marks, 8-bit monochrome pixel tiles, and speech bubbles synced from `glidesrc.com` in [`.github/assets/brand/`](.github/assets/brand/). They follow one style, adapted from [diagram-design](https://github.com/cathrynlavery/diagram-design). Keep to it when you add or change one:
 
 - **Color.** Carbon Obsidian paper `#0e0f12` (surfaces `#16171c` / `#22242b`), chrome ink `#f5f6f8`, muted `#8c909c`, rule `#2f323b`, and brushed-chrome accent `#e4e6ec` on at most two focal elements per figure (restrained semantic green `#4ade80` / red `#f87171` only for diff/gate outcomes).
 - **Type.** Pixelify Sans for titles, Silkscreen for eyebrows and stamps, Geist for node names and body copy, Geist Mono for code, paths, and connector labels.
