@@ -29,7 +29,7 @@
 
     <!-- Compact headline & meta directly beneath lockup -->
     <text class="t" x="44" y="138" fill="#ffffff" font-size="28" font-weight="700" letter-spacing="-0.02em">Edit live pages. Ship real source.</text>
-    <text class="m" x="44" y="164" fill="#8c909c" font-size="12">$ npm install -D @srivarsank/glide  &#183;  v3.1  &#183;  0ms export</text>
+    <text class="m" x="44" y="164" fill="#8c909c" font-size="12">$ npm install -D @srivarsank/glide  &#183;  v3.1</text>
 
     <!-- Right: compact live editor selection + atomic writeback card from first image -->
     <rect x="616" y="20" width="540" height="156" rx="6" fill="#16171c" stroke="#2f323b" stroke-width="1"/>
