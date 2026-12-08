@@ -23,12 +23,34 @@ export interface ResolvedSource {
   sourcesContent: string | null;
 }
 
-/** A V8 `at name (url:line:col)` frame, or the bare `url:line:col` form. Column stays 1-based. */
+function extractV8ParenLocation(trimmed: string): string | null {
+  if (!/^\s*at\s+/.test(trimmed) || !trimmed.endsWith(')')) return null;
+  let depth = 0;
+  for (let i = trimmed.length - 1; i >= 0; i--) {
+    const ch = trimmed[i];
+    if (ch === ')') depth++;
+    else if (ch === '(') {
+      if (--depth === 0) return trimmed.slice(i + 1, -1).trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * A V8 `at name (url:line:col)` frame, Firefox/Safari `name@url:line:col`, or the bare `url:line:col` form.
+ * Column stays 1-based.
+ */
 export function parseStackFrame(frame: string): StackFrame | null {
   if (typeof frame !== 'string' || !frame.trim()) return null;
   const trimmed = frame.trim().slice(0, TEXT_LIMIT);
-  const wrapped = /^\s*at [^(]*\((.*)\)\s*$/.exec(trimmed);
-  const location = (wrapped ? wrapped[1] : trimmed.replace(/^\s*at\s+/, '')).trim();
+  let location: string;
+  if (/^\s*at\s+/.test(trimmed)) {
+    location = extractV8ParenLocation(trimmed) ?? trimmed.replace(/^\s*at\s+(?:async\s+)?/, '').trim();
+  } else {
+    const schemeIdx = trimmed.indexOf('://');
+    const atIdx = schemeIdx > 0 ? trimmed.lastIndexOf('@', schemeIdx - 1) : -1;
+    location = (atIdx >= 0 ? trimmed.slice(atIdx + 1) : trimmed).trim();
+  }
   const match = /:(\d+):(\d+)\s*$/.exec(location);
   if (!match) return null;
   const line = Number(match[1]);

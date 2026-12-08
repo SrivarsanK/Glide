@@ -188,3 +188,45 @@ test('two positions in one module resolve to their own lines and return the file
   expect(paragraph).toEqual({ file: 'app/page.tsx', line: 5, column: 7, sourcesContent: file });
 });
 
+test('parses and resolves V8 ForwardRef/Memo frames and Firefox/Safari @ frames', async () => {
+  expect(parseStackFrame('    at ForwardRef(Button) (http://127.0.0.1:5201/src/Button.tsx:10:5)')).toEqual({
+    url: 'http://127.0.0.1:5201/src/Button.tsx', line: 10, column: 5,
+  });
+  expect(parseStackFrame('    at Memo(ForwardRef(Card)) (http://127.0.0.1:5201/src/Card.tsx:22:9)')).toEqual({
+    url: 'http://127.0.0.1:5201/src/Card.tsx', line: 22, column: 9,
+  });
+  expect(parseStackFrame('    at async ForwardRef(Page) (webpack-internal:///(rsc)/./app/page.tsx:13:88)')).toEqual({
+    url: 'webpack-internal:///(rsc)/./app/page.tsx', line: 13, column: 88,
+  });
+  expect(parseStackFrame('Button@http://127.0.0.1:5201/src/Button.tsx:10:5')).toEqual({
+    url: 'http://127.0.0.1:5201/src/Button.tsx', line: 10, column: 5,
+  });
+  expect(parseStackFrame('@http://127.0.0.1:5201/src/App.tsx:5:3')).toEqual({
+    url: 'http://127.0.0.1:5201/src/App.tsx', line: 5, column: 3,
+  });
+  expect(parseStackFrame('App/render<@http://127.0.0.1:5201/@fs/src/App.tsx:12:4')).toEqual({
+    url: 'http://127.0.0.1:5201/@fs/src/App.tsx', line: 12, column: 4,
+  });
+  expect(parseStackFrame('ForwardRef(Button)@webpack-internal:///(app-pages-browser)/./app/client.tsx:8:87')).toEqual({
+    url: 'webpack-internal:///(app-pages-browser)/./app/client.tsx', line: 8, column: 87,
+  });
+
+  const paths = project();
+  write(paths, 'src/Button.tsx', 'export const Button = () => {\n  return <button>Save</button>;\n};\n');
+  const credFrame = parseStackFrame('http://user:pass@127.0.0.1:5201/src/Button.tsx:1:1');
+  expect(credFrame?.url).toBe('http://user:pass@127.0.0.1:5201/src/Button.tsx');
+  expect(frameModuleUrl(credFrame!.url, paths.root)).toBeNull();
+
+  const moduleUrl = 'http://127.0.0.1:5201/src/Button.tsx';
+  const text = `jsxDEV("button"\n${inline(mapping('Button.tsx', 1, 0, 2, 9))}`;
+  const load = (url: string) => url === moduleUrl ? text : null;
+
+  expect(await resolveOwnerSource({
+    frames: [`at ForwardRef(Button) (${moduleUrl}:1:1)`],
+  }, paths, load)).toEqual({ file: 'src/Button.tsx', line: 2, column: 10, sourcesContent: null });
+
+  expect(await resolveOwnerSource({
+    frames: [`Button@${moduleUrl}:1:1`],
+  }, paths, load)).toEqual({ file: 'src/Button.tsx', line: 2, column: 10, sourcesContent: null });
+});
+
