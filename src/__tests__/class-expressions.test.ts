@@ -248,4 +248,17 @@ test('size, axis gap and axis margin classes count as setting part of a property
   // A column gap does not set the row gap.
   expect(edit(component('<div className={cn("gap-y-2", active && "gap-x-6")}>x</div>'), '<div', { type: 'class', property: 'rowGap', value: '16px' }))
     .toContain('className={cn("gap-y-4", active && "gap-x-6")}');
+  expect(blocked('"p-2", active && "ps-4"', padding()))
+    .toThrow('The padding is also set when `active`.');
+});
+
+test('owned class expressions subsume longhands and decompose shorthands without touching shared cva bases', () => {
+  expect(edit(component('<div className={cn("flex px-4", className)}>x</div>'), '<div', padding()))
+    .toContain('className={cn("flex p-4", className)}');
+  expect(edit(component('<div className={cn("flex size-9", className)}>x</div>'), '<div', { type: 'class', property: 'height', value: '40px' }))
+    .toContain('className={cn("flex w-9 h-10", className)}');
+  expect(edit(component('<div className={cn("size-9 w-12", className)}>x</div>'), '<div', { type: 'class', property: 'height', value: '40px' }))
+    .toContain('className={cn("h-10 w-12", className)}');
+  expect(edit(component('<div className={`${base} size-9`}>x</div>'), '<div', { type: 'class', property: 'height', value: '40px' }))
+    .toContain('className={`${base} w-9 h-10`}');
 });

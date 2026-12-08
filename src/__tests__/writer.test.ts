@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { findJSXElementAt, updateClassName, updateJSXText } from '../../packages/ast-writer/src/writer.js';
+import { findJSXElementAt, updateClassName, updateClassString, updateJSXText } from '../../packages/ast-writer/src/writer.js';
 
 describe('AST Write-back Engine', () => {
   test('should find a JSX opening element by coordinates', () => {
@@ -211,6 +211,38 @@ describe('AST Write-back Engine', () => {
       + 'const B = () => <button className="p-2">C</button>;';
     const result = updateClassName(code, 1, code.indexOf('<button') + 1, 'padding', 16);
     expect(result.replace(/\r\n/g, '\n')).toBe(code.replace('className="p-2"', 'className="p-4"'));
+  });
+
+  test('resolves Tailwind shorthand and longhand cascade collisions', () => {
+    // Shorthand edits subsume longhands in the same scope.
+    expect(updateClassString('px-4 py-2', 'padding', 16)).toBe('p-4');
+    expect(updateClassString('pl-2 ps-4', 'paddingInline', 16)).toBe('px-4');
+    expect(updateClassString('pt-2 pb-4', 'paddingBlock', 8)).toBe('py-2');
+    expect(updateClassString('mx-4 ml-2 ms-1', 'margin', 16)).toBe('m-4');
+    expect(updateClassString('gap-x-4 gap-y-2', 'gap', 16)).toBe('gap-4');
+
+    // Longhand edits decompose encompassing shorthands into non-overlapping sibling utilities.
+    expect(updateClassString('size-9', 'height', 40)).toBe('w-9 h-10');
+    expect(updateClassString('size-9 w-12', 'height', 40)).toBe('w-12 h-10');
+    expect(updateClassString('size-9 w-12', 'height', '')).toBe('w-12');
+    expect(updateClassString('p-4', 'paddingTop', 8)).toBe('px-4 pb-4 pt-2');
+    expect(updateClassString('p-4 py-2', 'paddingTop', 12)).toBe('px-4 pb-2 pt-3');
+    expect(updateClassString('px-4', 'paddingLeft', 8)).toBe('pr-4 pl-2');
+    expect(updateClassString('-m-4', 'marginTop', 8)).toBe('-mx-4 -mb-4 mt-2');
+    expect(updateClassString('gap-4', 'rowGap', 8)).toBe('gap-x-4 gap-y-2');
+
+    // Variant prefixes, !important flags, and non-matching scopes are preserved.
+    expect(updateClassString('md:size-9', 'width', 40, 'md')).toBe('md:h-9 md:w-10');
+    expect(updateClassString('size-9 md:size-12', 'width', 40)).toBe('h-9 md:size-12 w-10');
+    expect(updateClassString('!size-9', 'height', 40)).toBe('!w-9 h-10');
+
+    // Unsetting drops subsumed utilities or preserves untouched axes of a decomposed shorthand.
+    expect(updateClassString('size-9', 'height', '')).toBe('w-9');
+    expect(updateClassString('p-4 px-2', 'padding', '')).toBe('');
+
+    // Relative nudges inherit current pixels from encompassing shorthands.
+    expect(updateClassString('p-4', 'paddingTop', '+=4px')).toBe('px-4 pb-4 pt-5');
+    expect(updateClassString('size-9', 'width', '+=4px')).toBe('h-9 w-10');
   });
 });
 import { computeNodeHash } from '../../packages/ast-writer/src/writer.js';

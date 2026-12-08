@@ -74,6 +74,8 @@ test('a variant edit changes only that option', () => {
   const variant = (group: string, option: string) => ({ variant: { group, option } });
   expect(edit(BUTTON, '<button', { type: 'class', property: 'paddingInline', value: '8px', ...variant('size', 'sm') }))
     .toBe(BUTTON.replace('sm: "h-8 px-3"', 'sm: "h-8 px-2"'));
+  expect(edit(BUTTON, '<button', { type: 'class', property: 'height', value: '40px', ...variant('size', 'icon') }))
+    .toBe(BUTTON.replace('icon: "size-9"', 'icon: "w-9 h-10"'));
   expect(edit(BUTTON, '<button', { type: 'class', property: 'marginTop', value: '4px', ...variant('size', 'sm') }))
     .toBe(BUTTON.replace('sm: "h-8 px-3"', 'sm: "h-8 px-3 mt-1"'));
   // The base sets the radius; the variant follows the base, so it may override it.

@@ -33,8 +33,8 @@ export interface ClassPiece {
   variant?: VariantOption;
   /** Whether a new class can be written into this piece. */
   canAdd: boolean;
-  /** Drop the classes `keep` rejects. `add` takes the first dropped class's place, or joins the piece. */
-  rewrite(keep: (name: string) => boolean, add?: string): void;
+  /** Drop the classes `keep` rejects, or replace via `map`. `add` takes the first dropped class's place, or joins the piece. */
+  rewrite(keep: (name: string) => boolean, add?: string, map?: (name: string) => string[] | null): void;
 }
 
 export interface VariantOption { group: string; option: string }
@@ -51,7 +51,12 @@ const source = (node: t.Node): string => {
 };
 
 /** Rewrite whitespace-separated classes in place, keeping the surrounding whitespace. */
-function rewriteText(text: string, keep: (name: string, index: number) => boolean, add?: string): { text: string; placed: boolean } {
+function rewriteText(
+  text: string,
+  keep: (name: string, index: number) => boolean,
+  add?: string,
+  map?: (name: string, index: number) => string[] | null,
+): { text: string; placed: boolean } {
   const parts = text.split(/(\s+)/);
   const out: string[] = [];
   let placed = !add, index = 0;
@@ -63,7 +68,14 @@ function rewriteText(text: string, keep: (name: string, index: number) => boolea
       return;
     }
     if (!part) return;
-    if (keep(part, index++)) out.push(part);
+    const tokenIndex = index++;
+    const mapped = map ? map(part, tokenIndex) : null;
+    if (mapped !== null) {
+      if (mapped.length > 0) out.push(mapped.join(' '));
+      else if (!placed) { out.push(add!); placed = true; }
+      return;
+    }
+    if (keep(part, tokenIndex)) out.push(part);
     else if (!placed) { out.push(add!); placed = true; }
   });
   if (!/\s$/.test(text) && lastIsSpace()) out.pop();
@@ -91,8 +103,8 @@ interface Origin { condition?: string; shared: boolean; lockedBy?: string; varia
 function literalPiece(node: t.StringLiteral, origin: Origin, list?: any[]): ClassPiece {
   return {
     tokens: tokensOf(node.value, false, false), ...origin, canAdd: true,
-    rewrite(keep, add) {
-      let { text, placed } = rewriteText(node.value, keep, add);
+    rewrite(keep, add, map) {
+      let { text, placed } = rewriteText(node.value, keep, add, map);
       if (!placed) text = text.trim() ? text.replace(/(\s*)$/, ` ${add}$1`) : add!;
       if (text === node.value) return;
       // An emptied argument of a helper call or array has no effect; remove it.
@@ -106,7 +118,18 @@ function identifierKeyPiece(prop: t.ObjectProperty, origin: Origin, list: any[])
   const keyName = (prop.key as t.Identifier).name;
   return {
     tokens: tokensOf(keyName, false, false), ...origin, canAdd: false,
-    rewrite(keep, add) {
+    rewrite(keep, add, map) {
+      const mapped = map ? map(keyName) : null;
+      if (mapped !== null) {
+        const replacement = mapped.length ? [...mapped, ...(add ? [add] : [])].join(' ') : add;
+        if (replacement) {
+          prop.shorthand = false;
+          prop.key = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(replacement) ? t.identifier(replacement) : t.stringLiteral(replacement);
+        } else if (list.includes(prop)) {
+          list.splice(list.indexOf(prop), 1);
+        }
+        return;
+      }
       if (keep(keyName)) return;
       if (add) {
         prop.shorthand = false;
@@ -124,10 +147,19 @@ function quasiPiece(template: t.TemplateLiteral, index: number, origin: Origin):
   const text = () => quasi.value.cooked ?? quasi.value.raw;
   return {
     tokens: tokensOf(text(), !first, !last), ...origin, canAdd: first,
-    rewrite(keep, add) {
+    rewrite(keep, add, map) {
       const tokens = tokensOf(text(), !first, !last);
-      let { text: next, placed } = rewriteText(text(), (name, i) => tokens[i].partial || keep(name), add);
-      if (!placed) next = add + (next === '' ? (last ? '' : ' ') : /^\s/.test(next) ? '' : ' ') + next;
+      let { text: next, placed } = rewriteText(
+        text(),
+        (name, i) => tokens[i].partial || keep(name),
+        add,
+        map ? (name, i) => (tokens[i].partial ? null : map(name)) : undefined,
+      );
+      if (!placed) {
+        next = first
+          ? add + (next === '' ? (last ? '' : ' ') : /^\s/.test(next) ? '' : ' ') + next
+          : (next.trim() ? next.replace(/(\s*)$/, ` ${add}$1`) : ` ${add}${last ? '' : ' '}`);
+      }
       if (next === text()) return;
       quasi.value = { cooked: next, raw: next.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${') };
     },

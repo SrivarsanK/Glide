@@ -385,22 +385,45 @@ function getNewClass(property: string, value: any, theme: TailwindTheme = DEFAUL
   return `${prefix}[${arbitraryValue}]`;
 }
 
+const SHORTHAND_VALUE_FALLBACKS: Record<string, readonly string[]> = {
+  paddingTop: ['py-', 'p-'], paddingBottom: ['py-', 'p-'],
+  paddingLeft: ['px-', 'p-'], paddingRight: ['px-', 'p-'],
+  paddingInline: ['p-'], paddingBlock: ['p-'],
+  marginTop: ['my-', 'm-'], marginBottom: ['my-', 'm-'],
+  marginLeft: ['mx-', 'm-'], marginRight: ['mx-', 'm-'],
+  width: ['size-'], height: ['size-'],
+  rowGap: ['gap-'],
+};
+
+function extractClassPx(c: string, prefix: string | undefined, theme: TailwindTheme): number | null {
+  const parts = splitClassVariants(c);
+  const name = parts[parts.length - 1].replace(/^!|!$/g, '');
+  const jitMatch = name.match(/-\[(-?\d*\.?\d+)(?:px)?\]$/);
+  if (jitMatch) {
+    const raw = Number(jitMatch[1]);
+    return name.startsWith('-') && !jitMatch[1].startsWith('-') ? -raw : raw;
+  }
+  const token = prefix ? classToken(c, prefix) : null;
+  const px = token === null ? null : spacingTokenPx(token, theme);
+  if (px !== null) return name.startsWith('-') ? -px : px;
+  return null;
+}
+
 function getExistingValue(existingClasses: string, property: string, theme: TailwindTheme = DEFAULT_THEME): number {
   const classes = existingClasses.split(/\s+/).filter(Boolean);
   for (const c of classes) {
     if (matchesProperty(c, property, theme)) {
-      const parts = splitClassVariants(c);
-      const name = parts[parts.length - 1].replace(/^!|!$/g, '');
-
-      const jitMatch = name.match(/-\[(-?\d*\.?\d+)(?:px)?\]$/);
-      if (jitMatch) {
-        return Number(jitMatch[1]);
-      }
-
-      const prefix = SPACING_PREFIXES[property];
-      const token = prefix ? classToken(c, prefix) : null;
-      const px = token === null ? null : spacingTokenPx(token, theme);
-      if (px !== null) return name.startsWith('-') ? -px : px;
+      const px = extractClassPx(c, SPACING_PREFIXES[property], theme);
+      if (px !== null) return px;
+    }
+  }
+  for (const fallback of SHORTHAND_VALUE_FALLBACKS[property] ?? []) {
+    for (const c of classes) {
+      const bare = splitClassVariants(c).pop()!.replace(/^!|!$/g, '').replace(/^-/, '');
+      if (!bare.startsWith(fallback)) continue;
+      if (fallback === 'gap-' && (bare.startsWith('gap-x-') || bare.startsWith('gap-y-'))) continue;
+      const px = extractClassPx(c, fallback, theme);
+      if (px !== null) return px;
     }
   }
   return 0;
@@ -424,7 +447,12 @@ export function updateClassString(
   const classes = existingClasses.split(/\s+/).filter(Boolean);
   const plan = planClassEdit(classes, property, value, breakpoint, pseudoState, theme, preferred);
   if (!plan) return existingClasses;
-  return [...classes.filter(c => !plan.replaces(c)), plan.added].filter(Boolean).join(' ');
+  const next = classes.flatMap(c => {
+    const mapped = plan.decompose(c);
+    if (mapped !== null) return mapped;
+    return plan.replaces(c) || plan.subsumes(c) ? [] : [c];
+  });
+  return [...next, plan.added].filter(Boolean).join(' ');
 }
 
 const SIDES: Record<string, string> = {
@@ -445,10 +473,167 @@ function overlappingProperties(property: string): string[] {
 const ALSO_SETS: Record<string, RegExp> = {
   width: /^size-/, height: /^size-/,
   gap: /^gap-[xy]-/, rowGap: /^gap-(?!x-)/,
-  margin: /^m[xy]-/, marginTop: /^my-/, marginBottom: /^my-/, marginLeft: /^mx-/, marginRight: /^mx-/,
+  padding: /^p[se]-/, paddingInline: /^p[se]-/,
+  paddingLeft: /^p[se]-/, paddingRight: /^p[se]-/,
+  margin: /^m[xyse]-/, marginTop: /^my-/, marginBottom: /^my-/,
+  marginLeft: /^m[xse]-/, marginRight: /^m[xse]-/,
   // An outside stroke is outline with no offset, so an offset class is part of the same edit.
   outline: /^outline-offset-/,
 };
+
+/** Whether editing `property` wholly overrides a more specific class `c` in the same scope. */
+function subsumesProperty(c: string, property: string): boolean {
+  const unsigned = splitClassVariants(c).pop()!.replace(/^!|!$/g, '').replace(/^-/, '');
+  switch (property) {
+    case 'padding': return /^p[xytrblse]-/.test(unsigned);
+    case 'paddingInline': return /^p[rlse]-/.test(unsigned);
+    case 'paddingBlock': return /^p[tb]-/.test(unsigned);
+    case 'margin': return /^m[xytrblse]-/.test(unsigned);
+    case 'gap': return /^gap-[xy]-/.test(unsigned);
+    default: return false;
+  }
+}
+
+/** Split an encompassing shorthand `c` into untouched sibling utilities when editing `property`. */
+function decomposeShorthand(c: string, property: string, inScopeClasses: string[], theme: TailwindTheme): string[] | null {
+  const parts = splitClassVariants(c);
+  const rawLeaf = parts[parts.length - 1];
+  const variantPrefix = parts.length > 1 ? parts.slice(0, -1).join(':') + ':' : '';
+  const leadBang = rawLeaf.startsWith('!') ? '!' : '';
+  const trailBang = !leadBang && rawLeaf.endsWith('!') ? '!' : '';
+  const bareLeaf = rawLeaf.replace(/^!|!$/g, '');
+  const sign = bareLeaf.startsWith('-') ? '-' : '';
+  const unsigned = sign ? bareLeaf.slice(1) : bareLeaf;
+  const emit = (prefix: string, val: string) => `${variantPrefix}${leadBang}${sign}${prefix}${val}${trailBang}`;
+  const hasExplicit = (prop: string) => inScopeClasses.some(other => other !== c && matchesProperty(other, prop, theme));
+  const hasBarePrefix = (prefix: string) => inScopeClasses.some(other =>
+    other !== c && splitClassVariants(other).pop()!.replace(/^!|!$/g, '').replace(/^-/, '').startsWith(prefix));
+
+  const preserveAxis = (axisProp: string, sideAProp: string, sideAPrefix: string, sideBProp: string, sideBPrefix: string, axisPrefix: string, val: string): string[] => {
+    if (hasExplicit(axisProp)) return [];
+    const hasA = hasExplicit(sideAProp);
+    const hasB = hasExplicit(sideBProp);
+    if (!hasA && !hasB) return [emit(axisPrefix, val)];
+    if (!hasA) return [emit(sideAPrefix, val)];
+    if (!hasB) return [emit(sideBPrefix, val)];
+    return [];
+  };
+
+  if (!sign && unsigned.startsWith('size-')) {
+    const val = unsigned.slice(5);
+    if (!val) return null;
+    if (property === 'width') return hasExplicit('height') ? [] : [emit('h-', val)];
+    if (property === 'height') return hasExplicit('width') ? [] : [emit('w-', val)];
+    return null;
+  }
+
+  if (!sign && unsigned.startsWith('p-')) {
+    const val = unsigned.slice(2);
+    if (!val) return null;
+    switch (property) {
+      case 'paddingInline':
+        return preserveAxis('paddingBlock', 'paddingTop', 'pt-', 'paddingBottom', 'pb-', 'py-', val);
+      case 'paddingBlock':
+        return preserveAxis('paddingInline', 'paddingLeft', 'pl-', 'paddingRight', 'pr-', 'px-', val);
+      case 'paddingTop':
+      case 'paddingBottom': {
+        const inline = preserveAxis('paddingInline', 'paddingLeft', 'pl-', 'paddingRight', 'pr-', 'px-', val);
+        const opp = property === 'paddingTop' ? 'paddingBottom' : 'paddingTop';
+        const oppPrefix = property === 'paddingTop' ? 'pb-' : 'pt-';
+        if (!hasExplicit('paddingBlock') && !hasExplicit(opp)) inline.push(emit(oppPrefix, val));
+        return inline;
+      }
+      case 'paddingLeft':
+      case 'paddingRight': {
+        const block = preserveAxis('paddingBlock', 'paddingTop', 'pt-', 'paddingBottom', 'pb-', 'py-', val);
+        const opp = property === 'paddingLeft' ? 'paddingRight' : 'paddingLeft';
+        const oppPrefix = property === 'paddingLeft' ? 'pr-' : 'pl-';
+        if (!hasExplicit('paddingInline') && !hasExplicit(opp)) block.push(emit(oppPrefix, val));
+        return block;
+      }
+      default:
+        return null;
+    }
+  }
+
+  if (!sign && unsigned.startsWith('px-')) {
+    const val = unsigned.slice(3);
+    if (!val) return null;
+    if (property === 'paddingLeft') return hasExplicit('paddingRight') ? [] : [emit('pr-', val)];
+    if (property === 'paddingRight') return hasExplicit('paddingLeft') ? [] : [emit('pl-', val)];
+    return null;
+  }
+
+  if (!sign && unsigned.startsWith('py-')) {
+    const val = unsigned.slice(3);
+    if (!val) return null;
+    if (property === 'paddingTop') return hasExplicit('paddingBottom') ? [] : [emit('pb-', val)];
+    if (property === 'paddingBottom') return hasExplicit('paddingTop') ? [] : [emit('pt-', val)];
+    return null;
+  }
+
+  if (unsigned.startsWith('m-')) {
+    const val = unsigned.slice(2);
+    if (!val) return null;
+    const marginInline = (): string[] => {
+      if (hasBarePrefix('mx-')) return [];
+      const hasL = hasExplicit('marginLeft');
+      const hasR = hasExplicit('marginRight');
+      if (!hasL && !hasR) return [emit('mx-', val)];
+      if (!hasL) return [emit('ml-', val)];
+      if (!hasR) return [emit('mr-', val)];
+      return [];
+    };
+    const marginBlock = (): string[] => {
+      if (hasBarePrefix('my-')) return [];
+      const hasT = hasExplicit('marginTop');
+      const hasB = hasExplicit('marginBottom');
+      if (!hasT && !hasB) return [emit('my-', val)];
+      if (!hasT) return [emit('mt-', val)];
+      if (!hasB) return [emit('mb-', val)];
+      return [];
+    };
+    if (property === 'marginTop' || property === 'marginBottom') {
+      const out = marginInline();
+      const opp = property === 'marginTop' ? 'marginBottom' : 'marginTop';
+      const oppPrefix = property === 'marginTop' ? 'mb-' : 'mt-';
+      if (!hasBarePrefix('my-') && !hasExplicit(opp)) out.push(emit(oppPrefix, val));
+      return out;
+    }
+    if (property === 'marginLeft' || property === 'marginRight') {
+      const out = marginBlock();
+      const opp = property === 'marginLeft' ? 'marginRight' : 'marginLeft';
+      const oppPrefix = property === 'marginLeft' ? 'mr-' : 'ml-';
+      if (!hasBarePrefix('mx-') && !hasExplicit(opp)) out.push(emit(oppPrefix, val));
+      return out;
+    }
+    return null;
+  }
+
+  if (unsigned.startsWith('mx-')) {
+    const val = unsigned.slice(3);
+    if (!val) return null;
+    if (property === 'marginLeft') return hasExplicit('marginRight') ? [] : [emit('mr-', val)];
+    if (property === 'marginRight') return hasExplicit('marginLeft') ? [] : [emit('ml-', val)];
+    return null;
+  }
+
+  if (unsigned.startsWith('my-')) {
+    const val = unsigned.slice(3);
+    if (!val) return null;
+    if (property === 'marginTop') return hasExplicit('marginBottom') ? [] : [emit('mb-', val)];
+    if (property === 'marginBottom') return hasExplicit('marginTop') ? [] : [emit('mt-', val)];
+    return null;
+  }
+
+  if (!sign && unsigned.startsWith('gap-') && !unsigned.startsWith('gap-x-') && !unsigned.startsWith('gap-y-')) {
+    const val = unsigned.slice(4);
+    if (!val || property !== 'rowGap') return null;
+    return hasBarePrefix('gap-x-') ? [] : [emit('gap-x-', val)];
+  }
+
+  return null;
+}
 
 const NOT_COLOR: Record<string, RegExp> = {
   backgroundColor: /^bg-(\[(url|image|length|size|position)|(no-)?repeat|cover|contain|auto|fixed|local|scroll|center|top|bottom|left|right|clip-|origin-|blend-|gradient-|linear-|radial-|conic-|none$)/,
@@ -471,6 +656,10 @@ interface ClassEditPlan {
   added: string;
   /** The class sets the edited property in the edited scope, so the edit replaces it. */
   replaces(c: string): boolean;
+  /** A more specific utility in scope that the edited shorthand overrides. */
+  subsumes(c: string): boolean;
+  /** Split an encompassing shorthand into untouched sibling utilities; null when not decomposed. */
+  decompose(c: string): string[] | null;
   /** The class sets any part of the edited property in the edited scope. */
   overlaps(c: string): boolean;
   /** A class starting with this static text (`bg-` in `bg-${tone}`) may set part of the edited property. */
@@ -534,12 +723,15 @@ function planClassEdit(classes: string[], property: string, value: any, breakpoi
   const relatedPrefixes = related.flatMap(p => SPACING_PREFIXES[p] || COLOR_PREFIXES[p] || OTHER_PREFIXES[p]
     || (p === 'fontSize' ? 'text-' : []));
   const alsoSets = (c: string) => !!ALSO_SETS[property]?.test(bare(c).replace(/^-/, ''));
+  const inScopeClasses = classes.filter(inScope);
   return {
     added: newClass
       ? newClass.split(' ').filter(Boolean).map(token => [...variants, token].join(':')).join(' ')
         + (upgrade ? ' ' + [...variants, hiding([newClass])].join(':') : '')
       : '',
     replaces: c => replaces(c) || (upgrade && hidden.includes(c)),
+    subsumes: c => inScope(c) && subsumesProperty(c, property),
+    decompose: c => (inScope(c) ? decomposeShorthand(c, property, inScopeClasses, theme) : null),
     // Showing cannot undo a `hidden` that a condition adds, so that case is refused.
     overlaps: c => inScope(c) && ((toggle && valStr === '' && bare(c) === 'hidden')
       || related.some(p => matchesProperty(c, p, theme)) || alsoSets(c) || mayBeColor(c, property, theme)),
@@ -613,7 +805,9 @@ function mutateClassExpression(expression: t.Expression, property: string, value
       }
     }
   }
-  const holders = always.filter(piece => piece.tokens.some(token => !token.partial && plan.replaces(token.name)));
+  const modifies = (piece: ClassPiece, name: string) =>
+    plan.replaces(name) || (!piece.shared && (plan.subsumes(name) || plan.decompose(name) !== null));
+  const holders = always.filter(piece => piece.tokens.some(token => !token.partial && modifies(piece, token.name)));
   const locked = holders.find(piece => piece.lockedBy);
   if (locked) {
     throw new Error(`UNSUPPORTED_OPERATION: The ${label} comes from \`${locked.lockedBy}\`, which other code also uses. Edit it in source.`);
@@ -636,7 +830,11 @@ function mutateClassExpression(expression: t.Expression, property: string, value
   const later = !!plan.added && !target && always.flatMap(piece => piece.tokens)
     .find(token => !token.partial && plan.overlaps(token.name) && !plan.replaces(token.name));
   if (later) throw new Error(`UNSUPPORTED_OPERATION: The ${label} is also set by \`${later.name}\`, which would override the new class.`);
-  for (const piece of always) piece.rewrite(c => !plan.replaces(c), piece === target && plan.added ? plan.added : undefined);
+  for (const piece of always) {
+    const add = piece === target && plan.added ? plan.added : undefined;
+    if (piece.shared) piece.rewrite(c => !plan.replaces(c), add);
+    else piece.rewrite(c => !plan.replaces(c) && !plan.subsumes(c), add, c => plan.decompose(c));
+  }
   if (!target && plan.added) prepend!(plan.added);
 }
 
@@ -665,10 +863,14 @@ function mutateVariant(pieces: ClassPiece[], property: string, value: any, break
       }
     }
   }
-  const target = own.find(piece => piece.tokens.some(token => !token.partial && plan.replaces(token.name)))
+  const target = own.find(piece => piece.tokens.some(token => !token.partial
+    && (plan.replaces(token.name) || plan.subsumes(token.name) || plan.decompose(token.name) !== null)))
     ?? own.find(piece => piece.canAdd);
   if (!target && plan.added) throw new Error(`UNSUPPORTED_OPERATION: The \`${variant.group}\` variant has no class string to add to.`);
-  for (const piece of own) piece.rewrite(c => !plan.replaces(c), piece === target && plan.added ? plan.added : undefined);
+  for (const piece of own) {
+    piece.rewrite(c => !plan.replaces(c) && !plan.subsumes(c), piece === target && plan.added ? plan.added : undefined,
+      c => plan.decompose(c));
+  }
 }
 
 /** With `scope`, className may be a cn/clsx/template/cva expression; without it, only a string. */
