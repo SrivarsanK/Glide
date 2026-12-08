@@ -11,10 +11,10 @@ This document describes how Glide connects the canvas to the source files.
 | Vite plugin | Stamps elements with `data-gl-source`, injects the bridge, serves the editor at `/__glide/` | `packages/vite-plugin` |
 | Bridge | Script in the app page. Freezes settled artboards in Design mode, reports selection, geometry and styles, and resolves React owner stacks when unstamped | `packages/core`, `packages/vite-plugin`, `packages/server` |
 | Editor | The canvas UI (artboards, Live Preview panel, Layers, Assets board, Design/Code tabs), served as one HTML page | `packages/overlay/src/editor-html.ts` |
-| Server | Authenticated WebSocket hub, file watcher, atomic transactions, multi-file undo history, asset preview/upload, and 18-tool MCP server | `packages/server` |
-| Writers | Source edits for JSX/TSX, templates (Vue, Svelte, Astro, HTML), theme tokens, and CSS keyframe animations | `packages/ast-writer`, `packages/adapters/*`, `packages/core` |
+| Server | Authenticated HTTP + WebSocket hub, file watcher, atomic transactions, multi-file undo history, asset preview/upload, and 18-tool MCP server | `packages/server` |
+| Writers | Source edits for JSX/TSX, templates (Vue, Svelte, Astro, HTML via `template-mutations.ts` / `template-structure.ts`), theme tokens, and CSS keyframe animations | `packages/ast-writer`, `packages/adapters/*`, `packages/server`, `packages/core` |
 
-Element identity is the stamp: `file:line:col`. JSX elements also carry a short content hash (`STALE_NODE`). In Next.js dev servers without the Vite plugin, React owner stacks are mapped through dev source maps and verified against the opening tag before writing (`UNMAPPED_SOURCE`).
+Element identity on the DOM is the stamp: `file:line:col` (without a hash). JSX component-tree IDs, remapped source references, and server owner proofs also carry a short content hash (`STALE_NODE`). In Next.js dev servers without the Vite plugin, React owner stacks are mapped through dev source maps and verified against the opening tag before writing (`UNMAPPED_SOURCE`).
 
 ---
 
@@ -24,7 +24,7 @@ Element identity is the stamp: `file:line:col`. JSX elements also carry a short 
 User changes a property on the canvas (or an agent calls an MCP tool)
             │
             ▼
-Editor sends one `batch-edit` with the file digest (one at a time)
+Editor sends `batch-edit` (or direct `theme` / `clipboard-paste` / `insert-asset` / `apply-animation`) with file digest
             │
             ▼
 Server checks the session, the path, the digest, and the node hash
@@ -53,7 +53,8 @@ File saved in the IDE (or by an agent)
 File watcher in ws-server.ts (Glide's own writes are ignored by digest)
             │
             ▼
-For JSX/TSX: `scene_update` and `tree` are broadcast with a new generation
+For `.tsx`/`.jsx`/`.ts`/`.js`: `scene_update` and `tree` are broadcast with a new generation
+For `.css` / `tailwind.config.*`: `theme` is broadcast with refreshed tokens
             │
             ▼
 Editor requests fresh geometry from the active artboard (no full reload)
@@ -70,46 +71,63 @@ Editor requests fresh geometry from the active artboard (no full reload)
 - **Atomic write.** Each file is written to a temp file, checked again, then renamed. A failure restores the files already written (including multi-file edits such as CSS keyframe animations).
 - **Path safety.** Files must be in the project, not in `.git` or `node_modules`, and not a symlink escape or a hard link.
 
-Common error codes: `STALE_DIGEST`, `STALE_NODE`, `UNMAPPED_SOURCE`, `NODE_NOT_FOUND`, `INVALID_TARGET`, `INVALID_OPERATION`, `UNSUPPORTED_OPERATION`, `INVALID_PATH`.
+Error codes thrown across `packages/`:
+- **Conflict / state:** `STALE_DIGEST`, `STALE_NODE`, `UNMAPPED_SOURCE`, `NODE_NOT_FOUND`, `TRANSACTION_CONFLICT`, `HISTORY_CONFLICT`, `RECOVERY_CONFLICT`, `NOTHING_TO_UNDO`, `NOTHING_TO_REDO`, `GIT_NOT_FOUND`, `GIT_CONFLICT`.
+- **Validation / scope:** `INVALID_TARGET`, `INVALID_OPERATION`, `INVALID_TRANSACTION`, `INVALID_PROP`, `INVALID_LAYOUT`, `INVALID_SCOPE`, `INVALID_OUTPUT`, `INVALID_ASSET`, `INVALID_MESSAGE`, `INVALID_HISTORY`, `INVALID_PATH`, `UNSUPPORTED_OPERATION`, `UNSUPPORTED_LAYOUT`, `UNSUPPORTED_SCOPE`, `UNSUPPORTED_ADAPTER`.
+- **Auth / session:** `UNAUTHORIZED`, `NO_EDITOR`.
 
 ---
 
 ## 5. Component Definition Resolution (`packages/core/src/resolve.ts`)
 
 For an element that is a component instance (e.g. `<HeroCard />`), `resolveComponentDefinition`:
-1. Parses the caller file.
-2. Finds the import for the component name.
-3. Resolves the path with project aliases and extension rules.
-4. Finds the declaration position in the target file.
+1. Checks local top-level definitions in the caller file first.
+2. Checks imports in the caller file (resolving relative paths, `@/` and `~/` aliases, `src/`, and ESM `.js`/`.jsx` → `.ts`/`.tsx` extensions) and locates the declaration in the target file.
+3. Falls back to looking up the component in `glide-components.json`.
 
 The editor can then open that file in VS Code or Cursor.
 
 ---
 
-## 6. WebSocket Protocol Reference
+## 6. HTTP Endpoints (`packages/server/src/ws-server.ts`)
+
+| Endpoint | Role |
+|:---|:---|
+| `/` & `/index.html` (standalone) or `/__glide`, `/__glide/`, `/__glide/index.html` (hosted) | Serves the editor shell; 302-redirects `localhost` → `127.0.0.1`/`[::1]` when loopback origin isolation is active |
+| `/__glide/ws` (hosted) or `/` (standalone) | WebSocket upgrade endpoint |
+| `POST /__glide/mcp` | Bearer-authenticated JSON-RPC MCP endpoint (rejects any `Origin` header with `403`); token written to `node_modules/.cache/glide/mcp.json` (blocked from Vite static serving) |
+| `POST /__glide/upload-asset` | `x-glide-token`-authenticated media upload into `public/assets/` |
+| `GET`/`HEAD /__glide/project-asset?path=...` | Project asset preview with sandbox CSP for SVGs |
+| `/__glide_assets__/*` | Vendored `lucide.js` and Inter `.woff2` fonts (`packages/server/src/editor-assets.ts`) |
+| `/__glide_proxy__/*` | Standalone reverse proxy with bridge injection and HMR WebSocket upgrade forwarding |
+
+---
+
+## 7. WebSocket Protocol Reference
 
 The first message must be `hello` with the session token from the editor page. Other connections are closed.
 
 | Message | Direction | Description |
 |:---|:---|:---|
-| `hello` `{ token }` | Client → Server | Session handshake; reply is `authenticated` |
+| `hello` `{ token }` | Client → Server | Session handshake; reply is `authenticated` (includes initial `theme`) |
 | `batch-edit` `{ batchId, edits[] }` | Client → Server | One transaction. Each edit: `{ file, line, column, hash?, expectedDigest, change }` |
 | `edit`, `insert`, `reorder`, `reparent`, `group`, `ungroup`, `arrange` | Client → Server | Single operations; handled as a transaction |
-| `status` | Server → Client | Result: `success`, `error`, `changedFiles`, `selectionRemaps`, `deletedSourceIds` |
+| `status` | Server → Client | Result: `success`, `error`, `transactionId`, `action`, `changedFiles`, `selectionRemaps`, `deletedSourceIds`, `createdSourceIds`, `operationResults`, `count` |
 | `get-tree` `{ file }` | Client → Server | Reply `tree` with the layer tree, `digest` and `generation` |
-| `scene_update` `{ file, elements, generation }` | Server → Client | A JSX file changed outside the editor |
-| `list-routes` | Client → Server | Discover app routes for Pages & route artboards |
-| `resolve-source` | Client → Server | Resolve and verify a React owner-stack position via dev source maps |
-| `get-element-source` | Client → Server | Read highlighted source span for the read-only Code panel |
-| `theme` | Client → Server | Read or update Tailwind v3/v4 `@theme` and CSS variable tokens |
-| `list-assets` / `insert-asset` | Client → Server | Scan project assets (`public/`, `static/`, `src/assets/`) and insert/replace `<img>` |
-| `inspect-animation` / `apply-animation` | Client → Server | Inspect or write enter/in-view/loop CSS keyframe animations (atomic multi-file) |
-| `clipboard-paste` | Client → Server | Paste JSX, images, SVG, sanitized HTML, or plain text into JSX source |
+| `scene_update` `{ file, elements, generation }` | Server → Client | A JSX/TS/JS file changed outside the editor |
+| `list-routes` / `routes` | Both | Discover app routes for Pages & route artboards |
+| `resolve-source` / `source-resolved` | Both | Resolve and verify a React owner-stack position via dev source maps |
+| `get-element-source` / `element-source` | Both | Read raw source span (`code`, optional `fullCode`, `language`, `span`) for the read-only Code panel (syntax-highlighted client-side) |
+| `theme` | Both | Client → Server updates/creates a color or font token (`kind`, `name`, `value`, `mode?`); Server → Client broadcasts refreshed theme tokens |
+| `list-assets` / `assets` & `insert-asset` | Both | Scan project assets (`public/`, `static/`, `src/assets/`) and insert a new `<img />` in JSX (replacing `src` on an existing `<img>` uses an `attribute` edit) |
+| `inspect-animation` / `element-animation` & `apply-animation` | Both | Inspect or write enter/in-view/loop CSS keyframe animations (atomic multi-file) |
+| `clipboard-paste` | Client → Server | Paste `svg`, `html`, `text`, or `image-url` (after `/__glide/upload-asset`) into JSX source; internal JSX copy/paste uses `edit` with `change.type = 'paste'` |
 | `inspect-props` / `source-props` | Both | Literal props of a JSX element |
 | `inspect-scopes` / `edit-scopes` | Both | Whether `className` is forwarded; active `cva` variants |
 | `resolve_component` / `resolved_component` | Both | Find a component definition |
 | `open_component` / `open_component_status` | Both | Open a file in the code editor |
-| `agent-query-result` | Client → Server | Reply to live MCP queries (`get_selection`, `capture_screenshot`, `inspect_element`, `get_requests`, `resolve_request`) |
-| `undo`, `redo`, `JUMP_TO_HISTORY`, `GET_HISTORY` | Client → Server | History; reply `HISTORY_UPDATE` |
+| `agent-query` / `agent-query-result` | Both | Server → Client live MCP canvas queries (`get_selection`, `capture_screenshot`, `inspect_element`, `get_requests`, `resolve_request`) and Client → Server replies |
+| `agent-activity` | Server → Client | Live MCP tool-call presence broadcast shown in `#agent-badge` |
+| `undo`, `redo` (also `UNDO`, `REDO`), `JUMP_TO_HISTORY`, `GET_HISTORY` | Client → Server | History; replies with `HISTORY_UPDATE` (and `status` on undo/redo) |
 | `git-branch-create`, `git-branch-finalize`, `git-branch-publish` | Client → Server | Git sandbox, commit, push, and PR publish; reply `git-status` |
-| `set-target-port` | Client → Server | Point standalone proxy server at a different local dev server port |
+| `set-target-port` / `target-port` | Both | Point standalone proxy server at a different local dev server port |

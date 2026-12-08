@@ -25,7 +25,7 @@ that Glide and the user can keep working with, and (3) explain Glide's behavior 
 If your tool list has Glide's MCP tools (`get_selection`, `get_source`, `update_styles`, …), use them: `get_selection`
 tells you what the user is pointing at on the canvas, and the edit tools write through Glide, so the change keeps the
 project's style format and joins the user's undo history. Set them up with `npx @srivarsank/glide mcp install --agent claude` (also `cursor`, `vscode`, `all`)
-or run `npx -y @srivarsank/glide mcp` as a stdio server. Call `get_guide` once for the conventions, and build new sections with `insert_markup`. After a visual edit, call `capture_screenshot` on the element and check the picture before you describe it. In Design mode, every artboard holds still once it settles: entrance animations show their end state, and loops, repeating timers and media are paused, so the screenshot shows the resting design, not a frame of motion. Running animations, scroll parallax and interactions play in the separate Live Preview panel or its pop-out window. Artboard positions, settings, and Layers panel lock/hide flags are workspace state kept in editor `localStorage` and never written to source. `inspect_element` gives its tag, classes, box, computed styles and child count. For anything the tools don't cover, edit the files.
+or run `npx -y @srivarsank/glide mcp` as a stdio server. Call `get_guide` once for the conventions, and build new JSX sections with `insert_markup` (`insert_markup`, `duplicate_element`, and `extract_component` are JSX-only; on Vue/Svelte/Astro/HTML templates `get_source` returns a 20-line excerpt). After a visual edit, call `capture_screenshot` on the element and check the picture before you describe it. In Design mode, every artboard holds still once it settles: entrance animations show their end state, and loops, repeating timers and media are paused, so the screenshot shows the resting design, not a frame of motion. Running animations, scroll parallax and interactions play in the separate Live Preview panel or its pop-out window. Artboard positions, settings, and Layers panel lock/hide flags (plus global Live Preview panel width and writeback mode) are workspace state kept in editor `localStorage` and never written to source. `inspect_element` gives its tag, classes, box, computed styles and child count. For anything the tools don't cover, edit the files.
 
 When the user says "do my Glide requests", call `get_requests`, make each change, then call `resolve_request` with its id and a one-line note on what you did. A `detached` request's element is gone: ask the user before you guess.
 
@@ -60,21 +60,27 @@ made; an edit to the base padding must not remove `md:p-8`. Keep arbitrary value
 **Keep static things static.** Glide can only save an edit when it can point at one literal in the
 source. If you turn `class="p-4"` into a computed value, the user can no longer edit that element
 on the canvas. Use a dynamic class only where the behavior needs it. The same goes for attributes:
-the editor adds and edits `href`, `target`, `id`, `type`, `alt`, `src`, `popover` and `aria-*` on
-HTML elements only while they are plain string literals. Interactions made in the editor are plain
-links (`<a href="/page">`, `href="https://…"` with `target="_blank"`, or `href="#id"` to scroll), and
-the Interactions panel reads them back from that markup, so keep them as literal links. A dissolving
-page link also needs `@view-transition { navigation: auto; }` once in the main stylesheet. None adds
-`data-transition="none"` on that link. The skip runs in the editor preview; a published page still
-cross-fades the link, because it does not load Glide's bridge. A matched element uses the same
-`view-transition-name` on both pages (`[view-transition-name:hero]`, or an inline style). Each name
-is unique on its page. A name starts with a letter, then letters, digits and hyphens. `none`, `default`, `initial`, `inherit`, `unset`, `revert` and `revert-layer` are not names.
+the editor adds and edits allowlisted HTML attributes (`href`, `target`, `rel`, `id`, `type`,
+`title`, `alt`, `src`, `name`, `placeholder`, `disabled`, `popover`, `popoverTarget`,
+`popoverTargetAction`, `role`, `data-transition`, `data-sides`, `data-inner`, `d`, and `aria-*`)
+on HTML elements while they are static string literals or bare boolean attributes (`disabled`,
+`popover`). Interactions made in the editor are either plain links (`<a href="/page">`,
+`href="https://…"` with `target="_blank"` — which automatically adds `rel="noopener noreferrer"` —
+or `href="#id"` to scroll) or native Popover buttons (`<button type="button" popoverTarget="id">` /
+`popoverTargetAction="hide"`), and the Interactions panel reads them back from that markup, so keep
+them static. A dissolving page link also needs `@view-transition { navigation: auto; }` once in the
+main stylesheet. None adds `data-transition="none"` on that link. The skip runs in the editor
+preview; a published page still cross-fades the link, because it does not load Glide's bridge. A
+matched element uses the same `view-transition-name` on both pages (`[view-transition-name:hero]`,
+or an inline style). Each name is unique on its page. A name starts with a letter, then letters,
+digits and hyphens. `none`, `default`, `initial`, `inherit`, `unset`, `revert` and `revert-layer`
+are not names.
 
 **Leave the pasteboard alone.** A block like
 `{false && <div data-gl-workspace-id="..." data-gl-workspace-x="..." ...>}` is an element the user
 moved off the page to keep for later. It never renders. Do not delete it as dead code.
 
-**Keep CSS animations readable by the Animation panel.** Animations added in the editor are written as CSS keyframes (Tailwind v4 `@theme` `--animate-*` + `@keyframes`, Tailwind v3 `theme.extend.animation` + `keyframes`, or plain CSS `.glide-anim-*`) with `motion-safe:` / `prefers-reduced-motion: no-preference` and `@supports (animation-timeline: view())` for `in-view` triggers. Elements animated with JavaScript libraries (Framer Motion, GSAP, AOS, Svelte transitions, Vue `v-motion`) are detected and intentionally left read-only in the Animation panel. Effects (drop/inner shadows, layer/background blur, rotation, inside/outside strokes), inline `<svg>` shapes/pen paths, Asset board inserts, and system clipboard paste (JSX-only) all write plain source markup and classes through the same atomic writer.
+**Keep CSS animations readable by the Animation panel.** Animations added in the editor are written as CSS keyframes (Tailwind v4 `@theme` `--animate-*` + `@keyframes`, Tailwind v3 `theme.extend.animation` + `keyframes`, or plain CSS `.glide-anim-*`) with `motion-safe:` / `prefers-reduced-motion: no-preference` and `@supports (animation-timeline: view())` for `in-view` triggers. Elements animated with JavaScript libraries (Framer Motion, GSAP, AOS, React Spring `animated.*`, Svelte transitions, Vue `v-motion`) are detected and intentionally left read-only in the Animation panel. Effects (drop/inner shadows, layer/background blur, rotation, inside/outside strokes), inline `<svg>` shapes/pen paths, Asset board new-image inserts (JSX-only; templates only replace `src` on an existing `<img>`), and system clipboard paste (JSX-only) all write plain source markup and classes through the same atomic writer.
 
 **Expect a conflict after you write.** Each canvas edit carries a digest of the file. If you change
 a file after the user selected an element in it, their next save is refused with `STALE_DIGEST` and
@@ -82,11 +88,11 @@ nothing is written. This is the safety working. Tell the user to select the elem
 
 ## What Glide can save
 
-| File type | Class, inline style, text, attributes, change tag, drag and resize | Insert, delete, move, group |
+| File type | Class, inline style, text, attributes, change tag, drag and resize | Structural & JSX-only edits |
 |:---|:---|:---|
-| JSX / TSX | Yes | Yes |
-| Vue, Svelte, Astro | Yes | Insert, delete, move |
-| HTML | Yes, in projects with no UI framework | Insert, delete, move |
+| JSX / TSX | Yes | Full suite (insert, delete, move, group/ungroup, arrange, duplicate, paste, pasteboard, `extract_component`, `insert_markup`, `insert-asset`, `clipboard-paste`, prop edits) |
+| Vue, Svelte, Astro | Yes | Insert, delete, move only |
+| HTML | Yes, in projects with no UI framework | Insert, delete, move only |
 
 Glide refuses an edit that it cannot make exactly, and says why. This is intended: a wrong guess in
 source code is worse than a refusal. The common causes:
@@ -94,10 +100,10 @@ source code is worse than a refusal. The common causes:
 - The class or style is computed: `:class`, `class={...}`, `class:list`, a `{...spread}`.
 - The text has an expression (`{count}`, `{{ count }}`) or child elements.
 - A condition, or a `cva` definition that other code also uses, would override the new class.
-- A class, style, text or attribute edit targets a component (`<Card>`) in a Vue, Svelte or Astro template. Deleting or moving that component still works. A Vue or Svelte component cannot take an inserted child. An Astro component with a closing tag can.
-- The element has no closing tag, or it sits inside an Astro `{...}` expression. A void or self-closing tag can be deleted. A `textarea` or `title` cannot take a child. A move into or out of a `v-for`, `v-slot`, `{#each}`, `{#await}` or snippet is also refused. The text of the binding stays as written.
+- Targeting a component (`<Card>`) in a template: capitalized component tags are not stamped on canvas in Vue, Svelte, or Astro. Direct API/MCP edits to component attributes or tags are refused (`UNSUPPORTED_OPERATION` in Vue/Astro; `NODE_NOT_FOUND` in Svelte because `listSvelteElements` excludes components), and Astro also refuses class/style/text edits on components. Deleting or moving a component still works; Vue and Svelte components cannot take an inserted child, while an Astro component with a closing tag can.
+- The element has no closing tag, or it sits inside an Astro `{...}` expression. A void or self-closing tag can be deleted. A `textarea` or `title` cannot take a child. A move into or out of a `v-for`, `v-slot`, `slot-scope`, `{#each}`, `{#await}`, `let:`, or snippet is also refused. The text of the binding stays as written.
 - The element was added by a script at runtime, so it has no source position.
-- `UNMAPPED_SOURCE`: React's owner stack found the element, but the position is not that element's `<`, the tag is a component call site, or the source map has no matching copy of the file. Edit the component's own file, or select the element again.
+- `UNMAPPED_SOURCE`: React's owner stack found the element, but the position is not that element's `<`, the resolved source tag does not match the clicked tag, the tag is a component call site, or the source map has no matching copy of the file. Edit the component's own file, or select the element again.
 
 When the user reports a refusal, read the message, find the cause in the source, and offer the
 source edit that does what they wanted. The limits for each file type are in
@@ -112,7 +118,10 @@ source edit that does what they wanted. The limits for each file type are in
 | Selecting an element in Next.js does nothing | Glide was not pointed at the app's port, or the page is a production build | Start the app, then `npx @srivarsank/glide <port>`. Vue, Svelte and Astro still need the plugin |
 | "Could not reach dev server" on port 7777 | The `glide` command points at the wrong port | Type the app's address in the editor's URL field, or start with `npx @srivarsank/glide <port>` |
 | `STALE_DIGEST` or `STALE_NODE` | The file changed after selection | Select the element again |
-| `UNSUPPORTED_OPERATION` | See the list above | Edit in source |
+| `UNSUPPORTED_OPERATION`, `UNSUPPORTED_SCOPE`, `UNSUPPORTED_LAYOUT` | Dynamic binding, scope conflict, JSX-only op on template, or dragging a sticky element | Edit in source |
+| `INVALID_PROP`, `INVALID_TARGET`, `INVALID_OPERATION`, `INVALID_PATH` | Disallowed attribute/URL (e.g. `javascript:` or event handler), invalid target, or path outside project root | Fix arguments or edit in source |
+| `NO_EDITOR` or `UNAUTHORIZED` | No live editor tab open for MCP canvas queries, or missing/expired session/bearer token | Open the editor at the printed URL or restart Glide |
+| `TRANSACTION_CONFLICT` | Same `transactionId` reused with different operations | Generate a fresh transaction id |
 | Editor says "Disconnected" | Opened from a host that is not allowed | Use the address in the `[Glide] Editor:` line of the terminal |
 
 ## Reference files

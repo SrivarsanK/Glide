@@ -8,10 +8,10 @@ This document covers Glide's two write modes and how drag and resize results are
 
 | Mode | Behavior |
 |:---|:---|
-| Instant | Each edit is previewed on the page, then written to source after a short delay |
-| Staged | Edits are previewed and held in the editor until the user applies them |
+| Staged (default) | Edits are previewed and held in the editor until the user clicks **Apply Changes** |
+| Instant | Inspector edits are previewed and written to source automatically (0 ms for multi-class / layer-tree text edits, 80 ms debounce for `sendEdit`, 150 ms debounce for `sendStylePropsChange`). Page-originated gestures (canvas drag, inline text edit, off-viewport detach) are still staged as a security guard against forged iframe messages. |
 
-The user selects the mode in the editor. The selection is kept in the browser.
+The user selects the mode in the editor (`localStorage` key `glide_writeback_mode`: `'staged'` or `'live'`). Switching from **Staged** to **Instant** automatically applies all currently staged edits.
 
 ### Staged Mode Workflow
 1. **Preview**: an edit is applied to the page in the iframe. No file is written.
@@ -27,10 +27,12 @@ If the transaction fails (for example `STALE_DIGEST`), no file is changed.
 ## 2. Drag and Resize
 
 - During the gesture, the page shows a live preview. No file is written.
-- On release, Glide writes the result to source as a `layout` edit:
+- **Canvas drag (`fromPage = true`):** Because drags originate from the app iframe, releasing a drag **always stages** the `layout` edit (even in Instant mode) so the user explicitly confirms via **Apply Changes**. Dragging an element off the viewport stages a JSX-only `detach` pasteboard edit instead.
+- **Handle resize:** In **Staged** mode, releasing a resize buffers a `layout` edit; in **Instant** mode, it writes on release.
+- A `layout` edit writes:
   - `left` / `top` / `width` / `height` in pixels.
   - An element in normal flow gets `position: relative`, so its place in flex or grid layout is kept.
-  - Sticky elements cannot be dragged.
-- With Tailwind authoring, the values are written as classes; otherwise as inline styles.
+  - Sticky elements cannot be dragged or resized from their top/left edges (`UNSUPPORTED_LAYOUT` whenever `left` or `top` is written on `sticky`; bottom/right-only resizes are allowed).
+- **Tailwind vs inline styles:** `layout` edits only write Tailwind classes when the Style format is explicitly set to **Tailwind** (`authoringRepresentation === 'tailwind'`). In **Auto** mode, drag and resize `layout` edits write inline styles even in a Tailwind project.
 
 There is no `glide-positions.json` sidecar file. A project that still has one can delete it.

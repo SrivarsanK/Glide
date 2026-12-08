@@ -1,6 +1,6 @@
 # Framework Adapters & Write-Back Guide
 
-Glide saves edits to five file types. JSX/TSX has full support. Template files (Vue, Svelte, Astro, HTML) support class, inline style, text, attributes, retag, and insert, delete and move. Group, ungroup, arrange, duplicate, paste and the pasteboard are JSX-only.
+Glide saves edits to five file types. JSX/TSX has full support. Template files (Vue, Svelte, Astro, HTML) support class, inline style, text, attributes, retag, and insert, delete and move. `group`, `ungroup`, `arrange`, `duplicate`, `paste`, the pasteboard (`detach`/`attach`), `extract` (`extract_component`), `insert-markup`, `clipboard-paste`, `insert-asset` (new `<img>`), `prop` edits, and edit scopes are JSX-only.
 
 A writer **refuses** an edit that it cannot make exactly (`UNSUPPORTED_OPERATION`). In that case, edit the file in source. Template insert, delete and move also refuse an unclosed tag, an element inside an Astro expression, a `textarea` or `title` as a destination, and a move into or out of a loop or slot.
 
@@ -11,12 +11,13 @@ A writer **refuses** an edit that it cannot make exactly (`UNSUPPORTED_OPERATION
 - **Engine**: `recast` with `@babel/parser` (TypeScript and JSX). Changed text is spliced into the original source, so formatting, comments and quotes stay as written.
 - **Entry point**: `transformJSXBatch(source, operations, { theme })`.
 - **Supported**:
-  - Class edits on a static `className`, and on `cn` / `clsx` / `cva` / template-literal class expressions.
-  - Inline `style={{ ... }}` edits.
+  - Class edits on a static `className`, on `cn` / `clsx` / `cx` / `classnames` / `classNames` / `twMerge` / `twJoin` / `cva` / arrays / `clsx` objects / template-literal class expressions, and on individual `cva` variant options.
+  - Inline `style={{ ... }}` and layout/position edits.
   - Text edits that keep child elements and expressions.
-  - Literal prop edits.
-  - Structural edits: insert, delete, duplicate, paste, reorder, reparent, group, ungroup, arrange, detach, attach.
-- **Refused**: `className` from a spread; a class that a condition or shared `cva` definition would override; moves across lexical scopes; copies of dynamic bindings.
+  - Allowlisted HTML attribute edits (`href`, `target`, `rel`, `id`, `type`, `title`, `alt`, `src`, `name`, `placeholder`, `disabled`, `popover`, `popoverTarget`, `popoverTargetAction`, `role`, `data-transition`, `data-sides`, `data-inner`, `d`, `aria-*`) and literal component prop edits.
+  - Tag renaming (`retag`), CSS keyframe animations, inline SVG shapes/pen paths, Asset board new `<img>` inserts, and system clipboard paste.
+  - Structural edits: `insert`, `insert-markup`, `delete`, `duplicate`, `paste`, `reorder`, `reparent`, `group`, `ungroup`, `arrange`, `extract`, `detach`, `attach`, and `workspace-position`.
+- **Refused**: `className` from a spread; a class that a condition or shared `cva` definition would override; copies of dynamic bindings; cross-scope `attach` moves; and cross-scope `reorder`/`reparent` moves when the subtree contains dynamic expressions, spreads, identity attributes (`id`, `key`, `ref`, `data-gl-source`, workspace attrs), or component tags (purely static HTML subtrees can move across lexical scopes).
 
 ---
 
@@ -24,29 +25,29 @@ A writer **refuses** an edit that it cannot make exactly (`UNSUPPORTED_OPERATION
 
 - **Engine**: `@vue/compiler-sfc`. The element is found by the exact position of its tag in the template.
 - **Supported**: static `class`, static `style`, one literal text segment, static attributes, retag, and insert, delete and move. `<script>` and `<style>` blocks stay untouched. A component can be deleted or moved.
-- **Refused**: `:class` / `:style` / `v-bind`; text controlled by `v-text` or `v-html`; template preprocessors such as Pug; class, style, text and attribute edits on a component; insert into a component; group, ungroup, arrange, duplicate, paste, and the pasteboard.
+- **Refused**: `:class` / `:style` / `v-bind`; text controlled by `v-text`, `v-html`, or `v-pre`; duplicate attributes; template preprocessors such as Pug; attribute edits or retag on a component (`node.tagType !== 0`, and capitalized components are not stamped on canvas); insert into a component; moves across `v-for` / `v-slot` / `slot-scope`; and JSX-only structural/clipboard/prop operations.
 
 ---
 
 ## 3. Svelte Components (`packages/adapters/svelte`)
 
-- **Engine**: `svelte/compiler` (`parse`). The result is parsed again after each edit.
+- **Engine**: `svelte/compiler` (`parse`), masking preprocessed `<style lang="...">` blocks. The result is parsed again after each edit.
 - **Supported**: static `class`, static `style`, one literal text segment, static attributes, retag, and insert, delete and move. A component can be deleted or moved.
-- **Refused**: `class="a {b}"` and other dynamic values; elements with `{...spread}`; class, style, text and attribute edits on a component such as `<Card>`; insert into a component; group, ungroup, arrange, duplicate, paste, and the pasteboard.
+- **Refused**: `class="a {b}"` and other dynamic values; `class:`, `style:`, and `bind:` directives; duplicate attributes; elements with `{...spread}`; targeting a component such as `<Card>` for class/style/text/attribute/retag (not stamped on canvas; direct calls return `NODE_NOT_FOUND` because `listSvelteElements` excludes components); insert into a component (`UNSUPPORTED_OPERATION`); moves across `{#each}` / `{#await}` / `let:` / snippet boundaries; and JSX-only operations.
 
 ---
 
 ## 4. Astro Components (`packages/adapters/astro`)
 
-- **Engine**: a tag scanner that reads the opening tag at the exact stamped position. Frontmatter, comments, `<script>` and `<style>` are ignored.
+- **Engine**: a tag scanner that reads the opening tag at the exact stamped position. Frontmatter, comments, `<script>`, `<style>`, `<textarea>`, and `<title>` bodies are masked.
 - **Supported**: static `class`, static `style`, text of an element that holds only literal text, static attributes, retag, and insert, delete and move. A component with a closing tag can be deleted, moved, or given a child.
-- **Refused**: `class:list`, `class={...}`, `style={{...}}`, `set:html`, `set:text`, `{...spread}`; text with expressions or child elements; class, style, text and attribute edits on a component; group, ungroup, arrange, duplicate, paste, and the pasteboard.
+- **Refused**: `class:list`, `class={...}`, template-literal attributes (`` class=`...` ``), shorthand `{attr}`, `style={{...}}`, `set:html`, `set:text`, any `<attr>:*` directive, duplicate attributes, `{...spread}`; text with expressions or child elements; class, style, text, attribute, or retag edits on a component; and JSX-only operations.
 
 ---
 
 ## 5. Static HTML (`.html`)
 
 - **Engine**: the same tag scanner as Astro.
-- **Stamping**: HTML pages are stamped only in projects with no UI framework. In a React, Vue or Svelte project, `index.html` is a mount point and is not editable in Glide. `<html>`, `<head>` and `<body>` are never stamped; only the elements inside `<body>` are editable.
+- **Stamping**: HTML entry pages (`transformIndexHtml`) are stamped only in projects with no UI framework (`framework === 'unknown'`). In a React, Vue, Svelte, or Astro project, `index.html` is a mount point and is not editable in Glide. `<html>`, `<head>` and `<body>` are never stamped; only elements inside `<body>` are editable.
 - **Supported**: `class`, `style`, text of an element that holds only text, static attributes, retag, and insert, delete and move.
-- **Refused**: text of an element with child tags; a void tag such as `<img>` has no text and cannot take a child; group, ungroup, arrange, duplicate, paste, and the pasteboard.
+- **Refused**: text of an element with child tags; a void tag such as `<img>` cannot hold text, take a child, or be retagged; inserting into `<textarea>` or `<title>`; deleting or moving unclosed tags; and JSX-only operations.

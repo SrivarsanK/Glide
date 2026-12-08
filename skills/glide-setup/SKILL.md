@@ -10,17 +10,14 @@ description: >
 
 # Glide setup
 
-Glide needs two things in a project: the package, and its Vite plugin. The plugin is the part that
-matters most. In dev mode it marks each element with its source position, and it serves the editor
-from the dev server. Without the plugin the user can see and select elements but cannot edit them,
-which looks like a broken install.
+For Vite and Astro projects, Glide needs two things: the package and its Vite plugin (`glideSourceStamping()`). In dev mode the plugin stamps each element with its source position and hosts the editor from the dev server; without it, Vite/Vue/Svelte/Astro apps can select elements but cannot edit them. For Next.js (and other React dev servers), skip the Vite plugin and attach Glide directly with `npx @srivarsank/glide 3000`.
 
 ## Before you start
 
 - **Node.js 22.22 or later.** Check with `node -v`.
 - **A Vite-based project** (Vite 6–8, Astro, SvelteKit) **or a Next.js dev server**:
   - For Vite/Astro, look for `vite` or `astro` in `package.json` and install the `glideSourceStamping()` plugin.
-  - For Next.js, skip the Vite plugin: start the dev server and attach Glide with `npx @srivarsank/glide 3000` (React resolves elements via owner stacks and dev source maps; production builds and Vue/Svelte/Astro still require the Vite plugin).
+  - For Next.js, skip the Vite plugin: start the dev server and attach Glide with `npx @srivarsank/glide 3000` (React resolves elements via owner stacks and dev source maps; production builds are never editable by Glide, and Vue/Svelte/Astro still require `glideSourceStamping()` in Vite).
   - Plain Webpack projects without React dev owner stacks are not supported.
 - **The package manager**: use the one whose lockfile is present (`package-lock.json` → npm,
   `pnpm-lock.yaml` → pnpm, `yarn.lock` → yarn, `bun.lock` / `bun.lockb` → bun).
@@ -86,27 +83,31 @@ active properties panel, and a change in the panel changes the source file.
 ## Optional
 
 - **Skills for AI agents.** `npx @srivarsank/glide install-skills` copies the Glide skills into
-  `.agents/skills/`, and into `.claude/skills/` when the project uses Claude Code. Add
-  `--agent claude`, `--agent agents` or `--agent all` to choose. Nothing is installed unless this
-  command is run.
-- **MCP server for AI agents.** `npx @srivarsank/glide mcp install --agent all` registers the
-  18-tool `glide` stdio MCP server (`npx -y @srivarsank/glide mcp`) for Claude Code, Cursor, and VS Code.
+  `.agents/skills/`, into `.claude/skills/` when the project uses Claude Code, and writes
+  `.cursor/rules/glide.mdc` when Cursor is detected (`.cursor` or `.cursorrules`). Add
+  `--agent claude`, `--agent agents` or `--agent all` to choose (pass `--no-skills` to the `glide`
+  CLI to silence the missing-skills tip). Nothing is installed unless this command is run.
+- **MCP server for AI agents.** `npx @srivarsank/glide mcp install --agent all` (optionally with
+  `--project <dir>`) registers the 18-tool `glide` stdio MCP server (`npx -y @srivarsank/glide mcp`)
+  for Claude Code, Cursor, and VS Code.
 - **The separate command.** `npx @srivarsank/glide` starts the editor on its own port
-  (`http://localhost:7777`) and shows the app through a proxy. With no port argument it looks for
-  the dev server on the common ports; `npx @srivarsank/glide 3000` names one (use this for Next.js
-  or when the editor cannot be served from the dev server). Pass `glideSourceStamping({ editor: false })`
-  to turn off the editor at `/__glide/` and keep only the stamps.
-- **Settings.** `glide.config.json` in the project root can set `port` (the separate command's
-  port), `targetPort`, `historyLimit`, `snapThresholdPx`, `remoteAccess`, and
-  `defaultViewport: { "width": 1440, "height": 1024 }`.
+  (`http://localhost:7777`, which 302-redirects to `http://127.0.0.1:7777/` for loopback origin
+  isolation when `remoteAccess` is unset) and shows the app through a proxy. With no port argument
+  it looks for the dev server on common ports; `npx @srivarsank/glide 3000` names one (use this for
+  Next.js or when the editor cannot be served from the dev server). Pass
+  `glideSourceStamping({ editor: false })` to turn off `/__glide/` and keep only source stamps.
+- **Settings.** `glide.config.json` (or `.ts`, `.js`, `.mjs`) in the project root can set `port`,
+  `targetPort`, `historyLimit`, `snapThresholdPx`, `defaultViewport`, `remoteAccess`,
+  `selfWriteDebounceMs`, `maxGapDetection`, `maxDistanceIndicator`, `sourceAttribute`,
+  `hoverAttribute`, `selectedAttribute`, `editorTheme`, and `sidebarWidth`.
 
 ## What works after setup
 
-| File type | Class, inline style, text, attributes, change tag, drag and resize | Insert, delete, move, group |
+| File type | Class, inline style, text, attributes, change tag, drag and resize | Structural & JSX-only edits |
 |:---|:---|:---|
-| JSX / TSX | Yes | Yes |
-| Vue, Svelte, Astro | Yes | Insert, delete, move |
-| HTML | Yes, in projects with no UI framework | Insert, delete, move |
+| JSX / TSX | Yes | Full suite (insert, delete, move, group/ungroup, arrange, duplicate, paste, pasteboard, `extract_component`, `insert_markup`, `insert-asset`, `clipboard-paste`) |
+| Vue, Svelte, Astro | Yes | Insert, delete, move only |
+| HTML | Yes, in projects with no UI framework | Insert, delete, move only |
 
 ## When it does not work
 
@@ -119,7 +120,7 @@ active properties panel, and a change in the panel changes the source file.
 | A Svelte or Astro page fails to compile after the plugin was added | An old Glide version stamped tags that it must not | Update `@srivarsank/glide` |
 | A save gives `UNSUPPORTED_OPERATION` | Glide cannot make that edit exactly | Not a setup problem. See the `glide` skill |
 
-A script checks the basic setup and prints what is missing:
+A script checks standard Vite/Astro configs (`vite.config.{ts,js,mjs}`, `astro.config.mjs`) and prints what is missing (skip it for Next.js, `astro.config.ts`, or `vite.config.mts`/`.cts`):
 
 ```bash
 node <glide skill folder>/scripts/verify-setup.mjs

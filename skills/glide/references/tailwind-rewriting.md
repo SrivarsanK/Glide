@@ -9,47 +9,43 @@ Glide rewrites Tailwind classes without touching unrelated classes. The editor's
 When an agent or user changes a single property (e.g. changing background from blue to red), a naive replacement of the whole `className` risks removing responsive utilities, hover states, or layout classes.
 
 Glide's surgical rewriter:
-1. Reads the target element's static class list.
-2. Identifies any existing token matching the property's prefix (e.g. `bg-`).
-3. If found, swaps only that token with the new token (`bg-indigo-600`).
-4. If not found, appends the new token to the class list.
-5. If the new value is empty, removes the token cleanly without leaving double spaces.
+1. Reads the target element's static class list (split on whitespace).
+2. Parses each token's variant prefix (`splitClassVariants` in `packages/core/src/mutation-scope.ts`, respecting brackets and parentheses) and checks `matchesProperty` (`packages/ast-writer/src/writer.ts`) within the active scope.
+3. On a static `className`, filters out any existing token matching that property in the active scope and appends the new token at the end (in-place replacement occurs inside JSX class expressions such as `cn(...)`).
+4. If the new value is empty, removes the matching token cleanly without leaving double spaces.
 
 ---
 
 ## 2. Supported Utility Prefixes
 
-| CSS Property | Tailwind Prefix | Example Old Token | Example Replacement |
+| CSS Property | Tailwind Prefix / Forms | Example Old Token | Example Emitted Token |
 |:---|:---|:---|:---|
-| Background Color | `bg-` | `bg-white` | `bg-slate-900` |
-| Text Color | `text-` | `text-gray-800` | `text-white` |
-| Width | `w-` | `w-full` | `w-[360px]` |
-| Height | `h-` | `h-12` | `h-auto` |
-| Padding (All) | `p-` | `p-4` | `p-6` |
-| Padding X / Y | `px-`, `py-` | `px-3` | `px-5` |
-| Margin | `m-`, `mx-`, `my-` | `mb-2` | `mb-4` |
-| Border Radius | `rounded-` | `rounded-md` | `rounded-xl` |
-| Inside Stroke (Border) | `border-` | `border-gray-200` | `border-indigo-500` |
-| Outside Stroke (Outline) | `outline-` | `outline-1` | `outline-2 outline-sky-400` |
-| Drop / Inner Shadow | `shadow-`, `inset-shadow-` | `shadow-sm` | `shadow-2xl` |
-| Layer / Backdrop Blur | `blur-`, `backdrop-blur-` | `blur-none` | `backdrop-blur-md` |
-| Rotation | `rotate-` | `rotate-0` | `rotate-6` |
-| Opacity | `opacity-` | `opacity-75` | `opacity-100` |
-| CSS Animation | `animate-` (with `motion-safe:`) | — | `motion-safe:animate-glide-fade` |
+| Background Color | `bg-` | `bg-white` | `bg-slate-900` or `bg-[#0f172a]` |
+| Text Color | `text-` | `text-gray-800` | `text-white` or `text-[#f43f5e]` |
+| Font Size | `text-` | `text-base` | `text-lg` (when replacing a token) or `text-[20px]` |
+| Text Align | `text-left` / `center` / `right` / `justify` | `text-left` | `text-center` |
+| Width / Height | `w-`, `h-` | `w-full`, `h-12` | `w-[360px]`, `h-[auto]` |
+| Padding | `p-`, `px-`, `py-`, `pt-`, `pr-`, `pb-`, `pl-` | `p-4`, `px-3` | `p-6`, `px-5` |
+| Margin | `m-`, `mt-`, `mr-`, `mb-`, `ml-` (and `-m-*`; `mx-`/`my-` checked for conflicts) | `mb-2` | `mb-4` |
+| Display & Flex | `block`/`flex`/`grid`/`hidden`, `flex-row`/`col`, `justify-*`, `items-*`, `gap-*`, `gap-y-*` | `flex-row` | `flex-col` |
+| Position & Inset | `static`/`relative`/`absolute`/`fixed`/`sticky`, `top-`, `right-`, `bottom-`, `left-` | `top-0` | `top-[12px]` |
+| Border Radius | `rounded-` (and `rounded-tl-*`, `tr-`, `br-`, `bl-`) | `rounded-md` | `rounded-[12px]` (emits arbitrary values) |
+| Inside Stroke (Border) | `border-` (color, width, style) | `border-gray-200` | `border-indigo-500` |
+| Outside Stroke (Outline) | `outline-` | `outline-1` | `outline-[2px_solid_#38bdf8]` or `outline-[none]` |
+| Drop / Inner Shadow | `shadow-` (also replaces Tailwind v4 `inset-shadow-*`) | `shadow-sm` | `shadow-[0_4px_12px_rgba(0,0,0,0.15)]` or `shadow-[inset_...]` |
+| Layer Blur (`filter`) | `blur-` | `blur-none` | `blur-md` or `blur-[8px]` |
+| Backdrop Blur (`backdropFilter`) | `backdrop-blur-` | `backdrop-blur-none` | `backdrop-blur-md` |
+| Rotation | `rotate-` | `rotate-0` | `rotate-6` or `rotate-[15deg]` |
+| Opacity | `opacity-` | `opacity-75` | `opacity-[1]` (emits arbitrary values) |
+| Transitions | `transition-*`, `duration-*`, `ease-*` | `duration-150` | `duration-300` |
+| View Transition Name | `[view-transition-name:...]` | — | `[view-transition-name:hero]` |
+| CSS Animation | `animate-` (with `motion-safe:` and `@supports` for `in-view`) | — | `motion-safe:animate-glide-fade` |
 
 ---
 
-## 3. Handling Arbitrary Values & Complex Modifiers
+## 3. Parsing, Arbitrary Values & Scopes
 
-Tailwind allows bracketed arbitrary values:
-- Colors: `bg-[#0f172a]`, `text-[#f43f5e]`
-- Sizes: `w-[calc(100%-2rem)]`, `h-[480px]`
-- Coordinates: `top-[12px]`, `left-[24px]`
-
-The regex parser matches both standard tokens and arbitrary values:
-```regex
-\bprefix-(?:\[[^\]]+\]|[a-zA-Z0-9._/-]+)
-```
+Glide classifies tokens with a structural variant splitter (`splitClassVariants`) and theme-aware property matchers (`matchesProperty`, `isColorValue`, `isFontSizeValue`) rather than a single prefix regex. It recognizes standard utilities, bracketed arbitrary values (`bg-[#0f172a]`, `w-[calc(100%-2rem)]`, `top-[12px]`), and Tailwind v4 CSS variable syntax (`bg-(--brand)`).
 
 ### State & Responsive Variants
 Tokens with prefixes like `hover:bg-blue-600` or `md:w-1/2` are separate variant classes. An edit replaces only tokens in its own scope: an unscoped edit changes base classes, and an edit with a breakpoint or pseudo-state changes only classes with exactly those variants.
@@ -57,7 +53,7 @@ Tokens with prefixes like `hover:bg-blue-600` or `md:w-1/2` are separate variant
 Supported pseudo-states: `hover`, `focus`, `focus-visible`, `active`, `disabled`. Breakpoints come from the project theme.
 
 ### Theme Tokens
-Glide reads the project theme (Tailwind v3 config or v4 `@theme` CSS). A value that matches a theme token is written as that token (`p-4`, `bg-brand-500`); other values are written as arbitrary values (`p-[18px]`). You can also edit or add theme tokens directly from the Theme panel.
+Glide reads the project theme (Tailwind v3 config or v4 `@theme` CSS). A value that matches a theme token is written as that token (`p-4`, `bg-brand-500`); other values are written as arbitrary values (`p-[18px]`). Note that `fontSize` only writes a named theme token (`text-lg`) when the element already used a font-size token. The Theme panel lets you edit or add **color** (including `:root`/`.dark` CSS custom properties) and **font family** tokens directly.
 
 ### Class Expressions (JSX)
-In `cn(...)`, `clsx(...)`, `cva(...)` and template literals, only classes that always apply are edited. An edit is refused when a condition, a runtime-built class or a shared definition would override it.
+In `cn(...)`, `clsx(...)`, `cx(...)`, `classnames(...)`, `classNames(...)`, `twMerge(...)`, `twJoin(...)`, `cva(...)`, array literals, `clsx` objects, and template literals, Glide edits base classes that always apply—and can also edit individual `cva` variant options (e.g. `size: "lg"`) when selected in Edit scope. An edit is refused when a condition, a runtime-built class, or a shared definition would override it.

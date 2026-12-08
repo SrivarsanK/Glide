@@ -15,9 +15,7 @@ Glide scans the project and writes `glide-components.json` in the project root. 
 one entry with its file and the elements it renders. Reading this file is faster and more exact
 than a search through the source tree, because each element already has its line and column.
 
-Glide writes the file when the editor server starts (the dev server with the Glide plugin, or the
-`glide` command) and again within 300 ms of a source change. Treat it as read-only: Glide
-overwrites manual changes.
+Glide writes the file when the editor server starts (the dev server with the Glide plugin and `editor` enabled — the default — or the standalone `glide` command; `glideSourceStamping({ editor: false })` alone does not start the server or write the registry) and again within 300 ms of a source change. Treat it as read-only: Glide overwrites manual changes.
 
 ## The file
 
@@ -25,26 +23,26 @@ overwrites manual changes.
 interface ComponentRegistry {
   projectRoot: string;
   generatedAt: string;                 // ISO time of the last scan
-  framework: 'react' | 'vue' | 'svelte' | 'astro' | 'html' | 'unknown';
+  framework: 'react' | 'vue' | 'svelte' | 'astro' | 'html' | 'unknown'; // plain HTML projects report 'unknown'
   buckets: ComponentBucket[];          // one per component
 }
 
 interface ComponentBucket {
-  name: string;                        // "Card", "Header"; "Anonymous" for an unnamed default export
+  name: string;                        // "Card", "Header"; "Default" for an unnamed default export (or file basename for anonymous fallback)
   file: string;                        // absolute path
   exportType: 'default' | 'named' | 'anonymous' | 'sfc' | 'html';
-  line: number;                        // where the component is declared
-  column: number;
+  line: number;                        // 1-indexed line where the component is declared
+  column: number;                      // 0-indexed column
   elements: RegistryElement[];
-  cssFiles: string[];                  // stylesheets next to the file with the same name
+  cssFiles: string[];                  // co-located stylesheets (.css, .module.css, .scss, .module.scss, .less)
 }
 
 interface RegistryElement {
-  id: string;                          // "file:line:col", the same value as the element's data-gl-source
+  id: string;                          // "<absolute file>:line:col" (matches data-gl-source on JSX; Vue/Svelte/Astro/HTML stamps use project-relative paths)
   tagName: string;                     // "div", "button", or a component such as "Card.Header"
-  line: number;
-  column: number;
-  isRoot: boolean;                     // the outer element that the component returns
+  line: number;                        // 1-indexed line
+  column: number;                      // 1-indexed column
+  isRoot: boolean;                     // outer element returned by the component (false on all nodes when returning a <> Fragment)
   classNames: string[];                // static classes only; empty when the class is computed
   text?: string;                       // the first 25 characters of direct text
 }
@@ -56,7 +54,8 @@ A script in the `glide` skill prints the parts you need, so you do not have to l
 
 ```bash
 node <glide skill folder>/scripts/query-components.mjs --list
-node <glide skill folder>/scripts/query-components.mjs --name Card
+node <glide skill folder>/scripts/query-components.mjs --name Card     # first bucket matching name
+node <glide skill folder>/scripts/query-components.mjs --target <id>   # look up one element id
 ```
 
 Or read the JSON directly. Then:
@@ -67,7 +66,7 @@ Or read the JSON directly. Then:
    - For a part inside, match on `tagName`, `classNames` or `text`.
 3. **Edit at `element.line` and `element.column`** in `bucket.file`. That position is the `<` of the
    opening tag.
-4. **For a CSS Modules component**, the styles are in `bucket.cssFiles[0]`, not in the markup.
+4. **For a CSS Modules component**, check `bucket.cssFiles` for the `.module.css` / `.module.scss` entry (plain `.css` appears before `.module.css` when both exist next to the file).
 5. **For a capitalized `tagName`** (`<Button>`), the element is another component. To change what it
    renders, find the entry with that name. To change only this one use of it, edit here.
 
@@ -78,10 +77,9 @@ after the change.
 
 - **Static classes only.** `classNames` is empty for a computed class (`cn(...)`, `:class`). Empty
   does not mean the element has no classes; read the source.
-- **Several components can share a name** in different files. Check `file` before you edit.
+- **Several components can share a name** in different files (`--name` returns only the first match). Read `glide-components.json` directly or check `file` before you edit.
 - **Template files** (`.vue`, `.svelte`, `.astro`) have one entry per file, with `exportType: 'sfc'`.
-- **Folders that are skipped:** `node_modules`, `dist`, `build`, `.next`, `.nuxt`, `coverage`, and
-  test folders.
+- **Scan root and skipped folders:** Glide scans `src/` when a `src/` directory exists (otherwise `projectRoot`), so files outside `src/` (such as root `index.html`, `app/`, or `pages/`) are not indexed if `src/` is present. Dot-directories (`.git`, `.next`, `.nuxt`, `.svelte-kit`, `.astro`, etc.), `node_modules`, `dist`, `build`, `coverage`, and test folders are skipped.
 
 ## When the file is missing or wrong
 
