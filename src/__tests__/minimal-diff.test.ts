@@ -114,3 +114,70 @@ test('remaps follow elements moved by a new line', () => {
   expect(h2?.newCoordinates).toEqual({ line: 10, column: 7 });
   expect(remaps.find(remap => remap.oldLine === 10)?.newCoordinates).toEqual({ line: 10, column: 7 });
 });
+
+test('splices attribute removal, boolean shorthand, retag, delete, duplicate, and extract near template literals without full-file reprint', () => {
+  const unsetStyleSource = [
+    'import { cn } from "@/lib/utils"',
+    '',
+    'export function Panel({ extra }: { extra: string }) {',
+    '  return (',
+    '    <section id="panel" style={{ color: "red" }}>',
+    '      <div className={`p-2 ${extra}`}>Hi</div>',
+    '    </section>',
+    '  )',
+    '}',
+    '',
+  ].join('\n');
+  const unsetResult = edit(unsetStyleSource, '<section', { type: 'style', value: { color: '' } });
+  expect(unsetResult.code).toBe(unsetStyleSource.replace(' style={{ color: "red" }}', ''));
+
+  const attrSource = 'export function Btn() {\n  return (\n    <button id="hero" disabled="disabled">\n      Go\n    </button>\n  )\n}\n';
+  expect(edit(attrSource, '<button', { type: 'attribute', property: 'id', value: null }).code)
+    .toBe(attrSource.replace(' id="hero"', ''));
+  expect(edit(attrSource, '<button', { type: 'attribute', property: 'disabled', value: true }).code)
+    .toBe(attrSource.replace('disabled="disabled"', 'disabled'));
+
+  const multilineTplSource = [
+    'export function Card({ extra }: { extra: string }) {',
+    '  return (',
+    '    <div>',
+    '      <p className={`p-2',
+    '        ${extra}`}>Body</p>',
+    '      <span>Note</span>',
+    '    </div>',
+    '  )',
+    '}',
+    '',
+  ].join('\n');
+  expect(edit(multilineTplSource, '<div>', { type: 'retag', tagName: 'section' }).code)
+    .toBe(multilineTplSource.replace('<div>', '<section>').replace('</div>', '</section>'));
+  expect(edit(multilineTplSource, '<span>Note', { type: 'delete' }).code)
+    .toBe(multilineTplSource.replace('      <span>Note</span>\n', ''));
+  const dupSpan = edit(multilineTplSource, '<span>Note', { type: 'duplicate' }).code;
+  expect(dupSpan).not.toContain(';');
+  expect(dupSpan).toContain('className={`p-2\n        ${extra}`}');
+  expect((dupSpan.match(/<span>Note<\/span>/g) ?? [])).toHaveLength(2);
+
+  const extractSource = [
+    "import { Icon } from '@/icons'",
+    '',
+    'export function Page() {',
+    '  return (',
+    '    <main>',
+    '      <article className="card"><Icon /><h2>Title</h2></article>',
+    '    </main>',
+    '  )',
+    '}',
+    '',
+  ].join('\n');
+  const extracted = edit(extractSource, '<article', { type: 'extract', name: 'FeatureCard' }).code;
+  expect(extracted).toContain("import { Icon } from '@/icons'\n");
+  expect(extracted).toContain('<main>\n      <FeatureCard />\n    </main>\n  )\n}');
+  expect(extracted).toMatch(/function FeatureCard\(\) \{\s*return <article className="card">/);
+});
+
+test('inserting the first child into a tab-indented empty multi-line element preserves tabs', () => {
+  const tabbed = 'export function Box() {\n\treturn (\n\t\t<div>\n\t\t</div>\n\t)\n}\n';
+  const inserted = edit(tabbed, '<div>', { type: 'insert', elementType: 'rectangle', width: 40, height: 20, authoringRepresentation: 'tailwind' }).code;
+  expect(inserted).toBe('export function Box() {\n\treturn (\n\t\t<div>\n\t\t\t<div className="w-10 h-5 bg-[#38bdf8]"></div>\n\t\t</div>\n\t)\n}\n');
+});

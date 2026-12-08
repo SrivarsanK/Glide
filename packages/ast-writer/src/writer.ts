@@ -20,6 +20,25 @@ const tsxParser = {
 const traverse = (traverseModule as any).default || traverseModule;
 const generate = (_generate as any).default || _generate;
 
+function detectIndent(source: string): { tabWidth: number; useTabs: boolean } {
+  let tabLines = 0;
+  let spaceLines = 0;
+  let minSpaces = Infinity;
+  for (const line of source.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const match = /^([ \t]+)/.exec(line);
+    if (!match) continue;
+    const ws = match[1];
+    if (ws.startsWith('\t')) tabLines++;
+    else if (!ws.startsWith(' *')) {
+      spaceLines++;
+      if (ws.length >= 2 && ws.length < minSpaces) minSpaces = ws.length;
+    }
+  }
+  if (tabLines > spaceLines) return { tabWidth: 2, useTabs: true };
+  return { tabWidth: Number.isFinite(minSpaces) ? (minSpaces >= 4 ? 4 : 2) : 2, useTabs: false };
+}
+
 function printEditedResult(
   source: string,
   ast: any,
@@ -31,8 +50,13 @@ function printEditedResult(
     const raw = p.node.extra?.raw;
     if (typeof raw === 'string' && p.node.extra?.rawValue !== p.node.value) quotes.add(raw[0]);
   } });
-  const printOpts = { lineTerminator: source.includes('\r\n') ? '\r\n' : '\n',
-    ...(quotes.size === 1 && quotes.has("'") ? { quote: 'single' as const } : {}) };
+  const { tabWidth, useTabs } = detectIndent(source);
+  const printOpts = {
+    tabWidth,
+    useTabs,
+    lineTerminator: source.includes('\r\n') ? '\r\n' : '\n',
+    ...(quotes.size === 1 && quotes.has("'") ? { quote: 'single' as const } : {}),
+  };
   const spliced = spliceChanges(
     source,
     ast,
@@ -1072,7 +1096,7 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
           if (!tailwind) return mutateStyle(node, styles);
           const classes = Object.entries(styles).map(([property, value]) => getNewClass(property, value, theme));
           mutateClass(node, 'className', classes.join(' '), undefined, undefined, theme);
-        });
+        }, source);
     }
   });
   const printed = printEditedResult(source, ast, { untouchedAst });

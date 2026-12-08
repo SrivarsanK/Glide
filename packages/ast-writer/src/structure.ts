@@ -187,7 +187,8 @@ export function dormantElement(child: t.Node): t.JSXElement | null {
 export function mutateStructure(ast: any, target: t.JSXElement, change: StructuralChange,
   resolve: (source: string) => t.JSXElement,
   /** Writes a new element's starting styles in the project's format; inline styles without it. */
-  applyStyles: (node: t.JSXElement, styles: Record<string, string>) => void = inlineStyles): void {
+  applyStyles: (node: t.JSXElement, styles: Record<string, string>) => void = inlineStyles,
+  source?: string): void {
   function slotOf(node: t.JSXElement) {
     let result: { parent: t.JSXElement | t.JSXFragment; child: t.JSXElement | t.JSXExpressionContainer } | undefined;
     t.traverseFast(ast, item => {
@@ -426,8 +427,10 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     const loc = target.loc;
     // An empty parent written over several lines gets its first child on a line of its own, one level deeper.
     if (!separator && loc && loc.start.line !== loc.end.line && kids.every(item => blank(item))) {
-      const indent = ' '.repeat(loc.start.column);
-      kids.splice(0, kids.length, ...([t.jsxText(`\n${indent}  `), child, t.jsxText(`\n${indent}`)] as typeof kids));
+      const rawLine = source ? (source.split(/\r?\n/)[loc.start.line - 1] ?? '') : '';
+      const indent = source ? /^[ \t]*/.exec(rawLine)![0] : ' '.repeat(loc.start.column);
+      const step = source && (indent.startsWith('\t') || (/\r?\n\t/.test(source) && !indent.includes(' '))) ? '\t' : '  ';
+      kids.splice(0, kids.length, ...([t.jsxText(`\n${indent}${step}`), child, t.jsxText(`\n${indent}`)] as typeof kids));
     } else if (!separator) kids.splice(at, 0, child);
     else if (blank(kids[at - 1])) kids.splice(at, 0, child, t.jsxText((separator as t.JSXText).value));
     else kids.splice(at, 0, t.jsxText((separator as t.JSXText).value), child);

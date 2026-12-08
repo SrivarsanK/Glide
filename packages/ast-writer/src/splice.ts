@@ -24,6 +24,35 @@ const COMMA_LISTS = new Set(['ObjectExpression.properties', 'CallExpression.argu
 const BRACKETS: Record<string, [string, string]> = { ObjectExpression: ['{', '}'], ArrayExpression: ['[', ']'] };
 
 const isNode = (value: any): boolean => !!value && typeof value === 'object' && typeof value.type === 'string';
+/** Whether prefixing reprinted newlines with `indent` would alter a multi-line literal or preformatted JSX text. */
+function hasUnsafeMultilineLiteral(node: any): boolean {
+  let unsafe = false;
+  const walk = (item: any, preserveText: boolean): void => {
+    if (unsafe || !isNode(item)) return;
+    if (item.type === 'TemplateElement' && /[\r\n]/.test(`${item.value?.raw ?? ''}${item.value?.cooked ?? ''}`)) {
+      unsafe = true;
+      return;
+    }
+    if (item.type === 'StringLiteral' && /[\r\n]/.test(String(item.extra?.raw ?? ''))) {
+      unsafe = true;
+      return;
+    }
+    const nextPreserve = preserveText || (item.type === 'JSXElement' && item.openingElement?.name?.type === 'JSXIdentifier'
+      && (item.openingElement.name.name === 'pre' || item.openingElement.name.name === 'textarea'));
+    if (nextPreserve && item.type === 'JSXText' && /[\r\n]/.test(String(item.value ?? ''))) {
+      unsafe = true;
+      return;
+    }
+    for (const key of t.VISITOR_KEYS[item.type] ?? []) {
+      const val = item[key];
+      if (Array.isArray(val)) for (const child of val) walk(child, nextPreserve);
+      else walk(val, nextPreserve);
+    }
+  };
+  walk(node, false);
+  return unsafe;
+}
+
 /** The whitespace that ends just before `at`. */
 function spaceBefore(text: string, at: number): string {
   let start = at;
@@ -112,8 +141,8 @@ class SplicePrinter {
       if (!(error instanceof Unsupported)) throw error;
       this.splices.length = mark;
       const { start, end } = this.range(old);
-      // Recast prints the element without its line's indent; a template literal's lines cannot take it back.
-      if (this.text(old).includes('`')) fail();
+      // Recast prints the element without its line's indent; multi-line literals/preformatted text cannot take it back.
+      if (hasUnsafeMultilineLiteral(old) || hasUnsafeMultilineLiteral(node)) fail();
       const lineStart = this.source.lastIndexOf('\n', start - 1) + 1;
       const indent = /^[ \t]*/.exec(this.source.slice(lineStart, start))![0];
       // Alone, a multi-line element comes back in parentheses.
@@ -124,6 +153,11 @@ class SplicePrinter {
 
   private compare(node: any, old: any, parent: any): void {
     if (node.type !== old.type) fail();
+    if (old.type === 'ObjectProperty' && old.shorthand && !node.shorthand) {
+      const { start, end } = this.range(old);
+      this.splice(start, end, `${this.print(node.key, node)}: ${this.text(old.value)}`);
+      return;
+    }
     for (const key of new Set([...Object.keys(node), ...Object.keys(old)])) {
       if (SKIPPED.has(key) || key.startsWith('_')) continue;
       const next = node[key], prev = old[key];
@@ -135,6 +169,12 @@ class SplicePrinter {
       } else if (isNode(next) && prev == null && old.type === 'JSXAttribute' && key === 'value') {
         // A boolean shorthand attribute that gained a value.
         this.splice(this.range(old.name).end, this.range(old.name).end, '=' + this.print(next, old));
+      } else if (next == null && isNode(prev) && old.type === 'JSXAttribute' && key === 'value') {
+        // A valued attribute switched to a boolean shorthand attribute.
+        this.splice(this.range(old.name).end, this.range(prev).end, '');
+      } else if (old.type === 'JSXIdentifier' && key === 'name' && typeof next === 'string') {
+        const { start, end } = this.range(old);
+        this.splice(start, end, next);
       } else if (old.type === 'StringLiteral' && key === 'value' && typeof next === 'string') {
         const { start, end } = this.range(old);
         this.splice(start, end, quoteString(next, this.source[start], parent?.type === 'JSXAttribute'));
@@ -163,8 +203,10 @@ class SplicePrinter {
     if (!removed.length && !added.length) return;
 
     const list = `${old.type}.${key}`;
-    if (list === 'JSXOpeningElement.attributes' && !removed.length && added[0] === kept.length) {
-      this.insertAttributes(old, prev, added.map(index => next[index]));
+    if (list === 'JSXOpeningElement.attributes'
+      && (!added.length || added.every((index, i) => index === kept.length + i))) {
+      if (removed.length) this.removeAttributes(prev, removed);
+      if (added.length) this.insertAttributes(old, kept.length ? prev : [], added.map(index => next[index]));
     } else if (COMMA_LISTS.has(list) && !added.length) {
       this.removeItems(prev, removed);
     } else if (COMMA_LISTS.has(list) && !removed.length && added.every((index, i) => index === i)) {
@@ -179,7 +221,95 @@ class SplicePrinter {
       const text = prev[removed[0]], { start, end } = this.range(text);
       const printed = added.map(index => this.print(next[index], old)).join('');
       this.splice(start, end, remap(this.text(text), text.value, printed));
+    } else if ((list === 'JSXElement.children' || list === 'JSXFragment.children') && !added.length && removed.length >= 1) {
+      this.removeChildren(prev, removed);
+    } else if ((list === 'JSXElement.children' || list === 'JSXFragment.children') && this.reprint
+      && added.length >= 1
+      && added.every((index, i) => index === added[0] + i)
+      && removed.every((index, i) => index === removed[0] + i)
+      && (removed.length === 0 || (
+        origins.slice(0, added[0]).every(index => index >= 0 && index < removed[0])
+        && origins.slice(added[added.length - 1] + 1).every(index => index > removed[removed.length - 1])
+      ))) {
+      this.spliceChildren(old, next, prev, origins, removed, added);
+    } else if (list === 'Program.body' && !removed.length && added.length === 1 && this.reprint) {
+      const item = next[added[0]];
+      if (hasUnsafeMultilineLiteral(item)) fail();
+      const eol = this.source.includes('\r\n') ? '\r\n' : '\n';
+      const printed = this.reprint(item).replace(/^\(([\s\S]*)\)$/, '$1');
+      if (added[0] < prev.length) {
+        const nextStart = this.range(prev[added[0]]).start;
+        const lineStart = this.source.lastIndexOf('\n', nextStart - 1) + 1;
+        this.splice(lineStart, lineStart, printed + eol + eol);
+      } else {
+        const prefix = this.source && !this.source.endsWith('\n') ? eol + eol : eol;
+        this.splice(this.source.length, this.source.length, prefix + printed + eol);
+      }
     } else fail();
+  }
+
+  private removeAttributes(prev: any[], removed: number[]): void {
+    for (const index of removed) {
+      const { start, end } = this.range(prev[index]);
+      let wsStart = start;
+      while (wsStart > 0 && /[ \t\r\n]/.test(this.source[wsStart - 1])) wsStart--;
+      this.splice(wsStart, end, '');
+    }
+  }
+
+  private removeChildren(prev: any[], removed: number[]): void {
+    for (const index of removed) {
+      const { start, end } = this.range(prev[index]);
+      const lineStart = this.source.lastIndexOf('\n', start - 1) + 1;
+      const before = this.source.slice(lineStart, start);
+      const afterMatch = /^[ \t]*(\r?\n)/.exec(this.source.slice(end));
+      const standalone = !removed.includes(index - 1) && !removed.includes(index + 1)
+        && /^[ \t]*$/.test(before) && !!afterMatch
+        && !this.splices.some(s => s.end > lineStart && s.start < end + afterMatch[0].length);
+      if (standalone && afterMatch) {
+        this.splice(lineStart, end + afterMatch[0].length, '');
+      } else {
+        this.splice(start, end, '');
+      }
+    }
+  }
+
+  private spliceChildren(old: any, next: any[], prev: any[], origins: number[], removed: number[], added: number[]): void {
+    const [spliceStart, spliceEnd]: [number, number] = (() => {
+      if (removed.length > 0) {
+        return [this.range(prev[removed[0]]).start, this.range(prev[removed[removed.length - 1]]).end];
+      }
+      const a0 = added[0], a1 = added[added.length - 1];
+      if (a0 > 0) {
+        const at = this.range(prev[origins[a0 - 1]]).end;
+        return [at, at];
+      }
+      if (a1 + 1 < next.length) {
+        const at = this.range(prev[origins[a1 + 1]]).start;
+        return [at, at];
+      }
+      if (old.type === 'JSXElement' && old.closingElement) {
+        const at = this.range(old.openingElement).end;
+        return [at, at];
+      }
+      return fail();
+    })();
+    const eol = this.source.includes('\r\n') ? '\r\n' : '\n';
+    const lineStart = this.source.lastIndexOf('\n', spliceStart - 1) + 1;
+    let indent = /^[ \t]*/.exec(this.source.slice(lineStart, spliceStart))![0];
+    const printed = added.map(index => {
+      const item = next[index];
+      if (t.isJSXText(item)) {
+        const text = eol === '\r\n' ? item.value.replace(/\r?\n/g, '\r\n') : item.value;
+        const nl = text.lastIndexOf('\n');
+        if (nl >= 0) indent = /^[ \t]*/.exec(text.slice(nl + 1))![0];
+        return text;
+      }
+      if (hasUnsafeMultilineLiteral(item)) fail();
+      const code = this.reprint!(item).replace(/^\(([\s\S]*)\)$/, '$1');
+      return code.replace(/\n/g, '\n' + indent);
+    }).join('');
+    this.splice(spliceStart, spliceEnd, printed);
   }
 
   private insertAttributes(opening: any, prev: any[], items: any[]): void {
