@@ -1,7 +1,6 @@
-import { parse } from '@babel/parser';
 import traverseModule from '@babel/traverse';
 import * as t from '@babel/types';
-import { clampShapeCount, clampShapeInner, polygonPoints } from '@srivarsank/core';
+import { clampShapeCount, clampShapeInner, parseTSX, polygonPoints } from '@srivarsank/core';
 
 const traverse = (traverseModule as any).default || traverseModule;
 type Scalar = string | number | boolean;
@@ -75,7 +74,7 @@ function describe(ast: any, node: t.JSXElement) {
 }
 
 export function inspectJSXProps(source: string, line: number, column: number) {
-  const ast = parse(source, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+  const ast = parseTSX(source);
   let node: t.JSXElement | undefined;
   t.traverseFast(ast, item => { if (t.isJSXElement(item) && item.loc?.start.line === line && item.loc.start.column === column - 1) node = item; });
   if (!node) throw new Error('INVALID_TARGET: Select an exact authored element.');

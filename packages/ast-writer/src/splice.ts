@@ -31,12 +31,19 @@ function spaceBefore(text: string, at: number): string {
   return text.slice(start, at);
 }
 
-export function spliceChanges(source: string, ast: any, parse: Parse, reprint?: (node: any) => string): string | null {
+export function spliceChanges(
+  source: string,
+  ast: any,
+  parse: Parse,
+  reprint?: (node: any) => string,
+  untouchedAst?: any,
+): { code: string; ast: any } | null {
   try {
-    const printer = new SplicePrinter(source, ast.original, parse(source), reprint);
+    const printer = new SplicePrinter(source, ast.original, untouchedAst ?? parse(source), reprint);
     printer.diff(ast, ast.original, null);
     const code = printer.apply();
-    return sameTree(parse(code), ast) ? code : null;
+    const checked = parse(code);
+    return sameTree(checked, ast) ? { code, ast: checked } : null;
   } catch {
     // Unsupported shapes, unparseable output and unexpected trees all fall back to recast.
     return null;

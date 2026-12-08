@@ -16,9 +16,8 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { parse as parseBabel, type ParseResult } from '@babel/parser';
 import _traverse from '@babel/traverse';
-import type { File } from '@babel/types';
+import { parseTSX } from './tsx-parser.js';
 import type { ComponentDefinition } from './types.js';
 
 const traverse = (_traverse as any).default ?? _traverse;
@@ -171,9 +170,9 @@ function findExportCoordinatesInFile(
     return { line: 1, column: 0, exportType: targetExport === 'default' ? 'default' : 'named' };
   }
 
-  let ast: ParseResult<File>;
+  let ast: ReturnType<typeof parseTSX>;
   try {
-    ast = parseBabel(code, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+    ast = parseTSX(code);
   } catch {
     return { line: 1, column: 0, exportType: targetExport === 'default' ? 'default' : 'named' };
   }
@@ -276,7 +275,7 @@ export function resolveComponentDefinition(
   // 1. Try resolving local definitions in the current file
   if (code) {
     try {
-      const ast = parseBabel(code, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+      const ast = parseTSX(code);
       let localLoc: { line: number; column: number } | null = null;
 
       traverse(ast, {

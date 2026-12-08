@@ -1,45 +1,52 @@
-import { parse as babelParse } from '@babel/parser';
 import traverseModule from '@babel/traverse';
 import _generate from '@babel/generator';
 import * as t from '@babel/types';
 import * as crypto from 'crypto';
 import { parse as recastParse, print as recastPrint } from 'recast';
-import * as babelParser from 'recast/parsers/babel.js';
-import getBabelOptions from 'recast/parsers/_babel_options.js';
 import { mutateStructure, structuralKinds, type StructuralChange } from './structure.js';
 import { mutateProp, setAttribute } from './props.js';
 import { layoutStyles } from './layout.js';
 import { readClassExpression, type BindingScope, type ClassPiece, type VariantOption } from './class-expression.js';
 import { spliceChanges } from './splice.js';
 import { assertTransitionResult, checkTransitionName, clearNullTransitionName, transitionNameOf, mutationVariants, splitClassVariants, defaultTailwindTheme, isColorValue, isFontSizeValue, colorToken,
-  spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, isValidAnimationClassList, VIEW_TIMELINE_CLASS, type JsAnimationDetection, type MutationScope, type TailwindTheme } from '@srivarsank/core';
+  spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, isValidAnimationClassList, parseTSX, VIEW_TIMELINE_CLASS, type JsAnimationDetection, type MutationScope, type TailwindTheme } from '@srivarsank/core';
 
 const tsxParser = {
-  parse(source: string, options?: any) {
-    const getOpts = (getBabelOptions as any).default || getBabelOptions;
-    const babelOptions = getOpts(options);
-    babelOptions.plugins = babelOptions.plugins.filter((p: string) => p !== 'flow');
-    babelOptions.plugins.push('jsx', 'typescript', 'decoratorAutoAccessors');
-    return babelParser.parser.parse(source, babelOptions);
-  }
+  parse(source: string) {
+    return parseTSX(source, { tokens: true });
+  },
 };
 
 const traverse = (traverseModule as any).default || traverseModule;
 const generate = (_generate as any).default || _generate;
 
-/** Print an edited file. Edits are spliced into the source where possible, so nothing else changes. */
-export function printEdited(source: string, ast: any): string {
+function printEditedResult(
+  source: string,
+  ast: any,
+  options: { untouchedAst?: any; jsx?: boolean } = {},
+): { code: string; ast: any | null } {
   // Recast prints every changed string with one quote style. Keep single quotes when every changed string had them.
   const quotes = new Set<string>();
   traverse(ast, { StringLiteral(p: { node: t.StringLiteral }) {
     const raw = p.node.extra?.raw;
     if (typeof raw === 'string' && p.node.extra?.rawValue !== p.node.value) quotes.add(raw[0]);
   } });
-  const options = { lineTerminator: source.includes('\r\n') ? '\r\n' : '\n',
+  const printOpts = { lineTerminator: source.includes('\r\n') ? '\r\n' : '\n',
     ...(quotes.size === 1 && quotes.has("'") ? { quote: 'single' as const } : {}) };
-  const spliced = spliceChanges(source, ast, code => tsxParser.parse(code), node => recastPrint(node, options).code);
+  const spliced = spliceChanges(
+    source,
+    ast,
+    code => parseTSX(code, { jsx: options.jsx }),
+    node => recastPrint(node, printOpts).code,
+    options.untouchedAst,
+  );
   if (spliced !== null) return spliced;
-  return recastPrint(ast, options).code;
+  return { code: recastPrint(ast, printOpts).code, ast: null };
+}
+
+/** Print an edited file. Edits are spliced into the source where possible, so nothing else changes. */
+export function printEdited(source: string, ast: any, options: { untouchedAst?: any; jsx?: boolean } = {}): string {
+  return printEditedResult(source, ast, options).code;
 }
 
 export function computeNodeHash(sourceCodeSlice: string): string {
@@ -49,7 +56,7 @@ export function computeNodeHash(sourceCodeSlice: string): string {
 /** The edited file must still parse. Babel does this check, so the TypeScript compiler is not bundled into dist. */
 function validateTypeScript(code: string) {
   try {
-    babelParse(code, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+    parseTSX(code);
   } catch (error) {
     throw new Error(`TypeScript syntax validation failed: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -60,10 +67,7 @@ export function findJSXElementAt(
   line: number,
   column: number
 ): any {
-  const ast = babelParse(sourceCode, {
-    sourceType: 'module',
-    plugins: ['jsx', 'typescript'],
-  });
+  const ast = parseTSX(sourceCode);
 
   let targetNode: any = null;
 
@@ -88,7 +92,7 @@ export function jsxElementRange(
 ): { name: string; start: number; end: number; startLine: number; startColumn: number; endLine: number; endColumn: number } | null {
   let ast: any;
   try {
-    ast = babelParse(sourceCode, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+    ast = parseTSX(sourceCode);
   } catch {
     return null;
   }
@@ -972,7 +976,11 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
   // Recast expands leading tabs and normalizes line endings before parsing.
   // Resolve public coordinates and hashes against Babel's untouched input,
   // then pair the structure-identical trees by traversal order.
-  const originalNodes = jsxNodes(babelParse(source, { sourceType: 'module', plugins: ['jsx', 'typescript'] }));
+  const untouchedAst = parseTSX(source);
+  const originalNodes = jsxNodes(untouchedAst);
+  if (nodes.length !== originalNodes.length) {
+    throw new Error('INVALID_OUTPUT: Source JSX tree did not match recast AST.');
+  }
   if (operations.some(op => structuralKinds.has(op.change?.type)) && operations.length !== 1) {
     throw new Error('UNSUPPORTED_OPERATION: A structural action must have its own transaction.');
   }
@@ -1067,11 +1075,12 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
         });
     }
   });
-  const code = printEdited(source, ast);
+  const printed = printEditedResult(source, ast, { untouchedAst });
+  const code = printed.code;
   assertTransitionResult(code, named.values(),
     [...named].filter(([, name]) => name === '').map(([node]) => recastPrint(node.openingElement).code));
   const survivingNodes = jsxNodes(ast);
-  const checked = babelParse(code, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+  const checked = printed.ast ?? parseTSX(code);
   const locations: { line: number; column: number; hash: string }[] = [];
   traverse(checked, { JSXElement(p: { node: t.JSXElement }) {
     locations.push({ line: p.node.loc!.start.line, column: p.node.loc!.start.column + 1,
@@ -1199,10 +1208,7 @@ export function updateClassName(
   expectedHash?: string
 ): string {
   // Parse with babel for precise location/hash check
-  const babelAst = babelParse(sourceCode, {
-    sourceType: 'module',
-    plugins: ['jsx', 'typescript'],
-  });
+  const babelAst = parseTSX(sourceCode);
 
   let babelTarget: any = null;
   traverse(babelAst, {
@@ -1229,13 +1235,18 @@ export function updateClassName(
 
   // Now parse with recast for CST mutation and print
   const ast = recastParse(sourceCode, { parser: tsxParser });
+  const recastNodes = jsxNodes(ast);
+  const originalNodes = jsxNodes(babelAst);
+  if (recastNodes.length !== originalNodes.length) {
+    throw new Error('INVALID_OUTPUT: Source JSX tree did not match recast AST.');
+  }
 
-  const target = jsxNodes(ast)[jsxNodes(babelAst).indexOf(babelTarget.node)];
+  const target = recastNodes[originalNodes.indexOf(babelTarget.node)];
   const newVal = mutateClass(target, property, value, breakpoint);
 
-  const updatedSourceCode = printEdited(sourceCode, ast);
-
-  validateTypeScript(updatedSourceCode);
+  const printed = printEditedResult(sourceCode, ast, { untouchedAst: babelAst });
+  const updatedSourceCode = printed.code;
+  if (!printed.ast) validateTypeScript(updatedSourceCode);
 
   const newJSXCode = recastPrint(target).code;
   const confirmAst = recastParse(newJSXCode, { parser: tsxParser });
@@ -1266,10 +1277,7 @@ export function updateJSXText(
   expectedHash?: string
 ): string {
   // Parse with babel for precise location/hash check
-  const babelAst = babelParse(sourceCode, {
-    sourceType: 'module',
-    plugins: ['jsx', 'typescript'],
-  });
+  const babelAst = parseTSX(sourceCode);
 
   let babelTarget: any = null;
   traverse(babelAst, {
@@ -1296,13 +1304,18 @@ export function updateJSXText(
 
   // Now parse with recast for CST mutation and print
   const ast = recastParse(sourceCode, { parser: tsxParser });
+  const recastNodes = jsxNodes(ast);
+  const originalNodes = jsxNodes(babelAst);
+  if (recastNodes.length !== originalNodes.length) {
+    throw new Error('INVALID_OUTPUT: Source JSX tree did not match recast AST.');
+  }
 
-  const target = jsxNodes(ast)[jsxNodes(babelAst).indexOf(babelTarget.node)];
+  const target = recastNodes[originalNodes.indexOf(babelTarget.node)];
   mutateText(target, newText);
 
-  const updatedSourceCode = printEdited(sourceCode, ast);
-
-  validateTypeScript(updatedSourceCode);
+  const printed = printEditedResult(sourceCode, ast, { untouchedAst: babelAst });
+  const updatedSourceCode = printed.code;
+  if (!printed.ast) validateTypeScript(updatedSourceCode);
 
   const newJSXCode = recastPrint(target).code;
   const confirmAst = recastParse(newJSXCode, { parser: tsxParser });
@@ -1334,10 +1347,7 @@ export function updateJSXStyleProp(
   expectedHash?: string
 ): string {
   // Parse with babel for precise location/hash check
-  const babelAst = babelParse(sourceCode, {
-    sourceType: 'module',
-    plugins: ['jsx', 'typescript'],
-  });
+  const babelAst = parseTSX(sourceCode);
 
   let babelTarget: any = null;
   traverse(babelAst, {
@@ -1364,13 +1374,18 @@ export function updateJSXStyleProp(
 
   // Now parse with recast for CST mutation and print
   const ast = recastParse(sourceCode, { parser: tsxParser });
+  const recastNodes = jsxNodes(ast);
+  const originalNodes = jsxNodes(babelAst);
+  if (recastNodes.length !== originalNodes.length) {
+    throw new Error('INVALID_OUTPUT: Source JSX tree did not match recast AST.');
+  }
 
-  const target = jsxNodes(ast)[jsxNodes(babelAst).indexOf(babelTarget.node)];
+  const target = recastNodes[originalNodes.indexOf(babelTarget.node)];
   mutateStyle(target, styles);
 
-  const updatedSourceCode = printEdited(sourceCode, ast);
-
-  validateTypeScript(updatedSourceCode);
+  const printed = printEditedResult(sourceCode, ast, { untouchedAst: babelAst });
+  const updatedSourceCode = printed.code;
+  if (!printed.ast) validateTypeScript(updatedSourceCode);
 
   const newJSXCode = recastPrint(target).code;
   const confirmAst = recastParse(newJSXCode, { parser: tsxParser });
@@ -1413,10 +1428,7 @@ export function inspectJSXAnimation(
   line: number,
   column: number,
 ): { className: string | null; dynamicClassName: boolean; jsAnimation: JsAnimationDetection | null } {
-  const ast = babelParse(sourceCode, {
-    sourceType: 'module',
-    plugins: ['jsx', 'typescript'],
-  });
+  const ast = parseTSX(sourceCode);
 
   let importsGsap = false;
   let targetPath: any = null;

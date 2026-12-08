@@ -2,8 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { transformJSXBatch, v3ColorVariable, writeV3Animation, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
-import { checkedAnimationSpec, checkedThemeToken, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type AnimationFormat, type AnimationSpec, type HistoryRemap, type TailwindTheme } from '@srivarsank/core';
-import { parse } from '@babel/parser';
+import { checkedAnimationSpec, checkedThemeToken, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseTSX, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type AnimationFormat, type AnimationSpec, type HistoryRemap, type TailwindTheme } from '@srivarsank/core';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
 import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
@@ -215,7 +214,7 @@ export class MutationService {
       for (const buffer of buffers.values()) {
         if (restoration) {
           buffer.after = restoration.contents[targets.indexOf(buffer)];
-          if (!isTemplateFile(buffer.file) && path.extname(buffer.file).toLowerCase() !== '.css') parse(buffer.after, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+          if (!isTemplateFile(buffer.file) && path.extname(buffer.file).toLowerCase() !== '.css') parseTSX(buffer.after, { jsx: !isThemeConfig(buffer.file) });
           continue;
         }
         const edits = operations.filter((_, index) => targets[index] === buffer);

@@ -22,6 +22,7 @@ export {
 } from './theme-writer.js';
 export { ensureViewTransition, findMainStylesheet, checkTransitionName, transitionNameUses, nameSetters, transitionNameOf, clearNullTransitionName, assertTransitionResult } from './view-transition.js';
 export { computeNodeHash, stampHTMLTemplate, formattingWhitespace } from './utils.js';
+export { parseTSX, parseTSXExpression } from './tsx-parser.js';
 export { detectProjectMeta } from './detect.js';
 export { listRoutes, type RouteEntry } from './routes.js';
 export { MCP_TOOLS, MCP_INSTRUCTIONS, MCP_PROTOCOLS, MCP_GUIDE, offlineMcpReply } from './mcp-tools.js';

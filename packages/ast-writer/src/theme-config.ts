@@ -4,21 +4,14 @@
  * optionally `satisfies` or `as`) can be changed. A spread or a computed key is refused.
  */
 
-import { parse as babelParse } from '@babel/parser';
 import * as t from '@babel/types';
 import { parse as recastParse } from 'recast';
-import * as babelParser from 'recast/parsers/babel.js';
-import getBabelOptions from 'recast/parsers/_babel_options.js';
-import { animationTokens, checkedThemeToken, colorVariableRef, parseAnimationShorthand, type AnimationSpec, type ThemeTokenWrite } from '@srivarsank/core';
+import { animationTokens, checkedThemeToken, colorVariableRef, parseAnimationShorthand, parseTSX, type AnimationSpec, type ThemeTokenWrite } from '@srivarsank/core';
 import { printEdited } from './writer.js';
 
 const configParser = {
-  parse(source: string, options?: any) {
-    const getOpts = (getBabelOptions as any).default || getBabelOptions;
-    const babelOptions = getOpts(options);
-    babelOptions.plugins = babelOptions.plugins.filter((plugin: string) => plugin !== 'flow');
-    babelOptions.plugins.push('typescript');
-    return babelParser.parser.parse(source, babelOptions);
+  parse(source: string) {
+    return parseTSX(source, { tokens: true, jsx: false });
   },
 };
 
@@ -210,8 +203,8 @@ export function writeV3Theme(source: string, edit: ThemeTokenWrite): string {
   }
   const group = ensureObject(ensureObject(ensureObject(configObject(ast.program), 'theme'), 'extend'), edit.kind === 'color' ? 'colors' : 'fontFamily');
   writeToken(group, edit.name, value, edit.kind);
-  const printed = printEdited(source, ast);
-  try { babelParse(printed, { sourceType: 'module', plugins: ['typescript'] }); } catch {
+  const printed = printEdited(source, ast, { jsx: false });
+  try { parseTSX(printed, { jsx: false }); } catch {
     throw new Error('UNSUPPORTED_OPERATION: The edited Tailwind config could not be parsed.');
   }
   return printed;
@@ -247,8 +240,8 @@ export function writeV3Animation(source: string, spec: AnimationSpec): string {
   if (!findProp(keyframes, tokens.keyframeName)) {
     keyframes.properties.push(t.objectProperty(keyNode(tokens.keyframeName), buildKeyframeObject(tokens.keyframeSteps)));
   }
-  const printed = printEdited(source, ast);
-  try { babelParse(printed, { sourceType: 'module', plugins: ['typescript'] }); } catch {
+  const printed = printEdited(source, ast, { jsx: false });
+  try { parseTSX(printed, { jsx: false }); } catch {
     throw new Error('UNSUPPORTED_OPERATION: The edited Tailwind config could not be parsed.');
   }
   return printed;

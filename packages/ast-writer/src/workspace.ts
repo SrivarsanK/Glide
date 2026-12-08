@@ -1,5 +1,5 @@
-import { parse } from '@babel/parser';
 import * as t from '@babel/types';
+import { parseTSX } from '@srivarsank/core';
 import { dormantElement, workspaceAttribute } from './structure.js';
 
 export interface WorkspacePreview {
@@ -21,7 +21,7 @@ export interface WorkspaceObject extends WorkspacePreview {
 
 /** Derive pasteboard previews from inactive authored JSX, without evaluating code. */
 export function listWorkspaceObjects(code: string, file: string): WorkspaceObject[] {
-  const ast = parse(code, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+  const ast = parseTSX(code);
   const result: WorkspaceObject[] = [];
   function preview(node: t.JSXElement): WorkspacePreview {
     const name = node.openingElement.name;

@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'vitest';
-import { findJSXElementAt, updateClassName, updateClassString, updateJSXText } from '../../packages/ast-writer/src/writer.js';
+import { findJSXElementAt, jsxElementRange, transformJSXBatch, updateClassName, updateClassString, updateJSXText } from '../../packages/ast-writer/src/writer.js';
+import { forwardsClassName } from '../../packages/ast-writer/src/edit-scope.js';
+import { inspectJSXProps } from '../../packages/ast-writer/src/props.js';
+import { buildComponentTree } from '../../packages/core/src/tree.js';
 
 describe('AST Write-back Engine', () => {
   test('should find a JSX opening element by coordinates', () => {
@@ -243,6 +246,38 @@ describe('AST Write-back Engine', () => {
     // Relative nudges inherit current pixels from encompassing shorthands.
     expect(updateClassString('p-4', 'paddingTop', '+=4px')).toBe('px-4 pb-4 pt-5');
     expect(updateClassString('size-9', 'width', '+=4px')).toBe('h-9 w-10');
+  });
+
+  test('parses decorators, accessor, using, and import attributes consistently across writer, inspector, scope, and tree', () => {
+    const code = [
+      "import cfgA from './a.json' with { type: 'json' };",
+      "import cfgB from './b.json' assert { type: 'json' };",
+      'function dec(_v: any, _ctx: any) {}',
+      'class Model {',
+      '  @dec accessor label = cfgA.name ?? cfgB.name;',
+      '}',
+      'export function Panel({ className }: { className?: string }) {',
+      '  using _guard = { [Symbol.dispose]() {} };',
+      '  return <section className={className}><h2 className="p-2">{new Model().label}</h2></section>;',
+      '}',
+      '',
+    ].join('\n');
+    const h2Line = 9;
+    const h2Col = code.split('\n')[h2Line - 1].indexOf('<h2') + 1;
+    const secCol = code.split('\n')[h2Line - 1].indexOf('<section') + 1;
+
+    expect(findJSXElementAt(code, h2Line, h2Col)).not.toBeNull();
+    expect(jsxElementRange(code, h2Line, h2Col)?.name).toBe('h2');
+    expect(inspectJSXProps(code, h2Line, h2Col).tag).toBe('h2');
+    expect(forwardsClassName(code, h2Line, secCol)).toBe(true);
+    expect(buildComponentTree(code, 'Panel.tsx')).toHaveLength(1);
+
+    const edited = transformJSXBatch(code, [
+      { line: h2Line, column: h2Col, change: { type: 'class', property: 'padding', value: '16px' } } as any,
+    ]);
+    expect(edited.code).toContain('<h2 className="p-4">');
+    expect(edited.code).toContain('@dec accessor label');
+    expect(edited.code).toContain('using _guard');
   });
 });
 import { computeNodeHash } from '../../packages/ast-writer/src/writer.js';

@@ -1,9 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from '@babel/parser';
 import * as t from '@babel/types';
-import { buildComponentTree, detectProjectMeta, listRoutes, loadTailwindTheme, MCP_TOOLS, MCP_INSTRUCTIONS, MCP_PROTOCOLS, MCP_GUIDE } from '@srivarsank/core';
+import { buildComponentTree, detectProjectMeta, listRoutes, loadTailwindTheme, MCP_TOOLS, MCP_INSTRUCTIONS, MCP_PROTOCOLS, MCP_GUIDE, parseTSX } from '@srivarsank/core';
 import type { ComponentTreeNode } from '@srivarsank/core';
 import { contentDigest, type MutationService } from './mutation-service.js';
 import type { ProjectPaths } from './project-paths.js';
@@ -149,7 +148,7 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
       const { full, code } = read(ref.file);
       let element: t.JSXElement | undefined;
       if (/\.[jt]sx?$/.test(full)) {
-        t.traverseFast(parse(code, { sourceType: 'module', plugins: ['jsx', 'typescript'] }), node => {
+        t.traverseFast(parseTSX(code), node => {
           if (!element && t.isJSXElement(node) && node.loc?.start.line === ref.line && node.loc.start.column + 1 === ref.column) element = node;
         });
         if (!element) throw new Error(`INVALID_TARGET: No element starts at ${ref.line}:${ref.column} in ${relative(full)}.`);

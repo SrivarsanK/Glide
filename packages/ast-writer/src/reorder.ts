@@ -1,5 +1,5 @@
-import { parse } from '@babel/parser';
 import traverseModule from '@babel/traverse';
+import { parseTSX } from '@srivarsank/core';
 
 const traverse = (traverseModule as any).default || traverseModule;
 
@@ -23,10 +23,7 @@ export function parseJSXElements(
   let ast: any;
   try {
     // Parse with @babel/parser directly so tab columns stay 1:1 with babel-plugin and writer.ts.
-    ast = parse(source, {
-      sourceType: 'module',
-      plugins: ['jsx', 'typescript', 'decoratorAutoAccessors'],
-    });
+    ast = parseTSX(source);
   } catch {
     // Not a valid JSX/TSX file — return empty (caller handles gracefully)
     return results;

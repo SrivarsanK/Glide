@@ -1,7 +1,6 @@
 import * as t from '@babel/types';
 import traverseModule from '@babel/traverse';
-import { parseExpression } from '@babel/parser';
-import { drawnShape, type DrawnShape, type ShapeAttrs } from '@srivarsank/core';
+import { drawnShape, parseTSXExpression, type DrawnShape, type ShapeAttrs } from '@srivarsank/core';
 import { checkAttributeValue, isEditableAttribute, setAttribute } from './props.js';
 
 export interface StructuralChange {
@@ -436,7 +435,7 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
   /** Inserted markup, held to what the editor writes itself: static HTML/SVG elements and literal, allowlisted attributes; no logic. */
   function agentMarkup(markup: unknown): t.JSXElement[] {
     let node: t.Node | null = null;
-    try { node = parseExpression(String(markup ?? ''), { plugins: ['jsx', 'typescript'] }); } catch { /* reported below */ }
+    try { node = parseTSXExpression(String(markup ?? '')); } catch { /* reported below */ }
     let elements: t.JSXElement[] = [];
     if (t.isJSXElement(node)) {
       elements = [node];

@@ -3,8 +3,8 @@
  * Handles local component definition resolution for unified nesting.
  */
 
-import { parse } from '@babel/parser';
 import _traverse from '@babel/traverse';
+import { parseTSX } from './tsx-parser.js';
 import { computeNodeHash, stampHTMLTemplate } from './utils.js';
 import parseDOMModule from 'html-dom-parser';
 import { parse as parseVueSFC } from '@vue/compiler-sfc';
@@ -107,10 +107,7 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
 
   let ast: any;
   try {
-    ast = parse(code, {
-      sourceType: 'module',
-      plugins: ['jsx', 'typescript'],
-    });
+    ast = parseTSX(code);
   } catch (e) {
     console.warn(`[Glide] AST parse warning for ${filepath || 'file'}:`, (e as any).message);
     return [];

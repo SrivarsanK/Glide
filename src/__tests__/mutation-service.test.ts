@@ -230,4 +230,38 @@ describe('Mutation transactions', () => {
     expect(followUp.success, followUp.error).toBe(true);
     expect(f.read('A.tsx')).toContain('>Updated</span>');
   });
+
+  test('executes and restores JSX files using decorators, accessor, and using bindings without post-check failure', async () => {
+    const f = fixture();
+    const modern = [
+      'function track(_v: any, _ctx: any) {}',
+      'class State { @track accessor count = 1; }',
+      'export function Widget() {',
+      '  using _scope = { [Symbol.dispose]() {} };',
+      '  return <div className="p-2">{new State().count}</div>;',
+      '}',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(f.root, 'A.tsx'), modern);
+    const store = new HistoryStore();
+    const service = new MutationService(f.root, {
+      onPersist: (diffs, _ops, meta) => store.push({ description: 'Edit', diffs, ...meta }),
+    });
+    const line = 5;
+    const col = modern.split('\n')[line - 1].indexOf('<div') + 1;
+    const edited = await service.execute('modern-1', [{
+      operationId: 'op-1',
+      filePath: 'A.tsx',
+      expectedDigest: contentDigest(modern),
+      line,
+      column: col,
+      change: { type: 'class', property: 'padding', value: '16px' },
+    }]);
+    expect(edited.success, edited.error).toBe(true);
+    expect(f.read('A.tsx')).toContain('<div className="p-4">');
+
+    const undone = await service.restoreHistory('modern-undo', store, 'undo');
+    expect(undone.success, undone.error).toBe(true);
+    expect(f.read('A.tsx')).toBe(modern);
+  });
 });

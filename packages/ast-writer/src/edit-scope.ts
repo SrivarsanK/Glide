@@ -4,16 +4,16 @@
  * options it renders with.
  */
 
-import { parse as babelParse } from '@babel/parser';
 import traverseModule from '@babel/traverse';
 import * as t from '@babel/types';
+import { parseTSX } from '@srivarsank/core';
 import { cvaDefinition, propertyName, readClassExpression, type BindingScope, type VariantOption } from './class-expression.js';
 import { restWithout } from './writer.js';
 
 const traverse = (traverseModule as any).default || traverseModule;
 
 function elementAt(source: string, line: number, column: number): any {
-  const ast = babelParse(source, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+  const ast = parseTSX(source);
   let found: any = null;
   traverse(ast, { JSXElement(path: any) {
     const start = path.node.loc?.start;
