@@ -264,4 +264,66 @@ describe('Mutation transactions', () => {
     expect(undone.success, undone.error).toBe(true);
     expect(f.read('A.tsx')).toBe(modern);
   });
+
+  test('verifies sideEffectDigests on side-effect CSS writes and prunes drifted history cleanly', async () => {
+    const f = fixture();
+    const cssPath = path.join(f.root, 'src', 'app.css');
+    fs.mkdirSync(path.dirname(cssPath), { recursive: true });
+    const initialCss = '@import "tailwindcss";\nbody { color: black; }\n';
+    fs.writeFileSync(cssPath, initialCss);
+    fs.writeFileSync(path.join(f.root, 'src', 'main.tsx'), "import './app.css';\n");
+
+    const jsx = 'export const App = () => <a href="/next">Go</a>;\n';
+    fs.writeFileSync(path.join(f.root, 'A.tsx'), jsx);
+
+    const staleSideEffect = await f.service.execute('se-stale', [{
+      operationId: 'op-1',
+      filePath: 'A.tsx',
+      expectedDigest: contentDigest(jsx),
+      sideEffectDigests: { 'src/app.css': 'wrong-digest' },
+      line: 1,
+      column: jsx.indexOf('<a') + 1,
+      change: { type: 'attribute', property: 'href', value: '/next', pageTransition: 'dissolve' },
+    }]);
+    expect(staleSideEffect.success).toBe(false);
+    expect(staleSideEffect.error).toContain('STALE_DIGEST');
+    expect(fs.readFileSync(f.root + '/A.tsx', 'utf8')).toBe(jsx);
+    expect(fs.readFileSync(cssPath, 'utf8')).toBe(initialCss);
+
+    const validSideEffect = await f.service.execute('se-ok', [{
+      operationId: 'op-1',
+      filePath: 'A.tsx',
+      expectedDigest: contentDigest(jsx),
+      sideEffectDigests: { 'src/app.css': contentDigest(initialCss) },
+      line: 1,
+      column: jsx.indexOf('<a') + 1,
+      change: { type: 'attribute', property: 'href', value: '/go', pageTransition: 'dissolve' },
+    }]);
+    expect(validSideEffect.success, validSideEffect.error).toBe(true);
+    expect(fs.readFileSync(cssPath, 'utf8')).toContain('@view-transition');
+
+    // HistoryStore drift marking + clearing on revert + pruneStale preserving clean B.tsx edits
+    const store = new HistoryStore();
+    store.push({ description: 'Edit A1', diffs: [{ file: 'A.tsx', before: 'A0', after: 'A1' }] });
+    store.push({ description: 'Edit B1', diffs: [{ file: 'B.tsx', before: 'B0', after: 'B1' }] });
+    store.push({ description: 'Edit A2 (redo)', diffs: [{ file: 'A.tsx', before: 'A1', after: 'A2' }] });
+    store.undo(); // cursor at index 1 (Edit B1 applied, Edit A2 in redo tail)
+
+    expect(store.markFileDrifted('A.tsx', 'A1-external')).toBe(true);
+    const driftedState = store.getState();
+    expect(driftedState.stack[0].stale).toBe(true);
+    expect(driftedState.stack[1].stale).toBeUndefined();
+    expect(driftedState.stack[2].stale).toBe(true);
+
+    // Reverting A.tsx to expected 'A1' clears drift markers.
+    expect(store.markFileDrifted('A.tsx', 'A1')).toBe(true);
+    expect(store.getState().stack.every(e => !e.stale)).toBe(true);
+
+    // Drifting again and pruning removes stale undo prefix & redo tail while preserving B1!
+    expect(store.markFileDrifted('A.tsx', 'A1-external')).toBe(true);
+    expect(store.pruneStale()).toBe(2);
+    const pruned = store.getState();
+    expect(pruned.stack.map(e => e.description)).toEqual(['Edit B1']);
+    expect(pruned.currentIndex).toBe(0);
+  });
 });

@@ -4,10 +4,11 @@
  */
 
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import postcss, { type AtRule, type Declaration, type Root, type Rule } from 'postcss';
 import { animationTokens, parseAnimationShorthand, VIEW_TIMELINE_CLASS, VIEW_TIMELINE_RANGE, type AnimationSpec } from './animations.js';
 import { colorVariableRef, parseColor } from './tailwind-tokens.js';
-import { isDarkThemeSelector, projectStylesheets } from './tailwind-theme.js';
+import { entryStylesheets, isDarkThemeSelector, projectStylesheets } from './tailwind-theme.js';
 import { findMainStylesheet } from './view-transition.js';
 
 const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
@@ -103,34 +104,62 @@ export function v4ColorVariable(css: string, name: string): { variable: string; 
   return existing ? colorVariableRef(existing.value) : null;
 }
 
+function orderedStylesheetCandidates(projectRoot: string): string[] {
+  const root = path.resolve(projectRoot);
+  const entryReverse = [...entryStylesheets(root)].reverse();
+  const seen = new Set(entryReverse.map(file => path.resolve(file)));
+  const all = projectStylesheets(root).map(file => path.resolve(file));
+  const conventional = [
+    'src/index.css',
+    'src/styles.css',
+    'src/app.css',
+    'src/style.css',
+    'app/globals.css',
+    'styles/globals.css',
+  ].map(rel => path.resolve(root, rel));
+  const conventionalSet = new Set(conventional);
+  const out = [...entryReverse];
+  const add = (file: string | null) => {
+    if (!file) return;
+    const resolved = path.resolve(file);
+    if (seen.has(resolved) || !all.includes(resolved)) return;
+    seen.add(resolved);
+    out.push(resolved);
+  };
+  add(findMainStylesheet(root));
+  for (const file of conventional) add(file);
+  for (const file of all) if (!conventionalSet.has(file)) add(file);
+  return out;
+}
+
 /** The stylesheet that declares this v4 token (or `@theme`), falling back to the project's main stylesheet. */
 export function findThemeStylesheet(projectRoot: string, kind?: 'color' | 'font', name?: string): string | null {
-  const files = projectStylesheets(projectRoot);
+  const files = orderedStylesheetCandidates(projectRoot);
   const prop = (kind === 'color' || kind === 'font') && typeof name === 'string' && name
     ? (kind === 'color' ? `--color-${name}` : `--font-${name}`)
     : null;
-  let lastThemeFile: string | null = null;
-  for (let i = files.length - 1; i >= 0; i--) {
+  let firstThemeFile: string | null = null;
+  for (const file of files) {
     let root: Root;
-    try { root = postcss.parse(fs.readFileSync(files[i], 'utf8')); } catch { continue; }
+    try { root = postcss.parse(fs.readFileSync(file, 'utf8')); } catch { continue; }
     let hasTheme = false;
     let hasProp = false;
     root.walkAtRules('theme', rule => {
       hasTheme = true;
       if (prop && directDecl(rule, prop)) hasProp = true;
     });
-    if (hasProp) return files[i];
-    if (hasTheme && !lastThemeFile) lastThemeFile = files[i];
+    if (hasProp) return file;
+    if (hasTheme && !firstThemeFile) firstThemeFile = file;
   }
-  return lastThemeFile ?? findMainStylesheet(projectRoot);
+  return firstThemeFile ?? findMainStylesheet(projectRoot);
 }
 
-/** The stylesheet declaring `--variable` on `:root` (or `.dark`), falling back to the main stylesheet. */
+/** The stylesheet declaring `--variable` on `:root` (or dark selector), falling back to the main stylesheet. */
 export function findVariableStylesheet(projectRoot: string, variable: string, dark = false): string | null {
-  const files = projectStylesheets(projectRoot);
-  for (let i = files.length - 1; i >= 0; i--) {
+  const files = orderedStylesheetCandidates(projectRoot);
+  for (const file of files) {
     let root: Root;
-    try { root = postcss.parse(fs.readFileSync(files[i], 'utf8')); } catch { continue; }
+    try { root = postcss.parse(fs.readFileSync(file, 'utf8')); } catch { continue; }
     let found = false;
     root.walkRules(rule => {
       if (found) return;
@@ -140,7 +169,7 @@ export function findVariableStylesheet(projectRoot: string, variable: string, da
       if (!match || !inListedScope(rule)) return;
       if (directDecl(rule, variable)) found = true;
     });
-    if (found) return files[i];
+    if (found) return file;
   }
   return findMainStylesheet(projectRoot);
 }

@@ -6,7 +6,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { projectStylesheets } from './tailwind-theme.js';
+import { entryStylesheets, projectStylesheets } from './tailwind-theme.js';
 
 const RULE = '@view-transition {\n  navigation: auto;\n}\n';
 
@@ -36,12 +36,20 @@ export function ensureViewTransition(css: string): string {
  */
 export function findMainStylesheet(projectRoot: string): string | null {
   const root = path.resolve(projectRoot);
-  const files = projectStylesheets(root);
-  const entry = files.find(file => {
+  const isTailwindEntry = (file: string) => {
     try { return /@import\s+['"]tailwindcss['"]|@tailwind\s+base|@theme\b/.test(fs.readFileSync(file, 'utf8')); }
     catch { return false; }
-  });
-  if (entry) return entry;
+  };
+  const entry = entryStylesheets(root);
+  if (entry.length) {
+    for (let i = entry.length - 1; i >= 0; i--) {
+      if (isTailwindEntry(entry[i])) return entry[i];
+    }
+    return entry[entry.length - 1];
+  }
+  const files = projectStylesheets(root);
+  const twEntry = files.find(isTailwindEntry);
+  if (twEntry) return twEntry;
   const preferred = ['src/index.css', 'src/styles.css', 'src/app.css', 'src/style.css', 'app/globals.css', 'styles/globals.css'];
   const known = new Set(preferred.map(rel => path.resolve(root, rel)));
   return files.find(file => known.has(path.resolve(file))) ?? files[0] ?? null;

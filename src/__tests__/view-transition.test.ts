@@ -285,3 +285,20 @@ test('comments inside a style expression do not hide a computed key, spread or v
   expect(() => run(pre + '<h1 className="[view-transition-name:hero]" style={/* b */ styles}>T</h1>;')).toThrow(/cannot clear/);
   expect(run(pre + '<h1 className="[view-transition-name:hero]" style={ { color: tone } }>T</h1>;')).not.toContain('view-transition-name');
 });
+
+test('entryStylesheets and findMainStylesheet prefer the active entry import graph in cascade order', async () => {
+  const { entryStylesheets } = await import('../../packages/core/src/tailwind-theme.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-entry-css-'));
+  roots.push(root);
+  fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'src', 'main.tsx'), "import './app.css';\n");
+  fs.writeFileSync(path.join(root, 'src', 'tokens.css'), ':root { --brand: #111; }\n');
+  fs.writeFileSync(path.join(root, 'src', 'app.css'), '@import "./tokens.css";\nbody { color: var(--brand); }\n');
+  fs.writeFileSync(path.join(root, 'src', 'z-overrides.css'), '@import "tailwindcss";\n@theme { --color-brand: #999; }\n');
+
+  expect(entryStylesheets(root)).toEqual([
+    path.resolve(root, 'src', 'tokens.css'),
+    path.resolve(root, 'src', 'app.css'),
+  ]);
+  expect(findMainStylesheet(root)).toBe(path.resolve(root, 'src', 'app.css'));
+});

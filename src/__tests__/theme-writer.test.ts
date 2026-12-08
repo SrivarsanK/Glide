@@ -195,3 +195,16 @@ test('a theme value cannot close the block or use double hyphens or uppercase na
   const withSlot = `@import "tailwindcss";\n@theme {\n  --color-brand: hsl(var(--brand) / <alpha-value>);\n}\n:root { --brand: 220 90% 50%; }\n`;
   expect(() => writeV4Theme(withSlot, { kind: 'color', name: 'brand', value: 'rgba(14, 165, 233, 0.5)' })).toThrow(/opaque color/);
 });
+
+test('entry-imported theme and variable stylesheets take precedence over unreferenced z-overrides.css', () => {
+  const root = project({
+    'src/main.tsx': "import './theme.css';\n",
+    'src/tokens.css': ':root { --primary: #111111; }\n.dark { --primary: #eeeeee; }\n',
+    'src/theme.css': '@import "tailwindcss";\n@import "./tokens.css";\n@theme {\n  --color-primary: var(--primary);\n}\n',
+    'src/z-overrides.css': '@theme {\n  --color-primary: var(--primary);\n}\n:root { --primary: #999999; }\n.dark { --primary: #222222; }\n',
+  });
+
+  expect(path.basename(findThemeStylesheet(root, 'color', 'primary')!)).toBe('theme.css');
+  expect(path.basename(findVariableStylesheet(root, '--primary', false)!)).toBe('tokens.css');
+  expect(path.basename(findVariableStylesheet(root, '--primary', true)!)).toBe('tokens.css');
+});

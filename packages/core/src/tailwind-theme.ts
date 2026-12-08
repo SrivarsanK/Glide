@@ -41,6 +41,112 @@ export function projectStylesheets(root: string): string[] {
   return findCssFiles(path.resolve(root));
 }
 
+const ENTRY_FILES = [
+  'index.html',
+  'src/main.tsx', 'src/main.ts', 'src/main.jsx', 'src/main.js',
+  'src/index.tsx', 'src/index.ts', 'src/index.jsx', 'src/index.js',
+  'src/App.tsx', 'src/App.jsx', 'src/App.vue', 'src/App.svelte',
+  'src/routes/+layout.svelte', 'src/routes/+page.svelte',
+  'src/layouts/Layout.astro', 'src/layouts/BaseLayout.astro', 'src/pages/index.astro',
+  'app/layout.tsx', 'app/layout.jsx', 'src/app/layout.tsx', 'src/app/layout.jsx',
+  'pages/_app.tsx', 'pages/_app.jsx', 'src/pages/_app.tsx', 'src/pages/_app.jsx',
+];
+
+/**
+ * Resolve local project stylesheets imported from framework entrypoints in CSS cascade order
+ * (imported CSS partials appear before the file that imports them).
+ */
+export function entryStylesheets(projectRoot: string): string[] {
+  const root = path.resolve(projectRoot);
+  const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+  const isInsideProject = (file: string): boolean => {
+    const resolved = path.resolve(file);
+    const inRoot = process.platform === 'win32'
+      ? resolved.toLowerCase().startsWith(rootPrefix.toLowerCase()) || resolved.toLowerCase() === root.toLowerCase()
+      : resolved.startsWith(rootPrefix) || resolved === root;
+    return inRoot && !/[\\/]node_modules[\\/]/i.test(resolved);
+  };
+
+  const resolveCssRef = (spec: string, fromFile: string): string | null => {
+    const clean = spec.split(/[?#]/)[0].trim();
+    if (!clean || !clean.toLowerCase().endsWith('.css') || /^(?:[a-z]+:)?\/\//i.test(clean) || clean.startsWith('data:')) {
+      return null;
+    }
+    const candidates: string[] = [];
+    if (clean.startsWith('./') || clean.startsWith('../')) {
+      candidates.push(path.resolve(path.dirname(fromFile), clean));
+    } else if (clean.startsWith('@/') || clean.startsWith('~/')) {
+      const sub = clean.slice(2);
+      candidates.push(path.resolve(root, 'src', sub), path.resolve(root, sub));
+    } else if (clean.startsWith('/')) {
+      const sub = clean.slice(1);
+      candidates.push(path.resolve(root, sub), path.resolve(root, 'public', sub));
+    } else {
+      candidates.push(path.resolve(path.dirname(fromFile), clean), path.resolve(root, 'src', clean));
+    }
+    for (const candidate of candidates) {
+      try {
+        if (isInsideProject(candidate) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          return path.resolve(candidate);
+        }
+      } catch {}
+    }
+    return null;
+  };
+
+  const visitedCss = new Set<string>();
+  const ordered: string[] = [];
+  const visitCss = (cssFile: string) => {
+    const resolved = path.resolve(cssFile);
+    const key = resolved.toLowerCase();
+    if (visitedCss.has(key) || !isInsideProject(resolved)) return;
+    visitedCss.add(key);
+    let content = '';
+    try { content = fs.readFileSync(resolved, 'utf8'); } catch { return; }
+    try {
+      const cssRoot = postcss.parse(content, { from: resolved });
+      const nestedImports: string[] = [];
+      cssRoot.walkAtRules('import', rule => {
+        const match = /^(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^)\s;]+))/i.exec(rule.params.trim());
+        const spec = match?.[1] ?? match?.[2] ?? match?.[3];
+        if (!spec) return;
+        const resolvedNested = resolveCssRef(spec, resolved);
+        if (resolvedNested) nestedImports.push(resolvedNested);
+      });
+      for (const nextCss of nestedImports) visitCss(nextCss);
+    } catch {}
+    ordered.push(resolved);
+  };
+
+  for (const rel of ENTRY_FILES) {
+    const entryFile = path.resolve(root, rel);
+    if (!fs.existsSync(entryFile)) continue;
+    let source = '';
+    try { source = fs.readFileSync(entryFile, 'utf8'); } catch { continue; }
+    const directSpecs: string[] = [];
+    const ext = path.extname(entryFile).toLowerCase();
+    if (ext === '.html' || ext === '.astro') {
+      for (const match of source.matchAll(/<link\b[^>]*>/gi)) {
+        const tag = match[0];
+        if (!/\brel\s*=\s*(?:"[^"]*\bstylesheet\b[^"]*"|'[^']*\bstylesheet\b[^']*'|stylesheet\b)/i.test(tag)) continue;
+        const href = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(tag);
+        const val = href?.[1] ?? href?.[2] ?? href?.[3];
+        if (val) directSpecs.push(val);
+      }
+    }
+    const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^\w:])\/\/[^\r\n]*/g, '$1');
+    for (const match of stripped.matchAll(/(?:import\s+(?:[^'"]*?\s+from\s+)?|require\s*\(\s*)(["'])([^"']+\.css(?:\?[^"']*)?)\1/g)) {
+      directSpecs.push(match[2]);
+    }
+    for (const spec of directSpecs) {
+      const resolved = resolveCssRef(spec, entryFile);
+      if (resolved) visitCss(resolved);
+    }
+  }
+
+  return ordered;
+}
+
 function stampOf(files: string[]): string {
   return files.map(file => {
     try { return `${file}@${fs.statSync(file).mtimeMs}`; } catch { return `${file}@-`; }

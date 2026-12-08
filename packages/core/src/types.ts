@@ -194,6 +194,9 @@ export interface HistoryEntry {
   selectionRemaps?: HistoryRemap[];
   deletedSourceIds?: string[];
   createdSourceIds?: string[];
+  /** True when one or more files in `diffs` changed externally since Glide wrote them. */
+  stale?: boolean;
+  driftedFiles?: string[];
   /** If set, consecutive pushes with same squashKey within squashWindowMs are merged. */
   squashKey?: string;
   squashWindowMs?: number;

@@ -47,16 +47,18 @@ function fileDigest(content: string): string {
   return crypto.createHash('sha256').update(content).digest('hex');
 }
 
-function findDiffForFile(file: string, diffs: FileDiff[]): FileDiff | undefined {
+function findMatchingDiff(file: string, diffs: FileDiff[]): FileDiff | undefined {
   const norm = normalizePath(file);
   const exact = diffs.find(d => normalizePath(d.file) === norm);
   if (exact) return exact;
   const lower = norm.toLowerCase();
   const caseExact = diffs.find(d => normalizePath(d.file).toLowerCase() === lower);
   if (caseExact) return caseExact;
-  const suffix = diffs.find(d => pathsMatch(d.file, file));
-  if (suffix) return suffix;
-  return diffs.length === 1 ? diffs[0] : undefined;
+  return diffs.find(d => pathsMatch(d.file, file));
+}
+
+function findDiffForFile(file: string, diffs: FileDiff[]): FileDiff | undefined {
+  return findMatchingDiff(file, diffs) ?? (diffs.length === 1 ? diffs[0] : undefined);
 }
 
 function expandIdAliases(ids: string[], remaps: HistoryRemap[], diffs: FileDiff[]): string[] {
@@ -352,34 +354,89 @@ export class HistoryStore {
     this.stack = [];
     this.currentIndex = -1;
   }
-}
 
-const defaultStore = new HistoryStore();
+  /**
+   * Mark history entries touching `filePath` as stale when `currentContent` diverges from
+   * the expected live state at `currentIndex` (or clear their drift marker if reverted to match).
+   */
+  public markFileDrifted(filePath: string, currentContent?: string): boolean {
+    const norm = normalizePath(filePath);
+    let expected: string | undefined;
+    for (let i = this.currentIndex; i >= 0; i--) {
+      const diff = findMatchingDiff(norm, this.stack[i].diffs);
+      if (diff) {
+        expected = diff.after;
+        break;
+      }
+    }
+    if (expected === undefined) {
+      for (let i = this.currentIndex + 1; i < this.stack.length; i++) {
+        const diff = findMatchingDiff(norm, this.stack[i].diffs);
+        if (diff) {
+          expected = diff.before;
+          break;
+        }
+      }
+    }
 
-export function setHistoryLimit(limit: number): void {
-  defaultStore.setLimit(limit);
-}
+    const matchesExpected = currentContent !== undefined && expected !== undefined && currentContent === expected;
+    let changed = false;
 
-export function pushHistory(entry: Omit<HistoryEntry, 'id' | 'timestamp'>): void {
-  defaultStore.push(entry);
-}
+    for (const entry of this.stack) {
+      if (!entry.diffs.some(d => pathsMatch(d.file, norm))) continue;
+      const existing = entry.driftedFiles ?? [];
+      const hasFile = existing.some(f => pathsMatch(f, norm));
+      if (matchesExpected) {
+        if (hasFile || entry.stale) {
+          const nextFiles = existing.filter(f => !pathsMatch(f, norm));
+          if (nextFiles.length) entry.driftedFiles = nextFiles;
+          else delete entry.driftedFiles;
+          if (!nextFiles.length && entry.stale) delete entry.stale;
+          changed = true;
+        }
+      } else {
+        if (!entry.stale) {
+          entry.stale = true;
+          changed = true;
+        }
+        if (!hasFile) {
+          entry.driftedFiles = [...existing, norm];
+          changed = true;
+        }
+      }
+    }
 
-export function undo(): FileDiff[] | null {
-  return defaultStore.undo();
-}
+    return changed;
+  }
 
-export function redo(): FileDiff[] | null {
-  return defaultStore.redo();
-}
+  /**
+   * Drop invalidated redo tail entries and the stale undo prefix while keeping contiguous clean entries.
+   */
+  public pruneStale(): number {
+    const originalLength = this.stack.length;
+    let firstStaleRedo = originalLength;
+    for (let i = this.currentIndex + 1; i < originalLength; i++) {
+      if (this.stack[i].stale) {
+        firstStaleRedo = i;
+        break;
+      }
+    }
+    if (firstStaleRedo < originalLength) {
+      this.stack.length = firstStaleRedo;
+    }
 
-export function jumpTo(targetIndex: number): { file: string; content: string }[] {
-  return defaultStore.jumpTo(targetIndex);
-}
+    let lastStaleUndo = -1;
+    for (let i = Math.min(this.currentIndex, this.stack.length - 1); i >= 0; i--) {
+      if (this.stack[i].stale) {
+        lastStaleUndo = i;
+        break;
+      }
+    }
+    if (lastStaleUndo >= 0) {
+      this.stack = this.stack.slice(lastStaleUndo + 1);
+      this.currentIndex = Math.max(-1, this.currentIndex - (lastStaleUndo + 1));
+    }
 
-export function getHistoryState(): { stack: HistoryEntry[]; currentIndex: number } {
-  return defaultStore.getState();
-}
-
-export function clearHistory(): void {
-  defaultStore.clear();
+    return originalLength - this.stack.length;
+  }
 }

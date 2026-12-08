@@ -844,15 +844,20 @@ export class GlideServer {
     this.fileGenerations.set(normPath, (this.fileGenerations.get(normPath) || 0) + 1);
     console.log(`[Glide] File drift detected on ${normPath}, bumping generation counter to ${this.fileGenerations.get(normPath)}`);
 
-    // Bidirectional sync: parse JSX elements on drift and broadcast scene_update to overlay
+    // Bidirectional sync: update stale history flags and parse JSX elements on drift
     try {
-      if (fs.existsSync(filePath)) {
+      const exists = fs.existsSync(filePath);
+      const diskContent = exists ? fs.readFileSync(filePath, 'utf-8') : undefined;
+      if (this.history.markFileDrifted(filePath, diskContent)) {
+        this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
+      }
+      if (exists && diskContent !== undefined) {
         const ext = path.extname(filePath).toLowerCase();
         if (ext === '.css' || /tailwind\.config\./i.test(filePath)) {
           this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
         }
         if (['.tsx', '.jsx', '.js', '.ts'].includes(ext)) {
-          const code = fs.readFileSync(filePath, 'utf-8');
+          const code = diskContent;
           const elements = parseJSXElements(code, filePath);
           this.broadcast({
             type: 'scene_update',

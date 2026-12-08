@@ -293,11 +293,26 @@ test('JUMP_TO_HISTORY rejects missing/invalid index without redoing, handles no-
   expect(sameIdx.success).toBe(true);
   expect(f.read()).toBe(beforeJump);
 
-  // Drift on a file clears lastSelfWrites so an external revert back to a prior self-write is not suppressed.
+  // Drift on a file clears lastSelfWrites so an external revert back to a prior self-write is not suppressed,
+  // and broadcasts HISTORY_UPDATE marking affected entries stale until disk returns to the expected state.
   const appPath = fs.realpathSync.native(path.join(f.root, 'App.tsx'));
   const normKey = appPath.replace(/\\/g, '/').toLowerCase();
   const selfWrites: Map<string, string> = (f.server as any).lastSelfWrites;
   expect(selfWrites.has(normKey)).toBe(true);
+
+  const driftUpdate = new Promise<any>(resolve => {
+    const handler = (raw: Buffer) => {
+      const msg = JSON.parse(raw.toString('utf8'));
+      if (msg.type === 'HISTORY_UPDATE') {
+        client.off('message', handler);
+        resolve(msg);
+      }
+    };
+    client.on('message', handler);
+  });
+  f.write('App.tsx', f.read() + '// external change\n');
   (f.server as any).announceDrift(appPath);
   expect(selfWrites.has(normKey)).toBe(false);
+  const historyAfterDrift = await driftUpdate;
+  expect(historyAfterDrift.stack[0]?.stale).toBe(true);
 });

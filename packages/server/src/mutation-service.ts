@@ -42,6 +42,7 @@ export interface MutationOperation extends Pick<JSXMutation, 'breakpoint' | 'pse
   line: number;
   column: number;
   hash?: string;
+  sideEffectDigests?: Record<string, string>;
   change: JSXMutation['change'] | ThemeChange;
 }
 
@@ -146,6 +147,26 @@ export class MutationService {
     });
     this.queue = run.catch(() => undefined);
     return run;
+  }
+
+  private verifySideEffectDigest(file: string, before: string, operations: MutationOperation[]): void {
+    const absNorm = file.replace(/\\/g, '/');
+    const relNorm = path.relative(this.projectRoot, file).replace(/\\/g, '/').replace(/^\.\//, '');
+    const isWinAbs = (p: string) => /^[a-z]:/i.test(p);
+    const matchesKey = (key: string): boolean => {
+      const k = key.replace(/\\/g, '/').replace(/^\.\//, '');
+      if (isWinAbs(k) && isWinAbs(absNorm)) return k.toLowerCase() === absNorm.toLowerCase();
+      return k === absNorm || k === relNorm;
+    };
+    const actual = contentDigest(before);
+    for (const op of operations) {
+      if (!op.sideEffectDigests) continue;
+      for (const [key, expected] of Object.entries(op.sideEffectDigests)) {
+        if (matchesKey(key) && expected !== actual) {
+          throw new Error(`STALE_DIGEST: File changed before operation ${op.operationId}.`);
+        }
+      }
+    }
   }
 
   private resolveFile(file: string): string {
@@ -275,38 +296,28 @@ export class MutationService {
           })));
         }
       }
-      for (const edit of variableWrites) {
-        let css = buffers.get(edit.file);
-        if (!css) {
-          const before = fs.readFileSync(edit.file, 'utf8');
-          css = { file: edit.file, before, after: before, mode: fs.statSync(edit.file).mode };
-          buffers.set(edit.file, css);
+      const openSideEffectBuffer = (targetFile: string): BufferState => {
+        const resolved = this.paths.sourceFile(targetFile);
+        let existing = buffers.get(resolved);
+        if (!existing) {
+          const before = fs.readFileSync(resolved, 'utf8');
+          existing = { file: resolved, before, after: before, mode: fs.statSync(resolved).mode };
+          buffers.set(resolved, existing);
         }
+        this.verifySideEffectDigest(existing.file, existing.before, operations);
+        return existing;
+      };
+      for (const edit of variableWrites) {
+        const css = openSideEffectBuffer(edit.file);
         css.after = writeColorVariable(css.after, edit.variable, edit.value, { dark: edit.dark, channels: edit.channels, hasAlphaSlot: edit.hasAlphaSlot });
       }
       if (!restoration && operations.some(op => !isThemeChange(op.change) && op.change.pageTransition === 'dissolve')) {
         const cssFile = findMainStylesheet(this.projectRoot);
         if (!cssFile) throw new Error('UNSUPPORTED_OPERATION: Add a stylesheet before turning on page transitions.');
-        const file = this.paths.sourceFile(cssFile);
-        let css = buffers.get(file);
-        if (!css) {
-          const before = fs.readFileSync(file, 'utf8');
-          css = { file, before, after: before, mode: fs.statSync(file).mode };
-          buffers.set(file, css);
-        }
+        const css = openSideEffectBuffer(cssFile);
         css.after = ensureViewTransition(css.after);
       }
       if (!restoration) {
-        const ensureBuffer = (targetFile: string): BufferState => {
-          const resolved = this.paths.sourceFile(targetFile);
-          let existing = buffers.get(resolved);
-          if (!existing) {
-            const before = fs.readFileSync(resolved, 'utf8');
-            existing = { file: resolved, before, after: before, mode: fs.statSync(resolved).mode };
-            buffers.set(resolved, existing);
-          }
-          return existing;
-        };
         for (const op of operations) {
           const effect = !isThemeChange(op.change)
             ? (op.change as { animationEffect?: { spec: AnimationSpec; format: AnimationFormat } } | undefined)?.animationEffect
@@ -316,23 +327,23 @@ export class MutationService {
           if (effect.format === 'tailwind-v4') {
             const cssFile = findThemeStylesheet(this.projectRoot);
             if (!cssFile) throw new Error('UNSUPPORTED_OPERATION: Add a Tailwind stylesheet before adding an animation.');
-            const css = ensureBuffer(cssFile);
+            const css = openSideEffectBuffer(cssFile);
             css.after = writeV4Animation(css.after, spec);
           } else if (effect.format === 'tailwind-v3') {
             const cfgFile = themeConfigFile(this.projectRoot);
             if (!cfgFile) throw new Error('UNSUPPORTED_OPERATION: Add a Tailwind config file before adding an animation.');
-            const cfg = ensureBuffer(cfgFile);
+            const cfg = openSideEffectBuffer(cfgFile);
             cfg.after = writeV3Animation(cfg.after, spec);
             if (spec.trigger === 'in-view') {
               const cssFile = findMainStylesheet(this.projectRoot);
               if (!cssFile) throw new Error('UNSUPPORTED_OPERATION: Add a stylesheet before adding an in-view scroll animation.');
-              const css = ensureBuffer(cssFile);
+              const css = openSideEffectBuffer(cssFile);
               css.after = ensureViewTimelineRule(css.after);
             }
           } else if (effect.format === 'css') {
             const cssFile = findMainStylesheet(this.projectRoot);
             if (!cssFile) throw new Error('UNSUPPORTED_OPERATION: Add a stylesheet before adding an animation.');
-            const css = ensureBuffer(cssFile);
+            const css = openSideEffectBuffer(cssFile);
             css.after = writePlainCssAnimation(css.after, spec);
           }
         }
