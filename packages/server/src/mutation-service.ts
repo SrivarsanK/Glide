@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { transformJSXBatch, v3ColorVariable, writeV3Animation, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
-import { checkedAnimationSpec, checkedThemeToken, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type AnimationFormat, type AnimationSpec, type TailwindTheme } from '@srivarsank/core';
+import { checkedAnimationSpec, checkedThemeToken, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type AnimationFormat, type AnimationSpec, type HistoryRemap, type TailwindTheme } from '@srivarsank/core';
 import { parse } from '@babel/parser';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
@@ -59,8 +59,7 @@ export interface MutationResult {
   success: boolean;
   changedFiles: { path: string; newDigest: string; revisionId: string }[];
   operationResults: { operationId: string; ok: boolean; error?: string }[];
-  selectionRemaps: { oldSourceId: string; oldHash: string; newHash: string; newDigest: string;
-    newCoordinates: { line: number; column: number } }[];
+  selectionRemaps: HistoryRemap[];
   error?: string;
   deletedSourceIds?: string[];
   /** Elements the transaction made, named as the editor sent the file. */
@@ -84,7 +83,7 @@ export class MutationService {
 
   constructor(projectRoot: string, private readonly options: {
     rename?: typeof fs.renameSync;
-    onPersist?: (diffs: { file: string; before: string; after: string }[], operations: MutationOperation[]) => void;
+    onPersist?: (diffs: { file: string; before: string; after: string }[], operations: MutationOperation[], meta: { selectionRemaps: HistoryRemap[]; deletedSourceIds: string[]; createdSourceIds: string[] }) => void;
     onRestore?: (diffs: { file: string; before: string; after: string }[]) => void;
     /** Tailwind theme for class edits; defaults to the project's own theme. */
     theme?: () => TailwindTheme;
@@ -127,7 +126,7 @@ export class MutationService {
       if (!plan.writes.length) {
         plan.confirm();
         const result: MutationResult = {
-          transactionId, success: true, changedFiles: [], operationResults: [], selectionRemaps: [], deletedSourceIds: [],
+          transactionId, success: true, changedFiles: [], operationResults: [], selectionRemaps: [], deletedSourceIds: [], createdSourceIds: [],
         };
         this.completed.set(transactionId, { signature, result });
         if (this.completed.size > 200) this.completed.delete(this.completed.keys().next().value!);
@@ -137,7 +136,14 @@ export class MutationService {
         operationId: `${transactionId}:${index}`, filePath: diff.file, expectedDigest: contentDigest(diff.before),
         line: 1, column: 1, change: { type: 'restore' },
       }));
-      return this.apply(transactionId, operations, { contents: plan.writes.map(diff => diff.after), confirm: plan.confirm, signature });
+      return this.apply(transactionId, operations, {
+        contents: plan.writes.map(diff => diff.after),
+        confirm: plan.confirm,
+        signature,
+        selectionRemaps: plan.selectionRemaps,
+        deletedSourceIds: plan.deletedSourceIds,
+        createdSourceIds: plan.createdSourceIds,
+      });
     });
     this.queue = run.catch(() => undefined);
     return run;
@@ -152,7 +158,12 @@ export class MutationService {
   }
 
   private apply(transactionId: string, operations: MutationOperation[], restoration?: {
-    contents: string[]; confirm: () => void; signature: string;
+    contents: string[];
+    confirm: () => void;
+    signature: string;
+    selectionRemaps?: HistoryRemap[];
+    deletedSourceIds?: string[];
+    createdSourceIds?: string[];
   }): MutationResult {
     const failure = (error: string): MutationResult => ({
       transactionId, success: false, error, changedFiles: [], selectionRemaps: [],
@@ -194,9 +205,12 @@ export class MutationService {
         }
         return buffer;
       });
-      const selectionRemaps: MutationResult['selectionRemaps'] = [];
-      const deletedSourceIds: string[] = [];
-      const createdSourceIds: string[] = [];
+      const selectionRemaps: HistoryRemap[] = (restoration?.selectionRemaps ?? []).map(remap => ({
+        ...remap,
+        newCoordinates: { ...remap.newCoordinates },
+      }));
+      const deletedSourceIds: string[] = [...(restoration?.deletedSourceIds ?? [])];
+      const createdSourceIds: string[] = [...(restoration?.createdSourceIds ?? [])];
       const variableWrites: { file: string; variable: string; channels: boolean; dark: boolean; value: string }[] = [];
       for (const buffer of buffers.values()) {
         if (restoration) {
@@ -349,7 +363,11 @@ export class MutationService {
         restoration.confirm();
         if (written.length) this.options.onRestore?.(written.map(({ file, before, after }) => ({ file, before, after })));
       } else if (written.length) {
-        this.options.onPersist?.(written.map(({ file, before, after }) => ({ file, before, after })), operations);
+        this.options.onPersist?.(written.map(({ file, before, after }) => ({ file, before, after })), operations, {
+          selectionRemaps,
+          deletedSourceIds,
+          createdSourceIds,
+        });
       }
       const result: MutationResult = {
         transactionId, success: true,

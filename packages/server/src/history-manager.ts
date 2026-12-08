@@ -1,5 +1,221 @@
 import * as crypto from 'crypto';
-import { HistoryEntry, FileDiff } from '@srivarsank/core';
+import { HistoryEntry, HistoryRemap, FileDiff } from '@srivarsank/core';
+
+interface HistoryTransition {
+  selectionRemaps: HistoryRemap[];
+  deletedSourceIds: string[];
+  createdSourceIds: string[];
+}
+
+function normalizePath(file: string): string {
+  return file.replace(/\\/g, '/');
+}
+
+function cleanPathKey(file: string): string {
+  return normalizePath(file).replace(/^\.\//, '').toLowerCase();
+}
+
+function pathsMatch(a: string, b: string): boolean {
+  const pa = cleanPathKey(a);
+  const pb = cleanPathKey(b);
+  if (!pa || !pb) return pa === pb;
+  return pa === pb || pa.endsWith('/' + pb) || pb.endsWith('/' + pa);
+}
+
+function parseSourceId(sourceId: string): { file: string; line: number; column: number } | null {
+  const match = sourceId.match(/^(.*):(\d+):(\d+)$/);
+  if (!match) return null;
+  const line = Number(match[2]);
+  const column = Number(match[3]);
+  if (!Number.isInteger(line) || line < 1 || !Number.isInteger(column) || column < 1) return null;
+  return { file: match[1], line, column };
+}
+
+function sameSourceId(a: string, b: string): boolean {
+  if (a === b) return true;
+  const pa = parseSourceId(a);
+  const pb = parseSourceId(b);
+  if (!pa || !pb || pa.line !== pb.line || pa.column !== pb.column) return false;
+  return pathsMatch(pa.file, pb.file);
+}
+
+function hashesCompatible(a: string, b: string): boolean {
+  return !a || !b || a === b || a === '00000000' || b === '00000000';
+}
+
+function fileDigest(content: string): string {
+  return crypto.createHash('sha256').update(content).digest('hex');
+}
+
+function findDiffForFile(file: string, diffs: FileDiff[]): FileDiff | undefined {
+  const norm = normalizePath(file);
+  const exact = diffs.find(d => normalizePath(d.file) === norm);
+  if (exact) return exact;
+  const lower = norm.toLowerCase();
+  const caseExact = diffs.find(d => normalizePath(d.file).toLowerCase() === lower);
+  if (caseExact) return caseExact;
+  const suffix = diffs.find(d => pathsMatch(d.file, file));
+  if (suffix) return suffix;
+  return diffs.length === 1 ? diffs[0] : undefined;
+}
+
+function expandIdAliases(ids: string[], remaps: HistoryRemap[], diffs: FileDiff[]): string[] {
+  const out = new Set<string>();
+  for (const id of ids) {
+    out.add(id);
+    const parsed = parseSourceId(id);
+    if (!parsed) continue;
+    const diff = findDiffForFile(parsed.file, diffs);
+    const aliases = new Set<string>([parsed.file]);
+    if (diff) aliases.add(normalizePath(diff.file));
+    for (const remap of remaps) {
+      const rp = parseSourceId(remap.oldSourceId);
+      if (!rp) continue;
+      if ((diff && findDiffForFile(rp.file, diffs) === diff) || pathsMatch(rp.file, parsed.file)) {
+        aliases.add(rp.file);
+      }
+    }
+    for (const file of aliases) {
+      out.add(`${file}:${parsed.line}:${parsed.column}`);
+    }
+  }
+  return [...out];
+}
+
+function entryTransition(entry: Pick<HistoryEntry, 'selectionRemaps' | 'deletedSourceIds' | 'createdSourceIds'>): HistoryTransition {
+  return {
+    selectionRemaps: (entry.selectionRemaps ?? []).map(remap => ({
+      ...remap,
+      newCoordinates: { ...remap.newCoordinates },
+    })),
+    deletedSourceIds: [...(entry.deletedSourceIds ?? [])],
+    createdSourceIds: [...(entry.createdSourceIds ?? [])],
+  };
+}
+
+function invertEntry(entry: HistoryEntry): HistoryTransition {
+  const beforeDigests = new Map<FileDiff, string>();
+  const getBeforeDigest = (diff: FileDiff): string => {
+    let cached = beforeDigests.get(diff);
+    if (!cached) {
+      cached = fileDigest(diff.before);
+      beforeDigests.set(diff, cached);
+    }
+    return cached;
+  };
+  const selectionRemaps: HistoryRemap[] = [];
+  for (const remap of entry.selectionRemaps ?? []) {
+    const parsed = parseSourceId(remap.oldSourceId);
+    if (!parsed) continue;
+    const diff = findDiffForFile(parsed.file, entry.diffs);
+    selectionRemaps.push({
+      oldSourceId: `${parsed.file}:${remap.newCoordinates.line}:${remap.newCoordinates.column}`,
+      oldHash: remap.newHash,
+      newHash: remap.oldHash,
+      newDigest: diff ? getBeforeDigest(diff) : remap.newDigest,
+      newCoordinates: { line: parsed.line, column: parsed.column },
+    });
+  }
+  return {
+    selectionRemaps,
+    deletedSourceIds: expandIdAliases(entry.createdSourceIds ?? [], entry.selectionRemaps ?? [], entry.diffs),
+    createdSourceIds: [...new Set(entry.deletedSourceIds ?? [])],
+  };
+}
+
+function composeTransitions(first: HistoryTransition, second: HistoryTransition): HistoryTransition {
+  const consumedSecondRemaps = new Set<HistoryRemap>();
+  const consumedSecondDeletes = new Set<string>();
+  const deleted = new Set<string>(first.deletedSourceIds);
+  const created: string[] = [];
+  const remaps: HistoryRemap[] = [];
+
+  const firstMidIds = new Set<string>();
+  for (const r1 of first.selectionRemaps) {
+    const p1 = parseSourceId(r1.oldSourceId);
+    if (p1) firstMidIds.add(`${p1.file}:${r1.newCoordinates.line}:${r1.newCoordinates.column}`);
+  }
+
+  for (const r1 of first.selectionRemaps) {
+    const p1 = parseSourceId(r1.oldSourceId);
+    if (!p1) continue;
+    const midId = `${p1.file}:${r1.newCoordinates.line}:${r1.newCoordinates.column}`;
+    const exactDeletes = second.deletedSourceIds.filter(d2 => d2 === midId);
+    const matchingDeletes = exactDeletes.length
+      ? exactDeletes
+      : second.deletedSourceIds.filter(d2 => sameSourceId(d2, midId));
+    if (matchingDeletes.length) {
+      for (const d2 of second.deletedSourceIds) {
+        if (d2 === midId || (sameSourceId(d2, midId) && !firstMidIds.has(d2))) {
+          consumedSecondDeletes.add(d2);
+        }
+      }
+      deleted.add(r1.oldSourceId);
+      continue;
+    }
+
+    const r2 =
+      second.selectionRemaps.find(r => !consumedSecondRemaps.has(r) && r.oldSourceId === midId && hashesCompatible(r1.newHash, r.oldHash))
+      ?? second.selectionRemaps.find(r => r.oldSourceId === midId && hashesCompatible(r1.newHash, r.oldHash))
+      ?? second.selectionRemaps.find(r => !consumedSecondRemaps.has(r) && sameSourceId(r.oldSourceId, midId) && hashesCompatible(r1.newHash, r.oldHash))
+      ?? second.selectionRemaps.find(r => sameSourceId(r.oldSourceId, midId) && hashesCompatible(r1.newHash, r.oldHash));
+    if (r2) {
+      consumedSecondRemaps.add(r2);
+      for (const r2Alias of second.selectionRemaps) {
+        if (sameSourceId(r2Alias.oldSourceId, midId) && !firstMidIds.has(r2Alias.oldSourceId)) {
+          consumedSecondRemaps.add(r2Alias);
+        }
+      }
+      remaps.push({
+        oldSourceId: r1.oldSourceId,
+        oldHash: r1.oldHash,
+        newHash: r2.newHash,
+        newDigest: r2.newDigest,
+        newCoordinates: { ...r2.newCoordinates },
+      });
+    } else {
+      remaps.push({ ...r1, newCoordinates: { ...r1.newCoordinates } });
+    }
+  }
+
+  for (const c1 of first.createdSourceIds) {
+    const matchedDeletes = second.deletedSourceIds.filter(d2 => sameSourceId(d2, c1));
+    if (matchedDeletes.length) {
+      for (const d2 of matchedDeletes) consumedSecondDeletes.add(d2);
+      continue;
+    }
+    const r2 =
+      second.selectionRemaps.find(r => r.oldSourceId === c1)
+      ?? second.selectionRemaps.find(r => sameSourceId(r.oldSourceId, c1));
+    if (r2) {
+      for (const r2Alias of second.selectionRemaps) {
+        if (sameSourceId(r2Alias.oldSourceId, c1)) consumedSecondRemaps.add(r2Alias);
+      }
+      const pc = parseSourceId(c1);
+      created.push(pc ? `${pc.file}:${r2.newCoordinates.line}:${r2.newCoordinates.column}` : c1);
+    } else {
+      created.push(c1);
+    }
+  }
+
+  for (const r2 of second.selectionRemaps) {
+    if (!consumedSecondRemaps.has(r2)) {
+      remaps.push({ ...r2, newCoordinates: { ...r2.newCoordinates } });
+    }
+  }
+  for (const d2 of second.deletedSourceIds) {
+    if (!consumedSecondDeletes.has(d2)) deleted.add(d2);
+  }
+  for (const c2 of second.createdSourceIds) {
+    created.push(c2);
+  }
+
+  return {
+    selectionRemaps: remaps,
+    deletedSourceIds: [...deleted],
+    createdSourceIds: [...new Set(created)],
+  };
+}
 
 export class HistoryStore {
   private maxHistory = 100;
@@ -32,6 +248,10 @@ export class HistoryStore {
             last.diffs.push(newDiff);
           }
         }
+        const composed = composeTransitions(entryTransition(last), entryTransition(entry));
+        last.selectionRemaps = composed.selectionRemaps.length ? composed.selectionRemaps : undefined;
+        last.deletedSourceIds = composed.deletedSourceIds.length ? composed.deletedSourceIds : undefined;
+        last.createdSourceIds = composed.createdSourceIds.length ? composed.createdSourceIds : undefined;
         this.currentIndex = this.stack.length - 1;
         return;
       }
@@ -98,6 +318,7 @@ export class HistoryStore {
     }
     const fingerprint = JSON.stringify(this.getState());
     const writes = new Map<string, FileDiff>();
+    let transition: HistoryTransition = { selectionRemaps: [], deletedSourceIds: [], createdSourceIds: [] };
     const direction = targetIndex > this.currentIndex ? 1 : -1;
     for (let i = this.currentIndex; i !== targetIndex; i += direction) {
       const entry = this.stack[direction === 1 ? i + 1 : i];
@@ -110,9 +331,14 @@ export class HistoryStore {
         }
         writes.set(diff.file, { file: diff.file, before: previous?.before ?? before, after });
       }
+      const step = direction === 1 ? entryTransition(entry) : invertEntry(entry);
+      transition = composeTransitions(transition, step);
     }
     return {
       writes: [...writes.values()],
+      selectionRemaps: transition.selectionRemaps,
+      deletedSourceIds: transition.deletedSourceIds,
+      createdSourceIds: transition.createdSourceIds,
       confirm: () => {
         if (JSON.stringify(this.getState()) !== fingerprint) {
           throw new Error('HISTORY_CONFLICT: History changed during restoration.');

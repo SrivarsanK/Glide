@@ -178,11 +178,22 @@ export interface FileDiff {
   after: string;
 }
 
+export interface HistoryRemap {
+  oldSourceId: string;
+  oldHash: string;
+  newHash: string;
+  newDigest: string;
+  newCoordinates: { line: number; column: number };
+}
+
 export interface HistoryEntry {
   id: string;
   timestamp: number;
   description: string;
   diffs: FileDiff[];
+  selectionRemaps?: HistoryRemap[];
+  deletedSourceIds?: string[];
+  createdSourceIds?: string[];
   /** If set, consecutive pushes with same squashKey within squashWindowMs are merged. */
   squashKey?: string;
   squashWindowMs?: number;

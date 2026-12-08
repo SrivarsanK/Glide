@@ -159,4 +159,75 @@ describe('Mutation transactions', () => {
     expect(failed.success).toBe(false);
     expect(fs.readdirSync(f2.root).filter(name => name.startsWith('.glide-'))).toEqual([]);
   });
+
+  test('restoreHistory emits inverted selectionRemaps and deletedSourceIds so stale editor refs keep working on undo and redo', async () => {
+    const f = fixture();
+    const initial = 'const App = () => <main><button className="p-2">First</button><span>Second</span></main>;';
+    fs.writeFileSync(path.join(f.root, 'A.tsx'), initial);
+    const store = new HistoryStore();
+    const service = new MutationService(f.root, {
+      onPersist: (diffs, _operations, meta) => store.push({ description: 'Edit', diffs, ...meta }),
+    });
+
+    const edit1 = await service.execute('step-1', [{
+      operationId: 'op-1',
+      filePath: 'A.tsx',
+      expectedDigest: contentDigest(initial),
+      line: 1,
+      column: initial.indexOf('<button') + 1,
+      change: { type: 'class', property: 'marginLeft', value: '160px' },
+    }]);
+    expect(edit1.success, edit1.error).toBe(true);
+    const after1 = f.read('A.tsx');
+    const buttonAt1 = edit1.selectionRemaps.find(r => r.oldSourceId === `A.tsx:1:${initial.indexOf('<button') + 1}`)!;
+    const spanAt1 = edit1.selectionRemaps.find(r => r.oldSourceId === `A.tsx:1:${initial.indexOf('<span') + 1}`)!;
+
+    const edit2 = await service.execute('step-2', [{
+      operationId: 'op-2',
+      filePath: 'A.tsx',
+      expectedDigest: buttonAt1.newDigest,
+      line: buttonAt1.newCoordinates.line,
+      column: buttonAt1.newCoordinates.column,
+      hash: buttonAt1.newHash,
+      change: { type: 'duplicate', source: `A.tsx:${buttonAt1.newCoordinates.line}:${buttonAt1.newCoordinates.column}` },
+    }]);
+    expect(edit2.success, edit2.error).toBe(true);
+    const duplicateId = edit2.createdSourceIds![0];
+    const spanAt2 = edit2.selectionRemaps.find(r =>
+      r.oldSourceId === `A.tsx:${spanAt1.newCoordinates.line}:${spanAt1.newCoordinates.column}`)!;
+
+    const undo2 = await service.restoreHistory('undo-2', store, 'undo');
+    expect(undo2.success, undo2.error).toBe(true);
+    expect(undo2.deletedSourceIds).toContain(duplicateId);
+    const spanBackTo1 = undo2.selectionRemaps.find(r =>
+      r.oldSourceId === `A.tsx:${spanAt2.newCoordinates.line}:${spanAt2.newCoordinates.column}`)!;
+    expect(spanBackTo1.newCoordinates).toEqual(spanAt1.newCoordinates);
+    expect(spanBackTo1.newDigest).toBe(contentDigest(after1));
+
+    const undo1 = await service.restoreHistory('undo-1', store, 'undo');
+    expect(undo1.success, undo1.error).toBe(true);
+    const spanBackTo0 = undo1.selectionRemaps.find(r =>
+      r.oldSourceId === `A.tsx:${spanBackTo1.newCoordinates.line}:${spanBackTo1.newCoordinates.column}`)!;
+    expect(spanBackTo0.newCoordinates).toEqual({ line: 1, column: initial.indexOf('<span') + 1 });
+    expect(spanBackTo0.newDigest).toBe(contentDigest(initial));
+
+    // Redo forward restores forward remaps before we execute a fresh edit.
+    const redo1 = await service.restoreHistory('redo-1', store, 'redo');
+    expect(redo1.success, redo1.error).toBe(true);
+    const spanForward1 = redo1.selectionRemaps.find(r =>
+      r.oldSourceId === `A.tsx:1:${initial.indexOf('<span') + 1}`)!;
+    expect(spanForward1.newCoordinates).toEqual(spanAt1.newCoordinates);
+
+    const followUp = await service.execute('after-redo', [{
+      operationId: 'op-3',
+      filePath: 'A.tsx',
+      expectedDigest: spanForward1.newDigest,
+      line: spanForward1.newCoordinates.line,
+      column: spanForward1.newCoordinates.column,
+      hash: spanForward1.newHash,
+      change: { type: 'text', value: 'Updated' },
+    }]);
+    expect(followUp.success, followUp.error).toBe(true);
+    expect(f.read('A.tsx')).toContain('>Updated</span>');
+  });
 });

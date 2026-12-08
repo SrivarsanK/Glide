@@ -446,11 +446,11 @@ export class GlideServer {
   constructor(port = 7777, targetPort = 5173, config: GlideConfig = DEFAULT_CONFIG, projectRoot = process.cwd()) {
     this.projectPaths = new ProjectPaths(projectRoot);
     this.mutations = new MutationService(this.projectPaths.root, {
-      onPersist: (diffs, operations) => {
+      onPersist: (diffs, operations, meta) => {
         if (!diffs.length) return;
         // Record precomputed digests synchronously before pushing history so no disk re-read can throw after commit.
         for (const diff of diffs) this.recordSelfWrite(diff.file, contentDigest(diff.after));
-        this.history.push({ description: 'Apply source changes', diffs, ...typingStep(operations) });
+        this.history.push({ description: 'Apply source changes', diffs, ...typingStep(operations), ...meta });
       },
       onRestore: diffs => {
         for (const diff of diffs) this.recordSelfWrite(diff.file, contentDigest(diff.after));

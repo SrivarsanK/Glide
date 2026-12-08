@@ -414,6 +414,47 @@ describe('editor', () => {
     expect(anchor().draft.gone).toBeUndefined();
   });
 
+  test('undo of a delete keeps a revived comment at its restored coordinate instead of remapping it with a shifted sibling', () => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor',
+      'historyStack', 'historyCurrentIndex', 'updateHistoryUI', ...saved]);
+    vm.runInContext(`
+      canvasComments = [
+        { id: 'c_revive', x: 0, y: 0, author: 'Ana', text: 'Was deleted', timestamp: 1, source: 'src/App.tsx:3:40', tag: 'button', kind: 'request' },
+        { id: 'c_sibling', x: 10, y: 0, author: 'Ana', text: 'Sibling', timestamp: 2, source: 'src/App.tsx:3:70', tag: 'span' }
+      ];
+      draftAnchor = { source: 'src/App.tsx:3:40', tag: 'button' };
+      fileDigests.set('src/App.tsx', 'before');
+      updateHistoryUI([{ id: 'base' }, { id: 'delete' }], 1);
+      applyTransactionMappings({
+        success: true,
+        changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }],
+        deletedSourceIds: ['src/App.tsx:3:40'],
+        selectionRemaps: [{ oldSourceId: 'src/App.tsx:3:70', oldHash: '00000000', newHash: 'bbbbbbbb', newCoordinates: { line: 3, column: 40 } }]
+      });
+    `, context);
+    expect(vm.runInContext('canvasComments', context)).toMatchObject([
+      { id: 'c_revive', gone: true, source: 'src/App.tsx:3:40', reviveDigest: 'before' },
+      { id: 'c_sibling', source: 'src/App.tsx:3:40:bbbbbbbb' },
+    ]);
+
+    vm.runInContext(`
+      updateHistoryUI([{ id: 'base' }, { id: 'delete' }], 0);
+      applyTransactionMappings({
+        success: true,
+        action: 'undo',
+        changedFiles: [{ path: 'src/App.tsx', newDigest: 'before' }],
+        createdSourceIds: ['src/App.tsx:3:40'],
+        selectionRemaps: [{ oldSourceId: 'src/App.tsx:3:40', oldHash: 'bbbbbbbb', newHash: '00000000', newCoordinates: { line: 3, column: 70 } }]
+      });
+    `, context);
+    const comments = vm.runInContext('canvasComments', context);
+    expect(comments[0].gone).toBeUndefined();
+    expect(comments[0].source).toBe('src/App.tsx:3:40');
+    expect(comments[1].source).toBe('src/App.tsx:3:70:00000000');
+    expect(vm.runInContext('draftAnchor.gone', context)).toBeUndefined();
+    expect(vm.runInContext('draftAnchor.source', context)).toBe('src/App.tsx:3:40');
+  });
+
   test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
       'saveComments', 'renderComments', 'pageRendered', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);

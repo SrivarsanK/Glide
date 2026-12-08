@@ -12,6 +12,6 @@ export { glideSourceStamping } from '@srivarsank/vite-plugin';
 
 // The types these functions use, so consumers can name them.
 export type { ComponentTreeNode, FileDiff, FrameworkId, GlideConfig, GlideEditorTheme, GlideViewport, HistoryEntry,
-  MetaFrameworkId, MutationScope, ProjectMeta, TailwindTheme } from '@srivarsank/core';
+  HistoryRemap, MetaFrameworkId, MutationScope, ProjectMeta, TailwindTheme } from '@srivarsank/core';
 export type { StructuralChange, VariantOption } from '@srivarsank/ast-writer';
 export type { EditCallback, EditChange } from '@srivarsank/server';

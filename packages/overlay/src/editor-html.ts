@@ -4756,24 +4756,33 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               return item;
             };
             let commentsMoved = false;
+            const revivedComments = new Set();
             if (typeof canvasComments !== 'undefined') {
-              const detached = canvasComments.map(applyAnchor);
+              const detached = canvasComments.map(item => {
+                const next = applyAnchor(item);
+                if (item && item.gone && next && !next.gone) revivedComments.add(next);
+                return next;
+              });
               if (detached.some((item, index) => item !== canvasComments[index])) { canvasComments = detached; commentsMoved = true; }
             }
+            let draftRevived = false;
             if (typeof draftAnchor !== 'undefined' && draftAnchor) {
               const nextDraft = applyAnchor(draftAnchor);
-              if (nextDraft !== draftAnchor) draftAnchor = nextDraft;
+              if (nextDraft !== draftAnchor) {
+                if (draftAnchor.gone && nextDraft && !nextDraft.gone) draftRevived = true;
+                draftAnchor = nextDraft;
+              }
             }
             if (!remaps.length) {
               if (commentsMoved && typeof saveComments === 'function') saveComments();
               return;
             }
             trackStaleStamps(remaps);
-            if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item.source && !item.gone)) {
-              canvasComments = commentStore.remap(canvasComments, remap);
+            if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item.source && !item.gone && !revivedComments.has(item))) {
+              canvasComments = canvasComments.map(item => (item.source && !item.gone && !revivedComments.has(item) ? { ...item, source: remap(item.source) } : item));
               commentsMoved = true;
             }
-            if (typeof draftAnchor !== 'undefined' && draftAnchor && draftAnchor.source && !draftAnchor.gone) {
+            if (typeof draftAnchor !== 'undefined' && draftAnchor && draftAnchor.source && !draftAnchor.gone && !draftRevived) {
               const nextSource = remap(draftAnchor.source);
               if (nextSource !== draftAnchor.source) draftAnchor = { ...draftAnchor, source: nextSource };
             }
