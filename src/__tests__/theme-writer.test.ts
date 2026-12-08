@@ -146,11 +146,11 @@ test('multi-stylesheet v4 @theme and :root/.dark variables resolve and edit clea
   expect(fs.readFileSync(path.join(root, 'src/tokens.css'), 'utf8')).toBe(tokensCss);
 });
 
-test('a theme value cannot close the block or name more than one shade', () => {
+test('a theme value cannot close the block or use double hyphens or uppercase names', () => {
   const css = '@import "tailwindcss";\n';
-  expect(() => writeV4Theme(styled, { kind: 'color', name: 'Brand', value: '#0ea5e9' })).toThrow(/one shade/);
-  expect(() => writeV4Theme(styled, { kind: 'color', name: 'brand-blue-500', value: '#0ea5e9' })).toThrow(/one shade/);
-  expect(() => writeV4Theme(styled, { kind: 'font', name: 'weight-normal', value: 'sans-serif' })).toThrow(/one shade/);
+  expect(() => writeV4Theme(styled, { kind: 'color', name: 'Brand', value: '#0ea5e9' })).toThrow(/single hyphens/);
+  expect(() => writeV4Theme(styled, { kind: 'color', name: 'brand--500', value: '#0ea5e9' })).toThrow(/single hyphens/);
+  expect(() => writeV4Theme(styled, { kind: 'font', name: 'weight-normal', value: 'sans-serif' })).toThrow(/single hyphens/);
   expect(() => writeV4Theme(styled, { kind: 'color', name: 'ink', value: '#0ea5e9; } body { color: red' })).toThrow(/color value/);
   expect(() => writeV4Theme(styled, { kind: 'color', name: 'brand', value: 'var(--brand)' })).toThrow(/color value/);
   expect(() => writeV4Theme(styled, { kind: 'font', name: 'display', value: 'sans-serif; } * { color: red' })).toThrow(/not raw CSS/);
@@ -158,4 +158,40 @@ test('a theme value cannot close the block or name more than one shade', () => {
   expect(() => writeV4Theme('body { color: red; }\n', { kind: 'color', name: 'brand', value: '#0ea5e9' })).toThrow(/Tailwind stylesheet/);
   expect(() => writeV4Theme('}', { kind: 'color', name: 'brand', value: '#0ea5e9' })).toThrow(/could not be parsed/);
   expect(writeV4Theme(css, { kind: 'font', name: 'display', value: '"Oswald", sans-serif' })).toContain('--font-display: "Oswald", sans-serif;');
+
+  // Multi-hyphen token names write and read back cleanly
+  const multi = writeV4Theme(styled, { kind: 'color', name: 'brand-blue-500', value: '#2563eb' });
+  const sidebar = writeV4Theme(multi, { kind: 'color', name: 'sidebar-primary-foreground', value: '#f8fafc' });
+  expect(sidebar).toContain('--color-brand-blue-500: #2563eb;');
+  expect(sidebar).toContain('--color-sidebar-primary-foreground: #f8fafc;');
+
+  const multiRoot = project({
+    'node_modules/tailwindcss/package.json': JSON.stringify({ name: 'tailwindcss', version: '4.1.0' }),
+    'src/index.css': sidebar,
+  });
+  const loaded = loadTailwindTheme(multiRoot);
+  expect(loaded.colors.get('brand-blue-500')).toBe('#2563eb');
+  expect(loaded.colors.get('sidebar-primary-foreground')).toBe('#f8fafc');
+
+  // Alternative dark selectors (html.dark, :root.dark, [data-theme="dark"], [data-mode="dark"])
+  for (const selector of ['html.dark', ':root.dark', '[data-theme="dark"]', '[data-mode="dark"]']) {
+    const selRoot = project({
+      'node_modules/tailwindcss/package.json': JSON.stringify({ name: 'tailwindcss', version: '4.1.0' }),
+      'src/tokens.css': `:root { --primary: #111111; }\n${selector} { --primary: #eeeeee; }\n`,
+      'src/theme.css': '@import "tailwindcss";\n@theme {\n  --color-primary: var(--primary);\n}\n',
+    });
+    expect(findVariableStylesheet(selRoot, '--primary', true)).toContain('tokens.css');
+    const updatedDark = writeV4Theme(
+      `@import "tailwindcss";\n@theme {\n  --color-primary: var(--primary);\n}\n:root { --primary: #111111; }\n${selector} { --primary: #eeeeee; }\n`,
+      { kind: 'color', name: 'primary', value: '#38bdf8', mode: 'dark' },
+    );
+    expect(updatedDark).toContain(`${selector} { --primary: #38bdf8; }`);
+  }
+
+  // Translucent alpha handling on hsl(var(...)) vs hsl(var(...) / <alpha-value>)
+  const noSlot = `@import "tailwindcss";\n@theme {\n  --color-brand: hsl(var(--brand));\n}\n:root { --brand: 220 90% 50%; }\n`;
+  expect(writeV4Theme(noSlot, { kind: 'color', name: 'brand', value: 'rgba(14, 165, 233, 0.5)' })).toContain('/ 0.5');
+
+  const withSlot = `@import "tailwindcss";\n@theme {\n  --color-brand: hsl(var(--brand) / <alpha-value>);\n}\n:root { --brand: 220 90% 50%; }\n`;
+  expect(() => writeV4Theme(withSlot, { kind: 'color', name: 'brand', value: 'rgba(14, 165, 233, 0.5)' })).toThrow(/opaque color/);
 });

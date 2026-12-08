@@ -153,7 +153,7 @@ test('a v3 fontFamily array can be edited, spread arrays are refused, and theme.
   expect(() => writeV3Theme(withSpread, { kind: 'font', name: 'sans', value: 'Inter, sans-serif' })).toThrow(/static list of names/);
 
   const baseColors = "module.exports = { theme: { colors: { brand: 'hsl(var(--brand) / <alpha-value>)' } } };\n";
-  expect(v3ColorVariable(baseColors, 'brand')).toEqual({ variable: '--brand', channels: true });
+  expect(v3ColorVariable(baseColors, 'brand')).toEqual({ variable: '--brand', channels: true, hasAlphaSlot: true });
 });
 
 test('a v3 shadcn token whose :root variable lives in a secondary stylesheet edits that stylesheet', async () => {
@@ -176,4 +176,31 @@ test('a v3 shadcn token whose :root variable lives in a secondary stylesheet edi
   expect(res.error).toBeUndefined();
   expect(fs.readFileSync(path.join(root, 'src/index.css'), 'utf8')).toBe(indexCss);
   expect(fs.readFileSync(path.join(root, 'src/tokens.css'), 'utf8')).not.toContain('262 83% 58%');
+});
+
+test('reads and writes multi-level nested v3 token objects and DEFAULT entries', () => {
+  const nested = `module.exports = {
+  theme: {
+    extend: {
+      colors: {
+        sidebar: {
+          primary: {
+            DEFAULT: '#111111',
+            foreground: 'var(--sidebar-fg)',
+          },
+        },
+      },
+    },
+  },
+};
+`;
+  expect(v3ColorVariable(nested, 'sidebar-primary-foreground')).toEqual({
+    variable: '--sidebar-fg',
+    channels: false,
+    hasAlphaSlot: false,
+  });
+  const updatedFg = writeV3Theme(nested, { kind: 'color', name: 'sidebar-primary-foreground', value: '#e2e8f0' });
+  expect(updatedFg).toContain("foreground: '#e2e8f0'");
+  const updatedDefault = writeV3Theme(updatedFg, { kind: 'color', name: 'sidebar-primary', value: '#0284c7' });
+  expect(updatedDefault).toContain("DEFAULT: '#0284c7'");
 });

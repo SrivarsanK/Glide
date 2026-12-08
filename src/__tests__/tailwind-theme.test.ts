@@ -396,3 +396,24 @@ module.exports = {
     else process.env.GLIDE_TEST_SECRET = prevSecret;
   }
 });
+
+test('resolves parenthesized and nested var() fallbacks and detects alternative dark selectors', () => {
+  const root = project({
+    'node_modules/tailwindcss/package.json': JSON.stringify({ name: 'tailwindcss', version: '4.1.0' }),
+    'node_modules/tailwindcss/theme.css': V4_DEFAULTS,
+    'src/index.css': `@import "tailwindcss";
+@theme inline {
+  --color-accent: var(--missing-accent, oklch(0.65 0.2 250));
+  --color-nested: var(--outer, var(--inner, rgb(59 130 246)));
+  --color-surface: var(--surface);
+}
+:root { --surface: #ffffff; }
+[data-theme="dark"] { --surface: #09090b; }
+`,
+  });
+  const theme = loadTailwindTheme(root);
+  expect(theme.colors.get('accent')).toBe('oklch(0.65 0.2 250)');
+  expect(theme.colors.get('nested')).toBe('rgb(59 130 246)');
+  expect(theme.colors.get('surface')).toBe('#ffffff');
+  expect(theme.darkColors?.get('surface')).toBe('#09090b');
+});

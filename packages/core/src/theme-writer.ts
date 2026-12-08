@@ -7,10 +7,10 @@ import * as fs from 'node:fs';
 import postcss, { type AtRule, type Declaration, type Root, type Rule } from 'postcss';
 import { animationTokens, parseAnimationShorthand, VIEW_TIMELINE_CLASS, VIEW_TIMELINE_RANGE, type AnimationSpec } from './animations.js';
 import { colorVariableRef, parseColor } from './tailwind-tokens.js';
-import { projectStylesheets } from './tailwind-theme.js';
+import { isDarkThemeSelector, projectStylesheets } from './tailwind-theme.js';
 import { findMainStylesheet } from './view-transition.js';
 
-const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)?$/;
+const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const STACK = /^(?:[A-Za-z_][\w-]*|"[^"\\\n]*"|'[^'\\\n]*')(?:\s*,\s*(?:[A-Za-z_][\w-]*|"[^"\\\n]*"|'[^'\\\n]*'))*$/;
 
 export interface ThemeTokenWrite {
@@ -31,7 +31,7 @@ export function checkedThemeToken(edit: ThemeTokenWrite): string {
   }
   const weight = edit.kind === 'font' && (edit.name === 'weight' || edit.name.startsWith('weight-'));
   if (weight || !NAME.test(edit.name)) {
-    throw new Error('INVALID_OPERATION: A token name is lowercase letters, digits and hyphens, with at most one shade.');
+    throw new Error('INVALID_OPERATION: A token name is lowercase letters, digits, and single hyphens.');
   }
   const value = edit.value.trim();
   if (edit.kind === 'color') {
@@ -68,10 +68,13 @@ function inListedScope(rule: Rule): boolean {
   return true;
 }
 
-/** `hsl(var(--x))` stores bare channels. shortcut: alpha is dropped, the wrapper keeps `<alpha-value>`. */
-function hslChannels(color: string): string {
+/** `hsl(var(--x))` stores bare channels; opacity refuses alpha-slot tokens or writes `/ alpha`. */
+function hslChannels(color: string, hasAlphaSlot = false): string {
   const rgba = parseColor(color);
   if (!rgba) throw new Error('INVALID_OPERATION: A color token needs a color value.');
+  if (rgba.a < 1 && hasAlphaSlot) {
+    throw new Error('INVALID_OPERATION: This HSL-channel token controls opacity via Tailwind modifiers; use an opaque color.');
+  }
   const r = rgba.r / 255, g = rgba.g / 255, b = rgba.b / 255;
   const max = Math.max(r, g, b), min = Math.min(r, g, b);
   const l = (max + min) / 2;
@@ -83,11 +86,12 @@ function hslChannels(color: string): string {
     h = sector * 60;
   }
   const n = (v: number) => String(Math.round(v * 10) / 10);
-  return `${n(h)} ${n(s * 100)}% ${n(l * 100)}%`;
+  const base = `${n(h)} ${n(s * 100)}% ${n(l * 100)}%`;
+  return rgba.a < 1 ? `${base} / ${Math.round(rgba.a * 1000) / 1000}` : base;
 }
 
 /** The CSS variable a v4 `@theme` color token points at, or null when the token is a plain value. */
-export function v4ColorVariable(css: string, name: string): { variable: string; channels: boolean } | null {
+export function v4ColorVariable(css: string, name: string): { variable: string; channels: boolean; hasAlphaSlot: boolean } | null {
   let root: Root;
   try { root = postcss.parse(css); } catch { return null; }
   const prop = `--color-${name}`;
@@ -131,7 +135,7 @@ export function findVariableStylesheet(projectRoot: string, variable: string, da
     root.walkRules(rule => {
       if (found) return;
       const match = dark
-        ? rule.selectors.some(selector => selector.trim() === '.dark')
+        ? rule.selectors.some(isDarkThemeSelector)
         : rule.selectors.some(selector => /^(:root|html|:host)$/.test(selector.trim()));
       if (!match || !inListedScope(rule)) return;
       if (directDecl(rule, variable)) found = true;
@@ -142,8 +146,8 @@ export function findVariableStylesheet(projectRoot: string, variable: string, da
 }
 
 /** Replace `--variable` on `:root` or `.dark`. The theme token that points at it stays as written. */
-export function writeColorVariable(css: string, variable: string, value: string, options: { dark?: boolean; channels?: boolean }): string {
-  const stored = options.channels ? hslChannels(value) : value;
+export function writeColorVariable(css: string, variable: string, value: string, options: { dark?: boolean; channels?: boolean; hasAlphaSlot?: boolean }): string {
+  const stored = options.channels ? hslChannels(value, options.hasAlphaSlot) : value;
   let root: Root;
   try { root = postcss.parse(css); } catch {
     throw new Error('UNSUPPORTED_OPERATION: This stylesheet could not be parsed.');
@@ -151,7 +155,7 @@ export function writeColorVariable(css: string, variable: string, value: string,
   let decl: Declaration | undefined;
   root.walkRules(rule => {
     const match = options.dark
-      ? rule.selectors.some(selector => selector.trim() === '.dark')
+      ? rule.selectors.some(isDarkThemeSelector)
       : rule.selectors.some(selector => /^(:root|html|:host)$/.test(selector.trim()));
     if (!match || !inListedScope(rule)) return;
     const found = directDecl(rule, variable);
@@ -205,7 +209,7 @@ export function writeV4Theme(css: string, edit: ThemeTokenWrite): string {
     const ref = existing ? colorVariableRef(existing.value) : null;
     if (ref || edit.mode === 'dark') {
       if (!ref) throw new Error('UNSUPPORTED_OPERATION: This token has no .dark value.');
-      return writeColorVariable(css, ref.variable, value, { dark: edit.mode === 'dark', channels: ref.channels });
+      return writeColorVariable(css, ref.variable, value, { dark: edit.mode === 'dark', channels: ref.channels, hasAlphaSlot: ref.hasAlphaSlot });
     }
   } else if (edit.mode === 'dark') {
     throw new Error('UNSUPPORTED_OPERATION: This token has no .dark value.');

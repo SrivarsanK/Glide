@@ -210,7 +210,7 @@ export class MutationService {
       }));
       const deletedSourceIds: string[] = [...(restoration?.deletedSourceIds ?? [])];
       const createdSourceIds: string[] = [...(restoration?.createdSourceIds ?? [])];
-      const variableWrites: { file: string; variable: string; channels: boolean; dark: boolean; value: string }[] = [];
+      const variableWrites: { file: string; variable: string; channels: boolean; hasAlphaSlot?: boolean; dark: boolean; value: string }[] = [];
       for (const buffer of buffers.values()) {
         if (restoration) {
           buffer.after = restoration.contents[targets.indexOf(buffer)];
@@ -232,7 +232,7 @@ export class MutationService {
               if (!cssFile) throw new Error("UNSUPPORTED_OPERATION: This token's CSS variable is not in a stylesheet.");
               variableWrites.push({
                 file: this.paths.sourceFile(cssFile), variable: ref.variable, channels: ref.channels,
-                dark: edit.change.mode === 'dark', value: checkedThemeToken(edit.change),
+                hasAlphaSlot: ref.hasAlphaSlot, dark: edit.change.mode === 'dark', value: checkedThemeToken(edit.change),
               });
               continue;
             }
@@ -282,7 +282,7 @@ export class MutationService {
           css = { file: edit.file, before, after: before, mode: fs.statSync(edit.file).mode };
           buffers.set(edit.file, css);
         }
-        css.after = writeColorVariable(css.after, edit.variable, edit.value, { dark: edit.dark, channels: edit.channels });
+        css.after = writeColorVariable(css.after, edit.variable, edit.value, { dark: edit.dark, channels: edit.channels, hasAlphaSlot: edit.hasAlphaSlot });
       }
       if (!restoration && operations.some(op => !isThemeChange(op.change) && op.change.pageTransition === 'dissolve')) {
         const cssFile = findMainStylesheet(this.projectRoot);

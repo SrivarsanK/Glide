@@ -57,11 +57,24 @@ function tailwindPackage(root: string): { dir: string; major: number } | null {
   }
 }
 
-/** Custom properties on `:root` (or `.dark` when `dark` is set) used to resolve `var()`. */
+const DARK_ATTR_RE = /^(?:html|:root|:host)?\[\s*(?:data-theme|data-mode|data-color-scheme)\s*=\s*(?:"dark"|'dark'|dark)\s*\]$/i;
+
+/** True when a rule selector activates dark-mode CSS variables. */
+export function isDarkThemeSelector(selector: string): boolean {
+  const trimmed = selector.trim();
+  return trimmed === '.dark'
+    || trimmed === 'html.dark'
+    || trimmed === ':root.dark'
+    || trimmed === ':host.dark'
+    || /^:host\(\s*\.dark\s*\)$/.test(trimmed)
+    || DARK_ATTR_RE.test(trimmed);
+}
+
+/** Custom properties on `:root` (or a dark-mode selector when `dark` is set) used to resolve `var()`. */
 function collectVars(root: Root, vars: Map<string, string>, dark = false): void {
   root.walkRules(rule => {
     const match = dark
-      ? rule.selectors.some(selector => selector.trim() === '.dark')
+      ? rule.selectors.some(isDarkThemeSelector)
       : rule.selectors.some(selector => /^(:root|html|:host)$/.test(selector.trim()));
     if (!match) return;
     // Skip nested rules (e.g. `.dark { :root }`) and conditional at-rules such as `@media (prefers-color-scheme: dark)`.
@@ -79,10 +92,71 @@ function collectVars(root: Root, vars: Map<string, string>, dark = false): void 
 }
 
 function resolveVars(value: string, vars: Map<string, string>, depth = 0): string {
-  if (depth > 5 || !value.includes('var(')) return value;
-  const next = value.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\)/g,
-    (whole, name: string, fallback?: string) => vars.get(name) ?? fallback?.trim() ?? whole);
-  return next === value ? value : resolveVars(next, vars, depth + 1);
+  if (depth > 8 || !/var\(/i.test(value)) return value;
+  let out = '';
+  let i = 0;
+
+  while (i < value.length) {
+    const idx = value.slice(i).search(/var\(/i);
+    if (idx < 0) {
+      out += value.slice(i);
+      break;
+    }
+    const callStart = i + idx;
+    if (callStart > 0 && /[A-Za-z0-9_-]/.test(value[callStart - 1])) {
+      out += value.slice(i, callStart + 4);
+      i = callStart + 4;
+      continue;
+    }
+    out += value.slice(i, callStart);
+
+    let k = callStart + 4;
+    let parenDepth = 1;
+    let quote = '';
+    let firstComma = -1;
+    while (k < value.length && parenDepth > 0) {
+      const ch = value[k];
+      if (quote) {
+        if (ch === '\\') { k += 2; continue; }
+        if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '(') {
+        parenDepth++;
+      } else if (ch === ')') {
+        parenDepth--;
+        if (parenDepth === 0) break;
+      } else if (ch === ',' && parenDepth === 1 && firstComma < 0) {
+        firstComma = k;
+      }
+      k++;
+    }
+
+    if (parenDepth !== 0) {
+      out += value.slice(callStart);
+      break;
+    }
+
+    const argsEnd = firstComma >= 0 ? firstComma : k;
+    const varNameMatch = /^\s*(--[\w-]+)\s*$/.exec(value.slice(callStart + 4, argsEnd));
+    const whole = value.slice(callStart, k + 1);
+    if (!varNameMatch) {
+      out += whole;
+      i = k + 1;
+      continue;
+    }
+    const varName = varNameMatch[1];
+    if (vars.has(varName)) {
+      out += vars.get(varName)!;
+    } else if (firstComma >= 0) {
+      out += resolveVars(value.slice(firstComma + 1, k).trim(), vars, depth + 1);
+    } else {
+      out += whole;
+    }
+    i = k + 1;
+  }
+
+  return out === value ? value : resolveVars(out, vars, depth + 1);
 }
 
 /** shadcn v3 stores bare `H S% L%` channels; `hsl(var(--x) / <alpha-value>)` resolves to a color. */

@@ -123,21 +123,24 @@ function plainChild(obj: t.ObjectExpression, key: string): t.ObjectExpression | 
 }
 
 function readToken(group: t.ObjectExpression, name: string): string | null {
-  const hyphen = name.indexOf('-');
-  if (hyphen > 0) {
-    const parent = findProp(group, name.slice(0, hyphen));
-    const nested = parent ? asObject(parent.value) : null;
-    if (nested) return literalString(findProp(nested, name.slice(hyphen + 1))?.value);
-  } else {
-    const parent = findProp(group, name);
-    const nested = parent ? asObject(parent.value) : null;
-    if (nested) return literalString(findProp(nested, 'DEFAULT')?.value);
+  const exact = findProp(group, name);
+  if (exact) {
+    const nested = asObject(exact.value);
+    return nested ? literalString(findProp(nested, 'DEFAULT')?.value) : literalString(exact.value);
   }
-  return literalString(findProp(group, name)?.value);
+  for (let i = name.length - 1; i > 0; i--) {
+    if (name[i] !== '-') continue;
+    const parent = findProp(group, name.slice(0, i));
+    const nested = parent ? asObject(parent.value) : null;
+    if (!nested) continue;
+    const found = readToken(nested, name.slice(i + 1));
+    if (found !== null) return found;
+  }
+  return null;
 }
 
 /** The CSS variable a v3 color token points at, or null when the token is a plain value. */
-export function v3ColorVariable(source: string, name: string): { variable: string; channels: boolean } | null {
+export function v3ColorVariable(source: string, name: string): { variable: string; channels: boolean; hasAlphaSlot: boolean } | null {
   try {
     const ast = recastParse(source, { parser: configParser }) as t.File;
     const theme = plainChild(configObject(ast.program), 'theme');
@@ -155,19 +158,22 @@ export function v3ColorVariable(source: string, name: string): { variable: strin
 }
 
 function writeToken(group: t.ObjectExpression, name: string, value: string, kind: ThemeTokenWrite['kind']): void {
-  const hyphen = name.indexOf('-');
-  if (hyphen > 0) {
-    const parent = findProp(group, name.slice(0, hyphen));
-    const nested = parent ? asObject(parent.value) : null;
-    if (nested) {
-      setTokenValue(nested, name.slice(hyphen + 1), value, kind);
-      return;
-    }
-  } else {
-    const parent = findProp(group, name);
-    const nested = parent ? asObject(parent.value) : null;
+  const exact = findProp(group, name);
+  if (exact) {
+    const nested = asObject(exact.value);
     if (nested) {
       setTokenValue(nested, 'DEFAULT', value, kind);
+      return;
+    }
+    setTokenValue(group, name, value, kind);
+    return;
+  }
+  for (let i = name.length - 1; i > 0; i--) {
+    if (name[i] !== '-') continue;
+    const parent = findProp(group, name.slice(0, i));
+    const nested = parent ? asObject(parent.value) : null;
+    if (nested) {
+      writeToken(nested, name.slice(i + 1), value, kind);
       return;
     }
   }

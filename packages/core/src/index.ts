@@ -5,7 +5,7 @@
 export * from './types.js';
 export * from './mutation-scope.js';
 export * from './tailwind-tokens.js';
-export { loadTailwindTheme, projectStylesheets, themeConfigFile, themePanel, type ThemePanelToken } from './tailwind-theme.js';
+export { isDarkThemeSelector, loadTailwindTheme, projectStylesheets, themeConfigFile, themePanel, type ThemePanelToken } from './tailwind-theme.js';
 export {
   checkedThemeToken,
   findThemeStylesheet,

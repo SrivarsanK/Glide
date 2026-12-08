@@ -127,12 +127,12 @@ export function parseColor(input: string): RGBA | null {
 }
 
 /** `var(--x)` or `hsl(var(--x))`, including shadcn's `<alpha-value>` form. */
-export function colorVariableRef(value: string): { variable: string; channels: boolean } | null {
+export function colorVariableRef(value: string): { variable: string; channels: boolean; hasAlphaSlot: boolean } | null {
   const text = value.trim();
   const plain = text.match(/^var\(\s*(--[A-Za-z0-9-]+)\s*\)$/);
-  if (plain) return { variable: plain[1], channels: false };
-  const hsl = text.match(/^hsl\(\s*var\(\s*(--[A-Za-z0-9-]+)\s*\)(?:\s*\/\s*<alpha-value>)?\s*\)$/);
-  if (hsl) return { variable: hsl[1], channels: true };
+  if (plain) return { variable: plain[1], channels: false, hasAlphaSlot: false };
+  const hsl = text.match(/^hsl\(\s*var\(\s*(--[A-Za-z0-9-]+)\s*\)(\s*\/\s*<alpha-value>)?\s*\)$/);
+  if (hsl) return { variable: hsl[1], channels: true, hasAlphaSlot: !!hsl[2] };
   return null;
 }
 
