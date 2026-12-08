@@ -5,7 +5,7 @@ import { Server as TlsServer } from 'node:tls';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { getEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, buildBridgeScript, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findThemeStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel, SVG_INLINE_LIMIT_BYTES, plainTextToJsx, sanitizeClipboardMarkup, CODE_PANEL_MAX_BYTES, detectCodeLanguage, offsetToLineColumn, projectStylesheets, animationTokens, checkedAnimationSpec, extractAnimationClasses, readPlainCssAnimation, readV4Animation, type AnimationFormat, type InspectedAnimation } from '@srivarsank/core';
+import { buildComponentTree, buildBridgeScript, buildBridgeScriptTag, extractCspNonce, relaxDevCspHeader, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findThemeStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel, SVG_INLINE_LIMIT_BYTES, plainTextToJsx, sanitizeClipboardMarkup, CODE_PANEL_MAX_BYTES, detectCodeLanguage, offsetToLineColumn, projectStylesheets, animationTokens, checkedAnimationSpec, extractAnimationClasses, readPlainCssAnimation, readV4Animation, type AnimationFormat, type InspectedAnimation } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import { parseJSXElements, inspectJSXProps, inspectJSXAnimation, listWorkspaceObjects, forwardsClassName, activeVariants, jsxElementRange, computeNodeHash, readV3Animation } from '@srivarsank/ast-writer';
@@ -82,6 +82,237 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   return `<script data-glide-bridge="1">${script}<\/script>`;
 }
 
+const SINGLE_URL_ATTRS = new Set(['src', 'href', 'action', 'formaction', 'poster']);
+const RAW_TEXT_HTML_TAGS = new Set(['script', 'style', 'textarea', 'title']);
+const JS_SCRIPT_MIME_TYPES = new Set([
+  '',
+  'module',
+  'text/javascript',
+  'application/javascript',
+  'text/ecmascript',
+  'application/ecmascript',
+]);
+const CLOSE_TAG_STICKY_RE = /<\/([A-Za-z][A-Za-z0-9:_-]*)\s*>/y;
+const OPEN_TAG_STICKY_RE = /<([A-Za-z][A-Za-z0-9:_-]*)(?=[\s/>])/y;
+
+function rewriteProxyUrl(raw: string, targetPort: number): string {
+  const localhostPrefix = `http://localhost:${targetPort}/`;
+  const loopbackPrefix = `http://127.0.0.1:${targetPort}/`;
+  if (raw.startsWith(localhostPrefix)) return '/__glide_proxy__/' + raw.slice(localhostPrefix.length);
+  if (raw.startsWith(loopbackPrefix)) return '/__glide_proxy__/' + raw.slice(loopbackPrefix.length);
+  if (raw.startsWith('/') && !raw.startsWith('//') && raw !== '/__glide_proxy__' && !raw.startsWith('/__glide_proxy__/')) {
+    return '/__glide_proxy__' + raw;
+  }
+  return raw;
+}
+
+function rewriteSrcset(value: string, targetPort: number): string {
+  let out = '';
+  let i = 0;
+  while (i < value.length) {
+    const leadStart = i;
+    while (i < value.length && /\s/.test(value[i])) i++;
+    out += value.slice(leadStart, i);
+    if (i >= value.length) break;
+    if (value[i] === ',') {
+      out += value[i++];
+      continue;
+    }
+
+    const urlStart = i;
+    const isData = value.slice(urlStart, urlStart + 5).toLowerCase() === 'data:';
+    while (i < value.length && !/\s/.test(value[i])) {
+      if (value[i] === ',' && !isData) break;
+      i++;
+    }
+    out += rewriteProxyUrl(value.slice(urlStart, i), targetPort);
+
+    if (i < value.length && value[i] !== ',') {
+      const descStart = i;
+      while (i < value.length && value[i] !== ',') i++;
+      out += value.slice(descStart, i);
+    }
+    if (i < value.length && value[i] === ',') {
+      out += ',';
+      i++;
+    }
+  }
+  return out;
+}
+
+/**
+ * Rewrite root-relative and upstream URL attributes on HTML tags to route through `/__glide_proxy__/`,
+ * rewrite dev-server HMR `new WebSocket(...)` URLs only inside JS `<script>` bodies, and inject `bridgeTag`
+ * without corrupting `<script>` JSON/JS strings or comments.
+ */
+export function rewriteProxiedHtml(html: string, targetPort: number, bridgeTag: string): string {
+  let out = '';
+  let i = 0;
+  let headClosePos = -1;
+  let bodyOpenEnd = -1;
+
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) {
+      out += html.slice(i);
+      break;
+    }
+    if (lt > i) {
+      out += html.slice(i, lt);
+      i = lt;
+    }
+
+    if (html.startsWith('<!--', i)) {
+      const end = html.indexOf('-->', i + 4);
+      const next = end < 0 ? html.length : end + 3;
+      out += html.slice(i, next);
+      i = next;
+      continue;
+    }
+
+    if (html[i + 1] === '!' || html[i + 1] === '?') {
+      const end = html.indexOf('>', i + 2);
+      const next = end < 0 ? html.length : end + 1;
+      out += html.slice(i, next);
+      i = next;
+      continue;
+    }
+
+    CLOSE_TAG_STICKY_RE.lastIndex = i;
+    const closeMatch = CLOSE_TAG_STICKY_RE.exec(html);
+    if (closeMatch) {
+      if (closeMatch[1].toLowerCase() === 'head' && headClosePos < 0) {
+        headClosePos = out.length;
+      }
+      out += closeMatch[0];
+      i += closeMatch[0].length;
+      continue;
+    }
+
+    OPEN_TAG_STICKY_RE.lastIndex = i;
+    const openMatch = OPEN_TAG_STICKY_RE.exec(html);
+    if (!openMatch) {
+      out += '<';
+      i++;
+      continue;
+    }
+
+    const tagName = openMatch[1];
+    const tagLower = tagName.toLowerCase();
+    out += openMatch[0];
+    i += openMatch[0].length;
+
+    let selfClosing = false;
+    let scriptType = '';
+    while (i < html.length) {
+      const wsStart = i;
+      while (i < html.length && /\s/.test(html[i])) i++;
+      out += html.slice(wsStart, i);
+      if (i >= html.length) break;
+
+      if (html[i] === '>') {
+        out += '>';
+        i++;
+        break;
+      }
+      if (html[i] === '/' && html[i + 1] === '>') {
+        selfClosing = true;
+        out += '/>';
+        i += 2;
+        break;
+      }
+      if (html[i] === '/') {
+        out += '/';
+        i++;
+        continue;
+      }
+
+      const nameStart = i;
+      while (i < html.length && !/[\s=/>"'`]/.test(html[i])) i++;
+      const attrName = html.slice(nameStart, i);
+      out += attrName;
+      if (!attrName) {
+        if (i < html.length) {
+          out += html[i];
+          i++;
+        }
+        continue;
+      }
+
+      const afterNameStart = i;
+      while (i < html.length && /\s/.test(html[i])) i++;
+      if (html[i] !== '=') {
+        out += html.slice(afterNameStart, i);
+        continue;
+      }
+      i++; // '='
+      while (i < html.length && /\s/.test(html[i])) i++;
+      out += html.slice(afterNameStart, i);
+      if (i >= html.length) break;
+
+      const lowerAttr = attrName.toLowerCase();
+      const ch = html[i];
+      let quote = '';
+      let rawVal = '';
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        i++;
+        const valStart = i;
+        while (i < html.length && html[i] !== quote) i++;
+        rawVal = html.slice(valStart, i);
+        if (html[i] === quote) i++;
+      } else {
+        const valStart = i;
+        while (i < html.length && !/[\s>]/.test(html[i])) i++;
+        rawVal = html.slice(valStart, i);
+      }
+
+      if (tagLower === 'script' && lowerAttr === 'type') {
+        scriptType = rawVal.split(';')[0].trim().toLowerCase();
+      }
+
+      let nextVal = rawVal;
+      if (SINGLE_URL_ATTRS.has(lowerAttr)) {
+        nextVal = rewriteProxyUrl(rawVal, targetPort);
+      } else if (lowerAttr === 'srcset') {
+        nextVal = rewriteSrcset(rawVal, targetPort);
+      }
+      out += quote + nextVal + (quote ? quote : '');
+    }
+
+    if (tagLower === 'body' && bodyOpenEnd < 0) {
+      bodyOpenEnd = out.length;
+    }
+
+    if (!selfClosing && RAW_TEXT_HTML_TAGS.has(tagLower)) {
+      const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const closeRe = new RegExp(`</${escapedTag}\\s*>`, 'ig');
+      closeRe.lastIndex = i;
+      const bodyClose = closeRe.exec(html);
+      const bodyEnd = bodyClose ? bodyClose.index : html.length;
+      let body = html.slice(i, bodyEnd);
+      if (tagLower === 'script' && JS_SCRIPT_MIME_TYPES.has(scriptType)) {
+        body = body.replace(
+          /new WebSocket\((['"])ws:\/\/(?:localhost|127\.0\.0\.1):\d+/g,
+          `new WebSocket($1ws://localhost:${targetPort}`,
+        );
+      }
+      out += body;
+      if (bodyClose) {
+        out += bodyClose[0];
+        i = bodyClose.index + bodyClose[0].length;
+      } else {
+        i = html.length;
+      }
+    }
+  }
+
+  if (!bridgeTag) return out;
+  if (headClosePos >= 0) return out.slice(0, headClosePos) + bridgeTag + out.slice(headClosePos);
+  if (bodyOpenEnd >= 0) return out.slice(0, bodyOpenEnd) + bridgeTag + out.slice(bodyOpenEnd);
+  return bridgeTag + out;
+}
+
 /**
  * Proxy a request from the Glide editor to the user's dev server.
  * For HTML responses, inject the Glide bridge script before </head>.
@@ -92,7 +323,7 @@ function proxyToDevServer(
   proxyPath: string,
   req: any,
   res: any,
-  bridgeScript: string,
+  injectBridge: boolean,
   useFallback = false
 ): void {
   const hostname = useFallback ? '127.0.0.1' : 'localhost';
@@ -112,19 +343,20 @@ function proxyToDevServer(
   const proxyReq = httpRequest(options, (proxyRes) => {
     const contentType = proxyRes.headers['content-type'] || '';
     const isHTML = contentType.includes('text/html');
+    const rawCspHeader = proxyRes.headers['content-security-policy'];
 
-    // Strip framing headers so the iframe can load us
+    // Strip framing headers so the iframe can load us, and keep external bridge scripts allowed under CSP.
     const outHeaders: Record<string, any> = {};
     for (const [k, v] of Object.entries(proxyRes.headers)) {
       const lk = k.toLowerCase();
       if (lk === 'x-frame-options') continue;
       if (lk === 'content-security-policy' || lk === 'content-security-policy-report-only') {
-        // strip frame-ancestors directive
-        const filtered = String(v).split(';')
-          .map(d => d.trim())
-          .filter(d => !d.toLowerCase().startsWith('frame-ancestors'))
-          .join('; ');
-        outHeaders[k] = filtered;
+        const relaxed = Array.isArray(v)
+          ? v.map(item => relaxDevCspHeader(String(item))).filter(Boolean)
+          : relaxDevCspHeader(String(v));
+        if ((Array.isArray(relaxed) && relaxed.length > 0) || (typeof relaxed === 'string' && relaxed.length > 0)) {
+          outHeaders[k] = relaxed;
+        }
         continue;
       }
       if (lk === 'content-length' && isHTML) continue; // we'll change length
@@ -140,28 +372,9 @@ function proxyToDevServer(
       proxyRes.on('end', () => {
         if (res.headersSent || res.writableEnded || res.destroyed) return;
         let html = Buffer.concat(chunks).toString('utf-8');
-        // Replace absolute target server URLs with proxy base
-        const absTargetPattern = new RegExp(`http://(?:localhost|127\\.0\\.0\\.1):${targetPort}/`, 'g');
-        html = html.replace(absTargetPattern, '/__glide_proxy__/');
-
-        // Fix relative asset paths → prefix with proxy base (without double-prefixing)
-        html = html
-          .replace(/(src|href|action)="(?!\/\/|\/__glide_proxy__\/)\//g, '$1="/__glide_proxy__/')
-          .replace(/(src|href|action)='(?!\/\/|\/__glide_proxy__\/)\//g, "$1='/__glide_proxy__/");
-        // Rewrite Vite/Astro HMR WebSocket to point at actual dev server port, preserving quote style
-        html = html.replace(
-          /new WebSocket\((['"])ws:\/\/(?:localhost|127\.0\.0\.1):\d+/g,
-          `new WebSocket($1ws://localhost:${targetPort}`
-        );
-        // Inject bridge before </head> (or at top of <body> as fallback)
-        // Replacer functions insert the script literally; a replacement string would expand `$&` and `$'`.
-        if (html.includes('</head>')) {
-          html = html.replace('</head>', () => bridgeScript + '</head>');
-        } else if (html.includes('<body')) {
-          html = html.replace(/<body([^>]*)>/, (_tag, attributes) => `<body${attributes}>${bridgeScript}`);
-        } else {
-          html = bridgeScript + html;
-        }
+        const nonce = extractCspNonce(html, rawCspHeader);
+        const bridgeTag = injectBridge ? buildBridgeScriptTag({ src: '/__glide_bridge.js', nonce }) : '';
+        html = rewriteProxiedHtml(html, targetPort, bridgeTag);
         outHeaders['content-type'] = 'text/html; charset=utf-8';
         res.writeHead(proxyRes.statusCode || 200, outHeaders);
         res.end(html, 'utf-8');
@@ -186,7 +399,7 @@ function proxyToDevServer(
     const bodyless = !req.method || ['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase());
     if (!useFallback && bodyless && (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND')) {
       console.log(`[Glide Proxy] Retrying connection to dev server via 127.0.0.1:${targetPort}...`);
-      return proxyToDevServer(targetPort, proxyPath, req, res, bridgeScript, true);
+      return proxyToDevServer(targetPort, proxyPath, req, res, injectBridge, true);
     }
     res.writeHead(502, { 'Content-Type': 'text/plain' });
     res.end('[Glide Proxy] Could not reach dev server: ' + err.message
@@ -815,11 +1028,30 @@ export class GlideServer {
             return;
           }
 
+          if (pathname === '/__glide_bridge.js' || pathname === '/__glide_proxy__/__glide_bridge.js') {
+            if (req.method !== 'GET' && req.method !== 'HEAD') {
+              res.writeHead(405, { Allow: 'GET, HEAD', 'Content-Type': 'text/plain' });
+              res.end('Method not allowed.');
+              return;
+            }
+            const sourceAttr = this.config.sourceAttribute || 'data-gl-source';
+            const hoverAttr = this.config.hoverAttribute || 'data-glide-hover';
+            const selectedAttr = this.config.selectedAttribute || 'data-glide-selected';
+            const snapThreshold = typeof this.config.snapThresholdPx === 'number' ? this.config.snapThresholdPx : DEFAULT_CONFIG.snapThresholdPx;
+            const script = buildBridgeScript(sourceAttr, hoverAttr, selectedAttr, snapThreshold);
+            res.writeHead(200, {
+              'Content-Type': 'application/javascript; charset=utf-8',
+              'Cache-Control': 'no-store',
+              'X-Content-Type-Options': 'nosniff',
+            });
+            res.end(req.method === 'HEAD' ? undefined : script);
+            return;
+          }
+
           // ── Proxy route: forward to user's dev server + inject bridge for HTML ──
           if (pathname === '/__glide_proxy__' || pathname.startsWith('/__glide_proxy__/')) {
             const proxyPath = stripProxyPrefix(url, pathname);
-            const bridgeScript = buildGlideBridgeInlineScript(this.config);
-            proxyToDevServer(this.targetPort, proxyPath, req, res, bridgeScript);
+            proxyToDevServer(this.targetPort, proxyPath, req, res, true);
             return;
           }
 
@@ -828,7 +1060,7 @@ export class GlideServer {
           // is forwarded directly to the dev server without bridge injection — except a page the preview
           // frame navigates to outside the proxy path (a redirect to /login, say), which needs the bridge too.
           const framePage = req.headers['sec-fetch-dest'] === 'iframe';
-          proxyToDevServer(this.targetPort, url, req, res, framePage ? buildGlideBridgeInlineScript(this.config) : '');
+          proxyToDevServer(this.targetPort, url, req, res, framePage);
         };
         if (!this.hosted) this.server = createServer((req, res) => this.requestHandler!(req, res));
 

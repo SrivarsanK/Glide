@@ -89,7 +89,7 @@ test('in a project with no framework, the dev server stamps the page at its sour
   for (const tag of ['<main', '<button', '<img']) {
     expect(page).toContain(`${tag} data-gl-source="index.html:${line}:${column(tag)}"`);
   }
-  expect(page).toContain('__glide_initialized__');
+  expect(page).toContain('src="/__glide_bridge.js"');
   expect(page).not.toContain('class="fake" data-gl-source');
   // Scripts add elements to <html>, <head> and <body>; a stamp there would hide that those have no source.
   expect(page).toContain('<html lang="en">');
@@ -102,7 +102,7 @@ test('with a framework, index.html is a mount point and gets no stamps', () => {
   fs.writeFileSync(path.join(f.root, 'package.json'), JSON.stringify({ dependencies: { react: '19.0.0' } }));
   const page = devPlugin(f.root).transformIndexHtml.handler(source, { filename: path.join(f.root, 'index.html') });
   expect(page).not.toContain('index.html:');
-  expect(page).toContain('__glide_initialized__');
+  expect(page).toContain('src="/__glide_bridge.js"');
 });
 
 test('plain HTML treats unmatched braces in text as literal text', async () => {

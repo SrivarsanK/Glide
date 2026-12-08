@@ -106,8 +106,7 @@ test('the dev server puts the bridge into the Astro file that has the <head>, af
   plugin.configResolved({ command: 'serve', root: '/project' });
   const page = '---\nconst a = 1;\n---\n<html>\n  <head><title>T</title></head>\n  <body><main class="p-2">Hi</main></body>\n</html>\n';
   const out: string = plugin.transform.handler(page, '/project/src/pages/index.astro').code;
-  expect(out).toContain('<head><script is:inline>');
-  expect(out).toContain('__glide_initialized__');
+  expect(out).toContain('<head><script is:inline src="/__glide_bridge.js" data-glide-bridge="1"></script>');
   // The stamp holds the position in the file on disk, not in the file with the bridge in it.
   expect(out).toContain('<main data-gl-source="src/pages/index.astro:6:9" class="p-2">');
   expect(out).not.toMatch(/<(html|head|body|title) data-gl-source/);

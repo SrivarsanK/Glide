@@ -49,23 +49,69 @@ describe('glideSourceStamping Vite Plugin', () => {
     }
   });
 
-  test('injects inline bridge script into index.html in dev mode', () => {
-    const plugin = glideSourceStamping();
+  test('injects external bridge script tag into index.html, propagates CSP nonces, and serves /__glide_bridge.js', async () => {
+    const plugin = glideSourceStamping({ editor: false }) as any;
+    await plugin.configResolved({ command: 'serve', root: '/project', base: '/sub/' });
 
-    if (plugin.configResolved && typeof plugin.configResolved === 'function') {
-      plugin.configResolved({ command: 'serve', root: '/project' } as any);
-    }
+    const html = '<html><!-- <head></head> --><head><script nonce="abc123"></script></head><body></body></html>';
+    const result = plugin.transformIndexHtml.handler(html);
+    expect(result).toContain('<!-- <head></head> --><head><script src="/sub/__glide_bridge.js" data-glide-bridge="1" nonce="abc123"></script><script nonce="abc123"></script></head>');
 
-    const html = '<html><head></head><body></body></html>';
+    const metaHtml = '<html><head><meta http-equiv="Content-Security-Policy" content="script-src \'nonce-meta_99\'"></head><body></body></html>';
+    expect(plugin.transformIndexHtml.handler(metaHtml)).toContain(
+      '<head><script src="/sub/__glide_bridge.js" data-glide-bridge="1" nonce="meta_99"></script>',
+    );
 
-    if (plugin.transformIndexHtml) {
-      const result = (plugin.transformIndexHtml as any).handler(html);
-      expect(result).toContain('__glide_initialized__');
-      expect(result).toContain('data-gl-source');
-      expect(result).toContain('<script>');
-    } else {
-      throw new Error('transformIndexHtml not found on plugin');
-    }
+    const middlewares: Array<(req: any, res: any, next: () => void) => void> = [];
+    const upstreamHeaders: Record<string, any> = {};
+    const removedHeaders: string[] = [];
+    let writeHeadResult: Record<string, any> = {};
+    let endedBody = '';
+    const baseRes: any = {
+      statusCode: 200,
+      setHeader(k: string, v: any) { upstreamHeaders[k.toLowerCase()] = v; return this; },
+      removeHeader(k: string) { removedHeaders.push(k.toLowerCase()); delete upstreamHeaders[k.toLowerCase()]; },
+      writeHead(_code: number, h?: Record<string, any>) { writeHeadResult = h ?? {}; return this; },
+      end(chunk?: any) { endedBody = chunk ? String(chunk) : ''; },
+    };
+    plugin.configureServer({
+      middlewares: { use(fn: any) { middlewares.push(fn); } },
+      config: { server: { port: 5173 }, logger: { info() {}, error() {} } },
+    });
+
+    // Serve bridge endpoint
+    let idx = 0;
+    const run = (reqUrl: string, resObj: any) => {
+      idx = 0;
+      const next = () => { if (idx < middlewares.length) middlewares[idx++]({ url: reqUrl, method: 'GET' }, resObj, next); };
+      next();
+    };
+    run('/sub/__glide_bridge.js?t=1', baseRes);
+    expect(baseRes.statusCode).toBe(200);
+    expect(upstreamHeaders['content-type']).toBe('application/javascript; charset=utf-8');
+    expect(endedBody).toContain('__glide_initialized__');
+    expect(endedBody).toContain('data-gl-source');
+
+    // Relax CSP on app HTML response (both setHeader and capitalized writeHead)
+    const cspRes: any = {
+      statusCode: 200,
+      setHeader(k: string, v: any) { upstreamHeaders[k.toLowerCase()] = v; return this; },
+      removeHeader(k: string) { removedHeaders.push(k.toLowerCase()); delete upstreamHeaders[k.toLowerCase()]; },
+      writeHead(_code: number, h?: Record<string, any>) { writeHeadResult = h ?? {}; return this; },
+      end() {},
+    };
+    run('/', cspRes);
+    cspRes.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'none'; frame-ancestors 'self'");
+    expect(upstreamHeaders['content-security-policy']).toBe("default-src 'none'; script-src 'self'");
+    expect(upstreamHeaders['content-security-policy']).not.toContain('unsafe-inline');
+    cspRes.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+    expect(removedHeaders).toContain('content-security-policy');
+    cspRes.writeHead(200, {
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "frame-ancestors 'none'; default-src 'self'",
+    });
+    expect(writeHeadResult['X-Frame-Options']).toBeUndefined();
+    expect(writeHeadResult['Content-Security-Policy']).toBe("default-src 'self'");
   });
 
   test('does not inject data-gl-source in production build mode', () => {
@@ -264,7 +310,7 @@ describe('glideSourceStamping Vite Plugin', () => {
       expect(astroRes.code).toContain('const fake = "<head><title>Not real</title></head>";');
       expect(astroRes.code).toContain('<head><title>Nested</title></head>');
       expect(astroRes.code).toContain('<!-- <head>commented</head> -->');
-      expect(astroRes.code).toContain('  <head><script is:inline>');
+      expect(astroRes.code).toContain('  <head><script is:inline src="/__glide_bridge.js" data-glide-bridge="1"></script>');
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

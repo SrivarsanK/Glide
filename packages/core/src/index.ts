@@ -79,4 +79,4 @@ export {
   type InspectedAnimation,
 } from './animations.js';
 export { glideBridge } from './bridge-script.js';
-export { buildBridgeScript } from './bridge.js';
+export { buildBridgeScript, buildBridgeScriptTag, extractCspNonce, relaxDevCspHeader } from './bridge.js';

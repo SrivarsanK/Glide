@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import * as net from 'node:net';
 import { createServer as createHttpServer, request as httpRequest, type IncomingMessage } from 'node:http';
 import { createServer, type ViteDevServer } from 'vite';
-import { GlideServer, isDevServerUpgrade } from '../../packages/server/src/ws-server.js';
+import { GlideServer, isDevServerUpgrade, rewriteProxiedHtml } from '../../packages/server/src/ws-server.js';
 import { connectLocal } from './ws-client.js';
 
 // Vite's HMR client connects to the page's host. Through the preview proxy that
@@ -176,9 +176,13 @@ test('a page the preview is redirected to outside the proxy path still gets the 
       }).on('error', reject).end();
     });
     expect(await get('/__glide_proxy__/', 'iframe')).toMatchObject({ status: 302, location: '/login' });
-    expect((await get('/login', 'iframe')).body).toContain('glide:ready');
-    expect((await get('/login')).body).not.toContain('glide:ready');
-    expect((await get('/login', 'empty')).body).not.toContain('glide:ready');
+    const frameLogin = await get('/login', 'iframe');
+    expect(frameLogin.body).toContain('src="/__glide_bridge.js"');
+    const servedBridge = await get('/__glide_bridge.js');
+    expect(servedBridge.status).toBe(200);
+    expect(servedBridge.body).toContain('glide:ready');
+    expect((await get('/login')).body).not.toContain('/__glide_bridge.js');
+    expect((await get('/login', 'empty')).body).not.toContain('/__glide_bridge.js');
   } finally {
     upstream.closeAllConnections();
     await new Promise<void>(resolve => upstream.close(() => resolve()));
@@ -239,6 +243,91 @@ test('proxy survives mid-body upstream reset without ERR_HTTP_HEADERS_SENT and f
     expect(rawRefusal).toContain('HTTP/1.1 403');
     expect(rawRefusal.toLowerCase()).not.toContain('transfer-encoding: chunked');
     expect(rawRefusal).toContain('denied');
+  } finally {
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
+});
+
+test('HTML proxy preserves JSON/JS scripts and comments, rewrites srcset/formaction/poster, and forwards CSP nonces', async () => {
+  const sampleHtml = [
+    '<!doctype html>',
+    '<html>',
+    '<head>',
+    '<!-- <a href="/in-comment"></a> </head> -->',
+    '<link rel="stylesheet" href="/app.css">',
+    '<script id="__NEXT_DATA__" type="application/json">{"html":"<a href=\\"/about\\">","src":"/img.png","ws":"new WebSocket(\\"ws://localhost:9999/hmr\\")"}</script>',
+    '<script>const tmpl = \'<img src="/logo.png"></head>\';</script>',
+    '</head>',
+    '<body>',
+    '<div data-src="/keep"></div>',
+    '<form action="/submit"><button formaction="/alt">Go</button></form>',
+    '<video poster="/poster.jpg"><img srcset="/a.png 1x, http://localhost:4321/b.png 2x, /__glide_proxy__/c.png 3x"></video>',
+    '</body>',
+    '</html>',
+  ].join('\n');
+
+  const rewritten = rewriteProxiedHtml(sampleHtml, 4321, '<script src="/__glide_bridge.js" data-glide-bridge="1"></script>');
+  expect(rewritten).toContain('<!-- <a href="/in-comment"></a> </head> -->');
+  expect(rewritten).toContain('href="/__glide_proxy__/app.css"');
+  expect(rewritten).toContain('{"html":"<a href=\\"/about\\">","src":"/img.png","ws":"new WebSocket(\\"ws://localhost:9999/hmr\\")"}');
+  expect(rewritten).toContain("const tmpl = '<img src=\"/logo.png\"></head>';");
+  expect(rewritten).toContain('<div data-src="/keep"></div>');
+  expect(rewritten).toContain('action="/__glide_proxy__/submit"');
+  expect(rewritten).toContain('formaction="/__glide_proxy__/alt"');
+  expect(rewritten).toContain('poster="/__glide_proxy__/poster.jpg"');
+  expect(rewritten).toContain('srcset="/__glide_proxy__/a.png 1x, /__glide_proxy__/b.png 2x, /__glide_proxy__/c.png 3x"');
+  expect(rewritten).toContain('<script src="/__glide_bridge.js" data-glide-bridge="1"></script></head>');
+
+  const upstream = createHttpServer((req, res) => {
+    if (req.url === '/nonce') {
+      res.writeHead(200, {
+        'Content-Type': 'text/html',
+        'Content-Security-Policy': "frame-ancestors 'none'; script-src 'nonce-abc123' 'strict-dynamic'",
+      });
+      res.end('<html><head></head><body>ok</body></html>');
+      return;
+    }
+    if (req.url === '/self') {
+      res.writeHead(200, {
+        'Content-Type': 'text/html',
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'",
+      });
+      res.end('<html><head></head><body>ok</body></html>');
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/html',
+      'Content-Security-Policy': "script-src 'none'",
+    });
+    res.end('<html><head></head><body>ok</body></html>');
+  });
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const upstreamPort = (upstream.address() as any).port as number;
+  try {
+    server = new GlideServer(0, upstreamPort);
+    await server.start();
+    const port = ((server as any).server.address() as { port: number }).port;
+    const getHtml = (p: string) => new Promise<{ csp: string | undefined; body: string }>((resolve, reject) => {
+      httpRequest(`http://localhost:${port}/__glide_proxy__${p}`, { headers: { Connection: 'close' } }, res => {
+        let body = '';
+        res.on('data', chunk => { body += chunk; });
+        res.on('end', () => resolve({ csp: res.headers['content-security-policy'] as string | undefined, body }));
+      }).on('error', reject).end();
+    });
+
+    const nonceRes = await getHtml('/nonce');
+    expect(nonceRes.csp).toBe("script-src 'nonce-abc123' 'strict-dynamic'");
+    expect(nonceRes.body).toContain('<script src="/__glide_bridge.js" data-glide-bridge="1" nonce="abc123"></script>');
+
+    const selfRes = await getHtml('/self');
+    expect(selfRes.csp).toBe("default-src 'none'; script-src 'self'");
+    expect(selfRes.body).toContain('<script src="/__glide_bridge.js" data-glide-bridge="1"></script>');
+
+    const noneRes = await getHtml('/none');
+    expect(noneRes.csp).toBe("script-src 'self'");
+    expect(noneRes.csp).not.toContain('unsafe-inline');
+    expect(noneRes.body).toContain('<script src="/__glide_bridge.js" data-glide-bridge="1"></script>');
   } finally {
     upstream.closeAllConnections();
     await new Promise<void>(resolve => upstream.close(() => resolve()));

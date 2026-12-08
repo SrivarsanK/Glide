@@ -105,15 +105,26 @@ test('an unstamped element sends at most eight bounded React frames, or a React 
   expect(hint(huge).fileName).toHaveLength(2048);
 });
 
-test('the page gets the bridge script verbatim, even where it contains replacement patterns', () => {
-  const plugin: any = glideSourceStamping();
-  plugin.configResolved({ command: 'serve', root: os.tmpdir() });
+test('the page gets the external bridge script tag and the served endpoint delivers the script verbatim', async () => {
+  const plugin: any = glideSourceStamping({ editor: false });
+  await plugin.configResolved({ command: 'serve', root: os.tmpdir() });
   const page = '<html><head><title>App</title></head><body>x</body></html>';
   const html: string = plugin.transformIndexHtml.handler(page);
-  const script = html.match(/<head><script>([\s\S]*?)<\/script>/)![1];
+  expect(html).toBe('<html><head><script src="/__glide_bridge.js" data-glide-bridge="1"></script><title>App</title></head><body>x</body></html>');
+
+  const middlewares: Array<(req: any, res: any, next: () => void) => void> = [];
+  plugin.configureServer({
+    middlewares: { use(fn: any) { middlewares.push(fn); } },
+    config: { server: { port: 5173 }, logger: { info() {}, error() {} } },
+  });
+  let script = '';
+  const res: any = { statusCode: 200, setHeader() { return this; }, removeHeader() {}, end(chunk?: any) { if (chunk) script = String(chunk); } };
+  let idx = 0;
+  const next = () => { if (idx < middlewares.length) middlewares[idx++]({ url: '/__glide_bridge.js', method: 'GET' }, res, next); };
+  next();
+
   expect(script).toMatch(/["']__reactFiber\$["']/);
   expect(() => new vm.Script(script)).not.toThrow();
-  expect(html.endsWith('<title>App</title></head><body>x</body></html>')).toBe(true);
   expect(html.split('<title>').length).toBe(2);
 });
 
@@ -248,16 +259,23 @@ test('with Inline styles the picker defaults to every instance, and it replaces 
   expect(vm.runInContext('elements["source-mapping-error"].hidden', context)).toBe(true);
 });
 
-test('JSX is stamped with the configured source attribute, which the bridge reads', async () => {
+test('JSX is stamped with the configured source attribute, which the served bridge reads', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-attr-'));
   try {
     fs.writeFileSync(path.join(root, 'glide.config.json'), JSON.stringify({ sourceAttribute: 'data-src' }));
-    const plugin: any = glideSourceStamping();
-    plugin.configResolved({ command: 'serve', root });
-    // The plugin loads glide.config.json asynchronously and then rebuilds the bridge.
-    for (let attempt = 0; attempt < 200 && !plugin.transformIndexHtml.handler('<head></head>').includes("props['data-src']"); attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 25));
-    }
+    const plugin: any = glideSourceStamping({ editor: false });
+    await plugin.configResolved({ command: 'serve', root });
+    const middlewares: Array<(req: any, res: any, next: () => void) => void> = [];
+    plugin.configureServer({
+      middlewares: { use(fn: any) { middlewares.push(fn); } },
+      config: { server: { port: 5173 }, logger: { info() {}, error() {} } },
+    });
+    let servedBridge = '';
+    const res: any = { statusCode: 200, setHeader() { return this; }, removeHeader() {}, end(chunk?: any) { if (chunk) servedBridge = String(chunk); } };
+    let idx = 0;
+    const next = () => { if (idx < middlewares.length) middlewares[idx++]({ url: '/__glide_bridge.js', method: 'GET' }, res, next); };
+    next();
+    expect(servedBridge).toMatch(/props\[['"]data-src['"]\]/);
     const stamped = plugin.transform.handler('export const App = () => <Button size="lg" />;', path.join(root, 'App.tsx')).code;
     expect(stamped).toMatch(/<Button size="lg" data-src="App\.tsx:1:26" \/>/);
     expect(stamped).not.toContain('data-gl-source');
