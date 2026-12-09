@@ -1,5 +1,6 @@
 import { describe, expect, test, vi, beforeEach } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
+import { createWorkspaceCanvas } from '../../packages/overlay/src/workspace-canvas.js';
 import postcss from 'postcss';
 
 describe('Editor page', () => {
@@ -90,4 +91,59 @@ test('the editor stylesheet has no rule left open around later rules', () => {
 test('header action buttons (Live Preview, Breakpoints, Move to canvas) share editor chrome styling', () => {
   const css = getEditorHTML().match(/<style>([\s\S]*?)<\/style>/)![1];
   expect(css).toContain('#btn-live-preview, #btn-breakpoints, #btn-move-to-canvas');
+});
+
+test('Frame tool guards toolbar clicks, falls back to first-container, auto-selects inserts, and wires Frame X/Y inputs', () => {
+  const html = getEditorHTML();
+  expect(html).toContain("e.target.closest('#figma-toolbar, #staging-bar");
+  expect(html).toContain("resolveParentAtPoint(Math.round(x + width / 2), Math.round(y + height / 2))");
+  expect(html).toContain("insertTransaction = !detached ? 'edit:' + crypto.randomUUID() : null");
+  expect(html).toContain("message.transactionId === insertTransaction");
+  expect(html).toContain("['prop-x', 'prop-y'].forEach");
+
+  const mkEl = (tag: string) => {
+    const el: any = {
+      tagName: tag,
+      style: {},
+      dataset: {},
+      children: [] as any[],
+      setAttribute: () => {},
+      addEventListener: () => {},
+      setPointerCapture: () => {},
+      hasPointerCapture: () => false,
+      releasePointerCapture: () => {},
+      append(...nodes: any[]) { el.children.push(...nodes); },
+      appendChild(node: any) { el.children.push(node); return node; },
+      replaceChildren(...nodes: any[]) { el.children = [...nodes]; },
+      querySelectorAll: () => [],
+    };
+    return el;
+  };
+  const prevDoc = (globalThis as any).document;
+  (globalThis as any).document = { createElement: mkEl };
+  try {
+    const host = mkEl('div');
+    const layers = mkEl('div');
+    const canvas = createWorkspaceCanvas({
+      host,
+      layers,
+      point: () => ({ x: 0, y: 0 }),
+      inside: () => true,
+      destination: () => null,
+      mutate: () => {},
+      error: () => {},
+      select: () => {},
+    });
+    canvas.update('App.tsx', [
+      { id: 'empty', source: 'App.tsx:10:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: '', styles: {} },
+      { id: 'filled', source: 'App.tsx:11:5', file: 'App.tsx', x: 300, y: 40, width: 100, height: 100, tagName: 'div', text: '', styles: { backgroundColor: '#38bdf8' } },
+    ]);
+    expect(host.children[0].dataset.emptyFrame).toBe('1');
+    expect(host.children[0].style.backgroundColor).toBe('rgba(56, 189, 248, 0.08)');
+    expect(host.children[0].style.outline).toContain('dashed');
+    expect(host.children[1].dataset.emptyFrame).toBe('');
+    expect(host.children[1].style.outline).toBe('1px solid #777');
+  } finally {
+    (globalThis as any).document = prevDoc;
+  }
 });

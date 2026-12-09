@@ -719,4 +719,99 @@ describe('Bridge Script Syntax & Integrity', () => {
     expect(styles.size).toBe(0);
     expect([...classes].sort()).toEqual(['app', 'light']);
   });
+
+  test('marks only empty transparent containers with data-glide-empty-frame in Design Mode', () => {
+    const scriptCode = buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 5);
+    expect(scriptCode).toContain('applyEmptyFrameGuides');
+    expect(scriptCode).toContain('data-glide-empty-frame');
+
+    const winListeners: Record<string, Function[]> = {};
+    const htmlAttrs = new Map<string, string>();
+    const makeDiv = (source: string, bg: string) => {
+      const attrs = new Map<string, string>([['data-gl-source', source]]);
+      return {
+        nodeType: 1,
+        tagName: 'DIV',
+        localName: 'div',
+        children: [],
+        childNodes: [],
+        textContent: '',
+        parentElement: null as any,
+        parentNode: null as any,
+        hasAttribute: (k: string) => attrs.has(k),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        setAttribute: (k: string, v: string) => { attrs.set(k, v); },
+        removeAttribute: (k: string) => { attrs.delete(k); },
+        getBoundingClientRect: () => ({ left: 10, top: 10, right: 250, bottom: 150, width: 240, height: 140 }),
+        _bg: bg,
+        _attrs: attrs,
+      };
+    };
+    const emptyFrame = makeDiv('src/App.tsx:20:5', 'rgba(0, 0, 0, 0)');
+    const filledBox = makeDiv('src/App.tsx:21:5', 'rgb(56, 189, 248)');
+    const allNodes = [emptyFrame, filledBox];
+    const parentWindow = { postMessage: () => {} };
+    const sandbox: any = {
+      window: {
+        __glide_initialized__: false,
+        get top() { return {}; },
+        parent: parentWindow,
+        location: { href: 'http://localhost:5173/', ancestorOrigins: ['http://localhost:5173'] },
+        addEventListener: (ev: string, fn: Function) => { (winListeners[ev] ||= []).push(fn); },
+        removeEventListener: () => {},
+        getComputedStyle: (el: any) => ({
+          backgroundColor: el?._bg || 'rgba(0, 0, 0, 0)',
+          backgroundImage: 'none',
+          borderTopWidth: '0px',
+          borderRightWidth: '0px',
+          borderBottomWidth: '0px',
+          borderLeftWidth: '0px',
+          position: 'static',
+          transform: 'none',
+        }),
+        getSelection: () => null,
+      },
+      document: {
+        head: { appendChild: () => {} },
+        referrer: 'http://localhost:5173/',
+        createElement: () => ({ id: '', textContent: '', appendChild: () => {}, sheet: { cssRules: [], insertRule() { return 0; } } }),
+        getElementById: () => null,
+        addEventListener: () => {},
+        readyState: 'complete',
+        body: { tagName: 'BODY', children: allNodes, querySelectorAll: () => allNodes },
+        documentElement: {
+          tagName: 'HTML',
+          hasAttribute: (k: string) => htmlAttrs.has(k),
+          getAttribute: (k: string) => htmlAttrs.get(k) ?? null,
+          setAttribute: (k: string, v: string) => { htmlAttrs.set(k, v); },
+          removeAttribute: (k: string) => { htmlAttrs.delete(k); },
+        },
+        querySelectorAll: (sel: string) => {
+          if (sel === '[data-glide-empty-frame]') return allNodes.filter(n => n._attrs.has('data-glide-empty-frame'));
+          if (sel === '[data-gl-source]') return allNodes;
+          return [];
+        },
+        querySelector: () => null,
+      },
+      URL, Set, Map,
+      setTimeout: () => 1, clearTimeout: () => {},
+      setInterval: () => 1, clearInterval: () => {},
+      requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+      Math, String, Number, Boolean, Array, Object, parseInt, parseFloat, isFinite, console,
+    };
+    sandbox.window.window = sandbox.window;
+    sandbox.window.document = sandbox.document;
+    new vm.Script(scriptCode).runInContext(vm.createContext(sandbox));
+
+    expect(emptyFrame._attrs.get('data-glide-empty-frame')).toBe('1');
+    expect(filledBox._attrs.has('data-glide-empty-frame')).toBe(false);
+
+    // Exiting Design Mode strips empty-frame outlines cleanly.
+    (winListeners.message || []).forEach(fn => fn({
+      source: parentWindow,
+      origin: 'http://localhost:5173',
+      data: { type: 'glide:set-interaction-mode', enabled: true },
+    }));
+    expect(emptyFrame._attrs.has('data-glide-empty-frame')).toBe(false);
+  });
 });
