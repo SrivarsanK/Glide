@@ -98,15 +98,18 @@ export const editorChromeCSS = `
     --shadow-pixel-sm: 2px 2px 0 #C4C8D2;
   }
 
-  /* 8-bit Crisp Pixel Icons */
+  /* 8-bit Crisp Pixel-Stepped Vector Icons */
   .px-ico {
     display: inline-block;
     vertical-align: middle;
     flex-shrink: 0;
-    image-rendering: pixelated;
+    color: inherit;
+  }
+  .px-ico .px-sub {
+    opacity: 0.42;
   }
   .px-acc {
-    fill: var(--px-hi);
+    fill: currentColor;
     transition: fill 110ms ease;
   }
   .is-color .px-acc,
@@ -127,23 +130,10 @@ export const editorChromeCSS = `
     background: var(--bg-active) !important;
     border-color: var(--bg-active) !important;
     color: var(--fg-on-active) !important;
-    --px-hi: #09090B;
-    --px-mid: #3F434E;
-    --px-lo: #6C707D;
   }
   .tool-btn.active .px-acc,
   .header-sidebar-btn.active .px-acc {
-    fill: #09090B !important;
-  }
-  [data-theme="light"] .tool-btn.active,
-  [data-theme="light"] .header-sidebar-btn.active {
-    --px-hi: #F5F6F8;
-    --px-mid: #C8CBD3;
-    --px-lo: #8C909C;
-  }
-  [data-theme="light"] .tool-btn.active .px-acc,
-  [data-theme="light"] .header-sidebar-btn.active .px-acc {
-    fill: #F5F6F8 !important;
+    fill: currentColor !important;
   }
 
   body {
