@@ -3225,7 +3225,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const icon = document.getElementById('icon-toggle-left');
               if (icon) {
                 icon.setAttribute('data-lucide', 'panel-left');
-                hydrateIcons(btnLeft || undefined);
+                if (typeof hydrateIcons === 'function') hydrateIcons(btnLeft || undefined);
               }
             }
 
@@ -3236,7 +3236,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const icon = document.getElementById('icon-toggle-right');
               if (icon) {
                 icon.setAttribute('data-lucide', 'panel-right');
-                hydrateIcons(btnRight || undefined);
+                if (typeof hydrateIcons === 'function') hydrateIcons(btnRight || undefined);
               }
             }
 
@@ -8459,7 +8459,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 roots: Array.from(componentRootSources)
               }, '*');
             }
-            hydrateIcons(list);
+            if (typeof hydrateIcons === 'function') hydrateIcons(list);
           }
 
           // ═══════════════════════════════════════════════════════════════
@@ -8971,7 +8971,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (iconVisibility) {
               const isHidden = styles.display === 'none';
               iconVisibility.setAttribute('data-lucide', isHidden ? 'eye-off' : 'eye');
-              hydrateIcons(iconVisibility.parentElement || undefined);
+              if (typeof hydrateIcons === 'function') hydrateIcons(iconVisibility.parentElement || undefined);
             }
 
             const shapeSec = document.getElementById('section-shape');
@@ -12390,7 +12390,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             });
 
             menu.appendChild(customRow);
-            hydrateIcons(menu);
+            if (typeof hydrateIcons === 'function') hydrateIcons(menu);
           }
 
           function selectPreset(item) {
