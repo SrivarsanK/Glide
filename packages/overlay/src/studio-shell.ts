@@ -188,6 +188,12 @@ export function createStudioShell(opts: {
       if (menu) menu.hidden = true;
       if (trigger) trigger.setAttribute('aria-expanded', 'false');
     }
+    if (exceptMenuId !== 'viewport-dropdown-menu') {
+      const vpMenu = getEl('viewport-dropdown-menu');
+      const vpTrigger = getEl('viewport-dropdown-trigger');
+      if (vpMenu) vpMenu.style.display = 'none';
+      if (vpTrigger) vpTrigger.setAttribute('aria-expanded', 'false');
+    }
   }
 
   function wirePopovers(): void {
@@ -740,6 +746,7 @@ export function createStudioShell(opts: {
     init,
     setRailMode,
     setDiffOpen,
+    closePopovers: closeAllPopovers,
     syncConnection,
     syncFileAndBranch,
     syncViewport,

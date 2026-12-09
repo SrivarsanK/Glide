@@ -500,14 +500,165 @@ export const editorChromeCSS = `
     border: 1px solid var(--rule) !important;
     border-radius: 4px !important;
   }
-  #viewport-dropdown-trigger {
-    height: 30px !important;
-    width: 164px !important;
-    background: var(--bg-field) !important;
-    border: 1px solid var(--rule) !important;
-    color: var(--ink-1) !important;
-    border-radius: 4px !important;
+  .vp-presets-anchor { position: relative; display: inline-flex; align-items: center; }
+  #viewport-dropdown-trigger.vp-presets-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 7px;
+    border-left: 1px solid var(--rule-subtle);
+    border-radius: 3px;
+    color: var(--ink-1);
+    font-size: 11px;
+    white-space: nowrap;
   }
+  #viewport-dropdown-trigger.vp-presets-trigger[aria-expanded="true"] {
+    background: var(--bg-elevated);
+    color: var(--ink-1);
+  }
+  #viewport-trigger-text {
+    max-width: 84px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-ui);
+    font-weight: 500;
+  }
+  #viewport-dropdown-menu.vp-presets-menu {
+    position: fixed;
+    width: 292px;
+    max-height: min(72vh, 520px);
+    padding: 0;
+    overflow: hidden;
+    z-index: 140;
+    flex-direction: column;
+  }
+  .vp-menu-head {
+    padding: 8px;
+    background: var(--bg-panel-alt);
+    border-bottom: 1px solid var(--rule);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .vp-search-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 4px;
+    border: 1px solid var(--rule);
+    background: var(--bg-field);
+    color: var(--ink-muted);
+  }
+  .vp-search-wrap:focus-within { border-color: var(--sig-select); }
+  .vp-menu-search {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    color: var(--ink-1);
+    font-family: var(--font-ui);
+    font-size: 11.5px;
+    outline: none;
+  }
+  .vp-dims-row { display: flex; align-items: center; gap: 6px; }
+  .vp-dim-field {
+    flex: 1;
+    min-width: 0;
+    height: 26px;
+    padding: 0 7px;
+    border-radius: 4px;
+    border: 1px solid var(--rule);
+    background: var(--bg-field);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--ink-muted);
+  }
+  .vp-dim-field:focus-within { border-color: var(--sig-select); }
+  .vp-dims-input {
+    width: 100%;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    color: var(--ink-1);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    outline: none;
+    padding: 0;
+  }
+  .vp-dim-x { color: var(--ink-muted); font-size: 11px; flex-shrink: 0; }
+  .vp-swap-btn {
+    flex-shrink: 0;
+    border: 1px solid var(--rule);
+    background: var(--bg-field);
+    color: var(--ink-2);
+  }
+  .vp-preset-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 4px 6px 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rule-strong) transparent;
+  }
+  .vp-group-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 6px 4px;
+    margin-top: 2px;
+    border-bottom: 1px solid var(--rule-subtle);
+    font-family: var(--font-stamp);
+    font-size: 8.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+  }
+  .vp-group-header:first-child { margin-top: 0; padding-top: 4px; }
+  .vp-group-count { font-family: var(--font-mono); font-size: 10px; color: var(--ink-dim); }
+  .vp-item {
+    width: 100%;
+    min-height: 28px;
+    padding: 4px 8px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ink-2);
+    font-family: var(--font-ui);
+    font-size: 11.5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .vp-item:hover { background: var(--bg-hover); color: var(--ink-1); }
+  .vp-item.is-selected {
+    background: var(--sig-select-bg);
+    border-color: rgba(56, 189, 248, 0.35);
+    color: var(--sig-select);
+    font-weight: 600;
+  }
+  .vp-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vp-item-dims {
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-muted);
+  }
+  .vp-item.is-selected .vp-item-dims { color: var(--sig-select); }
+  .vp-empty { padding: 16px 10px; text-align: center; font-size: 11px; color: var(--ink-muted); }
   .writeback-mode-pill {
     height: 28px;
     border-radius: 4px;
@@ -1138,7 +1289,7 @@ export const editorChromeCSS = `
   .btn-chrome-sm--primary { background: var(--bg-active); border-color: var(--bg-active); color: var(--fg-on-active); font-weight: 600; }
   .btn-chrome-sm--primary:hover:not(:disabled) { background: var(--ink-1); border-color: var(--ink-1); }
 
-  .segmented { display: inline-flex; background: var(--bg-field); border: 1px solid var(--rule); border-radius: 4px; padding: 2px; gap: 2px; }
+  .segmented { display: inline-flex; align-items: center; background: var(--bg-field); border: 1px solid var(--rule); border-radius: 4px; padding: 2px; gap: 2px; }
   .seg-btn {
     border: none;
     background: transparent;
@@ -1390,11 +1541,14 @@ export const editorChromeCSS = `
     .update-prompt { width: 248px; }
     .pill-file-name { max-width: 82px; }
     .pill-branch { max-width: 58px; }
+    #viewport-trigger-text { max-width: 64px; }
     #live-preview-panel { width: 320px; }
   }
   @media (max-width: 1280px) {
     body > header.topbar { gap: 4px; padding: 0 8px; }
     .logo-wordmark { font-size: 14px; }
+    .seg-btn { padding: 3px 6px; }
+    #viewport-trigger-text { max-width: 54px; }
     .sidebar { width: 208px; }
     .sidebar-right { width: 240px; }
     .props-section { padding: 12px; }

@@ -1908,13 +1908,42 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               <button type="button" class="seg-btn px-mono" data-vp="1440">1440</button>
               <button type="button" class="seg-btn px-mono" data-vp="768">768</button>
               <button type="button" class="seg-btn px-mono" data-vp="390">390</button>
+              <div class="custom-dropdown vp-presets-anchor" id="viewport-dropdown-container">
+                <button type="button" class="seg-btn px-btn vp-presets-trigger" id="viewport-dropdown-trigger" aria-expanded="false" aria-haspopup="listbox" title="All Figma Frame Resolutions &amp; Custom Size">
+                  <span id="viewport-trigger-text">Desktop</span>
+                  <i data-px="chevron-down" data-size="11"></i>
+                </button>
+                <div class="dropdown-menu vp-presets-menu" id="viewport-dropdown-menu" style="display: none;">
+                  <div class="vp-menu-head">
+                    <div class="vp-search-wrap">
+                      <i data-px="search" data-size="12"></i>
+                      <input type="text" id="viewport-preset-search" class="vp-menu-search" placeholder="Filter Figma frames..." autocomplete="off" aria-label="Filter Figma frame resolutions">
+                    </div>
+                    <div class="vp-dims-row">
+                      <label class="vp-dim-field" title="Viewport Width">
+                        <span class="px-stamp">W</span>
+                        <input type="number" id="viewport-width-input" class="vp-dims-input" value="${config.defaultViewport.width}" min="100" max="4000" title="Viewport Width">
+                      </label>
+                      <span class="vp-dim-x">&times;</span>
+                      <label class="vp-dim-field" title="Viewport Height">
+                        <span class="px-stamp">H</span>
+                        <input type="number" id="viewport-height-input" class="vp-dims-input" value="${config.defaultViewport.height}" min="100" max="4000" placeholder="Auto" title="Viewport Height">
+                      </label>
+                      <button type="button" class="icon-square-btn vp-swap-btn" id="btn-viewport-swap" title="Swap width and height (Portrait / Landscape)" aria-label="Swap width and height">
+                        <i data-px="flip-horizontal" data-size="13"></i>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="vp-preset-list" id="viewport-preset-list" role="listbox" aria-label="Figma Frame Presets"></div>
+                </div>
+              </div>
               <button type="button" class="seg-btn px-btn" id="btn-breakpoints" aria-pressed="false" title="Show this page at every breakpoint">
                 <i data-px="breakpoints" data-size="14"></i>
               </button>
             </div>
 
             <div class="popover-anchor">
-              <button type="button" class="top-pill px-btn" id="btn-canvas-prefs" aria-expanded="false" title="Canvas Guides, Grid, Snap & Viewport Dimensions">
+              <button type="button" class="top-pill px-btn" id="btn-canvas-prefs" aria-expanded="false" title="Canvas Guides, Grid, Snap &amp; Branching">
                 <i data-px="rulers" data-size="14"></i>
                 <span>Guides</span>
                 <i data-px="chevron-down" style="width: 11px; height: 11px;"></i>
@@ -1944,23 +1973,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   <span class="popover-row-label"><i data-px="git-branch" data-size="14"></i> Git Branching Mode</span>
                   <span class="popover-meta" id="state-branching">Off</span>
                 </button>
-                <div class="popover-heading" style="margin-top:4px;">
-                  <span class="px-stamp">Viewport Preset</span>
-                </div>
-                <div class="custom-dropdown" id="viewport-dropdown-container" style="position: relative; width: 100%;">
-                  <button type="button" class="dropdown-trigger" id="viewport-dropdown-trigger" style="height: 28px; padding: 0 10px; background: var(--bg-field); border: 1px solid var(--rule); color: var(--ink-1); border-radius: 4px; font-size: 11px; font-family: inherit; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; width: 100%; text-align: left; justify-content: space-between;">
-                    <span id="viewport-trigger-text">Desktop (Default)</span>
-                    <i data-lucide="chevron-down" style="width: 12px; height: 12px; opacity: 0.6;"></i>
-                  </button>
-                  <div class="dropdown-menu" id="viewport-dropdown-menu" style="display: none; position: fixed; width: 230px; background: var(--bg-panel); border: 1px solid var(--rule-strong); border-radius: 6px; box-shadow: var(--chrome-shadow); z-index: 1000; padding: 4px 0; overflow-y: auto; max-height: 400px; font-family: inherit;"></div>
-                </div>
-                <div class="popover-field-row" style="margin-top:4px;">
-                  <span class="px-stamp" style="color:var(--ink-muted)">W</span>
-                  <input type="number" id="viewport-width-input" value="${config.defaultViewport.width}" style="width: 52px; background: transparent; border: none; color: var(--ink-1); font-family: var(--font-mono); font-size: 11px; text-align: left; outline: none; padding: 0;" title="Viewport Width">
-                  <span style="color:var(--ink-muted); font-size: 10px;">&times;</span>
-                  <span class="px-stamp" style="color:var(--ink-muted)">H</span>
-                  <input type="number" id="viewport-height-input" value="${config.defaultViewport.height}" placeholder="Auto" style="width: 52px; background: transparent; border: none; color: var(--ink-1); font-family: var(--font-mono); font-size: 11px; text-align: left; outline: none; padding: 0;" title="Viewport Height">
-                </div>
               </div>
             </div>
           </div>
@@ -12509,156 +12521,318 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             });
           }
 
-          // Custom Viewport Dropdown & Capsule Inputs Logic
+          // Figma Standard Frame Resolutions Dropdown & Custom Size Logic
           const viewportPresets = [
             {
-              category: 'Phones',
+              category: 'Phone',
               items: [
-                { id: '430', name: 'iPhone 15 Pro Max', width: 430, height: 932 },
-                { id: '393', name: 'iPhone 15 / 15 Pro', width: 393, height: 852 },
-                { id: '390', name: 'iPhone 13 / 14 / 14 Pro', width: 390, height: 844 },
-                { id: '375', name: 'iPhone SE', width: 375, height: 667 },
-                { id: '360', name: 'Android Small', width: 360, height: 640 }
+                { id: 'iphone-16', name: 'iPhone 16', width: 393, height: 852 },
+                { id: 'iphone-16-pro', name: 'iPhone 16 Pro', width: 402, height: 874 },
+                { id: 'iphone-16-pro-max', name: 'iPhone 16 Pro Max', width: 440, height: 956 },
+                { id: 'iphone-16-plus', name: 'iPhone 16 Plus', width: 430, height: 932 },
+                { id: 'iphone-14-15-pro', name: 'iPhone 14 & 15 Pro', width: 393, height: 852 },
+                { id: 'iphone-14-15-pro-max', name: 'iPhone 14 & 15 Pro Max', width: 430, height: 932 },
+                { id: 'iphone-13-14', name: 'iPhone 13 & 14', width: 390, height: 844 },
+                { id: 'iphone-14-plus', name: 'iPhone 14 Plus', width: 428, height: 926 },
+                { id: 'iphone-13-mini', name: 'iPhone 13 mini', width: 375, height: 812 },
+                { id: 'iphone-se', name: 'iPhone SE', width: 320, height: 568 },
+                { id: 'iphone-se-3', name: 'iPhone SE (3rd gen)', width: 375, height: 667 },
+                { id: 'android-compact', name: 'Android Compact', width: 412, height: 917 },
+                { id: 'android-medium', name: 'Android Medium', width: 700, height: 840 },
+                { id: 'android-small', name: 'Android Small', width: 360, height: 640 },
+                { id: 'android-large', name: 'Android Large', width: 360, height: 800 }
               ]
             },
             {
-              category: 'Tablets',
+              category: 'Tablet',
               items: [
-                { id: '834', name: 'iPad Pro 11"', width: 834, height: 1194 },
-                { id: '768', name: 'iPad Mini', width: 768, height: 1024 },
-                { id: '1280_tablet', name: 'Surface Pro 8', width: 1280, height: 720 }
+                { id: 'surface-pro-8', name: 'Surface Pro 8', width: 1440, height: 960 },
+                { id: 'ipad-mini-8-3', name: 'iPad mini 8.3"', width: 744, height: 1133 },
+                { id: 'ipad', name: 'iPad', width: 768, height: 1024 },
+                { id: 'ipad-pro-11', name: 'iPad Pro 11"', width: 834, height: 1194 },
+                { id: 'ipad-pro-12-9', name: 'iPad Pro 12.9"', width: 1024, height: 1366 },
+                { id: 'android-expanded', name: 'Android Expanded', width: 1280, height: 800 }
               ]
             },
             {
-              category: 'Desktop & Laptops',
+              category: 'Desktop',
               items: [
-                { id: '1440', name: 'Desktop (Default)', width: 1440, height: 1024 },
-                { id: '1728', name: 'MacBook Pro 16"', width: 1728, height: 1117 },
-                { id: '1280', name: 'MacBook Air 13"', width: 1280, height: 832 }
+                { id: 'macbook-air', name: 'MacBook Air', width: 1280, height: 832 },
+                { id: 'macbook-pro-14', name: 'MacBook Pro 14"', width: 1512, height: 982 },
+                { id: 'macbook-pro-16', name: 'MacBook Pro 16"', width: 1728, height: 1117 },
+                { id: 'desktop', name: 'Desktop', width: 1440, height: 1024 },
+                { id: 'wireframe', name: 'Wireframe', width: 1440, height: 1024 },
+                { id: 'tv', name: 'TV', width: 1280, height: 720 },
+                { id: 'full-hd', name: 'Full HD (1080p)', width: 1920, height: 1080 },
+                { id: 'qhd', name: 'QHD (1440p)', width: 2560, height: 1440 },
+                { id: '4k-uhd', name: '4K UHD', width: 3840, height: 2160 }
+              ]
+            },
+            {
+              category: 'Presentation',
+              items: [
+                { id: 'slide-16-9', name: 'Slide 16:9', width: 1920, height: 1080 },
+                { id: 'slide-4-3', name: 'Slide 4:3', width: 1024, height: 768 }
+              ]
+            },
+            {
+              category: 'Watch',
+              items: [
+                { id: 'watch-s10-42', name: 'Apple Watch Series 10 42mm', width: 187, height: 223 },
+                { id: 'watch-s10-46', name: 'Apple Watch Series 10 46mm', width: 208, height: 248 },
+                { id: 'watch-ultra-2', name: 'Apple Watch Ultra 2', width: 205, height: 251 },
+                { id: 'watch-41', name: 'Apple Watch 41mm', width: 176, height: 215 },
+                { id: 'watch-45', name: 'Apple Watch 45mm', width: 198, height: 242 }
+              ]
+            },
+            {
+              category: 'Paper',
+              items: [
+                { id: 'paper-a4', name: 'A4', width: 595, height: 842 },
+                { id: 'paper-a5', name: 'A5', width: 420, height: 595 },
+                { id: 'paper-a6', name: 'A6', width: 297, height: 420 },
+                { id: 'paper-letter', name: 'Letter', width: 612, height: 792 },
+                { id: 'paper-tabloid', name: 'Tabloid', width: 792, height: 1224 }
+              ]
+            },
+            {
+              category: 'Social Media',
+              items: [
+                { id: 'twitter-post', name: 'X / Twitter Post', width: 1200, height: 675 },
+                { id: 'twitter-header', name: 'X / Twitter Header', width: 1500, height: 500 },
+                { id: 'facebook-post', name: 'Facebook Post', width: 1200, height: 630 },
+                { id: 'facebook-cover', name: 'Facebook Cover', width: 820, height: 312 },
+                { id: 'instagram-post', name: 'Instagram Post', width: 1080, height: 1080 },
+                { id: 'instagram-story', name: 'Instagram Story', width: 1080, height: 1920 },
+                { id: 'dribbble-shot', name: 'Dribbble Shot', width: 400, height: 300 },
+                { id: 'dribbble-shot-hd', name: 'Dribbble Shot HD', width: 800, height: 600 },
+                { id: 'linkedin-cover', name: 'LinkedIn Cover', width: 1584, height: 396 },
+                { id: 'youtube-thumb', name: 'YouTube Thumbnail', width: 1280, height: 720 }
+              ]
+            },
+            {
+              category: 'Figma Community',
+              items: [
+                { id: 'plugin-icon', name: 'Plugin Icon', width: 128, height: 128 },
+                { id: 'profile-banner', name: 'Profile Banner', width: 1680, height: 240 },
+                { id: 'plugin-file-cover', name: 'Plugin File Cover', width: 1920, height: 960 }
               ]
             }
           ];
 
           const vpWidthInput = document.getElementById('viewport-width-input');
           const vpHeightInput = document.getElementById('viewport-height-input');
+          const vpSearchInput = document.getElementById('viewport-preset-search');
+          const vpSwapBtn = document.getElementById('btn-viewport-swap');
+          const viewportTrigger = document.getElementById('viewport-dropdown-trigger');
+          const viewportMenu = document.getElementById('viewport-dropdown-menu');
+          let activeViewportPresetId = null;
 
-          function buildViewportDropdown() {
-            const menu = document.getElementById('viewport-dropdown-menu');
-            if (!menu) return;
-            menu.innerHTML = '';
+          function getCurrentViewportHeight() {
+            const frame = homePreview();
+            const styledH = frame ? parseInt(frame.style.height, 10) : NaN;
+            if (Number.isFinite(styledH) && styledH >= 100) return styledH;
+            const inputH = vpHeightInput ? parseInt(vpHeightInput.value, 10) : NaN;
+            if (Number.isFinite(inputH) && inputH >= 100) return inputH;
+            return ${config.defaultViewport.height};
+          }
+
+          function findMatchingPreset(w, h) {
+            if (activeViewportPresetId) {
+              for (let i = 0; i < viewportPresets.length; i++) {
+                const items = viewportPresets[i].items;
+                for (let j = 0; j < items.length; j++) {
+                  if (items[j].id === activeViewportPresetId && items[j].width === w && items[j].height === h) {
+                    return items[j];
+                  }
+                }
+              }
+            }
+            for (let i = 0; i < viewportPresets.length; i++) {
+              const items = viewportPresets[i].items;
+              for (let j = 0; j < items.length; j++) {
+                if (items[j].width === w && items[j].height === h) {
+                  return items[j];
+                }
+              }
+            }
+            return null;
+          }
+
+          function syncViewportTriggerLabel(w, h) {
+            const wNum = Math.round(Number(w) || iframeWidth.current || ${config.defaultViewport.width});
+            const hNum = Math.round(Number(h) || getCurrentViewportHeight());
+            const matched = findMatchingPreset(wNum, hNum);
+            const triggerText = document.getElementById('viewport-trigger-text');
+            const label = matched ? matched.name : (wNum + ' \u00d7 ' + hNum);
+            if (triggerText) triggerText.textContent = label;
+            if (viewportTrigger) {
+              viewportTrigger.title = (matched ? matched.name + ' (' + wNum + ' \u00d7 ' + hNum + ')' : 'Custom ' + wNum + ' \u00d7 ' + hNum) + ' \u2014 Figma Frame Resolutions';
+            }
+          }
+
+          function closeViewportMenu() {
+            if (viewportMenu) viewportMenu.style.display = 'none';
+            if (viewportTrigger) viewportTrigger.setAttribute('aria-expanded', 'false');
+          }
+
+          function buildViewportDropdown(query) {
+            const list = document.getElementById('viewport-preset-list');
+            if (!list) return;
+            list.innerHTML = '';
+
+            const q = String(query || '').trim().toLowerCase();
+            const curW = Math.round(Number(iframeWidth.current) || ${config.defaultViewport.width});
+            const curH = getCurrentViewportHeight();
+            let renderedCount = 0;
 
             viewportPresets.forEach(group => {
+              const catMatch = !q || group.category.toLowerCase().indexOf(q) !== -1;
+              const matchedItems = catMatch
+                ? group.items
+                : group.items.filter(item => {
+                    const hay = (
+                      item.name + ' ' +
+                      item.width + 'x' + item.height + ' ' +
+                      item.width + ' \u00d7 ' + item.height + ' ' +
+                      item.width + ' ' + item.height
+                    ).toLowerCase();
+                    return hay.indexOf(q) !== -1;
+                  });
+
+              if (matchedItems.length === 0) return;
+
               const header = document.createElement('div');
-              header.className = 'dropdown-group-header';
-              header.style.cssText = 'padding: 6px 12px; font-size: 10px; font-weight: 700; color: #888; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 1px solid rgba(255,255,255,0.03); margin-top: 4px;';
-              header.textContent = group.category;
-              menu.appendChild(header);
+              header.className = 'vp-group-header';
+              const catSpan = document.createElement('span');
+              catSpan.textContent = group.category;
+              const countSpan = document.createElement('span');
+              countSpan.className = 'vp-group-count';
+              countSpan.textContent = String(matchedItems.length);
+              header.appendChild(catSpan);
+              header.appendChild(countSpan);
+              list.appendChild(header);
 
-              group.items.forEach(item => {
-                const row = document.createElement('div');
-                row.className = 'dropdown-item';
-                row.style.cssText = 'padding: 6px 12px; font-size: 11px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; color: #e0e0e0; transition: background 0.1s, color 0.1s;';
+              matchedItems.forEach(item => {
+                renderedCount++;
+                const isSelected = activeViewportPresetId
+                  ? activeViewportPresetId === item.id && curW === item.width && curH === item.height
+                  : curW === item.width && curH === item.height;
+                const row = document.createElement('button');
+                row.type = 'button';
+                row.className = 'vp-item' + (isSelected ? ' is-selected' : '');
+                row.setAttribute('role', 'option');
+                row.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+                row.setAttribute('data-preset-id', item.id);
 
-                const isSelected = (iframeWidth.current === item.width && homePreview().style.height === item.height + 'px');
-                if (isSelected) {
-                  row.style.background = 'rgba(13, 153, 255, 0.15)';
-                  row.style.color = '#0d99ff';
-                  row.style.fontWeight = '600';
-                }
+                const nameSpan = document.createElement('span');
+                nameSpan.className = 'vp-item-name';
+                nameSpan.textContent = item.name;
 
-                row.innerHTML = '<span class="item-name">' + item.name + '</span>' +
-                  '<span class="item-dims" style="font-size: 10px; color: ' + (isSelected ? '#0d99ff' : '#666') + ';">' + item.width + ' × ' + item.height + '</span>';
+                const dimsSpan = document.createElement('span');
+                dimsSpan.className = 'vp-item-dims';
+                dimsSpan.textContent = item.width + ' \u00d7 ' + item.height;
 
-                row.addEventListener('mouseenter', () => {
-                  row.style.background = '#0d99ff';
-                  row.style.color = '#fff';
-                  row.querySelector('.item-dims').style.color = 'rgba(255,255,255,0.7)';
-                });
-
-                row.addEventListener('mouseleave', () => {
-                  if (isSelected) {
-                    row.style.background = 'rgba(13, 153, 255, 0.15)';
-                    row.style.color = '#0d99ff';
-                    row.querySelector('.item-dims').style.color = '#0d99ff';
-                  } else {
-                    row.style.background = 'transparent';
-                    row.style.color = '#e0e0e0';
-                    row.querySelector('.item-dims').style.color = '#666';
-                  }
-                });
-
+                row.appendChild(nameSpan);
+                row.appendChild(dimsSpan);
                 row.addEventListener('click', () => {
                   selectPreset(item);
-                  menu.style.display = 'none';
                 });
-
-                menu.appendChild(row);
+                list.appendChild(row);
               });
             });
 
-            const divider = document.createElement('div');
-            divider.style.cssText = 'height: 1px; background: rgba(255,255,255,0.06); margin: 4px 0;';
-            menu.appendChild(divider);
-
-            const customRow = document.createElement('div');
-            customRow.className = 'dropdown-item';
-            customRow.style.cssText = 'padding: 6px 12px; font-size: 11px; display: flex; align-items: center; gap: 6px; cursor: pointer; color: #e0e0e0; transition: background 0.1s, color 0.1s;';
-            customRow.innerHTML = '<i data-lucide="settings" style="width: 12px; height: 12px; opacity: 0.6;"></i> <span style="margin-left:4px;">Custom Mode</span>';
-
-            customRow.addEventListener('mouseenter', () => {
-              customRow.style.background = '#0d99ff';
-              customRow.style.color = '#fff';
-            });
-            customRow.addEventListener('mouseleave', () => {
-              customRow.style.background = 'transparent';
-              customRow.style.color = '#e0e0e0';
-            });
-            customRow.addEventListener('click', () => {
-              const triggerText = document.getElementById('viewport-trigger-text');
-              if (triggerText) triggerText.textContent = 'Custom Mode';
-              if (vpHeightInput) vpHeightInput.value = '';
-              vpWidthInput.select();
-              menu.style.display = 'none';
-            });
-
-            menu.appendChild(customRow);
-            if (typeof hydrateIcons === 'function') hydrateIcons(menu);
+            if (renderedCount === 0) {
+              const empty = document.createElement('div');
+              empty.className = 'vp-empty';
+              empty.textContent = 'No matching resolutions. Enter custom W \u00d7 H above.';
+              list.appendChild(empty);
+            }
           }
 
           function selectPreset(item) {
-            const triggerText = document.getElementById('viewport-trigger-text');
-            if (triggerText) triggerText.textContent = item.name;
-            if (vpWidthInput) vpWidthInput.value = item.width;
-            if (vpHeightInput) vpHeightInput.value = item.height;
+            activeViewportPresetId = item.id;
+            if (vpWidthInput) vpWidthInput.value = String(item.width);
+            if (vpHeightInput) vpHeightInput.value = String(item.height);
             setIframeWidth(item.width);
             setIframeHeight(item.height);
             fitToScreen();
+            syncViewportTriggerLabel(item.width, item.height);
+            closeViewportMenu();
+          }
+
+          if (viewportMenu) {
+            viewportMenu.addEventListener('click', (e) => {
+              e.stopPropagation();
+            });
           }
 
           // Close dropdown click-outside
           window.addEventListener('click', (e) => {
             const container = document.getElementById('viewport-dropdown-container');
-            const menu = document.getElementById('viewport-dropdown-menu');
-            if (container && menu && !container.contains(e.target)) {
-              menu.style.display = 'none';
+            if (container && viewportMenu && !container.contains(e.target)) {
+              closeViewportMenu();
             }
           });
 
-          const viewportTrigger = document.getElementById('viewport-dropdown-trigger');
           if (viewportTrigger) {
             viewportTrigger.addEventListener('click', (e) => {
               e.stopPropagation();
-              const menu = document.getElementById('viewport-dropdown-menu');
-              if (menu) {
-                const isOpen = menu.style.display === 'block';
-                menu.style.display = isOpen ? 'none' : 'block';
-                if (!isOpen) {
-                  buildViewportDropdown();
-                  const rect = viewportTrigger.getBoundingClientRect();
-                  menu.style.position = 'fixed';
-                  menu.style.top = (rect.bottom + 6) + 'px';
-                  menu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 238)) + 'px';
-                }
+              if (!viewportMenu) return;
+              const isOpen = viewportMenu.style.display === 'flex';
+              if (isOpen) {
+                closeViewportMenu();
+                return;
+              }
+              if (typeof studioShell !== 'undefined' && studioShell && studioShell.closePopovers) {
+                studioShell.closePopovers('viewport-dropdown-menu');
+              }
+              if (vpSearchInput) vpSearchInput.value = '';
+              if (vpWidthInput) vpWidthInput.value = String(Math.round(Number(iframeWidth.current) || ${config.defaultViewport.width}));
+              if (vpHeightInput) vpHeightInput.value = String(getCurrentViewportHeight());
+              buildViewportDropdown('');
+              viewportMenu.style.display = 'flex';
+              const rect = viewportTrigger.getBoundingClientRect();
+              viewportMenu.style.position = 'fixed';
+              viewportMenu.style.top = (rect.bottom + 6) + 'px';
+              viewportMenu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 300)) + 'px';
+              viewportTrigger.setAttribute('aria-expanded', 'true');
+              if (vpSearchInput) vpSearchInput.focus();
+            });
+          }
+
+          if (vpSearchInput) {
+            vpSearchInput.addEventListener('input', () => {
+              buildViewportDropdown(vpSearchInput.value);
+            });
+            vpSearchInput.addEventListener('keydown', (e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                const firstOption = document.querySelector('#viewport-preset-list .vp-item');
+                if (firstOption) firstOption.click();
+              } else if (e.key === 'Escape') {
+                e.stopPropagation();
+                closeViewportMenu();
+                if (viewportTrigger) viewportTrigger.focus();
+              }
+            });
+          }
+
+          if (vpSwapBtn) {
+            vpSwapBtn.addEventListener('click', () => {
+              const curW = (vpWidthInput ? parseInt(vpWidthInput.value, 10) : NaN) || iframeWidth.current || ${config.defaultViewport.width};
+              const curH = (vpHeightInput ? parseInt(vpHeightInput.value, 10) : NaN) || getCurrentViewportHeight();
+              if (curW >= 100 && curW <= 4000 && curH >= 100 && curH <= 4000) {
+                activeViewportPresetId = null;
+                const nextW = curH;
+                const nextH = curW;
+                if (vpWidthInput) vpWidthInput.value = String(nextW);
+                if (vpHeightInput) vpHeightInput.value = String(nextH);
+                setIframeWidth(nextW);
+                setIframeHeight(nextH);
+                fitToScreen();
+                syncViewportTriggerLabel(nextW, nextH);
+                buildViewportDropdown(vpSearchInput ? vpSearchInput.value : '');
               }
             });
           }
@@ -12667,14 +12841,18 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const updateCustomSize = () => {
               const w = parseInt(vpWidthInput.value, 10);
               const h = parseInt(vpHeightInput.value, 10);
+              activeViewportPresetId = null;
               if (!isNaN(w) && w >= 100 && w <= 4000) {
                 setIframeWidth(w);
               }
               if (!isNaN(h) && h >= 100 && h <= 4000) {
                 setIframeHeight(h);
               }
-              const triggerText = document.getElementById('viewport-trigger-text');
-              if (triggerText) triggerText.textContent = 'Custom Mode';
+              syncViewportTriggerLabel(
+                !isNaN(w) && w >= 100 && w <= 4000 ? w : iframeWidth.current,
+                !isNaN(h) && h >= 100 && h <= 4000 ? h : getCurrentViewportHeight()
+              );
+              buildViewportDropdown(vpSearchInput ? vpSearchInput.value : '');
             };
 
             vpWidthInput.addEventListener('input', updateCustomSize);
@@ -12683,6 +12861,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (e.key === 'Enter') {
                 updateCustomSize();
                 vpWidthInput.blur();
+              } else if (e.key === 'Escape') {
+                closeViewportMenu();
               }
             });
 
@@ -12692,6 +12872,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (e.key === 'Enter') {
                 updateCustomSize();
                 vpHeightInput.blur();
+              } else if (e.key === 'Escape') {
+                closeViewportMenu();
               }
             });
           }
@@ -12892,8 +13074,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             showToast: showToast,
             lineDiff: computeDiffHelper,
             onViewportPreset: function(w) {
+              activeViewportPresetId = null;
               setIframeWidth(w);
               if (vpWidthInput) vpWidthInput.value = String(w);
+              syncViewportTriggerLabel(w, getCurrentViewportHeight());
               fitToScreen();
             },
             onOpenHistory: function() { toggleHistory(true); },
@@ -12939,6 +13123,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           });
           studioShell.init();
           studioShell.syncViewport(${config.defaultViewport.width}, ${config.defaultViewport.height});
+          syncViewportTriggerLabel(${config.defaultViewport.width}, ${config.defaultViewport.height});
           studioShell.syncConnection('disconnected', document.getElementById('app-url')?.value || '');
 
           connectSocket();
