@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { DEFAULT_CONFIG } from '../../packages/core/src/index.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createPixelIcons } from '../../packages/overlay/src/pixel-icons.js';
+import { computeLineDiff } from '../../packages/overlay/src/studio-shell.js';
 import { getEditorAsset } from '../../packages/server/src/editor-assets.js';
 import {
   compareSemver,
@@ -311,6 +312,19 @@ describe('editor-assets, HTTP update routes, and Carbon Obsidian overlay invaria
       'id="update-prompt"',
       'id="update-version-path"',
       'id="update-releases-list"',
+      'id="btn-branch-menu"',
+      'id="btn-port-pill"',
+      'id="btn-route-pill"',
+      'id="btn-canvas-prefs"',
+      'id="btn-theme-toggle"',
+      'class="left-rail"',
+      'id="glide-pages-panel"',
+      'id="glide-mcp-panel"',
+      'id="artboard-chrome-bar"',
+      'id="ast-diff-drawer"',
+      'id="btn-toggle-diff"',
+      'id="tab-inspector-tokens"',
+      'id="glide-tokens-panel"',
     ]) {
       expect(html).toContain(marker);
     }
@@ -318,10 +332,36 @@ describe('editor-assets, HTTP update routes, and Carbon Obsidian overlay invaria
     expect((html.match(/function escapeHtml\(/g) || []).length).toBe(1);
 
     const icons = createPixelIcons();
-    const matches = [...html.matchAll(/data-lucide="([a-z0-9-]+)"/g)].map(m => m[1]);
+    const matches = [...html.matchAll(/data-(?:lucide|px)="([a-z0-9-]+)"/g)].map(m => m[1]);
     expect(matches.length).toBeGreaterThan(20);
     for (const iconName of new Set(matches)) {
-      expect(icons.has(iconName), `Missing 8-bit sprite for data-lucide="${iconName}"`).toBe(true);
+      expect(icons.has(iconName), `Missing 8-bit sprite for icon "${iconName}"`).toBe(true);
     }
+  });
+
+  test('computeLineDiff produces minimal line-level diffs and clean empty states', () => {
+    expect(computeLineDiff('const x = 1;\n', 'const x = 1;\n')).toEqual({
+      lines: [],
+      adds: 0,
+      dels: 0,
+    });
+
+    const single = computeLineDiff(
+      '<div className="p-2">\n  <h1>Old</h1>\n</div>',
+      '<div className="p-4">\n  <h1>Old</h1>\n</div>',
+    );
+    expect(single.dels).toBe(1);
+    expect(single.adds).toBe(1);
+    expect(single.lines.some(l => l.type === 'del' && l.text.includes('p-2'))).toBe(true);
+    expect(single.lines.some(l => l.type === 'add' && l.text.includes('p-4'))).toBe(true);
+    expect(single.lines.some(l => l.type === 'ctx' && l.text.includes('Old'))).toBe(true);
+
+    const multi = computeLineDiff(
+      'a\nb\nc\nd\ne\nf',
+      'a\nb\nx\ny\ne\nf',
+    );
+    expect(multi.dels).toBe(2);
+    expect(multi.adds).toBe(2);
+    expect(multi.lines.filter(l => l.type === 'ctx').length).toBeGreaterThanOrEqual(2);
   });
 });
