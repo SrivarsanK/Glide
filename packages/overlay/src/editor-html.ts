@@ -3845,7 +3845,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 btn.textContent = 'Connected';
               }
             }
-            if (studioShell) {
+            if (typeof studioShell !== 'undefined' && studioShell) {
               const urlBar = document.getElementById('app-url');
               studioShell.syncConnection(state, urlBar ? urlBar.value : '');
             }
@@ -4231,7 +4231,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   if (activePageName) activePageName.textContent = baseName;
                   const headerFileName = document.getElementById('header-file-name');
                   if (headerFileName) { headerFileName.textContent = baseName; headerFileName.title = currentFile || ''; }
-                  if (studioShell) studioShell.syncFileAndBranch(currentFile || '', typeof activeBranch === 'string' && activeBranch ? activeBranch.split('/').pop() : undefined);
+                  if (typeof studioShell !== 'undefined' && studioShell) studioShell.syncFileAndBranch(currentFile || '', typeof activeBranch === 'string' && activeBranch ? activeBranch.split('/').pop() : undefined);
 
                   // Always expand all nodes when loading a (possibly new) file tree
                   if (layerTree) {
@@ -4373,7 +4373,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                         nameLabel.textContent = activeBranch.split('/').pop();
                         nameLabel.style.color = 'var(--accent-color)';
                       }
-                      if (studioShell) { studioShell.syncFileAndBranch(undefined, activeBranch.split('/').pop()); studioShell.syncPrefsMenuLabels(); }
+                      if (typeof studioShell !== 'undefined' && studioShell) { studioShell.syncFileAndBranch(undefined, activeBranch.split('/').pop()); studioShell.syncPrefsMenuLabels(); }
                       showToast('success', 'Checked out branch: ' + activeBranch);
                     } else if (message.action === 'finalize') {
                       showToast('success', 'Visual edits staged and committed successfully!');
@@ -4561,7 +4561,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const countEl = document.getElementById('staging-count');
             const previewLabel = document.getElementById('staging-preview-label');
             const count = getStagedCount();
-            if (studioShell) {
+            if (typeof studioShell !== 'undefined' && studioShell) {
               studioShell.syncStagedCount(count);
               studioShell.syncHistoryDiff(typeof historyStack !== 'undefined' ? historyStack : [], typeof historyCurrentIndex !== 'undefined' ? historyCurrentIndex : -1, count);
             }
@@ -5312,7 +5312,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               iframeWidth.current = px;
               if (typeof renderBreakpointMirrors === 'function') renderBreakpointMirrors();
               drawRulers();
-              if (studioShell) studioShell.syncViewport(px, parseInt(frame.style.height, 10) || frame.clientHeight || ${config.defaultViewport.height});
+              if (typeof studioShell !== 'undefined' && studioShell) studioShell.syncViewport(px, parseInt(frame.style.height, 10) || frame.clientHeight || ${config.defaultViewport.height});
             }
           }
 
@@ -5325,7 +5325,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const host = document.getElementById('breakpoint-mirrors');
               if (host) host.querySelectorAll('iframe[data-kind="breakpoint"]').forEach(mirror => { mirror.style.height = frame.style.height; });
               drawRulers();
-              if (studioShell) studioShell.syncViewport(iframeWidth.current, px);
+              if (typeof studioShell !== 'undefined' && studioShell) studioShell.syncViewport(iframeWidth.current, px);
             }
           }
 
@@ -7986,7 +7986,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               toggleBtn.classList.toggle('active', historyPanelVisible);
               toggleBtn.setAttribute('aria-pressed', String(historyPanelVisible));
             }
-            if (studioShell) studioShell.setRailMode(historyPanelVisible ? 'history' : 'layers', true);
+            if (typeof studioShell !== 'undefined' && studioShell) studioShell.setRailMode(historyPanelVisible ? 'history' : 'layers', true);
 
             // If opening, request the latest history
             if (historyPanelVisible && socket && socket.readyState === WebSocket.OPEN) {
@@ -8066,7 +8066,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
               list.appendChild(row);
             });
-            if (studioShell) {
+            if (typeof studioShell !== 'undefined' && studioShell) {
               studioShell.syncHistoryDiff(stack, currentIndex, typeof getStagedCount === 'function' ? getStagedCount() : 0);
               if (incomingId && !known && incoming) {
                 const diffFile = incoming.diffs && incoming.diffs[0] ? incoming.diffs[0].file : (currentFile || '');
@@ -10804,7 +10804,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               row.append(item, add);
               return row;
             }));
-            if (studioShell) {
+            if (typeof studioShell !== 'undefined' && studioShell) {
               const urlInput = document.getElementById('app-url');
               studioShell.syncRoutes(routes, urlInput ? urlInput.value : '');
             }
@@ -11975,7 +11975,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               toggleBtn.classList.toggle('active', assetsPanelVisible);
               toggleBtn.setAttribute('aria-pressed', String(assetsPanelVisible));
             }
-            if (studioShell) studioShell.setRailMode(assetsPanelVisible ? 'assets' : 'layers', true);
+            if (typeof studioShell !== 'undefined' && studioShell) studioShell.setRailMode(assetsPanelVisible ? 'assets' : 'layers', true);
             if (assetsPanelVisible) {
               if (leftSidebar && leftSidebar.classList.contains('collapsed')) {
                 leftSidebar.classList.remove('collapsed');
