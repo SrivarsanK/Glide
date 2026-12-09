@@ -16,6 +16,7 @@ import { createLayerSeparation } from './layer-separation.js';
 import { resolveLivePreviewUrl } from './live-preview.js';
 import { createPixelIcons } from './pixel-icons.js';
 import { createUpdateUI } from './update-ui.js';
+import { createStudioShell, computeLineDiff } from './studio-shell.js';
 
 /**
  * The served editor. `hosted` means the dev server itself serves the editor at
@@ -1821,52 +1822,150 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
         </style>
       </head>
       <body>
-        <!-- ═══════════════════════════════════ HEADER ═══════════════════════════════════ -->
-        <header>
-          <!-- Left top panel status -->
-          <div class="editor-identity" style="display: flex; align-items: center; gap: 8px;">
-            <div class="logo" style="margin-right: 4px; display: flex; align-items: center;">
+        <!-- ═══════════════════════════════════ HEADER (40px HYBRID STUDIO) ═══════════════════════════════════ -->
+        <header class="topbar" role="banner">
+          <div class="topbar-left">
+            <div class="brand-lockup" title="Glide Code-Native Visual Studio">
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 33 29" width="22" height="19" shape-rendering="crispEdges" role="img" aria-label="Glide"><path fill="#050508" d="M6 1h10v1h-10zM5 2h1v1h-1zM16 2h1v1h-1zM4 3h1v1h-1zM3 4h1v1h-1zM3 5h1v1h-1zM8 5h6v1h-6zM18 5h1v1h-1zM3 6h1v1h-1zM8 6h1v1h-1zM13 6h1v1h-1zM18 6h1v1h-1zM20 6h1v1h-1zM3 7h1v1h-1zM8 7h1v1h-1zM13 7h1v1h-1zM18 7h1v1h-1zM20 7h2v1h-2zM3 8h1v1h-1zM8 8h1v1h-1zM13 8h1v1h-1zM18 8h1v1h-1zM20 8h1v1h-1zM22 8h1v1h-1zM3 9h1v1h-1zM8 9h1v1h-1zM13 9h1v1h-1zM18 9h1v1h-1zM20 9h1v1h-1zM23 9h1v1h-1zM3 10h1v1h-1zM8 10h1v1h-1zM13 10h1v1h-1zM18 10h1v1h-1zM20 10h1v1h-1zM24 10h1v1h-1zM3 11h1v1h-1zM8 11h1v1h-1zM13 11h1v1h-1zM18 11h1v1h-1zM20 11h1v1h-1zM25 11h1v1h-1zM3 12h1v1h-1zM8 12h1v1h-1zM13 12h1v1h-1zM18 12h1v1h-1zM20 12h1v1h-1zM26 12h1v1h-1zM3 13h1v1h-1zM8 13h1v1h-1zM13 13h1v1h-1zM18 13h1v1h-1zM20 13h1v1h-1zM27 13h1v1h-1zM3 14h1v1h-1zM8 14h6v1h-6zM18 14h1v1h-1zM20 14h1v1h-1zM28 14h1v1h-1zM3 15h1v1h-1zM18 15h1v1h-1zM20 15h1v1h-1zM29 15h1v1h-1zM4 16h1v1h-1zM18 16h1v1h-1zM20 16h1v1h-1zM30 16h1v1h-1zM5 17h1v1h-1zM18 17h1v1h-1zM20 17h1v1h-1zM31 17h1v1h-1zM6 18h8v1h-8zM18 18h1v1h-1zM20 18h1v1h-1zM27 18h5v1h-5zM4 19h4v1h-4zM13 19h1v1h-1zM18 19h1v1h-1zM20 19h1v1h-1zM27 19h1v1h-1zM3 20h1v1h-1zM8 20h1v1h-1zM13 20h1v1h-1zM18 20h1v1h-1zM20 20h1v1h-1zM23 20h2v1h-2zM28 20h1v1h-1zM3 21h1v1h-1zM8 21h6v1h-6zM18 21h1v1h-1zM20 21h1v1h-1zM22 21h1v1h-1zM24 21h1v1h-1zM28 21h1v1h-1zM3 22h1v1h-1zM18 22h1v1h-1zM20 22h2v1h-2zM25 22h1v1h-1zM29 22h1v1h-1zM4 23h1v1h-1zM17 23h1v1h-1zM25 23h1v1h-1zM29 23h1v1h-1zM5 24h1v1h-1zM16 24h1v1h-1zM26 24h1v1h-1zM28 24h1v1h-1zM6 25h10v1h-10zM26 25h2v1h-2z"/><path fill="#ffffff" d="M6 2h10v1h-10zM5 3h1v1h-1zM16 3h1v1h-1zM20 3h1v1h-1zM4 4h1v1h-1zM17 4h2v1h-2zM20 4h1v1h-1zM22 4h1v1h-1zM22 9h1v1h-1zM23 10h1v1h-1zM24 11h1v1h-1zM25 12h1v1h-1zM26 13h1v1h-1zM27 14h1v1h-1zM28 15h1v1h-1zM29 16h1v1h-1zM27 17h4v1h-4zM26 18h1v1h-1zM26 19h1v1h-1zM27 20h1v1h-1zM27 21h1v1h-1zM28 22h1v1h-1zM28 23h1v1h-1z"/><path fill="#a4a8b6" d="M20 2h1v1h-1zM17 3h1v1h-1zM23 3h1v1h-1z"/><path fill="#f6f7fa" d="M6 3h10v1h-10zM5 4h12v1h-12zM5 5h3v1h-3zM15 5h3v1h-3zM5 6h3v1h-3zM15 6h3v1h-3zM5 7h3v1h-3zM15 7h3v1h-3zM5 8h3v1h-3zM15 8h3v1h-3zM5 9h3v1h-3zM15 9h3v1h-3z"/><path fill="#dadce4" d="M4 5h1v1h-1zM14 5h1v1h-1zM4 6h1v1h-1zM14 6h1v1h-1zM4 7h1v1h-1zM14 7h1v1h-1zM4 8h1v1h-1zM14 8h1v1h-1zM4 9h1v1h-1zM14 9h1v1h-1z"/><path fill="#646876" d="M2 6h1v1h-1zM10 6h1v1h-1zM12 6h1v1h-1zM1 7h1v1h-1zM9 7h1v1h-1zM11 7h1v1h-1zM2 8h1v1h-1zM12 8h1v1h-1zM1 9h1v1h-1zM11 9h1v1h-1zM2 10h1v1h-1zM12 10h1v1h-1zM1 11h1v1h-1zM11 11h1v1h-1zM2 12h1v1h-1zM12 12h1v1h-1zM1 13h1v1h-1zM11 13h1v1h-1zM2 14h1v1h-1zM1 15h1v1h-1zM2 16h1v1h-1zM1 17h1v1h-1zM3 17h1v1h-1zM2 18h1v1h-1zM4 18h1v1h-1zM3 19h1v1h-1zM9 19h1v1h-1zM11 19h1v1h-1zM10 20h1v1h-1zM12 20h1v1h-1zM2 22h1v1h-1zM1 23h1v1h-1zM3 23h1v1h-1zM2 24h1v1h-1zM4 24h1v1h-1zM1 25h1v1h-1zM3 25h1v1h-1zM5 25h1v1h-1zM2 26h1v1h-1zM4 26h1v1h-1zM6 26h1v1h-1zM8 26h1v1h-1zM10 26h1v1h-1zM12 26h1v1h-1zM3 27h1v1h-1zM5 27h1v1h-1zM7 27h1v1h-1zM9 27h1v1h-1zM11 27h1v1h-1z"/><path fill="#16171d" d="M9 6h1v1h-1zM11 6h1v1h-1zM2 7h1v1h-1zM10 7h1v1h-1zM12 7h1v1h-1zM1 8h1v1h-1zM11 8h1v1h-1zM2 9h1v1h-1zM12 9h1v1h-1zM1 10h1v1h-1zM11 10h1v1h-1zM2 11h1v1h-1zM12 11h1v1h-1zM1 12h1v1h-1zM11 12h1v1h-1zM2 13h1v1h-1zM12 13h1v1h-1zM1 14h1v1h-1zM2 15h1v1h-1zM1 16h1v1h-1zM3 16h1v1h-1zM2 17h1v1h-1zM4 17h1v1h-1zM1 18h1v1h-1zM3 18h1v1h-1zM5 18h1v1h-1zM2 19h1v1h-1zM8 19h1v1h-1zM10 19h1v1h-1zM12 19h1v1h-1zM9 20h1v1h-1zM11 20h1v1h-1zM2 23h1v1h-1zM1 24h1v1h-1zM3 24h1v1h-1zM2 25h1v1h-1zM4 25h1v1h-1zM3 26h1v1h-1zM5 26h1v1h-1zM7 26h1v1h-1zM9 26h1v1h-1zM11 26h1v1h-1zM13 26h1v1h-1zM4 27h1v1h-1zM6 27h1v1h-1zM8 27h1v1h-1zM10 27h1v1h-1zM12 27h1v1h-1z"/><path fill="#92949c" d="M21 8h1v1h-1zM21 9h1v1h-1zM21 10h1v1h-1zM21 11h1v1h-1zM21 12h1v1h-1zM21 13h1v1h-1zM21 14h1v1h-1zM21 15h1v1h-1zM21 16h1v1h-1zM21 17h1v1h-1zM21 18h1v1h-1zM21 19h1v1h-1zM23 19h2v1h-2zM21 20h2v1h-2zM25 20h1v1h-1zM21 21h1v1h-1zM25 21h1v1h-1zM26 22h1v1h-1zM26 23h1v1h-1zM27 24h1v1h-1z"/><path fill="#7e828e" d="M4 10h1v1h-1zM14 10h1v1h-1zM4 11h1v1h-1zM14 11h1v1h-1zM4 12h1v1h-1zM14 12h1v1h-1zM4 13h1v1h-1zM14 13h1v1h-1zM4 14h1v1h-1zM14 14h1v1h-1zM4 15h1v1h-1zM5 16h1v1h-1zM6 17h8v1h-8zM14 18h1v1h-1zM14 19h1v1h-1zM4 20h1v1h-1zM14 20h1v1h-1zM4 21h1v1h-1zM14 21h1v1h-1zM4 22h1v1h-1zM17 22h1v1h-1zM5 23h1v1h-1zM16 23h1v1h-1zM6 24h10v1h-10z"/><path fill="#a8acb8" d="M5 10h2v1h-2zM15 10h2v1h-2zM5 11h2v1h-2zM15 11h2v1h-2zM5 12h2v1h-2zM15 12h2v1h-2zM5 13h2v1h-2zM15 13h2v1h-2zM5 14h2v1h-2zM15 14h2v1h-2zM5 15h12v1h-12zM6 16h11v1h-11zM14 17h3v1h-3zM15 18h2v1h-2zM15 19h2v1h-2zM5 20h2v1h-2zM15 20h2v1h-2zM5 21h2v1h-2zM15 21h2v1h-2zM5 22h12v1h-12zM6 23h10v1h-10z"/><path fill="#c4c8d2" d="M7 10h1v1h-1zM17 10h1v1h-1zM7 11h1v1h-1zM17 11h1v1h-1zM7 12h1v1h-1zM17 12h1v1h-1zM7 13h1v1h-1zM17 13h1v1h-1zM7 14h1v1h-1zM17 14h1v1h-1zM17 15h1v1h-1zM17 16h1v1h-1zM17 17h1v1h-1zM17 18h1v1h-1zM17 19h1v1h-1zM7 20h1v1h-1zM17 20h1v1h-1zM7 21h1v1h-1zM17 21h1v1h-1z"/><path fill="#dcdee4" d="M22 10h1v1h-1zM22 11h2v1h-2zM22 12h3v1h-3zM22 13h4v1h-4zM22 14h5v1h-5zM22 15h6v1h-6zM22 16h7v1h-7zM22 17h5v1h-5zM22 18h4v1h-4zM22 19h1v1h-1zM25 19h1v1h-1zM26 20h1v1h-1zM26 21h1v1h-1zM27 22h1v1h-1zM27 23h1v1h-1z"/></svg>
               <span class="logo-wordmark">glide</span>
             </div>
-            <button id="toggle-left-sidebar" class="header-sidebar-btn active" title="Toggle Layers Panel ( [ )">
+            <button type="button" id="toggle-left-sidebar" class="header-sidebar-btn active" title="Toggle Explorer Drawer ( [ )" aria-pressed="true">
               <i data-lucide="panel-left" id="icon-toggle-left" style="width: 16px; height: 16px;"></i>
             </button>
-            <button id="toggle-right-sidebar" class="header-sidebar-btn active" title="Toggle Properties Panel ( ] )">
-              <i data-lucide="panel-right" id="icon-toggle-right" style="width: 16px; height: 16px;"></i>
-            </button>
-            <button id="btn-toggle-history" class="header-sidebar-btn" title="History (Ctrl+Alt+H)">
-              <i data-lucide="clock" id="icon-toggle-history" style="width: 16px; height: 16px;"></i>
-            </button>
-            <button id="btn-toggle-code" class="header-sidebar-btn" title="Code Panel (Ctrl+Alt+C)" aria-pressed="false">
-              <i data-lucide="code" id="icon-toggle-code" style="width: 16px; height: 16px;"></i>
-            </button>
-            <button id="btn-toggle-assets" class="header-sidebar-btn" title="Assets Board (Ctrl+Alt+A)" aria-pressed="false">
-              <i data-lucide="image" id="icon-toggle-assets" style="width: 16px; height: 16px;"></i>
-            </button>
-            <div style="width: 1px; height: 20px; background: var(--border-color); margin: 0 4px;"></div>
-            <div style="display: flex; flex-direction: column; align-items: flex-start; justify-content: center; line-height: 1.2;">
-              <span id="header-file-name" style="font-size: 12px; font-weight: 600; color: var(--text-primary);">Glide</span>
-              <span id="branch-subtitle" style="font-size: 10px; color: var(--text-secondary); cursor: pointer; user-select: none;" title="Git Branching Mode">git: <strong id="active-branch-name" style="color: var(--accent-color); font-weight: 600;">main</strong> ▾</span>
+
+            <div class="popover-anchor">
+              <button type="button" class="top-pill px-btn" id="btn-branch-menu" aria-expanded="false" title="Active File & Git Branch">
+                <span id="header-file-name" class="pill-file-name">Glide</span>
+                <span id="branch-subtitle" class="pill-branch">
+                  <i data-lucide="git-branch" style="width: 12px; height: 12px;"></i>
+                  <strong id="active-branch-name">main</strong>
+                </span>
+                <i data-lucide="chevron-down" style="width: 11px; height: 11px;"></i>
+              </button>
+              <div class="popover-menu" id="menu-branch" hidden>
+                <div class="popover-heading">
+                  <span class="px-stamp">Source Control</span>
+                  <span class="popover-meta" id="git-dirty-count">0 modified</span>
+                </div>
+                <div class="popover-row">
+                  <span class="popover-row-label"><i data-px="file" data-size="14"></i> <span id="menu-branch-file">Page</span></span>
+                  <span class="popover-meta">file</span>
+                </div>
+                <div class="popover-row is-selected">
+                  <span class="popover-row-label"><i data-px="git-branch" data-size="14"></i> <span id="menu-branch-name">main</span></span>
+                  <span class="popover-meta">active</span>
+                </div>
+                <div class="popover-footer-actions">
+                  <button type="button" class="btn-chrome-sm" id="btn-menu-new-branch">New branch</button>
+                  <button type="button" class="btn-chrome-sm btn-chrome-sm--primary" id="btn-menu-publish-pr">Publish PR</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="popover-anchor">
+              <button type="button" class="top-pill px-btn" id="btn-port-pill" aria-expanded="false" title="Dev Server Target">
+                <span class="px-dot px-dot--warn" id="header-port-dot"></span>
+                <span class="px-mono" id="header-port-label">${config.targetPort || 4321}</span>
+              </button>
+              <div class="popover-menu popover-menu--wide" id="menu-port" hidden>
+                <div class="popover-heading">
+                  <span class="px-stamp">Dev Target</span>
+                  <span class="badge-chip badge-chip--changed" id="port-menu-status">Disconnected</span>
+                </div>
+                <div class="popover-row">
+                  <span class="popover-row-label"><i data-px="globe" data-size="14"></i> <span id="port-menu-host">localhost:${config.targetPort || 4321}</span></span>
+                  <span class="popover-meta">target</span>
+                </div>
+                <div class="popover-field-row">
+                  <label for="app-url" class="px-stamp" style="color:var(--ink-muted)">URL</label>
+                  <input type="text" id="app-url" value="${config.targetPort ? `http://localhost:${config.targetPort}` : 'http://localhost:4321'}">
+                </div>
+                <div class="popover-footer-actions">
+                  <button type="button" class="connection-btn disconnected" id="btn-load" style="flex:1;">Disconnected</button>
+                  <button type="button" class="btn-chrome-sm" id="btn-port-reload">Reload Frame</button>
+                </div>
+              </div>
             </div>
           </div>
 
-          <!-- App URL & Connection Input -->
-          <div class="toolbar editor-actions" style="display: flex; align-items: center; gap: 8px;">
-            <div class="toolbar-input-group" style="display: flex; align-items: center; background: var(--bg-element); border: 1px solid var(--border-color); border-radius: 6px; padding: 4px 8px; height: 30px;">
-              <label for="app-url" style="font-size: 10px; text-transform: uppercase; color: var(--text-secondary); margin-right: 6px; font-weight: 700; letter-spacing: 0.5px;">URL</label>
-              <input type="text" id="app-url" value="${config.targetPort ? `http://localhost:${config.targetPort}` : 'http://localhost:4321'}" style="background: transparent; border: none; color: var(--text-primary); font-family: inherit; font-size: 12px; outline: none; width: 180px;">
+          <div class="topbar-center">
+            <div class="popover-anchor">
+              <button type="button" class="top-pill px-btn" id="btn-route-pill" aria-expanded="false" title="Switch Route">
+                <i data-px="file" data-size="13"></i>
+                <span class="px-mono" id="header-route-label">/</span>
+                <i data-px="chevron-down" style="width: 11px; height: 11px;"></i>
+              </button>
+              <div class="popover-menu" id="menu-route" hidden>
+                <div class="popover-heading">
+                  <span class="px-stamp">App Routes</span>
+                  <span class="popover-meta" id="route-menu-count">0 routes</span>
+                </div>
+                <div id="route-menu-list" class="popover-scroll-list"></div>
+              </div>
             </div>
 
-            <!-- Three-state Connection Status Button -->
-            <button class="connection-btn disconnected" id="btn-load">Disconnected</button>
-            <button class="connection-btn" id="btn-live-preview" aria-pressed="false" title="Open the Live Preview panel (animations, parallax, scrolling, and interactions)">Live Preview</button>
-            <button class="connection-btn" id="btn-breakpoints" aria-pressed="false" title="Show this page at every breakpoint">Breakpoints</button>
-            <button class="connection-btn" id="btn-move-to-canvas" title="Keep the selected element in source, outside the rendered frame">Move to canvas</button>
+            <div class="segmented" role="group" aria-label="Viewport Presets">
+              <button type="button" class="seg-btn px-mono" data-vp="1440">1440</button>
+              <button type="button" class="seg-btn px-mono" data-vp="768">768</button>
+              <button type="button" class="seg-btn px-mono" data-vp="390">390</button>
+              <button type="button" class="seg-btn px-btn" id="btn-breakpoints" aria-pressed="false" title="Show this page at every breakpoint">
+                <i data-px="breakpoints" data-size="14"></i>
+              </button>
+            </div>
 
-            <div style="width: 1px; height: 20px; background: var(--border-color); margin: 0 4px;"></div>
+            <div class="popover-anchor">
+              <button type="button" class="top-pill px-btn" id="btn-canvas-prefs" aria-expanded="false" title="Canvas Guides, Grid, Snap & Viewport Dimensions">
+                <i data-px="rulers" data-size="14"></i>
+                <span>Guides</span>
+                <i data-px="chevron-down" style="width: 11px; height: 11px;"></i>
+              </button>
+              <div class="popover-menu popover-menu--wide" id="menu-canvas-prefs" hidden>
+                <div class="popover-heading">
+                  <span class="px-stamp">Canvas Precision</span>
+                  <span class="popover-meta">8px grid</span>
+                </div>
+                <button type="button" class="popover-row" id="toggle-rulers-row">
+                  <span class="popover-row-label"><i data-px="rulers" data-size="14"></i> Rulers &amp; Guides</span>
+                  <span class="popover-meta is-on" id="state-rulers">On</span>
+                </button>
+                <button type="button" class="popover-row" id="toggle-grid-row">
+                  <span class="popover-row-label"><i data-px="grid" data-size="14"></i> 8px Overlay Grid</span>
+                  <span class="popover-meta" id="state-grid">Off</span>
+                </button>
+                <button type="button" class="popover-row" id="toggle-snap-obj-row">
+                  <span class="popover-row-label"><i data-px="magnet" data-size="14"></i> Snap to Objects</span>
+                  <span class="popover-meta is-on" id="state-snap-obj">On</span>
+                </button>
+                <button type="button" class="popover-row" id="toggle-snap-pixel-row">
+                  <span class="popover-row-label"><i data-px="hash" data-size="14"></i> Snap to Pixel Grid</span>
+                  <span class="popover-meta is-on" id="state-snap-pixel">On</span>
+                </button>
+                <button type="button" class="popover-row" id="toggle-branching-row">
+                  <span class="popover-row-label"><i data-px="git-branch" data-size="14"></i> Git Branching Mode</span>
+                  <span class="popover-meta" id="state-branching">Off</span>
+                </button>
+                <div class="popover-heading" style="margin-top:4px;">
+                  <span class="px-stamp">Viewport Preset</span>
+                </div>
+                <div class="custom-dropdown" id="viewport-dropdown-container" style="position: relative; width: 100%;">
+                  <button type="button" class="dropdown-trigger" id="viewport-dropdown-trigger" style="height: 28px; padding: 0 10px; background: var(--bg-field); border: 1px solid var(--rule); color: var(--ink-1); border-radius: 4px; font-size: 11px; font-family: inherit; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; width: 100%; text-align: left; justify-content: space-between;">
+                    <span id="viewport-trigger-text">Desktop (Default)</span>
+                    <i data-lucide="chevron-down" style="width: 12px; height: 12px; opacity: 0.6;"></i>
+                  </button>
+                  <div class="dropdown-menu" id="viewport-dropdown-menu" style="display: none; position: fixed; width: 230px; background: var(--bg-panel); border: 1px solid var(--rule-strong); border-radius: 6px; box-shadow: var(--chrome-shadow); z-index: 1000; padding: 4px 0; overflow-y: auto; max-height: 400px; font-family: inherit;"></div>
+                </div>
+                <div class="popover-field-row" style="margin-top:4px;">
+                  <span class="px-stamp" style="color:var(--ink-muted)">W</span>
+                  <input type="number" id="viewport-width-input" value="${config.defaultViewport.width}" style="width: 52px; background: transparent; border: none; color: var(--ink-1); font-family: var(--font-mono); font-size: 11px; text-align: left; outline: none; padding: 0;" title="Viewport Width">
+                  <span style="color:var(--ink-muted); font-size: 10px;">&times;</span>
+                  <span class="px-stamp" style="color:var(--ink-muted)">H</span>
+                  <input type="number" id="viewport-height-input" value="${config.defaultViewport.height}" placeholder="Auto" style="width: 52px; background: transparent; border: none; color: var(--ink-1); font-family: var(--font-mono); font-size: 11px; text-align: left; outline: none; padding: 0;" title="Viewport Height">
+                </div>
+              </div>
+            </div>
+          </div>
 
-            <!-- Writeback Mode Selector: Instant vs Staged -->
+          <div class="topbar-right">
             <div class="writeback-mode-pill" id="writeback-mode-pill" role="radiogroup" aria-label="Code Writeback Mode" title="Target Write Mode: Instant writes directly to disk, Staged buffers edits with Apply button">
               <button type="button" class="writeback-mode-btn" id="mode-btn-live" data-mode="live" title="⚡ Instant Mode: visual edits write directly to source code on disk immediately">
                 <span class="mode-dot live"></span>
@@ -1875,84 +1974,54 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               <button type="button" class="writeback-mode-btn active" id="mode-btn-staged" data-mode="staged" title="📦 Staged Mode: buffer edits in memory, click Apply to write">
                 <span class="mode-dot staged"></span>
                 <span class="mode-label">Staged</span>
+                <span class="staged-count-badge" id="staged-count-pill" hidden>0</span>
               </button>
             </div>
 
-            <div style="width: 1px; height: 20px; background: var(--border-color); margin: 0 4px;"></div>
+            <button type="button" class="top-pill px-btn" id="btn-live-preview" aria-pressed="false" title="Open the Live Preview panel (animations, parallax, scrolling, and interactions)">
+              <i data-px="live-preview" data-size="14"></i>
+              <span>Live</span>
+            </button>
 
-            <!-- Snapping & Editor Controls in Navbar -->
-            <div style="display: flex; align-items: center; gap: 4px;">
-              <button class="header-sidebar-btn active" id="btn-snap-object-nav" title="Snap to Objects">
-                <i data-lucide="magnet" style="width: 14px; height: 14px;"></i>
+            <div class="zoom-group">
+              <button type="button" class="zoom-step-btn px-btn" id="zoom-out" title="Zoom out">
+                <i data-px="zoom-out" data-size="14"></i>
               </button>
-              <button class="header-sidebar-btn active" id="btn-snap-pixel-nav" title="Snap to Pixel Grid">
-                <i data-lucide="hash" style="width: 14px; height: 14px;"></i>
+              <button type="button" class="zoom-pct-btn" id="zoom-label" popovertarget="editor-zoom-menu" aria-label="Canvas zoom options">100%</button>
+              <button type="button" class="zoom-step-btn px-btn" id="zoom-in" title="Zoom in">
+                <i data-px="zoom-in" data-size="14"></i>
               </button>
-              <button class="header-sidebar-btn" id="btn-toggle-grid-nav" title="Toggle grid (Shift+G)">
-                <i data-lucide="grid" style="width: 14px; height: 14px;"></i>
-              </button>
-              <button class="header-sidebar-btn active" id="btn-toggle-guides-nav" title="Toggle Rulers & Guides (Ctrl+;)">
-                <i data-lucide="eye" style="width: 14px; height: 14px;"></i>
-              </button>
-              <button class="header-sidebar-btn" id="btn-branching-nav" title="Git Branching Mode">
-                <i data-lucide="git-branch" style="width: 14px; height: 14px;"></i>
-              </button>
+              <button type="button" class="zoom-fit-btn" id="zoom-fit" title="Fit (Ctrl+0)">Fit</button>
             </div>
+
+            <button type="button" class="top-pill top-pill-ico px-btn" id="btn-move-to-canvas" title="Keep the selected element in source, outside the rendered frame" aria-label="Move to canvas">
+              <i data-px="detach" data-size="14"></i>
+            </button>
+
+            <button type="button" class="top-pill top-pill-ico px-btn" id="btn-theme-toggle" title="Carbon Obsidian Dark (click for Daylight Ash Light)" aria-label="Toggle theme" aria-pressed="false">
+              <i data-px="moon" data-size="15"></i>
+            </button>
+
+            <button type="button" id="toggle-right-sidebar" class="header-sidebar-btn active" title="Toggle Properties Panel ( ] )" aria-pressed="true">
+              <i data-lucide="panel-right" id="icon-toggle-right" style="width: 16px; height: 16px;"></i>
+            </button>
           </div>
 
-          <!-- Device preview -->
+          <!-- Hidden legacy state bridge controls -->
           <div class="device-bar" id="device-bar" style="display: none !important;">
-            <button class="device-btn" data-width="320" title="Mobile S">📱 320</button>
+            <button class="device-btn" data-width="320" title="Mobile S">320</button>
             <button class="device-btn" data-width="375" title="Mobile M">375</button>
             <button class="device-btn" data-width="425" title="Mobile L">425</button>
             <button class="device-btn" data-width="768" title="Tablet">768</button>
             <button class="device-btn" data-width="1024" title="Laptop">1024</button>
-            <button class="device-btn active" data-width="${config.defaultViewport.width}" title="Desktop">🖥 ${config.defaultViewport.width}</button>
+            <button class="device-btn active" data-width="${config.defaultViewport.width}" title="Desktop">${config.defaultViewport.width}</button>
             <button class="device-btn" data-width="2560" title="4K">4K</button>
             <input class="device-custom-input" id="custom-width" type="number" placeholder="Custom" title="Custom width (px)">
-          </div>
-
-          <!-- Snapping, Grid, Guides, and Branch controls -->
-          <div class="device-bar" style="display: none !important; margin-right: 8px;">
-            <button class="device-btn active" id="btn-snap-object" title="Snap to Sibling Objects">🎯 Snap Obj</button>
-            <button class="device-btn active" id="btn-snap-pixel" title="Snap to Pixel Grid">🔢 Snap Pixel</button>
-            <button class="device-btn" id="btn-toggle-grid" title="Toggle 8px Grid Overlay (Ctrl+G)">⊞ Grid</button>
-            <button class="device-btn active" id="btn-toggle-guides" title="Toggle Rulers & Guides (Ctrl+;)">😎 Guides</button>
-            <button class="device-btn" id="btn-branching" title="Git Branching Mode">⎇ Branch</button>
-          </div>
-
-          <!-- Viewport & Zoom Controls (Right) -->
-          <div class="editor-view-controls" style="display: flex; align-items: center; gap: 8px;">
-            <!-- Custom Dropdown Container -->
-            <div class="custom-dropdown" id="viewport-dropdown-container" style="position: relative;">
-              <button class="dropdown-trigger" id="viewport-dropdown-trigger" style="height: 28px; padding: 0 10px; background: var(--bg-element); border: 1px solid var(--border-color); color: #fff; border-radius: 6px; font-size: 11px; font-family: inherit; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; width: 185px; text-align: left; justify-content: space-between;">
-                <span id="viewport-trigger-text">Desktop (Default)</span>
-                <i data-lucide="chevron-down" style="width: 12px; height: 12px; opacity: 0.6;"></i>
-              </button>
-
-              <!-- Dropdown Menu Options Panel -->
-              <div class="dropdown-menu" id="viewport-dropdown-menu" style="display: none; position: absolute; top: 32px; left: 0; width: 230px; background: #2c2c2c; border: 1px solid var(--border-color); border-radius: 6px; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.5); z-index: 1000; padding: 4px 0; overflow-y: auto; max-height: 400px; font-family: inherit;">
-              </div>
-            </div>
-
-            <!-- Custom Width & Height Inputs (Unified Capsule Widget) -->
-            <div style="display: flex; align-items: center; background: var(--bg-element); border: 1px solid var(--border-color); border-radius: 6px; padding: 0 8px; height: 28px; gap: 4px;">
-              <span style="font-size: 9px; color: var(--text-secondary); font-weight: 600; user-select: none;">W</span>
-              <input type="number" id="viewport-width-input" value="${config.defaultViewport.width}" style="width: 44px; background: transparent; border: none; color: #fff; font-family: inherit; font-size: 11px; text-align: left; outline: none; padding: 0;" title="Viewport Width">
-              <span style="color: var(--text-secondary); font-size: 10px; user-select: none;">×</span>
-              <span style="font-size: 9px; color: var(--text-secondary); font-weight: 600; user-select: none;">H</span>
-              <input type="number" id="viewport-height-input" value="${config.defaultViewport.height}" placeholder="Auto" style="width: 44px; background: transparent; border: none; color: #fff; font-family: inherit; font-size: 11px; text-align: left; outline: none; padding: 0;" title="Viewport Height">
-            </div>
-
-            <div style="width: 1px; height: 20px; background: var(--border-color); margin: 0 4px;"></div>
-
-            <!-- Zoom controls -->
-            <div class="zoom-control" style="height: 28px; background: var(--bg-element); border: 1px solid var(--border-color); border-radius: 6px; padding: 0 8px; display: flex; align-items: center; gap: 4px;">
-              <button class="zoom-btn" id="zoom-out" title="Zoom out" style="height: 22px; width: 22px;">−</button>
-              <button type="button" id="zoom-label" popovertarget="editor-zoom-menu" aria-label="Canvas zoom options" style="font-size: 11px; font-weight: 500; min-width: 36px; text-align: center; color: var(--text-primary);">100%</button>
-              <button class="zoom-btn" id="zoom-in" title="Zoom in" style="height: 22px; width: 22px;">+</button>
-              <button class="zoom-btn" id="zoom-fit" title="Fit (Ctrl+0)" style="font-size: 11px; width: auto; padding: 0 6px; height: 22px; font-weight: 500; margin-left: 2px;">Fit</button>
-            </div>
+            <button class="device-btn active" id="btn-snap-object" title="Snap to Sibling Objects">Snap Obj</button>
+            <button class="device-btn active" id="btn-snap-pixel" title="Snap to Pixel Grid">Snap Pixel</button>
+            <button class="device-btn" id="btn-toggle-grid" title="Toggle 8px Grid Overlay (Ctrl+G)">Grid</button>
+            <button class="device-btn active" id="btn-toggle-guides" title="Toggle Rulers & Guides (Ctrl+;)">Guides</button>
+            <button class="device-btn" id="btn-branching" title="Git Branching Mode">Branch</button>
           </div>
         </header>
         ${editorNavigationHTML}
@@ -1960,38 +2029,59 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
         <!-- ═══════════════════════════════════ MAIN LAYOUT ═══════════════════════════════════ -->
         <div class="main-container">
 
-          <!-- LEFT SIDEBAR — LAYERS -->
+          <!-- 42px 8-BIT ICON RAIL -->
+          <nav class="left-rail" aria-label="Workspace Sections">
+            <div class="rail-group">
+              <button type="button" class="rail-btn is-active" data-rail="layers" title="Layers (1)" aria-pressed="true">
+                <i data-px="layers" data-size="16"></i>
+              </button>
+              <button type="button" class="rail-btn" id="btn-toggle-pages" data-rail="pages" title="Pages &amp; Routes (2)" aria-pressed="false">
+                <i data-px="file" data-size="16"></i>
+              </button>
+              <button type="button" class="rail-btn" id="btn-toggle-assets" data-rail="assets" title="Assets Board (Ctrl+Alt+A)" aria-pressed="false">
+                <i data-px="image" id="icon-toggle-assets" data-size="16"></i>
+              </button>
+              <button type="button" class="rail-btn" id="btn-toggle-history" data-rail="history" title="History (Ctrl+Alt+H)" aria-pressed="false">
+                <i data-px="clock" id="icon-toggle-history" data-size="16"></i>
+                <span class="rail-dot" id="rail-history-dot" hidden></span>
+              </button>
+              <button type="button" class="rail-btn" id="btn-toggle-mcp" data-rail="mcp" title="MCP Agent Hub (5)" aria-pressed="false">
+                <i data-px="mcp" data-size="16"></i>
+                <span class="rail-badge" id="rail-mcp-badge" hidden>0</span>
+              </button>
+            </div>
+            <div class="rail-group">
+              <button type="button" class="rail-btn" id="btn-toggle-code" title="Code Panel (Ctrl+Alt+C)" aria-pressed="false">
+                <i data-px="code" id="icon-toggle-code" data-size="16"></i>
+              </button>
+              <button type="button" class="rail-btn" id="btn-help-floating" title="Keyboard Shortcuts (?)">
+                <i data-px="shortcuts" data-size="16"></i>
+              </button>
+            </div>
+          </nav>
+
+          <!-- LEFT SIDEBAR — LAYERS & EXPLORER DRAWER -->
           <div class="sidebar" id="glide-layers">
-            <!-- Pages Subsection -->
-            <div style="border-bottom: 1px solid var(--border-color); padding-bottom: 10px;">
-              <div class="sidebar-header" style="border-bottom: none;">
-                <span>Pages</span>
-                <div style="display:flex;gap:8px;color:var(--text-secondary);align-items:center;">
-                  <button id="btn-search-layers" title="Search" style="background: transparent; border: none; padding: 0; color: inherit; cursor: pointer; display: flex; align-items: center;">
-                    <i data-lucide="search" style="width: 12px; height: 12px;"></i>
-                  </button>
-                  <i data-lucide="plus" style="width: 12px; height: 12px; cursor:pointer;" title="Add Page"></i>
-                </div>
-              </div>
-              <div id="pages-list">
-                <div class="page-item" style="padding: 6px 14px; font-size: 12px; display: flex; align-items: center; gap: 6px; background: rgba(255,255,255,0.05); color: var(--text-primary); cursor: pointer; font-weight: 500;">
-                  <i data-lucide="file" style="width: 12px; height: 12px;"></i> <span id="active-page-name">Page 1</span>
-                </div>
-              </div>
-              <datalist id="route-options"></datalist>
-            </div>
-
-            <!-- Search Input Container -->
-            <div id="search-container" style="display: none; padding: 6px 14px; border-bottom: 1px solid var(--border-color);">
-              <input type="text" id="layer-search-input" placeholder="Search layers..." style="width: 100%; box-sizing: border-box; background: rgba(255,255,255,0.05); border: 1px solid var(--border-color); border-radius: 4px; padding: 4px 8px; color: var(--text-primary); font-size: 11px; outline: none;" />
-            </div>
-
-            <!-- Layers Subsection -->
-            <div style="display: flex; flex-direction: column; flex: 1; overflow: hidden;">
-              <div class="sidebar-header">
-                <span>Layers</span>
+            <div class="sidebar-header">
+              <span>Layers</span>
+              <div style="display:flex;gap:8px;color:var(--text-secondary);align-items:center;">
                 <span id="layer-count" style="font-size:10px;color:var(--text-secondary);font-weight:400"></span>
+                <button id="btn-search-layers" title="Focus layer filter" style="background: transparent; border: none; padding: 0; color: inherit; cursor: pointer; display: flex; align-items: center;">
+                  <i data-lucide="search" style="width: 12px; height: 12px;"></i>
+                </button>
               </div>
+            </div>
+
+            <!-- Permanent Search Filter -->
+            <div id="search-container" style="display: block;">
+              <div class="drawer-search-box">
+                <i data-px="search" data-size="13"></i>
+                <input type="text" id="layer-search-input" placeholder="Filter nodes or classes..." aria-label="Filter layers" />
+              </div>
+            </div>
+
+            <!-- Layers Scroll -->
+            <div style="display: flex; flex-direction: column; flex: 1; overflow: hidden;">
               <div class="layers-scroll" id="layers-list">
                 <div style="padding:20px;text-align:center;color:var(--text-secondary);font-size:12px;line-height:1.5;">
                   Click an element<br>on the canvas to<br>see layers.
@@ -1999,6 +2089,22 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               </div>
               <div id="workspace-layers" style="max-height:35%;overflow:auto;flex-shrink:0"></div>
             </div>
+
+            <!-- LEFT SIDEBAR — PAGES & ROUTES PANEL -->
+            <div id="glide-pages-panel" style="display: none;">
+              <div class="history-header" style="padding: 10px 14px; display: flex; align-items: center; border-bottom: 1px solid var(--border-color); flex-shrink: 0; height: 38px; box-sizing: border-box; justify-content: space-between;">
+                <button type="button" id="btn-pages-back" style="background: transparent; border: none; color: var(--text-secondary); cursor: pointer; font-size: 11px; padding: 0;">← back</button>
+                <span style="font-weight: 700; color: var(--text-primary); font-size: 11px; letter-spacing: 0.6px; text-transform: uppercase;">PAGES</span>
+                <span style="color: var(--ink-muted); font-size: 10px;">routes</span>
+              </div>
+              <div id="pages-list" class="drawer-panel-scroll">
+                <div class="page-item" style="padding: 6px 10px; font-size: 12px; display: flex; align-items: center; gap: 6px; background: rgba(255,255,255,0.05); color: var(--text-primary); cursor: pointer; font-weight: 500;">
+                  <i data-lucide="file" style="width: 12px; height: 12px;"></i> <span id="active-page-name">Page 1</span>
+                </div>
+              </div>
+              <datalist id="route-options"></datalist>
+            </div>
+
             <!-- LEFT SIDEBAR — HISTORY PANEL (overlays layers panel when visible) -->
             <div id="glide-history" style="display: none; position: absolute; inset: 0; z-index: 100; background: var(--bg-surface); flex-direction: column;">
               <div class="history-header" style="padding: 10px 14px; display: flex; align-items: center; border-bottom: 1px solid var(--border-color); flex-shrink: 0; height: 38px; box-sizing: border-box; justify-content: space-between;">
@@ -2039,9 +2145,20 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 Drag images onto canvas or click Insert.
               </div>
             </div>
+
+            <!-- LEFT SIDEBAR — MCP AGENT HUB -->
+            <div id="glide-mcp-panel" style="display: none;">
+              <div class="history-header" style="padding: 10px 14px; display: flex; align-items: center; border-bottom: 1px solid var(--border-color); flex-shrink: 0; height: 38px; box-sizing: border-box; justify-content: space-between;">
+                <button type="button" id="btn-mcp-back" style="background: transparent; border: none; color: var(--text-secondary); cursor: pointer; font-size: 11px; padding: 0;">← back</button>
+                <span style="font-weight: 700; color: var(--text-primary); font-size: 11px; letter-spacing: 0.6px; text-transform: uppercase;">MCP HUB</span>
+                <span class="badge-chip badge-chip--stale" id="mcp-connection-badge">Standby</span>
+              </div>
+              <div id="mcp-activity-list" class="drawer-panel-scroll"></div>
+            </div>
           </div>
 
-          <!-- CANVAS -->
+          <!-- CENTER COLUMN: CANVAS STAGE + WATCH AST DIFF DRAWER -->
+          <div class="center-column">
           <div class="canvas-container" id="canvas-container" style="position: relative;">
 
             <!-- RULERS -->
@@ -2055,6 +2172,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
             <div class="canvas-viewport" id="canvas-viewport">
               <div class="preview-frame-wrapper" id="frame-wrapper">
+                <!-- ARTBOARD FROZEN CHROME BAR -->
+                <div class="artboard-chrome-bar" id="artboard-chrome-bar">
+                  <div class="artboard-chrome-title">
+                    <span id="artboard-chrome-file">Page</span>
+                    <span class="artboard-chrome-dim" id="artboard-chrome-dim">${config.defaultViewport.width} &times; ${config.defaultViewport.height}</span>
+                  </div>
+                  <span class="artboard-chrome-stamp px-stamp">FROZEN &middot; DESIGN</span>
+                </div>
                 <!-- GRID OVERLAY -->
                 <div id="grid-overlay" class="grid-overlay" style="display: none;"></div>
 
@@ -2205,6 +2330,13 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               <button class="tool-btn" id="tool-reaction" data-tool="reaction" title="Reactions (E)">
                 <i data-lucide="smile" style="width: 16px; height: 16px;"></i>
               </button>
+              <div class="tool-btn-sep" style="width: 1px; height: 20px; background: var(--border-color); margin: 0 4px;"></div>
+              <button type="button" class="dock-diff-btn is-active" id="btn-toggle-diff" title="Toggle Watch AST Diff (D)" aria-pressed="true">
+                <i data-px="code-diff" data-size="14"></i>
+                <span class="px-stamp">AST DIFF</span>
+                <span class="diff-stat-plus" id="dock-diff-plus">+0</span>
+                <span class="diff-stat-minus" id="dock-diff-minus">-0</span>
+              </button>
             </div>
 
             <!-- REACTION SELECTOR BAR -->
@@ -2218,6 +2350,30 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               <button class="reaction-btn" data-emoji="💡" title="Idea (7)">💡</button>
               <button class="reaction-btn" data-emoji="💯" title="100 (8)">💯</button>
             </div>
+          </div>
+
+          <!-- COLLAPSIBLE WATCH AST DIFF DRAWER -->
+          <section class="ast-drawer" id="ast-diff-drawer" aria-label="Live AST Diff">
+            <div class="ast-drawer-header">
+              <div class="ast-header-left">
+                <span class="px-stamp" style="color:var(--ink-1)">WATCH AST</span>
+                <span class="ast-header-file" id="ast-diff-file">Waiting for source selection...</span>
+                <span class="badge-chip badge-chip--pass" id="ast-diff-status">Watching &middot; clean</span>
+              </div>
+              <div class="ast-header-right">
+                <button type="button" class="btn-chrome-sm px-btn" id="btn-undo-diff" title="Undo last change (Ctrl+Z)">
+                  <i data-px="undo" data-size="13"></i> Undo
+                </button>
+                <button type="button" class="btn-chrome-sm px-btn" id="btn-copy-diff">
+                  <i data-px="copy" data-size="13"></i> Copy
+                </button>
+                <button type="button" class="icon-square-btn px-btn" id="btn-close-diff" aria-label="Collapse AST Diff">
+                  <i data-px="close" data-size="14"></i>
+                </button>
+              </div>
+            </div>
+            <div class="ast-diff-body" id="ast-diff-body"></div>
+          </section>
           </div>
 
           <!-- LIVE PREVIEW PANEL (E2: always interactive, never edited, untrusted) -->
@@ -2243,6 +2399,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             <div class="inspector-tabs" role="tablist" aria-label="Inspector mode">
               <button type="button" id="tab-inspector-design" class="inspector-tab active" role="tab" aria-selected="true">Design</button>
               <button type="button" id="tab-inspector-code" class="inspector-tab" role="tab" aria-selected="false">Code</button>
+              <button type="button" id="tab-inspector-tokens" class="inspector-tab" role="tab" aria-selected="false">Tokens</button>
             </div>
             <div id="glide-code-panel" class="code-panel" role="tabpanel" aria-labelledby="tab-inspector-code">
               <div class="code-panel-bar">
@@ -2259,6 +2416,26 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               <div id="code-panel-notice" class="code-panel-notice" style="display:none;"></div>
               <div id="code-panel-scroll" class="code-panel-scroll">
                 <div class="code-panel-empty">Select an element on the canvas to inspect its source code.</div>
+              </div>
+            </div>
+            <div id="glide-tokens-panel" role="tabpanel" aria-labelledby="tab-inspector-tokens">
+              <div class="props-section" id="section-theme">
+                <div class="props-section-title">Design Tokens &amp; Theme</div>
+                <div id="theme-colors"></div>
+                <div id="theme-fonts" style="margin-top:6px;"></div>
+                <div style="display:flex;gap:4px;margin-top:8px;">
+                  <select id="theme-add-kind" class="props-select" style="width:72px;">
+                    <option value="color">Color</option>
+                    <option value="font">Font</option>
+                  </select>
+                  <input id="theme-add-name" class="props-input" placeholder="brand-500">
+                  <input id="theme-add-value" class="props-input" placeholder="#0ea5e9">
+                  <button id="theme-add" type="button" class="icon-btn" title="Add token">Add</button>
+                </div>
+                <details style="margin-top:8px;" open>
+                  <summary style="font-size:11px;cursor:pointer;">Palette</summary>
+                  <div id="theme-palette"></div>
+                </details>
               </div>
             </div>
             <div id="glide-design-panel" style="display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto;">
@@ -2353,38 +2530,12 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
 
               </div>
-
-              <!-- Floating Help Question Mark -->
-              <div style="padding: 14px; display: flex; justify-content: flex-end; align-items: center;">
-                <button id="btn-help-floating" style="width: 24px; height: 24px; border-radius: 50%; background: #2c2c2c; border: 1px solid #444; color: #fff; font-family: inherit; font-size: 11px; font-weight: 600; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px rgba(0,0,0,0.3);" title="Help">
-                  ?
-                </button>
-              </div>
             </div>
 
             <div id="props-content" style="display:none;">
               <div class="props-section">
                 <div class="props-section-title">Authored props</div>
                 <div id="source-props" style="font-size:11px;line-height:1.5;overflow-wrap:anywhere;"></div>
-              </div>
-
-              <div class="props-section" id="section-theme">
-                <div class="props-section-title">Theme</div>
-                <div id="theme-colors"></div>
-                <div id="theme-fonts" style="margin-top:6px;"></div>
-                <div style="display:flex;gap:4px;margin-top:8px;">
-                  <select id="theme-add-kind" class="props-select" style="width:72px;">
-                    <option value="color">Color</option>
-                    <option value="font">Font</option>
-                  </select>
-                  <input id="theme-add-name" class="props-input" placeholder="brand-500">
-                  <input id="theme-add-value" class="props-input" placeholder="#0ea5e9">
-                  <button id="theme-add" type="button" class="icon-btn" title="Add token">Add</button>
-                </div>
-                <details style="margin-top:8px;">
-                  <summary style="font-size:11px;cursor:pointer;">Palette</summary>
-                  <div id="theme-palette"></div>
-                </details>
               </div>
 
                <!-- Alignment Toolbar (Figma style) -->
@@ -2962,6 +3113,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
         <div class="status-bar">
           <div class="status-dot" id="ws-dot"></div>
           <span id="ws-status">Connecting…</span>
+          <span class="px-mono" id="status-source-ref"></span>
           <span class="status-sep" aria-hidden="true"></span>
           <button type="button" class="status-action-btn" id="btn-changelog" title="View Release Changelog">
             <i data-px="spark" data-size="12"></i>
@@ -3103,6 +3255,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             }
           }
           let socket = null;
+          let studioShell = null;
           let sourceTransport = null;
           const selectionFeedback = (${createSelectionFeedback.toString()})(
             document.getElementById('source-mapping-error'), document.getElementById('props-content'));
@@ -3679,17 +3832,22 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           function updateConnectionState(state) {
             const btn = document.getElementById('btn-load');
-            if (!btn) return;
-            btn.classList.remove('disconnected', 'connecting', 'connected');
-            if (state === 'disconnected') {
-              btn.classList.add('disconnected');
-              btn.textContent = 'Disconnected';
-            } else if (state === 'connecting') {
-              btn.classList.add('connecting');
-              btn.textContent = 'Connecting';
-            } else if (state === 'connected') {
-              btn.classList.add('connected');
-              btn.textContent = 'Connected';
+            if (btn) {
+              btn.classList.remove('disconnected', 'connecting', 'connected');
+              if (state === 'disconnected') {
+                btn.classList.add('disconnected');
+                btn.textContent = 'Disconnected';
+              } else if (state === 'connecting') {
+                btn.classList.add('connecting');
+                btn.textContent = 'Connecting';
+              } else if (state === 'connected') {
+                btn.classList.add('connected');
+                btn.textContent = 'Connected';
+              }
+            }
+            if (studioShell) {
+              const urlBar = document.getElementById('app-url');
+              studioShell.syncConnection(state, urlBar ? urlBar.value : '');
             }
           }
 
@@ -3849,33 +4007,42 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           function setInspectorTab(mode) {
             const wantCode = mode === 'code';
+            const wantTokens = mode === 'tokens';
+            const wantDesign = !wantCode && !wantTokens;
             codePanelActive = wantCode;
             const designTab = document.getElementById('tab-inspector-design');
             const codeTab = document.getElementById('tab-inspector-code');
+            const tokensTab = document.getElementById('tab-inspector-tokens');
             const designPanel = document.getElementById('glide-design-panel');
             const codePanel = document.getElementById('glide-code-panel');
+            const tokensPanel = document.getElementById('glide-tokens-panel');
             const headerBtn = document.getElementById('btn-toggle-code');
             if (designTab) {
-              designTab.classList.toggle('active', !wantCode);
-              designTab.setAttribute('aria-selected', String(!wantCode));
+              designTab.classList.toggle('active', wantDesign);
+              designTab.setAttribute('aria-selected', String(wantDesign));
             }
             if (codeTab) {
               codeTab.classList.toggle('active', wantCode);
               codeTab.setAttribute('aria-selected', String(wantCode));
             }
-            if (designPanel) designPanel.style.display = wantCode ? 'none' : 'flex';
+            if (tokensTab) {
+              tokensTab.classList.toggle('active', wantTokens);
+              tokensTab.setAttribute('aria-selected', String(wantTokens));
+            }
+            if (designPanel) designPanel.style.display = wantDesign ? 'flex' : 'none';
             if (codePanel) codePanel.style.display = wantCode ? 'flex' : 'none';
+            if (tokensPanel) tokensPanel.style.display = wantTokens ? 'flex' : 'none';
             if (headerBtn) {
               headerBtn.classList.toggle('active', wantCode);
               headerBtn.setAttribute('aria-pressed', String(wantCode));
             }
-            if (wantCode) {
+            if (wantCode || wantTokens) {
               if (rightSidebar && rightSidebar.classList.contains('collapsed')) {
                 rightSidebar.classList.remove('collapsed');
                 if (btnRight) btnRight.classList.add('active');
               }
-              refreshCodePanel();
             }
+            if (wantCode) refreshCodePanel();
           }
 
           function toggleCodePanel() {
@@ -4064,6 +4231,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   if (activePageName) activePageName.textContent = baseName;
                   const headerFileName = document.getElementById('header-file-name');
                   if (headerFileName) { headerFileName.textContent = baseName; headerFileName.title = currentFile || ''; }
+                  if (studioShell) studioShell.syncFileAndBranch(currentFile || '', typeof activeBranch === 'string' && activeBranch ? activeBranch.split('/').pop() : undefined);
 
                   // Always expand all nodes when loading a (possibly new) file tree
                   if (layerTree) {
@@ -4205,6 +4373,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                         nameLabel.textContent = activeBranch.split('/').pop();
                         nameLabel.style.color = 'var(--accent-color)';
                       }
+                      if (studioShell) { studioShell.syncFileAndBranch(undefined, activeBranch.split('/').pop()); studioShell.syncPrefsMenuLabels(); }
                       showToast('success', 'Checked out branch: ' + activeBranch);
                     } else if (message.action === 'finalize') {
                       showToast('success', 'Visual edits staged and committed successfully!');
@@ -4391,9 +4560,13 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const bar = document.getElementById('staging-bar');
             const countEl = document.getElementById('staging-count');
             const previewLabel = document.getElementById('staging-preview-label');
+            const count = getStagedCount();
+            if (studioShell) {
+              studioShell.syncStagedCount(count);
+              studioShell.syncHistoryDiff(typeof historyStack !== 'undefined' ? historyStack : [], typeof historyCurrentIndex !== 'undefined' ? historyCurrentIndex : -1, count);
+            }
             if (!bar || !countEl || !previewLabel) return;
 
-            const count = getStagedCount();
             // Edits made on the page are staged in Instant mode too, so the bar shows whenever any wait.
             if (count > 0) {
               bar.style.display = 'inline-flex';
@@ -5139,6 +5312,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               iframeWidth.current = px;
               if (typeof renderBreakpointMirrors === 'function') renderBreakpointMirrors();
               drawRulers();
+              if (studioShell) studioShell.syncViewport(px, parseInt(frame.style.height, 10) || frame.clientHeight || ${config.defaultViewport.height});
             }
           }
 
@@ -5151,6 +5325,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const host = document.getElementById('breakpoint-mirrors');
               if (host) host.querySelectorAll('iframe[data-kind="breakpoint"]').forEach(mirror => { mirror.style.height = frame.style.height; });
               drawRulers();
+              if (studioShell) studioShell.syncViewport(iframeWidth.current, px);
             }
           }
 
@@ -7799,15 +7974,19 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           let historyCurrentIndex = -1;
           let historyPanelVisible = false;
 
-          function toggleHistory() {
-            historyPanelVisible = !historyPanelVisible;
+          function toggleHistory(forceState) {
+            historyPanelVisible = typeof forceState === 'boolean' ? forceState : !historyPanelVisible;
             if (historyPanelVisible && typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof toggleAssets === 'function') {
               toggleAssets(false);
             }
             const historyEl = document.getElementById('glide-history');
             const toggleBtn = document.getElementById('btn-toggle-history');
             if (historyEl) historyEl.style.display = historyPanelVisible ? 'flex' : 'none';
-            if (toggleBtn) toggleBtn.classList.toggle('active', historyPanelVisible);
+            if (toggleBtn) {
+              toggleBtn.classList.toggle('active', historyPanelVisible);
+              toggleBtn.setAttribute('aria-pressed', String(historyPanelVisible));
+            }
+            if (studioShell) studioShell.setRailMode(historyPanelVisible ? 'history' : 'layers', true);
 
             // If opening, request the latest history
             if (historyPanelVisible && socket && socket.readyState === WebSocket.OPEN) {
@@ -7887,6 +8066,13 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
               list.appendChild(row);
             });
+            if (studioShell) {
+              studioShell.syncHistoryDiff(stack, currentIndex, typeof getStagedCount === 'function' ? getStagedCount() : 0);
+              if (incomingId && !known && incoming) {
+                const diffFile = incoming.diffs && incoming.diffs[0] ? incoming.diffs[0].file : (currentFile || '');
+                studioShell.recordAgentActivity('AST', incoming.description || 'Source edit', diffFile);
+              }
+            }
           }
 
           // ── E3 LAYER SEPARATION (WORKSPACE-ONLY LOCK/HIDE + ARTBOARD TREES) ──
@@ -10618,6 +10804,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               row.append(item, add);
               return row;
             }));
+            if (studioShell) {
+              const urlInput = document.getElementById('app-url');
+              studioShell.syncRoutes(routes, urlInput ? urlInput.value : '');
+            }
           }
 
           const interactions = (${createInteractions.toString()})();
@@ -11525,6 +11715,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           if (tabInspectorDesign) tabInspectorDesign.addEventListener('click', () => setInspectorTab('design'));
           const tabInspectorCode = document.getElementById('tab-inspector-code');
           if (tabInspectorCode) tabInspectorCode.addEventListener('click', () => setInspectorTab('code'));
+          const tabInspectorTokens = document.getElementById('tab-inspector-tokens');
+          if (tabInspectorTokens) tabInspectorTokens.addEventListener('click', () => setInspectorTab('tokens'));
           const btnCodeCopy = document.getElementById('btn-code-copy');
           if (btnCodeCopy) {
             btnCodeCopy.addEventListener('click', () => {
@@ -11783,6 +11975,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               toggleBtn.classList.toggle('active', assetsPanelVisible);
               toggleBtn.setAttribute('aria-pressed', String(assetsPanelVisible));
             }
+            if (studioShell) studioShell.setRailMode(assetsPanelVisible ? 'assets' : 'layers', true);
             if (assetsPanelVisible) {
               if (leftSidebar && leftSidebar.classList.contains('collapsed')) {
                 leftSidebar.classList.remove('collapsed');
@@ -12180,14 +12373,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           document.getElementById('btn-search-layers').addEventListener('click', () => {
             const container = document.getElementById('search-container');
             const input = document.getElementById('layer-search-input');
-            if (container.style.display === 'none') {
-              container.style.display = 'block';
-              input.focus();
-            } else {
-              container.style.display = 'none';
-              input.value = '';
-              renderLayersTree(layerTree);
-            }
+            if (container) container.style.display = 'block';
+            if (input) input.focus();
           });
 
           document.getElementById('layer-search-input').addEventListener('input', () => {
@@ -12196,10 +12383,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
           document.getElementById('layer-search-input').addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
-              const container = document.getElementById('search-container');
               const input = document.getElementById('layer-search-input');
-              container.style.display = 'none';
-              input.value = '';
+              if (input) {
+                input.value = '';
+                input.blur();
+              }
               renderLayersTree(layerTree);
             }
           });
@@ -12651,6 +12839,64 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             btnApplyStaged.addEventListener('click', applyStagedEdits);
           }
 
+          // Initialize 8-bit pixel icon suite, Hybrid Studio shell & footer changelog/npm updater
+          hydrateIcons();
+          const computeDiffHelper = (${computeLineDiff.toString()});
+          studioShell = (${createStudioShell.toString()})({
+            escapeHtml: escapeHtml,
+            pixelIcons: pixelIcons,
+            showToast: showToast,
+            lineDiff: computeDiffHelper,
+            onViewportPreset: function(w) {
+              setIframeWidth(w);
+              if (vpWidthInput) vpWidthInput.value = String(w);
+              fitToScreen();
+            },
+            onOpenHistory: function() { toggleHistory(true); },
+            onCloseHistory: function() { toggleHistory(false); },
+            onOpenAssets: function() { toggleAssets(true); },
+            onCloseAssets: function() { toggleAssets(false); },
+            onToggleCode: function() { toggleCodePanel(); },
+            onRouteSelect: function(path) {
+              const bar = document.getElementById('app-url');
+              const typed = bar ? bar.value.trim() : '';
+              const base = /^\\d+$/.test(typed) ? 'http://localhost:' + typed : typed || window.location.origin;
+              try {
+                const next = new URL(path, new URL(base, window.location.href)).href;
+                if (bar) bar.value = next;
+                loadApp(next);
+              } catch (_) {}
+            },
+            onUndoLast: function() {
+              if (!socket || socket.readyState !== WebSocket.OPEN) {
+                showToast('error', 'Not connected to Glide server.');
+                return;
+              }
+              if (typeof historyStack !== 'undefined' && historyStack.length > 0 && typeof historyCurrentIndex !== 'undefined' && historyCurrentIndex >= 0) {
+                socket.send(JSON.stringify({ type: 'JUMP_TO_HISTORY', index: historyCurrentIndex - 1 }));
+                showToast('info', 'Reverting last source change...');
+              } else {
+                socket.send(JSON.stringify({ type: 'undo' }));
+                showToast('info', 'Undoing last change...');
+              }
+            },
+            onOpenBranchModal: function() {
+              const btn = document.getElementById('btn-branching');
+              if (btn) btn.click();
+            },
+            onOpenPublishModal: function() {
+              const pub = document.getElementById('publish-modal');
+              if (pub) pub.style.display = 'flex';
+            },
+            onReloadTarget: function() {
+              const btn = document.getElementById('btn-load');
+              if (btn) btn.click();
+            }
+          });
+          studioShell.init();
+          studioShell.syncViewport(${config.defaultViewport.width}, ${config.defaultViewport.height});
+          studioShell.syncConnection('disconnected', document.getElementById('app-url')?.value || '');
+
           connectSocket();
           // Load default url on start
           const defaultUrl = document.getElementById('app-url').value.trim();
@@ -12662,8 +12908,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // the canvas area, and the top of the page would be out of view.
           fitToScreen();
 
-          // Initialize 8-bit pixel icon suite & footer changelog/npm updater
-          hydrateIcons();
           const updateUI = (${createUpdateUI.toString()})({
             token: glideSessionToken,
             escapeHtml: escapeHtml,
