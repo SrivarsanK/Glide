@@ -4306,7 +4306,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                       selectOnRenderTimer = setTimeout(() => { selectOnRender = null; selectOnRenderTimer = null; }, 2500);
                       const insertedFrame = primaryPreview();
                       if (insertedFrame && insertedFrame.contentWindow) {
-                        insertedFrame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender, scrollIntoView: true }, '*');
+                        insertedFrame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender }, '*');
                       }
                     }
                   }
@@ -4916,7 +4916,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (typeof renderComments === 'function') renderComments();
             // A duplicate is selected once the page shows it, as design tools do.
             const frame = primaryPreview();
-            if (selectOnRender && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender, scrollIntoView: true }, '*');
+            if (selectOnRender && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender }, '*');
+            selectOnRender = null;
           }
 
           /**
