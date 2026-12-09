@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { DEFAULT_CONFIG } from '../../packages/core/src/index.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createPixelIcons } from '../../packages/overlay/src/pixel-icons.js';
-import { computeLineDiff } from '../../packages/overlay/src/studio-shell.js';
+import { computeLineDiff, createStudioShell } from '../../packages/overlay/src/studio-shell.js';
 import { getEditorAsset } from '../../packages/server/src/editor-assets.js';
 import {
   compareSemver,
@@ -363,5 +363,68 @@ describe('editor-assets, HTTP update routes, and Carbon Obsidian overlay invaria
     expect(multi.dels).toBe(2);
     expect(multi.adds).toBe(2);
     expect(multi.lines.filter(l => l.type === 'ctx').length).toBeGreaterThanOrEqual(2);
+  });
+
+  test('createStudioShell switches directly from History or Assets to Pages or MCP without legacy reset clobber', () => {
+    const mkEl = (id: string) => ({
+      id,
+      style: { display: 'none' },
+      classList: { contains: () => false, remove: () => {}, add: () => {}, toggle: () => {} },
+      setAttribute: () => {},
+      hidden: false,
+      textContent: '',
+      innerHTML: '',
+      className: '',
+    });
+    const elements: Record<string, ReturnType<typeof mkEl>> = {
+      'glide-layers': mkEl('glide-layers'),
+      'glide-pages-panel': mkEl('glide-pages-panel'),
+      'glide-mcp-panel': mkEl('glide-mcp-panel'),
+      'glide-history': mkEl('glide-history'),
+      'glide-assets': mkEl('glide-assets'),
+    };
+    const prevDoc = (globalThis as any).document;
+    (globalThis as any).document = {
+      getElementById: (id: string) => elements[id] || null,
+      querySelectorAll: () => [],
+    };
+    try {
+      let shell: ReturnType<typeof createStudioShell>;
+      const noop = () => {};
+      shell = createStudioShell({
+        escapeHtml: s => s,
+        pixelIcons: { render: () => '', hydrate: noop },
+        showToast: noop,
+        lineDiff: computeLineDiff,
+        onViewportPreset: noop,
+        onOpenHistory: () => { elements['glide-history'].style.display = 'flex'; shell.setRailMode('history', true); },
+        onCloseHistory: () => { elements['glide-history'].style.display = 'none'; shell.setRailMode('layers', true); },
+        onOpenAssets: () => { elements['glide-assets'].style.display = 'flex'; shell.setRailMode('assets', true); },
+        onCloseAssets: () => { elements['glide-assets'].style.display = 'none'; shell.setRailMode('layers', true); },
+        onToggleCode: noop,
+        onRouteSelect: noop,
+        onUndoLast: noop,
+        onOpenBranchModal: noop,
+        onOpenPublishModal: noop,
+        onReloadTarget: noop,
+      });
+
+      shell.setRailMode('history');
+      expect(elements['glide-history'].style.display).toBe('flex');
+
+      shell.setRailMode('mcp');
+      expect(elements['glide-history'].style.display).toBe('none');
+      expect(elements['glide-mcp-panel'].style.display).toBe('flex');
+
+      shell.setRailMode('assets');
+      expect(elements['glide-mcp-panel'].style.display).toBe('none');
+      expect(elements['glide-assets'].style.display).toBe('flex');
+
+      shell.setRailMode('pages');
+      expect(elements['glide-assets'].style.display).toBe('none');
+      expect(elements['glide-pages-panel'].style.display).toBe('flex');
+    } finally {
+      (globalThis as any).document = prevDoc;
+    }
   });
 });
