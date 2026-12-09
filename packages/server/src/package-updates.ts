@@ -9,12 +9,12 @@ const NPM_PACKUMENT_URL = 'https://registry.npmjs.org/@srivarsank/glide';
 const REMOTE_CHANGELOG_URL = 'https://raw.githubusercontent.com/SrivarsanK/Glide/main/CHANGELOG.md';
 const GLIDE_PKG_NAME = '@srivarsank/glide';
 
-export interface ChangelogItem {
+interface ChangelogItem {
   title: string;
   detail: string;
 }
 
-export interface ChangelogSection {
+interface ChangelogSection {
   kind: 'Added' | 'Fixed' | 'Changed' | 'Breaking' | 'Docs' | string;
   items: ChangelogItem[];
 }
@@ -23,7 +23,7 @@ export interface ChangelogRelease {
   version: string;
   date: string;
   latest: boolean;
-  sections: ChangelogSection[];
+  sections: Array<{ kind: string; items: Array<{ title: string; detail: string }> }>;
 }
 
 export interface PendingRelease extends ChangelogRelease {
