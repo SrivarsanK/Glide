@@ -166,6 +166,7 @@ export function createStudioShell(opts: {
     agentActivity: [] as AgentActivityItem[],
     theme: 'dark' as 'dark' | 'light',
   };
+  let suppressLegacyRailSync = false;
 
   function getEl<T extends HTMLElement>(id: string): T | null {
     return document.getElementById(id) as T | null;
@@ -310,6 +311,7 @@ export function createStudioShell(opts: {
   }
 
   function setRailMode(mode: string, fromLegacy?: boolean): void {
+    if (fromLegacy && suppressLegacyRailSync) return;
     const next = mode || 'layers';
     state.activeRail = next;
     syncRailButtons();
@@ -326,15 +328,20 @@ export function createStudioShell(opts: {
     if (mcpPanel) mcpPanel.style.display = next === 'mcp' ? 'flex' : 'none';
 
     if (!fromLegacy) {
-      if (next === 'history') {
-        if (historyEl && historyEl.style.display !== 'flex') opts.onOpenHistory();
-      } else {
-        if (historyEl && historyEl.style.display === 'flex') opts.onCloseHistory();
-      }
-      if (next === 'assets') {
-        if (assetsEl && assetsEl.style.display !== 'flex') opts.onOpenAssets();
-      } else {
-        if (assetsEl && assetsEl.style.display === 'flex') opts.onCloseAssets();
+      suppressLegacyRailSync = true;
+      try {
+        if (next === 'history') {
+          if (historyEl && historyEl.style.display !== 'flex') opts.onOpenHistory();
+        } else {
+          if (historyEl && historyEl.style.display === 'flex') opts.onCloseHistory();
+        }
+        if (next === 'assets') {
+          if (assetsEl && assetsEl.style.display !== 'flex') opts.onOpenAssets();
+        } else {
+          if (assetsEl && assetsEl.style.display === 'flex') opts.onCloseAssets();
+        }
+      } finally {
+        suppressLegacyRailSync = false;
       }
     }
 
