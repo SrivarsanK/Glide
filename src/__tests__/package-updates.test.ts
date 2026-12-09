@@ -427,4 +427,72 @@ describe('editor-assets, HTTP update routes, and Carbon Obsidian overlay invaria
       (globalThis as any).document = prevDoc;
     }
   });
+
+  test('renders all 84 icons as clean 24x24 pixel-stepped vector SVGs with valid grid bounds', () => {
+    const icons = createPixelIcons();
+    const expectedNames = [
+      'layers', 'file', 'image', 'clock', 'search', 'panel-left', 'panel-right', 'git-branch',
+      'code', 'magnet', 'hash', 'grid', 'eye', 'eye-off', 'lock', 'unlock', 'chevron-down',
+      'chevron-right', 'chevrons-up-down', 'mouse-pointer-2', 'hand', 'frame', 'square', 'circle',
+      'type', 'minus', 'plus', 'arrow-up-right', 'arrow-right', 'arrow-down', 'triangle', 'star',
+      'pen-tool', 'message-square', 'smile', 'pipette', 'zap', 'spark', 'trash-2', 'check',
+      'check-circle', 'close', 'settings', 'align-left', 'align-center', 'align-right',
+      'align-justify', 'align-start-vertical', 'align-center-vertical', 'align-end-vertical',
+      'align-start-horizontal', 'align-center-horizontal', 'align-end-horizontal',
+      'stretch-horizontal', 'stretch-vertical', 'flip-horizontal', 'flip-vertical', 'indent',
+      'link', 'opacity', 'text-cursor-input', 'update', 'component', 'button', 'input', 'list',
+      'nav', 'section', 'edit', 'mcp', 'shortcuts', 'live-preview', 'breakpoints', 'detach',
+      'rulers', 'moon', 'sun', 'zoom-in', 'zoom-out', 'fit', 'globe', 'code-diff', 'copy', 'undo',
+    ];
+
+    const names = icons.iconNames();
+    expect(names.length).toBe(84);
+    for (const expected of expectedNames) {
+      expect(icons.has(expected), `Missing icon "${expected}"`).toBe(true);
+    }
+
+    const segmentRe = /^M(\d+) (\d+)h(\d+)v(\d+)h-(\d+)z$/;
+    for (const name of names) {
+      const svg = icons.render(name, 16);
+      expect(svg, `Empty SVG for "${name}"`).toContain('viewBox="0 0 24 24"');
+      expect(svg, `Unexpected crispEdges quantization on "${name}"`).not.toContain('crispEdges');
+
+      const dMatches = [...svg.matchAll(/<path[^>]*\sd="([^"]+)"/g)].map(m => m[1]);
+      expect(dMatches.length, `Expected at least 1 <path> for "${name}"`).toBeGreaterThanOrEqual(1);
+
+      for (const d of dMatches) {
+        const subpaths = d.match(/M[^z]+z/g) || [];
+        expect(subpaths.length, `Invalid path segments in "${name}": ${d}`).toBeGreaterThanOrEqual(1);
+        for (const sp of subpaths) {
+          const parsed = sp.match(segmentRe);
+          expect(parsed, `Unexpected subpath syntax in "${name}": ${sp}`).not.toBeNull();
+          const x = Number(parsed![1]);
+          const y = Number(parsed![2]);
+          const w = Number(parsed![3]);
+          const h = Number(parsed![4]);
+          const wClose = Number(parsed![5]);
+          expect(wClose, `Unclosed rect in "${name}": ${sp}`).toBe(w);
+          expect(w, `Non-positive width in "${name}"`).toBeGreaterThan(0);
+          expect(h, `Non-positive height in "${name}"`).toBeGreaterThan(0);
+          expect(x).toBeGreaterThanOrEqual(0);
+          expect(y).toBeGreaterThanOrEqual(0);
+          expect(x + w, `X overflow in "${name}": ${sp}`).toBeLessThanOrEqual(24);
+          expect(y + h, `Y overflow in "${name}": ${sp}`).toBeLessThanOrEqual(24);
+        }
+      }
+    }
+
+    const overlayFiles = ['editor-html.ts', 'studio-shell.ts', 'update-ui.ts'].map(f =>
+      fs.readFileSync(path.join(process.cwd(), 'packages/overlay/src', f), 'utf8'),
+    );
+    const combinedOverlay = overlayFiles.join('\n');
+    const literalRefs = [
+      ...[...combinedOverlay.matchAll(/data-(?:lucide|px)="([a-z0-9-]+)"/g)].map(m => m[1]),
+      ...[...combinedOverlay.matchAll(/pixelIcons\.render\('([a-z0-9-]+)'/g)].map(m => m[1]),
+    ];
+    expect(literalRefs.length).toBeGreaterThan(30);
+    for (const ref of new Set(literalRefs)) {
+      expect(icons.has(ref), `Missing overlay icon reference "${ref}"`).toBe(true);
+    }
+  });
 });
