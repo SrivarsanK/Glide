@@ -12,3 +12,11 @@ say what was changed.
   - `apps/web/client/src/components/store/editor/snap/index.ts` (artboard snapping)
   - `packages/utility/src/frame.ts` (`calculateNonOverlappingPosition`, where a new artboard lands)
 - In Glide: `packages/overlay/src/artboard-layout.ts`. Its header lists the changes.
+
+## Bundled Editor Fonts
+
+All editor web fonts bundled under `packages/server/assets/fonts/` (`dist/assets/fonts/`) are licensed under the SIL Open Font License 1.1:
+
+- **Pixelify Sans** (`pixelify-sans-{400,500,600,700}.woff2`) — Copyright 2022 The Pixelify Sans Project Authors (https://github.com/eifetx/Pixelify-Sans)
+- **Silkscreen** (`silkscreen-{400,700}.woff2`) — Copyright 2022 The Silkscreen Project Authors (https://github.com/googlefonts/silkscreen)
+- **Geist & Geist Mono** (`geist-wght.woff2`, `geist-mono-wght.woff2`) — Copyright 2023 Vercel, Inc. (https://github.com/vercel/geist-font)

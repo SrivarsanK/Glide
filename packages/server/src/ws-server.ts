@@ -20,6 +20,7 @@ import { trustedRequest, validateMessage } from './session-security.js';
 import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js';
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { getEditorAsset } from './editor-assets.js';
+import { fetchNpmUpdateStatus, readBundledChangelog, readInstalledGlideVersion, runPackageUpdate } from './package-updates.js';
 import { listProjectAssets, readProjectAsset, saveUploadedAssetBuffer } from './assets.js';
 import { isTemplateFile, findTemplateElementRange, inspectTemplateAnimation } from './template-mutations.js';
 import { maintainRegistryFile } from './registry-file.js';
@@ -633,6 +634,7 @@ export class GlideServer {
   private watcher: FSWatcher | null = null;
   private lastSelfWrites = new Map<string, string>();
   private proxiedSockets = new Set<Duplex>();
+  private updateInFlight = false;
   /** Set by attach(): a dev server that serves Glide alongside the app, with no proxy. */
   private hosted: { httpServer: Server; onUpgrade?: (req: IncomingMessage, socket: Duplex, head: Buffer) => void; onListening?: () => void } | null = null;
   private requestHandler: ((req: IncomingMessage, res: ServerResponse, next?: () => void) => void) | null = null;
@@ -787,16 +789,27 @@ export class GlideServer {
     send(200, reply);
   }
 
-  /** Save a pasted or uploaded asset from the authenticated editor under `public/assets/`. */
-  private async handleAssetUpload(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const send = (status: number, body: unknown) => {
-      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify(body));
-    };
-    if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return send(405, { error: 'POST required.' }); }
+  private isAuthorizedHttp(req: IncomingMessage): boolean {
     const token = Buffer.from(String(req.headers['x-glide-token'] ?? ''));
     const expected = Buffer.from(this.sessionToken);
-    if (token.length !== expected.length || !timingSafeEqual(token, expected)) {
+    return token.length === expected.length && timingSafeEqual(token, expected);
+  }
+
+  private sendJson(res: ServerResponse, status: number, body: unknown, extraHeaders: Record<string, string> = {}): void {
+    res.writeHead(status, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      ...extraHeaders,
+    });
+    res.end(JSON.stringify(body));
+  }
+
+  /** Save a pasted or uploaded asset from the authenticated editor under `public/assets/`. */
+  private async handleAssetUpload(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const send = (status: number, body: unknown) => this.sendJson(res, status, body);
+    if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return send(405, { error: 'POST required.' }); }
+    if (!this.isAuthorizedHttp(req)) {
       return send(401, { error: 'Missing or invalid session token.' });
     }
     const chunks: Buffer[] = [];
@@ -985,6 +998,71 @@ export class GlideServer {
             }
             res.writeHead(200, headers);
             res.end(req.method === 'HEAD' ? undefined : asset.body);
+            return;
+          }
+          if (pathname === '/__glide/changelog') {
+            if (req.method !== 'GET') {
+              return this.sendJson(res, 405, { error: 'GET required.' }, { Allow: 'GET' });
+            }
+            return this.sendJson(res, 200, {
+              currentVersion: readInstalledGlideVersion(),
+              releases: readBundledChangelog(),
+            });
+          }
+          if (pathname === '/__glide/update-check') {
+            if (req.method !== 'GET') {
+              return this.sendJson(res, 405, { error: 'GET required.' }, { Allow: 'GET' });
+            }
+            if (!this.isAuthorizedHttp(req)) {
+              return this.sendJson(res, 401, { error: 'Missing or invalid session token.' });
+            }
+            fetchNpmUpdateStatus(readInstalledGlideVersion(), this.projectPaths.root)
+              .then(result => this.sendJson(res, 200, result))
+              .catch(error => {
+                if (!res.headersSent && !res.destroyed) {
+                  this.sendJson(res, 200, {
+                    ok: false,
+                    status: 'offline',
+                    currentVersion: readInstalledGlideVersion(),
+                    latestVersion: readInstalledGlideVersion(),
+                    pendingReleases: [],
+                    installCommand: 'npm install -D @srivarsank/glide@latest',
+                    packageManager: 'npm',
+                    checkedAt: new Date().toISOString(),
+                    error: error instanceof Error ? error.message : String(error),
+                  });
+                }
+              });
+            return;
+          }
+          if (pathname === '/__glide/update-install') {
+            if (req.method !== 'POST') {
+              return this.sendJson(res, 405, { error: 'POST required.' }, { Allow: 'POST' });
+            }
+            if (!this.isAuthorizedHttp(req)) {
+              return this.sendJson(res, 401, { error: 'Missing or invalid session token.' });
+            }
+            if (this.updateInFlight) {
+              return this.sendJson(res, 409, { ok: false, error: 'An update install is already in progress.' });
+            }
+            this.updateInFlight = true;
+            runPackageUpdate(this.projectPaths.root, readInstalledGlideVersion())
+              .then(result => {
+                if (!res.headersSent && !res.destroyed) {
+                  this.sendJson(res, result.ok ? 200 : 500, result);
+                }
+              })
+              .catch(error => {
+                if (!res.headersSent && !res.destroyed) {
+                  this.sendJson(res, 500, {
+                    ok: false,
+                    error: error instanceof Error ? error.message : String(error),
+                  });
+                }
+              })
+              .finally(() => {
+                this.updateInFlight = false;
+              });
             return;
           }
           if (pathname.startsWith('/__glide_assets__/')) {

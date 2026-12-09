@@ -262,7 +262,20 @@ async function runBuild() {
     }
   }
 
-  // 5. Package skills and synchronize to .agents/skills/
+  // 5. Package skills, bundled fonts, changelog, and synchronize .agents/skills/
+  const serverAssetsDir = path.join(projectRoot, 'packages/server/assets');
+  const distAssetsDir = path.join(distDir, 'assets');
+  if (fs.existsSync(serverAssetsDir)) {
+    fs.cpSync(serverAssetsDir, distAssetsDir, { recursive: true });
+    console.log('Copied editor assets to dist/assets/');
+  }
+
+  const changelogSrc = path.join(projectRoot, 'CHANGELOG.md');
+  if (fs.existsSync(changelogSrc)) {
+    fs.copyFileSync(changelogSrc, path.join(distDir, 'CHANGELOG.md'));
+    console.log('Copied CHANGELOG.md to dist/CHANGELOG.md');
+  }
+
   console.log('Packaging AI agent skills...');
   const skillsSrcDir = path.join(projectRoot, 'skills');
   const distSkillsDir = path.join(distDir, 'skills');
