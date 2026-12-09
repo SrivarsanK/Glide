@@ -1984,13 +1984,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             </button>
 
             <div class="zoom-group">
-              <button type="button" class="zoom-step-btn px-btn" id="zoom-out" title="Zoom out">
-                <i data-px="zoom-out" data-size="14"></i>
-              </button>
+              <button type="button" class="zoom-step-btn" id="zoom-out" title="Zoom out" aria-label="Zoom out">&minus;</button>
               <button type="button" class="zoom-pct-btn" id="zoom-label" popovertarget="editor-zoom-menu" aria-label="Canvas zoom options">100%</button>
-              <button type="button" class="zoom-step-btn px-btn" id="zoom-in" title="Zoom in">
-                <i data-px="zoom-in" data-size="14"></i>
-              </button>
+              <button type="button" class="zoom-step-btn" id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
               <button type="button" class="zoom-fit-btn" id="zoom-fit" title="Fit (Ctrl+0)">Fit</button>
             </div>
 

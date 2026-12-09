@@ -341,6 +341,10 @@ export const editorChromeCSS = `
     border: none;
     background: transparent;
     color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
