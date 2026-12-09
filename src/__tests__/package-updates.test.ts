@@ -1,0 +1,327 @@
+import { afterEach, describe, expect, test } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { DEFAULT_CONFIG } from '../../packages/core/src/index.js';
+import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
+import { createPixelIcons } from '../../packages/overlay/src/pixel-icons.js';
+import { getEditorAsset } from '../../packages/server/src/editor-assets.js';
+import {
+  compareSemver,
+  computeMissedReleases,
+  detectPackageManager,
+  fetchNpmUpdateStatus,
+  parseChangelogMarkdown,
+  readBundledChangelog,
+  readInstalledGlideVersion,
+  runPackageUpdate,
+} from '../../packages/server/src/package-updates.js';
+import { GlideServer } from '../../packages/server/src/ws-server.js';
+
+const tempDirs: string[] = [];
+const activeServers: GlideServer[] = [];
+
+function mkTempProject(name: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `glide-upd-${name}-`));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  delete process.env.GLIDE_DISABLE_UPDATE_CHECK;
+  while (activeServers.length > 0) {
+    await activeServers.pop()?.stop();
+  }
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('package-updates parser, semver, and packument resolution', () => {
+  test('compareSemver orders patch, minor, major, v-prefix, and prerelease versions', () => {
+    expect(compareSemver('3.1.0', '3.1.0')).toBe(0);
+    expect(compareSemver('v3.1.1', '3.1.0')).toBeGreaterThan(0);
+    expect(compareSemver('3.2.0', '3.1.9')).toBeGreaterThan(0);
+    expect(compareSemver('4.0.0', '3.99.99')).toBeGreaterThan(0);
+    expect(compareSemver('3.2.0-beta.1', '3.2.0')).toBeLessThan(0);
+    expect(compareSemver('3.2.0', '3.2.0-beta.1')).toBeGreaterThan(0);
+  });
+
+  test('parseChangelogMarkdown parses CHANGELOG.md releases and categories cleanly', () => {
+    const sample = [
+      '# Changelog',
+      '',
+      '## [3.2.1] — 2026-12-09',
+      '### Breaking',
+      '- Requires **Node.js >= 22.22.0** for bridge v2.',
+      '### Added',
+      '- **Multi-release updater**: Checks `registry.npmjs.org/@srivarsank/glide`.',
+      '',
+      '## [3.1.0] - 2026-12-07',
+      '### Fixed',
+      '- **Windows test hang**: Resolved git cleanup timeout.',
+      '',
+      '### Docs',
+      '- Updated README table.',
+    ].join('\n');
+
+    const parsed = parseChangelogMarkdown(sample);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({
+      version: '3.2.1',
+      date: '2026-12-09',
+      latest: true,
+    });
+    expect(parsed[0].sections.map(s => s.kind)).toEqual(['Breaking', 'Added']);
+    expect(parsed[0].sections[0].items[0].detail).toContain('Node.js >= 22.22.0');
+    expect(parsed[0].sections[1].items[0]).toEqual({
+      title: 'Multi-release updater',
+      detail: 'Checks `registry.npmjs.org/@srivarsank/glide`.',
+    });
+    expect(parsed[1]).toMatchObject({ version: '3.1.0', date: '2026-12-07', latest: false });
+    expect(parsed[1].sections.map(s => s.kind)).toEqual(['Fixed', 'Docs']);
+
+    const bundled = readBundledChangelog();
+    expect(bundled.length).toBeGreaterThanOrEqual(4);
+    expect(bundled.some(r => r.version === '3.1.0')).toBe(true);
+    expect(readInstalledGlideVersion()).toMatch(/^\d+\.\d+\.\d+/);
+  });
+
+  test('computeMissedReleases returns 0, 1, or every intermediate missed update chronologically', () => {
+    const packument = {
+      'dist-tags': { latest: '3.2.1' },
+      versions: {
+        '3.0.0': { description: 'v3' },
+        '3.1.0': { description: 'current' },
+        '3.1.1': { description: 'patch release description' },
+        '3.2.0': { description: 'minor release description' },
+        '3.2.1': { description: 'latest patch description' },
+        '3.3.0-next.1': { description: 'prerelease skipped' },
+      },
+      time: {
+        '3.1.1': '2026-12-08T10:00:00.000Z',
+        '3.2.0': '2026-12-08T15:00:00.000Z',
+        '3.2.1': '2026-12-09T02:00:00.000Z',
+      },
+    };
+    const notes = parseChangelogMarkdown([
+      '## [3.2.0] — 2026-12-08',
+      '### Added',
+      '- **Carbon Obsidian UI**: New dark workbench with 8-bit icons.',
+      '',
+      '## [3.1.1] — 2026-12-08',
+      '### Fixed',
+      '- **Subprocess Tailwind**: Isolated v3 configs cleanly.',
+    ].join('\n'));
+
+    expect(computeMissedReleases('3.2.1', packument, notes)).toEqual([]);
+
+    const oneMissed = computeMissedReleases('3.2.0', packument, notes);
+    expect(oneMissed.map(r => r.version)).toEqual(['3.2.1']);
+    expect(oneMissed[0].latest).toBe(true);
+    expect(oneMissed[0].sections[0].items[0].detail).toBe('latest patch description');
+
+    const threeMissed = computeMissedReleases('3.1.0', packument, notes);
+    expect(threeMissed.map(r => r.version)).toEqual(['3.1.1', '3.2.0', '3.2.1']);
+    expect(threeMissed[0].latest).toBe(false);
+    expect(threeMissed[0].sections[0].items[0].title).toBe('Subprocess Tailwind');
+    expect(threeMissed[1].sections[0].items[0].title).toBe('Carbon Obsidian UI');
+    expect(threeMissed[2].latest).toBe(true);
+    expect(threeMissed[2].date).toBe('2026-12-09');
+  });
+
+  test('detectPackageManager handles npm (-D vs prod), pnpm, yarn, and bun', () => {
+    const npmDevDir = mkTempProject('npm-dev');
+    fs.writeFileSync(path.join(npmDevDir, 'package.json'), JSON.stringify({
+      name: 'app',
+      devDependencies: { '@srivarsank/glide': '^3.1.0' },
+    }));
+    expect(detectPackageManager(npmDevDir)).toMatchObject({
+      manager: 'npm',
+      devFlag: true,
+      displayCommand: 'npm install -D @srivarsank/glide@latest',
+    });
+
+    const npmProdDir = mkTempProject('npm-prod');
+    fs.writeFileSync(path.join(npmProdDir, 'package.json'), JSON.stringify({
+      name: 'app',
+      dependencies: { '@srivarsank/glide': '^3.1.0' },
+    }));
+    expect(detectPackageManager(npmProdDir)).toMatchObject({
+      manager: 'npm',
+      devFlag: false,
+      displayCommand: 'npm install @srivarsank/glide@latest',
+    });
+
+    const pnpmDir = mkTempProject('pnpm');
+    fs.writeFileSync(path.join(pnpmDir, 'package.json'), JSON.stringify({ name: 'app' }));
+    fs.writeFileSync(path.join(pnpmDir, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+    expect(detectPackageManager(pnpmDir).displayCommand).toBe('pnpm add -D @srivarsank/glide@latest');
+
+    const yarnDir = mkTempProject('yarn');
+    fs.writeFileSync(path.join(yarnDir, 'package.json'), JSON.stringify({ name: 'app' }));
+    fs.writeFileSync(path.join(yarnDir, 'yarn.lock'), '# yarn lockfile\n');
+    expect(detectPackageManager(yarnDir).displayCommand).toBe('yarn add -D @srivarsank/glide@latest');
+
+    const bunDir = mkTempProject('bun');
+    fs.writeFileSync(path.join(bunDir, 'package.json'), JSON.stringify({ name: 'app' }));
+    fs.writeFileSync(path.join(bunDir, 'bun.lock'), '{}\n');
+    expect(detectPackageManager(bunDir).displayCommand).toBe('bun add -d @srivarsank/glide@latest');
+  });
+
+  test('fetchNpmUpdateStatus and runPackageUpdate use mocked fetch/exec safely', async () => {
+    const project = mkTempProject('runner');
+    fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({
+      name: 'consumer',
+      devDependencies: { '@srivarsank/glide': '3.1.0' },
+    }));
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('registry.npmjs.org')) {
+        return new Response(JSON.stringify({
+          'dist-tags': { latest: '3.2.1' },
+          versions: { '3.1.0': {}, '3.1.1': {}, '3.2.1': {} },
+          time: { '3.1.1': '2026-12-08T00:00:00Z', '3.2.1': '2026-12-09T00:00:00Z' },
+        }), { status: 200 });
+      }
+      return new Response([
+        '## [3.2.1] — 2026-12-09',
+        '### Added',
+        '- **Multi updater**: Shows missed updates.',
+      ].join('\n'), { status: 200 });
+    };
+
+    const status = await fetchNpmUpdateStatus('3.1.0', project, { fetchImpl: mockFetch });
+    expect(status.ok).toBe(true);
+    expect(status.status).toBe('available');
+    expect(status.pendingReleases.map(r => r.version)).toEqual(['3.1.1', '3.2.1']);
+    expect(status.pendingReleases[1].sections[0].items[0].title).toBe('Multi updater');
+
+    const executed: string[][] = [];
+    const installRes = await runPackageUpdate(project, '3.1.0', {
+      fetchImpl: mockFetch,
+      execCommand: async (file, args) => {
+        executed.push([file, ...args]);
+        return { stdout: 'added 1 package', stderr: '' };
+      },
+    });
+    expect(installRes.ok).toBe(true);
+    expect(installRes.appliedVersions).toEqual(['3.1.1', '3.2.1']);
+    expect(installRes.targetVersion).toBe('3.2.1');
+    expect(executed).toHaveLength(1);
+    expect(executed[0]).toContain('@srivarsank/glide@latest');
+
+    const noPkgDir = mkTempProject('no-pkg');
+    const refused = await runPackageUpdate(noPkgDir, '3.1.0', { fetchImpl: mockFetch });
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toContain('No package.json');
+
+    const offlineStatus = await fetchNpmUpdateStatus('3.1.0', project, {
+      fetchImpl: async () => { throw new Error('network down'); },
+    });
+    expect(offlineStatus.ok).toBe(false);
+    expect(offlineStatus.status).toBe('offline');
+  });
+});
+
+describe('editor-assets, HTTP update routes, and Carbon Obsidian overlay invariants', () => {
+  test('getEditorAsset serves lucide.js, Inter fonts, and all 8 brandkit fonts while refusing traversal', () => {
+    const requiredAssets = [
+      '/__glide_assets__/lucide.js',
+      '/__glide_assets__/inter-400.woff2',
+      '/__glide_assets__/pixelify-sans-400.woff2',
+      '/__glide_assets__/pixelify-sans-500.woff2',
+      '/__glide_assets__/pixelify-sans-600.woff2',
+      '/__glide_assets__/pixelify-sans-700.woff2',
+      '/__glide_assets__/silkscreen-400.woff2',
+      '/__glide_assets__/silkscreen-700.woff2',
+      '/__glide_assets__/geist-wght.woff2',
+      '/__glide_assets__/geist-mono-wght.woff2',
+    ];
+    for (const pathname of requiredAssets) {
+      const asset = getEditorAsset(pathname);
+      expect(asset, `Expected asset ${pathname}`).not.toBeNull();
+      expect(asset!.body.byteLength).toBeGreaterThan(1000);
+    }
+    expect(getEditorAsset('/__glide_assets__/../../package.json')).toBeNull();
+  });
+
+  test('GlideServer exposes /__glide/changelog and token-gated /__glide/update-* routes', async () => {
+    process.env.GLIDE_DISABLE_UPDATE_CHECK = '1';
+    const root = mkTempProject('server-routes');
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'test-app' }));
+
+    const server = new GlideServer(0, 5173, DEFAULT_CONFIG, root);
+    activeServers.push(server);
+    await server.start();
+    const port = (server as any).servedPort();
+    const token = (server as any).sessionToken;
+
+    const clRes = await fetch(`http://127.0.0.1:${port}/__glide/changelog`);
+    expect(clRes.status).toBe(200);
+    const clJson = await clRes.json() as { currentVersion: string; releases: Array<{ version: string }> };
+    expect(clJson.currentVersion).toMatch(/^\d+\.\d+\.\d+/);
+    expect(clJson.releases.some(r => r.version === '3.1.0')).toBe(true);
+
+    const unauthCheck = await fetch(`http://127.0.0.1:${port}/__glide/update-check`);
+    expect(unauthCheck.status).toBe(401);
+
+    const wrongMethodCheck = await fetch(`http://127.0.0.1:${port}/__glide/update-check`, {
+      method: 'POST',
+      headers: { 'X-Glide-Token': token },
+    });
+    expect(wrongMethodCheck.status).toBe(405);
+
+    const authCheck = await fetch(`http://127.0.0.1:${port}/__glide/update-check`, {
+      headers: { 'X-Glide-Token': token },
+    });
+    expect(authCheck.status).toBe(200);
+    const checkJson = await authCheck.json() as { status: string; installCommand: string };
+    expect(checkJson.status).toBe('offline');
+    expect(checkJson.installCommand).toBe('npm install -D @srivarsank/glide@latest');
+
+    const unauthInstall = await fetch(`http://127.0.0.1:${port}/__glide/update-install`, { method: 'POST' });
+    expect(unauthInstall.status).toBe(401);
+
+    const wrongMethodInstall = await fetch(`http://127.0.0.1:${port}/__glide/update-install`, {
+      method: 'GET',
+      headers: { 'X-Glide-Token': token },
+    });
+    expect(wrongMethodInstall.status).toBe(405);
+  });
+
+  test('getEditorHTML includes Carbon Obsidian assets, Layers guides, updater controls, and full 8-bit icon coverage', () => {
+    const html = getEditorHTML(DEFAULT_CONFIG, 'tok-test', { hosted: true });
+    for (const fontUrl of [
+      '/__glide_assets__/pixelify-sans-400.woff2',
+      '/__glide_assets__/silkscreen-400.woff2',
+      '/__glide_assets__/geist-wght.woff2',
+      '/__glide_assets__/geist-mono-wght.woff2',
+    ]) {
+      expect(html).toContain(fontUrl);
+    }
+
+    for (const marker of [
+      '.layer-guides',
+      'id="btn-changelog"',
+      'id="btn-update"',
+      'id="changelog-dialog"',
+      'id="update-dialog"',
+      'id="update-prompt"',
+      'id="update-version-path"',
+      'id="update-releases-list"',
+    ]) {
+      expect(html).toContain(marker);
+    }
+
+    expect((html.match(/function escapeHtml\(/g) || []).length).toBe(1);
+
+    const icons = createPixelIcons();
+    const matches = [...html.matchAll(/data-lucide="([a-z0-9-]+)"/g)].map(m => m[1]);
+    expect(matches.length).toBeGreaterThan(20);
+    for (const iconName of new Set(matches)) {
+      expect(icons.has(iconName), `Missing 8-bit sprite for data-lucide="${iconName}"`).toBe(true);
+    }
+  });
+});
