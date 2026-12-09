@@ -753,7 +753,8 @@ export const editorChromeCSS = `
   .update-release-title { display: flex; align-items: center; gap: 6px; }
   .update-release-title .cl-version { font-size: 12.5px; }
   .update-release-summary { margin: 0; font-size: 11px; line-height: 1.45; color: var(--ink-2); }
-  .update-log { padding: 8px 10px; border-radius: 4px; border: 1px solid var(--rule); background: var(--bg-canvas); font-family: var(--font-mono); font-size: 11px; line-height: 1.6; color: var(--ink-2); display: flex; flex-direction: column; gap: 2px; }
+  .update-log { padding: 8px 10px; border-radius: 4px; border: 1px solid var(--rule); background: var(--bg-canvas); font-family: var(--font-mono); font-size: 11px; line-height: 1.6; color: var(--ink-2); flex-direction: column; gap: 2px; }
+  .update-log:not([hidden]) { display: flex; }
   .update-log-line { display: flex; align-items: center; gap: 6px; }
   .update-log-prefix { color: var(--sig-pass); font-weight: 700; }
 
