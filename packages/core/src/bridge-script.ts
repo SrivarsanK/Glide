@@ -107,7 +107,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     // E3 workspace-only lock & hide: active only in design mode, never mutates authored source or Preview.
     'html[data-glide-design-mode] [data-glide-locked="1"], html[data-glide-design-mode] [data-glide-locked="1"] * { pointer-events: none !important; }',
     'html[data-glide-design-mode] [data-glide-hidden="1"] { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }',
-    'html[data-glide-design-mode] [data-glide-hidden="1"] * { pointer-events: none !important; }'
+    'html[data-glide-design-mode] [data-glide-hidden="1"] * { pointer-events: none !important; }',
+    'html[data-glide-design-mode] [data-glide-empty-frame="1"] { outline: 1.5px dashed rgba(56, 189, 248, 0.78); outline-offset: -1.5px; }'
   ].join(' ');
   document.head.appendChild(style);
   var interactionMode = false;
@@ -158,6 +159,37 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       selected.removeAttribute('__GLIDE_SELECTED_ATTR__');
       selected = null;
       window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
+    }
+  }
+  var emptyFrameTags = Object.create(null);
+  ['div', 'section', 'article', 'aside', 'header', 'footer', 'nav', 'main'].forEach(function(tag) { emptyFrameTags[tag] = true; });
+  function applyEmptyFrameGuides() {
+    if (!document || typeof document.querySelectorAll !== 'function') return;
+    var prevEmpty = document.querySelectorAll('[data-glide-empty-frame]');
+    for (var pe = 0; pe < prevEmpty.length; pe++) {
+      if (typeof prevEmpty[pe].removeAttribute === 'function') prevEmpty[pe].removeAttribute('data-glide-empty-frame');
+    }
+    var rootEl = document.documentElement;
+    if (!rootEl || typeof rootEl.hasAttribute !== 'function' || !rootEl.hasAttribute('data-glide-design-mode')) return;
+    if (typeof window.getComputedStyle !== 'function') return;
+    var allStamped = document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]');
+    for (var i = 0; i < allStamped.length; i++) {
+      var el = allStamped[i];
+      var tag = String(el.localName || el.tagName || '').toLowerCase();
+      if (!emptyFrameTags[tag]) continue;
+      if (el.children && el.children.length > 0) continue;
+      if (String(el.textContent || '').trim() !== '') continue;
+      if (typeof el.getBoundingClientRect !== 'function' || typeof el.setAttribute !== 'function') continue;
+      var rect = el.getBoundingClientRect();
+      if (!rect || rect.width < 8 || rect.height < 8) continue;
+      var cs = window.getComputedStyle(el);
+      if (!cs) continue;
+      var bg = String(cs.backgroundColor || '').trim().toLowerCase();
+      var noBg = bg === '' || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)' || bg === 'rgba(0,0,0,0)';
+      var noImg = !cs.backgroundImage || cs.backgroundImage === 'none';
+      var bw = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0)
+        + (parseFloat(cs.borderBottomWidth) || 0) + (parseFloat(cs.borderLeftWidth) || 0);
+      if (noBg && noImg && bw === 0) el.setAttribute('data-glide-empty-frame', '1');
     }
   }
   if (document.documentElement) document.documentElement.setAttribute('data-glide-design-mode', '');
@@ -506,6 +538,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       var src = (el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__')) || getElId(el);
       window.parent.postMessage({ type: 'glide:ready', source: src, href: (window.location && window.location.href) || '' }, '*');
       sendDOMTree(true);
+      applyEmptyFrameGuides();
       readyStateSent = true;
       if (readyInterval) { nativeClearInterval(readyInterval); readyInterval = null; }
     }
@@ -1967,6 +2000,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         selected.setAttribute('__GLIDE_SELECTED_ATTR__', '');
         sendMsg('glide:element-selected', selected, false, true);
       }
+      applyEmptyFrameGuides();
       return;
     }
     if (e.data.type === 'glide:end-drag') {
@@ -2324,7 +2358,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       var relevant = false;
       var contentChanged = false;
       records.forEach(function(record) {
-        if (record.type === 'attributes' && (record.attributeName === '__GLIDE_HOVER_ATTR__' || record.attributeName === '__GLIDE_SELECTED_ATTR__' || record.attributeName === 'data-glide-design-mode' || record.attributeName === 'data-glide-optimistic' || record.attributeName === 'data-glide-locked' || record.attributeName === 'data-glide-hidden')) return;
+        if (record.type === 'attributes' && (record.attributeName === '__GLIDE_HOVER_ATTR__' || record.attributeName === '__GLIDE_SELECTED_ATTR__' || record.attributeName === 'data-glide-design-mode' || record.attributeName === 'data-glide-optimistic' || record.attributeName === 'data-glide-locked' || record.attributeName === 'data-glide-hidden' || record.attributeName === 'data-glide-empty-frame')) return;
         var target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
         if (target && ((target.id || '').indexOf('__glide_') === 0 || (target.closest && target.closest('[data-glide-bridge]')))) return;
         relevant = true;
@@ -2342,6 +2376,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         // The tree goes first: it tells the editor the page re-rendered, so the stamps that follow are current.
         if (treeDirty) { treeDirty = false; sendDOMTree(stampsDirty); stampsDirty = false; }
         applyWorkspaceLayerFlags();
+        applyEmptyFrameGuides();
         window.__glide_update_selection_node__();
         if (selected && !interactionMode) sendMsg('glide:element-selected', selected, false, true);
         if (hovered && !interactionMode) sendMsg('glide:element-hovered', hovered);
