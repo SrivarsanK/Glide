@@ -45,7 +45,7 @@
 There is no design file to keep in sync and no export step. Open Glide on your dev server, select an element on the live page, and every change lands as an ordinary, reviewable Git diff in the file that rendered it. **Your source files are the design.**
 
 <p align="center">
-  <a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><img src=".github/assets/docs/demo-video.png" alt="Watch the Glide demo on YouTube (2 minutes 22 seconds). A still from the video shows the editor beside App.tsx, with the new text-brand-500 class highlighted in the source." width="100%"></a>
+  <a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><img src=".github/assets/docs/demo-video.png" alt="Watch the Glide demo on YouTube (2 minutes 22 seconds). Shows the Hybrid Studio editor with its 40px topbar, 42px 8-bit icon rail, Design, Code, and Tokens tabs, 13-tool bar, and WATCH AST diff drawer beside src/App.tsx with text-brand-500 highlighted as SAVED TO DISK." width="100%"></a>
   <br>
   <sub><a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><img src=".github/assets/brand/tiles/youtube.svg" width="11" height="11" alt="YouTube"></a>&nbsp;&nbsp;<a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><b>Watch the 2-minute walkthrough:</b> install Glide, edit the live page, and watch each diff land in source.</a></sub>
 </p>
@@ -206,19 +206,19 @@ In development, Glide reads React's owner stack and traces it through the dev se
 <p>
   <img src=".github/assets/brand/bubbles/live.svg" height="20" alt="Live">
   &nbsp;
-  Four real editor workflows captured straight from the running v3.1 studio (click any card for full resolution):
+  Four real editor workflows captured straight from the running v3.1 Hybrid Studio (click any card for full resolution):
 </p>
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <a href=".github/assets/docs/story-01-live-preview.png"><img src=".github/assets/docs/story-01-live-preview.png" alt="Frozen Artboards and Live Preview side by side in Glide" width="100%"></a>
+      <a href=".github/assets/docs/story-01-live-preview.png"><img src=".github/assets/docs/story-01-live-preview.png" alt="Frozen Hero.tsx artboard beside the unfrozen Live Preview side panel in Glide Hybrid Studio, with the 40px topbar, 42px 8-bit icon rail, and Design, Code, and Tokens inspector." width="100%"></a>
       <br>
       <b>01 · Frozen Artboards &amp; Live Preview</b><br>
-      <sub>Design mode holds settled pages still for deterministic selection; the separate Live Preview panel or pop-out runs real hover, scroll, and animations side by side.</sub>
+      <sub>Design mode holds settled pages still for deterministic selection; the separate Live Preview panel (Reload or Pop out) runs real hover, scroll, and animations side by side.</sub>
     </td>
     <td width="50%" valign="top">
-      <a href=".github/assets/docs/story-02-breakpoints.png"><img src=".github/assets/docs/story-02-breakpoints.png" alt="Synced responsive breakpoint artboards in Glide" width="100%"></a>
+      <a href=".github/assets/docs/story-02-breakpoints.png"><img src=".github/assets/docs/story-02-breakpoints.png" alt="Desktop 1440px Hero.tsx artboard synced beside base, sm, and md breakpoint mirrors in Glide Hybrid Studio, with artboard-grouped Layers and Design, Code, and Tokens inspector." width="100%"></a>
       <br>
       <b>02 · Synced Responsive Breakpoints</b><br>
       <sub>Inspect Desktop 1440px alongside <code>base</code>, <code>sm</code>, and <code>md</code> mirrors; write exact responsive Tailwind prefixes without breaking desktop.</sub>
@@ -226,24 +226,24 @@ In development, Glide reads React's owner stack and traces it through the dev se
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <a href=".github/assets/docs/story-03-code-assets.png"><img src=".github/assets/docs/story-03-code-assets.png" alt="Assets Board and Live AST Code Tab in Glide" width="100%"></a>
+      <a href=".github/assets/docs/story-03-code-assets.png"><img src=".github/assets/docs/story-03-code-assets.png" alt="Assets Board showing a live Used in 1 badge on fernway-mark.svg alongside the read-only Code inspector tab highlighting src/Hero.tsx lines 32 to 34 in Glide Hybrid Studio." width="100%"></a>
       <br>
       <b>03 · Assets Board &amp; Live AST Code Tab</b><br>
       <sub>Browse project media with live <code>Used in</code> counts, drag SVGs straight to canvas, and jump directly to the selected source span in the Code tab.</sub>
     </td>
     <td width="50%" valign="top">
-      <a href=".github/assets/docs/story-04-stage-ship.png"><img src=".github/assets/docs/story-04-stage-ship.png" alt="Staged edits, Theme tokens, and Git Branch Mode in Glide" width="100%"></a>
+      <a href=".github/assets/docs/story-04-stage-ship.png"><img src=".github/assets/docs/story-04-stage-ship.png" alt="Staged edits bar, Tokens inspector tab for Tailwind @theme and CSS variables, 13-tool bar with AST DIFF toggle, and live WATCH AST diff drawer in Glide Hybrid Studio." width="100%"></a>
       <br>
-      <b>04 · Stage, Theme Tokens &amp; Ship to Git</b><br>
-      <sub>Edit Tailwind/CSS theme tokens directly, batch changes in Staged mode, preview before/after, and commit, push, or open a PR from Branch mode.</sub>
+      <b>04 · Stage, Tokens Tab &amp; WATCH AST Diff</b><br>
+      <sub>Edit Tailwind/CSS theme tokens in the Tokens tab, batch edits in Staged mode with Before/After preview, inspect live diffs in the WATCH AST drawer, and commit or open a PR from Git Branch mode.</sub>
     </td>
   </tr>
 </table>
 
 <p align="center">
-  <img src=".github/assets/docs/editor-guide.png" alt="A labelled map of the Glide v3.1 editor. Top bar: panel, history, code and asset toggles, Live Preview, Breakpoints and Move to canvas, Instant or Staged writes, canvas toggles for snapping, grid, rulers and branch mode, device presets and size, and zoom. Left: URL and connection status, Pages and Artboards, and artboard-grouped Layers. Right: Design and Code tabs, where edits go (breakpoint, state, format, scope), Authored props and Theme tokens, position, layout and flex, and interactions, animations, effects and export. Bottom: selection on the canvas, 13-tool bar including SVG shapes and Pen, and the status bar." width="100%">
+  <img src=".github/assets/docs/editor-guide.png" alt="A labelled 17-callout map of the Glide Hybrid Studio v3.1 editor. Top bar (40px): Brand and Git branch popover (01), Dev Target port, URL, and reload popover (02), Route switcher, 55-preset Figma frame picker, and Breakpoints toggle (03), Canvas Guides popover for 8px grid, rulers, snap, and Git branch mode (04), Instant or Staged writeback pill and Live Preview toggle (05), and -/+ / Fit zoom, Move to canvas detach, and Carbon Obsidian Dark or Daylight Ash Light theme toggle (06). Left: 42px 8-bit icon rail with 24x24 pixel-stepped SVGs for Layers, Pages, Assets, History, MCP Hub, and Code (07), Search filter and Boards (08), and artboard-grouped Layer Tree with 1px guides and Lock/Hide (09). Right: Design, Code, and Tokens inspector tabs (10), Edit Target breakpoint, state, format, and scope selectors (11), Authored props, Align, and Layout Size (12), and Type, Fill, Stroke, Effects, CSS Animations, and SVG/PNG/PDF Export (13). Bottom: live canvas selection on frozen artboard (14), floating 13-tool bar with SVG shapes, Pen, and AST DIFF dock toggle (15), collapsible WATCH AST live disk diff drawer with Undo and Copy (16), and footer status bar with Release Changelog modal and multi-release npm Updater (17)." width="100%">
   <br>
-  <sub>Full annotated map of the Glide v3.1 workspace — open full size for all 15 callouts. Keyboard shortcuts are below under <a href="#features">Features</a>.</sub>
+  <sub>Full annotated map of the Glide Hybrid Studio v3.1 workspace — open full size for all 17 callouts. Keyboard shortcuts are below under <a href="#features">Features</a>.</sub>
 </p>
 
 <p align="center">
@@ -320,9 +320,10 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 
 ## <img src=".github/assets/brand/tiles/splice.svg" width="20" height="20" alt=""> Features
 
+- **Hybrid Studio shell, Themes &amp; WATCH AST.** A `40px` single-row topbar (file &amp; Git branch popover, `Dev Target` port/URL/reload popover, route switcher, `55`-preset Figma frame picker, Guides popover, `Instant | Staged`, `Live`, `- / + / Fit` zoom, and **Carbon Obsidian Dark** / **Daylight Ash Light** theme toggle) pairs with a `42px` 8-bit icon rail (`24×24` pixel-stepped SVGs for Layers, Pages, Assets, History, MCP Hub, and Code) and a collapsible **WATCH AST** live disk diff drawer (`D`) with `Undo` and `Copy`.
 - **Frozen artboards, separate Live Preview.** In Design mode, settled artboards finish finite entrance animations visible (`opacity: 1`) while loops, scroll-driven effects, media and repeating timers pause and Vite HMR stays live. Open **Live Preview** (side panel or pop-out) anytime to test real motion, parallax, and clicks.
-- **Multi-artboard routes and breakpoints.** Arrange route artboards and breakpoint mirrors side by side with per-artboard width, height (fixed or fit-content) and color scheme; canvas layout and Layers lock/hide flags live strictly in per-project editor `localStorage` and never write to source.
-- **Design/Code, Assets, Animations &amp; Theme tokens.** Inspect selected source spans (`Ctrl Alt C`), browse/upload/drop project media (`Ctrl Alt A`), author `enter`, `in-view` (`@supports (animation-timeline: view())`) and `loop` CSS animations with `prefers-reduced-motion` (JS animations stay read-only), tweak shadows/blurs/strokes, edit Tailwind v3/v4 and CSS-variable theme tokens, draw inline SVG shapes or Pen paths, copy/paste via system clipboard (JSX), and commit, push, or open a PR from Branch mode.
+- **Multi-artboard routes and breakpoints.** Arrange route artboards and breakpoint mirrors side by side with per-artboard width, height (fixed or fit-content) and color scheme; canvas layout, editor theme, and Layers lock/hide flags live strictly in per-project or per-origin editor `localStorage` and never write to source.
+- **Design / Code / Tokens, Assets &amp; Animations.** Inspect selected source spans (`Ctrl Alt C`), browse/upload/drop project media (`Ctrl Alt A`), author `enter`, `in-view` (`@supports (animation-timeline: view())`) and `loop` CSS animations with `prefers-reduced-motion` (JS animations stay read-only), tweak shadows/blurs/strokes, edit Tailwind v3/v4 and CSS-variable theme tokens in the **Tokens** tab, draw inline SVG shapes or Pen paths, copy/paste via system clipboard (JSX), and commit, push, or open a PR from Branch mode.
 
 <table>
 <tr>
@@ -333,14 +334,17 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 <tr>
 <td valign="top">
 
+- `40px` Hybrid Studio topbar with `55` Figma frame presets, `-`/`+`/`Fit` zoom, Guides popover, and Light/Dark theme toggle
+- `42px` 8-bit icon rail (`24×24` pixel-stepped SVGs) for Layers, Pages, Assets, History, MCP Hub, Code, and Shortcuts
 - Static frozen artboards for routes and breakpoints with snapping, sizing, and per-artboard color scheme
 - Separate Live Preview panel and pop-out window where animations, parallax, scrolling and clicks run live
-- Artboard-grouped Layers panel with workspace-only Lock, canvas-only Hide and `Ctrl/Cmd+click` select-behind
+- Artboard-grouped Layers panel (`1px` guides) with workspace-only Lock, canvas-only Hide and `Ctrl/Cmd+click` select-behind
 - Properties for size, layout, spacing, type, fill, borders, effects (shadows, blurs, rotation, inside/outside strokes) and CSS animations (Play replay)
 - Color picker with 16 presets, hex input and eyedropper
-- Frame, rectangle, ellipse, line, arrow, polygon, star, pen and text tools
+- Frame, rectangle, ellipse, line, arrow, polygon, star, pen and text tools plus `AST DIFF` dock toggle
+- Collapsible `WATCH AST` live diff drawer (`D`) with `Undo` and `Copy`
 - Asset board (`Ctrl Alt A`) to browse, upload, insert and drop project media
-- Read-only Code panel (`Ctrl Alt C`) scrolled to the selected element's exact span
+- `Design`, read-only `Code` (`Ctrl Alt C`), and `Tokens` inspector tabs
 - Pasteboard: drag an element off-page to keep it in JSX source without rendering
 
 </td>
@@ -354,7 +358,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - Insert, delete, move, group and reparent in JSX
 - System clipboard copy/paste for JSX, images, SVG, sanitized HTML and plain text (JSX only)
 - CSS keyframe animations in Tailwind v4 (`@theme`), Tailwind v3 (`tailwind.config`) and plain CSS with `prefers-reduced-motion`
-- Theme tokens &amp; fonts editor for Tailwind v3/v4 and CSS variables
+- Theme tokens &amp; fonts editor for Tailwind v3/v4 and CSS variables in the `Tokens` tab
 - Jump from component usage to its definition
 
 </td>
@@ -364,6 +368,8 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - Full-session undo/redo with visual history panel
 - Code-to-canvas HMR sync without page reload
 - Branch mode for editing, committing, pushing and opening GitHub PRs
+- Live `MCP Agent Hub` activity drawer in the left icon rail
+- Footer `Release Changelog` modal (`All`/`Added`/`Fixed`/`Breaking`) and multi-release npm `Updater`
 - Comments, element-pinned agent requests, reactions, and PNG, JPG, SVG, or PDF export
 - Component registry (`glide-components.json`), 3 bundled skills, and an 18-tool MCP server for AI agents
 
@@ -383,13 +389,13 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 
 | Tools | | Editing | | View | |
 |---|---|---|---|---|---|
-| `V` | Select | `Ctrl Z` | Undo | `Ctrl 0` or `Shift 1` | Fit to screen |
-| `H` | Hand | `Ctrl Shift Z` or `Ctrl Y` | Redo | `Shift 2` | Fit selection |
-| `F` or `A` | Frame | `Ctrl C` / `Ctrl V` | Copy / paste | `Ctrl 1` | Zoom to 100% |
-| `R` | Rectangle | `Ctrl D` | Duplicate | `Ctrl + scroll` | Zoom at pointer |
-| `O` | Ellipse | `Delete` or `Backspace` | Delete | `Space + drag` | Pan canvas |
-| `T` | Text | `Ctrl G` / `Ctrl Shift G` | Group / ungroup | `[` / `]` | Toggle left / right panel |
-| `L` / `Shift L` | Line / Arrow | `]` / `[` | Bring to front / send to back | `\` | Toggle both panels |
+| `V` | Select | `Ctrl Z` | Undo | `Ctrl 0` / `Shift 1` / `2` | Fit frame / selection |
+| `H` | Hand | `Ctrl Shift Z` or `Ctrl Y` | Redo | `Ctrl 1` | Zoom to 100% |
+| `F` or `A` | Frame | `Ctrl C` / `Ctrl V` | Copy / paste | `Ctrl + scroll` | Zoom at pointer |
+| `R` | Rectangle | `Ctrl D` | Duplicate | `Space + drag` | Pan canvas |
+| `O` | Ellipse | `Delete` or `Backspace` | Delete | `[` / `]` | Toggle left / right panel |
+| `T` | Text | `Ctrl G` / `Ctrl Shift G` | Group / ungroup | `\` | Toggle both panels |
+| `L` / `Shift L` | Line / Arrow | `]` / `[` | Bring to front / send to back | `D` | Toggle WATCH AST diff drawer |
 | `P` (`Enter` finishes) | Pen (straight path) | `Ctrl ]` / `Ctrl [` | Forward / backward | `Shift G` / `Ctrl ;` | Toggle grid / rulers |
 | `C` | Comment | Arrow keys | Nudge 1 px (`Shift`: 10 px) | `Ctrl Alt H` / `A` / `C` | History / Assets / Code |
 | `E` | Reactions (`1` to `8`) | `Ctrl+click` | Select behind stacked layers | `Ctrl E` / `?` / `Esc` | Export / Shortcuts / Cancel |

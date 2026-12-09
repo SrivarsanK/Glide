@@ -135,6 +135,8 @@ Vite prints the loopback editor URL in your terminal:
 > [!NOTE]
 > Open that `127.0.0.1` URL. Glide serves the editor on `127.0.0.1` while loading your app on `localhost` so app scripts stay origin-isolated from the editor session. Opening `http://localhost:5173/__glide/` redirects automatically.
 
+Once loaded, the **Hybrid Studio** workspace gives you a `40px` single-row topbar (branch/file menu, `Dev Target` port/URL popover, route switcher, `55`-preset Figma frame picker, Guides popover, `Instant | Staged`, `Live` preview, `-`/`+`/`Fit` zoom, and **Carbon Obsidian Dark** / **Daylight Ash Light** theme toggle), a `42px` 8-bit icon rail (`24×24` pixel-stepped SVGs for Layers, Pages, Assets, History, MCP Hub, and Code), `Design` / `Code` / `Tokens` inspector tabs, a collapsible `WATCH AST` diff drawer (`D`), and footer `Changelog` + multi-release npm `Updater` controls. See the [17-callout workspace map](../.github/assets/docs/editor-guide.png).
+
 <p align="center">
   <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
@@ -217,7 +219,7 @@ Create `glide.config.json` (or `.ts`, `.js`, `.mjs`) in your project root:
 }
 ```
 
-Additional optional `GlideConfig` keys include `selfWriteDebounceMs`, `maxGapDetection`, `maxDistanceIndicator`, `sourceAttribute`, `hoverAttribute`, `selectedAttribute`, `editorTheme`, and `sidebarWidth`.
+Additional optional `GlideConfig` keys include `selfWriteDebounceMs`, `maxGapDetection`, `maxDistanceIndicator`, `sourceAttribute`, `hoverAttribute`, `selectedAttribute`, `editorTheme` (default studio palette; the topbar theme toggle switches between Carbon Obsidian Dark and Daylight Ash Light in `localStorage`), and `sidebarWidth`.
 
 To allow connections from a remote dev host (such as a container or LAN address), configure `remoteAccess`:
 
@@ -272,5 +274,5 @@ Glide writes drag and resize changes directly into your source files. There is n
 | `UNMAPPED_SOURCE` (Next.js) | The owner-stack position is a component call site or the source map is stale. Re-select the element or edit the component file directly. |
 | `STALE_DIGEST` / `STALE_NODE` | The file changed on disk after selection. Re-select the element on the canvas. |
 | `UNSUPPORTED_OPERATION` | Target uses a dynamic binding (`:class`, `class:list`, `{...spread}`) or an unsupported template operation. Edit directly in source. |
-| Editor says `Disconnected` | Open the exact `http://127.0.0.1:<port>/__glide/` URL printed in your terminal, or allow the host via `remoteAccess` in `glide.config.json`. |
+| Editor says `Disconnected` | Open the exact `http://127.0.0.1:<port>/__glide/` URL printed in your terminal (or check the **Dev Target** port popover in the topbar), or allow the host via `remoteAccess` in `glide.config.json`. |
 | Port conflict on `7777` | Run `PORT=8888 npx @srivarsank/glide` or set `"port"` in `glide.config.json`. |

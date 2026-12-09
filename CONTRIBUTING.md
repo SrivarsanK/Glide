@@ -66,7 +66,7 @@ Use npm for this repository, and commit `package-lock.json` with any dependency 
 | `packages/core/src/` | Shared types, config, source discovery, tree, routes, Tailwind/theme tokens, CSS animations, shapes, clipboard, MCP tool schemas, page bridge and static freeze |
 | `packages/ast-writer/src/` | JSX/TSX source edits, class expressions, edit scopes and formatting preservation |
 | `packages/adapters/{vue,svelte,astro}/src/` | Template edits; the Astro adapter also edits HTML files |
-| `packages/overlay/src/` | Editor page, artboards, Live Preview panel, Layers, Assets board, Design/Code tabs, selection and snapping |
+| `packages/overlay/src/` | Hybrid Studio editor page (`40px` topbar with `55`-preset Figma frame picker and `-`/`+` zoom, `42px` 8-bit icon rail with `24×24` pixel-stepped SVGs, `Design`/`Code`/`Tokens` tabs, Light/Dark themes, `WATCH AST` diff drawer, footer `Changelog`/npm `Updater`), artboards, Live Preview panel, Layers, Assets board, selection and snapping |
 | `packages/server/src/` | HTTP and WebSocket endpoints, transactions, multi-file history, asset serving/upload, Git branch publish, React source-map resolution and MCP endpoint |
 | `packages/vite-plugin/src/` | Source stamping, bridge injection and the hosted editor at `/__glide/` |
 | `packages/babel-plugin/src/` | JSX source-location stamping |
