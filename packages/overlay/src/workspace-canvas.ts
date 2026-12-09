@@ -51,11 +51,18 @@ export function createWorkspaceCanvas(options: {
     el.addEventListener('click', action);
     return el;
   }
+  function isEmptyFrame(object: WorkspaceObject): boolean {
+    const s = object.styles || {};
+    const hasPaint = Boolean(s.backgroundColor || s.border || s.borderWidth || s.borderColor || s.boxShadow);
+    return !object.text && !(object.children && object.children.length) && !hasPaint;
+  }
   function choose(object: WorkspaceObject) {
     selected = object.id;
     options.select(object.source);
     options.host.querySelectorAll<HTMLElement>('[data-workspace-id]').forEach(el => {
-      el.style.outline = el.dataset.workspaceId === selected ? '2px solid #0d99ff' : '1px solid #777';
+      el.style.outline = el.dataset.workspaceId === selected
+        ? '2px solid #0d99ff'
+        : (el.dataset.emptyFrame === '1' ? '1.5px dashed rgba(56, 189, 248, 0.78)' : '1px solid #777');
     });
   }
   function render() {
@@ -69,11 +76,14 @@ export function createWorkspaceCanvas(options: {
     options.layers.appendChild(title);
     for (const object of objects) {
       const element = preview(object);
+      const emptyFrame = isEmptyFrame(object);
       element.dataset.workspaceId = object.id;
+      element.dataset.emptyFrame = emptyFrame ? '1' : '';
       Object.assign(element.style, { position: 'absolute', left: object.x + 'px', top: object.y + 'px',
         width: Math.max(1, object.width || 120) + 'px', height: Math.max(1, object.height || 32) + 'px',
         boxSizing: 'border-box', pointerEvents: 'auto', cursor: 'move', userSelect: 'none', overflow: 'hidden',
-        outline: object.id === selected ? '2px solid #0d99ff' : '1px solid #777' });
+        outline: object.id === selected ? '2px solid #0d99ff' : (emptyFrame ? '1.5px dashed rgba(56, 189, 248, 0.78)' : '1px solid #777') });
+      if (emptyFrame && !element.style.backgroundColor) element.style.backgroundColor = 'rgba(56, 189, 248, 0.08)';
       element.title = 'Drag into the frame to restore this source element';
       element.addEventListener('click', event => { event.stopPropagation(); choose(object); });
       element.addEventListener('pointerdown', event => {

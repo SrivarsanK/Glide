@@ -4297,9 +4297,18 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                     pendingBatch = null;
                     updateStagingBarUI();
                   }
-                  if (message.transactionId && message.transactionId === duplicateTransaction) {
-                    duplicateTransaction = null;
+                  if (message.transactionId && (message.transactionId === duplicateTransaction || message.transactionId === insertTransaction)) {
+                    if (message.transactionId === duplicateTransaction) duplicateTransaction = null;
+                    if (message.transactionId === insertTransaction) insertTransaction = null;
                     selectOnRender = message.success && message.createdSourceIds ? message.createdSourceIds[0] || null : null;
+                    if (selectOnRenderTimer) { clearTimeout(selectOnRenderTimer); selectOnRenderTimer = null; }
+                    if (selectOnRender) {
+                      selectOnRenderTimer = setTimeout(() => { selectOnRender = null; selectOnRenderTimer = null; }, 2500);
+                      const insertedFrame = primaryPreview();
+                      if (insertedFrame && insertedFrame.contentWindow) {
+                        insertedFrame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender, scrollIntoView: true }, '*');
+                      }
+                    }
                   }
                   if (message.success) {
                     applyTransactionMappings(message);
@@ -4907,8 +4916,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (typeof renderComments === 'function') renderComments();
             // A duplicate is selected once the page shows it, as design tools do.
             const frame = primaryPreview();
-            if (selectOnRender && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender }, '*');
-            selectOnRender = null;
+            if (selectOnRender && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender, scrollIntoView: true }, '*');
           }
 
           /**
@@ -6179,6 +6187,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
 
           canvasContainer.addEventListener('pointerdown', (e) => {
+            if (e.target && e.target.closest && e.target.closest('#figma-toolbar, #staging-bar, #reaction-selector-bar, #toast-container, .modal-overlay, #glide-rulers-corner, #glide-ruler-h, #glide-ruler-v, #artboard-chrome-bar')) return;
             if (currentTool === 'hand' || spaceHeld || e.button === 1) {
               isPanning = true;
               panStart = { x: e.clientX - panX, y: e.clientY - panY };
@@ -6692,7 +6701,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const origin = { x: drawStart.x, y: drawStart.y };
             const detached = !insideFrame(origin.x, origin.y);
             let resolved = detached ? null : await resolveParentAtPoint(origin.x, origin.y);
-            if (detached) {
+            if (!detached && !resolved) {
+              resolved = await resolveParentAtPoint(Math.round(x + width / 2), Math.round(y + height / 2));
+            }
+            if (detached || !resolved) {
               const root = await frameAsk('first-container');
               const parsed = root && parseSource(root.parentId);
               if (parsed) resolved = { parentId: root.parentId, file: parsed.file, x, y };
@@ -6718,6 +6730,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
             await ensureDigest(targetFile);
             if (socket && socket.readyState === WebSocket.OPEN) {
+              insertTransaction = !detached ? 'edit:' + crypto.randomUUID() : null;
               // Inside the page a new element joins the layout next to the nearest child instead of
               // floating at the drawn point, so it moves with the content around it.
               socket.send(JSON.stringify({
@@ -6725,6 +6738,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 file: targetFile,
                 parentId: parentId,
                 elementType: elementType,
+                ...(insertTransaction ? { transactionId: insertTransaction } : {}),
                 ...(detached ? { x, y, workspaceId: crypto.randomUUID() }
                   : { siblingId: resolved.siblingId, position: resolved.position }),
                 detached,
@@ -7419,7 +7433,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           }
           // The duplicate in flight, then the copy its save made, which the next render selects.
           let duplicateTransaction = null;
+          let insertTransaction = null;
           let selectOnRender = null;
+          let selectOnRenderTimer = null;
           function holdPageMessage(event) {
             const data = event.data || {};
             if (!holdingPage && data.type === 'glide:dom-tree' && data.rendered && sourceTransport && sourceTransport.pending() > 0) {
@@ -7667,6 +7683,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               return;
             }
             if (data.type === 'glide:element-selected') {
+              if (selectOnRender && data.source && isSourceMatch(data.source, selectOnRender)) {
+                selectOnRender = null;
+                if (selectOnRenderTimer) { clearTimeout(selectOnRenderTimer); selectOnRenderTimer = null; }
+              }
               updateLayersPanel(data);
             }
             if (data.type === 'glide:overlay') {
@@ -9355,6 +9375,33 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 sendStylePropsChange(selectedElement.source, { [styleProp]: hex });
               }
             });
+          });
+
+          ['prop-x', 'prop-y'].forEach((id) => {
+            const axis = id === 'prop-x' ? 'x' : 'y';
+            const cssProp = axis === 'x' ? 'left' : 'top';
+            const el = document.getElementById(id);
+            if (el) {
+              el.addEventListener('change', (e) => {
+                if (!selectedElement || !selectedRect) return;
+                const val = parseFloat(e.target.value);
+                if (!Number.isFinite(val)) return;
+                const curCoord = Math.round(selectedRect[axis] || 0);
+                const delta = Math.round(val - curCoord);
+                if (delta === 0) return;
+                const curOffset = parseFloat(selectedComputedStyles && selectedComputedStyles[cssProp]) || 0;
+                const nextOffset = Math.round(curOffset + delta) + 'px';
+                selectedRect[axis] = Math.round(val);
+                if (selectedComputedStyles) selectedComputedStyles[cssProp] = nextOffset;
+                sendPositionChange(selectedElement.source, { [cssProp]: nextOffset });
+              });
+              el.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  el.blur();
+                }
+              });
+            }
           });
 
           ['prop-w', 'prop-h'].forEach((id) => {
