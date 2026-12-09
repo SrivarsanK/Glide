@@ -14,6 +14,8 @@ import { previewWidths } from './previews.js';
 import { routeParams, fillRoute } from './artboards.js';
 import { createLayerSeparation } from './layer-separation.js';
 import { resolveLivePreviewUrl } from './live-preview.js';
+import { createPixelIcons } from './pixel-icons.js';
+import { createUpdateUI } from './update-ui.js';
 
 /**
  * The served editor. `hosted` means the dev server itself serves the editor at
@@ -40,25 +42,41 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             font-family: 'Inter'; font-style: normal; font-weight: ${weight}; font-display: swap;
             src: url('/__glide_assets__/inter-${weight}.woff2') format('woff2');
           }`).join('\n')}
+          ${[400, 500, 600, 700].map(weight => `@font-face {
+            font-family: 'Pixelify Sans'; font-style: normal; font-weight: ${weight}; font-display: swap;
+            src: url('/__glide_assets__/pixelify-sans-${weight}.woff2') format('woff2');
+          }`).join('\n')}
+          ${[400, 700].map(weight => `@font-face {
+            font-family: 'Silkscreen'; font-style: normal; font-weight: ${weight}; font-display: swap;
+            src: url('/__glide_assets__/silkscreen-${weight}.woff2') format('woff2');
+          }`).join('\n')}
+          @font-face {
+            font-family: 'Geist Variable'; font-style: normal; font-weight: 100 900; font-display: swap;
+            src: url('/__glide_assets__/geist-wght.woff2') format('woff2');
+          }
+          @font-face {
+            font-family: 'Geist Mono Variable'; font-style: normal; font-weight: 100 900; font-display: swap;
+            src: url('/__glide_assets__/geist-mono-wght.woff2') format('woff2');
+          }
           :root {
-            /* FIGMA CUSTOM THEME DESIGN TOKENS */
-            --bg-canvas: ${config.editorTheme.bgCanvas}; /* OBSERVED */
-            --bg-panel: ${config.editorTheme.bgPanel}; /* INFERRED */
-            --bg-panel-elevated: ${config.editorTheme.bgPanel}; /* INFERRED */
-            --border-subtle: ${config.editorTheme.borderColor}; /* INFERRED */
-            --text-primary: #ffffff; /* INFERRED */
-            --text-secondary: #b3b3b3; /* INFERRED */
-            --accent: ${config.editorTheme.accentColor}; /* OBSERVED */
+            /* CARBON OBSIDIAN THEME TOKENS */
+            --bg-canvas: ${config.editorTheme.bgCanvas};
+            --bg-panel: ${config.editorTheme.bgPanel};
+            --bg-panel-elevated: #22242B;
+            --border-subtle: ${config.editorTheme.borderColor};
+            --text-primary: #F5F6F8;
+            --text-secondary: #8C909C;
+            --accent: ${config.editorTheme.accentColor};
 
-            /* COMPATIBILITY ALIASES FOR VERIFIED CODEBASE LAYOUTS */
+            /* COMPATIBILITY ALIASES */
             --bg-base: var(--bg-canvas);
             --bg-surface: var(--bg-panel);
             --bg-element: var(--bg-panel-elevated);
             --border-color: var(--border-subtle);
             --accent-color: var(--accent);
             --accent-hover: ${config.editorTheme.accentColor};
-            --danger: #ef4444;
-            --success: #22c55e;
+            --danger: #F87171;
+            --success: #4ADE80;
           }
 
           /* Lucide Icons Styling */
@@ -1808,8 +1826,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           <!-- Left top panel status -->
           <div class="editor-identity" style="display: flex; align-items: center; gap: 8px;">
             <div class="logo" style="margin-right: 4px; display: flex; align-items: center;">
-            <img src="data:image/png;base64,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" alt="Glide" style="width: 24px; height: 21px; image-rendering: pixelated; display: block;">
-          </div>
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 33 29" width="22" height="19" shape-rendering="crispEdges" role="img" aria-label="Glide"><path fill="#050508" d="M6 1h10v1h-10zM5 2h1v1h-1zM16 2h1v1h-1zM4 3h1v1h-1zM3 4h1v1h-1zM3 5h1v1h-1zM8 5h6v1h-6zM18 5h1v1h-1zM3 6h1v1h-1zM8 6h1v1h-1zM13 6h1v1h-1zM18 6h1v1h-1zM20 6h1v1h-1zM3 7h1v1h-1zM8 7h1v1h-1zM13 7h1v1h-1zM18 7h1v1h-1zM20 7h2v1h-2zM3 8h1v1h-1zM8 8h1v1h-1zM13 8h1v1h-1zM18 8h1v1h-1zM20 8h1v1h-1zM22 8h1v1h-1zM3 9h1v1h-1zM8 9h1v1h-1zM13 9h1v1h-1zM18 9h1v1h-1zM20 9h1v1h-1zM23 9h1v1h-1zM3 10h1v1h-1zM8 10h1v1h-1zM13 10h1v1h-1zM18 10h1v1h-1zM20 10h1v1h-1zM24 10h1v1h-1zM3 11h1v1h-1zM8 11h1v1h-1zM13 11h1v1h-1zM18 11h1v1h-1zM20 11h1v1h-1zM25 11h1v1h-1zM3 12h1v1h-1zM8 12h1v1h-1zM13 12h1v1h-1zM18 12h1v1h-1zM20 12h1v1h-1zM26 12h1v1h-1zM3 13h1v1h-1zM8 13h1v1h-1zM13 13h1v1h-1zM18 13h1v1h-1zM20 13h1v1h-1zM27 13h1v1h-1zM3 14h1v1h-1zM8 14h6v1h-6zM18 14h1v1h-1zM20 14h1v1h-1zM28 14h1v1h-1zM3 15h1v1h-1zM18 15h1v1h-1zM20 15h1v1h-1zM29 15h1v1h-1zM4 16h1v1h-1zM18 16h1v1h-1zM20 16h1v1h-1zM30 16h1v1h-1zM5 17h1v1h-1zM18 17h1v1h-1zM20 17h1v1h-1zM31 17h1v1h-1zM6 18h8v1h-8zM18 18h1v1h-1zM20 18h1v1h-1zM27 18h5v1h-5zM4 19h4v1h-4zM13 19h1v1h-1zM18 19h1v1h-1zM20 19h1v1h-1zM27 19h1v1h-1zM3 20h1v1h-1zM8 20h1v1h-1zM13 20h1v1h-1zM18 20h1v1h-1zM20 20h1v1h-1zM23 20h2v1h-2zM28 20h1v1h-1zM3 21h1v1h-1zM8 21h6v1h-6zM18 21h1v1h-1zM20 21h1v1h-1zM22 21h1v1h-1zM24 21h1v1h-1zM28 21h1v1h-1zM3 22h1v1h-1zM18 22h1v1h-1zM20 22h2v1h-2zM25 22h1v1h-1zM29 22h1v1h-1zM4 23h1v1h-1zM17 23h1v1h-1zM25 23h1v1h-1zM29 23h1v1h-1zM5 24h1v1h-1zM16 24h1v1h-1zM26 24h1v1h-1zM28 24h1v1h-1zM6 25h10v1h-10zM26 25h2v1h-2z"/><path fill="#ffffff" d="M6 2h10v1h-10zM5 3h1v1h-1zM16 3h1v1h-1zM20 3h1v1h-1zM4 4h1v1h-1zM17 4h2v1h-2zM20 4h1v1h-1zM22 4h1v1h-1zM22 9h1v1h-1zM23 10h1v1h-1zM24 11h1v1h-1zM25 12h1v1h-1zM26 13h1v1h-1zM27 14h1v1h-1zM28 15h1v1h-1zM29 16h1v1h-1zM27 17h4v1h-4zM26 18h1v1h-1zM26 19h1v1h-1zM27 20h1v1h-1zM27 21h1v1h-1zM28 22h1v1h-1zM28 23h1v1h-1z"/><path fill="#a4a8b6" d="M20 2h1v1h-1zM17 3h1v1h-1zM23 3h1v1h-1z"/><path fill="#f6f7fa" d="M6 3h10v1h-10zM5 4h12v1h-12zM5 5h3v1h-3zM15 5h3v1h-3zM5 6h3v1h-3zM15 6h3v1h-3zM5 7h3v1h-3zM15 7h3v1h-3zM5 8h3v1h-3zM15 8h3v1h-3zM5 9h3v1h-3zM15 9h3v1h-3z"/><path fill="#dadce4" d="M4 5h1v1h-1zM14 5h1v1h-1zM4 6h1v1h-1zM14 6h1v1h-1zM4 7h1v1h-1zM14 7h1v1h-1zM4 8h1v1h-1zM14 8h1v1h-1zM4 9h1v1h-1zM14 9h1v1h-1z"/><path fill="#646876" d="M2 6h1v1h-1zM10 6h1v1h-1zM12 6h1v1h-1zM1 7h1v1h-1zM9 7h1v1h-1zM11 7h1v1h-1zM2 8h1v1h-1zM12 8h1v1h-1zM1 9h1v1h-1zM11 9h1v1h-1zM2 10h1v1h-1zM12 10h1v1h-1zM1 11h1v1h-1zM11 11h1v1h-1zM2 12h1v1h-1zM12 12h1v1h-1zM1 13h1v1h-1zM11 13h1v1h-1zM2 14h1v1h-1zM1 15h1v1h-1zM2 16h1v1h-1zM1 17h1v1h-1zM3 17h1v1h-1zM2 18h1v1h-1zM4 18h1v1h-1zM3 19h1v1h-1zM9 19h1v1h-1zM11 19h1v1h-1zM10 20h1v1h-1zM12 20h1v1h-1zM2 22h1v1h-1zM1 23h1v1h-1zM3 23h1v1h-1zM2 24h1v1h-1zM4 24h1v1h-1zM1 25h1v1h-1zM3 25h1v1h-1zM5 25h1v1h-1zM2 26h1v1h-1zM4 26h1v1h-1zM6 26h1v1h-1zM8 26h1v1h-1zM10 26h1v1h-1zM12 26h1v1h-1zM3 27h1v1h-1zM5 27h1v1h-1zM7 27h1v1h-1zM9 27h1v1h-1zM11 27h1v1h-1z"/><path fill="#16171d" d="M9 6h1v1h-1zM11 6h1v1h-1zM2 7h1v1h-1zM10 7h1v1h-1zM12 7h1v1h-1zM1 8h1v1h-1zM11 8h1v1h-1zM2 9h1v1h-1zM12 9h1v1h-1zM1 10h1v1h-1zM11 10h1v1h-1zM2 11h1v1h-1zM12 11h1v1h-1zM1 12h1v1h-1zM11 12h1v1h-1zM2 13h1v1h-1zM12 13h1v1h-1zM1 14h1v1h-1zM2 15h1v1h-1zM1 16h1v1h-1zM3 16h1v1h-1zM2 17h1v1h-1zM4 17h1v1h-1zM1 18h1v1h-1zM3 18h1v1h-1zM5 18h1v1h-1zM2 19h1v1h-1zM8 19h1v1h-1zM10 19h1v1h-1zM12 19h1v1h-1zM9 20h1v1h-1zM11 20h1v1h-1zM2 23h1v1h-1zM1 24h1v1h-1zM3 24h1v1h-1zM2 25h1v1h-1zM4 25h1v1h-1zM3 26h1v1h-1zM5 26h1v1h-1zM7 26h1v1h-1zM9 26h1v1h-1zM11 26h1v1h-1zM13 26h1v1h-1zM4 27h1v1h-1zM6 27h1v1h-1zM8 27h1v1h-1zM10 27h1v1h-1zM12 27h1v1h-1z"/><path fill="#92949c" d="M21 8h1v1h-1zM21 9h1v1h-1zM21 10h1v1h-1zM21 11h1v1h-1zM21 12h1v1h-1zM21 13h1v1h-1zM21 14h1v1h-1zM21 15h1v1h-1zM21 16h1v1h-1zM21 17h1v1h-1zM21 18h1v1h-1zM21 19h1v1h-1zM23 19h2v1h-2zM21 20h2v1h-2zM25 20h1v1h-1zM21 21h1v1h-1zM25 21h1v1h-1zM26 22h1v1h-1zM26 23h1v1h-1zM27 24h1v1h-1z"/><path fill="#7e828e" d="M4 10h1v1h-1zM14 10h1v1h-1zM4 11h1v1h-1zM14 11h1v1h-1zM4 12h1v1h-1zM14 12h1v1h-1zM4 13h1v1h-1zM14 13h1v1h-1zM4 14h1v1h-1zM14 14h1v1h-1zM4 15h1v1h-1zM5 16h1v1h-1zM6 17h8v1h-8zM14 18h1v1h-1zM14 19h1v1h-1zM4 20h1v1h-1zM14 20h1v1h-1zM4 21h1v1h-1zM14 21h1v1h-1zM4 22h1v1h-1zM17 22h1v1h-1zM5 23h1v1h-1zM16 23h1v1h-1zM6 24h10v1h-10z"/><path fill="#a8acb8" d="M5 10h2v1h-2zM15 10h2v1h-2zM5 11h2v1h-2zM15 11h2v1h-2zM5 12h2v1h-2zM15 12h2v1h-2zM5 13h2v1h-2zM15 13h2v1h-2zM5 14h2v1h-2zM15 14h2v1h-2zM5 15h12v1h-12zM6 16h11v1h-11zM14 17h3v1h-3zM15 18h2v1h-2zM15 19h2v1h-2zM5 20h2v1h-2zM15 20h2v1h-2zM5 21h2v1h-2zM15 21h2v1h-2zM5 22h12v1h-12zM6 23h10v1h-10z"/><path fill="#c4c8d2" d="M7 10h1v1h-1zM17 10h1v1h-1zM7 11h1v1h-1zM17 11h1v1h-1zM7 12h1v1h-1zM17 12h1v1h-1zM7 13h1v1h-1zM17 13h1v1h-1zM7 14h1v1h-1zM17 14h1v1h-1zM17 15h1v1h-1zM17 16h1v1h-1zM17 17h1v1h-1zM17 18h1v1h-1zM17 19h1v1h-1zM7 20h1v1h-1zM17 20h1v1h-1zM7 21h1v1h-1zM17 21h1v1h-1z"/><path fill="#dcdee4" d="M22 10h1v1h-1zM22 11h2v1h-2zM22 12h3v1h-3zM22 13h4v1h-4zM22 14h5v1h-5zM22 15h6v1h-6zM22 16h7v1h-7zM22 17h5v1h-5zM22 18h4v1h-4zM22 19h1v1h-1zM25 19h1v1h-1zM26 20h1v1h-1zM26 21h1v1h-1zM27 22h1v1h-1zM27 23h1v1h-1z"/></svg>
+              <span class="logo-wordmark">glide</span>
+            </div>
             <button id="toggle-left-sidebar" class="header-sidebar-btn active" title="Toggle Layers Panel ( [ )">
               <i data-lucide="panel-left" id="icon-toggle-left" style="width: 16px; height: 16px;"></i>
             </button>
@@ -2943,9 +2962,119 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
         <div class="status-bar">
           <div class="status-dot" id="ws-dot"></div>
           <span id="ws-status">Connecting…</span>
+          <span class="status-sep" aria-hidden="true"></span>
+          <button type="button" class="status-action-btn" id="btn-changelog" title="View Release Changelog">
+            <i data-px="spark" data-size="12"></i>
+            <span>Changelog</span>
+            <span class="px-mono status-version" id="changelog-btn-version"></span>
+            <span class="px-dot px-dot--select" id="changelog-unread-dot" aria-hidden="true"></span>
+          </button>
+          <span class="status-sep" aria-hidden="true"></span>
+          <button type="button" class="status-action-btn status-update-btn" id="btn-update" title="Check for @srivarsank/glide npm updates">
+            <span class="status-update-ico" id="update-btn-ico"><i data-px="update" data-size="12"></i></span>
+            <span id="update-btn-label">Check updates</span>
+            <span class="px-dot px-dot--pass" id="update-avail-dot" hidden aria-hidden="true"></span>
+          </button>
           <span style="margin-left:auto;" id="cursor-pos"></span>
           <span id="shortcut-hint" style="color:var(--text-secondary)">V=Select H=Hand F=Frame R=Rect O=Ellipse T=Text C=Comment E=Reactions</span>
         </div>
+
+        <!-- Release Changelog Dialog -->
+        <dialog class="changelog-dialog" id="changelog-dialog" aria-labelledby="changelog-heading">
+          <div class="changelog-head">
+            <div class="changelog-head-title">
+              <i data-px="spark" data-size="16" data-px-class="is-color"></i>
+              <h2 id="changelog-heading">Release Changelog</h2>
+              <span class="badge-chip badge-chip--pass" id="changelog-latest-pill">Latest</span>
+            </div>
+            <button type="button" class="icon-square-btn" id="btn-close-changelog" aria-label="Close Changelog">
+              <i data-px="close" data-size="14"></i>
+            </button>
+          </div>
+          <div class="changelog-toolbar">
+            <div class="segmented" id="changelog-filters" role="group" aria-label="Filter Changelog Entries">
+              <button type="button" class="seg-btn is-active" data-cl-filter="all">All</button>
+              <button type="button" class="seg-btn" data-cl-filter="Added">Added</button>
+              <button type="button" class="seg-btn" data-cl-filter="Fixed">Fixed</button>
+              <button type="button" class="seg-btn" data-cl-filter="Breaking">Breaking</button>
+            </div>
+            <span class="cl-date">SemVer · Keep a Changelog</span>
+          </div>
+          <div class="changelog-body" id="changelog-body"></div>
+          <div class="changelog-foot">
+            <span class="px-mono">@srivarsank/glide · Apache-2.0</span>
+            <span class="cl-date">Esc to close</span>
+          </div>
+        </dialog>
+
+        <!-- Package Update Dialog -->
+        <dialog class="update-dialog" id="update-dialog" aria-labelledby="update-heading">
+          <div class="update-head">
+            <div class="update-head-title">
+              <i data-px="update" data-size="16" data-px-class="is-color"></i>
+              <h2 id="update-heading">Update Glide</h2>
+              <span class="badge-chip badge-chip--pass" id="update-version-pill">Checking…</span>
+            </div>
+            <button type="button" class="icon-square-btn" id="btn-close-update" aria-label="Close Update Dialog">
+              <i data-px="close" data-size="14"></i>
+            </button>
+          </div>
+          <div class="update-body">
+            <div class="update-meta-grid">
+              <div class="update-meta-cell">
+                <span class="px-stamp" style="color:var(--ink-muted)">Package</span>
+                <span class="px-mono">@srivarsank/glide</span>
+              </div>
+              <div class="update-meta-cell">
+                <span class="px-stamp" style="color:var(--ink-muted)">Installed</span>
+                <span class="px-mono" id="upd-cur-ver">…</span>
+              </div>
+              <div class="update-meta-cell">
+                <span class="px-stamp" style="color:var(--ink-muted)">npm Latest</span>
+                <span class="px-mono" id="upd-lat-ver" style="color:var(--sig-pass)">…</span>
+              </div>
+            </div>
+            <div class="update-path" id="update-version-path" aria-label="Sequential upgrade path"></div>
+            <div class="update-cmd-box">
+              <span class="px-stamp" style="color:var(--ink-muted)">CLI</span>
+              <code id="upd-cli-cmd">npm install -D @srivarsank/glide@latest</code>
+            </div>
+            <div class="update-missed-head">
+              <span class="px-stamp" id="update-missed-heading" style="color:var(--ink-muted)">Pending updates</span>
+              <span class="px-mono" id="update-missed-range" style="color:var(--sig-pass);font-size:11px"></span>
+            </div>
+            <div class="update-releases-list" id="update-releases-list"></div>
+            <div class="update-log" id="update-log" hidden></div>
+          </div>
+          <div class="update-foot">
+            <button type="button" class="btn-chrome-sm" id="btn-recheck-update" style="flex:none">Check again</button>
+            <div style="display:flex;gap:6px">
+              <button type="button" class="btn-chrome-sm" id="btn-cancel-update" style="flex:none">Cancel</button>
+              <button type="button" class="btn-chrome-sm btn-chrome-sm--primary" id="btn-run-update" style="flex:none">Update to latest</button>
+            </div>
+          </div>
+        </dialog>
+
+        <aside class="update-prompt" id="update-prompt" aria-label="npm package update available" hidden>
+          <div class="update-prompt-head">
+            <div class="update-prompt-title-wrap">
+              <i data-px="update" data-size="14" data-px-class="is-color"></i>
+              <span class="update-prompt-title">npm latest available</span>
+              <span class="badge-chip badge-chip--pass" id="prompt-missed-pill">Update</span>
+            </div>
+            <button type="button" class="icon-square-btn" id="btn-dismiss-prompt" aria-label="Dismiss update prompt">
+              <i data-px="close" data-size="12"></i>
+            </button>
+          </div>
+          <div class="update-prompt-body">
+            <div class="update-prompt-ver" id="prompt-ver-line">@srivarsank/glide</div>
+            <ul class="update-prompt-list" id="prompt-changes-preview"></ul>
+          </div>
+          <div class="update-prompt-foot">
+            <button type="button" class="btn-chrome-sm" id="btn-prompt-later" style="flex:none">Later</button>
+            <button type="button" class="btn-chrome-sm btn-chrome-sm--primary" id="btn-prompt-open" style="flex:none">Update to latest</button>
+          </div>
+        </aside>
 
         <!-- ── Custom Colour Picker Popup (replaces native OS dialog) ─────────── -->
         <div id="glide-color-popup" style="display:none;position:fixed;z-index:99999;background:#18182b;border:1px solid rgba(255,255,255,0.13);border-radius:10px;padding:12px;box-shadow:0 8px 32px rgba(0,0,0,0.7);width:220px;box-sizing:border-box;">
@@ -2966,6 +3095,13 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // ═══════════════════════════════════════════════════════════════
           // STATE
           // ═══════════════════════════════════════════════════════════════
+          const pixelIcons = (${createPixelIcons.toString()})();
+          function hydrateIcons(root) {
+            pixelIcons.hydrate(root);
+            if (typeof lucide !== 'undefined' && lucide && typeof lucide.createIcons === 'function') {
+              try { lucide.createIcons(); } catch (e) {}
+            }
+          }
           let socket = null;
           let sourceTransport = null;
           const selectionFeedback = (${createSelectionFeedback.toString()})(
@@ -3089,7 +3225,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const icon = document.getElementById('icon-toggle-left');
               if (icon) {
                 icon.setAttribute('data-lucide', 'panel-left');
-                if (window.lucide) window.lucide.createIcons();
+                hydrateIcons(btnLeft || undefined);
               }
             }
 
@@ -3100,7 +3236,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const icon = document.getElementById('icon-toggle-right');
               if (icon) {
                 icon.setAttribute('data-lucide', 'panel-right');
-                if (window.lucide) window.lucide.createIcons();
+                hydrateIcons(btnRight || undefined);
               }
             }
 
@@ -7623,21 +7759,21 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // ═══════════════════════════════════════════════════════════════
           // LAYERS TREE RENDERING
           // ═══════════════════════════════════════════════════════════════
-          /* ── Layer icon SVGs — Figma-style monochrome ── */
+          /* ── Layer icon SVGs — 8-bit Crisp Pixel Suite ── */
           const LAYER_ICONS = {
-            frame:    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="9" y1="3" x2="9" y2="21"></line><line x1="15" y1="3" x2="15" y2="21"></line><line x1="3" y1="9" x2="21" y2="9"></line><line x1="3" y1="15" x2="21" y2="15"></line></svg>',
-            text:     '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7"></polyline><line x1="9" y1="20" x2="15" y2="20"></line><line x1="12" y1="4" x2="12" y2="20"></line></svg>',
-            button:   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="3"></rect><path d="M12 12h.01"></path></svg>',
-            image:    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path></svg>',
-            list:     '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>',
-            input:    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2" ry="2"></rect><line x1="7" y1="12" x2="17" y2="12"></line></svg>',
-            nav:      '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="9" y1="21" x2="9" y2="9"></line></svg>',
-            section:  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="3" y1="12" x2="21" y2="12"></line></svg>',
-            svg:      '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"></path></svg>',
-            link:     '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>',
-            component:'<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 2 12l10 10 10-10z"></path></svg>',
-            div:      '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 3"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect></svg>',
-            group:    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="9" width="16" height="11" rx="2"></rect><path d="M4 14h16M14 5l-2-2H4a2 2 0 0 0-2 2v4"></path></svg>',
+            frame:     pixelIcons.render('frame', 12),
+            text:      pixelIcons.render('type', 12),
+            button:    pixelIcons.render('button', 12),
+            image:     pixelIcons.render('image', 12),
+            list:      pixelIcons.render('list', 12),
+            input:     pixelIcons.render('input', 12),
+            nav:       pixelIcons.render('nav', 12),
+            section:   pixelIcons.render('section', 12),
+            svg:       pixelIcons.render('triangle', 12),
+            link:      pixelIcons.render('link', 12),
+            component: pixelIcons.render('component', 12),
+            div:       pixelIcons.render('square', 12),
+            group:     pixelIcons.render('layers', 12),
           };
 
           function getLayerIconSVG(name) {
@@ -7861,7 +7997,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             });
 
             let totalCount = 0;
-            function renderNode(node, depth, group) {
+            function renderNode(node, depth, group, ancestorLastFlags = [], isLastSibling = true) {
               if (filterVal && !hasMatchingDescendant(node, filterVal)) {
                 return;
               }
@@ -7906,7 +8042,16 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               }
 
               const hasChildren = node.children && node.children.length > 0;
-              item.style.paddingLeft = (6 + depth * 12) + 'px';
+              item.style.paddingLeft = '6px';
+              let guidesHTML = '';
+              if (depth > 1) {
+                let slots = '';
+                for (let gi = 0; gi < ancestorLastFlags.length; gi++) {
+                  slots += ancestorLastFlags[gi] ? '<span class="lg-slot"></span>' : '<span class="lg-slot lg-v"></span>';
+                }
+                slots += '<span class="lg-slot ' + (isLastSibling ? 'lg-last' : 'lg-branch') + '"></span>';
+                guidesHTML = '<span class="layer-guides" aria-hidden="true">' + slots + '</span>';
+              }
 
               const iconSVG = getLayerIconSVG(node.name);
 
@@ -7952,10 +8097,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
               const isExpanded = expandedNodeIds.has(expandKey);
               const caretSVG = hasChildren
-                ? '<span class="layer-caret">' +
-                    '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="transform:' + (isExpanded ? 'rotate(90deg)' : 'none') + ';transition:transform 0.15s ease"><polyline points="9 18 15 12 9 6"></polyline></svg>' +
-                  '</span>'
-                : '<span class="layer-caret" style="visibility:hidden"><svg width="9" height="9" viewBox="0 0 24 24"></svg></span>';
+                ? '<span class="layer-caret">' + pixelIcons.render(isExpanded ? 'chevron-down' : 'chevron-right', 10) + '</span>'
+                : '<span class="layer-caret" style="visibility:hidden">' + pixelIcons.render('chevron-right', 10) + '</span>';
 
               // Eye icon SVG
               const eyeSVG = isHidden
@@ -7967,14 +8110,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 ? '<i data-lucide="lock" style="width: 12px; height: 12px;"></i>'
                 : '<i data-lucide="unlock" style="width: 12px; height: 12px;"></i>';
 
-              // Edit icon SVG (pencil)
-              const editSVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
-              const jumpSVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>';
+              const editSVG = pixelIcons.render('edit', 11);
+              const jumpSVG = pixelIcons.render('arrow-up-right', 11);
               const jumpActionHTML = isComponent
                 ? '<button class="layer-action-btn jump-btn" data-component-name="' + escapeHtml(node.name) + '" title="Jump to <' + escapeHtml(node.name) + '> definition">' + jumpSVG + '</button>'
                 : '';
 
               item.innerHTML =
+                guidesHTML +
                 caretSVG +
                 '<span class="layer-icon-svg">' + iconSVG + '</span>' +
                 '<span class="layer-label">' +
@@ -8227,7 +8370,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
               if (hasChildren && expandedNodeIds.has(expandKey)) {
                 // Natural DOM order (top-to-bottom) for easy web-page hierarchy
-                node.children.forEach(child => renderNode(child, depth + 1, group));
+                const nextAncestorFlags = depth === 1 ? [] : ancestorLastFlags.concat([isLastSibling]);
+                node.children.forEach((child, idx, arr) => renderNode(child, depth + 1, group, nextAncestorFlags, idx === arr.length - 1));
               }
             }
 
@@ -8290,7 +8434,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               list.appendChild(header);
 
               if (groupExpanded && group.nodes && group.nodes.length > 0) {
-                group.nodes.forEach(node => renderNode(node, 1, group));
+                group.nodes.forEach((node, idx, arr) => renderNode(node, 1, group, [], idx === arr.length - 1));
               }
             });
 
@@ -8315,9 +8459,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 roots: Array.from(componentRootSources)
               }, '*');
             }
-            if (window.lucide) {
-              window.lucide.createIcons();
-            }
+            hydrateIcons(list);
           }
 
           // ═══════════════════════════════════════════════════════════════
@@ -8829,7 +8971,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (iconVisibility) {
               const isHidden = styles.display === 'none';
               iconVisibility.setAttribute('data-lucide', isHidden ? 'eye-off' : 'eye');
-              if (typeof lucide !== 'undefined') lucide.createIcons();
+              hydrateIcons(iconVisibility.parentElement || undefined);
             }
 
             const shapeSec = document.getElementById('section-shape');
@@ -12079,7 +12221,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               const icon = document.getElementById('icon-visibility');
               if (icon) {
                 icon.setAttribute('data-lucide', isHidden ? 'eye' : 'eye-off');
-                if (typeof lucide !== 'undefined') lucide.createIcons();
+                hydrateIcons(icon.parentElement || undefined);
               }
               // Showing removes the hiding, so the element keeps its own display (a flex frame stays flex).
               sendStylePropsChange(selectedElement.source, { display: isHidden ? '' : 'none' });
@@ -12248,7 +12390,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             });
 
             menu.appendChild(customRow);
-            if (typeof lucide !== 'undefined') lucide.createIcons();
+            hydrateIcons(menu);
           }
 
           function selectPreset(item) {
@@ -12372,7 +12514,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   fw.style.backgroundColor = 'transparent';
                   btnTogglePageVisibility.innerHTML = '<i data-lucide="eye-off" style="width: 14px; height: 14px;"></i>';
                 }
-                if (typeof lucide !== 'undefined') lucide.createIcons();
+                hydrateIcons(btnTogglePageVisibility);
               }
             });
           }
@@ -12520,61 +12662,15 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // the canvas area, and the top of the page would be out of view.
           fitToScreen();
 
-          // Initialize Lucide icons on page load with zero-dependency SVG fallback
-          (function initIcons() {
-            if (typeof lucide !== 'undefined' && lucide && typeof lucide.createIcons === 'function') {
-              try { lucide.createIcons(); return; } catch(e) {}
-            }
-            const icons = {
-              'panel-left': '<path d="M4 4h16v16H4zM9 4v16"/>',
-              'panel-right': '<path d="M4 4h16v16H4zM15 4v16"/>',
-              'clock': '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
-              'magnet': '<path d="m6 15-3-3 3-3"/><path d="M21 12H3"/>',
-              'hash': '<path d="M4 9h16M4 15h16M10 3v18M14 3v18"/>',
-              'grid': '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
-              'eye': '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
-              'git-branch': '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
-              'chevron-down': '<path d="m6 9 6 6 6-6"/>',
-              'search': '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
-              'layers': '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
-              'trash-2': '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
-              'check': '<path d="M20 6 9 17l-5-5"/>',
-              'plus': '<path d="M5 12h14M12 5v14"/>',
-              'file': '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
-              'check-circle': '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
-              'mouse-pointer-2': '<path d="m4 4 7.07 17 2.51-7.39L21 11.07z"/>',
-              'hand': '<path d="M18 11V6a2 2 0 0 0-4 0v5"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v9"/><path d="M18 8a2 2 0 0 1 4 0v7a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>',
-              'frame': '<line x1="22" x2="2" y1="6" y2="6"/><line x1="22" x2="2" y1="18" y2="18"/><line x1="6" x2="6" y1="2" y2="22"/><line x1="18" x2="18" y1="2" y2="22"/>',
-              'square': '<rect width="18" height="18" x="3" y="3" rx="2"/>',
-              'type': '<polyline points="4 7 4 4 20 4 20 7"/><line x1="9" x2="15" y1="20" y2="20"/><line x1="12" x2="12" y1="4" y2="20"/>',
-              'circle': '<circle cx="12" cy="12" r="10"/>',
-              'message-square': '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
-              'pipette': '<path d="m2 22 1-1h3l9-9"/><path d="M19 11l-4-4"/><path d="m15 3 6 6-2 2-6-6z"/>',
-              'zap': '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
-              'flip-horizontal': '<path d="M8 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3"/><path d="M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3"/><path d="M12 20v2"/><path d="M12 14v2"/><path d="M12 8v2"/><path d="M12 2v2"/>',
-              'flip-vertical': '<path d="M21 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v3"/><path d="M21 16v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/><path d="M4 12H2"/><path d="M10 12H8"/><path d="M16 12h-2"/><path d="M22 12h-2"/>',
-              'link': '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'
-            };
-            document.querySelectorAll('i[data-lucide]').forEach(function(el) {
-              const name = el.getAttribute('data-lucide');
-              const pathStr = icons[name];
-              if (pathStr) {
-                const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-                svg.setAttribute('viewBox', '0 0 24 24');
-                svg.setAttribute('fill', 'none');
-                svg.setAttribute('stroke', 'currentColor');
-                svg.setAttribute('stroke-width', '1.75');
-                svg.setAttribute('stroke-linecap', 'round');
-                svg.setAttribute('stroke-linejoin', 'round');
-                svg.setAttribute('class', 'lucide lucide-' + name);
-                const w = el.style.width || '14px';
-                const h = el.style.height || '14px';
-                svg.style.width = w; svg.style.height = h;
-                svg.innerHTML = pathStr;
-                if (el.parentNode) el.parentNode.replaceChild(svg, el);
-              }
-            });
-          })();
+          // Initialize 8-bit pixel icon suite & footer changelog/npm updater
+          hydrateIcons();
+          const updateUI = (${createUpdateUI.toString()})({
+            token: glideSessionToken,
+            escapeHtml: escapeHtml,
+            showToast: showToast,
+            pixelIcons: pixelIcons
+          });
+          updateUI.init();
         </script>
       </body>
     </html>
