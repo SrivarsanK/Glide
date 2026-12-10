@@ -14,6 +14,8 @@
   &nbsp;·&nbsp;
   <a href="docs/README.md"><b>Docs</b></a>
   &nbsp;·&nbsp;
+  <a href="#311--2026-12-10"><b>v3.1.1</b></a>
+  &nbsp;·&nbsp;
   <a href="#310--2026-12-07"><b>v3.1.0</b></a>
   &nbsp;·&nbsp;
   <a href="#300--2026-11-28"><b>v3.0.0</b></a>
@@ -30,6 +32,28 @@
 All notable changes to **Glide** (`@srivarsank/glide`) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [3.1.1] — 2026-12-10
+
+### Added
+- **Hybrid Studio UI & Carbon Obsidian workbench**: Replaced the two-row header with a compact 40px Hybrid Studio topbar (file/branch, port, route, and canvas guides popovers, viewport controls, writeback mode pill, zoom controls, and Dark/Light switcher), a 42px 8-bit icon rail (Layers, Pages, Assets, History, and MCP Agent Hub), a dedicated `Tokens` tab, artboard chrome header bar, and a collapsible live `WATCH` AST diff drawer with undo.
+- **84 pixel-stepped 24×24 SVG icons**: Redesigned all 84 editor toolbar, rail, and inspector icons as crisp 24×24 pixel-stepped vector SVGs with geometry validation tests.
+- **55 Figma frame viewport presets**: Surfaced all 8 standard Figma device categories (55 resolution presets) directly in the topbar viewport picker with search filtering, portrait/landscape orientation swap, and custom `W × H` inputs.
+- **Bundled SIL OFL brandkit fonts**: Bundled self-hosted `Geist`, `Geist Mono`, `Pixelify Sans`, and `Silkscreen` fonts for the editor UI along with Carbon Obsidian dark defaults and a monochrome logo and favicon.
+- **Footer Changelog & multi-release npm Updater**: Added an in-editor footer Changelog viewer and multi-release npm update checker/installer that collects missed releases chronologically from npm and `CHANGELOG.md`.
+- **Vite Plugin Registry & community links**: Added the `"vite-plugin"` keyword in `package.json` for Vite Plugin Registry indexing, `.github/FUNDING.yml`, and README links to GitHub Discussions, good first issues, and creator contact.
+
+### Fixed
+- **Frame tool, selection & studio shell**: Fixed design-mode wireframe guides on empty transparent frames, Frame tool margin fallback, one-shot `selectOnRender` auto-select after insert, toolbar click handling, Frame X/Y inputs, plain `−`/`+` zoom symbols, preserving the target rail panel when closing History or Assets, hiding the update log when `[hidden]` is set, and Breakpoints button styling.
+- **Static freeze, bridge & CSP hardening**: Paused static-mode intervals while bounding timer causality and preserving exit animations; served the external bridge script with CSP nonces and scoped proxy HTML rewrites.
+- **AST writer, Tailwind & theme tokens**: Unified the TSX parser dialect in core; hardened `SplicePrinter` for attribute removals, retags, and child edits; resolved Tailwind shorthand/longhand class cascade collisions; supported multi-hyphen theme tokens, nested `var()` fallbacks, dark selectors, and HSL alpha safety; parsed static Tailwind v3 configs via AST and isolated dynamic configs in a subprocess.
+- **Adapters, stamping & component resolution**: Hardened JSX stamping skip list, parser dialect, and offset splicing; scanned Astro frontmatter fences, JS expressions, and TS generics with a JS-aware tokenizer; scanned Svelte mustache expressions inside quoted attributes; validated template hashes, forwarded color tokens, and hardened closing tags and ID checks; followed barrel re-exports, read `tsconfig` paths, and returned 1-based columns in the component resolver.
+- **Server, history & source maps**: Serialized theme edits, remapped aliased queues, and deferred pointer-gesture style flushes; ordered stylesheets via the entry graph, verified side-effect digests, and hardened history drift; composed and emitted `selectionRemaps` on history undo, redo, and jump; matched relative and absolute source aliases in the workspace canvas; parsed `ForwardRef`, `Memo`, Firefox, and Safari stack frames in the source-map resolver.
+
+### Documentation
+- **Hybrid Studio docs, screenshots & bundled skills**: Refreshed README, `INSTALL.md`, `CONTRIBUTING.md`, `AGENTS.md`, repository docs, Hybrid Studio screenshots and stories, and bundled `skills/` (`glide`, `glide-component-segregator`, `glide-setup`) to match current behavior, APIs, and schemas.
+
+---
 
 ## [3.1.0] — 2026-12-07
 
