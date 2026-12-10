@@ -17,6 +17,7 @@
     "svelte",
     "astro",
     "vite",
+    "vite-plugin",
     "ast",
     "wysiwyg",
     "design-mode",
