@@ -37,6 +37,8 @@
   &nbsp;·&nbsp;
   <a href="#mcp-server"><b>MCP &amp; Skills</b></a>
   &nbsp;·&nbsp;
+  <a href="https://github.com/SrivarsanK/Glide/discussions"><b>Discussions</b></a>
+  &nbsp;·&nbsp;
   <a href="CONTRIBUTING.md"><b>Contributing</b></a>
 </p>
 
@@ -531,6 +533,10 @@ glide-components.json
 
 Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for checkout setup, the package dependency graph, verification checks, and PR rules.
 
+- **[GitHub Discussions](https://github.com/SrivarsanK/Glide/discussions).** Post before/after edits in *Show what you edited*, or upvote and propose integrations in *Request a framework/feature*.
+- **[Good first issues](https://github.com/SrivarsanK/Glide/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).** Self-contained starter guides, MCP recipes, and docs tasks scoped outside the core AST writer.
+- **[Creator setup, support &amp; sponsorship](https://www.glidesrc.com/contact).** Reach the maintainer directly for hands-on setup, team support, or sponsoring Glide.
+
 | Document | Covers |
 | --- | --- |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Checkout setup, workspace package map, verification commands, PR checklist, and releases |
@@ -577,6 +583,8 @@ Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for che
   <a href="https://www.npmjs.com/package/@srivarsank/glide"><img src=".github/assets/brand/tiles/npm.svg" width="14" height="14" alt="npm"></a>&nbsp;<a href="https://www.npmjs.com/package/@srivarsank/glide"><b>@srivarsank/glide</b></a>
   &nbsp;&nbsp;·&nbsp;&nbsp;
   <a href="https://github.com/SrivarsanK/Glide"><img src=".github/assets/brand/tiles/github.svg" width="14" height="14" alt="GitHub"></a>&nbsp;<a href="https://github.com/SrivarsanK/Glide"><b>GitHub</b></a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="https://github.com/SrivarsanK/Glide/discussions"><img src=".github/assets/brand/tiles/github.svg" width="14" height="14" alt="GitHub Discussions"></a>&nbsp;<a href="https://github.com/SrivarsanK/Glide/discussions"><b>Discussions</b></a>
   &nbsp;&nbsp;·&nbsp;&nbsp;
   <a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><img src=".github/assets/brand/tiles/youtube.svg" width="14" height="14" alt="YouTube"></a>&nbsp;<a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><b>Demo</b></a>
 </p>
