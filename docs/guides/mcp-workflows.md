@@ -88,15 +88,19 @@ Choose **Select** (the arrow, or press **V**) and click one button. Check the bl
 
 *Look at Code on the right. This example highlights a heading in Hero.tsx. For the button exercise, make sure your selection points to a button.*
 
-> Call `get_selection`. Stop unless exactly one button is selected. Read it with `get_source`. If its bottom padding is 8px, use `update_styles` with the current digest to change only `paddingBottom` to `12px`. Call `capture_screenshot` on the updated button and show me the result.
+Note the bottom value in **Design → Spacing → Padding**. An increase of 4px takes 8px to 12px, or 10px to 14px.
 
-Open **AST DIFF** on the bottom toolbar if the drawer is closed. Look for `12px` on the added line and `8px` on the removed line. The top padding should be unchanged.
+> Call `get_selection`. Stop unless exactly one button is selected. Read it with `get_source` and check its computed padding with `inspect_element`. If the bottom value is unclear, stop without editing. Otherwise use `update_styles` with the current digest to increase only `paddingBottom` by 4px. Call `capture_screenshot` on the updated button and show me the result with the old and new values.
+
+**If nothing changed, skip Undo.** It could revert an earlier edit.
+
+If the edit succeeded, open **AST DIFF** on the bottom toolbar. In the inline example, `8px` becomes `12px`. With the default Tailwind scale, you might see `pb-2` become `pb-3`. Check that the top padding stayed the same.
 
 [![The bottom toolbar includes the Comment bubble and AST DIFF. The WATCH AST drawer has Undo beside Copy.](../../.github/assets/docs/story-04-stage-ship.png)](../../.github/assets/docs/story-04-stage-ship.png)
 
 *Find AST DIFF on the enlarged toolbar and Undo beside Copy in the drawer. The screenshot shows a different edit. You can leave your current write mode unchanged.*
 
-While this is still the latest change, click **Undo** in the drawer. Reselect the button and open **Design → Spacing → Padding**. Check that the bottom value is back to **8** and the source matches the original.
+Only click **Undo** in the drawer if the button edit is still the latest change. Reselect the button and check that the bottom padding and source match their original values.
 
 ### 2. Finish a pinned request
 
@@ -110,11 +114,13 @@ Open the green check mark on the pin to read the agent’s note. Call `get_reque
 
 ### 3. Find and refactor a JSX component
 
-Use the [component locator skill](../../skills/glide-component-segregator/SKILL.md) with `glide-components.json` to locate the component and its root. Both `insert_markup` and `extract_component` are JSX-only. Keep each structural edit separate.
+Use the [component locator skill](../../skills/glide-component-segregator/SKILL.md) with `glide-components.json` to find a JSX component whose root accepts children. Both `insert_markup` and `extract_component` are JSX-only.
 
-> Find Pricing in `glide-components.json`. Confirm its section with `get_tree` and `get_source`. Use `insert_markup` to add a static “New arrival” badge. Read the updated tree and source. If the badge is self-contained, use `extract_component` to move it into PricingBadge. Wait for the preview to refresh, then call `get_tree` again and use the section's current source reference with `capture_screenshot`.
+Replace `Pricing`, `section` and `PricingBadge` in the prompt with your component, its root tag and an unused component name. For example, a `ProductCard` rooted at `article` could use `ProductCardBadge`.
 
-Extraction can move the section to a new line. If you get `INVALID_TARGET`, check the refreshed tree and the live page before retrying the screenshot.
+> Find Pricing in `glide-components.json`. Confirm its section root with `get_tree` and `get_source`. If they disagree, stop. Use `insert_markup` to add a static “New arrival” badge. Read the updated tree and source. If the badge is self-contained, use `extract_component` to move it into PricingBadge. Wait for the preview to refresh, then call `get_tree` again and use the root’s current source reference with `capture_screenshot`.
+
+Extraction can move the root to a new line. If you get `INVALID_TARGET`, check the refreshed tree and the live page before retrying the screenshot.
 
 ## When the tools appear but a call fails
 
