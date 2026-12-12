@@ -170,6 +170,8 @@ Keep `glideSourceStamping()` in your Vite config so elements stay stamped. Pass 
 
 ## AI Agent Skills & MCP Server
 
+[Connect a coding agent and try three MCP workflows](guides/mcp-workflows.md) with Claude Code, Cursor, Codex CLI or Windsurf.
+
 <p align="center">
   <img src="../.github/assets/docs/mcp-agents.svg" alt="Glide MCP server and agent skills connecting coding agents to Glide's 18-tool local server and shared undo stack." width="100%">
 </p>
