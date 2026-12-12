@@ -126,7 +126,8 @@ Open the editor URL printed in your terminal (`http://127.0.0.1:7777/`).
 
 1. Click the **Get Started** `<button>` on the canvas.
 2. In the **Design** inspector tab, change a Tailwind spacing or radius value — for example, increase horizontal padding from `px-5` to `px-8` or change `rounded-lg` to `rounded-full`.
-3. Press **`D`** (or click **`WATCH AST`**) to open the diff drawer and inspect the exact atomic AST diff written to `app/page.tsx`:
+3. Click **Apply Changes** in the staged edits bar to write the buffered edit to `app/page.tsx` (a fresh editor defaults to **Staged** mode; you can also switch the topbar writeback toggle to **Instant** before editing to write directly on each change).
+4. Inspect the **`WATCH AST`** diff drawer at the bottom of the canvas (it starts open; click **`AST DIFF`** or press **`D`** to toggle it) to see the exact atomic JSX diff written to `app/page.tsx`:
 
 ```diff
 -          className="mt-6 rounded-lg bg-brand px-5 py-2.5 text-sm font-medium text-white"
