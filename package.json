@@ -1,10 +1,10 @@
 {
   "name": "@srivarsank/glide",
   "version": "3.1.1",
-  "description": "Glide — Code-native visual design tool. Edit your React/Vue/Svelte/Astro app visually and write back to source.",
+  "description": "Open-source local visual editor for Vite (React, Vue, Svelte, Astro, HTML) & Next.js. Edit live UI & Tailwind CSS visually, write splice-only AST diffs to source, with an 18-tool MCP server for Claude Code & Cursor.",
   "license": "Apache-2.0",
   "author": "Srivarsan Kannan <srivarsankannan@gmail.com> (https://github.com/SrivarsanK)",
-  "homepage": "https://github.com/SrivarsanK/Glide#readme",
+  "homepage": "https://www.glidesrc.com",
   "bugs": {
     "url": "https://github.com/SrivarsanK/Glide/issues"
   },
@@ -21,7 +21,13 @@
     "ast",
     "wysiwyg",
     "design-mode",
-    "devtools"
+    "devtools",
+    "nextjs",
+    "tailwindcss",
+    "mcp",
+    "mcp-server",
+    "claude-code",
+    "cursor"
   ],
   "workspaces": [
     "packages/*",
