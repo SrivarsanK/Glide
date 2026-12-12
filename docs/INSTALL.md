@@ -153,6 +153,8 @@ npx @srivarsank/glide 3000
 
 In development, Glide resolves elements through React's owner stack and your dev server's source maps. Component call sites (such as `<Card>`) stay read-only; edit the element in the component's own file. Production builds are not editable by Glide (both owner stacks and `glideSourceStamping()` are dev-only), and Vue, Svelte, and Astro still require `glideSourceStamping()` in Vite.
 
+For a step-by-step walkthrough with a minimal App Router + Tailwind v4 (`@theme`) setup, see the [Next.js + Tailwind v4 quick-test guide](guides/nextjs-tailwind-v4.md).
+
 ### Standalone Proxy Mode for Vite
 
 To run the editor on its own port (`http://localhost:7777`, which redirects to `http://127.0.0.1:7777/` for loopback origin isolation while the proxied app stays on `localhost`) instead of `/__glide/`:
