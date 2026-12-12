@@ -29,6 +29,7 @@ Start with [README.md](../README.md) for the product overview, quick start, feat
 | Guide | Covers |
 | --- | --- |
 | [Installation & integration guide](INSTALL.md) | Vite (React, Vue, Svelte, Astro, HTML), Next.js dev servers, standalone proxy mode, `glide.config.json`, remote access, MCP installation, and troubleshooting |
+| [Next.js + Tailwind v4 quick-test guide](guides/nextjs-tailwind-v4.md) | Plugin-free attachment (`npx @srivarsank/glide 3000`), minimal App Router + `@theme` setup, first `WATCH AST` diff, **Tokens** tab editing, and `UNMAPPED_SOURCE` boundaries |
 | [Workspace tour & Hybrid Studio UI](../README.md#workspace-tour) | 40px topbar (55-preset Figma frame picker, `-`/`+`/`Fit` zoom, Dark/Light themes), 42px 8-bit icon rail (24×24 pixel-stepped SVGs), `Design`/`Code`/`Tokens` tabs, `WATCH AST` diff drawer, and footer `Changelog` + npm multi-release `Updater` ([full 17-callout map](../.github/assets/docs/editor-guide.png)) |
 | [Changelog](../CHANGELOG.md) | Release history and breaking changes by version |
 | [Glossary](../GLOSSARY.md) | One definition per term across the editor, bridge, transactions, artboards, Live Preview, and MCP server |
