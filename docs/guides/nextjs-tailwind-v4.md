@@ -141,7 +141,7 @@ Only the edited utility class changes (Glide removes `mt-6` and appends `mt-8` a
 
 ### 2. Edit `@theme` Tokens in the **Tokens** Tab
 
-Switch to the **Tokens** tab in the inspector to view and edit Tailwind v4 color (`--color-*`) and font-family (`--font-*`) tokens detected from `app/globals.css`. When you update a token such as `--color-brand` and press **Enter** (or blur the input), Glide writes directly to disk using PostCSS — updating only that declaration in your `@theme` block (or its referenced `:root` / `.dark` CSS variable) without waiting for **Apply Changes** and without reformatting the rest of the file.
+Switch to the **Tokens** tab in the inspector to view and edit Tailwind v4 color (`--color-*`) and font-family (`--font-*`) tokens detected from `app/globals.css`. When you update a token such as `--color-brand` and press **Enter** (or blur the input), Glide writes directly to disk using PostCSS — updating only that declaration in your `@theme` block (or its supported referenced `:root` / `.dark` CSS variable; fallback forms like `var(--brand, #4f46e5)` are replaced with a literal so later edits to `--brand` will not update the token) without waiting for **Apply Changes** and without reformatting the rest of the file.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
@@ -159,8 +159,8 @@ Both React owner stacks and dev source maps are stripped from production builds 
 
 If a page renders a child component call site such as `<Card />`, clicking still selects it, but attempting to edit or save the call site in the caller file returns `UNMAPPED_SOURCE` — Glide only rewrites concrete HTML/JSX elements at their defining source location.
 
-- **What works:** Select an HTML element rendered *inside* the component, or open and edit the component's own source file (for example, `components/Card.tsx`). Static string arguments inside `cn`/`clsx`/`twMerge`, template literal text, and same-file `cva` variants are also editable.
-- **What stays read-only:** Component call sites (`<Card />`) and opaque dynamic class or style expressions (`className={computed}`, `{...spread}`, which return `UNSUPPORTED_OPERATION`).
+- **What works:** Select an HTML element rendered *inside* the component, or open and edit the component's own source file (for example, `components/Card.tsx`). Static string arguments inside `cn`/`clsx`/`twMerge` (when no conditional class conflicts with the edit), template literal text, and same-file `cva` variants are also editable.
+- **What stays read-only:** Component call sites (`<Card />`), opaque dynamic class or style expressions (`className={computed}`), and a `{...spread}` that may override the edited attribute (an explicit `className` placed *after* `{...props}` stays editable) — these return `UNSUPPORTED_OPERATION`.
 
 > [!TIP]
 > **Automatic route discovery:** Glide detects App Router pages (`app/` or `src/app/` matching `page.{tsx,jsx,ts,js,mdx}`, skipping private `_` folders) and Pages Router files (`pages/` or `src/pages/`, skipping `api/`, `_app`, `_document`, and `_error`). If both root and `src/` folders exist, root `app/` and `pages/` take precedence, matching Next.js.
