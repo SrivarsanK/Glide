@@ -46,6 +46,9 @@ npx create-next-app@latest glide-next-test --ts --tailwind --app --eslint
 cd glide-next-test
 ```
 
+> [!NOTE]
+> If your existing project uses `src/app/`, edit `src/app/globals.css` and `src/app/page.tsx` in the steps below instead of creating a root `app/` folder (Next.js ignores `src/app/` when a root `app/` directory exists).
+
 ### 1. Define Tailwind v4 `@theme` Tokens in `app/globals.css`
 
 Ensure your main stylesheet (`app/globals.css`) imports Tailwind v4 and declares a `@theme` block with color or font-family tokens:
