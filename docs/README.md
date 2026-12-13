@@ -59,6 +59,8 @@ Start with [README.md](../README.md) for the product overview, quick start, feat
 
 ## Bundled AI agent skills
 
+[Connect a coding agent and try three MCP workflows](guides/mcp-workflows.md) using the canvas and its shared undo history.
+
 | Skill | Purpose |
 | --- | --- |
 | [`skills/glide/SKILL.md`](../skills/glide/SKILL.md) | Working in a Glide project with MCP tools, `glide-components.json`, static-source conventions, and refusal diagnostics |
