@@ -557,6 +557,45 @@ Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for che
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
+<a id="contributors"></a>
+
+## <img src=".github/assets/brand/tiles/github.svg" width="20" height="20" alt=""> Contributors
+
+Thank you to everyone who has contributed code, guides, and improvements to Glide — this project grows because of you.
+
+<!-- CONTRIBUTORS:START -->
+<table>
+  <tbody>
+    <tr>
+      <td align="center" valign="top" width="140">
+        <a href="https://github.com/SrivarsanK">
+          <img src="https://avatars.githubusercontent.com/u/199361054?v=4&amp;s=96" width="64" height="64" alt="@SrivarsanK"><br>
+          <sub><b>@SrivarsanK</b></sub>
+        </a>
+      </td>
+      <td align="center" valign="top" width="140">
+        <a href="https://github.com/Javeriaf19">
+          <img src="https://avatars.githubusercontent.com/u/194580362?v=4&amp;s=96" width="64" height="64" alt="@Javeriaf19"><br>
+          <sub><b>@Javeriaf19</b></sub>
+        </a>
+      </td>
+      <td align="center" valign="top" width="140">
+        <a href="https://github.com/Yuzu482">
+          <img src="https://avatars.githubusercontent.com/u/45513324?v=4&amp;s=96" width="64" height="64" alt="@Yuzu482"><br>
+          <sub><b>@Yuzu482</b></sub>
+        </a>
+      </td>
+    </tr>
+  </tbody>
+</table>
+<!-- CONTRIBUTORS:END -->
+
+<sub>Updated automatically whenever a new contributor lands on <code>main</code>. Want to see your name here? Check out <a href="CONTRIBUTING.md">CONTRIBUTING.md</a> or pick up a <a href="https://github.com/SrivarsanK/Glide/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22">good first issue</a>.</sub>
+
+<p align="center">
+  <img src=".github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
 <a id="star-history"></a>
 
 ## <img src=".github/assets/brand/tiles/star.svg" width="20" height="20" alt=""> Star history
