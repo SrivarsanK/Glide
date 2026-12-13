@@ -7,6 +7,7 @@ export const END_MARKER = '<!-- CONTRIBUTORS:END -->';
 export const COLUMNS = 6;
 
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const USERNAME_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 const HTML_ESCAPE_MAP = {
   '&': '&amp;',
   '<': '&lt;',
@@ -130,7 +131,25 @@ export function parseNextLink(linkHeader) {
   return null;
 }
 
-export async function fetchContributors({ repo, token = '', sha = '', fetchImpl = fetch }) {
+export function readExtraContributors(configPath) {
+  if (!fs.existsSync(configPath)) return [];
+  const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  const raw = Array.isArray(parsed?.extraContributors) ? parsed.extraContributors : [];
+  const seen = new Set();
+  const logins = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const login = item.trim();
+    if (!USERNAME_PATTERN.test(login)) continue;
+    const key = login.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    logins.push(login);
+  }
+  return logins;
+}
+
+export async function fetchContributors({ repo, token = '', sha = '', extraLogins = [], fetchImpl = fetch }) {
   if (typeof repo !== 'string' || !REPO_PATTERN.test(repo)) {
     throw new Error(`Invalid repository slug: ${String(repo)}`);
   }
@@ -173,6 +192,27 @@ export async function fetchContributors({ repo, token = '', sha = '', fetchImpl 
     }
   }
 
+  const seenLogins = new Set(
+    all.filter(isHumanContributor).map(entry => entry.login.trim().toLowerCase()),
+  );
+  for (const rawLogin of extraLogins ?? []) {
+    if (typeof rawLogin !== 'string') continue;
+    const login = rawLogin.trim();
+    if (!USERNAME_PATTERN.test(login)) continue;
+    const key = login.toLowerCase();
+    if (seenLogins.has(key)) continue;
+    const userUrl = `https://api.github.com/users/${encodeURIComponent(login)}`;
+    const userRes = await fetchImpl(userUrl, { headers });
+    if (!userRes.ok) {
+      throw new Error(`GitHub user API for ${login} failed with HTTP ${userRes.status}`);
+    }
+    const user = await userRes.json();
+    if (isHumanContributor(user)) {
+      all.push({ ...user, contributions: 0 });
+      seenLogins.add(key);
+    }
+  }
+
   return filterAndSortContributors(all);
 }
 
@@ -182,8 +222,14 @@ export async function main() {
   const token = process.env.GITHUB_TOKEN || '';
   const sha = process.env.GITHUB_SHA || '';
   const readmePath = process.env.README_PATH || path.resolve(root, 'README.md');
+  const extraPath = process.env.EXTRA_CONTRIBUTORS_PATH || path.resolve(root, '.github', 'contributors.json');
 
-  const contributors = await fetchContributors({ repo, token, sha });
+  const contributors = await fetchContributors({
+    repo,
+    token,
+    sha,
+    extraLogins: readExtraContributors(extraPath),
+  });
   const rendered = renderContributorsTable(contributors);
   const current = fs.readFileSync(readmePath, 'utf8');
   const updated = replaceContributorsSection(current, rendered);
