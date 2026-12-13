@@ -180,11 +180,34 @@ export async function fetchContributors({ repo, token = '', sha = '', extraLogin
     nextUrl = parseNextLink(res.headers.get('link'));
   }
 
-  // Merge the triggering commit author so brand-new contributors appear immediately even if /contributors lags behind.
+  // Merge recent default-branch commit authors so back-to-back merges are never dropped
+  // while GitHub's /contributors cache lags behind.
+  const recentCommitsUrl = `https://api.github.com/repos/${repo}/commits?per_page=30`;
+  const recentCommitsRes = await fetchImpl(recentCommitsUrl, { headers });
+  if (recentCommitsRes?.ok && recentCommitsRes.status !== 204) {
+    const recentCommits = await recentCommitsRes.json();
+    if (Array.isArray(recentCommits)) {
+      const recentByLogin = new Map();
+      for (const commit of recentCommits) {
+        const author = commit?.author;
+        if (!isHumanContributor(author)) continue;
+        const key = author.login.trim().toLowerCase();
+        const existing = recentByLogin.get(key);
+        if (existing) {
+          existing.contributions += 1;
+        } else {
+          recentByLogin.set(key, { ...author, contributions: 1 });
+        }
+      }
+      all.push(...recentByLogin.values());
+    }
+  }
+
+  // Also merge the triggering commit author in case it is not yet reflected in recent commits.
   if (typeof sha === 'string' && sha.trim()) {
     const commitUrl = `https://api.github.com/repos/${repo}/commits/${encodeURIComponent(sha.trim())}`;
     const commitRes = await fetchImpl(commitUrl, { headers });
-    if (commitRes.ok) {
+    if (commitRes?.ok && commitRes.status !== 204) {
       const commit = await commitRes.json();
       if (isHumanContributor(commit?.author)) {
         all.push({ ...commit.author, contributions: 1 });
