@@ -561,7 +561,7 @@ Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for che
 
 ## <img src=".github/assets/brand/tiles/github.svg" width="20" height="20" alt=""> Contributors
 
-Thank you to everyone who has contributed code, guides, and improvements to Glide — this project grows because of you.
+Thank you to everyone who has contributed code, guides, security reports, and improvements to Glide — this project grows because of you.
 
 <!-- CONTRIBUTORS:START -->
 <table>
@@ -583,6 +583,12 @@ Thank you to everyone who has contributed code, guides, and improvements to Glid
         <a href="https://github.com/Yuzu482">
           <img src="https://avatars.githubusercontent.com/u/45513324?v=4&amp;s=96" width="64" height="64" alt="@Yuzu482"><br>
           <sub><b>@Yuzu482</b></sub>
+        </a>
+      </td>
+      <td align="center" valign="top" width="140">
+        <a href="https://github.com/ts-76">
+          <img src="https://avatars.githubusercontent.com/u/108617014?v=4&amp;s=96" width="64" height="64" alt="@ts-76"><br>
+          <sub><b>@ts-76</b></sub>
         </a>
       </td>
     </tr>
