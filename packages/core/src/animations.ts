@@ -369,7 +369,7 @@ export function isValidAnimationClassList(value: string): boolean {
   return tokens.every(token => VALID_ANIMATION_CLASS_TOKEN.test(token));
 }
 
-export interface ExtractedAnimationClasses {
+interface ExtractedAnimationClasses {
   tailwindToken: string | null;
   hasViewTimeline: boolean;
   cssClass: string | null;
