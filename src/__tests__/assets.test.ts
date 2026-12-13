@@ -103,8 +103,8 @@ function makeWebpVp8xHeader(width: number, height: number): Buffer {
 function makeIcoHeader(width: number, height: number, count: number = 1): Buffer {
   const buf = Buffer.alloc(6 + count * 16);
   // ICONDIR: reserved (2), type (2), count (2)
-  buf.writeUInt16BE(0, 0); // reserved
-  buf.writeUInt16BE(1, 2); // type 1
+  buf.writeUInt16LE(0, 0); // reserved
+  buf.writeUInt16LE(1, 2); // type 1
   buf.writeUInt16LE(count, 4); // image count
 
   for (let i = 0; i < count; i++) {
@@ -139,12 +139,13 @@ function makeAvifHeader(width: number, height: number): Buffer {
   ftypBuf.write('ispe', 24, 'ascii'); // compatible brand 3 (also happens to be ispe type later, but ok)
 
   // ispe box (will be placed after ftyp)
-  const ispeSize = 16; // 4 (size) + 4 (type) + 4 (width) + 4 (height)
+  const ispeSize = 20; // 4 (size) + 4 (type) + 4 (version/flags) + 4 (width) + 4 (height)
   const ispeBuf = Buffer.alloc(ispeSize);
   ispeBuf.writeUInt32BE(ispeSize, 0); // size
   ispeBuf.write('ispe', 4, 'ascii'); // type
-  ispeBuf.writeUInt32BE(width, 8); // width
-  ispeBuf.writeUInt32BE(height, 12); // height
+  ispeBuf.writeUInt32BE(0, 8); // version/flags
+  ispeBuf.writeUInt32BE(width, 12); // width
+  ispeBuf.writeUInt32BE(height, 16); // height
 
   // Combine: ftyp box followed by ispe box
   // The ispe box needs to be found by walking boxes from the start
@@ -154,6 +155,40 @@ function makeAvifHeader(width: number, height: number): Buffer {
   ispeBuf.copy(combined, ftypSize);
 
   return combined;
+}
+
+function makeBox(type: string, payload: Buffer): Buffer {
+  const buf = Buffer.alloc(8 + payload.length);
+  buf.writeUInt32BE(buf.length, 0);
+  buf.write(type, 4, 'ascii');
+  payload.copy(buf, 8);
+  return buf;
+}
+
+function makeFtypBox(major: string, compatible: string[], extended = false): Buffer {
+  const payload = Buffer.alloc(8 + compatible.length * 4);
+  payload.write(major, 0, 'ascii');
+  payload.writeUInt32BE(0, 4);
+  compatible.forEach((brand, i) => payload.write(brand, 8 + i * 4, 'ascii'));
+  if (!extended) return makeBox('ftyp', payload);
+  const header = Buffer.alloc(16);
+  header.writeUInt32BE(1, 0);
+  header.write('ftyp', 4, 'ascii');
+  header.writeUInt32BE(0, 8);
+  header.writeUInt32BE(16 + payload.length, 12);
+  return Buffer.concat([header, payload]);
+}
+
+function makeAvifMetaHeader(width: number, height: number, major = 'mif1', compatible = ['mif1', 'avif'], extendedFtyp = false): Buffer {
+  const ispe = Buffer.alloc(12);
+  ispe.writeUInt32BE(0, 0); // version/flags
+  ispe.writeUInt32BE(width, 4);
+  ispe.writeUInt32BE(height, 8);
+  const ipco = makeBox('ipco', makeBox('ispe', ispe));
+  const iprp = makeBox('iprp', ipco);
+  const hdlr = makeBox('hdlr', Buffer.alloc(4));
+  const meta = makeBox('meta', Buffer.concat([Buffer.alloc(4), hdlr, iprp]));
+  return Buffer.concat([makeFtypBox(major, compatible, extendedFtyp), meta]);
 }
 
 describe('E5 asset discovery, dimensions, and preview safety', () => {
@@ -184,8 +219,8 @@ describe('E5 asset discovery, dimensions, and preview safety', () => {
 
     // Multi-entry ICO (largest wins)
     const icoMulti = makeIcoHeader(16, 16, 3);
-    icoMulti.writeUInt16BE(0, 6 + 2 * 16); // third entry: 256x256 (0 = 256 in ICO)
-    icoMulti.writeUInt16BE(0, 6 + 2 * 16 + 1);
+    icoMulti.writeUInt8(0, 6 + 2 * 16); // third entry: 256x256 (0 = 256 in ICO)
+    icoMulti.writeUInt8(0, 6 + 2 * 16 + 1);
     expect(readImageDimensions(icoMulti, '.ico')).toEqual({ width: 256, height: 256 });
 
     // ICO with 0 width/height -> 256
@@ -195,6 +230,23 @@ describe('E5 asset discovery, dimensions, and preview safety', () => {
     // AVIF with valid ftyp and ispe
     const avif = makeAvifHeader(1920, 1080);
     expect(readImageDimensions(avif, '.avif')).toEqual({ width: 1920, height: 1080 });
+
+    // AVIF walking meta -> iprp -> ipco -> ispe, skipping other meta children
+    expect(readImageDimensions(makeAvifMetaHeader(640, 480), '.avif')).toEqual({ width: 640, height: 480 });
+
+    // Extended ftyp header (size=1 with a 64-bit largesize)
+    expect(readImageDimensions(makeAvifMetaHeader(800, 600, 'mif1', ['mif1', 'avif'], true), '.avif')).toEqual({ width: 800, height: 600 });
+
+    // The avif brand may be compatible rather than major; mif1/heic alone is not AVIF
+    expect(readImageDimensions(makeAvifMetaHeader(320, 200, 'mif1', ['mif1', 'avif']), '.avif')).toEqual({ width: 320, height: 200 });
+    expect(readImageDimensions(makeAvifMetaHeader(320, 200, 'mif1', ['mif1', 'heic']), '.avif')).toBeUndefined();
+
+    // ispe without its FullBox version/flags header is rejected
+    const shortIspe = Buffer.concat([
+      makeFtypBox('avif', []),
+      makeBox('meta', Buffer.concat([Buffer.alloc(4), makeBox('iprp', makeBox('ipco', makeBox('ispe', Buffer.alloc(8))))])),
+    ]);
+    expect(readImageDimensions(shortIspe, '.avif')).toBeUndefined();
 
     // Malformed / truncated ICO returns undefined
     expect(readImageDimensions(Buffer.alloc(0), '.ico')).toBeUndefined();
