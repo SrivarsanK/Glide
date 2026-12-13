@@ -103,14 +103,14 @@
     "@babel/traverse": "^7.24.0",
     "@babel/types": "^7.24.0",
     "@fontsource/inter": "5.3.0",
-    "@vue/compiler-sfc": "^3.4.21",
+    "@vue/compiler-sfc": "^3.5.47",
     "chokidar": "^6.0.0",
     "html-dom-parser": "^8.0.0",
-    "lucide": "1.77.0",
-    "postcss": "^8.4.0",
+    "lucide": "1.88.0",
+    "postcss": "^8.5.34",
     "recast": "^0.23.12",
-    "svelte": "^5.56.4",
-    "ws": "^8.16.0"
+    "svelte": "^5.60.2",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@jridgewell/sourcemap-codec": "^1.6.0",
@@ -119,9 +119,9 @@
     "@types/ws": "^8.5.10",
     "esbuild": "^0.28.2",
     "knip": "^6.53.0",
-    "playwright": "1.65.1",
+    "playwright": "1.65.2",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8",
+    "vite": "^8.4.1",
     "vitest": "^4.1.12"
   },
   "overrides": {

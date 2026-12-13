@@ -9,7 +9,7 @@
     "dev": "tsc --watch"
   },
   "dependencies": {
-    "@vue/compiler-sfc": "^3.4.21"
+    "@vue/compiler-sfc": "^3.5.47"
   },
   "devDependencies": {
     "typescript": "^7.0.2"
