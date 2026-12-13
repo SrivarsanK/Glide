@@ -81,7 +81,7 @@ import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
 export default defineConfig({ plugins: [vue(), glideSourceStamping()] });
 ```
 
-For a Vue 3 + Vite starter guide (SFC setup, first edit, and Vue write-back boundaries), see [guides/vue-starter.md](guides/vue-starter.md).
+For a step-by-step walkthrough with a sample Single File Component and Vue write-back boundaries, see the [Vue 3 + Vite + Glide starter guide](guides/vue-starter.md).
 
 **Svelte** (`vite.config.ts`):
 ```ts
@@ -92,6 +92,8 @@ import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
 export default defineConfig({ plugins: [svelte(), glideSourceStamping()] });
 ```
 
+SvelteKit uses `sveltekit()` from `@sveltejs/kit/vite` instead of `svelte()`. For a step-by-step walkthrough, see the [Svelte 5 & SvelteKit starter guide](guides/svelte-starter.md).
+
 **Astro** (`astro.config.mjs`):
 ```ts
 import { defineConfig } from 'astro/config';
@@ -101,6 +103,8 @@ export default defineConfig({
   vite: { plugins: [glideSourceStamping()] },
 });
 ```
+
+New to Glide with Astro? The [Astro + Glide starter guide](guides/astro-starter.md) walks through a first edit and lists which Astro template syntax Glide can write back.
 
 **Plain HTML** (`vite.config.ts`, no framework plugin needed):
 ```ts
@@ -210,7 +214,7 @@ npx -y @srivarsank/glide mcp
 
 ## Configuration (Optional)
 
-Create `glide.config.json` (or `.ts`, `.js`, `.mjs`) in your project root:
+Create `glide.config.json` (or `.ts`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs`) in your project root:
 
 ```json
 {

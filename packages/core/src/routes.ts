@@ -27,9 +27,9 @@ export function listRoutes(projectRoot: string): RouteEntry[] {
   const pkg = (() => { try { return JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8')); } catch { return {}; } })();
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
   // Astro projects often install React too, which the framework detector reports first.
-  const astro = !!deps.astro || metaFramework === 'astro', next = !astro && metaFramework === 'next', kit = !!deps['@sveltejs/kit'];
+  const astro = !!deps.astro || metaFramework === 'astro', next = !astro && metaFramework === 'next', kit = !!deps['@sveltejs/kit'], nuxt = !!deps.nuxt || metaFramework === 'nuxt';
   const routes: RouteEntry[] = [];
-  const add = (file: string, segments: string[], router: 'app' | 'pages' | 'astro' | 'kit') => {
+  const add = (file: string, segments: string[], router: 'app' | 'pages' | 'astro' | 'kit' | 'nuxt') => {
     // Route groups `(name)` (App Router, SvelteKit) and parallel slots `@name` (App Router) add nothing to the URL.
     const kept = segments.filter(segment => segment && !((router === 'app' || router === 'kit') && /^\(.*\)$/.test(segment))
       && !(router === 'app' && segment.startsWith('@')));
@@ -55,6 +55,17 @@ export function listRoutes(projectRoot: string): RouteEntry[] {
     if (astro && parts.some(part => part.startsWith('_'))) continue;
     const stem = name.replace(pattern, '');
     add(file, [...parts.slice(0, -1), stem === 'index' ? '' : stem], next ? 'pages' : 'astro');
+  }
+  if (nuxt) {
+    // Nuxt reads `app/pages/` (Nuxt 4) or `pages/` (Nuxt 3); `.vue` files are the routes, `index.vue` maps to the folder index.
+    const nuxtBase = first('app/pages', 'pages');
+    for (const file of nuxtBase ? walk(nuxtBase) : []) {
+      const parts = under(nuxtBase!, file);
+      const name = parts[parts.length - 1];
+      if (!/\.vue$/.test(name)) continue;
+      const stem = name.replace(/\.vue$/, '');
+      add(file, [...parts.slice(0, -1), stem === 'index' ? '' : stem], 'nuxt');
+    }
   }
   if (kit) {
     const base = path.join(projectRoot, 'src/routes');

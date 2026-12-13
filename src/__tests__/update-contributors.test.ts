@@ -135,6 +135,7 @@ describe('update-contributors', () => {
     expect(calls).toEqual([
       'https://api.github.com/repos/SrivarsanK/Glide/contributors?per_page=100',
       'https://api.github.com/repos/SrivarsanK/Glide/contributors?per_page=100&page=2',
+      'https://api.github.com/repos/SrivarsanK/Glide/commits?per_page=30',
       'https://api.github.com/repos/SrivarsanK/Glide/commits/abc123',
     ]);
     expect(result.map(c => c.login)).toEqual(['SrivarsanK', 'Javeriaf19', 'Yuzu482']);
@@ -208,6 +209,7 @@ describe('update-contributors', () => {
     });
     expect(calls).toEqual([
       'https://api.github.com/repos/SrivarsanK/Glide/contributors?per_page=100',
+      'https://api.github.com/repos/SrivarsanK/Glide/commits?per_page=30',
       'https://api.github.com/users/ts-76',
     ]);
     expect(result.map(c => c.login)).toEqual(['SrivarsanK', 'Javeriaf19', 'ts-76']);
@@ -219,5 +221,112 @@ describe('update-contributors', () => {
         fetchImpl: fetchStub as unknown as typeof fetch,
       }),
     ).rejects.toThrow('GitHub user API for missing-user failed with HTTP 404');
+  });
+
+  it('retains back-to-back merged contributors from recent main commits when /contributors cache lags', async () => {
+    const calls: string[] = [];
+    const srivarsan = {
+      login: 'SrivarsanK',
+      type: 'User',
+      html_url: 'https://github.com/SrivarsanK',
+      avatar_url: 'https://avatars.githubusercontent.com/u/199361054?v=4',
+    };
+    const flavio = {
+      login: 'flaviomartil',
+      type: 'User',
+      html_url: 'https://github.com/flaviomartil',
+      avatar_url: 'https://avatars.githubusercontent.com/u/60192455?v=4',
+    };
+    const mlevi = {
+      login: 'm-levi',
+      type: 'User',
+      html_url: 'https://github.com/m-levi',
+      avatar_url: 'https://avatars.githubusercontent.com/u/6935732?v=4',
+    };
+    const fetchStub = async (url: string) => {
+      calls.push(url);
+      if (url === 'https://api.github.com/repos/SrivarsanK/Glide/contributors?per_page=100') {
+        return makeResponse([
+          { ...srivarsan, contributions: 925 },
+          { login: 'Javeriaf19', type: 'User', contributions: 1, html_url: 'https://github.com/Javeriaf19', avatar_url: 'https://avatars.githubusercontent.com/u/194580362?v=4' },
+          { login: 'Yuzu482', type: 'User', contributions: 1, html_url: 'https://github.com/Yuzu482', avatar_url: 'https://avatars.githubusercontent.com/u/45513324?v=4' },
+        ]);
+      }
+      if (url === 'https://api.github.com/repos/SrivarsanK/Glide/commits?per_page=30') {
+        return makeResponse([
+          { author: mlevi },
+          { author: flavio },
+          { author: flavio },
+          { author: { login: 'github-actions[bot]', type: 'Bot' } },
+          { author: flavio },
+          { author: flavio },
+          { author: null },
+          { author: srivarsan },
+          { author: srivarsan },
+        ]);
+      }
+      if (url === 'https://api.github.com/repos/SrivarsanK/Glide/commits/2215864') {
+        return makeResponse({ author: mlevi });
+      }
+      if (url === 'https://api.github.com/users/ts-76') {
+        return makeResponse({
+          login: 'ts-76',
+          type: 'User',
+          html_url: 'https://github.com/ts-76',
+          avatar_url: 'https://avatars.githubusercontent.com/u/108617014?v=4',
+        });
+      }
+      return makeResponse({}, { status: 404 });
+    };
+
+    const result = await fetchContributors({
+      repo: 'SrivarsanK/Glide',
+      sha: '2215864',
+      extraLogins: ['flaviomartil', 'ts-76'],
+      fetchImpl: fetchStub as unknown as typeof fetch,
+    });
+
+    // flaviomartil was discovered via recent commits, so /users/flaviomartil is not called
+    expect(calls).toEqual([
+      'https://api.github.com/repos/SrivarsanK/Glide/contributors?per_page=100',
+      'https://api.github.com/repos/SrivarsanK/Glide/commits?per_page=30',
+      'https://api.github.com/repos/SrivarsanK/Glide/commits/2215864',
+      'https://api.github.com/users/ts-76',
+    ]);
+    expect(result.map(c => [c.login, c.contributions])).toEqual([
+      ['SrivarsanK', 925],
+      ['flaviomartil', 4],
+      ['Javeriaf19', 1],
+      ['m-levi', 1],
+      ['Yuzu482', 1],
+      ['ts-76', 0],
+    ]);
+
+    // When /contributors partially lags behind recent commits, keep Math.max(cached, recentCount)
+    const partiallyCached = await fetchContributors({
+      repo: 'SrivarsanK/Glide',
+      fetchImpl: (async (url: string) => {
+        if (url === 'https://api.github.com/repos/SrivarsanK/Glide/contributors?per_page=100') {
+          return makeResponse([
+            { ...srivarsan, contributions: 925 },
+            { ...flavio, contributions: 2 },
+          ]);
+        }
+        if (url === 'https://api.github.com/repos/SrivarsanK/Glide/commits?per_page=30') {
+          return makeResponse([
+            { author: flavio },
+            { author: flavio },
+            { author: flavio },
+            { author: flavio },
+            { author: srivarsan },
+          ]);
+        }
+        return makeResponse({}, { status: 404 });
+      }) as unknown as typeof fetch,
+    });
+    expect(partiallyCached.map(c => [c.login, c.contributions])).toEqual([
+      ['SrivarsanK', 925],
+      ['flaviomartil', 4],
+    ]);
   });
 });
