@@ -208,7 +208,7 @@ npx -y @srivarsank/glide mcp
 
 ## Configuration (Optional)
 
-Create `glide.config.json` (or `.ts`, `.js`, `.mjs`) in your project root:
+Create `glide.config.json` (or `.ts`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs`) in your project root:
 
 ```json
 {
