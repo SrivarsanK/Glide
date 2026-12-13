@@ -36,6 +36,7 @@ Run **Glide** (`@srivarsank/glide`) against a Vite + Svelte 5 app or a SvelteKit
 - **Vite 6, 7, or 8**.
 - **Svelte 5** for a plain Vite + Svelte app, or **SvelteKit** (which runs on Vite).
 - A package manager; the examples below use `npm`.
+- **Sass** (`sass`) if you use `<style lang="scss">`; Vite requires the preprocessor package to compile it.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
@@ -100,7 +101,7 @@ Vite prints the loopback editor URL in your terminal:
 [Glide] Editor: http://127.0.0.1:5173/__glide/
 ```
 
-Open that exact `127.0.0.1` URL. Glide serves the editor on `127.0.0.1` while loading your app on `localhost`, so app scripts stay origin-isolated from the editor session. Opening `http://localhost:5173/__glide/` redirects automatically.
+Open the editor URL that Vite prints. Glide serves the editor on the loopback address that Vite binds, while your app loads on `localhost`, so app scripts stay origin-isolated from the editor session. Opening `http://localhost:5173/__glide/` redirects automatically.
 
 > [!NOTE]
 > If you prefer the editor on its own port instead of `/__glide/`, run `npx @srivarsank/glide 5173` in a second terminal and keep `glideSourceStamping()` in the Vite config.
@@ -122,7 +123,7 @@ Glide detects SvelteKit from the `@sveltejs/kit` dependency and walks `src/route
 
 - Only `+page.svelte` is discovered. Layouts (`+layout.svelte`), data loaders (`+page.ts`, `+page.server.ts`), and error pages are not routes.
 - Route groups such as `(app)` add nothing to the URL, so `src/routes/(app)/dashboard/+page.svelte` is `/dashboard`.
-- Dynamic segments are kept as written and flagged as dynamic: `[id]`, `[...rest]`, and optional `[[slug]]` / `[[...rest]]` forms. The route switcher disables them until you supply a value, and adding one as an artboard asks for its values first.
+- Dynamic segments are kept as written and flagged as dynamic: `[id]`, `[...rest]`, and optional `[[slug]]` / `[[...rest]]` forms. The route switcher disables them; to open one as an artboard, use the **+** button next to the route in the Pages panel, which asks for the segment values first.
 
 Plain Vite + Svelte apps have no file-based router, so Glide edits whatever component you open or select on the canvas.
 
@@ -158,6 +159,18 @@ Create a small component, for example `src/lib/ProfileCard.svelte` (SvelteKit) o
   }
 </style>
 ```
+
+> [!NOTE]
+> The `<style lang="scss">` block above needs Sass installed (`npm install -D sass`) and a Svelte style preprocessor. SvelteKit's default `svelte.config.js` already uses `vitePreprocess()`. For a plain Vite + Svelte app, add it to `svelte.config.js`:
+>
+> ```js
+> // svelte.config.js
+> import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+>
+> export default {
+>   preprocess: vitePreprocess(),
+> };
+> ```
 
 1. Click the `<h2>` heading on the canvas.
 2. In the **Design** inspector, open the **Content** section and change the text to `Glide + Svelte 5`.
