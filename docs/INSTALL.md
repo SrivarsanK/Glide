@@ -81,6 +81,8 @@ import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
 export default defineConfig({ plugins: [vue(), glideSourceStamping()] });
 ```
 
+For a Vue 3 + Vite starter guide (SFC setup, first edit, and Vue write-back boundaries), see [guides/vue-starter.md](guides/vue-starter.md).
+
 **Svelte** (`vite.config.ts`):
 ```ts
 import { defineConfig } from 'vite';
