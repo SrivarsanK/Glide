@@ -77,13 +77,41 @@ function linearToSrgb(x: number): number {
   return Math.round(Math.min(1, Math.max(0, v)) * 255);
 }
 
-function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+/** A CSS hue in degrees: unitless, deg, rad, grad, turn, or `none`; null on other units. */
+function angle(raw: string): number | null {
+  if (raw === 'none') return 0;
+  const match = raw.match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(deg|rad|grad|turn)?$/);
+  if (!match) return null;
+  const n = parseFloat(match[1]);
+  if (match[2] === 'rad') return n * 180 / Math.PI;
+  if (match[2] === 'grad') return n * 0.9;
+  if (match[2] === 'turn') return n * 360;
+  return n;
+}
+
+function normalizeHue(degrees: number): number {
+  return ((degrees % 360) + 360) % 360;
+}
+
+function oklabToRgb(L: number, A: number, B: number): [number, number, number] {
+  const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
+  const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
+  const s = (L - 0.0894841775 * A - 1.2914855480 * B) ** 3;
+  return [
+    linearToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    linearToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    linearToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s),
+  ];
+}
+
+function hslToRgb(hue: number, s: number, l: number): [number, number, number] {
+  const h = normalizeHue(hue);
   const k = (n: number) => (n + h / 30) % 12;
   const f = (n: number) => l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
   return [f(0), f(8), f(4)].map(v => Math.round(v * 255)) as [number, number, number];
 }
 
-/** Parse the CSS color forms Tailwind themes use: hex, rgb(), hsl(), oklch(). */
+/** Parse the CSS color forms Tailwind themes use: hex, rgb(), hsl(), oklch(), oklab(). */
 export function parseColor(input: string): RGBA | null {
   const value = input.trim().toLowerCase();
   if (NAMED_COLORS[value]) return parseColor(NAMED_COLORS[value]);
@@ -95,7 +123,7 @@ export function parseColor(input: string): RGBA | null {
     const n = (i: number) => parseInt(digits.slice(i, i + 2), 16);
     return { r: n(0), g: n(2), b: n(4), a: digits.length === 8 ? Math.round(n(6) / 255 * 100) / 100 : 1 };
   }
-  const fn = value.match(/^(rgba?|hsla?|oklch)\((.*)\)$/);
+  const fn = value.match(/^(rgba?|hsla?|oklch|oklab)\((.*)\)$/);
   if (!fn) return null;
   const parts = fn[2].replace(/,/g, ' ').replace(/\//g, ' / ').split(/\s+/).filter(Boolean);
   const slash = parts.indexOf('/');
@@ -108,22 +136,26 @@ export function parseColor(input: string): RGBA | null {
     return { r, g, b, a };
   }
   if (fn[1].startsWith('hsl')) {
-    const [r, g, b] = hslToRgb(num(c1), num(c2) / 100, num(c3) / 100);
+    const hue = angle(c1);
+    if (hue === null) return null;
+    const [r, g, b] = hslToRgb(hue, num(c2) / 100, num(c3) / 100);
     return { r, g, b, a };
   }
   const L = c1.endsWith('%') ? num(c1) / 100 : num(c1);
-  const C = c2.endsWith('%') ? num(c2) / 100 * 0.4 : num(c2);
-  const h = num(c3) * Math.PI / 180;
-  const A = C * Math.cos(h), B = C * Math.sin(h);
-  const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
-  const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
-  const s = (L - 0.0894841775 * A - 1.2914855480 * B) ** 3;
-  return {
-    r: linearToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
-    g: linearToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
-    b: linearToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s),
-    a,
-  };
+  let A: number, B: number;
+  if (fn[1] === 'oklab') {
+    A = c2.endsWith('%') ? num(c2) / 100 * 0.4 : num(c2);
+    B = c3.endsWith('%') ? num(c3) / 100 * 0.4 : num(c3);
+  } else {
+    const C = c2.endsWith('%') ? num(c2) / 100 * 0.4 : num(c2);
+    const hue = angle(c3);
+    if (hue === null) return null;
+    const h = normalizeHue(hue) * Math.PI / 180;
+    A = C * Math.cos(h);
+    B = C * Math.sin(h);
+  }
+  const [r, g, b] = oklabToRgb(L, A, B);
+  return { r, g, b, a };
 }
 
 /** `var(--x)` or `hsl(var(--x))`, including shadcn's `<alpha-value>` form. */
