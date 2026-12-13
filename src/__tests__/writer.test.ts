@@ -296,6 +296,28 @@ describe('AST Write-back Engine', () => {
     expect(updateClassString('m-4', 'marginBlock', '+=4px')).toBe('mx-4 my-5');
   });
 
+  test('relative margin axis edits read equal side values and reject differing ones', () => {
+    expect(updateClassString('ml-2 mr-2', 'marginInline', '+=4px')).toBe('mx-3');
+    expect(updateClassString('mt-2 mb-2', 'marginBlock', '+=4px')).toBe('my-3');
+    expect(updateClassString('mx-2', 'marginInline', '+=4px')).toBe('mx-3');
+    expect(updateClassString('my-2', 'marginBlock', '+=4px')).toBe('my-3');
+    expect(() => updateClassString('ml-2 mr-4', 'marginInline', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('mt-2 mb-4', 'marginBlock', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('ml-2 mr-4', 'marginInline', '-=4px')).toThrow('UNSUPPORTED_OPERATION');
+  });
+
+  test('decomposition preserves an important sibling a plain counterpart cannot override', () => {
+    expect(updateClassString('!m-4 my-2', 'marginInline', 8)).toBe('!my-4 my-2 mx-2');
+    expect(updateClassString('!m-4 mx-2', 'marginBlock', 8)).toBe('!mx-4 mx-2 my-2');
+    expect(updateClassString('!gap-4 gap-y-2', 'columnGap', 8)).toBe('!gap-y-4 gap-y-2 gap-x-2');
+    expect(updateClassString('!gap-4 gap-x-2', 'rowGap', 8)).toBe('!gap-x-4 gap-x-2 gap-y-2');
+    // Suppression stays when the counterpart does override the decomposed sibling.
+    expect(updateClassString('!m-4 !my-2', 'marginInline', 8)).toBe('!my-2 mx-2');
+    expect(updateClassString('m-4 my-2', 'marginInline', 8)).toBe('my-2 mx-2');
+    expect(updateClassString('!gap-4 !gap-y-2', 'columnGap', 8)).toBe('!gap-y-2 gap-x-2');
+    expect(updateClassString('gap-4 gap-y-2', 'columnGap', 8)).toBe('gap-y-2 gap-x-2');
+  });
+
   test('variant scopes and unsetting with columnGap, marginInline, and marginBlock', () => {
     expect(updateClassString('md:gap-4', 'columnGap', 16, 'md')).toBe('md:gap-y-4 md:gap-x-4');
     expect(updateClassString('md:m-4', 'marginInline', 16, 'md')).toBe('md:my-4 md:mx-4');
@@ -309,7 +331,7 @@ describe('AST Write-back Engine', () => {
     const apply = (jsx: string, property: string, value: string) => {
       const source = `export function Card({ active }: { active: boolean }) {\n  return ${jsx};\n}\n`;
       return transformJSXBatch(source, [
-        { line: 2, column: 10, change: { type: 'class', property, value } as any },
+        { line: 2, column: 10, change: { type: 'class', property, value } },
       ]).code;
     };
 
