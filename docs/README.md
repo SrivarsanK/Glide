@@ -30,6 +30,7 @@ Start with [README.md](../README.md) for the product overview, quick start, feat
 | --- | --- |
 | [Installation & integration guide](INSTALL.md) | Vite (React, Vue, Svelte, Astro, HTML), Next.js dev servers, standalone proxy mode, `glide.config.json`, remote access, MCP installation, and troubleshooting |
 | [Next.js + Tailwind v4 quick-test guide](guides/nextjs-tailwind-v4.md) | Plugin-free attachment (`npx @srivarsank/glide 3000`), minimal App Router + `@theme` setup, first `WATCH AST` diff, **Tokens** tab editing, and `UNMAPPED_SOURCE` boundaries |
+| [Svelte 5 & SvelteKit starter guide](guides/svelte-starter.md) | Vite + Svelte and SvelteKit setup with `glideSourceStamping()`, automatic `src/routes/**/+page.svelte` discovery, a first verified diff, and Svelte write-back boundaries |
 | [Astro + Glide starter guide](guides/astro-starter.md) | `glideSourceStamping()` under `vite.plugins` in `astro.config.mjs`, a first text edit with its `WATCH AST` diff, and which Astro template syntax is editable or refused (`UNSUPPORTED_OPERATION`) |
 | [Workspace tour & Hybrid Studio UI](../README.md#workspace-tour) | 40px topbar (55-preset Figma frame picker, `-`/`+`/`Fit` zoom, Dark/Light themes), 42px 8-bit icon rail (24×24 pixel-stepped SVGs), `Design`/`Code`/`Tokens` tabs, `WATCH AST` diff drawer, and footer `Changelog` + npm multi-release `Updater` ([full 17-callout map](../.github/assets/docs/editor-guide.png)) |
 | [Changelog](../CHANGELOG.md) | Release history and breaking changes by version |

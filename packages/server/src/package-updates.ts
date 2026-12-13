@@ -255,46 +255,84 @@ function resolveNpmCliJs(): string | null {
   return candidates.find(candidate => candidate && candidate.endsWith('.js') && fs.existsSync(candidate)) || null;
 }
 
+type DetectedPackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
+
+const PACKAGE_MANAGER_PATTERN = /^(pnpm|yarn|bun|npm)(?:@|$)/;
+
+function lockfileManagerIn(dir: string): DetectedPackageManager | null {
+  if (fs.existsSync(path.join(dir, 'pnpm-lock.yaml'))) return 'pnpm';
+  if (fs.existsSync(path.join(dir, 'yarn.lock'))) return 'yarn';
+  if (fs.existsSync(path.join(dir, 'bun.lock')) || fs.existsSync(path.join(dir, 'bun.lockb'))) return 'bun';
+  if (fs.existsSync(path.join(dir, 'package-lock.json'))) return 'npm';
+  return null;
+}
+
+function packageManagerFromField(value: unknown): DetectedPackageManager | null {
+  if (typeof value !== 'string') return null;
+  const match = PACKAGE_MANAGER_PATTERN.exec(value);
+  return match ? match[1] as DetectedPackageManager : null;
+}
+
+function commandFor(manager: DetectedPackageManager, devFlag: boolean, targetPkg: string): PackageManagerCommand {
+  let args: string[];
+  if (manager === 'npm') {
+    args = devFlag ? ['install', '-D', targetPkg] : ['install', targetPkg];
+  } else if (manager === 'bun') {
+    args = devFlag ? ['add', '-d', targetPkg] : ['add', targetPkg];
+  } else {
+    args = devFlag ? ['add', '-D', targetPkg] : ['add', targetPkg];
+  }
+  return { manager, binary: manager, args, displayCommand: `${manager} ${args.join(' ')}`, devFlag };
+}
+
+function findLockfileUpward(startDir: string): DetectedPackageManager | null {
+  let dir = startDir;
+  for (let depth = 0; depth < 10; depth++) {
+    const found = lockfileManagerIn(dir);
+    if (found) return found;
+    if (fs.existsSync(path.join(dir, '.git'))) return null;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+  return null;
+}
+
 /** Detect the consumer package manager and whether @srivarsank/glide is dev vs prod dependency. */
 export function detectPackageManager(projectRoot: string): PackageManagerCommand {
   let devFlag = true;
+  let packageManagerField: unknown = null;
   try {
     const pkgPath = path.join(projectRoot, 'package.json');
     if (fs.existsSync(pkgPath)) {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
         dependencies?: Record<string, string>;
         devDependencies?: Record<string, string>;
+        packageManager?: unknown;
       };
       if (pkg.dependencies?.[GLIDE_PKG_NAME] && !pkg.devDependencies?.[GLIDE_PKG_NAME]) {
         devFlag = false;
       }
+      packageManagerField = pkg.packageManager;
     }
   } catch {
     devFlag = true;
   }
 
   const targetPkg = `${GLIDE_PKG_NAME}@latest`;
-  if (fs.existsSync(path.join(projectRoot, 'pnpm-lock.yaml'))) {
-    const args = devFlag ? ['add', '-D', targetPkg] : ['add', targetPkg];
-    return { manager: 'pnpm', binary: 'pnpm', args, displayCommand: `pnpm ${args.join(' ')}`, devFlag };
+  const localManager = lockfileManagerIn(projectRoot);
+  if (localManager) {
+    return commandFor(localManager, devFlag, targetPkg);
   }
-  if (fs.existsSync(path.join(projectRoot, 'yarn.lock'))) {
-    const args = devFlag ? ['add', '-D', targetPkg] : ['add', targetPkg];
-    return { manager: 'yarn', binary: 'yarn', args, displayCommand: `yarn ${args.join(' ')}`, devFlag };
+  const fromField = packageManagerFromField(packageManagerField);
+  if (fromField) {
+    return commandFor(fromField, devFlag, targetPkg);
   }
-  if (fs.existsSync(path.join(projectRoot, 'bun.lock')) || fs.existsSync(path.join(projectRoot, 'bun.lockb'))) {
-    const args = devFlag ? ['add', '-d', targetPkg] : ['add', targetPkg];
-    return { manager: 'bun', binary: 'bun', args, displayCommand: `bun ${args.join(' ')}`, devFlag };
+  const upwardManager = findLockfileUpward(projectRoot);
+  if (upwardManager) {
+    return commandFor(upwardManager, devFlag, targetPkg);
   }
-
-  const args = devFlag ? ['install', '-D', targetPkg] : ['install', targetPkg];
-  return {
-    manager: 'npm',
-    binary: 'npm',
-    args,
-    displayCommand: `npm ${args.join(' ')}`,
-    devFlag,
-  };
+  return commandFor('npm', devFlag, targetPkg);
 }
 
 function mergeChangelogLists(primary: ChangelogRelease[], fallback: ChangelogRelease[]): ChangelogRelease[] {
