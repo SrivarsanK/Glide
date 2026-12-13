@@ -171,26 +171,43 @@ describe('query-components.mjs', () => {
 
   it('supports --file with forward-slash path ./src/components/Card.tsx', () => {
     writeRegistry();
-    const result = run(['--file', './src/components/Card.tsx']);
+    const result = run(['--file', './src/components/Card.tsx', '--json']);
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain('Card');
+    const buckets = JSON.parse(result.stdout);
+    expect(buckets).toHaveLength(1);
+    expect(buckets[0].name).toBe('Card');
   });
 
   it('supports Windows-style backslash separators against forward-slash registry', () => {
-    // Registry paths are stored with forward slashes (bucket() uses path.join);
-    // a single-backslash query must still match after normalization.
-    writeRegistry();
+    // Registry paths are stored with forward slashes; build the bucket file
+    // with explicit '/' separators so this holds on every platform, and a
+    // single-backslash query must still match after normalization.
+    const forwardSlashFile = `${tempDir.replace(/\\/g, '/')}/src/components/Card.tsx`;
+    writeRegistry({
+      buckets: [
+        bucket('Card', forwardSlashFile, 3),
+        bucket('CardHeader', `${tempDir.replace(/\\/g, '/')}/src/components/CardHeader.tsx`, 8),
+      ],
+    });
     const result = run(['--file', 'src\\components\\Card.tsx']);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('Card');
     expect(result.stdout).not.toContain('CardHeader');
   });
 
-  it('allows hyphen-prefixed values for --search, --name, and --file', () => {
+  it('allows hyphen-prefixed values for --search, --name, --file, and --target', () => {
     writeRegistry({
       buckets: [
         bucket('-card', path.join(tempDir, 'src', '-card.html'), 1),
         bucket('nav-card', path.join(tempDir, 'src', 'nav-card.vue'), 2),
+        {
+          name: 'TargetCard',
+          file: path.join(tempDir, 'src', 'TargetCard.tsx'),
+          line: 4,
+          exportType: 'named',
+          elements: [{ id: '-target-id', tagName: 'div', line: 5, column: 2, isRoot: true, classNames: [] }],
+          cssFiles: [],
+        },
       ],
     });
 
@@ -207,6 +224,10 @@ describe('query-components.mjs', () => {
     expect(byFile.status).toBe(0);
     expect(byFile.stdout).toContain('-card');
     expect(byFile.stdout).not.toContain('nav-card');
+
+    const byTarget = run(['--target', '-target-id']);
+    expect(byTarget.status).toBe(0);
+    expect(JSON.parse(byTarget.stdout).bucket).toBe('TargetCard');
   });
 
   it('exits 1 when a value flag is given an empty string', () => {
@@ -229,29 +250,69 @@ describe('query-components.mjs', () => {
     const helpAsValue = run(['--search', '-h']);
     expect(helpAsValue.status).toBe(1);
     expect(helpAsValue.stderr).toContain('[Glide] Missing value for --search');
+
+    // An unrecognized `--*` token is an operand value, not a missing value:
+    // it flows through to the lookup and reports "not found".
+    const unknownAsValue = run(['--name', '--unknown']);
+    expect(unknownAsValue.status).toBe(1);
+    expect(unknownAsValue.stderr).toContain('[Glide] Component bucket "--unknown" not found.');
   });
 
-  it('reads buckets without elements in output', () => {
+  it('reads buckets with a missing elements field in --list output', () => {
     writeRegistry({
       buckets: [
         bucket('Card', path.join(tempDir, 'src', 'components', 'Card.tsx'), 3),
-        { name: 'NoElements', file: path.join(tempDir, 'src', 'components', 'NoElements.tsx'), line: 5, exportType: 'named', elements: [], cssFiles: [] },
+        // No `elements` key at all (not just an empty array): listing must
+        // fall back to the `unknown` root tag instead of crashing.
+        { name: 'NoElements', file: path.join(tempDir, 'src', 'components', 'NoElements.tsx'), line: 5, exportType: 'named', cssFiles: [] },
       ],
     });
     const result = run(['--list']);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('NoElements');
+    expect(result.stdout).toContain('unknown');
+    expect(result.stderr).toBe('');
   });
 
-  it('looks up target element when bucket has no elements array', () => {
-    const registry = writeRegistry({
+  it('looks up a target element when an earlier bucket has a missing elements field', () => {
+    const cardFile = path.join(tempDir, 'src', 'components', 'Card.tsx');
+    writeRegistry({
       buckets: [
-        { name: 'Card', file: path.join(tempDir, 'src', 'components', 'Card.tsx'), line: 3, exportType: 'named', elements: [], cssFiles: [] },
+        // No `elements` key at all: --target must skip this bucket, not crash.
+        { name: 'NoElements', file: path.join(tempDir, 'src', 'components', 'NoElements.tsx'), line: 5, exportType: 'named', cssFiles: [] },
+        bucket('Card', cardFile, 3),
       ],
     });
-    const result = run(['--target', 'some-id']);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain('[Glide]');
+    const found = run(['--target', `${cardFile}:3:2`]);
+    expect(found.status).toBe(0);
+    expect(JSON.parse(found.stdout).bucket).toBe('Card');
+
+    const missing = run(['--target', 'some-id']);
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain('[Glide] Target element "some-id" not found');
+    expect(missing.stderr).not.toContain('TypeError');
+  });
+
+  it('prints complete valid JSON for a large --list --json registry', () => {
+    // Regression guard for the stdout-drain fix: output well above the pipe
+    // buffer must arrive intact and parse as one JSON document.
+    const buckets = Array.from({ length: 150 }, (_, i) => ({
+      ...bucket(`Comp${i}`, path.join(tempDir, 'src', `Comp${i}.tsx`), i + 1),
+      elements: Array.from({ length: 5 }, (_, j) => ({
+        id: `comp${i}:${j}`,
+        tagName: 'div',
+        line: i + 1,
+        column: 2,
+        isRoot: j === 0,
+        classNames: ['component'],
+      })),
+    }));
+    writeRegistry({ buckets });
+    const result = run(['--list', '--json']);
+    expect(result.status).toBe(0);
+    const parsed = JSON.parse(result.stdout);
+    expect(parsed).toHaveLength(150);
+    expect(parsed[149].name).toBe('Comp149');
   });
 
   it('looks up an element by --target', () => {

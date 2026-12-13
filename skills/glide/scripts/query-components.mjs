@@ -32,7 +32,7 @@ function main() {
       options.json = true;
     } else if (VALUE_FLAGS.has(arg)) {
       const value = args[i + 1];
-      if (value === undefined || value === '' || KNOWN_FLAGS.has(value) || value.startsWith('--')) {
+      if (value === undefined || value === '' || KNOWN_FLAGS.has(value)) {
         console.error(`[Glide] Missing value for ${arg}. Run with --help for usage.`);
         process.exitCode = 1;
         return;
