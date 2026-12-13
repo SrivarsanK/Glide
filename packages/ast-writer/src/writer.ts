@@ -172,7 +172,7 @@ const DURATIONS = new Set([0, 75, 100, 150, 200, 300, 500, 700, 1000]);
 const SPACING_PREFIXES: Record<string, string> = {
   marginLeft: 'ml-', marginRight: 'mr-', marginTop: 'mt-', marginBottom: 'mb-', margin: 'm-',
   paddingLeft: 'pl-', paddingRight: 'pr-', paddingTop: 'pt-', paddingBottom: 'pb-', padding: 'p-',
-  paddingInline: 'px-', paddingBlock: 'py-', width: 'w-', height: 'h-', gap: 'gap-', rowGap: 'gap-y-',
+  paddingInline: 'px-', paddingBlock: 'py-', columnGap: 'gap-x-', width: 'w-', height: 'h-', gap: 'gap-', rowGap: 'gap-y-', marginInline: 'mx-', marginBlock: 'my-',
 };
 const COLOR_PREFIXES: Record<string, string> = { color: 'text-', backgroundColor: 'bg-', borderColor: 'border-' };
 const OTHER_PREFIXES: Record<string, string> = {
@@ -250,7 +250,10 @@ function matchesProperty(c: string, property: string, theme: TailwindTheme = DEF
     case 'width': return name.startsWith('w-');
     case 'height': return name.startsWith('h-');
     case 'gap': return name.startsWith('gap-') && !name.startsWith('gap-y') && !name.startsWith('gap-x');
+    case 'columnGap': return unsigned.startsWith('gap-x-');
     case 'rowGap': return name.startsWith('gap-y-');
+    case 'marginInline': return unsigned.startsWith('mx-');
+    case 'marginBlock': return unsigned.startsWith('my-');
     case 'opacity': return name.startsWith('opacity-');
     case 'display': return DISPLAY_NAMES.has(name) && name !== 'hidden';
     // transition-discrete and transition-normal set transition-behavior, not the property.
@@ -419,7 +422,10 @@ const SHORTHAND_VALUE_FALLBACKS: Record<string, readonly string[]> = {
   paddingInline: ['p-'], paddingBlock: ['p-'],
   marginTop: ['my-', 'm-'], marginBottom: ['my-', 'm-'],
   marginLeft: ['mx-', 'm-'], marginRight: ['mx-', 'm-'],
+  marginInline: ['m-'],
+  marginBlock: ['m-'],
   width: ['size-'], height: ['size-'],
+  columnGap: ['gap-'],
   rowGap: ['gap-'],
 };
 
@@ -487,6 +493,7 @@ const SIDES: Record<string, string> = {
   padding: 'trbl', paddingInline: 'rl', paddingBlock: 'tb',
   paddingTop: 't', paddingRight: 'r', paddingBottom: 'b', paddingLeft: 'l',
   margin: 'trbl', marginTop: 't', marginRight: 'r', marginBottom: 'b', marginLeft: 'l',
+  marginInline: 'rl', marginBlock: 'tb',
 };
 
 /** Properties whose classes set part of `property`, such as `px-4` for padding. */
@@ -500,11 +507,12 @@ function overlappingProperties(property: string): string[] {
 /** Classes that set part of a property without being one of its own, such as `size-9` for width. */
 const ALSO_SETS: Record<string, RegExp> = {
   width: /^size-/, height: /^size-/,
-  gap: /^gap-[xy]-/, rowGap: /^gap-(?!x-)/,
+  gap: /^gap-[xy]-/, rowGap: /^gap-(?!x-)/, columnGap: /^gap-(?!y-)/,
   padding: /^p[se]-/, paddingInline: /^p[se]-/,
   paddingLeft: /^p[se]-/, paddingRight: /^p[se]-/,
   margin: /^m[xyse]-/, marginTop: /^my-/, marginBottom: /^my-/,
   marginLeft: /^m[xse]-/, marginRight: /^m[xse]-/,
+  marginInline: /^m[se]-/, marginBlock: /^m[ct]-/,
   // An outside stroke is outline with no offset, so an offset class is part of the same edit.
   outline: /^outline-offset-/,
 };
@@ -518,6 +526,8 @@ function subsumesProperty(c: string, property: string): boolean {
     case 'paddingBlock': return /^p[tb]-/.test(unsigned);
     case 'margin': return /^m[xytrblse]-/.test(unsigned);
     case 'gap': return /^gap-[xy]-/.test(unsigned);
+    case 'marginInline': return /^m[lrse]-/.test(unsigned);
+    case 'marginBlock': return /^m[tb]-/.test(unsigned);
     default: return false;
   }
 }
@@ -635,6 +645,24 @@ function decomposeShorthand(c: string, property: string, inScopeClasses: string[
       if (!hasBarePrefix('mx-') && !hasExplicit(opp)) out.push(emit(oppPrefix, val));
       return out;
     }
+    if (property === 'marginInline') {
+      if (hasBarePrefix('my-')) return [];
+      const hasT = hasExplicit('marginTop');
+      const hasB = hasExplicit('marginBottom');
+      if (!hasT && !hasB) return [emit('my-', val)];
+      if (!hasT) return [emit('mt-', val)];
+      if (!hasB) return [emit('mb-', val)];
+      return [];
+    }
+    if (property === 'marginBlock') {
+      if (hasBarePrefix('mx-')) return [];
+      const hasL = hasExplicit('marginLeft');
+      const hasR = hasExplicit('marginRight');
+      if (!hasL && !hasR) return [emit('mx-', val)];
+      if (!hasL) return [emit('ml-', val)];
+      if (!hasR) return [emit('mr-', val)];
+      return [];
+    }
     return null;
   }
 
@@ -656,8 +684,14 @@ function decomposeShorthand(c: string, property: string, inScopeClasses: string[
 
   if (!sign && unsigned.startsWith('gap-') && !unsigned.startsWith('gap-x-') && !unsigned.startsWith('gap-y-')) {
     const val = unsigned.slice(4);
-    if (!val || property !== 'rowGap') return null;
-    return hasBarePrefix('gap-x-') ? [] : [emit('gap-x-', val)];
+    if (!val) return null;
+    if (property === 'rowGap') {
+      return hasBarePrefix('gap-x-') ? [] : [emit('gap-x-', val)];
+    }
+    if (property === 'columnGap') {
+      return hasBarePrefix('gap-y-') ? [] : [emit('gap-y-', val)];
+    }
+    return null;
   }
 
   return null;

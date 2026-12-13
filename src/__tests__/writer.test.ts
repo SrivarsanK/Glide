@@ -248,6 +248,67 @@ describe('AST Write-back Engine', () => {
     expect(updateClassString('size-9', 'width', '+=4px')).toBe('h-9 w-10');
   });
 
+  test('replaces columnGap with gap-x-*', () => {
+    expect(updateClassString('gap-4', 'columnGap', 16)).toBe('gap-y-4 gap-x-4');
+    expect(updateClassString('gap-y-4 gap-4', 'columnGap', 16)).toBe('gap-y-4 gap-x-4');
+    expect(updateClassString('gap-x-4 gap-4', 'columnGap', 16)).toBe('gap-y-4 gap-x-4');
+  });
+
+  test('replaces marginInline with mx-*', () => {
+    expect(updateClassString('m-4', 'marginInline', 32)).toBe('my-4 mx-8');
+    expect(updateClassString('-m-4', 'marginInline', 16)).toBe('-my-4 mx-4');
+    expect(updateClassString('ms-2 me-4', 'marginInline', 8)).toBe('mx-2');
+  });
+
+  test('replaces marginBlock with my-*', () => {
+    expect(updateClassString('m-4', 'marginBlock', 32)).toBe('mx-4 my-8');
+    expect(updateClassString('-m-4', 'marginBlock', 16)).toBe('-mx-4 my-4');
+    expect(updateClassString('mt-2 mb-4', 'marginBlock', 8)).toBe('my-2');
+  });
+
+  test('subsumesProperty: marginInline subsumes ml-/mr-/ms-/me-', () => {
+    expect(updateClassString('ml-4', 'marginInline', 16)).toBe('mx-4');
+    expect(updateClassString('mr-4', 'marginInline', 16)).toBe('mx-4');
+    expect(updateClassString('ms-4', 'marginInline', 16)).toBe('mx-4');
+    expect(updateClassString('me-4', 'marginInline', 16)).toBe('mx-4');
+  });
+
+  test('subsumesProperty: marginBlock subsumes mt-/mb-', () => {
+    expect(updateClassString('mt-4', 'marginBlock', 16)).toBe('my-4');
+    expect(updateClassString('mb-4', 'marginBlock', 16)).toBe('my-4');
+  });
+
+  test('decomposeShorthand: marginInline on m-4 preserves my-4', () => {
+    expect(updateClassString('m-4', 'marginInline', 8)).toBe('my-4 mx-2');
+  });
+
+  test('decomposeShorthand: marginBlock on m-4 preserves mx-4', () => {
+    expect(updateClassString('m-4', 'marginBlock', 8)).toBe('mx-4 my-2');
+  });
+
+  test('decomposeShorthand: columnGap on gap-4 preserves gap-y-4 unless explicit', () => {
+    expect(updateClassString('gap-4', 'columnGap', 8)).toBe('gap-y-4 gap-x-2');
+    expect(updateClassString('gap-y-4 gap-4', 'columnGap', 8)).toBe('gap-y-4 gap-x-2');
+    expect(updateClassString('gap-x-4 gap-4', 'columnGap', 8)).toBe('gap-y-4 gap-x-2');
+  });
+
+  test('relative nudges with marginInline and marginBlock', () => {
+    expect(updateClassString('m-4', 'marginInline', '+=4px')).toBe('my-4 mx-5');
+    expect(updateClassString('m-4', 'marginBlock', '+=4px')).toBe('mx-4 my-5');
+  });
+
+  test('variant scopes with columnGap, marginInline, marginBlock', () => {
+    expect(updateClassString('md:gap-4', 'columnGap', 16, 'md')).toBe('md:gap-y-4 md:gap-x-4');
+    expect(updateClassString('md:m-4', 'marginInline', 16, 'md')).toBe('md:my-4 md:mx-4');
+    expect(updateClassString('md:m-4', 'marginBlock', 16, 'md')).toBe('md:mx-4 md:my-4');
+  });
+
+  test('unsetting columnGap, marginInline, marginBlock', () => {
+    expect(updateClassString('gap-x-4', 'columnGap', '')).toBe('');
+    expect(updateClassString('mx-4', 'marginInline', '')).toBe('');
+    expect(updateClassString('my-4', 'marginBlock', '')).toBe('');
+  });
+
   test('parses decorators, accessor, using, and import attributes consistently across writer, inspector, scope, and tree', () => {
     const code = [
       "import cfgA from './a.json' with { type: 'json' };",
