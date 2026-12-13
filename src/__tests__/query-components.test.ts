@@ -177,14 +177,58 @@ describe('query-components.mjs', () => {
   });
 
   it('supports Windows-style backslash separators against forward-slash registry', () => {
-    writeRegistry({
-      buckets: [
-        bucket('Card', path.win32.join(tempDir, 'src', 'components', 'Card.tsx'), 3),
-      ],
-    });
-    const result = run(['--file', 'src\\\\components\\\\Card.tsx']);
+    // Registry paths are stored with forward slashes (bucket() uses path.join);
+    // a single-backslash query must still match after normalization.
+    writeRegistry();
+    const result = run(['--file', 'src\\components\\Card.tsx']);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('Card');
+    expect(result.stdout).not.toContain('CardHeader');
+  });
+
+  it('allows hyphen-prefixed values for --search, --name, and --file', () => {
+    writeRegistry({
+      buckets: [
+        bucket('-card', path.join(tempDir, 'src', '-card.html'), 1),
+        bucket('nav-card', path.join(tempDir, 'src', 'nav-card.vue'), 2),
+      ],
+    });
+
+    const byName = run(['--name', '-card']);
+    expect(byName.status).toBe(0);
+    expect(JSON.parse(byName.stdout).name).toBe('-card');
+
+    const bySearch = run(['--search', '-card']);
+    expect(bySearch.status).toBe(0);
+    expect(bySearch.stdout).toContain('-card');
+    expect(bySearch.stdout).toContain('nav-card');
+
+    const byFile = run(['--file', '-card.html']);
+    expect(byFile.status).toBe(0);
+    expect(byFile.stdout).toContain('-card');
+    expect(byFile.stdout).not.toContain('nav-card');
+  });
+
+  it('exits 1 when a value flag is given an empty string', () => {
+    writeRegistry();
+    for (const flag of ['--name', '--search', '--file', '--target']) {
+      const result = run([flag, '']);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`[Glide] Missing value for ${flag}`);
+    }
+  });
+
+  it('exits 1 when a value flag is followed by a known flag instead of a value', () => {
+    writeRegistry();
+    for (const next of ['--json', '--list', '--help', '-h', '--search', '--name']) {
+      const result = run(['--name', next]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('[Glide] Missing value for --name');
+    }
+    // Regression: -h must not be consumed as an operand value.
+    const helpAsValue = run(['--search', '-h']);
+    expect(helpAsValue.status).toBe(1);
+    expect(helpAsValue.stderr).toContain('[Glide] Missing value for --search');
   });
 
   it('reads buckets without elements in output', () => {

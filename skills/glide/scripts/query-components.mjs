@@ -17,6 +17,7 @@ Options:
 `;
 
 const VALUE_FLAGS = new Set(['--name', '--target', '--search', '--file']);
+const KNOWN_FLAGS = new Set([...VALUE_FLAGS, '--list', '--json', '--help', '-h']);
 const args = process.argv.slice(2);
 const options = { help: false, list: false, json: false };
 
@@ -31,7 +32,7 @@ function main() {
       options.json = true;
     } else if (VALUE_FLAGS.has(arg)) {
       const value = args[i + 1];
-      if (value === undefined || value.startsWith('--')) {
+      if (value === undefined || value === '' || KNOWN_FLAGS.has(value) || value.startsWith('--')) {
         console.error(`[Glide] Missing value for ${arg}. Run with --help for usage.`);
         process.exitCode = 1;
         return;
