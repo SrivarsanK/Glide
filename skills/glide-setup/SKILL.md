@@ -120,7 +120,7 @@ active properties panel, and a change in the panel changes the source file.
 | A Svelte or Astro page fails to compile after the plugin was added | An old Glide version stamped tags that it must not | Update `@srivarsank/glide` |
 | A save gives `UNSUPPORTED_OPERATION` | Glide cannot make that edit exactly | Not a setup problem. See the `glide` skill |
 
-A script checks standard Vite/Astro configs (`vite.config.{ts,js,mjs}`, `astro.config.mjs`) and prints what is missing (skip it for Next.js, `astro.config.ts`, or `vite.config.mts`/`.cts`):
+A script checks your Node.js version, Vite/Astro/Next.js setup (`vite.config.{ts,js,mjs,mts,cts}`, `astro.config.{mjs,ts,mts}`, or plugin-free Next.js), `.gitignore`, and installed skills:
 
 ```bash
 node <glide skill folder>/scripts/verify-setup.mjs
