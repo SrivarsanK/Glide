@@ -250,7 +250,7 @@ function matchesProperty(c: string, property: string, theme: TailwindTheme = DEF
     case 'width': return name.startsWith('w-');
     case 'height': return name.startsWith('h-');
     case 'gap': return name.startsWith('gap-') && !name.startsWith('gap-y') && !name.startsWith('gap-x');
-    case 'columnGap': return unsigned.startsWith('gap-x-');
+    case 'columnGap': return name.startsWith('gap-x-');
     case 'rowGap': return name.startsWith('gap-y-');
     case 'marginInline': return unsigned.startsWith('mx-');
     case 'marginBlock': return unsigned.startsWith('my-');
@@ -512,7 +512,7 @@ const ALSO_SETS: Record<string, RegExp> = {
   paddingLeft: /^p[se]-/, paddingRight: /^p[se]-/,
   margin: /^m[xyse]-/, marginTop: /^my-/, marginBottom: /^my-/,
   marginLeft: /^m[xse]-/, marginRight: /^m[xse]-/,
-  marginInline: /^m[se]-/, marginBlock: /^m[ct]-/,
+  marginInline: /^m[se]-/,
   // An outside stroke is outline with no offset, so an offset class is part of the same edit.
   outline: /^outline-offset-/,
 };
@@ -645,24 +645,8 @@ function decomposeShorthand(c: string, property: string, inScopeClasses: string[
       if (!hasBarePrefix('mx-') && !hasExplicit(opp)) out.push(emit(oppPrefix, val));
       return out;
     }
-    if (property === 'marginInline') {
-      if (hasBarePrefix('my-')) return [];
-      const hasT = hasExplicit('marginTop');
-      const hasB = hasExplicit('marginBottom');
-      if (!hasT && !hasB) return [emit('my-', val)];
-      if (!hasT) return [emit('mt-', val)];
-      if (!hasB) return [emit('mb-', val)];
-      return [];
-    }
-    if (property === 'marginBlock') {
-      if (hasBarePrefix('mx-')) return [];
-      const hasL = hasExplicit('marginLeft');
-      const hasR = hasExplicit('marginRight');
-      if (!hasL && !hasR) return [emit('mx-', val)];
-      if (!hasL) return [emit('ml-', val)];
-      if (!hasR) return [emit('mr-', val)];
-      return [];
-    }
+    if (property === 'marginInline') return marginInline();
+    if (property === 'marginBlock') return marginBlock();
     return null;
   }
 
