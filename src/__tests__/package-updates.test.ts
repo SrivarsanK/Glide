@@ -170,6 +170,101 @@ describe('package-updates parser, semver, and packument resolution', () => {
     expect(detectPackageManager(bunDir).displayCommand).toBe('bun add -d @srivarsank/glide@latest');
   });
 
+  test('detectPackageManager honors the packageManager field', () => {
+    const pnpmFieldDir = mkTempProject('pm-pnpm');
+    fs.writeFileSync(path.join(pnpmFieldDir, 'package.json'), JSON.stringify({
+      name: 'app',
+      packageManager: 'pnpm@9.15.0',
+    }));
+    expect(detectPackageManager(pnpmFieldDir)).toMatchObject({
+      manager: 'pnpm',
+      binary: 'pnpm',
+      displayCommand: 'pnpm add -D @srivarsank/glide@latest',
+    });
+
+    const yarnFieldDir = mkTempProject('pm-yarn');
+    fs.writeFileSync(path.join(yarnFieldDir, 'package.json'), JSON.stringify({
+      name: 'app',
+      packageManager: 'yarn@4.5.0+sha256:abcdef',
+    }));
+    expect(detectPackageManager(yarnFieldDir).displayCommand).toBe('yarn add -D @srivarsank/glide@latest');
+
+    const bunFieldDir = mkTempProject('pm-bun');
+    fs.writeFileSync(path.join(bunFieldDir, 'package.json'), JSON.stringify({
+      name: 'app',
+      packageManager: 'bun@1.1.0',
+    }));
+    expect(detectPackageManager(bunFieldDir).displayCommand).toBe('bun add -d @srivarsank/glide@latest');
+
+    const npmFieldDir = mkTempProject('pm-npm');
+    fs.writeFileSync(path.join(npmFieldDir, 'package.json'), JSON.stringify({
+      name: 'app',
+      packageManager: 'npm@10.0.0',
+    }));
+    expect(detectPackageManager(npmFieldDir).displayCommand).toBe('npm install -D @srivarsank/glide@latest');
+  });
+
+  test('detectPackageManager gives local lockfiles precedence over the packageManager field', () => {
+    const dir = mkTempProject('pm-precedence');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      name: 'app',
+      packageManager: 'yarn@4.5.0',
+    }));
+    fs.writeFileSync(path.join(dir, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+    expect(detectPackageManager(dir).manager).toBe('pnpm');
+  });
+
+  test('detectPackageManager finds lockfiles in ancestor directories', () => {
+    const root = mkTempProject('mono-root');
+    const appDir = path.join(root, 'apps', 'web');
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.writeFileSync(path.join(root, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+    fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'web' }));
+    expect(detectPackageManager(appDir)).toMatchObject({
+      manager: 'pnpm',
+      displayCommand: 'pnpm add -D @srivarsank/glide@latest',
+    });
+
+    const yarnRoot = mkTempProject('mono-yarn-root');
+    const yarnApp = path.join(yarnRoot, 'apps', 'web');
+    fs.mkdirSync(yarnApp, { recursive: true });
+    fs.writeFileSync(path.join(yarnRoot, 'yarn.lock'), '# yarn lockfile\n');
+    fs.writeFileSync(path.join(yarnApp, 'package.json'), JSON.stringify({ name: 'web' }));
+    expect(detectPackageManager(yarnApp).manager).toBe('yarn');
+
+    const bunRoot = mkTempProject('mono-bun-root');
+    const bunApp = path.join(bunRoot, 'apps', 'web');
+    fs.mkdirSync(bunApp, { recursive: true });
+    fs.writeFileSync(path.join(bunRoot, 'bun.lock'), '{}\n');
+    fs.writeFileSync(path.join(bunApp, 'package.json'), JSON.stringify({ name: 'web' }));
+    expect(detectPackageManager(bunApp).manager).toBe('bun');
+  });
+
+  test('detectPackageManager stops walking up at a directory containing .git', () => {
+    const root = mkTempProject('mono-git-root');
+    const gitDir = path.join(root, 'apps', 'web');
+    fs.mkdirSync(gitDir, { recursive: true });
+    fs.mkdirSync(path.join(root, 'apps', '.git'));
+    fs.writeFileSync(path.join(root, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+    expect(detectPackageManager(gitDir).manager).toBe('npm');
+  });
+
+  test('detectPackageManager ignores malformed packageManager values', () => {
+    const dir = mkTempProject('pm-invalid');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      name: 'app',
+      packageManager: 'unknown@1.0.0',
+    }));
+    expect(detectPackageManager(dir).manager).toBe('npm');
+
+    const otherDir = mkTempProject('pm-invalid2');
+    fs.writeFileSync(path.join(otherDir, 'package.json'), JSON.stringify({
+      name: 'app',
+      packageManager: 'pnpm-not-a-manager',
+    }));
+    expect(detectPackageManager(otherDir).manager).toBe('npm');
+  });
+
   test('fetchNpmUpdateStatus and runPackageUpdate use mocked fetch/exec safely', async () => {
     const project = mkTempProject('runner');
     fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({
