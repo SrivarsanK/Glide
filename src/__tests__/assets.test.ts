@@ -122,41 +122,6 @@ function makeIcoHeader(width: number, height: number, count: number = 1): Buffer
   return buf;
 }
 
-function makeAvifHeader(width: number, height: number): Buffer {
-  // Build a minimal AVIF-like box structure with ftyp and ispe boxes
-  // ftyp box: size(4) + type(4) + major_brand(4) + minor_version(4) + compatible_brands
-  // ispe box: size(4) + type(4) + width(4) + height(4)
-
-  // ftyp box
-  const ftypSize = 32; // 4 (size) + 4 (type) + 4 (major) + 4 (minor) + 4*3 (3 compatible brands)
-  const ftypBuf = Buffer.alloc(ftypSize);
-  ftypBuf.writeUInt32BE(ftypSize, 0); // size
-  ftypBuf.write('ftyp', 4, 'ascii'); // type
-  ftypBuf.write('avif', 8, 'ascii'); // major brand
-  ftypBuf.writeUInt32BE(0, 12); // minor version
-  ftypBuf.write('av0', 16, 'ascii'); // compatible brand 1
-  ftypBuf.write('iso2', 20, 'ascii'); // compatible brand 2
-  ftypBuf.write('ispe', 24, 'ascii'); // compatible brand 3 (also happens to be ispe type later, but ok)
-
-  // ispe box (will be placed after ftyp)
-  const ispeSize = 20; // 4 (size) + 4 (type) + 4 (version/flags) + 4 (width) + 4 (height)
-  const ispeBuf = Buffer.alloc(ispeSize);
-  ispeBuf.writeUInt32BE(ispeSize, 0); // size
-  ispeBuf.write('ispe', 4, 'ascii'); // type
-  ispeBuf.writeUInt32BE(0, 8); // version/flags
-  ispeBuf.writeUInt32BE(width, 12); // width
-  ispeBuf.writeUInt32BE(height, 16); // height
-
-  // Combine: ftyp box followed by ispe box
-  // The ispe box needs to be found by walking boxes from the start
-  // ftyp size is 32, so ispe starts at offset 32
-  const combined = Buffer.alloc(ftypSize + ispeSize);
-  ftypBuf.copy(combined, 0);
-  ispeBuf.copy(combined, ftypSize);
-
-  return combined;
-}
-
 function makeBox(type: string, payload: Buffer): Buffer {
   const buf = Buffer.alloc(8 + payload.length);
   buf.writeUInt32BE(buf.length, 0);
@@ -179,16 +144,65 @@ function makeFtypBox(major: string, compatible: string[], extended = false): Buf
   return Buffer.concat([header, payload]);
 }
 
-function makeAvifMetaHeader(width: number, height: number, major = 'mif1', compatible = ['mif1', 'avif'], extendedFtyp = false): Buffer {
+function makeIspeBox(width: number, height: number): Buffer {
   const ispe = Buffer.alloc(12);
   ispe.writeUInt32BE(0, 0); // version/flags
   ispe.writeUInt32BE(width, 4);
   ispe.writeUInt32BE(height, 8);
-  const ipco = makeBox('ipco', makeBox('ispe', ispe));
-  const iprp = makeBox('iprp', ipco);
+  return makeBox('ispe', ispe);
+}
+
+function makePitmBox(itemId: number, version = 0): Buffer {
+  const payload = Buffer.alloc(version === 0 ? 6 : 8);
+  payload[0] = version;
+  if (version === 0) payload.writeUInt16BE(itemId, 4);
+  else payload.writeUInt32BE(itemId, 4);
+  return makeBox('pitm', payload);
+}
+
+function makeIpmaBox(
+  entries: Array<{ itemId: number; props: number[] }>,
+  version = 0,
+  flags = 0,
+): Buffer {
+  const idBytes = version < 1 ? 2 : 4;
+  const largeProp = (flags & 1) !== 0;
+  const propBytes = largeProp ? 2 : 1;
+  const chunks: Buffer[] = [];
+  const header = Buffer.alloc(8);
+  header[0] = version;
+  header[1] = (flags >> 16) & 0xff;
+  header[2] = (flags >> 8) & 0xff;
+  header[3] = flags & 0xff;
+  header.writeUInt32BE(entries.length, 4);
+  chunks.push(header);
+  for (const entry of entries) {
+    const itemBuf = Buffer.alloc(idBytes + 1 + entry.props.length * propBytes);
+    if (version < 1) itemBuf.writeUInt16BE(entry.itemId, 0);
+    else itemBuf.writeUInt32BE(entry.itemId, 0);
+    itemBuf[idBytes] = entry.props.length;
+    entry.props.forEach((propIdx, i) => {
+      const off = idBytes + 1 + i * propBytes;
+      if (largeProp) itemBuf.writeUInt16BE(propIdx, off);
+      else itemBuf[off] = propIdx;
+    });
+    chunks.push(itemBuf);
+  }
+  return makeBox('ipma', Buffer.concat(chunks));
+}
+
+function makeAvifMetaHeader(width: number, height: number, major = 'mif1', compatible = ['mif1', 'avif'], extendedFtyp = false): Buffer {
+  const ipco = makeBox('ipco', makeIspeBox(width, height));
+  const ipma = makeIpmaBox([{ itemId: 1, props: [1] }]);
+  const iprp = makeBox('iprp', Buffer.concat([ipco, ipma]));
   const hdlr = makeBox('hdlr', Buffer.alloc(4));
-  const meta = makeBox('meta', Buffer.concat([Buffer.alloc(4), hdlr, iprp]));
+  const pitm = makePitmBox(1);
+  const meta = makeBox('meta', Buffer.concat([Buffer.alloc(4), hdlr, pitm, iprp]));
   return Buffer.concat([makeFtypBox(major, compatible, extendedFtyp), meta]);
+}
+
+function makeAvifHeader(width: number, height: number): Buffer {
+  return makeAvifMetaHeader(width, height, 'avif', ['mif1', 'avif']);
 }
 
 describe('E5 asset discovery, dimensions, and preview safety', () => {
@@ -244,9 +258,74 @@ describe('E5 asset discovery, dimensions, and preview safety', () => {
     // ispe without its FullBox version/flags header is rejected
     const shortIspe = Buffer.concat([
       makeFtypBox('avif', []),
-      makeBox('meta', Buffer.concat([Buffer.alloc(4), makeBox('iprp', makeBox('ipco', makeBox('ispe', Buffer.alloc(8))))])),
+      makeBox('meta', Buffer.concat([
+        Buffer.alloc(4),
+        makePitmBox(1),
+        makeBox('iprp', Buffer.concat([
+          makeBox('ipco', makeBox('ispe', Buffer.alloc(8))),
+          makeIpmaBox([{ itemId: 1, props: [1] }]),
+        ])),
+      ])),
     ]);
     expect(readImageDimensions(shortIspe, '.avif')).toBeUndefined();
+
+    // Multi-item AVIF with reordered ispe properties selects the primary item's ispe via pitm + ipma
+    const reorderedMultiItem = Buffer.concat([
+      makeFtypBox('avif', ['mif1', 'avif']),
+      makeBox('meta', Buffer.concat([
+        Buffer.alloc(4),
+        makePitmBox(1),
+        makeBox('iprp', Buffer.concat([
+          makeBox('ipco', Buffer.concat([
+            makeIspeBox(256, 256), // property #1 (secondary / tile item)
+            makeBox('pixi', Buffer.alloc(4)), // property #2 (non-ispe property)
+            makeIspeBox(128, 128), // property #3 (primary item)
+          ])),
+          makeIpmaBox([
+            { itemId: 2, props: [1] },
+            { itemId: 1, props: [2, 3] },
+          ]),
+        ])),
+      ])),
+    ]);
+    expect(readImageDimensions(reorderedMultiItem, '.avif')).toEqual({ width: 128, height: 128 });
+
+    // 32-bit pitm (version 1) and 16-bit ipma property indices (flags = 1)
+    const wideIdsAndIndices = Buffer.concat([
+      makeFtypBox('avif', ['mif1', 'avif']),
+      makeBox('meta', Buffer.concat([
+        Buffer.alloc(4),
+        makePitmBox(70000, 1),
+        makeBox('iprp', Buffer.concat([
+          makeBox('ipco', Buffer.concat([makeIspeBox(512, 512), makeIspeBox(320, 240)])),
+          makeIpmaBox([{ itemId: 70000, props: [2] }], 1, 1),
+        ])),
+      ])),
+    ]);
+    expect(readImageDimensions(wideIdsAndIndices, '.avif')).toEqual({ width: 320, height: 240 });
+
+    // Missing pitm or missing ipma returns undefined instead of falling back to the first ispe
+    const missingPitm = Buffer.concat([
+      makeFtypBox('avif', []),
+      makeBox('meta', Buffer.concat([
+        Buffer.alloc(4),
+        makeBox('iprp', Buffer.concat([
+          makeBox('ipco', makeIspeBox(640, 480)),
+          makeIpmaBox([{ itemId: 1, props: [1] }]),
+        ])),
+      ])),
+    ]);
+    expect(readImageDimensions(missingPitm, '.avif')).toBeUndefined();
+
+    const missingIpma = Buffer.concat([
+      makeFtypBox('avif', []),
+      makeBox('meta', Buffer.concat([
+        Buffer.alloc(4),
+        makePitmBox(1),
+        makeBox('iprp', makeBox('ipco', makeIspeBox(640, 480))),
+      ])),
+    ]);
+    expect(readImageDimensions(missingIpma, '.avif')).toBeUndefined();
 
     // Malformed / truncated ICO returns undefined
     expect(readImageDimensions(Buffer.alloc(0), '.ico')).toBeUndefined();

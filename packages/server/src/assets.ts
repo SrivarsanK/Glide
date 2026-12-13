@@ -261,51 +261,89 @@ export function readImageDimensions(bytes: Uint8Array, ext: string): { width: nu
       const brands = [ftypMajorBrand, ...ftypCompatibleBrands];
       if (!brands.includes('avif') && !brands.includes('avis')) return undefined;
 
-      // Walk boxes: meta -> iprp -> ipco -> ispe
-      let foundDims = false;
-      let dimsWidth: number | undefined;
-      let dimsHeight: number | undefined;
-
+      // Walk meta -> pitm + iprp (ipco + ipma) and select the ispe associated
+      // with the primary image item. Never guess by falling back to the first ispe.
       pos = 0;
-      while (!foundDims) {
+      while (pos < buf.length) {
         const box = readBox(pos, buf.length);
         if (!box) break;
 
-        if (box.type === 'ispe' && pos + box.headerLen + 12 <= box.end) {
-          dimsWidth = buf.readUInt32BE(pos + box.headerLen + 4);
-          dimsHeight = buf.readUInt32BE(pos + box.headerLen + 8);
-          foundDims = true;
-          break;
-        }
-
         if (box.type === 'meta') {
-          // Skip the 4-byte full-box version/flags header.
+          let primaryItemId: number | undefined;
+          const ispeByPropIndex = new Map<number, { width: number; height: number }>();
+          const itemPropIndices = new Map<number, number[]>();
+
+          // Skip the 4-byte FullBox version/flags header.
           let innerPos = pos + box.headerLen + 4;
-          while (!foundDims) {
+          while (innerPos < box.end) {
             const inner = readBox(innerPos, box.end);
             if (!inner) break;
 
-            if (inner.type === 'iprp') {
+            if (inner.type === 'pitm') {
+              const dataStart = innerPos + inner.headerLen;
+              if (dataStart + 4 <= inner.end) {
+                const version = buf[dataStart];
+                if (version === 0 && dataStart + 6 <= inner.end) {
+                  primaryItemId = buf.readUInt16BE(dataStart + 4);
+                } else if (version >= 1 && dataStart + 8 <= inner.end) {
+                  primaryItemId = buf.readUInt32BE(dataStart + 4);
+                }
+              }
+            } else if (inner.type === 'iprp') {
               let iprpPos = innerPos + inner.headerLen;
-              while (!foundDims) {
+              while (iprpPos < inner.end) {
                 const iprp = readBox(iprpPos, inner.end);
                 if (!iprp) break;
 
                 if (iprp.type === 'ipco') {
                   let ipcoPos = iprpPos + iprp.headerLen;
-                  while (!foundDims) {
+                  let propIndex = 0;
+                  while (ipcoPos < iprp.end) {
                     const ipco = readBox(ipcoPos, iprp.end);
                     if (!ipco) break;
+                    propIndex += 1;
 
                     if (ipco.type === 'ispe' && ipcoPos + ipco.headerLen + 12 <= ipco.end) {
-                      // ispe: width and height follow the 4-byte version/flags header.
-                      dimsWidth = buf.readUInt32BE(ipcoPos + ipco.headerLen + 4);
-                      dimsHeight = buf.readUInt32BE(ipcoPos + ipco.headerLen + 8);
-                      foundDims = true;
+                      ispeByPropIndex.set(propIndex, {
+                        width: buf.readUInt32BE(ipcoPos + ipco.headerLen + 4),
+                        height: buf.readUInt32BE(ipcoPos + ipco.headerLen + 8),
+                      });
                     }
 
                     if (ipco.size === 0) break;
                     ipcoPos += ipco.boxSize;
+                  }
+                } else if (iprp.type === 'ipma') {
+                  const dataStart = iprpPos + iprp.headerLen;
+                  if (dataStart + 8 <= iprp.end) {
+                    const version = buf[dataStart];
+                    const flags = (buf[dataStart + 1] << 16) | (buf[dataStart + 2] << 8) | buf[dataStart + 3];
+                    const entryCount = buf.readUInt32BE(dataStart + 4);
+                    const largePropIndex = (flags & 1) !== 0;
+                    const idBytes = version < 1 ? 2 : 4;
+                    const propBytes = largePropIndex ? 2 : 1;
+                    let cursor = dataStart + 8;
+
+                    for (let e = 0; e < entryCount; e++) {
+                      if (cursor + idBytes + 1 > iprp.end) break;
+                      const itemId = version < 1 ? buf.readUInt16BE(cursor) : buf.readUInt32BE(cursor);
+                      cursor += idBytes;
+                      const assocCount = buf[cursor];
+                      cursor += 1;
+                      if (cursor + assocCount * propBytes > iprp.end) break;
+
+                      let props = itemPropIndices.get(itemId);
+                      if (!props) {
+                        props = [];
+                        itemPropIndices.set(itemId, props);
+                      }
+                      for (let a = 0; a < assocCount; a++) {
+                        const raw = largePropIndex ? buf.readUInt16BE(cursor) : buf[cursor];
+                        const idx = largePropIndex ? (raw & 0x7fff) : (raw & 0x7f);
+                        if (idx > 0) props.push(idx);
+                        cursor += propBytes;
+                      }
+                    }
                   }
                 }
 
@@ -317,15 +355,23 @@ export function readImageDimensions(bytes: Uint8Array, ext: string): { width: nu
             if (inner.size === 0) break;
             innerPos += inner.boxSize;
           }
+
+          if (primaryItemId !== undefined) {
+            const props = itemPropIndices.get(primaryItemId);
+            if (props) {
+              for (const idx of props) {
+                const dims = ispeByPropIndex.get(idx);
+                if (dims) return valid(dims.width, dims.height);
+              }
+            }
+          }
+          return undefined;
         }
 
         if (box.size === 0) break;
         pos += box.boxSize;
       }
 
-      if (foundDims && dimsWidth !== undefined && dimsHeight !== undefined) {
-        return valid(dimsWidth, dimsHeight);
-      }
       return undefined;
     }
   } catch {
