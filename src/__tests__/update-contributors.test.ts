@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   END_MARKER,
@@ -7,6 +10,7 @@ import {
   filterAndSortContributors,
   isHumanContributor,
   parseNextLink,
+  readExtraContributors,
   renderContributorsTable,
   replaceContributorsSection,
   safeAvatarUrl,
@@ -156,5 +160,64 @@ describe('update-contributors', () => {
         fetchImpl: (async () => makeResponse({}, { status: 500 })) as unknown as typeof fetch,
       }),
     ).rejects.toThrow('HTTP 500');
+  });
+
+  it('reads extraContributors config safely, deduplicating and rejecting invalid logins', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-contrib-'));
+    try {
+      expect(readExtraContributors(path.join(dir, 'missing.json'))).toEqual([]);
+      const cfg = path.join(dir, 'contributors.json');
+      fs.writeFileSync(
+        cfg,
+        JSON.stringify({
+          extraContributors: [' ts-76 ', 'TS-76', '../evil', 'bad user', 42, '-leading', 'a'],
+        }),
+        'utf8',
+      );
+      expect(readExtraContributors(cfg)).toEqual(['ts-76', 'a']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fetches missing extraLogins from /users, skips already-seen logins, and fails loudly on user API error', async () => {
+    const calls: string[] = [];
+    const fetchStub = async (url: string) => {
+      calls.push(url);
+      if (url === 'https://api.github.com/repos/SrivarsanK/Glide/contributors?per_page=100') {
+        return makeResponse([
+          { login: 'SrivarsanK', type: 'User', contributions: 914, html_url: 'https://github.com/SrivarsanK', avatar_url: 'https://avatars.githubusercontent.com/u/1?v=4' },
+          { login: 'Javeriaf19', type: 'User', contributions: 1, html_url: 'https://github.com/Javeriaf19', avatar_url: 'https://avatars.githubusercontent.com/u/2?v=4' },
+        ]);
+      }
+      if (url === 'https://api.github.com/users/ts-76') {
+        return makeResponse({
+          login: 'ts-76',
+          type: 'User',
+          html_url: 'https://github.com/ts-76',
+          avatar_url: 'https://avatars.githubusercontent.com/u/108617014?v=4',
+        });
+      }
+      return makeResponse({}, { status: 404 });
+    };
+
+    const result = await fetchContributors({
+      repo: 'SrivarsanK/Glide',
+      extraLogins: ['SrivarsanK', 'ts-76'],
+      fetchImpl: fetchStub as unknown as typeof fetch,
+    });
+    expect(calls).toEqual([
+      'https://api.github.com/repos/SrivarsanK/Glide/contributors?per_page=100',
+      'https://api.github.com/users/ts-76',
+    ]);
+    expect(result.map(c => c.login)).toEqual(['SrivarsanK', 'Javeriaf19', 'ts-76']);
+
+    await expect(
+      fetchContributors({
+        repo: 'SrivarsanK/Glide',
+        extraLogins: ['missing-user'],
+        fetchImpl: fetchStub as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow('GitHub user API for missing-user failed with HTTP 404');
   });
 });
