@@ -578,15 +578,15 @@ Thank you to everyone who has contributed code, guides, security reports, and im
         </a>
       </td>
       <td align="center" valign="top" width="140">
-        <a href="https://github.com/flaviomartil">
-          <img src="https://avatars.githubusercontent.com/u/60192455?v=4&amp;s=96" width="64" height="64" alt="@flaviomartil"><br>
-          <sub><b>@flaviomartil</b></sub>
-        </a>
-      </td>
-      <td align="center" valign="top" width="140">
         <a href="https://github.com/Javeriaf19">
           <img src="https://avatars.githubusercontent.com/u/194580362?v=4&amp;s=96" width="64" height="64" alt="@Javeriaf19"><br>
           <sub><b>@Javeriaf19</b></sub>
+        </a>
+      </td>
+      <td align="center" valign="top" width="140">
+        <a href="https://github.com/m-levi">
+          <img src="https://avatars.githubusercontent.com/u/6935732?v=4&amp;s=96" width="64" height="64" alt="@m-levi"><br>
+          <sub><b>@m-levi</b></sub>
         </a>
       </td>
       <td align="center" valign="top" width="140">
