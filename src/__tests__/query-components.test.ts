@@ -169,6 +169,47 @@ describe('query-components.mjs', () => {
     expect(result.stderr).toContain('[Glide]');
   });
 
+  it('supports --file with forward-slash path ./src/components/Card.tsx', () => {
+    writeRegistry();
+    const result = run(['--file', './src/components/Card.tsx']);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Card');
+  });
+
+  it('supports Windows-style backslash separators against forward-slash registry', () => {
+    writeRegistry({
+      buckets: [
+        bucket('Card', path.win32.join(tempDir, 'src', 'components', 'Card.tsx'), 3),
+      ],
+    });
+    const result = run(['--file', 'src\\\\components\\\\Card.tsx']);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Card');
+  });
+
+  it('reads buckets without elements in output', () => {
+    writeRegistry({
+      buckets: [
+        bucket('Card', path.join(tempDir, 'src', 'components', 'Card.tsx'), 3),
+        { name: 'NoElements', file: path.join(tempDir, 'src', 'components', 'NoElements.tsx'), line: 5, exportType: 'named', elements: [], cssFiles: [] },
+      ],
+    });
+    const result = run(['--list']);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('NoElements');
+  });
+
+  it('looks up target element when bucket has no elements array', () => {
+    const registry = writeRegistry({
+      buckets: [
+        { name: 'Card', file: path.join(tempDir, 'src', 'components', 'Card.tsx'), line: 3, exportType: 'named', elements: [], cssFiles: [] },
+      ],
+    });
+    const result = run(['--target', 'some-id']);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('[Glide]');
+  });
+
   it('looks up an element by --target', () => {
     const registry = writeRegistry();
     const id = registry.buckets[0].elements[0].id;
