@@ -645,8 +645,8 @@ function decomposeShorthand(c: string, property: string, inScopeClasses: string[
       if (!hasBarePrefix('mx-') && !hasExplicit(opp)) out.push(emit(oppPrefix, val));
       return out;
     }
-    if (property === 'marginInline') return marginInline();
-    if (property === 'marginBlock') return marginBlock();
+    if (property === 'marginInline') return marginBlock();
+    if (property === 'marginBlock') return marginInline();
     return null;
   }
 

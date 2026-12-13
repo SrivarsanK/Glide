@@ -28,7 +28,7 @@ Glide's surgical rewriter:
 | Padding | `p-`, `px-`, `py-`, `pt-`, `pr-`, `pb-`, `pl-` | `p-4`, `px-3` | `p-6`, `px-5` |
 | Margin | `m-`, `mt-`, `mr-`, `mb-`, `ml-`, `mx-`, `my-` (and `-m-*`) | `mb-2` | `mb-4` |
 | Gap | `gap-*`, `gap-x-*`, `gap-y-*` | `gap-2`, `gap-x-2`, `gap-y-2` | `gap-4`, `gap-x-4`, `gap-y-4` |
-| Display & Flex | `block`/`flex`/`grid`/`hidden`, `flex-row`/`col`, `justify-*`, `items-*`, `gap-*`, `gap-y-*` | `flex-row` | `flex-col` |
+| Display & Flex | `block`/`flex`/`grid`/`hidden`, `flex-row`/`col`, `justify-*`, `items-*` | `flex-row` | `flex-col` |
 | Position & Inset | `static`/`relative`/`absolute`/`fixed`/`sticky`, `top-`, `right-`, `bottom-`, `left-` | `top-0` | `top-[12px]` |
 | Border Radius | `rounded-` (and `rounded-tl-*`, `tr-`, `br-`, `bl-`) | `rounded-md` | `rounded-[12px]` (emits arbitrary values) |
 | Inside Stroke (Border) | `border-` (color, width, style) | `border-gray-200` | `border-indigo-500` |
