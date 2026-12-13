@@ -358,6 +358,34 @@ describe('query-components.mjs', () => {
     }
   });
 
+  it('exits 1 with a [Glide] error instead of throwing when a present elements array has malformed entries', () => {
+    // Validation runs before query dispatch, so every path that would
+    // dereference an element (root-tag lookup in text output, target
+    // lookup) reports the invalid registry instead of a TypeError.
+    for (const elements of [[null], ['oops'], [42], [[]]]) {
+      fs.writeFileSync(path.join(tempDir, 'glide-components.json'), JSON.stringify({
+        buckets: [{ name: 'Card', file: '/tmp/Card.tsx', elements }],
+      }));
+      for (const args of [['--list'], ['--search', 'Card'], ['--target', 'x']]) {
+        const result = run(args);
+        expect(result.status, `elements=${JSON.stringify(elements)} args=${args.join(' ')}`).toBe(1);
+        expect(result.stderr).toContain('[Glide] Invalid glide-components.json');
+        expect(result.stderr).not.toContain('TypeError');
+        expect(result.stdout).toBe('');
+      }
+    }
+
+    // A present but non-array `elements` is malformed too; a missing
+    // `elements` field remains accepted (covered by the cases above).
+    fs.writeFileSync(path.join(tempDir, 'glide-components.json'), JSON.stringify({
+      buckets: [{ name: 'Card', file: '/tmp/Card.tsx', elements: 'oops' }],
+    }));
+    const notArray = run(['--list']);
+    expect(notArray.status).toBe(1);
+    expect(notArray.stderr).toContain('[Glide] Invalid glide-components.json');
+    expect(notArray.stderr).not.toContain('TypeError');
+  });
+
   it('exits 1 on an unknown flag', () => {
     writeRegistry();
     const result = run(['--foo']);

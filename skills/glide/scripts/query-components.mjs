@@ -70,11 +70,14 @@ function main() {
     return;
   }
 
+  const isElement = value => value && typeof value === 'object' && !Array.isArray(value);
+
   const isBucket = value => value && typeof value === 'object'
-    && typeof value.name === 'string' && typeof value.file === 'string';
+    && typeof value.name === 'string' && typeof value.file === 'string'
+    && (value.elements === undefined || (Array.isArray(value.elements) && value.elements.every(isElement)));
 
   if (!registry || !Array.isArray(registry.buckets) || !registry.buckets.every(isBucket)) {
-    console.error(`[Glide] Invalid glide-components.json at ${registryPath}: expected an object with a "buckets" array of { name, file } entries.`);
+    console.error(`[Glide] Invalid glide-components.json at ${registryPath}: expected an object with a "buckets" array of { name, file } entries whose "elements", when present, is an array of element objects.`);
     process.exitCode = 1;
     return;
   }
