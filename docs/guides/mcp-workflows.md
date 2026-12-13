@@ -114,11 +114,11 @@ Open the green check mark on the pin to read the agent’s note. Call `get_reque
 
 ### 3. Find and refactor a JSX component
 
-Use the [component locator skill](../../skills/glide-component-segregator/SKILL.md) with `glide-components.json` to find a JSX component whose root accepts children. Both `insert_markup` and `extract_component` are JSX-only.
+Use the [component locator skill](../../skills/glide-component-segregator/SKILL.md) with `glide-components.json` to find a JSX component visible in the current preview. Choose a root that accepts children. Both `insert_markup` and `extract_component` are JSX-only.
 
 Replace `Pricing`, `section` and `PricingBadge` in the prompt with your component, its root tag and an unused component name. For example, a `ProductCard` rooted at `article` could use `ProductCardBadge`.
 
-> Find Pricing in `glide-components.json`. Confirm its section root with `get_tree` and `get_source`. If they disagree, stop. Use `insert_markup` to add a static “New arrival” badge. Read the updated tree and source. If the badge is self-contained, use `extract_component` to move it into PricingBadge. Wait for the preview to refresh, then call `get_tree` again and use the root’s current source reference with `capture_screenshot`.
+> Find Pricing in `glide-components.json`. Confirm its section root with `get_tree` and `get_source`. Check the same root with `inspect_element`. Stop if the sources disagree or the root is missing from the preview. Use `insert_markup` to add a static “New arrival” badge. Read the updated tree and source. If the badge is self-contained, use `extract_component` to move it into PricingBadge. Wait for the preview to refresh, then call `get_tree` again and use the root’s current source reference with `capture_screenshot`.
 
 Extraction can move the root to a new line. If you get `INVALID_TARGET`, check the refreshed tree and the live page before retrying the screenshot.
 
