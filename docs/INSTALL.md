@@ -90,6 +90,8 @@ import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
 export default defineConfig({ plugins: [svelte(), glideSourceStamping()] });
 ```
 
+SvelteKit uses `sveltekit()` from `@sveltejs/kit/vite` instead of `svelte()`. For a step-by-step walkthrough, see the [Svelte 5 & SvelteKit starter guide](guides/svelte-starter.md).
+
 **Astro** (`astro.config.mjs`):
 ```ts
 import { defineConfig } from 'astro/config';
