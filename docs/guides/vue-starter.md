@@ -150,18 +150,18 @@ Open the loopback editor URL that Vite prints (whether `127.0.0.1` or `[::1]`). 
 `src/components/Card.vue` uses a static `<template>` without directives such as `v-for`, `v-if`, `:class`, or `v-text`, so every template element can be selected and edited.
 
 1. Click the **Get Started** `<button>` on the canvas.
-2. In the **Design** inspector tab, update the button's literal text in the **Content** section (for example, `Get Started` to `Start Building`), or adjust a style control such as **Spacing** Padding Top or **Fill** background color.
+2. In the **Design** inspector tab, make one edit: either update the button's literal text in the **Content** section (for example, `Get Started` to `Start Building`), or set Padding Top under **Spacing** (the top input in the Padding box; its tooltip reads "Padding Top") to `12px`.
 3. Click **Apply Changes** in the staged edits bar (a fresh editor defaults to **Staged** mode; switch the topbar writeback toggle to **Instant** to write directly).
 4. Inspect the **`WATCH AST`** diff drawer (toggle with **`D`**) to see the exact SFC diff.
 
-A literal text edit on the button:
+If you made the literal text edit, the diff is:
 
 ```diff
 -    <button class="cta" type="button">Get Started</button>
 +    <button class="cta" type="button">Start Building</button>
 ```
 
-A style edit on the button using a **Design** control (setting Padding Top under **Spacing**; without Tailwind configured, Glide writes an inline `style` attribute with that single property):
+If you made the **Spacing** edit instead (without Tailwind configured, Glide writes an inline `style` attribute with that single property), the diff is:
 
 ```diff
 -    <button class="cta" type="button">Get Started</button>
