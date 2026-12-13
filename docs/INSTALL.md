@@ -102,6 +102,8 @@ export default defineConfig({
 });
 ```
 
+New to Glide with Astro? The [Astro + Glide starter guide](guides/astro-starter.md) walks through a first edit and lists which Astro template syntax Glide can write back.
+
 **Plain HTML** (`vite.config.ts`, no framework plugin needed):
 ```ts
 import { defineConfig } from 'vite';
