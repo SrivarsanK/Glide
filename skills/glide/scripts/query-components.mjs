@@ -2,6 +2,51 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+const USAGE = `Usage: node query-components.mjs [options]
+
+Query glide-components.json in the current directory.
+
+Options:
+  --list              List every component bucket (default when no query flag is given)
+  --name <name>       Print the first bucket whose name matches exactly (case-insensitive)
+  --search <term>     Print every bucket whose name contains <term> (case-insensitive)
+  --file <path>       Print every bucket whose file matches or ends with <path>
+  --target <id>       Print the bucket and element for an element id
+  --json              Print --list, --search and --file results as JSON
+  -h, --help          Show this help
+`;
+
+const VALUE_FLAGS = new Set(['--name', '--target', '--search', '--file']);
+const args = process.argv.slice(2);
+const options = { help: false, list: false, json: false };
+
+for (let i = 0; i < args.length; i += 1) {
+  const arg = args[i];
+  if (arg === '-h' || arg === '--help') {
+    options.help = true;
+  } else if (arg === '--list') {
+    options.list = true;
+  } else if (arg === '--json') {
+    options.json = true;
+  } else if (VALUE_FLAGS.has(arg)) {
+    const value = args[i + 1];
+    if (value === undefined || value.startsWith('-')) {
+      console.error(`[Glide] Missing value for ${arg}. Run with --help for usage.`);
+      process.exit(1);
+    }
+    options[arg.slice(2)] = value;
+    i += 1;
+  } else {
+    console.error(`[Glide] Unknown option "${arg}". Run with --help for usage.`);
+    process.exit(1);
+  }
+}
+
+if (options.help) {
+  console.log(USAGE);
+  process.exit(0);
+}
+
 const projectRoot = process.cwd();
 const registryPath = path.join(projectRoot, 'glide-components.json');
 
@@ -11,38 +56,78 @@ if (!fs.existsSync(registryPath)) {
   process.exit(1);
 }
 
-const raw = fs.readFileSync(registryPath, 'utf-8');
-const registry = JSON.parse(raw);
+let registry;
+try {
+  registry = JSON.parse(fs.readFileSync(registryPath, 'utf-8'));
+} catch (error) {
+  console.error(`[Glide] Could not parse ${registryPath}: ${error.message}`);
+  process.exit(1);
+}
 
-const args = process.argv.slice(2);
+const isBucket = value => value && typeof value === 'object'
+  && typeof value.name === 'string' && typeof value.file === 'string';
 
-if (args.includes('--list') || args.length === 0) {
-  console.log(`[Glide Registry] Total buckets: ${registry.buckets.length} (${registry.framework})`);
-  for (const bucket of registry.buckets) {
-    const rootEl = bucket.elements.find(e => e.isRoot);
-    const rootTag = rootEl ? `<${rootEl.tagName}>` : 'unknown';
-    console.log(`  • ${bucket.name.padEnd(20)} ${rootTag.padEnd(10)} ${path.relative(projectRoot, bucket.file)}:${bucket.line}`);
+if (!registry || !Array.isArray(registry.buckets) || !registry.buckets.every(isBucket)) {
+  console.error(`[Glide] Invalid glide-components.json at ${registryPath}: expected an object with a "buckets" array of { name, file } entries.`);
+  process.exit(1);
+}
+
+const buckets = registry.buckets;
+
+function rootTag(bucket) {
+  const elements = Array.isArray(bucket.elements) ? bucket.elements : [];
+  const rootEl = elements.find(e => e.isRoot);
+  return rootEl ? `<${rootEl.tagName}>` : 'unknown';
+}
+
+function printBucketLines(list) {
+  for (const bucket of list) {
+    console.log(`  • ${String(bucket.name).padEnd(20)} ${rootTag(bucket).padEnd(10)} ${path.relative(projectRoot, bucket.file)}:${bucket.line}`);
+  }
+}
+
+function printMatches(label, list) {
+  if (options.json) {
+    console.log(JSON.stringify(list, null, 2));
+    return;
+  }
+  console.log(`[Glide Registry] ${label}: ${list.length}`);
+  printBucketLines(list);
+}
+
+function normalizeFile(value) {
+  return String(value).replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+}
+
+const hasQuery = options.list || options.name !== undefined || options.target !== undefined
+  || options.search !== undefined || options.file !== undefined;
+
+if (!hasQuery || options.list) {
+  if (options.json) {
+    console.log(JSON.stringify(buckets, null, 2));
+  } else {
+    console.log(`[Glide Registry] Total buckets: ${buckets.length} (${registry.framework})`);
+    printBucketLines(buckets);
   }
   process.exit(0);
 }
 
-const nameIndex = args.indexOf('--name');
-if (nameIndex !== -1 && args[nameIndex + 1]) {
-  const targetName = args[nameIndex + 1].toLowerCase();
-  const bucket = registry.buckets.find(b => b.name.toLowerCase() === targetName);
+if (options.name !== undefined) {
+  const targetName = options.name.toLowerCase();
+  const bucket = buckets.find(b => String(b.name).toLowerCase() === targetName);
   if (!bucket) {
-    console.error(`[Glide] Component bucket "${args[nameIndex + 1]}" not found.`);
+    console.error(`[Glide] Component bucket "${options.name}" not found.`);
     process.exit(1);
   }
   console.log(JSON.stringify(bucket, null, 2));
   process.exit(0);
 }
 
-const targetIndex = args.indexOf('--target');
-if (targetIndex !== -1 && args[targetIndex + 1]) {
-  const targetId = args[targetIndex + 1];
-  for (const bucket of registry.buckets) {
-    const el = bucket.elements.find(e => e.id === targetId);
+if (options.target !== undefined) {
+  const targetId = options.target;
+  for (const bucket of buckets) {
+    const elements = Array.isArray(bucket.elements) ? bucket.elements : [];
+    const el = elements.find(e => e.id === targetId);
     if (el) {
       console.log(JSON.stringify({ bucket: bucket.name, file: bucket.file, element: el }, null, 2));
       process.exit(0);
@@ -50,4 +135,29 @@ if (targetIndex !== -1 && args[targetIndex + 1]) {
   }
   console.error(`[Glide] Target element "${targetId}" not found in any bucket.`);
   process.exit(1);
+}
+
+if (options.search !== undefined) {
+  const term = options.search.toLowerCase();
+  const matches = buckets.filter(b => String(b.name).toLowerCase().includes(term));
+  if (matches.length === 0) {
+    console.error(`[Glide] No component buckets match "${options.search}".`);
+    process.exit(1);
+  }
+  printMatches(`Matches for "${options.search}"`, matches);
+  process.exit(0);
+}
+
+if (options.file !== undefined) {
+  const query = normalizeFile(options.file);
+  const matches = buckets.filter(b => {
+    const file = normalizeFile(b.file);
+    return file === query || file.endsWith(query);
+  });
+  if (matches.length === 0) {
+    console.error(`[Glide] No component buckets match file "${options.file}".`);
+    process.exit(1);
+  }
+  printMatches(`Matches for file "${options.file}"`, matches);
+  process.exit(0);
 }

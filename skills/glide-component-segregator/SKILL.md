@@ -54,9 +54,17 @@ A script in the `glide` skill prints the parts you need, so you do not have to l
 
 ```bash
 node <glide skill folder>/scripts/query-components.mjs --list
+node <glide skill folder>/scripts/query-components.mjs --list --json   # same, as JSON
 node <glide skill folder>/scripts/query-components.mjs --name Card     # first bucket matching name
+node <glide skill folder>/scripts/query-components.mjs --search card    # every bucket whose name contains "card"
+node <glide skill folder>/scripts/query-components.mjs --file src/Card.tsx  # every bucket whose file matches or ends with the path
 node <glide skill folder>/scripts/query-components.mjs --target <id>   # look up one element id
 ```
+
+`--search` and `--file` print every match (case-insensitive). Add `--json` to `--list`,
+`--search` or `--file` to get a JSON array of buckets instead of the readable lines; `--name` and
+`--target` always print JSON. `-h` / `--help` prints the usage. A missing registry, an unknown flag,
+a flag without its value, or a corrupt `glide-components.json` exits `1` with a `[Glide]` message.
 
 Or read the JSON directly. Then:
 
@@ -77,7 +85,7 @@ after the change.
 
 - **Static classes only.** `classNames` is empty for a computed class (`cn(...)`, `:class`). Empty
   does not mean the element has no classes; read the source.
-- **Several components can share a name** in different files (`--name` returns only the first match). Read `glide-components.json` directly or check `file` before you edit.
+- **Several components can share a name** in different files (`--name` returns only the first match; use `--search` to see all of them). Read `glide-components.json` directly or check `file` before you edit.
 - **Template files** (`.vue`, `.svelte`, `.astro`) have one entry per file, with `exportType: 'sfc'`.
 - **Scan root and skipped folders:** Glide scans `src/` when a `src/` directory exists (otherwise `projectRoot`), so files outside `src/` (such as root `index.html`, `app/`, or `pages/`) are not indexed if `src/` is present. Dot-directories (`.git`, `.next`, `.nuxt`, `.svelte-kit`, `.astro`, etc.), `node_modules`, `dist`, `build`, `coverage`, and test folders are skipped.
 
