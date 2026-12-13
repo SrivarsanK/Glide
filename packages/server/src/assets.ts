@@ -184,6 +184,200 @@ export function readImageDimensions(bytes: Uint8Array, ext: string): { width: nu
       if (vbMatch) return valid(Number(vbMatch[1]), Number(vbMatch[2]));
       return undefined;
     }
+
+    if (lower === '.ico') {
+      if (buf.length < 6) return undefined;
+      if (buf[0] !== 0x00 || buf[1] !== 0x00) return undefined;
+      if (buf[2] !== 0x00 || buf[3] !== 0x01) return undefined;
+      const count = buf.readUInt16LE(4);
+      if (count < 1) return undefined;
+
+      let best: { width: number; height: number } | undefined;
+
+      for (let i = 0; i < count; i++) {
+        const entryOffset = 6 + i * 16;
+        if (entryOffset + 16 > buf.length) break;
+
+        const widthByte = buf[entryOffset];
+        const heightByte = buf[entryOffset + 1];
+
+        const width = widthByte === 0 ? 256 : widthByte;
+        const height = heightByte === 0 ? 256 : heightByte;
+
+        const result = valid(width, height);
+        if (result) {
+          if (
+            !best ||
+            result.width > best.width ||
+            (result.width === best.width && result.height > best.height)
+          ) {
+            best = result;
+          }
+        }
+      }
+
+      return best;
+    }
+
+    if (lower === '.avif') {
+      if (buf.length < 8) return undefined;
+
+      let ftypMajorBrand: string | undefined;
+      let ftypCompatibleBrands: string[] = [];
+      let foundFtyp = false;
+
+      let pos = 0;
+      while (pos + 8 <= buf.length && !foundFtyp) {
+        if (pos + 8 > buf.length) break;
+        const size = buf.readUInt32BE(pos);
+        const type = buf.toString('ascii', pos + 4, pos + 8);
+
+        if (type === 'ispe') {
+          if (pos + 16 <= buf.length) {
+            dimsWidth = buf.readUInt32BE(pos + 8);
+            dimsHeight = buf.readUInt32BE(pos + 12);
+          }
+          foundDims = true;
+          break;
+        }
+
+        if (type === 'ftyp') {
+          if (pos + 12 > buf.length) {
+            pos++;
+            continue;
+          }
+          ftypMajorBrand = buf.toString('ascii', pos + 8, pos + 12);
+          let compOffset = pos + 16;
+          while (compOffset + 4 <= buf.length) {
+            const brand = buf.toString('ascii', compOffset, compOffset + 4);
+            ftypCompatibleBrands.push(brand);
+            compOffset += 4;
+          }
+          foundFtyp = true;
+        }
+
+        if (size === 0) {
+          break;
+        }
+        if (size === 1) {
+          if (pos + 16 > buf.length) break;
+          pos += 16;
+          continue;
+        }
+        pos += size;
+      }
+
+      if (!foundFtyp) return undefined;
+      if (!['avif', 'avis', 'mif1'].includes(ftypMajorBrand!)) return undefined;
+
+      // Walk boxes: meta -> iprp -> ipco -> ispe
+      let foundDims = false;
+      let dimsWidth: number | undefined;
+      let dimsHeight: number | undefined;
+
+      pos = 0;
+      while (pos + 8 <= buf.length && !foundDims) {
+        if (pos + 8 > buf.length) break;
+        const size = buf.readUInt32BE(pos);
+        const type = buf.toString('ascii', pos + 4, pos + 8);
+
+        if (type === 'ispe') {
+          if (pos + 16 <= buf.length) {
+            dimsWidth = buf.readUInt32BE(pos + 8);
+            dimsHeight = buf.readUInt32BE(pos + 12);
+          }
+          foundDims = true;
+          break;
+        }
+
+        if (type === 'meta') {
+          // Skip 4-byte full-box version/flags header
+          // Box header is 8 bytes (size + type), then 4 bytes version/flags
+          const metaInnerStart = pos + 12;
+
+          // Walk inside meta looking for iprp
+          let innerPos = metaInnerStart;
+          while (innerPos + 8 <= buf.length && !foundDims) {
+            if (innerPos + 8 > buf.length) break;
+            const innerSize = buf.readUInt32BE(innerPos);
+            const innerType = buf.toString('ascii', innerPos + 4, innerPos + 8);
+
+            if (innerType === 'iprp') {
+              // Walk iprp payload looking for ipco
+              let iprpPos = innerPos + 8;
+              while (iprpPos + 8 <= buf.length && !foundDims) {
+                if (iprpPos + 8 > buf.length) break;
+                const iprpBoxSize = buf.readUInt32BE(iprpPos);
+                const iprpBoxType = buf.toString('ascii', iprpPos + 4, iprpPos + 8);
+
+                if (iprpBoxType === 'ipco') {
+                  // Walk ipco payload looking for ispe
+                  let ipcoPos = iprpPos + 8;
+                  while (ipcoPos + 8 <= buf.length && !foundDims) {
+                    if (ipcoPos + 8 > buf.length) break;
+                    const ipcoBoxSize = buf.readUInt32BE(ipcoPos);
+                    const ipcoBoxType = buf.toString('ascii', ipcoPos + 4, ipcoPos + 8);
+
+                    if (ipcoBoxType === 'ispe') {
+                      // ispe: width at offset +8 from box start, height at offset +12 from box start
+                      // (after the 8-byte header: 4 size + 4 type)
+                      if (ipcoPos + 16 <= buf.length) {
+                        dimsWidth = buf.readUInt32BE(ipcoPos + 8);
+                        dimsHeight = buf.readUInt32BE(ipcoPos + 12);
+                      }
+                      foundDims = true;
+                    }
+
+                    if (ipcoBoxSize === 0) break;
+                    if (ipcoBoxSize === 1) {
+                      if (ipcoPos + 16 > buf.length) break;
+                      const ipcoHigh = buf.readUInt32BE(ipcoPos + 8);
+                      const ipcoLow = buf.readUInt32BE(ipcoPos + 12);
+                      const ipcoSize64 = ipcoHigh * 4294967296 + ipcoLow;
+                      ipcoPos += ipcoSize64;
+                      continue;
+                    }
+                    ipcoPos += ipcoBoxSize;
+                  }
+                }
+
+                if (iprpBoxSize === 0) break;
+                if (iprpBoxSize === 1) {
+                  if (iprpPos + 16 > buf.length) break;
+                  const iprpHigh = buf.readUInt32BE(iprpPos + 8);
+                  const iprpLow = buf.readUInt32BE(iprpPos + 12);
+                  const iprpSize64 = iprpHigh * 4294967296 + iprpLow;
+                  iprpPos += iprpSize64;
+                  continue;
+                }
+                iprpPos += iprpBoxSize;
+              }
+            }
+
+            if (size === 0) break;
+            if (size === 1) {
+              if (pos + 16 > buf.length) break;
+              pos += 16;
+              continue;
+            }
+            pos += size;
+          }
+        }
+
+        if (size === 0) break;
+        if (size === 1) {
+          if (pos + 16 > buf.length) break;
+          pos += 16;
+          continue;
+        }
+        pos += size;
+      }
+
+      if (foundDims && dimsWidth !== undefined && dimsHeight !== undefined) {
+        return valid(dimsWidth, dimsHeight);
+      }
+      return undefined;
+    }
   } catch {
     return undefined;
   }

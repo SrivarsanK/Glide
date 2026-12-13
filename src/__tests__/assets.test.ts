@@ -100,6 +100,62 @@ function makeWebpVp8xHeader(width: number, height: number): Buffer {
   return buf;
 }
 
+function makeIcoHeader(width: number, height: number, count: number = 1): Buffer {
+  const buf = Buffer.alloc(6 + count * 16);
+  // ICONDIR: reserved (2), type (2), count (2)
+  buf.writeUInt16BE(0, 0); // reserved
+  buf.writeUInt16BE(1, 2); // type 1
+  buf.writeUInt16LE(count, 4); // image count
+
+  for (let i = 0; i < count; i++) {
+    const entryOffset = 6 + i * 16;
+    // ICONDIRENTRY: width, height, color count, reserved, planes, bits, image size, offset
+    buf[entryOffset] = width === 256 ? 0 : width <= 255 ? width : 255;
+    buf[entryOffset + 1] = height === 256 ? 0 : height <= 255 ? height : 255;
+    buf.writeUInt8(0, entryOffset + 2); // color count
+    buf.writeUInt8(0, entryOffset + 3); // reserved
+    buf.writeUInt16BE(1, entryOffset + 4); // planes
+    buf.writeUInt16BE(8, entryOffset + 6); // bits per pixel
+    buf.writeUInt32BE(0, entryOffset + 8); // image size
+    buf.writeUInt32BE(0, entryOffset + 12); // offset
+  }
+  return buf;
+}
+
+function makeAvifHeader(width: number, height: number): Buffer {
+  // Build a minimal AVIF-like box structure with ftyp and ispe boxes
+  // ftyp box: size(4) + type(4) + major_brand(4) + minor_version(4) + compatible_brands
+  // ispe box: size(4) + type(4) + width(4) + height(4)
+
+  // ftyp box
+  const ftypSize = 32; // 4 (size) + 4 (type) + 4 (major) + 4 (minor) + 4*3 (3 compatible brands)
+  const ftypBuf = Buffer.alloc(ftypSize);
+  ftypBuf.writeUInt32BE(ftypSize, 0); // size
+  ftypBuf.write('ftyp', 4, 'ascii'); // type
+  ftypBuf.write('avif', 8, 'ascii'); // major brand
+  ftypBuf.writeUInt32BE(0, 12); // minor version
+  ftypBuf.write('av0', 16, 'ascii'); // compatible brand 1
+  ftypBuf.write('iso2', 20, 'ascii'); // compatible brand 2
+  ftypBuf.write('ispe', 24, 'ascii'); // compatible brand 3 (also happens to be ispe type later, but ok)
+
+  // ispe box (will be placed after ftyp)
+  const ispeSize = 16; // 4 (size) + 4 (type) + 4 (width) + 4 (height)
+  const ispeBuf = Buffer.alloc(ispeSize);
+  ispeBuf.writeUInt32BE(ispeSize, 0); // size
+  ispeBuf.write('ispe', 4, 'ascii'); // type
+  ispeBuf.writeUInt32BE(width, 8); // width
+  ispeBuf.writeUInt32BE(height, 12); // height
+
+  // Combine: ftyp box followed by ispe box
+  // The ispe box needs to be found by walking boxes from the start
+  // ftyp size is 32, so ispe starts at offset 32
+  const combined = Buffer.alloc(ftypSize + ispeSize);
+  ftypBuf.copy(combined, 0);
+  ispeBuf.copy(combined, ftypSize);
+
+  return combined;
+}
+
 describe('E5 asset discovery, dimensions, and preview safety', () => {
   test('readImageDimensions parses PNG, GIF, JPEG, WebP, BMP, and SVG headers safely', () => {
     expect(readImageDimensions(makePngHeader(1200, 630), '.png')).toEqual({ width: 1200, height: 630 });
@@ -119,6 +175,34 @@ describe('E5 asset discovery, dimensions, and preview safety', () => {
     // Truncated / garbage inputs return undefined without throwing
     expect(readImageDimensions(Buffer.from([0x00, 0x01]), '.png')).toBeUndefined();
     expect(readImageDimensions(Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x00]), '.jpg')).toBeUndefined();
+  });
+
+  test('readImageDimensions parses ICO and AVIF headers', () => {
+    // Single-entry ICO
+    const ico1 = makeIcoHeader(128, 96, 1);
+    expect(readImageDimensions(ico1, '.ico')).toEqual({ width: 128, height: 96 });
+
+    // Multi-entry ICO (largest wins)
+    const icoMulti = makeIcoHeader(16, 16, 3);
+    icoMulti.writeUInt16BE(256, 6 + 2 * 16 + 8); // third entry: 256x256
+    icoMulti.writeUInt16BE(256, 6 + 3 * 16 + 8);
+    expect(readImageDimensions(icoMulti, '.ico')).toEqual({ width: 256, height: 256 });
+
+    // ICO with 0 width/height -> 256
+    const icoZero = makeIcoHeader(0, 0, 1);
+    expect(readImageDimensions(icoZero, '.ico')).toEqual({ width: 256, height: 256 });
+
+    // AVIF with valid ftyp and ispe
+    const avif = makeAvifHeader(1920, 1080);
+    expect(readImageDimensions(avif, '.avif')).toEqual({ width: 1920, height: 1080 });
+
+    // Malformed / truncated ICO returns undefined
+    expect(readImageDimensions(Buffer.alloc(0), '.ico')).toBeUndefined();
+    expect(readImageDimensions(Buffer.from([0x00, 0x00]), '.ico')).toBeUndefined();
+
+    // Malformed / truncated AVIF returns undefined
+    expect(readImageDimensions(Buffer.alloc(0), '.avif')).toBeUndefined();
+    expect(readImageDimensions(Buffer.from([0xff]), '.avif')).toBeUndefined();
   });
 
   test('listProjectAssets scans public/, static/, and src/assets/ and computes Used In references', () => {
