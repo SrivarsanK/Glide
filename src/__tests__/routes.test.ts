@@ -43,6 +43,33 @@ test('SvelteKit and Astro routes', () => {
     'src/pages/_draft.astro', 'src/pages/_components/Card.astro']))).toEqual(['/@team/about', '~/post-[slug]']);
 });
 
+test('Nuxt 4 (app/pages) routes: index mapping, nested folders and dynamic segments', () => {
+  const root = project({ nuxt: '4' }, ['app/pages/index.vue', 'app/pages/about.vue', 'app/pages/blog/index.vue',
+    'app/pages/blog/post.vue', 'app/pages/blog/[slug].vue', 'app/pages/[...slug].vue', 'app/pages/[[optional]].vue',
+    'app/pages/styles.css', 'app/pages/foo.ts', 'app/pages/bar.d.ts']);
+  const found = listRoutes(root);
+  expect(found.map(route => (route.dynamic ? '~' : '') + route.path)).toEqual(['/', '~/[...slug]', '~/[[optional]]', '/about', '/blog', '~/blog/[slug]', '/blog/post']);
+  expect(found.find(route => route.path === '/')!.file).toBe('app/pages/index.vue');
+  expect(found.find(route => route.path === '/blog')!.file).toBe('app/pages/blog/index.vue');
+  expect(found.find(route => route.path === '/blog/post')!.file).toBe('app/pages/blog/post.vue');
+  expect(found.find(route => route.path === '/blog/[slug]')!.dynamic).toBe(true);
+  expect(found.find(route => route.path === '/').dynamic).toBe(false);
+  expect(found.find(route => route.path === '/about')!.dynamic).toBe(false);
+});
+
+test('Nuxt 3 (pages/) routes', () => {
+  const root = project({ nuxt: '3' }, ['pages/index.vue', 'pages/about.vue', 'pages/blog/index.vue', 'pages/blog/[id].vue']);
+  expect(paths(root)).toEqual(['/', '/about', '/blog', '~/blog/[id]']);
+  expect(listRoutes(root).find(route => route.path === '/blog')!.file).toBe('pages/blog/index.vue');
+});
+
+test('Nuxt prefers app/pages over pages', () => {
+  expect(paths(project({ nuxt: '4' }, ['app/pages/index.vue', 'pages/index.vue', 'pages/legacy.vue'])))
+    .toEqual(['/']);
+  // app/pages/ takes precedence even in a Nuxt 3 project when it exists.
+  expect(paths(project({ nuxt: '3' }, ['pages/index.vue', 'app/pages/ignored.vue']))).toEqual(['/ignored']);
+});
+
 test('a plain Vite app has no file routes', () => {
   expect(listRoutes(project({ react: '19', vite: '6' }, ['src/App.tsx', 'src/pages/Home.tsx']))).toEqual([]);
 });
