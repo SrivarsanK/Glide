@@ -184,8 +184,8 @@ describe('E5 asset discovery, dimensions, and preview safety', () => {
 
     // Multi-entry ICO (largest wins)
     const icoMulti = makeIcoHeader(16, 16, 3);
-    icoMulti.writeUInt16BE(256, 6 + 2 * 16 + 8); // third entry: 256x256
-    icoMulti.writeUInt16BE(256, 6 + 3 * 16 + 8);
+    icoMulti.writeUInt16BE(0, 6 + 2 * 16); // third entry: 256x256 (0 = 256 in ICO)
+    icoMulti.writeUInt16BE(0, 6 + 2 * 16 + 1);
     expect(readImageDimensions(icoMulti, '.ico')).toEqual({ width: 256, height: 256 });
 
     // ICO with 0 width/height -> 256

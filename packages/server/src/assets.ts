@@ -188,7 +188,7 @@ export function readImageDimensions(bytes: Uint8Array, ext: string): { width: nu
     if (lower === '.ico') {
       if (buf.length < 6) return undefined;
       if (buf[0] !== 0x00 || buf[1] !== 0x00) return undefined;
-      if (buf[2] !== 0x00 || buf[3] !== 0x01) return undefined;
+      if (buf.readUInt16LE(2) !== 1) return undefined;
       const count = buf.readUInt16LE(4);
       if (count < 1) return undefined;
 
@@ -232,15 +232,6 @@ export function readImageDimensions(bytes: Uint8Array, ext: string): { width: nu
         const size = buf.readUInt32BE(pos);
         const type = buf.toString('ascii', pos + 4, pos + 8);
 
-        if (type === 'ispe') {
-          if (pos + 16 <= buf.length) {
-            dimsWidth = buf.readUInt32BE(pos + 8);
-            dimsHeight = buf.readUInt32BE(pos + 12);
-          }
-          foundDims = true;
-          break;
-        }
-
         if (type === 'ftyp') {
           if (pos + 12 > buf.length) {
             pos++;
@@ -261,7 +252,9 @@ export function readImageDimensions(bytes: Uint8Array, ext: string): { width: nu
         }
         if (size === 1) {
           if (pos + 16 > buf.length) break;
-          pos += 16;
+          const extendedSize = buf.readUInt32BE(pos + 8) * 4294967296 + buf.readUInt32BE(pos + 12);
+          if (extendedSize === 0) break;
+          pos += extendedSize;
           continue;
         }
         pos += size;
@@ -319,11 +312,11 @@ export function readImageDimensions(bytes: Uint8Array, ext: string): { width: nu
                     const ipcoBoxType = buf.toString('ascii', ipcoPos + 4, ipcoPos + 8);
 
                     if (ipcoBoxType === 'ispe') {
-                      // ispe: width at offset +8 from box start, height at offset +12 from box start
-                      // (after the 8-byte header: 4 size + 4 type)
-                      if (ipcoPos + 16 <= buf.length) {
-                        dimsWidth = buf.readUInt32BE(ipcoPos + 8);
-                        dimsHeight = buf.readUInt32BE(ipcoPos + 12);
+                      // ispe: width at offset +12 from box start, height at offset +16 from box start
+                      // (after the 8-byte header: 4 size + 4 type + 4 version/flags)
+                      if (ipcoPos + 20 <= buf.length) {
+                        dimsWidth = buf.readUInt32BE(ipcoPos + 12);
+                        dimsHeight = buf.readUInt32BE(ipcoPos + 16);
                       }
                       foundDims = true;
                     }
@@ -334,6 +327,7 @@ export function readImageDimensions(bytes: Uint8Array, ext: string): { width: nu
                       const ipcoHigh = buf.readUInt32BE(ipcoPos + 8);
                       const ipcoLow = buf.readUInt32BE(ipcoPos + 12);
                       const ipcoSize64 = ipcoHigh * 4294967296 + ipcoLow;
+                      if (ipcoSize64 === 0) break;
                       ipcoPos += ipcoSize64;
                       continue;
                     }
@@ -347,6 +341,7 @@ export function readImageDimensions(bytes: Uint8Array, ext: string): { width: nu
                   const iprpHigh = buf.readUInt32BE(iprpPos + 8);
                   const iprpLow = buf.readUInt32BE(iprpPos + 12);
                   const iprpSize64 = iprpHigh * 4294967296 + iprpLow;
+                  if (iprpSize64 === 0) break;
                   iprpPos += iprpSize64;
                   continue;
                 }
@@ -354,20 +349,24 @@ export function readImageDimensions(bytes: Uint8Array, ext: string): { width: nu
               }
             }
 
-            if (size === 0) break;
-            if (size === 1) {
-              if (pos + 16 > buf.length) break;
-              pos += 16;
+            if (innerSize === 0) break;
+            if (innerSize === 1) {
+              if (innerPos + 16 > buf.length) break;
+              const innerExtendedSize = buf.readUInt32BE(innerPos + 8) * 4294967296 + buf.readUInt32BE(innerPos + 12);
+              if (innerExtendedSize === 0) break;
+              innerPos += innerExtendedSize;
               continue;
             }
-            pos += size;
+            innerPos += innerSize;
           }
         }
 
         if (size === 0) break;
         if (size === 1) {
           if (pos + 16 > buf.length) break;
-          pos += 16;
+          const extendedSize = buf.readUInt32BE(pos + 8) * 4294967296 + buf.readUInt32BE(pos + 12);
+          if (extendedSize === 0) break;
+          pos += extendedSize;
           continue;
         }
         pos += size;
