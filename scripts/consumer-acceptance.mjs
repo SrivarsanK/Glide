@@ -199,7 +199,10 @@ try {
   assert.equal(await page.evaluate(() => primaryPreview().classList.contains('breakpoint-mirror')), true);
   await page.waitForFunction(selected => selectedElement && selectedElement.source === selected, selectedSource);
   await page.locator('#selection-group > rect').first().waitFor();
-  const mirrorOutline = await page.locator("#selection-group > rect").first().boundingBox();
+  const mirrorOutline = await page.locator('#selection-group > rect').first().evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  });
   const inMirror = await mirrorButton.boundingBox();
   assert.ok(Math.abs(mirrorOutline.x - inMirror.x) < 3 && Math.abs(mirrorOutline.y - inMirror.y) < 3 && Math.abs(mirrorOutline.width - inMirror.width) < 3,
     `the selection outline sits on the element in the mirror: ${JSON.stringify(mirrorOutline)} vs ${JSON.stringify(inMirror)}`);
