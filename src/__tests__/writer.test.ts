@@ -313,6 +313,12 @@ describe('AST Write-back Engine', () => {
     expect(() => updateClassString('!m-4 !ml-2 mr-2', 'marginInline', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
     // Conflicting equal-importance utilities on a single side still refuse.
     expect(() => updateClassString('ml-2 ms-4 mr-2', 'marginInline', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
+    // Unresolved side utilities (such as `ml-auto`) refuse instead of assuming zero.
+    expect(() => updateClassString('ml-auto mr-0', 'marginInline', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
+    // An important shorthand shadows conflicting plain side utilities.
+    expect(updateClassString('!m-4 ml-2 ms-4 mr-2', 'marginInline', '+=4px')).toBe('!my-4 mx-5');
+    // Important shorthand beats plain direct utility for non-axis properties too.
+    expect(updateClassString('!gap-4 gap-x-2', 'columnGap', '+=4px')).toBe('!gap-y-4 gap-x-5');
   });
 
   test('decomposition refuses multi-value arbitrary shorthands without emitting invalid CSS', () => {

@@ -458,19 +458,29 @@ function isImportantClass(cls: string): boolean {
 
 function getExistingValue(existingClasses: string, property: string, theme: TailwindTheme = DEFAULT_THEME): number {
   const classes = existingClasses.split(/\s+/).filter(Boolean);
-  type ResolvedCandidate = { px: number; important: boolean };
+  type Candidate = { px: number | null; important: boolean };
+  type ResolvedLayer = { px: number | null; important: boolean; conflict: boolean };
 
-  const resolveTier = (entries: ResolvedCandidate[], rejectConflicts: boolean): ResolvedCandidate | null => {
+  const resolveLayer = (entries: Candidate[]): ResolvedLayer | null => {
     if (entries.length === 0) return null;
     const hasImportant = entries.some(e => e.important);
     const tier = hasImportant ? entries.filter(e => e.important) : entries;
-    if (rejectConflicts && tier.some(e => e.px !== tier[0].px)) {
-      throw new Error(`UNSUPPORTED_OPERATION: The ${property} sides differ, so a relative edit has no single baseline.`);
-    }
-    return { px: tier[tier.length - 1].px, important: hasImportant };
+    const hasUnresolved = tier.some(e => e.px === null);
+    const conflict = !hasUnresolved && tier.some(e => e.px !== tier[0].px);
+    return {
+      px: hasUnresolved ? null : tier[tier.length - 1].px,
+      important: hasImportant,
+      conflict,
+    };
   };
 
-  const directEntries: ResolvedCandidate[] = [];
+  const pickWinner = (layers: Array<ResolvedLayer | null>): ResolvedLayer | null => {
+    const present = layers.filter((x): x is ResolvedLayer => x !== null);
+    if (present.length === 0) return null;
+    return present.find(x => x.important) ?? present[0];
+  };
+
+  const directEntries: Candidate[] = [];
   for (const c of classes) {
     if (matchesProperty(c, property, theme)) {
       const px = extractClassPx(c, SPACING_PREFIXES[property], theme);
@@ -478,9 +488,9 @@ function getExistingValue(existingClasses: string, property: string, theme: Tail
     }
   }
 
-  const shorthandEntries = (): ResolvedCandidate[] => {
+  const shorthandEntries = (): Candidate[] => {
     for (const fallback of SHORTHAND_VALUE_FALLBACKS[property] ?? []) {
-      const matches: ResolvedCandidate[] = [];
+      const matches: Candidate[] = [];
       for (const c of classes) {
         const bare = splitClassVariants(c).pop()!.replace(/^!|!$/g, '').replace(/^-/, '');
         if (!bare.startsWith(fallback)) continue;
@@ -495,29 +505,30 @@ function getExistingValue(existingClasses: string, property: string, theme: Tail
 
   // For axis properties (`mx-*`, `my-*`, `px-*`, `py-*`), resolve each side's
   // effective value independently (side > axis > shorthand, with `!` importance
-  // taking precedence over plain utilities) so overriding sides like
-  // `m-4 ml-2 mr-2` or shadowed plain utilities like `!ml-0 ml-4 !mr-0 mr-4`
-  // compute the real baseline and differing sides throw UNSUPPORTED_OPERATION.
+  // taking precedence over plain utilities). Conflicts and unresolved values
+  // (such as `ml-auto`) are evaluated on the winning layer so shadowed plain
+  // utilities do not trigger false refusals and unresolved effective sides
+  // throw UNSUPPORTED_OPERATION instead of silently defaulting to zero.
   const sides = AXIS_SIDE_PREFIXES[property];
   if (sides) {
-    const directResolved = resolveTier(directEntries, false);
-    const shorthandResolved = resolveTier(shorthandEntries(), false);
+    const directLayer = resolveLayer(directEntries);
+    const shorthandLayer = resolveLayer(shorthandEntries());
 
     const effectiveSide = (prefixes: readonly string[]): number | null => {
-      const sideMatches: ResolvedCandidate[] = [];
+      const sideMatches: Candidate[] = [];
       for (const c of classes) {
         const bare = splitClassVariants(c).pop()!.replace(/^!|!$/g, '').replace(/^-/, '');
         const prefix = prefixes.find(p => bare.startsWith(p));
         if (!prefix) continue;
         const px = extractClassPx(c, prefix, theme);
-        if (px !== null) sideMatches.push({ px, important: isImportantClass(c) });
+        sideMatches.push({ px, important: isImportantClass(c) });
       }
-      const sideResolved = resolveTier(sideMatches, true);
-      const layers = [sideResolved, directResolved, shorthandResolved].filter(
-        (x): x is ResolvedCandidate => x !== null
-      );
-      if (layers.length === 0) return null;
-      const winner = layers.find(x => x.important) ?? layers[0];
+      const sideLayer = resolveLayer(sideMatches);
+      const winner = pickWinner([sideLayer, directLayer, shorthandLayer]);
+      if (!winner) return null;
+      if (winner.px === null || (winner === sideLayer && winner.conflict)) {
+        throw new Error(`UNSUPPORTED_OPERATION: The ${property} sides differ, so a relative edit has no single baseline.`);
+      }
       return winner.px;
     };
 
@@ -534,11 +545,8 @@ function getExistingValue(existingClasses: string, property: string, theme: Tail
     return 0;
   }
 
-  const direct = resolveTier(directEntries, false);
-  if (direct !== null) return direct.px;
-  const fallback = resolveTier(shorthandEntries(), false);
-  if (fallback !== null) return fallback.px;
-  return 0;
+  const winner = pickWinner([resolveLayer(directEntries), resolveLayer(shorthandEntries())]);
+  return winner?.px ?? 0;
 }
 
 export function updateClassString(
