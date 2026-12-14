@@ -150,7 +150,7 @@ Open the loopback editor URL that Vite prints (whether `127.0.0.1` or `[::1]`). 
 `src/components/Card.vue` uses a static `<template>` without directives such as `v-for`, `v-if`, `:class`, or `v-text`, so every template element can be selected and edited.
 
 1. Click the **Get Started** `<button>` on the canvas.
-2. In the **Design** inspector tab, make one edit: either update the button's literal text in the **Content** section (for example, `Get Started` to `Start Building`), or set Padding Top under **Spacing** (the top input in the Padding box; its tooltip reads "Padding Top") to `12px`.
+2. In the **Design** inspector tab, make one edit: either update the button's literal text in the **Content** section (for example, `Get Started` to `Start Building`), or set Padding Top under **Spacing** (the top input in the Padding box; its tooltip reads "Padding Top") to `12` (Glide appends `px`).
 3. Click **Apply Changes** in the staged edits bar (a fresh editor defaults to **Staged** mode; switch the topbar writeback toggle to **Instant** to write directly).
 4. Inspect the **`WATCH AST`** diff drawer (toggle with **`D`**) to see the exact SFC diff.
 
@@ -212,4 +212,4 @@ Refused (`UNSUPPORTED_OPERATION`):
 | Edit does nothing on a Vue element | The dev server was not restarted after adding the plugin, or the element uses a dynamic binding such as `:class` or `:style`. Restart the dev server and edit dynamic bindings in source. |
 | `UNSUPPORTED_OPERATION` when editing a bound class or style | The Vue template uses `:class`, `:style`, or `v-bind`. Edit the file in source. |
 | `<script setup>` or `<style scoped>` did not change after an edit | Expected: those blocks are never edited. Only `<template>` markup changes. |
-| Element not selectable | The element is a component tag (components are not stamped on canvas); select an HTML element inside the component's own template instead. |
+| Element not selectable | The element is a PascalCase component tag such as `<Card />` or `<PlanCard />` (PascalCase component tags are not stamped on canvas; select an HTML element inside the component's own template instead). Note that kebab-case component tags such as `<plan-list>` are stamped and can fall through to the child root, targeting the parent usage. |
