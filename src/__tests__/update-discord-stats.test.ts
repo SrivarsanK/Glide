@@ -1,0 +1,137 @@
+import { describe, expect, it } from 'vitest';
+import {
+  fetchRepoStats,
+  formatChannelNames,
+  syncChannelNames,
+} from '../../scripts/update-discord-stats.mjs';
+
+function makeResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+describe('update-discord-stats', () => {
+  it('fetches stars, true open issues excluding PRs, and human contributors including extra logins', async () => {
+    const fetchStub = async (url: string) => {
+      if (url === 'https://api.github.com/repos/SrivarsanK/Glide') {
+        return makeResponse({ stargazers_count: 235, open_issues_count: 9 });
+      }
+      if (url === 'https://api.github.com/search/issues?q=repo%3ASrivarsanK%2FGlide%20type%3Aissue%20state%3Aopen&per_page=1') {
+        return makeResponse({ total_count: 5 });
+      }
+      if (url === 'https://api.github.com/repos/SrivarsanK/Glide/contributors?per_page=100') {
+        return makeResponse([
+          { login: 'SrivarsanK', type: 'User', contributions: 927 },
+          { login: 'dependabot[bot]', type: 'Bot', contributions: 5 },
+          { login: 'flaviomartil', type: 'User', contributions: 6 },
+        ]);
+      }
+      if (url === 'https://api.github.com/repos/SrivarsanK/Glide/commits?per_page=30') {
+        return makeResponse([]);
+      }
+      if (url === 'https://api.github.com/users/ts-76') {
+        return makeResponse({ login: 'ts-76', type: 'User' });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const stats = await fetchRepoStats({
+      repo: 'SrivarsanK/Glide',
+      extraLogins: ['ts-76'],
+      fetchImpl: fetchStub as typeof fetch,
+    });
+
+    expect(stats).toEqual({ stars: 235, contributors: 3, openIssues: 5 });
+    expect(formatChannelNames(stats)).toEqual({
+      stars: '⭐・Stars: 235',
+      contributors: '🧩・Contributors: 3',
+      openIssues: '🐛・Open Issues: 5',
+    });
+  });
+
+  it('rejects invalid repo slugs and API errors', async () => {
+    await expect(fetchRepoStats({ repo: 'bad slug!' })).rejects.toThrow('Invalid repository slug');
+
+    const failFetch = async () => makeResponse({ message: 'rate limit' }, 403);
+    await expect(
+      fetchRepoStats({ repo: 'SrivarsanK/Glide', fetchImpl: failFetch as typeof fetch }),
+    ).rejects.toThrow('HTTP 403');
+  });
+
+  it('only PATCHes Discord channels whose name changed and hides the bot token on failure', async () => {
+    const calls: Array<{ method: string; url: string; body?: string; auth?: string }> = [];
+    const fetchStub = async (url: string, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      calls.push({
+        method: init?.method ?? 'GET',
+        url,
+        body: typeof init?.body === 'string' ? init.body : undefined,
+        auth: headers?.Authorization,
+      });
+
+      if (init?.method === 'GET' && url.endsWith('/1581876817206181972')) {
+        return makeResponse({ id: '1581876817206181972', name: '⭐・Stars: 235' });
+      }
+      if (init?.method === 'GET' && url.endsWith('/1581876819211059360')) {
+        return makeResponse({ id: '1581876819211059360', name: '🧩・Contributors: 5' });
+      }
+      if (init?.method === 'PATCH' && url.endsWith('/1581876819211059360')) {
+        return makeResponse({ id: '1581876819211059360', name: '🧩・Contributors: 6' });
+      }
+      throw new Error(`Unexpected call: ${init?.method} ${url}`);
+    };
+
+    const results = await syncChannelNames({
+      token: 'super-secret-bot-token',
+      targets: [
+        { channelId: '1581876817206181972', name: '⭐・Stars: 235' },
+        { channelId: '1581876819211059360', name: '🧩・Contributors: 6' },
+      ],
+      fetchImpl: fetchStub as typeof fetch,
+    });
+
+    expect(results).toEqual([
+      { channelId: '1581876817206181972', name: '⭐・Stars: 235', status: 'unchanged' },
+      { channelId: '1581876819211059360', name: '🧩・Contributors: 6', status: 'updated' },
+    ]);
+    expect(calls).toHaveLength(3);
+    expect(calls[2]).toEqual({
+      method: 'PATCH',
+      url: 'https://discord.com/api/v10/channels/1581876819211059360',
+      body: JSON.stringify({ name: '🧩・Contributors: 6' }),
+      auth: 'Bot super-secret-bot-token',
+    });
+
+    await expect(
+      syncChannelNames({
+        token: '',
+        targets: [{ channelId: '1581876817206181972', name: '⭐・Stars: 235' }],
+        fetchImpl: fetchStub as typeof fetch,
+      }),
+    ).rejects.toThrow('Missing DISCORD_BOT_TOKEN');
+
+    await expect(
+      syncChannelNames({
+        token: 'super-secret-bot-token',
+        targets: [{ channelId: 'not-a-snowflake', name: '⭐・Stars: 235' }],
+        fetchImpl: fetchStub as typeof fetch,
+      }),
+    ).rejects.toThrow('Invalid Discord channel ID');
+
+    const rateLimited = async () => makeResponse({ message: 'rate limited' }, 429);
+    let errMessage = '';
+    try {
+      await syncChannelNames({
+        token: 'super-secret-bot-token',
+        targets: [{ channelId: '1581876817206181972', name: '⭐・Stars: 235' }],
+        fetchImpl: rateLimited as typeof fetch,
+      });
+    } catch (err) {
+      errMessage = err instanceof Error ? err.message : String(err);
+    }
+    expect(errMessage).toContain('HTTP 429');
+    expect(errMessage).not.toContain('super-secret-bot-token');
+  });
+});

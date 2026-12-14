@@ -1,0 +1,145 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fetchContributors, readExtraContributors } from './update-contributors.mjs';
+
+const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
+
+function githubHeaders(token) {
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'glide-discord-stats-updater',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  if (typeof token === 'string' && token.trim()) {
+    headers.Authorization = `Bearer ${token.trim()}`;
+  }
+  return headers;
+}
+
+export async function fetchRepoStats({ repo, token = '', sha = '', extraLogins = [], fetchImpl = fetch }) {
+  if (typeof repo !== 'string' || !REPO_PATTERN.test(repo)) {
+    throw new Error(`Invalid repository slug: ${String(repo)}`);
+  }
+
+  const headers = githubHeaders(token);
+  const issueQuery = encodeURIComponent(`repo:${repo} type:issue state:open`);
+
+  const [repoRes, issuesRes, contributors] = await Promise.all([
+    fetchImpl(`https://api.github.com/repos/${repo}`, { headers }),
+    fetchImpl(`https://api.github.com/search/issues?q=${issueQuery}&per_page=1`, { headers }),
+    fetchContributors({ repo, token, sha, extraLogins, fetchImpl }),
+  ]);
+
+  if (!repoRes.ok) {
+    throw new Error(`GitHub repo API failed with HTTP ${repoRes.status}`);
+  }
+  if (!issuesRes.ok) {
+    throw new Error(`GitHub issues search API failed with HTTP ${issuesRes.status}`);
+  }
+
+  const repoData = await repoRes.json();
+  const issuesData = await issuesRes.json();
+
+  const stars = Number(repoData?.stargazers_count);
+  const openIssues = Number(issuesData?.total_count);
+  if (!Number.isInteger(stars) || stars < 0) {
+    throw new Error(`Invalid stargazers_count from GitHub API: ${String(repoData?.stargazers_count)}`);
+  }
+  if (!Number.isInteger(openIssues) || openIssues < 0) {
+    throw new Error(`Invalid open issues total_count from GitHub API: ${String(issuesData?.total_count)}`);
+  }
+
+  return {
+    stars,
+    contributors: contributors.length,
+    openIssues,
+  };
+}
+
+export function formatChannelNames({ stars, contributors, openIssues }) {
+  return {
+    stars: `⭐・Stars: ${stars}`,
+    contributors: `🧩・Contributors: ${contributors}`,
+    openIssues: `🐛・Open Issues: ${openIssues}`,
+  };
+}
+
+export async function syncChannelNames({ token, targets, fetchImpl = fetch }) {
+  if (typeof token !== 'string' || !token.trim()) {
+    throw new Error('Missing DISCORD_BOT_TOKEN.');
+  }
+
+  const headers = {
+    Authorization: `Bot ${token.trim()}`,
+    'Content-Type': 'application/json',
+    'User-Agent': 'DiscordBot (https://github.com/SrivarsanK/Glide, 1.0.0)',
+  };
+
+  const results = [];
+  for (const { channelId, name } of targets) {
+    if (typeof channelId !== 'string' || !SNOWFLAKE_PATTERN.test(channelId)) {
+      throw new Error(`Invalid Discord channel ID: ${String(channelId)}`);
+    }
+    const url = `https://discord.com/api/v10/channels/${channelId}`;
+    const getRes = await fetchImpl(url, { method: 'GET', headers });
+    if (!getRes.ok) {
+      throw new Error(`Discord GET channel ${channelId} failed with HTTP ${getRes.status}`);
+    }
+    const current = await getRes.json();
+    if (current?.name === name) {
+      results.push({ channelId, name, status: 'unchanged' });
+      continue;
+    }
+
+    const patchRes = await fetchImpl(url, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ name }),
+    });
+    if (!patchRes.ok) {
+      throw new Error(`Discord PATCH channel ${channelId} failed with HTTP ${patchRes.status}`);
+    }
+    results.push({ channelId, name, status: 'updated' });
+  }
+
+  return results;
+}
+
+export async function main() {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const repo = process.env.GITHUB_REPOSITORY || 'SrivarsanK/Glide';
+  const githubToken = process.env.GITHUB_TOKEN || '';
+  const sha = process.env.GITHUB_SHA || '';
+  const discordToken = process.env.DISCORD_BOT_TOKEN || '';
+  const extraPath = process.env.EXTRA_CONTRIBUTORS_PATH || path.resolve(root, '.github', 'contributors.json');
+
+  const starsChannelId = process.env.DISCORD_STARS_CHANNEL_ID || '';
+  const contributorsChannelId = process.env.DISCORD_CONTRIBUTORS_CHANNEL_ID || '';
+  const issuesChannelId = process.env.DISCORD_ISSUES_CHANNEL_ID || '';
+
+  const stats = await fetchRepoStats({
+    repo,
+    token: githubToken,
+    sha,
+    extraLogins: readExtraContributors(extraPath),
+  });
+  const names = formatChannelNames(stats);
+
+  const results = await syncChannelNames({
+    token: discordToken,
+    targets: [
+      { channelId: starsChannelId, name: names.stars },
+      { channelId: contributorsChannelId, name: names.contributors },
+      { channelId: issuesChannelId, name: names.openIssues },
+    ],
+  });
+
+  for (const item of results) {
+    console.log(`${item.status}: ${item.channelId} -> ${item.name}`);
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}
