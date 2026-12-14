@@ -172,7 +172,7 @@ const DURATIONS = new Set([0, 75, 100, 150, 200, 300, 500, 700, 1000]);
 const SPACING_PREFIXES: Record<string, string> = {
   marginLeft: 'ml-', marginRight: 'mr-', marginTop: 'mt-', marginBottom: 'mb-', margin: 'm-',
   paddingLeft: 'pl-', paddingRight: 'pr-', paddingTop: 'pt-', paddingBottom: 'pb-', padding: 'p-',
-  paddingInline: 'px-', paddingBlock: 'py-', width: 'w-', height: 'h-', gap: 'gap-', rowGap: 'gap-y-',
+  paddingInline: 'px-', paddingBlock: 'py-', columnGap: 'gap-x-', width: 'w-', height: 'h-', gap: 'gap-', rowGap: 'gap-y-', marginInline: 'mx-', marginBlock: 'my-',
 };
 const COLOR_PREFIXES: Record<string, string> = { color: 'text-', backgroundColor: 'bg-', borderColor: 'border-' };
 const OTHER_PREFIXES: Record<string, string> = {
@@ -250,7 +250,10 @@ function matchesProperty(c: string, property: string, theme: TailwindTheme = DEF
     case 'width': return name.startsWith('w-');
     case 'height': return name.startsWith('h-');
     case 'gap': return name.startsWith('gap-') && !name.startsWith('gap-y') && !name.startsWith('gap-x');
+    case 'columnGap': return name.startsWith('gap-x-');
     case 'rowGap': return name.startsWith('gap-y-');
+    case 'marginInline': return unsigned.startsWith('mx-');
+    case 'marginBlock': return unsigned.startsWith('my-');
     case 'opacity': return name.startsWith('opacity-');
     case 'display': return DISPLAY_NAMES.has(name) && name !== 'hidden';
     // transition-discrete and transition-normal set transition-behavior, not the property.
@@ -419,8 +422,19 @@ const SHORTHAND_VALUE_FALLBACKS: Record<string, readonly string[]> = {
   paddingInline: ['p-'], paddingBlock: ['p-'],
   marginTop: ['my-', 'm-'], marginBottom: ['my-', 'm-'],
   marginLeft: ['mx-', 'm-'], marginRight: ['mx-', 'm-'],
+  marginInline: ['m-'],
+  marginBlock: ['m-'],
   width: ['size-'], height: ['size-'],
+  columnGap: ['gap-'],
   rowGap: ['gap-'],
+};
+
+/** Side utilities an axis property (`mx-*`, `my-*`, …) may be read back from. */
+const AXIS_SIDE_PREFIXES: Record<string, readonly [readonly string[], readonly string[]]> = {
+  marginInline: [['ml-', 'ms-'], ['mr-', 'me-']],
+  marginBlock: [['mt-'], ['mb-']],
+  paddingInline: [['pl-', 'ps-'], ['pr-', 'pe-']],
+  paddingBlock: [['pt-'], ['pb-']],
 };
 
 function extractClassPx(c: string, prefix: string | undefined, theme: TailwindTheme): number | null {
@@ -437,24 +451,102 @@ function extractClassPx(c: string, prefix: string | undefined, theme: TailwindTh
   return null;
 }
 
+function isImportantClass(cls: string): boolean {
+  const leaf = splitClassVariants(cls).pop()!;
+  return leaf.startsWith('!') || leaf.endsWith('!');
+}
+
 function getExistingValue(existingClasses: string, property: string, theme: TailwindTheme = DEFAULT_THEME): number {
   const classes = existingClasses.split(/\s+/).filter(Boolean);
+  type Candidate = { px: number | null; important: boolean };
+  type ResolvedLayer = { px: number | null; important: boolean; conflict: boolean };
+
+  const resolveLayer = (entries: Candidate[]): ResolvedLayer | null => {
+    if (entries.length === 0) return null;
+    const hasImportant = entries.some(e => e.important);
+    const tier = hasImportant ? entries.filter(e => e.important) : entries;
+    const hasUnresolved = tier.some(e => e.px === null);
+    const conflict = !hasUnresolved && tier.some(e => e.px !== tier[0].px);
+    return {
+      px: hasUnresolved ? null : tier[tier.length - 1].px,
+      important: hasImportant,
+      conflict,
+    };
+  };
+
+  const pickWinner = (layers: Array<ResolvedLayer | null>): ResolvedLayer | null => {
+    const present = layers.filter((x): x is ResolvedLayer => x !== null);
+    if (present.length === 0) return null;
+    return present.find(x => x.important) ?? present[0];
+  };
+
+  const directEntries: Candidate[] = [];
   for (const c of classes) {
     if (matchesProperty(c, property, theme)) {
       const px = extractClassPx(c, SPACING_PREFIXES[property], theme);
-      if (px !== null) return px;
+      if (px !== null) directEntries.push({ px, important: isImportantClass(c) });
     }
   }
-  for (const fallback of SHORTHAND_VALUE_FALLBACKS[property] ?? []) {
-    for (const c of classes) {
-      const bare = splitClassVariants(c).pop()!.replace(/^!|!$/g, '').replace(/^-/, '');
-      if (!bare.startsWith(fallback)) continue;
-      if (fallback === 'gap-' && (bare.startsWith('gap-x-') || bare.startsWith('gap-y-'))) continue;
-      const px = extractClassPx(c, fallback, theme);
-      if (px !== null) return px;
+
+  const shorthandEntries = (): Candidate[] => {
+    for (const fallback of SHORTHAND_VALUE_FALLBACKS[property] ?? []) {
+      const matches: Candidate[] = [];
+      for (const c of classes) {
+        const bare = splitClassVariants(c).pop()!.replace(/^!|!$/g, '').replace(/^-/, '');
+        if (!bare.startsWith(fallback)) continue;
+        if (fallback === 'gap-' && (bare.startsWith('gap-x-') || bare.startsWith('gap-y-'))) continue;
+        const px = extractClassPx(c, fallback, theme);
+        if (px !== null) matches.push({ px, important: isImportantClass(c) });
+      }
+      if (matches.length > 0) return matches;
     }
+    return [];
+  };
+
+  // For axis properties (`mx-*`, `my-*`, `px-*`, `py-*`), resolve each side's
+  // effective value independently (side > axis > shorthand, with `!` importance
+  // taking precedence over plain utilities). Conflicts and unresolved values
+  // (such as `ml-auto`) are evaluated on the winning layer so shadowed plain
+  // utilities do not trigger false refusals and unresolved effective sides
+  // throw UNSUPPORTED_OPERATION instead of silently defaulting to zero.
+  const sides = AXIS_SIDE_PREFIXES[property];
+  if (sides) {
+    const directLayer = resolveLayer(directEntries);
+    const shorthandLayer = resolveLayer(shorthandEntries());
+
+    const effectiveSide = (prefixes: readonly string[]): number | null => {
+      const sideMatches: Candidate[] = [];
+      for (const c of classes) {
+        const bare = splitClassVariants(c).pop()!.replace(/^!|!$/g, '').replace(/^-/, '');
+        const prefix = prefixes.find(p => bare.startsWith(p));
+        if (!prefix) continue;
+        const px = extractClassPx(c, prefix, theme);
+        sideMatches.push({ px, important: isImportantClass(c) });
+      }
+      const sideLayer = resolveLayer(sideMatches);
+      const winner = pickWinner([sideLayer, directLayer, shorthandLayer]);
+      if (!winner) return null;
+      if (winner.px === null || (winner === sideLayer && winner.conflict)) {
+        throw new Error(`UNSUPPORTED_OPERATION: The ${property} sides differ, so a relative edit has no single baseline.`);
+      }
+      return winner.px;
+    };
+
+    const first = effectiveSide(sides[0]);
+    const second = effectiveSide(sides[1]);
+    if (first !== null && second !== null) {
+      if (first === second) return first;
+      throw new Error(`UNSUPPORTED_OPERATION: The ${property} sides differ, so a relative edit has no single baseline.`);
+    }
+    const only = first ?? second;
+    if (only !== null && only !== 0) {
+      throw new Error(`UNSUPPORTED_OPERATION: The ${property} sides differ, so a relative edit has no single baseline.`);
+    }
+    return 0;
   }
-  return 0;
+
+  const winner = pickWinner([resolveLayer(directEntries), resolveLayer(shorthandEntries())]);
+  return winner?.px ?? 0;
 }
 
 export function updateClassString(
@@ -487,6 +579,7 @@ const SIDES: Record<string, string> = {
   padding: 'trbl', paddingInline: 'rl', paddingBlock: 'tb',
   paddingTop: 't', paddingRight: 'r', paddingBottom: 'b', paddingLeft: 'l',
   margin: 'trbl', marginTop: 't', marginRight: 'r', marginBottom: 'b', marginLeft: 'l',
+  marginInline: 'rl', marginBlock: 'tb',
 };
 
 /** Properties whose classes set part of `property`, such as `px-4` for padding. */
@@ -500,11 +593,12 @@ function overlappingProperties(property: string): string[] {
 /** Classes that set part of a property without being one of its own, such as `size-9` for width. */
 const ALSO_SETS: Record<string, RegExp> = {
   width: /^size-/, height: /^size-/,
-  gap: /^gap-[xy]-/, rowGap: /^gap-(?!x-)/,
+  gap: /^gap-[xy]-/, rowGap: /^gap-(?!x-)/, columnGap: /^gap-(?!y-)/,
   padding: /^p[se]-/, paddingInline: /^p[se]-/,
   paddingLeft: /^p[se]-/, paddingRight: /^p[se]-/,
   margin: /^m[xyse]-/, marginTop: /^my-/, marginBottom: /^my-/,
   marginLeft: /^m[xse]-/, marginRight: /^m[xse]-/,
+  marginInline: /^m[se]-/,
   // An outside stroke is outline with no offset, so an offset class is part of the same edit.
   outline: /^outline-offset-/,
 };
@@ -518,8 +612,23 @@ function subsumesProperty(c: string, property: string): boolean {
     case 'paddingBlock': return /^p[tb]-/.test(unsigned);
     case 'margin': return /^m[xytrblse]-/.test(unsigned);
     case 'gap': return /^gap-[xy]-/.test(unsigned);
+    case 'marginInline': return /^m[lrse]-/.test(unsigned);
+    case 'marginBlock': return /^m[tb]-/.test(unsigned);
     default: return false;
   }
+}
+
+/** Whether an arbitrary Tailwind value (`[10px_20px]`) carries multiple top-level values. */
+function isMultiValueArbitrary(val: string): boolean {
+  if (!val.startsWith('[') || !val.endsWith(']')) return false;
+  let depth = 0;
+  for (let i = 1; i < val.length - 1; i++) {
+    const ch = val[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === '_' && depth === 0) return true;
+  }
+  return false;
 }
 
 /** Split an encompassing shorthand `c` into untouched sibling utilities when editing `property`. */
@@ -533,14 +642,26 @@ function decomposeShorthand(c: string, property: string, inScopeClasses: string[
   const sign = bareLeaf.startsWith('-') ? '-' : '';
   const unsigned = sign ? bareLeaf.slice(1) : bareLeaf;
   const emit = (prefix: string, val: string) => `${variantPrefix}${leadBang}${sign}${prefix}${val}${trailBang}`;
-  const hasExplicit = (prop: string) => inScopeClasses.some(other => other !== c && matchesProperty(other, prop, theme));
-  const hasBarePrefix = (prefix: string) => inScopeClasses.some(other =>
-    other !== c && splitClassVariants(other).pop()!.replace(/^!|!$/g, '').replace(/^-/, '').startsWith(prefix));
+  const assertSingleValue = (val: string) => {
+    if (isMultiValueArbitrary(val)) {
+      throw new Error(`UNSUPPORTED_OPERATION: Cannot decompose multi-value shorthand "${c}" when editing ${property}.`);
+    }
+  };
+  const shorthandImportant = leadBang !== '' || trailBang !== '';
+  // A sibling utility makes the decomposed one redundant only when it can override it.
+  // A plain sibling cannot override an important decomposed one, so that sibling must
+  // still be emitted; removing the shorthand would otherwise change its effective value.
+  const overridesDecomposed = (other: string) => isImportantClass(other) || !shorthandImportant;
+  const hasOverridingExplicit = (prop: string) => inScopeClasses.some(other =>
+    other !== c && matchesProperty(other, prop, theme) && overridesDecomposed(other));
+  const hasOverridingBarePrefix = (prefix: string) => inScopeClasses.some(other =>
+    other !== c && splitClassVariants(other).pop()!.replace(/^!|!$/g, '').replace(/^-/, '').startsWith(prefix)
+    && overridesDecomposed(other));
 
   const preserveAxis = (axisProp: string, sideAProp: string, sideAPrefix: string, sideBProp: string, sideBPrefix: string, axisPrefix: string, val: string): string[] => {
-    if (hasExplicit(axisProp)) return [];
-    const hasA = hasExplicit(sideAProp);
-    const hasB = hasExplicit(sideBProp);
+    if (hasOverridingExplicit(axisProp)) return [];
+    const hasA = hasOverridingExplicit(sideAProp);
+    const hasB = hasOverridingExplicit(sideBProp);
     if (!hasA && !hasB) return [emit(axisPrefix, val)];
     if (!hasA) return [emit(sideAPrefix, val)];
     if (!hasB) return [emit(sideBPrefix, val)];
@@ -550,8 +671,8 @@ function decomposeShorthand(c: string, property: string, inScopeClasses: string[
   if (!sign && unsigned.startsWith('size-')) {
     const val = unsigned.slice(5);
     if (!val) return null;
-    if (property === 'width') return hasExplicit('height') ? [] : [emit('h-', val)];
-    if (property === 'height') return hasExplicit('width') ? [] : [emit('w-', val)];
+    if (property === 'width') { assertSingleValue(val); return hasOverridingExplicit('height') ? [] : [emit('h-', val)]; }
+    if (property === 'height') { assertSingleValue(val); return hasOverridingExplicit('width') ? [] : [emit('w-', val)]; }
     return null;
   }
 
@@ -560,23 +681,27 @@ function decomposeShorthand(c: string, property: string, inScopeClasses: string[
     if (!val) return null;
     switch (property) {
       case 'paddingInline':
+        assertSingleValue(val);
         return preserveAxis('paddingBlock', 'paddingTop', 'pt-', 'paddingBottom', 'pb-', 'py-', val);
       case 'paddingBlock':
+        assertSingleValue(val);
         return preserveAxis('paddingInline', 'paddingLeft', 'pl-', 'paddingRight', 'pr-', 'px-', val);
       case 'paddingTop':
       case 'paddingBottom': {
+        assertSingleValue(val);
         const inline = preserveAxis('paddingInline', 'paddingLeft', 'pl-', 'paddingRight', 'pr-', 'px-', val);
         const opp = property === 'paddingTop' ? 'paddingBottom' : 'paddingTop';
         const oppPrefix = property === 'paddingTop' ? 'pb-' : 'pt-';
-        if (!hasExplicit('paddingBlock') && !hasExplicit(opp)) inline.push(emit(oppPrefix, val));
+        if (!hasOverridingExplicit('paddingBlock') && !hasOverridingExplicit(opp)) inline.push(emit(oppPrefix, val));
         return inline;
       }
       case 'paddingLeft':
       case 'paddingRight': {
+        assertSingleValue(val);
         const block = preserveAxis('paddingBlock', 'paddingTop', 'pt-', 'paddingBottom', 'pb-', 'py-', val);
         const opp = property === 'paddingLeft' ? 'paddingRight' : 'paddingLeft';
         const oppPrefix = property === 'paddingLeft' ? 'pr-' : 'pl-';
-        if (!hasExplicit('paddingInline') && !hasExplicit(opp)) block.push(emit(oppPrefix, val));
+        if (!hasOverridingExplicit('paddingInline') && !hasOverridingExplicit(opp)) block.push(emit(oppPrefix, val));
         return block;
       }
       default:
@@ -587,16 +712,16 @@ function decomposeShorthand(c: string, property: string, inScopeClasses: string[
   if (!sign && unsigned.startsWith('px-')) {
     const val = unsigned.slice(3);
     if (!val) return null;
-    if (property === 'paddingLeft') return hasExplicit('paddingRight') ? [] : [emit('pr-', val)];
-    if (property === 'paddingRight') return hasExplicit('paddingLeft') ? [] : [emit('pl-', val)];
+    if (property === 'paddingLeft') { assertSingleValue(val); return hasOverridingExplicit('paddingRight') ? [] : [emit('pr-', val)]; }
+    if (property === 'paddingRight') { assertSingleValue(val); return hasOverridingExplicit('paddingLeft') ? [] : [emit('pl-', val)]; }
     return null;
   }
 
   if (!sign && unsigned.startsWith('py-')) {
     const val = unsigned.slice(3);
     if (!val) return null;
-    if (property === 'paddingTop') return hasExplicit('paddingBottom') ? [] : [emit('pb-', val)];
-    if (property === 'paddingBottom') return hasExplicit('paddingTop') ? [] : [emit('pt-', val)];
+    if (property === 'paddingTop') { assertSingleValue(val); return hasOverridingExplicit('paddingBottom') ? [] : [emit('pb-', val)]; }
+    if (property === 'paddingBottom') { assertSingleValue(val); return hasOverridingExplicit('paddingTop') ? [] : [emit('pt-', val)]; }
     return null;
   }
 
@@ -604,60 +729,72 @@ function decomposeShorthand(c: string, property: string, inScopeClasses: string[
     const val = unsigned.slice(2);
     if (!val) return null;
     const marginInline = (): string[] => {
-      if (hasBarePrefix('mx-')) return [];
-      const hasL = hasExplicit('marginLeft');
-      const hasR = hasExplicit('marginRight');
+      if (hasOverridingBarePrefix('mx-')) return [];
+      const hasL = hasOverridingExplicit('marginLeft');
+      const hasR = hasOverridingExplicit('marginRight');
       if (!hasL && !hasR) return [emit('mx-', val)];
       if (!hasL) return [emit('ml-', val)];
       if (!hasR) return [emit('mr-', val)];
       return [];
     };
     const marginBlock = (): string[] => {
-      if (hasBarePrefix('my-')) return [];
-      const hasT = hasExplicit('marginTop');
-      const hasB = hasExplicit('marginBottom');
+      if (hasOverridingBarePrefix('my-')) return [];
+      const hasT = hasOverridingExplicit('marginTop');
+      const hasB = hasOverridingExplicit('marginBottom');
       if (!hasT && !hasB) return [emit('my-', val)];
       if (!hasT) return [emit('mt-', val)];
       if (!hasB) return [emit('mb-', val)];
       return [];
     };
     if (property === 'marginTop' || property === 'marginBottom') {
+      assertSingleValue(val);
       const out = marginInline();
       const opp = property === 'marginTop' ? 'marginBottom' : 'marginTop';
       const oppPrefix = property === 'marginTop' ? 'mb-' : 'mt-';
-      if (!hasBarePrefix('my-') && !hasExplicit(opp)) out.push(emit(oppPrefix, val));
+      if (!hasOverridingBarePrefix('my-') && !hasOverridingExplicit(opp)) out.push(emit(oppPrefix, val));
       return out;
     }
     if (property === 'marginLeft' || property === 'marginRight') {
+      assertSingleValue(val);
       const out = marginBlock();
       const opp = property === 'marginLeft' ? 'marginRight' : 'marginLeft';
       const oppPrefix = property === 'marginLeft' ? 'mr-' : 'ml-';
-      if (!hasBarePrefix('mx-') && !hasExplicit(opp)) out.push(emit(oppPrefix, val));
+      if (!hasOverridingBarePrefix('mx-') && !hasOverridingExplicit(opp)) out.push(emit(oppPrefix, val));
       return out;
     }
+    if (property === 'marginInline') { assertSingleValue(val); return marginBlock(); }
+    if (property === 'marginBlock') { assertSingleValue(val); return marginInline(); }
     return null;
   }
 
   if (unsigned.startsWith('mx-')) {
     const val = unsigned.slice(3);
     if (!val) return null;
-    if (property === 'marginLeft') return hasExplicit('marginRight') ? [] : [emit('mr-', val)];
-    if (property === 'marginRight') return hasExplicit('marginLeft') ? [] : [emit('ml-', val)];
+    if (property === 'marginLeft') { assertSingleValue(val); return hasOverridingExplicit('marginRight') ? [] : [emit('mr-', val)]; }
+    if (property === 'marginRight') { assertSingleValue(val); return hasOverridingExplicit('marginLeft') ? [] : [emit('ml-', val)]; }
     return null;
   }
 
   if (unsigned.startsWith('my-')) {
     const val = unsigned.slice(3);
     if (!val) return null;
-    if (property === 'marginTop') return hasExplicit('marginBottom') ? [] : [emit('mb-', val)];
-    if (property === 'marginBottom') return hasExplicit('marginTop') ? [] : [emit('mt-', val)];
+    if (property === 'marginTop') { assertSingleValue(val); return hasOverridingExplicit('marginBottom') ? [] : [emit('mb-', val)]; }
+    if (property === 'marginBottom') { assertSingleValue(val); return hasOverridingExplicit('marginTop') ? [] : [emit('mt-', val)]; }
     return null;
   }
 
   if (!sign && unsigned.startsWith('gap-') && !unsigned.startsWith('gap-x-') && !unsigned.startsWith('gap-y-')) {
     const val = unsigned.slice(4);
-    if (!val || property !== 'rowGap') return null;
-    return hasBarePrefix('gap-x-') ? [] : [emit('gap-x-', val)];
+    if (!val) return null;
+    if (property === 'rowGap') {
+      assertSingleValue(val);
+      return hasOverridingBarePrefix('gap-x-') ? [] : [emit('gap-x-', val)];
+    }
+    if (property === 'columnGap') {
+      assertSingleValue(val);
+      return hasOverridingBarePrefix('gap-y-') ? [] : [emit('gap-y-', val)];
+    }
+    return null;
   }
 
   return null;

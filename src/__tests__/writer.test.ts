@@ -248,6 +248,133 @@ describe('AST Write-back Engine', () => {
     expect(updateClassString('size-9', 'width', '+=4px')).toBe('h-9 w-10');
   });
 
+  test('replaces and decomposes columnGap with gap-x-*', () => {
+    expect(updateClassString('gap-4', 'columnGap', 16)).toBe('gap-y-4 gap-x-4');
+    expect(updateClassString('gap-4', 'columnGap', 8)).toBe('gap-y-4 gap-x-2');
+    expect(updateClassString('gap-y-4 gap-4', 'columnGap', 8)).toBe('gap-y-4 gap-x-2');
+    expect(updateClassString('gap-x-4 gap-4', 'columnGap', 8)).toBe('gap-y-4 gap-x-2');
+    expect(updateClassString('gap-x-4', 'columnGap', 8)).toBe('gap-x-2');
+  });
+
+  test('replaces and decomposes marginInline with mx-* and marginBlock with my-*', () => {
+    expect(updateClassString('m-4', 'marginInline', 32)).toBe('my-4 mx-8');
+    expect(updateClassString('m-4', 'marginInline', 8)).toBe('my-4 mx-2');
+    expect(updateClassString('-m-4', 'marginInline', 16)).toBe('-my-4 mx-4');
+    expect(updateClassString('ms-2 me-4', 'marginInline', 8)).toBe('mx-2');
+
+    expect(updateClassString('m-4', 'marginBlock', 32)).toBe('mx-4 my-8');
+    expect(updateClassString('m-4', 'marginBlock', 8)).toBe('mx-4 my-2');
+    expect(updateClassString('-m-4', 'marginBlock', 16)).toBe('-mx-4 my-4');
+    expect(updateClassString('mt-2 mb-4', 'marginBlock', 8)).toBe('my-2');
+
+    // Partial-side decomposition preserves only the opposite side not explicitly set.
+    expect(updateClassString('m-4 mt-2', 'marginInline', 8)).toBe('mb-4 mt-2 mx-2');
+    expect(updateClassString('m-4 ml-2', 'marginBlock', 8)).toBe('mr-4 ml-2 my-2');
+  });
+
+  test('supports negative margins for marginInline and marginBlock', () => {
+    expect(updateClassString('-mx-4', 'marginInline', -16)).toBe('-mx-4');
+    expect(updateClassString('mx-4', 'marginInline', -16)).toBe('-mx-4');
+    expect(updateClassString('-mx-4', 'marginInline', 16)).toBe('mx-4');
+    expect(updateClassString('-my-2', 'marginBlock', -16)).toBe('-my-4');
+    expect(updateClassString('my-2', 'marginBlock', -16)).toBe('-my-4');
+    expect(updateClassString('-my-2', 'marginBlock', 8)).toBe('my-2');
+  });
+
+  test('subsumesProperty: marginInline subsumes ml-/mr-/ms-/me- and marginBlock subsumes mt-/mb-', () => {
+    expect(updateClassString('ml-4', 'marginInline', 16)).toBe('mx-4');
+    expect(updateClassString('mr-4', 'marginInline', 16)).toBe('mx-4');
+    expect(updateClassString('ms-4', 'marginInline', 16)).toBe('mx-4');
+    expect(updateClassString('me-4', 'marginInline', 16)).toBe('mx-4');
+    expect(updateClassString('mt-4', 'marginBlock', 16)).toBe('my-4');
+    expect(updateClassString('mb-4', 'marginBlock', 16)).toBe('my-4');
+  });
+
+  test('relative nudges with columnGap, marginInline, and marginBlock', () => {
+    expect(updateClassString('gap-4', 'columnGap', '+=4px')).toBe('gap-y-4 gap-x-5');
+    expect(updateClassString('m-4', 'marginInline', '+=4px')).toBe('my-4 mx-5');
+    expect(updateClassString('m-4', 'marginBlock', '+=4px')).toBe('mx-4 my-5');
+  });
+
+  test('relative margin axis edits read equal side values and reject differing ones', () => {
+    expect(updateClassString('ml-2 mr-2', 'marginInline', '+=4px')).toBe('mx-3');
+    expect(updateClassString('mt-2 mb-2', 'marginBlock', '+=4px')).toBe('my-3');
+    expect(updateClassString('mx-2', 'marginInline', '+=4px')).toBe('mx-3');
+    expect(updateClassString('my-2', 'marginBlock', '+=4px')).toBe('my-3');
+    expect(() => updateClassString('ml-2 mr-4', 'marginInline', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('mt-2 mb-4', 'marginBlock', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('ml-2 mr-4', 'marginInline', '-=4px')).toThrow('UNSUPPORTED_OPERATION');
+    // Side utilities override a plain shorthand fallback; a partial override creates differing sides.
+    expect(updateClassString('m-4 ml-2 mr-2', 'marginInline', '+=4px')).toBe('my-4 mx-3');
+    expect(() => updateClassString('m-4 ml-2', 'marginInline', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
+    // `!` importance wins within each side over shadowed plain utilities.
+    expect(updateClassString('!ml-0 ml-4 !mr-0 mr-4', 'marginInline', '+=4px')).toBe('mx-1');
+    expect(updateClassString('!m-4 ml-2 mr-2', 'marginInline', '+=4px')).toBe('!my-4 mx-5');
+    expect(() => updateClassString('!m-4 !ml-2 mr-2', 'marginInline', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
+    // Conflicting equal-importance utilities on a single side still refuse.
+    expect(() => updateClassString('ml-2 ms-4 mr-2', 'marginInline', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
+    // Unresolved side utilities (such as `ml-auto`) refuse instead of assuming zero.
+    expect(() => updateClassString('ml-auto mr-0', 'marginInline', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
+    // An important shorthand shadows conflicting plain side utilities.
+    expect(updateClassString('!m-4 ml-2 ms-4 mr-2', 'marginInline', '+=4px')).toBe('!my-4 mx-5');
+    // Important shorthand beats plain direct utility for non-axis properties too.
+    expect(updateClassString('!gap-4 gap-x-2', 'columnGap', '+=4px')).toBe('!gap-y-4 gap-x-5');
+  });
+
+  test('decomposition refuses multi-value arbitrary shorthands without emitting invalid CSS', () => {
+    expect(() => updateClassString('m-[10px_20px]', 'marginInline', 8)).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('m-[10px_20px]', 'marginBlock', 8)).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('gap-[10px_20px]', 'columnGap', 8)).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('gap-[10px_20px]', 'rowGap', 8)).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('p-[10px_20px]', 'paddingInline', 8)).toThrow('UNSUPPORTED_OPERATION');
+    // Single-value arbitrary expressions with underscores inside calc() still decompose cleanly.
+    expect(updateClassString('m-[calc(1rem_+_4px)]', 'marginInline', 8)).toBe('my-[calc(1rem_+_4px)] mx-2');
+    // Unrelated edits on elements carrying multi-value shorthands remain unaffected.
+    expect(updateClassString('m-[10px_20px] gap-2', 'columnGap', 16)).toBe('m-[10px_20px] gap-y-2 gap-x-4');
+  });
+
+  test('decomposition preserves an important sibling a plain counterpart cannot override', () => {
+    expect(updateClassString('!m-4 my-2', 'marginInline', 8)).toBe('!my-4 my-2 mx-2');
+    expect(updateClassString('!m-4 mx-2', 'marginBlock', 8)).toBe('!mx-4 mx-2 my-2');
+    expect(updateClassString('!gap-4 gap-y-2', 'columnGap', 8)).toBe('!gap-y-4 gap-y-2 gap-x-2');
+    expect(updateClassString('!gap-4 gap-x-2', 'rowGap', 8)).toBe('!gap-x-4 gap-x-2 gap-y-2');
+    // Suppression stays when the counterpart does override the decomposed sibling.
+    expect(updateClassString('!m-4 !my-2', 'marginInline', 8)).toBe('!my-2 mx-2');
+    expect(updateClassString('m-4 my-2', 'marginInline', 8)).toBe('my-2 mx-2');
+    expect(updateClassString('!gap-4 !gap-y-2', 'columnGap', 8)).toBe('!gap-y-2 gap-x-2');
+    expect(updateClassString('gap-4 gap-y-2', 'columnGap', 8)).toBe('gap-y-2 gap-x-2');
+  });
+
+  test('variant scopes and unsetting with columnGap, marginInline, and marginBlock', () => {
+    expect(updateClassString('md:gap-4', 'columnGap', 16, 'md')).toBe('md:gap-y-4 md:gap-x-4');
+    expect(updateClassString('md:m-4', 'marginInline', 16, 'md')).toBe('md:my-4 md:mx-4');
+    expect(updateClassString('md:m-4', 'marginBlock', 16, 'md')).toBe('md:mx-4 md:my-4');
+    expect(updateClassString('gap-x-4', 'columnGap', '')).toBe('');
+    expect(updateClassString('mx-4', 'marginInline', '')).toBe('');
+    expect(updateClassString('my-4', 'marginBlock', '')).toBe('');
+  });
+
+  test('JSX cn() overlap detection for columnGap, marginInline, and marginBlock', () => {
+    const apply = (jsx: string, property: string, value: string) => {
+      const source = `export function Card({ active }: { active: boolean }) {\n  return ${jsx};\n}\n`;
+      return transformJSXBatch(source, [
+        { line: 2, column: 10, change: { type: 'class', property, value } },
+      ]).code;
+    };
+
+    // Non-Tailwind mc-* class must not falsely block marginBlock edits.
+    expect(apply("<div className={cn('my-2', active && 'mc-card')}>Card</div>", 'marginBlock', '16px'))
+      .toContain("cn('my-4', active && 'mc-card')");
+
+    // True dynamic overlaps must be rejected.
+    expect(() => apply("<div className={cn('my-2', active && 'mt-4')}>Card</div>", 'marginBlock', '16px'))
+      .toThrow();
+    expect(() => apply("<div className={cn('mx-2', active && 'ms-4')}>Card</div>", 'marginInline', '16px'))
+      .toThrow();
+    expect(() => apply("<div className={cn('gap-x-2', active && 'gap-4')}>Card</div>", 'columnGap', '16px'))
+      .toThrow();
+  });
+
   test('parses decorators, accessor, using, and import attributes consistently across writer, inspector, scope, and tree', () => {
     const code = [
       "import cfgA from './a.json' with { type: 'json' };",
