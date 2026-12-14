@@ -25,7 +25,7 @@ A writer **refuses** an edit that it cannot make exactly (`UNSUPPORTED_OPERATION
 
 - **Engine**: `@vue/compiler-sfc`. The element is found by the exact position of its tag in the template.
 - **Supported**: static `class`, static `style`, one literal text segment, static attributes, retag, and insert, delete and move. `<script>` and `<style>` blocks stay untouched. A component can be deleted or moved.
-- **Refused**: `:class` / `:style` / `v-bind`; text controlled by `v-text`, `v-html`, or `v-pre`; duplicate attributes; template preprocessors such as Pug; attribute edits or retag on a component (`node.tagType !== 0`, and capitalized components are not stamped on canvas); insert into a component; moves across `v-for` / `v-slot` / `slot-scope`; and JSX-only structural/clipboard/prop operations.
+- **Refused**: `:class` / `:style` / `v-bind`; text controlled by `v-text` or `v-html` (`@vue/compiler-sfc` strips `v-pre` during parsing, so a literal text edit on an element with `v-pre` is not refused); duplicate attributes; template preprocessors such as Pug; attribute edits or retag on a component (`node.tagType !== 0`, and capitalized components are not stamped on canvas); insert into a component; moves across `v-for` / `v-slot` / `slot-scope`; and JSX-only structural/clipboard/prop operations.
 
 ---
 
