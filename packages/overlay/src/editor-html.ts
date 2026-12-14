@@ -4296,17 +4296,26 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 } else if (message.type === 'status') {
                   sourceTransport.accept(message);
                   if (sourceTransport.pending() === 0) clearOptimisticInIframe(message.success);
+                  let continueStagedApply = false;
                   if (message.action === 'batch-edit' && pendingBatch && message.transactionId === pendingBatch.batchId) {
+                    const finishedBatch = pendingBatch;
+                    pendingBatch = null;
                     if (message.success) {
-                      pendingBatch.items.forEach(({ source, key, item }) => {
+                      finishedBatch.items.forEach(({ source, key, item }) => {
                         const props = stagedEdits.get(source);
                         if (props && props.get(key) === item) props.delete(key);
                         if (props && props.size === 0) stagedEdits.delete(source);
                       });
-                      clearPreviewInIframe();
-                      showToast('success', 'Applied ' + message.count + ' source changes');
+                      stagedAppliedCount += (typeof message.count === 'number' ? message.count : finishedBatch.edits.length);
+                      continueStagedApply = !!(finishedBatch.continueAfter && getStagedCount() > 0);
+                      if (!continueStagedApply) {
+                        clearPreviewInIframe();
+                        showToast('success', 'Applied ' + stagedAppliedCount + ' source changes');
+                        stagedAppliedCount = 0;
+                      }
+                    } else {
+                      stagedAppliedCount = 0;
                     }
-                    pendingBatch = null;
                     updateStagingBarUI();
                   }
                   if (message.transactionId && (message.transactionId === duplicateTransaction || message.transactionId === insertTransaction)) {
@@ -4324,6 +4333,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   }
                   if (message.success) {
                     applyTransactionMappings(message);
+                    if (continueStagedApply && getStagedCount() > 0) {
+                      applyStagedEdits(true);
+                    }
                     if (selectedElement) {
                       sourceProps.request();
                       if (typeof refreshCodePanel === 'function') refreshCodePanel();
@@ -4504,6 +4516,12 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           const stagedEdits = new Map(); // sourceId -> Map<propKey, { change, parsed, timestamp }>
           const fileDigests = new Map();
           let pendingBatch = null;
+          let stagedAppliedCount = 0;
+          const STAGED_STRUCTURAL_TYPES = new Set([
+            'delete', 'duplicate', 'paste', 'insert', 'group', 'ungroup',
+            'reorder', 'reparent', 'arrange', 'detach', 'attach',
+            'workspace-position', 'retag', 'extract', 'insert-markup'
+          ]);
           let previewState = 'after'; // 'after' = previewing staged, 'before' = previewing original
 
           function syncWritebackModeUI() {
@@ -4689,7 +4707,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             showToast('info', 'Discarded all staged changes');
           }
 
-          function applyStagedEdits() {
+          function applyStagedEdits(continuing) {
+            const isContinuation = continuing === true;
             if (!socket || socket.readyState !== WebSocket.OPEN) {
               showToast('error', 'WebSocket not connected');
               return;
@@ -4698,12 +4717,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               socket.send(JSON.stringify({ type: 'batch-edit', batchId: pendingBatch.batchId, edits: pendingBatch.edits }));
               return;
             }
-            const edits = [];
-            const items = [];
+            if (!isContinuation) stagedAppliedCount = 0;
+            const regularEdits = [];
+            const regularItems = [];
+            const structuralEdits = [];
+            const structuralItems = [];
             stagedEdits.forEach((propMap, source) => {
               propMap.forEach((item, key) => {
-                items.push({ source, key, item });
-                edits.push({
+                const payload = {
                   file: item.parsed.file,
                   expectedDigest: item.parsed.expectedDigest,
                   line: item.parsed.line,
@@ -4713,20 +4734,42 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   generation: currentGeneration,
                   viewportWidth: iframeWidth.current,
                   change: item.change
-                });
+                };
+                if (item.change && STAGED_STRUCTURAL_TYPES.has(item.change.type)) {
+                  structuralItems.push({ source, key, item });
+                  structuralEdits.push(payload);
+                } else {
+                  regularItems.push({ source, key, item });
+                  regularEdits.push(payload);
+                }
               });
             });
 
+            // Structural actions (such as a staged drag-out detach) must each run in their own transaction.
+            // Run non-structural edits first, then each structural edit one at a time after remapping.
+            let edits = [];
+            let items = [];
+            let continueAfter = false;
+            if (regularEdits.length > 0) {
+              edits = regularEdits;
+              items = regularItems;
+              continueAfter = structuralEdits.length > 0;
+            } else if (structuralEdits.length > 0) {
+              edits = [structuralEdits[0]];
+              items = [structuralItems[0]];
+              continueAfter = structuralEdits.length > 1;
+            }
+
             if (edits.length === 0) return;
 
-            pendingBatch = { batchId: 'batch:' + crypto.randomUUID(), edits, items };
+            pendingBatch = { batchId: 'batch:' + crypto.randomUUID(), edits, items, continueAfter };
             socket.send(JSON.stringify({
               type: 'batch-edit',
               batchId: pendingBatch.batchId,
               edits: edits
             }));
 
-            showToast('info', 'Waiting for source persistence');
+            if (!isContinuation) showToast('info', 'Waiting for source persistence');
           }
 
           // ═══════════════════════════════════════════════════════════════
@@ -5029,7 +5072,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 propMap.forEach((item, propKey) => {
                   const baseParsed = nextParsed ? { ...item.parsed, ...nextParsed } : { ...item.parsed };
                   const changed = changedFiles.find(f => baseParsed.file && sameFilePath(f.path, baseParsed.file));
-                  if (changed && changed.newDigest) baseParsed.expectedDigest = changed.newDigest;
+                  const remapDigest = !changed && baseParsed.file
+                    ? (remaps.find(r => r.newDigest && sameFilePath((parseSource(r.oldSourceId) || {}).file, baseParsed.file)) || {}).newDigest
+                    : undefined;
+                  const nextDigest = (changed && changed.newDigest) || remapDigest;
+                  if (nextDigest) baseParsed.expectedDigest = nextDigest;
                   const nextPreview = item.previewTarget ? remap(item.previewTarget) : nextKey;
                   updatedMap.set(propKey, { ...item, parsed: baseParsed, previewTarget: nextPreview });
                 });

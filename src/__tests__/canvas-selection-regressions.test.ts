@@ -1,8 +1,13 @@
 import vm from 'node:vm';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { parse } from '@babel/parser';
 import { expect, test } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
+import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
+import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 
 const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
 const ast = parse(script);
@@ -218,6 +223,131 @@ test('dropping an element outside the page stages its move to the canvas instead
   expect(vm.runInContext('staged', context)).toEqual([
     { source: 'App.tsx:2:1', change: { type: 'detach', workspaceId: 'w1', x: 900, y: 31 }, fromPage: true },
   ]);
+});
+
+test('a staged drag-out to the canvas persists on Apply, both alone and alongside other staged edits', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-staged-detach-'));
+  const file = path.join(root, 'App.tsx');
+  const initial = 'export function App() {\n  return <main><button>Save</button></main>;\n}\n';
+  fs.writeFileSync(file, initial, 'utf8');
+
+  const runApplyFlow = async (stageExtraTextEdit: boolean) => {
+    fs.writeFileSync(file, initial, 'utf8');
+    const mutations = new MutationService(root);
+    const statusBranch = extract(node =>
+      node.type === 'IfStatement'
+      && script.slice(node.start, node.consequent.start).includes("message.type === 'status'")
+      && script.slice(node.start, node.end).includes('continueStagedApply'));
+    const dragEndBranch = branch('glide:element-drag-end');
+    const queued: Promise<void>[] = [];
+    let uuid = 0;
+
+    const context = vm.createContext({
+      createSourceMapping,
+      createMutationScope,
+      crypto: { randomUUID: () => `id-${++uuid}` },
+      runServerBatch: (msg: any) => {
+        const task = (async () => {
+          const ops = msg.edits.map((item: any, index: number) => ({
+            operationId: `${msg.batchId}:${index}`,
+            filePath: item.file,
+            expectedDigest: item.expectedDigest,
+            line: item.line,
+            column: item.column,
+            hash: item.hash,
+            change: item.change,
+          }));
+          const result = await mutations.execute(msg.batchId, ops);
+          const statusMsg = { type: 'status', action: 'batch-edit', ...result, count: result.success ? result.operationResults.length : 0 };
+          vm.runInContext(`(function(message) { ${statusBranch} })`, context)(statusMsg);
+        })();
+        queued.push(task);
+      },
+    });
+
+    vm.runInContext(`
+      const sourceMapping = createSourceMapping();
+      const mutationScope = createMutationScope(() => ({}));
+      const sourceFileAliases = new Map(), fileDigests = new Map(), stagedEdits = new Map(), selectionSnapshots = new Map();
+      const _styleTimers = new Map(), _pendingEdits = [];
+      const iframeWidth = { current: 1440 }, WebSocket = { OPEN: 1 };
+      const STAGED_STRUCTURAL_TYPES = new Set([
+        'delete', 'duplicate', 'paste', 'insert', 'group', 'ungroup',
+        'reorder', 'reparent', 'arrange', 'detach', 'attach',
+        'workspace-position', 'retag', 'extract', 'insert-markup'
+      ]);
+      const toasts = [], sentBatches = [];
+      let currentFile = 'App.tsx', currentGeneration = 1, stagingModeActive = false, pendingStampRemaps = [];
+      let pendingBatch = null, stagedAppliedCount = 0, previewState = 'after';
+      let isDragging = true, isPendingPositionUpdate = false;
+      let selectedElement = null, selectedSources = [], selectedRects = [], selectedComputedStyles = null, selectedComputedSource = null, glideClipboard = null;
+      let duplicateTransaction = null, insertTransaction = null, selectOnRender = null, selectOnRenderTimer = null;
+      const sourceTransport = { accept() {}, pending: () => 0 };
+      const workspaceCanvas = { refresh() {} };
+      const document = { getElementById: () => null };
+      const window = {};
+      function primaryPreview() { return null; }
+      function previewStyleInIframe() {} function clearPreviewInIframe() {} function clearOptimisticInIframe() {}
+      function clearOverlay() {} function showNoSelection() {} function renderSnapGuides() {} function highlightMirrors() {}
+      function updateStagingBarUI() {} function showSaveFlash() {} function releasePageMessages() {} function trackStaleStamps() {}
+      function showToast(kind, text) { toasts.push({ kind, text }); }
+      const socket = {
+        readyState: 1,
+        send(raw) {
+          const msg = JSON.parse(raw);
+          if (msg.type === 'batch-edit') {
+            sentBatches.push(msg);
+            runServerBatch(msg);
+          }
+        },
+      };
+      ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('isSourceMatch')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')}
+      ${fn('getStagedCount')} ${fn('stageEdit')} ${fn('applyStagedEdits')} ${fn('applyTransactionMappings')}
+      setFileDigest('App.tsx', ${JSON.stringify(contentDigest(initial))});
+    `, context);
+
+    if (stageExtraTextEdit) {
+      vm.runInContext(`stageEdit('App.tsx:2:16', { type: 'text', value: 'Renamed' }, 'App.tsx:2:16', true);`, context);
+    }
+    vm.runInContext(`
+      const data = { type: 'glide:element-drag-end', outsideViewport: true, source: 'App.tsx:2:16', rect: { x: 900.4, y: 30.6, width: 100, height: 40 } };
+      (function() { ${dragEndBranch} })();
+    `, context);
+
+    // Before clicking Apply, nothing has been written to disk.
+    expect(fs.readFileSync(file, 'utf8')).toBe(initial);
+    expect(vm.runInContext('getStagedCount()', context)).toBe(stageExtraTextEdit ? 2 : 1);
+
+    // Click Apply (passing a click-like event object to verify event arg is not confused with continuation).
+    vm.runInContext(`applyStagedEdits({ type: 'click' });`, context);
+    while (queued.length) {
+      const next = queued.shift()!;
+      await next;
+    }
+
+    return {
+      code: fs.readFileSync(file, 'utf8'),
+      remainingStaged: vm.runInContext('getStagedCount()', context),
+      batchCount: vm.runInContext('sentBatches.length', context),
+      errors: vm.runInContext('toasts.filter(t => t.kind === "error")', context),
+    };
+  };
+
+  try {
+    const alone = await runApplyFlow(false);
+    expect(alone.errors).toEqual([]);
+    expect(alone.batchCount).toBe(1);
+    expect(alone.remainingStaged).toBe(0);
+    expect(alone.code).toMatch(/\{false && <button[\s\S]*data-gl-workspace-id="id-1"[\s\S]*data-gl-workspace-x="900"[\s\S]*data-gl-workspace-y="31"[^>]*>Save<\/button>\}/);
+
+    const mixed = await runApplyFlow(true);
+    expect(mixed.errors).toEqual([]);
+    expect(mixed.batchCount).toBe(2);
+    expect(mixed.remainingStaged).toBe(0);
+    expect(mixed.code).toMatch(/\{false && <button[\s\S]*data-gl-workspace-id="id-1"[\s\S]*data-gl-workspace-x="900"[\s\S]*data-gl-workspace-y="31"[^>]*>Renamed<\/button>\}/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('workspace mutations carry the file digest the server checks', () => {
