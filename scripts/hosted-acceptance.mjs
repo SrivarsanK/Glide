@@ -83,10 +83,16 @@ try {
   // Linux can be now; a right-click during the reload has no bridge to answer it, so click again.
   let target;
   for (let attempt = 1; ; attempt++) {
-    target = await frame.getByRole('button', { name: 'Hosted button' }).boundingBox();
-    await page.mouse.click(target.x + 10, target.y + 10, { button: 'right' });
-    try { await page.locator('#glide-context-menu').waitFor({ state: 'visible', timeout: 3000 }); break; }
-    catch (error) { if (attempt === 5) throw error; }
+    try {
+      target = await frame.getByRole('button', { name: 'Hosted button' }).boundingBox({ timeout: 3000 });
+      if (!target) throw new Error('Hosted button detached during reload');
+      await page.mouse.click(target.x + 10, target.y + 10, { button: 'right' });
+      await page.locator('#glide-context-menu').waitFor({ state: 'visible', timeout: 3000 });
+      break;
+    } catch (error) {
+      if (attempt === 5) throw error;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
   }
   const menu = await page.locator('#glide-context-menu').boundingBox();
   assert.ok(Math.abs(menu.x - target.x - 10) < 3 && Math.abs(menu.y - target.y - 10) < 3, `menu at ${menu.x},${menu.y}, pointer at ${target.x + 10},${target.y + 10}`);
