@@ -4296,6 +4296,16 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 } else if (message.type === 'status') {
                   sourceTransport.accept(message);
                   if (sourceTransport.pending() === 0) clearOptimisticInIframe(message.success);
+                  // Ignore replayed confirmations for transactions already applied (e.g. from a double-clicked Apply retry)
+                  // so applyTransactionMappings does not clone and orphan in-flight staged items.
+                  if (message.success && message.transactionId) {
+                    if (appliedTransactions.has(message.transactionId)) {
+                      releasePageMessages();
+                      return;
+                    }
+                    appliedTransactions.add(message.transactionId);
+                    if (appliedTransactions.size > 200) appliedTransactions.delete(appliedTransactions.values().next().value);
+                  }
                   let continueStagedApply = false;
                   if (message.action === 'batch-edit' && pendingBatch && message.transactionId === pendingBatch.batchId) {
                     const finishedBatch = pendingBatch;
@@ -4517,6 +4527,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           const fileDigests = new Map();
           let pendingBatch = null;
           let stagedAppliedCount = 0;
+          const appliedTransactions = new Set();
           const STAGED_STRUCTURAL_TYPES = new Set([
             'delete', 'duplicate', 'paste', 'insert', 'group', 'ungroup',
             'reorder', 'reparent', 'arrange', 'detach', 'attach',

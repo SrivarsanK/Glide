@@ -231,7 +231,20 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
   const initial = 'export function App() {\n  return <main><button>Save</button></main>;\n}\n';
   fs.writeFileSync(file, initial, 'utf8');
 
-  const runApplyFlow = async (stageExtraTextEdit: boolean) => {
+  interface StagedBatchItem {
+    file: string;
+    expectedDigest: string;
+    line: number;
+    column: number;
+    hash?: string;
+    change: Parameters<MutationService['execute']>[1][number]['change'];
+  }
+  interface StagedBatchMessage {
+    batchId: string;
+    edits: StagedBatchItem[];
+  }
+
+  const runApplyFlow = async (stageExtraTextEdit: boolean, replayFirstConfirmation = false) => {
     fs.writeFileSync(file, initial, 'utf8');
     const mutations = new MutationService(root);
     const statusBranch = extract(node =>
@@ -241,14 +254,16 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
     const dragEndBranch = branch('glide:element-drag-end');
     const queued: Promise<void>[] = [];
     let uuid = 0;
+    let firstStatus: Record<string, unknown> | null = null;
+    let replayed = false;
 
     const context = vm.createContext({
       createSourceMapping,
       createMutationScope,
       crypto: { randomUUID: () => `id-${++uuid}` },
-      runServerBatch: (msg: any) => {
+      runServerBatch: (msg: StagedBatchMessage) => {
         const task = (async () => {
-          const ops = msg.edits.map((item: any, index: number) => ({
+          const ops = msg.edits.map((item, index) => ({
             operationId: `${msg.batchId}:${index}`,
             filePath: item.file,
             expectedDigest: item.expectedDigest,
@@ -259,7 +274,18 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
           }));
           const result = await mutations.execute(msg.batchId, ops);
           const statusMsg = { type: 'status', action: 'batch-edit', ...result, count: result.success ? result.operationResults.length : 0 };
-          vm.runInContext(`(function(message) { ${statusBranch} })`, context)(statusMsg);
+          const deliver = vm.runInContext(`(function(message) { ${statusBranch} })`, context) as (m: Record<string, unknown>) => void;
+          if (!firstStatus) {
+            firstStatus = statusMsg;
+            deliver(statusMsg);
+            // Simulate a replayed confirmation for batch 1 arriving after batch 2 has started (double-clicked Apply).
+            if (replayFirstConfirmation && !replayed) {
+              replayed = true;
+              deliver(firstStatus);
+            }
+          } else {
+            deliver(statusMsg);
+          }
         })();
         queued.push(task);
       },
@@ -277,6 +303,7 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
         'workspace-position', 'retag', 'extract', 'insert-markup'
       ]);
       const toasts = [], sentBatches = [];
+      const appliedTransactions = new Set();
       let currentFile = 'App.tsx', currentGeneration = 1, stagingModeActive = false, pendingStampRemaps = [];
       let pendingBatch = null, stagedAppliedCount = 0, previewState = 'after';
       let isDragging = true, isPendingPositionUpdate = false;
@@ -345,6 +372,12 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
     expect(mixed.batchCount).toBe(2);
     expect(mixed.remainingStaged).toBe(0);
     expect(mixed.code).toMatch(/\{false && <button[\s\S]*data-gl-workspace-id="id-1"[\s\S]*data-gl-workspace-x="900"[\s\S]*data-gl-workspace-y="31"[^>]*>Renamed<\/button>\}/);
+
+    const replayed = await runApplyFlow(true, true);
+    expect(replayed.errors).toEqual([]);
+    expect(replayed.batchCount).toBe(2);
+    expect(replayed.remainingStaged).toBe(0);
+    expect(replayed.code).toMatch(/\{false && <button[\s\S]*data-gl-workspace-id="id-1"[\s\S]*data-gl-workspace-x="900"[\s\S]*data-gl-workspace-y="31"[^>]*>Renamed<\/button>\}/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
