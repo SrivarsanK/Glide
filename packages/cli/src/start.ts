@@ -121,8 +121,9 @@ export async function startCli(
     await server.start();
     // Write glide-components.json and watch source files only after server startup succeeds.
     stopRegistry = maintainRegistryFile(cwd);
-    console.log(`[Glide] Visual design workspace server listening on ws://localhost:${port}`);
-    console.log(`[Glide] Editor: http://localhost:${port}  (preview of the dev server on port ${targetPort})`);
+    const host = config.remoteAccess ? 'localhost' : '127.0.0.1';
+    console.log(`[Glide] Visual design workspace server listening on ws://${host}:${port}`);
+    console.log(`[Glide] Editor: http://${host}:${port}  (preview of the dev server on port ${targetPort})`);
   } catch (err: any) {
     console.error(`[Glide] Server failed to start:`, err);
     process.exit(1);

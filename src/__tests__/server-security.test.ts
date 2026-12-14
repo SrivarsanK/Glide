@@ -5,6 +5,7 @@ import { connectLocal } from './ws-client.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { request } from 'node:http';
 
 let server: GlideServer;
 const port = 7983;
@@ -151,4 +152,21 @@ test('editor HTML escapes node.id and comment id before interpolating into inner
   expect(html).toContain(`data-id="' + escapeHtml(c.id) + '"`);
   // Only a single escapeHtml definition should exist (preserving single-quote escaping).
   expect((html.match(/function escapeHtml\(/g) || []).length).toBe(1);
+});
+
+test('standalone editor assets are served on 127.0.0.1 only and return 404 on localhost', async () => {
+  server = new GlideServer(port);
+  await server.start();
+  const get = (host: string, pathname: string) => new Promise<{ status: number }>((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, path: pathname, headers: { Host: `${host}:${port}`, Connection: 'close' } }, res => {
+      res.resume();
+      res.on('end', () => resolve({ status: res.statusCode! }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  expect((await get('127.0.0.1', '/__glide_assets__/lucide.js')).status).toBe(200);
+  expect((await get('localhost', '/__glide_assets__/lucide.js')).status).toBe(404);
+  const remoteHtml = getEditorHTML({ ...DEFAULT_CONFIG, remoteAccess: { allowedHosts: ['dev.example'], allowedOrigins: ['http://dev.example'] } }, 't');
+  expect(remoteHtml).toContain('if (false && /^(127\\.0\\.0\\.1|\\[::1\\])$/.test(window.location.hostname))');
 });

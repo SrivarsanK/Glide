@@ -8815,7 +8815,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             // Hosted by the dev server, the app is on this origin and needs no proxy prefix.
             var appBase = ${JSON.stringify(appBase)};
             // Served on a loopback IP, the app runs on "localhost": another origin, so its scripts cannot reach the editor.
-            if (/^(127\\.0\\.0\\.1|\\[::1\\])$/.test(window.location.hostname)) {
+            // A remoteAccess configuration names its own hosts and keeps one origin.
+            if (${JSON.stringify(!config.remoteAccess)} && /^(127\\.0\\.0\\.1|\\[::1\\])$/.test(window.location.hostname)) {
               appBase = window.location.protocol + '//localhost' + (window.location.port ? ':' + window.location.port : '') + appBase;
             }
             var proxyUrl = url;
