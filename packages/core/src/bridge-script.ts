@@ -1805,13 +1805,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     var t = e.target;
     if (t && t.closest && t.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
     var ctrl = !!(e.ctrlKey || e.metaKey);
-    if (ctrl && (e.key === 'z' || e.key === 'Z') && !e.shiftKey) {
-      e.preventDefault();
-      window.parent.postMessage({ type: 'glide:shortcut', action: 'undo' }, '*');
-    } else if (ctrl && (((e.key === 'z' || e.key === 'Z') && e.shiftKey) || e.key === 'y' || e.key === 'Y')) {
-      e.preventDefault();
-      window.parent.postMessage({ type: 'glide:shortcut', action: 'redo' }, '*');
-    } else if (!ctrl && e.key === 'Escape') {
+    if (!ctrl && e.key === 'Escape') {
       e.preventDefault();
       window.parent.postMessage({ type: 'glide:shortcut', action: 'escape' }, '*');
     }

@@ -7581,13 +7581,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (rect) rect.remove();
             }
             if (data.type === 'glide:shortcut') {
-              if (data.action === 'undo' && socket && socket.readyState === WebSocket.OPEN) {
-                socket.send(JSON.stringify({ type: 'undo' }));
-                showToast('info', 'Undoing last change...');
-              } else if (data.action === 'redo' && socket && socket.readyState === WebSocket.OPEN) {
-                socket.send(JSON.stringify({ type: 'redo' }));
-                showToast('info', 'Redoing last change...');
-              } else if (data.action === 'escape') {
+              // Undo and redo write files on disk, so an untrusted preview page must never trigger them by postMessage.
+              if (data.action === 'escape') {
                 (document.body || document).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
               }
               return;

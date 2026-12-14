@@ -386,6 +386,24 @@ test('edits the page reports wait for Apply even in Instant mode; edits made in 
   expect(vm.runInContext('sent.map(m => m.change.type)', context)).toEqual(['text', 'layout']);
 });
 
+test('preview glide:shortcut messages cannot trigger undo or redo writes, while Escape still works', () => {
+  const shortcutBranch = branch('glide:shortcut');
+  const context = vm.createContext({});
+  vm.runInContext(`
+    const sent = [], dispatched = [], WebSocket = { OPEN: 1 };
+    const socket = { readyState: 1, send(value) { sent.push(JSON.parse(value)); } };
+    function showToast() {}
+    class KeyboardEvent { constructor(type, init) { this.type = type; this.key = init?.key; } }
+    const document = { body: { dispatchEvent(ev) { dispatched.push(ev.key); } } };
+    for (const action of ['undo', 'redo', 'escape']) {
+      const data = { type: 'glide:shortcut', action };
+      (function() { ${shortcutBranch} })();
+    }
+  `, context);
+  expect(vm.runInContext('sent', context)).toEqual([]);
+  expect(vm.runInContext('dispatched', context)).toEqual(['Escape']);
+});
+
 test('fill mode select stays outside fill-solid-controls, gradType is declared, and fill +/- buttons are wired', () => {
   const html = getEditorHTML();
   const solidStart = html.indexOf('id="fill-solid-controls"');
