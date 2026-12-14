@@ -13,6 +13,7 @@
   <a href="https://www.glidesrc.com"><img alt="Glide website" src="https://img.shields.io/badge/website-glidesrc.com-F5F6F8?style=for-the-badge&labelColor=0E0F12"></a>
   <a href="https://www.npmjs.com/package/@srivarsank/glide"><img alt="npm version" src="https://img.shields.io/npm/v/@srivarsank/glide?style=for-the-badge&label=npm&logo=npm&logoColor=F5F6F8&labelColor=0E0F12&color=272930"></a>
   <a href="https://github.com/SrivarsanK/Glide/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/SrivarsanK/Glide?style=for-the-badge&label=stars&logo=github&logoColor=F5F6F8&labelColor=0E0F12&color=272930"></a>
+  <a href="https://discord.gg/xZeCUKAk8X"><img alt="Join Glide Discord" src="https://img.shields.io/badge/discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=F5F6F8&labelColor=0E0F12"></a>
   <a href="https://github.com/SrivarsanK/Glide/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/SrivarsanK/Glide/ci.yml?branch=main&style=for-the-badge&label=ci&logo=githubactions&logoColor=F5F6F8&labelColor=0E0F12&color=272930"></a>
   <img alt="Node.js 22.22 or later" src="https://img.shields.io/badge/node-%E2%89%A5%2022.22-272930?style=for-the-badge&logo=nodedotjs&logoColor=F5F6F8&labelColor=0E0F12">
   <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache%202.0-272930?style=for-the-badge&labelColor=0E0F12"></a>
@@ -39,6 +40,8 @@
   <a href="#mcp-server"><b>MCP &amp; Skills</b></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/SrivarsanK/Glide/discussions"><b>Discussions</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://discord.gg/xZeCUKAk8X"><b>Discord</b></a>
   &nbsp;·&nbsp;
   <a href="CONTRIBUTING.md"><b>Contributing</b></a>
   &nbsp;·&nbsp;
@@ -646,6 +649,8 @@ Thank you to everyone who has contributed code, guides, security reports, and im
   <a href="https://github.com/SrivarsanK/Glide"><img src=".github/assets/brand/tiles/github.svg" width="14" height="14" alt="GitHub"></a>&nbsp;<a href="https://github.com/SrivarsanK/Glide"><b>GitHub</b></a>
   &nbsp;&nbsp;·&nbsp;&nbsp;
   <a href="https://github.com/SrivarsanK/Glide/discussions"><img src=".github/assets/brand/tiles/github.svg" width="14" height="14" alt="GitHub Discussions"></a>&nbsp;<a href="https://github.com/SrivarsanK/Glide/discussions"><b>Discussions</b></a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="https://discord.gg/xZeCUKAk8X"><img src=".github/assets/brand/tiles/discord.svg" width="14" height="14" alt="Discord"></a>&nbsp;<a href="https://discord.gg/xZeCUKAk8X"><b>Discord</b></a>
   &nbsp;&nbsp;·&nbsp;&nbsp;
   <a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><img src=".github/assets/brand/tiles/youtube.svg" width="14" height="14" alt="YouTube"></a>&nbsp;<a href="https://www.youtube.com/watch?v=itpLGY9rQKU"><b>Demo</b></a>
   &nbsp;&nbsp;·&nbsp;&nbsp;
