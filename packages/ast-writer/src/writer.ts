@@ -181,6 +181,7 @@ const OTHER_PREFIXES: Record<string, string> = {
 };
 const SHADOW_SIZES = new Set(['shadow', 'shadow-none', 'shadow-inner', 'shadow-2xs', 'shadow-xs', 'shadow-sm', 'shadow-md', 'shadow-lg', 'shadow-xl', 'shadow-2xl']);
 const INSET_SHADOW_SIZES = new Set(['inset-shadow-none', 'inset-shadow-2xs', 'inset-shadow-xs', 'inset-shadow-sm']);
+const FONT_WEIGHT_TOKENS = ['thin', 'extralight', 'light', 'normal', 'medium', 'semibold', 'bold', 'extrabold', 'black'];
 const ROTATE_STEPS = new Set([0, 1, 2, 3, 6, 12, 45, 90, 180]);
 // v4 inserted an `xs` step and shifted the old names up. Bare `blur` is the v3 8px step only.
 const BLUR_V3: Record<number, string> = { 0: 'none', 4: 'sm', 8: '', 12: 'md', 16: 'lg', 24: 'xl', 40: '2xl', 64: '3xl' };
@@ -273,6 +274,11 @@ function matchesProperty(c: string, property: string, theme: TailwindTheme = DEF
     // `text-*` is a color or a font size depending on the theme; a class that is both stays put.
     case 'fontSize':
       return name.startsWith('text-') && isFontSizeValue(name.slice(5), theme) && !isColorValue(name.slice(5), theme);
+    case 'fontWeight':
+      return name.startsWith('font-') && (FONT_WEIGHT_TOKENS.includes(name.slice(5))
+        || /^font-\[(?:\d*\.?\d+|normal|bold|bolder|lighter)\]$/.test(name));
+    case 'lineHeight': return name.startsWith('leading-');
+    case 'letterSpacing': return unsigned.startsWith('tracking-');
     case 'textAlign':
       return ['text-left', 'text-center', 'text-right', 'text-justify', 'text-start', 'text-end'].includes(name);
     case 'color':
@@ -352,6 +358,14 @@ function getNewClass(property: string, value: any, theme: TailwindTheme = DEFAUL
       return `justify-${JUSTIFY_CONTENT[clean] ?? clean}`;
     case 'alignItems':
       return `items-${ALIGN_ITEMS[clean] ?? clean}`;
+    case 'fontWeight': {
+      const token = FONT_WEIGHT_TOKENS[Number(clean) / 100 - 1];
+      return token ? `font-${token}` : `font-[${arbitraryValue}]`;
+    }
+    case 'lineHeight':
+      return `leading-[${arbitraryValue}]`;
+    case 'letterSpacing':
+      return `tracking-[${isNumber ? `${clean}px` : arbitraryValue}]`;
     case 'textAlign':
       return `text-${clean}`;
     case 'borderStyle':
