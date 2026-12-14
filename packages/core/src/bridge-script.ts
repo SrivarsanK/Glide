@@ -2352,7 +2352,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       var relevant = false;
       var contentChanged = false;
       records.forEach(function(record) {
-        if (record.type === 'attributes' && (record.attributeName === '__GLIDE_HOVER_ATTR__' || record.attributeName === '__GLIDE_SELECTED_ATTR__' || record.attributeName === 'data-glide-design-mode' || record.attributeName === 'data-glide-optimistic' || record.attributeName === 'data-glide-locked' || record.attributeName === 'data-glide-hidden' || record.attributeName === 'data-glide-empty-frame')) return;
+        if (record.type === 'attributes' && (record.attributeName === '__GLIDE_HOVER_ATTR__' || record.attributeName === '__GLIDE_SELECTED_ATTR__' || record.attributeName === 'data-glide-highlight' || record.attributeName === 'data-glide-design-mode' || record.attributeName === 'data-glide-optimistic' || record.attributeName === 'data-glide-locked' || record.attributeName === 'data-glide-hidden' || record.attributeName === 'data-glide-empty-frame')) return;
         var target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
         if (target && ((target.id || '').indexOf('__glide_') === 0 || (target.closest && target.closest('[data-glide-bridge]')))) return;
         relevant = true;

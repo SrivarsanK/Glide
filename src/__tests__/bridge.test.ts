@@ -864,4 +864,55 @@ describe('Bridge Script Syntax & Integrity', () => {
       { type: 'glide:shortcut', action: 'escape' },
     ]);
   });
+
+  test('bridge MutationObserver ignores data-glide-highlight attribute changes', () => {
+    const scriptCode = buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 5);
+    interface MockMutationRecord { type: string; attributeName?: string; target: { nodeType: number; id?: string } }
+    type ObserverCallback = (records: MockMutationRecord[]) => void;
+    let observerCallback: ObserverCallback | null = null;
+    class MockMutationObserver {
+      constructor(cb: ObserverCallback) { observerCallback = cb; }
+      observe() {}
+      disconnect() {}
+    }
+    let rafScheduled = 0;
+    const parentWindow = { postMessage: () => {} };
+    const win: Record<string, unknown> = {
+      __glide_initialized__: false, get top() { return {}; }, parent: parentWindow,
+      location: { href: 'http://localhost:5173/', ancestorOrigins: ['http://localhost:5173'] },
+      addEventListener: () => {}, removeEventListener: () => {},
+      getComputedStyle: () => ({ position: 'static', transform: 'none' }),
+    };
+    const doc: Record<string, unknown> = {
+      head: { appendChild: () => {} }, referrer: 'http://localhost:5173/',
+      createElement: () => ({ id: '', textContent: '', appendChild: () => {} }),
+      addEventListener: () => {},
+      readyState: 'complete',
+      body: { tagName: 'BODY', children: [], querySelectorAll: () => [] },
+      documentElement: { tagName: 'HTML', setAttribute: () => {}, removeAttribute: () => {} },
+      querySelectorAll: () => [], querySelector: () => null,
+    };
+    win.window = win;
+    win.document = doc;
+    const sandbox = {
+      window: win,
+      document: doc,
+      MutationObserver: MockMutationObserver,
+      URL, Set, Map,
+      setTimeout: () => 1, clearTimeout: () => {},
+      setInterval: () => 1, clearInterval: () => {},
+      requestAnimationFrame: () => { rafScheduled += 1; return rafScheduled; },
+      cancelAnimationFrame: () => {},
+      Math, String, Number, Boolean, Array, Object, parseInt, parseFloat, isFinite, console,
+    };
+    new vm.Script(scriptCode).runInContext(vm.createContext(sandbox));
+    expect(observerCallback).not.toBeNull();
+    rafScheduled = 0;
+
+    observerCallback!([{ type: 'attributes', attributeName: 'data-glide-highlight', target: { nodeType: 1, id: 'btn' } }]);
+    expect(rafScheduled).toBe(0);
+
+    observerCallback!([{ type: 'attributes', attributeName: 'class', target: { nodeType: 1, id: 'btn' } }]);
+    expect(rafScheduled).toBe(1);
+  });
 });
