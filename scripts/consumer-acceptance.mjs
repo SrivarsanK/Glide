@@ -165,16 +165,24 @@ try {
   await width.press('Enter');
   await page.waitForFunction(() => document.querySelector('#prop-w')?.value === '240');
   await waitForSource(project, code => code.includes('240'));
-  for (let i = 0; i < mirrorCount; i++) {
-    const button = mirrors.nth(i).getByRole('button', { name: 'Consumer button' });
+  const waitForWidth = async (locator, expected, message) => {
     const deadline = Date.now() + 10000;
     let shown = '';
     while (Date.now() < deadline) {
-      shown = await button.evaluate(el => getComputedStyle(el).width);
-      if (shown === '240px') break;
+      try {
+        shown = await locator.evaluate(el => getComputedStyle(el).width);
+        if (shown === expected) return;
+      } catch {
+        // Button detaches briefly while Vite reloads the frame.
+      }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-    assert.equal(shown, '240px', 'A saved edit shows in every preview after hot reload');
+    assert.equal(shown, expected, message);
+  };
+  await waitForWidth(frame.getByRole('button', { name: 'Consumer button' }), '240px', 'A saved edit shows on the main page after hot reload');
+  for (let i = 0; i < mirrorCount; i++) {
+    const button = mirrors.nth(i).getByRole('button', { name: 'Consumer button' });
+    await waitForWidth(button, '240px', 'A saved edit shows in every preview after hot reload');
     await mirrors.nth(i).locator('[data-glide-highlight]').waitFor();
   }
   // A click in a mirror takes the editing stage: the selection, its handles and the next edit are that artboard's.
@@ -191,7 +199,10 @@ try {
   assert.equal(await page.evaluate(() => primaryPreview().classList.contains('breakpoint-mirror')), true);
   await page.waitForFunction(selected => selectedElement && selectedElement.source === selected, selectedSource);
   await page.locator('#selection-group > rect').first().waitFor();
-  const mirrorOutline = await page.locator("#selection-group > rect").first().boundingBox();
+  const mirrorOutline = await page.locator('#selection-group > rect').first().evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  });
   const inMirror = await mirrorButton.boundingBox();
   assert.ok(Math.abs(mirrorOutline.x - inMirror.x) < 3 && Math.abs(mirrorOutline.y - inMirror.y) < 3 && Math.abs(mirrorOutline.width - inMirror.width) < 3,
     `the selection outline sits on the element in the mirror: ${JSON.stringify(mirrorOutline)} vs ${JSON.stringify(inMirror)}`);
@@ -200,10 +211,12 @@ try {
   await page.locator('#prop-w').press('Enter');
   await waitForSource(project, code => code.includes('250'));
   assert.equal((fs.readFileSync(path.join(project, 'App.tsx'), 'utf8').match(/250/g) || []).length, 1, 'an edit on a mirror is one write');
+  await waitForWidth(frame.getByRole('button', { name: 'Consumer button' }), '250px', 'An edit on a mirror shows on the main page after hot reload');
   // The later checks start from the 240px width.
   await page.locator('#prop-w').fill('240');
   await page.locator('#prop-w').press('Enter');
   await waitForSource(project, code => code.includes('240') && !code.includes('250'));
+  await waitForWidth(frame.getByRole('button', { name: 'Consumer button' }), '240px', 'Main page reflects 240px before reclaiming stage');
   // Clicking the page gives the stage back; opening Live Preview leaves artboards frozen and mirrors interactive for Select.
   await frame.getByRole('button', { name: 'Consumer button' }).click();
   await page.waitForFunction(() => document.getElementById('frame-wrapper').contains(document.getElementById('app-iframe')));

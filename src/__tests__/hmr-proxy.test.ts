@@ -51,9 +51,9 @@ test('routes Vite subprotocols and other paths to the dev server, and the editor
   expect(isDevServerUpgrade(upgrade('/_next/webpack-hmr'))).toBe(true);
 });
 
-test('an HMR socket on the editor port reaches Vite in both directions', async () => {
+test('an HMR socket on the preview origin reaches Vite in both directions', async () => {
   const { port, token } = await startPair();
-  const client = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`, 'vite-hmr', { origin: `http://127.0.0.1:${port}` });
+  const client = new WebSocket(`ws://localhost:${port}/?token=${token}`, 'vite-hmr', { origin: `http://localhost:${port}` });
   const first = new Promise<any>(resolve => client.once('message', data => resolve(JSON.parse(String(data)))));
   expect(await opened(client)).toBe('open');
   expect(client.protocol).toBe('vite-hmr');
@@ -69,9 +69,18 @@ test('an HMR socket on the editor port reaches Vite in both directions', async (
   client.close();
 });
 
-test("Vite's restart ping reaches Vite", async () => {
+test('refuses dev-server WebSocket upgrades on the editor origin', async () => {
+  const { port, token } = await startPair();
+  let reached = false;
+  vite!.ws.on('connection', () => { reached = true; });
+  const client = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`, 'vite-hmr', { origin: `http://127.0.0.1:${port}` });
+  expect(await opened(client)).toBe('refused 404');
+  expect(reached).toBe(false);
+});
+
+test("Vite's restart ping reaches Vite on the preview origin", async () => {
   const { port } = await startPair();
-  const ping = new WebSocket(`ws://127.0.0.1:${port}/`, 'vite-ping', { origin: `http://127.0.0.1:${port}` });
+  const ping = new WebSocket(`ws://localhost:${port}/`, 'vite-ping', { origin: `http://localhost:${port}` });
   expect(await opened(ping)).toBe('open');
   // Vite closes a ping socket as soon as it opens.
   expect(await new Promise<number>(resolve => ping.once('close', resolve))).toBe(1000);
@@ -79,7 +88,7 @@ test("Vite's restart ping reaches Vite", async () => {
 
 test("relays Vite's refusal of a bad token", async () => {
   const { port } = await startPair();
-  const client = new WebSocket(`ws://127.0.0.1:${port}/?token=wrong`, 'vite-hmr', { origin: `http://127.0.0.1:${port}` });
+  const client = new WebSocket(`ws://localhost:${port}/?token=wrong`, 'vite-hmr', { origin: `http://localhost:${port}` });
   expect(await opened(client)).toBe('refused 400');
 });
 
@@ -87,7 +96,7 @@ test('refuses an HMR socket from an untrusted origin before it reaches the dev s
   const { port, token } = await startPair();
   let reached = false;
   vite!.ws.on('connection', () => { reached = true; });
-  const client = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`, 'vite-hmr', { origin: 'https://untrusted.example' });
+  const client = new WebSocket(`ws://localhost:${port}/?token=${token}`, 'vite-hmr', { origin: 'https://untrusted.example' });
   expect(await opened(client)).toBe('refused 403');
   expect(reached).toBe(false);
 });
@@ -103,7 +112,7 @@ test('the editor socket still authenticates with Glide while HMR is proxied', as
 
 test('stop closes open proxied sockets instead of waiting on them', async () => {
   const { port, token } = await startPair();
-  const client = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`, 'vite-hmr', { origin: `http://127.0.0.1:${port}` });
+  const client = new WebSocket(`ws://localhost:${port}/?token=${token}`, 'vite-hmr', { origin: `http://localhost:${port}` });
   expect(await opened(client)).toBe('open');
   const closed = new Promise<void>(resolve => client.once('close', () => resolve()));
   await server!.stop();

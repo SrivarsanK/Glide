@@ -617,6 +617,7 @@ export class GlideServer {
   private agentQuerySequence = 0;
   private wss: WebSocketServer | null = null;
   private server: Server | null = null;
+  private ipv6Server: Server | null = null;
   private port: number;
   private targetPort: number;
   private config: GlideConfig;
@@ -1066,6 +1067,11 @@ export class GlideServer {
             return;
           }
           if (pathname.startsWith('/__glide_assets__/')) {
+            if (this.isolated() && !loopbackLiteral(req.headers.host)) {
+              res.writeHead(404, { 'Content-Type': 'text/plain' });
+              res.end('Not found.');
+              return;
+            }
             try {
               const asset = getEditorAsset(pathname);
               res.writeHead(asset ? 200 : 404, {
@@ -1084,9 +1090,10 @@ export class GlideServer {
           const shell = this.hosted ? ['/__glide', '/__glide/', '/__glide/index.html'] : ['/', '/index.html'];
           if (shell.includes(pathname)) {
             if (this.isolated() && !loopbackLiteral(req.headers.host)) {
-              // Asked for by name ("localhost"): send the browser to the address this connection arrived on.
+              // Asked for by name ("localhost"): send the browser to the loopback IP origin.
+              // Standalone always binds 127.0.0.1; a hosted dev server may bind IPv6 only.
               const local = (req.socket.localAddress || '127.0.0.1').replace(/^::ffff:/, '');
-              const address = local.includes(':') ? '[::1]' : '127.0.0.1';
+              const address = this.hosted && local.includes(':') ? '[::1]' : '127.0.0.1';
               const scheme = (req.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http';
               const targetPath = this.hosted ? '/__glide/' : '/';
               res.writeHead(302, { Location: `${scheme}://${address}:${port}${targetPath}`, 'Cache-Control': 'no-store' });
@@ -1177,6 +1184,7 @@ export class GlideServer {
           console.error('[Glide Watcher] Watcher error:', err);
         });
 
+        let handleStandaloneUpgrade: ((req: IncomingMessage, socket: Duplex, head: Buffer) => void) | null = null;
         if (this.hosted) {
           // Share the dev server: take upgrades on /__glide/ws only, leaving its HMR socket alone.
           const wss = this.wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
@@ -1196,7 +1204,7 @@ export class GlideServer {
             verifyClient: (info: { req: IncomingMessage }) => trustedRequest(info.req, this.servedPort(), this.config.remoteAccess),
           });
           // ── WebSocket routing: the editor's socket, or the dev server's (HMR) ──
-          this.server!.on('upgrade', (req, socket, head) => {
+          handleStandaloneUpgrade = (req, socket, head) => {
             const pathname = parsePathname(req.url);
             if (pathname === null) {
               socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
@@ -1212,10 +1220,16 @@ export class GlideServer {
               socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
               return;
             }
+            // Dev-server WebSocket traffic stays on the preview origin ("localhost"), never on the editor's address.
+            if (this.isolated() && loopbackLiteral(req.headers.host)) {
+              socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+              return;
+            }
             const url = req.url || '/';
             const proxyPath = stripProxyPrefix(url, pathname);
             proxyUpgradeToDevServer(this.targetPort, proxyPath, req, socket, head, this.proxiedSockets);
-          });
+          };
+          this.server!.on('upgrade', handleStandaloneUpgrade);
         }
 
         this.wss.on('connection', (ws: WebSocket) => {
@@ -2073,9 +2087,28 @@ export class GlideServer {
         });
 
         this.server!.listen(this.port, this.config.remoteAccess?.bindAddress ?? '127.0.0.1', () => {
-          settled = true;
-          this.writeMcpRunFile();
-          resolve();
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            this.writeMcpRunFile();
+            resolve();
+          };
+          // "localhost" resolves to ::1 before 127.0.0.1 on Windows and dual-stack hosts.
+          // Also listening on ::1 avoids ~300ms IPv6 fallback stalls on every preview HTTP and HMR socket.
+          if (!this.isolated()) {
+            finish();
+            return;
+          }
+          const ipv6 = createServer((req, res) => this.requestHandler!(req, res));
+          if (handleStandaloneUpgrade) ipv6.on('upgrade', handleStandaloneUpgrade);
+          const onBindError = () => { finish(); };
+          ipv6.once('error', onBindError);
+          ipv6.listen({ port: this.servedPort(), host: '::1', ipv6Only: true }, () => {
+            ipv6.off('error', onBindError);
+            ipv6.on('error', (err) => { console.error('[Glide HTTP IPv6] Server error:', err); });
+            this.ipv6Server = ipv6;
+            finish();
+          });
         });
       } catch (err) {
         this.requestHandler = null;
@@ -2133,20 +2166,17 @@ export class GlideServer {
   }
 
   private closeHttpServer(resolve: () => void, reject: (err: Error) => void) {
-    if (this.server) {
-      const server = this.server;
-      server.close((err) => {
-        if (err) {
-          reject(err);
-        } else {
-          this.server = null;
-          resolve();
-        }
-      });
-      server.closeAllConnections?.();
-    } else {
+    const servers = [this.server, this.ipv6Server].filter((s): s is Server => !!s);
+    this.server = null;
+    this.ipv6Server = null;
+    if (!servers.length) {
       resolve();
+      return;
     }
+    Promise.all(servers.map(s => new Promise<void>((res, rej) => {
+      s.close(err => err ? rej(err) : res());
+      s.closeAllConnections?.();
+    }))).then(() => resolve(), reject);
   }
 
 

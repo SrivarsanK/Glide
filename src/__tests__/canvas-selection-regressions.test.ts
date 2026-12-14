@@ -1,8 +1,13 @@
 import vm from 'node:vm';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { parse } from '@babel/parser';
 import { expect, test } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
+import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
+import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 
 const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
 const ast = parse(script);
@@ -220,6 +225,164 @@ test('dropping an element outside the page stages its move to the canvas instead
   ]);
 });
 
+test('a staged drag-out to the canvas persists on Apply, both alone and alongside other staged edits', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-staged-detach-'));
+  const file = path.join(root, 'App.tsx');
+  const initial = 'export function App() {\n  return <main><button>Save</button></main>;\n}\n';
+  fs.writeFileSync(file, initial, 'utf8');
+
+  interface StagedBatchItem {
+    file: string;
+    expectedDigest: string;
+    line: number;
+    column: number;
+    hash?: string;
+    change: Parameters<MutationService['execute']>[1][number]['change'];
+  }
+  interface StagedBatchMessage {
+    batchId: string;
+    edits: StagedBatchItem[];
+  }
+
+  const runApplyFlow = async (stageExtraTextEdit: boolean, replayFirstConfirmation = false) => {
+    fs.writeFileSync(file, initial, 'utf8');
+    const mutations = new MutationService(root);
+    const statusBranch = extract(node =>
+      node.type === 'IfStatement'
+      && script.slice(node.start, node.consequent.start).includes("message.type === 'status'")
+      && script.slice(node.start, node.end).includes('continueStagedApply'));
+    const dragEndBranch = branch('glide:element-drag-end');
+    const queued: Promise<void>[] = [];
+    let uuid = 0;
+    let firstStatus: Record<string, unknown> | null = null;
+    let replayed = false;
+
+    const context = vm.createContext({
+      createSourceMapping,
+      createMutationScope,
+      crypto: { randomUUID: () => `id-${++uuid}` },
+      runServerBatch: (msg: StagedBatchMessage) => {
+        const task = (async () => {
+          const ops = msg.edits.map((item, index) => ({
+            operationId: `${msg.batchId}:${index}`,
+            filePath: item.file,
+            expectedDigest: item.expectedDigest,
+            line: item.line,
+            column: item.column,
+            hash: item.hash,
+            change: item.change,
+          }));
+          const result = await mutations.execute(msg.batchId, ops);
+          const statusMsg = { type: 'status', action: 'batch-edit', ...result, count: result.success ? result.operationResults.length : 0 };
+          const deliver = vm.runInContext(`(function(message) { ${statusBranch} })`, context) as (m: Record<string, unknown>) => void;
+          if (!firstStatus) {
+            firstStatus = statusMsg;
+            deliver(statusMsg);
+            // Simulate a replayed confirmation for batch 1 arriving after batch 2 has started (double-clicked Apply).
+            if (replayFirstConfirmation && !replayed) {
+              replayed = true;
+              deliver(firstStatus);
+            }
+          } else {
+            deliver(statusMsg);
+          }
+        })();
+        queued.push(task);
+      },
+    });
+
+    vm.runInContext(`
+      const sourceMapping = createSourceMapping();
+      const mutationScope = createMutationScope(() => ({}));
+      const sourceFileAliases = new Map(), fileDigests = new Map(), stagedEdits = new Map(), selectionSnapshots = new Map();
+      const _styleTimers = new Map(), _pendingEdits = [];
+      const iframeWidth = { current: 1440 }, WebSocket = { OPEN: 1 };
+      const STAGED_STRUCTURAL_TYPES = new Set([
+        'delete', 'duplicate', 'paste', 'insert', 'group', 'ungroup',
+        'reorder', 'reparent', 'arrange', 'detach', 'attach',
+        'workspace-position', 'retag', 'extract', 'insert-markup'
+      ]);
+      const toasts = [], sentBatches = [];
+      const appliedTransactions = new Set();
+      let currentFile = 'App.tsx', currentGeneration = 1, stagingModeActive = false, pendingStampRemaps = [];
+      let pendingBatch = null, stagedAppliedCount = 0, previewState = 'after';
+      let isDragging = true, isPendingPositionUpdate = false;
+      let selectedElement = null, selectedSources = [], selectedRects = [], selectedComputedStyles = null, selectedComputedSource = null, glideClipboard = null;
+      let duplicateTransaction = null, insertTransaction = null, selectOnRender = null, selectOnRenderTimer = null;
+      const sourceTransport = { accept() {}, pending: () => 0 };
+      const workspaceCanvas = { refresh() {} };
+      const document = { getElementById: () => null };
+      const window = {};
+      function primaryPreview() { return null; }
+      function previewStyleInIframe() {} function clearPreviewInIframe() {} function clearOptimisticInIframe() {}
+      function clearOverlay() {} function showNoSelection() {} function renderSnapGuides() {} function highlightMirrors() {}
+      function updateStagingBarUI() {} function showSaveFlash() {} function releasePageMessages() {} function trackStaleStamps() {}
+      function showToast(kind, text) { toasts.push({ kind, text }); }
+      const socket = {
+        readyState: 1,
+        send(raw) {
+          const msg = JSON.parse(raw);
+          if (msg.type === 'batch-edit') {
+            sentBatches.push(msg);
+            runServerBatch(msg);
+          }
+        },
+      };
+      ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('isSourceMatch')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')}
+      ${fn('getStagedCount')} ${fn('stageEdit')} ${fn('applyStagedEdits')} ${fn('applyTransactionMappings')}
+      setFileDigest('App.tsx', ${JSON.stringify(contentDigest(initial))});
+    `, context);
+
+    if (stageExtraTextEdit) {
+      vm.runInContext(`stageEdit('App.tsx:2:16', { type: 'text', value: 'Renamed' }, 'App.tsx:2:16', true);`, context);
+    }
+    vm.runInContext(`
+      const data = { type: 'glide:element-drag-end', outsideViewport: true, source: 'App.tsx:2:16', rect: { x: 900.4, y: 30.6, width: 100, height: 40 } };
+      (function() { ${dragEndBranch} })();
+    `, context);
+
+    // Before clicking Apply, nothing has been written to disk.
+    expect(fs.readFileSync(file, 'utf8')).toBe(initial);
+    expect(vm.runInContext('getStagedCount()', context)).toBe(stageExtraTextEdit ? 2 : 1);
+
+    // Click Apply (passing a click-like event object to verify event arg is not confused with continuation).
+    vm.runInContext(`applyStagedEdits({ type: 'click' });`, context);
+    while (queued.length) {
+      const next = queued.shift()!;
+      await next;
+    }
+
+    return {
+      code: fs.readFileSync(file, 'utf8'),
+      remainingStaged: vm.runInContext('getStagedCount()', context),
+      batchCount: vm.runInContext('sentBatches.length', context),
+      errors: vm.runInContext('toasts.filter(t => t.kind === "error")', context),
+    };
+  };
+
+  try {
+    const alone = await runApplyFlow(false);
+    expect(alone.errors).toEqual([]);
+    expect(alone.batchCount).toBe(1);
+    expect(alone.remainingStaged).toBe(0);
+    expect(alone.code).toMatch(/\{false && <button[\s\S]*data-gl-workspace-id="id-1"[\s\S]*data-gl-workspace-x="900"[\s\S]*data-gl-workspace-y="31"[^>]*>Save<\/button>\}/);
+
+    const mixed = await runApplyFlow(true);
+    expect(mixed.errors).toEqual([]);
+    expect(mixed.batchCount).toBe(2);
+    expect(mixed.remainingStaged).toBe(0);
+    expect(mixed.code).toMatch(/\{false && <button[\s\S]*data-gl-workspace-id="id-1"[\s\S]*data-gl-workspace-x="900"[\s\S]*data-gl-workspace-y="31"[^>]*>Renamed<\/button>\}/);
+
+    const replayed = await runApplyFlow(true, true);
+    expect(replayed.errors).toEqual([]);
+    expect(replayed.batchCount).toBe(2);
+    expect(replayed.remainingStaged).toBe(0);
+    expect(replayed.code).toMatch(/\{false && <button[\s\S]*data-gl-workspace-id="id-1"[\s\S]*data-gl-workspace-x="900"[\s\S]*data-gl-workspace-y="31"[^>]*>Renamed<\/button>\}/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('workspace mutations carry the file digest the server checks', () => {
   const context = vm.createContext({ createSourceMapping });
   vm.runInContext(`
@@ -384,6 +547,24 @@ test('edits the page reports wait for Apply even in Instant mode; edits made in 
     { source: 'App.tsx:2:1', type: 'layout', fromPage: true },
   ]);
   expect(vm.runInContext('sent.map(m => m.change.type)', context)).toEqual(['text', 'layout']);
+});
+
+test('preview glide:shortcut messages cannot trigger undo or redo writes, while Escape still works', () => {
+  const shortcutBranch = branch('glide:shortcut');
+  const context = vm.createContext({});
+  vm.runInContext(`
+    const sent = [], dispatched = [], WebSocket = { OPEN: 1 };
+    const socket = { readyState: 1, send(value) { sent.push(JSON.parse(value)); } };
+    function showToast() {}
+    class KeyboardEvent { constructor(type, init) { this.type = type; this.key = init?.key; } }
+    const document = { body: { dispatchEvent(ev) { dispatched.push(ev.key); } } };
+    for (const action of ['undo', 'redo', 'escape']) {
+      const data = { type: 'glide:shortcut', action };
+      (function() { ${shortcutBranch} })();
+    }
+  `, context);
+  expect(vm.runInContext('sent', context)).toEqual([]);
+  expect(vm.runInContext('dispatched', context)).toEqual(['Escape']);
 });
 
 test('fill mode select stays outside fill-solid-controls, gradType is declared, and fill +/- buttons are wired', () => {
@@ -606,4 +787,65 @@ test('a click on the page commits the focused field to its own element, and a re
   // Blurred while the old element was still selected, so its pending value commits there.
   expect(vm.runInContext('blurs', context)).toEqual(['App.tsx:1:1']);
   expect(vm.runInContext('selectedElement.source', context)).toBe('App.tsx:2:1');
+});
+
+test('inactive home iframe HMR reload preserves the active mirror overlay', () => {
+  const context = vm.createContext({ setTimeout });
+  vm.runInContext(`
+    let lastLoadedAppUrl = null, lastBridgeHref = 'http://localhost:7777/__glide_proxy__/';
+    let selectedRect = { x: 10, y: 20, width: 100, height: 40 };
+    let selectedRects = [selectedRect], hoveredRect = null, isPendingPositionUpdate = false;
+    let mirrorFollowPrimary = false, snapObjectEnabled = true, snapPixelEnabled = true, zoomLevel = 1;
+    let overlayClears = 0, highlightCalls = 0, navResets = 0;
+    const componentRootSources = new Set(), routeArtboards = [];
+    const posted = [];
+    const homeFrame = {
+      src: '',
+      attrs: {},
+      setAttribute(k, v) { this.attrs[k] = v; },
+      contentWindow: { postMessage(msg) { posted.push(msg); } },
+      onload: null,
+      onerror: null,
+    };
+    const mirrorFrame = { id: 'mirror-0' };
+    let active = mirrorFrame;
+    function primaryPreview() { return active; }
+    function resetNavigationState() { navResets++; }
+    function clearOverlay() { overlayClears++; }
+    function highlightMirrors() { highlightCalls++; }
+    function syncMirrorSrc() {}
+    function renderBreakpointMirrors() {}
+    ${fn('_doLoadApp')}
+    _doLoadApp('http://localhost:7777/__glide_proxy__/', homeFrame, null, null);
+    // Reload finishes while a mirror artboard holds the active stage.
+    homeFrame.onload();
+    var afterInactiveReload = {
+      selectedRect,
+      selectedRectsCount: selectedRects.length,
+      overlayClears,
+      highlightCalls,
+      navResets,
+    };
+    // Reload finishes while the home iframe itself holds the active stage.
+    active = homeFrame;
+    homeFrame.onload();
+    var afterActiveReload = {
+      selectedRect,
+      selectedRectsCount: selectedRects.length,
+      overlayClears,
+    };
+  `, context);
+
+  expect(vm.runInContext('afterInactiveReload', context)).toEqual({
+    selectedRect: { x: 10, y: 20, width: 100, height: 40 },
+    selectedRectsCount: 1,
+    overlayClears: 0,
+    highlightCalls: 1,
+    navResets: 0,
+  });
+  expect(vm.runInContext('afterActiveReload', context)).toEqual({
+    selectedRect: null,
+    selectedRectsCount: 0,
+    overlayClears: 1,
+  });
 });

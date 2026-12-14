@@ -1805,13 +1805,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     var t = e.target;
     if (t && t.closest && t.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
     var ctrl = !!(e.ctrlKey || e.metaKey);
-    if (ctrl && (e.key === 'z' || e.key === 'Z') && !e.shiftKey) {
-      e.preventDefault();
-      window.parent.postMessage({ type: 'glide:shortcut', action: 'undo' }, '*');
-    } else if (ctrl && (((e.key === 'z' || e.key === 'Z') && e.shiftKey) || e.key === 'y' || e.key === 'Y')) {
-      e.preventDefault();
-      window.parent.postMessage({ type: 'glide:shortcut', action: 'redo' }, '*');
-    } else if (!ctrl && e.key === 'Escape') {
+    if (!ctrl && e.key === 'Escape') {
       e.preventDefault();
       window.parent.postMessage({ type: 'glide:shortcut', action: 'escape' }, '*');
     }
@@ -2358,7 +2352,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       var relevant = false;
       var contentChanged = false;
       records.forEach(function(record) {
-        if (record.type === 'attributes' && (record.attributeName === '__GLIDE_HOVER_ATTR__' || record.attributeName === '__GLIDE_SELECTED_ATTR__' || record.attributeName === 'data-glide-design-mode' || record.attributeName === 'data-glide-optimistic' || record.attributeName === 'data-glide-locked' || record.attributeName === 'data-glide-hidden' || record.attributeName === 'data-glide-empty-frame')) return;
+        if (record.type === 'attributes' && (record.attributeName === '__GLIDE_HOVER_ATTR__' || record.attributeName === '__GLIDE_SELECTED_ATTR__' || record.attributeName === 'data-glide-highlight' || record.attributeName === 'data-glide-design-mode' || record.attributeName === 'data-glide-optimistic' || record.attributeName === 'data-glide-locked' || record.attributeName === 'data-glide-hidden' || record.attributeName === 'data-glide-empty-frame')) return;
         var target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
         if (target && ((target.id || '').indexOf('__glide_') === 0 || (target.closest && target.closest('[data-glide-bridge]')))) return;
         relevant = true;
