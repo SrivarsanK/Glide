@@ -304,6 +304,27 @@ describe('AST Write-back Engine', () => {
     expect(() => updateClassString('ml-2 mr-4', 'marginInline', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
     expect(() => updateClassString('mt-2 mb-4', 'marginBlock', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
     expect(() => updateClassString('ml-2 mr-4', 'marginInline', '-=4px')).toThrow('UNSUPPORTED_OPERATION');
+    // Side utilities override a plain shorthand fallback; a partial override creates differing sides.
+    expect(updateClassString('m-4 ml-2 mr-2', 'marginInline', '+=4px')).toBe('my-4 mx-3');
+    expect(() => updateClassString('m-4 ml-2', 'marginInline', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
+    // `!` importance wins within each side over shadowed plain utilities.
+    expect(updateClassString('!ml-0 ml-4 !mr-0 mr-4', 'marginInline', '+=4px')).toBe('mx-1');
+    expect(updateClassString('!m-4 ml-2 mr-2', 'marginInline', '+=4px')).toBe('!my-4 mx-5');
+    expect(() => updateClassString('!m-4 !ml-2 mr-2', 'marginInline', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
+    // Conflicting equal-importance utilities on a single side still refuse.
+    expect(() => updateClassString('ml-2 ms-4 mr-2', 'marginInline', '+=4px')).toThrow('UNSUPPORTED_OPERATION');
+  });
+
+  test('decomposition refuses multi-value arbitrary shorthands without emitting invalid CSS', () => {
+    expect(() => updateClassString('m-[10px_20px]', 'marginInline', 8)).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('m-[10px_20px]', 'marginBlock', 8)).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('gap-[10px_20px]', 'columnGap', 8)).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('gap-[10px_20px]', 'rowGap', 8)).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('p-[10px_20px]', 'paddingInline', 8)).toThrow('UNSUPPORTED_OPERATION');
+    // Single-value arbitrary expressions with underscores inside calc() still decompose cleanly.
+    expect(updateClassString('m-[calc(1rem_+_4px)]', 'marginInline', 8)).toBe('my-[calc(1rem_+_4px)] mx-2');
+    // Unrelated edits on elements carrying multi-value shorthands remain unaffected.
+    expect(updateClassString('m-[10px_20px] gap-2', 'columnGap', 16)).toBe('m-[10px_20px] gap-y-2 gap-x-4');
   });
 
   test('decomposition preserves an important sibling a plain counterpart cannot override', () => {
