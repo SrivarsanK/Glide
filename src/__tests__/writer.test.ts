@@ -345,6 +345,39 @@ describe('AST Write-back Engine', () => {
     expect(updateClassString('gap-4 gap-y-2', 'columnGap', 8)).toBe('gap-y-2 gap-x-2');
   });
 
+  test('rewrites font weights while preserving font families', () => {
+    expect(updateClassString('font-sans font-mono font-display font-[family-name:Inter] font-light', 'fontWeight', 700))
+      .toBe('font-sans font-mono font-display font-[family-name:Inter] font-bold');
+    expect(updateClassString('font-[550] font-serif', 'fontWeight', 575)).toBe('font-serif font-[575]');
+  });
+
+  test('rewrites line height while preserving font-size slash modifiers', () => {
+    expect(updateClassString('text-lg/7 leading-tight', 'lineHeight', 1.4)).toBe('text-lg/7 leading-[1.4]');
+    expect(updateClassString('leading-[1.4]', 'lineHeight', '22px')).toBe('leading-[22px]');
+  });
+
+  test('rewrites negative tracking and adds px to unitless letter spacing', () => {
+    expect(updateClassString('-tracking-[0.02em]', 'letterSpacing', '-0.04em')).toBe('tracking-[-0.04em]');
+    expect(updateClassString('tracking-[-0.04em]', 'letterSpacing', -1)).toBe('tracking-[-1px]');
+  });
+
+  test.each([
+    ['fontWeight', 'font-light', 'font-medium', 700, 'font-bold'],
+    ['lineHeight', 'leading-6', 'leading-relaxed', 1.5, 'leading-[1.5]'],
+    ['letterSpacing', 'tracking-tighter', 'tracking-wide', '0.02em', 'tracking-[0.02em]'],
+  ])('scopes and unsets %s in Tailwind classes and JSX cn()', (property, base, previous, value, replacement) => {
+    const classes = `${base} md:${previous} hover:${previous}`;
+    expect(updateClassString(classes, property, value, 'md')).toBe(`${base} hover:${previous} md:${replacement}`);
+    expect(updateClassString(classes, property, '', undefined, 'hover')).toBe(`${base} md:${previous}`);
+
+    const source = `export function Card({ active }: { active: boolean }) {
+  return <div className={cn('${previous}', active && 'font-mono')}>Card</div>;
+}
+`;
+    const operation = { line: 2, column: 10, change: { type: 'class' as const, property, value } };
+    expect(transformJSXBatch(source, [operation]).code).toContain(`cn('${replacement}', active && 'font-mono')`);
+  });
+
   test('variant scopes and unsetting with columnGap, marginInline, and marginBlock', () => {
     expect(updateClassString('md:gap-4', 'columnGap', 16, 'md')).toBe('md:gap-y-4 md:gap-x-4');
     expect(updateClassString('md:m-4', 'marginInline', 16, 'md')).toBe('md:my-4 md:mx-4');
