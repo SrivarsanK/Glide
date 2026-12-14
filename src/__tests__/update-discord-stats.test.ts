@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  fetchGuildMemberCount,
   fetchRepoStats,
   formatChannelNames,
   syncChannelNames,
@@ -44,11 +45,36 @@ describe('update-discord-stats', () => {
     });
 
     expect(stats).toEqual({ stars: 235, contributors: 3, openIssues: 5 });
-    expect(formatChannelNames(stats)).toEqual({
+    expect(formatChannelNames({ ...stats, members: 42 })).toEqual({
+      members: '👥・Members: 42',
       stars: '⭐・Stars: 235',
       contributors: '🧩・Contributors: 3',
       openIssues: '🐛・Open Issues: 5',
     });
+  });
+
+  it('fetches Discord guild member count and validates guild ID and token', async () => {
+    const fetchStub = async (url: string, init?: RequestInit) => {
+      expect(url).toBe('https://discord.com/api/v10/guilds/1581705970785189921?with_counts=true');
+      const headers = init?.headers as Record<string, string> | undefined;
+      expect(headers?.Authorization).toBe('Bot bot-token');
+      return makeResponse({ id: '1581705970785189921', approximate_member_count: 19 });
+    };
+
+    const count = await fetchGuildMemberCount({
+      guildId: '1581705970785189921',
+      token: 'bot-token',
+      fetchImpl: fetchStub as typeof fetch,
+    });
+    expect(count).toBe(19);
+
+    await expect(
+      fetchGuildMemberCount({ guildId: 'bad-id', token: 'bot-token', fetchImpl: fetchStub as typeof fetch }),
+    ).rejects.toThrow('Invalid Discord guild ID');
+
+    await expect(
+      fetchGuildMemberCount({ guildId: '1581705970785189921', token: '', fetchImpl: fetchStub as typeof fetch }),
+    ).rejects.toThrow('Missing DISCORD_BOT_TOKEN');
   });
 
   it('rejects invalid repo slugs and API errors', async () => {

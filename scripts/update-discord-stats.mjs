@@ -17,6 +17,17 @@ function githubHeaders(token) {
   return headers;
 }
 
+function discordHeaders(token) {
+  if (typeof token !== 'string' || !token.trim()) {
+    throw new Error('Missing DISCORD_BOT_TOKEN.');
+  }
+  return {
+    Authorization: `Bot ${token.trim()}`,
+    'Content-Type': 'application/json',
+    'User-Agent': 'DiscordBot (https://github.com/SrivarsanK/Glide, 1.0.0)',
+  };
+}
+
 export async function fetchRepoStats({ repo, token = '', sha = '', extraLogins = [], fetchImpl = fetch }) {
   if (typeof repo !== 'string' || !REPO_PATTERN.test(repo)) {
     throw new Error(`Invalid repository slug: ${String(repo)}`);
@@ -57,24 +68,40 @@ export async function fetchRepoStats({ repo, token = '', sha = '', extraLogins =
   };
 }
 
-export function formatChannelNames({ stars, contributors, openIssues }) {
-  return {
+export async function fetchGuildMemberCount({ guildId, token, fetchImpl = fetch }) {
+  if (typeof guildId !== 'string' || !SNOWFLAKE_PATTERN.test(guildId)) {
+    throw new Error(`Invalid Discord guild ID: ${String(guildId)}`);
+  }
+  const headers = discordHeaders(token);
+  const res = await fetchImpl(`https://discord.com/api/v10/guilds/${guildId}?with_counts=true`, {
+    method: 'GET',
+    headers,
+  });
+  if (!res.ok) {
+    throw new Error(`Discord GET guild ${guildId} failed with HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  const members = Number(data?.approximate_member_count);
+  if (!Number.isInteger(members) || members < 0) {
+    throw new Error(`Invalid approximate_member_count from Discord API: ${String(data?.approximate_member_count)}`);
+  }
+  return members;
+}
+
+export function formatChannelNames({ members, stars, contributors, openIssues }) {
+  const formatted = {
     stars: `⭐・Stars: ${stars}`,
     contributors: `🧩・Contributors: ${contributors}`,
     openIssues: `🐛・Open Issues: ${openIssues}`,
   };
+  if (Number.isInteger(members) && members >= 0) {
+    formatted.members = `👥・Members: ${members}`;
+  }
+  return formatted;
 }
 
 export async function syncChannelNames({ token, targets, fetchImpl = fetch }) {
-  if (typeof token !== 'string' || !token.trim()) {
-    throw new Error('Missing DISCORD_BOT_TOKEN.');
-  }
-
-  const headers = {
-    Authorization: `Bot ${token.trim()}`,
-    'Content-Type': 'application/json',
-    'User-Agent': 'DiscordBot (https://github.com/SrivarsanK/Glide, 1.0.0)',
-  };
+  const headers = discordHeaders(token);
 
   const results = [];
   for (const { channelId, name } of targets) {
@@ -112,27 +139,37 @@ export async function main() {
   const githubToken = process.env.GITHUB_TOKEN || '';
   const sha = process.env.GITHUB_SHA || '';
   const discordToken = process.env.DISCORD_BOT_TOKEN || '';
+  const guildId = process.env.DISCORD_GUILD_ID || '';
   const extraPath = process.env.EXTRA_CONTRIBUTORS_PATH || path.resolve(root, '.github', 'contributors.json');
 
+  const membersChannelId = process.env.DISCORD_MEMBERS_CHANNEL_ID || '';
   const starsChannelId = process.env.DISCORD_STARS_CHANNEL_ID || '';
   const contributorsChannelId = process.env.DISCORD_CONTRIBUTORS_CHANNEL_ID || '';
   const issuesChannelId = process.env.DISCORD_ISSUES_CHANNEL_ID || '';
 
-  const stats = await fetchRepoStats({
-    repo,
-    token: githubToken,
-    sha,
-    extraLogins: readExtraContributors(extraPath),
-  });
-  const names = formatChannelNames(stats);
+  const [stats, members] = await Promise.all([
+    fetchRepoStats({
+      repo,
+      token: githubToken,
+      sha,
+      extraLogins: readExtraContributors(extraPath),
+    }),
+    guildId && membersChannelId
+      ? fetchGuildMemberCount({ guildId, token: discordToken })
+      : Promise.resolve(undefined),
+  ]);
+  const names = formatChannelNames({ ...stats, members });
+
+  const targets = [
+    ...(membersChannelId && names.members ? [{ channelId: membersChannelId, name: names.members }] : []),
+    { channelId: starsChannelId, name: names.stars },
+    { channelId: contributorsChannelId, name: names.contributors },
+    { channelId: issuesChannelId, name: names.openIssues },
+  ];
 
   const results = await syncChannelNames({
     token: discordToken,
-    targets: [
-      { channelId: starsChannelId, name: names.stars },
-      { channelId: contributorsChannelId, name: names.contributors },
-      { channelId: issuesChannelId, name: names.openIssues },
-    ],
+    targets,
   });
 
   for (const item of results) {
