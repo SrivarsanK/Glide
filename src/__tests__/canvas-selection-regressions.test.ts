@@ -788,3 +788,64 @@ test('a click on the page commits the focused field to its own element, and a re
   expect(vm.runInContext('blurs', context)).toEqual(['App.tsx:1:1']);
   expect(vm.runInContext('selectedElement.source', context)).toBe('App.tsx:2:1');
 });
+
+test('inactive home iframe HMR reload preserves the active mirror overlay', () => {
+  const context = vm.createContext({ setTimeout });
+  vm.runInContext(`
+    let lastLoadedAppUrl = null, lastBridgeHref = 'http://localhost:7777/__glide_proxy__/';
+    let selectedRect = { x: 10, y: 20, width: 100, height: 40 };
+    let selectedRects = [selectedRect], hoveredRect = null, isPendingPositionUpdate = false;
+    let mirrorFollowPrimary = false, snapObjectEnabled = true, snapPixelEnabled = true, zoomLevel = 1;
+    let overlayClears = 0, highlightCalls = 0, navResets = 0;
+    const componentRootSources = new Set(), routeArtboards = [];
+    const posted = [];
+    const homeFrame = {
+      src: '',
+      attrs: {},
+      setAttribute(k, v) { this.attrs[k] = v; },
+      contentWindow: { postMessage(msg) { posted.push(msg); } },
+      onload: null,
+      onerror: null,
+    };
+    const mirrorFrame = { id: 'mirror-0' };
+    let active = mirrorFrame;
+    function primaryPreview() { return active; }
+    function resetNavigationState() { navResets++; }
+    function clearOverlay() { overlayClears++; }
+    function highlightMirrors() { highlightCalls++; }
+    function syncMirrorSrc() {}
+    function renderBreakpointMirrors() {}
+    ${fn('_doLoadApp')}
+    _doLoadApp('http://localhost:7777/__glide_proxy__/', homeFrame, null, null);
+    // Reload finishes while a mirror artboard holds the active stage.
+    homeFrame.onload();
+    var afterInactiveReload = {
+      selectedRect,
+      selectedRectsCount: selectedRects.length,
+      overlayClears,
+      highlightCalls,
+      navResets,
+    };
+    // Reload finishes while the home iframe itself holds the active stage.
+    active = homeFrame;
+    homeFrame.onload();
+    var afterActiveReload = {
+      selectedRect,
+      selectedRectsCount: selectedRects.length,
+      overlayClears,
+    };
+  `, context);
+
+  expect(vm.runInContext('afterInactiveReload', context)).toEqual({
+    selectedRect: { x: 10, y: 20, width: 100, height: 40 },
+    selectedRectsCount: 1,
+    overlayClears: 0,
+    highlightCalls: 1,
+    navResets: 0,
+  });
+  expect(vm.runInContext('afterActiveReload', context)).toEqual({
+    selectedRect: null,
+    selectedRectsCount: 0,
+    overlayClears: 1,
+  });
+});

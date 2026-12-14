@@ -8813,15 +8813,20 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             iframe.onload = function() {
               // Same-URL HMR reload invalidates screen rects without kicking the user out of the inspector;
               // navigating to a different route clears stale selection and layers tree.
-              let nextHref = '';
-              try { nextHref = (iframe.contentWindow && iframe.contentWindow.location && iframe.contentWindow.location.href) || ''; } catch (_) {}
-              if (nextHref && lastBridgeHref && nextHref !== lastBridgeHref) {
-                resetNavigationState();
-                lastBridgeHref = nextHref;
+              // Ignore overlay resets while another artboard (mirror/route) holds the active editing stage.
+              if (iframe === primaryPreview()) {
+                let nextHref = '';
+                try { nextHref = (iframe.contentWindow && iframe.contentWindow.location && iframe.contentWindow.location.href) || ''; } catch (_) {}
+                if (nextHref && lastBridgeHref && nextHref !== lastBridgeHref) {
+                  resetNavigationState();
+                  lastBridgeHref = nextHref;
+                } else {
+                  selectedRect = null; selectedRects = []; hoveredRect = null;
+                  isPendingPositionUpdate = false;
+                  clearOverlay();
+                }
               } else {
-                selectedRect = null; selectedRects = []; hoveredRect = null;
-                isPendingPositionUpdate = false;
-                clearOverlay();
+                highlightMirrors();
               }
               setTimeout(function() { if (loading) loading.style.display = 'none'; }, 300);
               if (iframe.contentWindow) {
