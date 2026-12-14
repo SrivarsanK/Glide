@@ -817,34 +817,38 @@ describe('Bridge Script Syntax & Integrity', () => {
 
   test('bridge keydown forwards Escape only and never forwards undo or redo shortcuts to the editor', () => {
     const scriptCode = buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 5);
-    const messages: any[] = [];
-    const winListeners: Record<string, Function[]> = {};
-    const parentWindow = { postMessage: (d: any) => messages.push(d) };
-    const sandbox: any = {
-      window: {
-        __glide_initialized__: false, get top() { return {}; }, parent: parentWindow,
-        location: { href: 'http://localhost:5173/', ancestorOrigins: ['http://localhost:5173'] },
-        addEventListener: (ev: string, fn: Function) => { (winListeners[ev] ||= []).push(fn); },
-        removeEventListener: () => {},
-        getComputedStyle: () => ({ position: 'static', transform: 'none' }),
-      },
-      document: {
-        head: { appendChild: () => {} }, referrer: 'http://localhost:5173/',
-        createElement: () => ({ id: '', textContent: '', appendChild: () => {} }),
-        addEventListener: () => {},
-        readyState: 'complete',
-        body: { tagName: 'BODY', children: [], querySelectorAll: () => [] },
-        documentElement: { tagName: 'HTML', setAttribute: () => {}, removeAttribute: () => {} },
-        querySelectorAll: () => [], querySelector: () => null,
-      },
+    interface BridgeMessage { type: string; action?: string }
+    type KeyListener = (event: Record<string, unknown>) => void;
+    const messages: BridgeMessage[] = [];
+    const winListeners: Record<string, KeyListener[]> = {};
+    const parentWindow = { postMessage: (d: BridgeMessage) => messages.push(d) };
+    const win: Record<string, unknown> = {
+      __glide_initialized__: false, get top() { return {}; }, parent: parentWindow,
+      location: { href: 'http://localhost:5173/', ancestorOrigins: ['http://localhost:5173'] },
+      addEventListener: (ev: string, fn: KeyListener) => { (winListeners[ev] ||= []).push(fn); },
+      removeEventListener: () => {},
+      getComputedStyle: () => ({ position: 'static', transform: 'none' }),
+    };
+    const doc: Record<string, unknown> = {
+      head: { appendChild: () => {} }, referrer: 'http://localhost:5173/',
+      createElement: () => ({ id: '', textContent: '', appendChild: () => {} }),
+      addEventListener: () => {},
+      readyState: 'complete',
+      body: { tagName: 'BODY', children: [], querySelectorAll: () => [] },
+      documentElement: { tagName: 'HTML', setAttribute: () => {}, removeAttribute: () => {} },
+      querySelectorAll: () => [], querySelector: () => null,
+    };
+    win.window = win;
+    win.document = doc;
+    const sandbox = {
+      window: win,
+      document: doc,
       URL, Set, Map,
       setTimeout: () => 1, clearTimeout: () => {},
       setInterval: () => 1, clearInterval: () => {},
       requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
       Math, String, Number, Boolean, Array, Object, parseInt, parseFloat, isFinite, console,
     };
-    sandbox.window.window = sandbox.window;
-    sandbox.window.document = sandbox.document;
     new vm.Script(scriptCode).runInContext(vm.createContext(sandbox));
     messages.length = 0;
 
