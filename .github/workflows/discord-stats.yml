@@ -1,0 +1,47 @@
+name: Update Discord Stats
+
+on:
+  watch:
+    types: [started]
+  issues:
+    types: [opened, closed, reopened]
+  pull_request:
+    types: [closed]
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  update-discord-stats:
+    name: Sync GitHub stats to Discord counters
+    if: github.repository == 'SrivarsanK/Glide' && (github.event_name != 'pull_request' || github.event.pull_request.merged == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Sync Discord sidebar counters
+        run: node scripts/update-discord-stats.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_STARS_CHANNEL_ID: '1581876817206181972'
+          DISCORD_CONTRIBUTORS_CHANNEL_ID: '1581876819211059360'
+          DISCORD_ISSUES_CHANNEL_ID: '1581876820968476694'
