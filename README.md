@@ -568,7 +568,7 @@ Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for che
 
 ## <img src=".github/assets/brand/tiles/github.svg" width="20" height="20" alt=""> Contributors
 
-Thank you to everyone who has contributed code, guides, security reports, and improvements to Glide — this project grows because of you.
+Huge thank you to everyone who has contributed code, docs, agent skills, security reports, and improvements to Glide. This project grows because of you, and every credited contributor is featured on [glidesrc.com/contributors](https://www.glidesrc.com/contributors).
 
 <!-- CONTRIBUTORS:START -->
 <table>
@@ -602,6 +602,20 @@ Thank you to everyone who has contributed code, guides, security reports, and im
         <a href="https://github.com/Yuzu482">
           <img src="https://avatars.githubusercontent.com/u/45513324?v=4&amp;s=96" width="64" height="64" alt="@Yuzu482"><br>
           <sub><b>@Yuzu482</b></sub>
+        </a>
+      </td>
+      <td align="center" valign="top" width="140">
+        <a href="https://github.com/Cat441">
+          <img src="https://avatars.githubusercontent.com/u/173510439?v=4&amp;s=96" width="64" height="64" alt="@Cat441"><br>
+          <sub><b>@Cat441</b></sub>
+        </a>
+      </td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="140">
+        <a href="https://github.com/Om-Murugan-o7">
+          <img src="https://avatars.githubusercontent.com/u/222051853?v=4&amp;s=96" width="64" height="64" alt="@Om-Murugan-o7"><br>
+          <sub><b>@Om-Murugan-o7</b></sub>
         </a>
       </td>
       <td align="center" valign="top" width="140">
