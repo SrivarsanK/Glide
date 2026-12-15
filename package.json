@@ -75,6 +75,7 @@
   "scripts": {
     "build": "node scripts/build-single-package.js",
     "typecheck": "node scripts/typecheck.mjs",
+    "docs:check": "node scripts/check-doc-versions.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:artifact": "node scripts/check-editor-artifact.mjs",
@@ -82,7 +83,7 @@
     "test:hosted": "node scripts/hosted-acceptance.mjs",
     "test:freeze": "node scripts/freeze-acceptance.mjs",
     "knip": "knip",
-    "verify:release": "npm run build && npm run typecheck && npm test && npm run test:artifact && npm run test:consumer && npm run test:hosted && npm run test:freeze",
+    "verify:release": "npm run build && npm run typecheck && npm test && npm run test:artifact && npm run test:consumer && npm run test:hosted && npm run test:freeze && npm run docs:check",
     "publish:npm": "npm publish --access public --registry https://registry.npmjs.org/",
     "publish:gpr": "npm publish --access public --@srivarsank:registry=https://npm.pkg.github.com/",
     "publish:all": "npm run publish:npm && npm run publish:gpr",

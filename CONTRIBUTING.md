@@ -28,6 +28,8 @@
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
+> Doc version: Glide 3.1.1 · Checked 2026-12-15 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+
 Glide is an npm workspace that publishes one package, `@srivarsank/glide`. The packages under `packages/` are private modules that the build bundles into it.
 
 ## Set up a checkout
@@ -102,7 +104,8 @@ React editing goes through the AST writer. `packages/overlay/src/editor-html.ts`
 | `npm run test:hosted` | Exercise the editor hosted by Vite, and cross-origin isolation, in Chromium |
 | `npm run test:freeze` | Check that Design mode holds a settled page still, with entrance content visible, in Chromium |
 | `npm run knip` | Check for unused files, exports, and dependencies (run in CI after a build; separate from `verify:release`) |
-| `npm run verify:release` | Build, then run typecheck, `npm test`, `test:artifact`, and all three Chromium acceptance checks (`consumer`, `hosted`, `freeze`) |
+| `npm run docs:check` | Check maintained docs and Doc version lines (`npm run docs:check -- --strict` exits 1 when behind, missing, or unreadable) |
+| `npm run verify:release` | Build, then run typecheck, `npm test`, `test:artifact`, all three Chromium acceptance checks (`consumer`, `hosted`, `freeze`), and `docs:check` |
 
 Before the browser checks, install Chromium with `npx playwright install chromium` (Linux CI adds `--with-deps`). The consumer check needs access to npm to install the packed tarball's dependencies.
 
@@ -136,6 +139,23 @@ The figures in the README, this guide, and the repository docs live in [`.github
 - **Shape.** 1 px borders, 4 px corners on nodes (`8px` on frame and zones), rounded right-angle connectors (`r=8`), 4 px layout grid, no shadows or glows.
 - **Fonts travel with the file.** Each diagram SVG embeds a Latin-1 subset of its fonts, so you can edit text in a text editor and GitHub renders exact brand typography. Section dividers (`divider.svg`) stay transparent so they adapt to GitHub light and dark themes.
 - **Screenshots** come from the real editor, 1920 px wide, with the same rounded corners as the figures.
+
+### Doc versions
+
+A maintained doc has one line near the top saying which Glide release it was last checked against:
+
+```markdown
+> Doc version: Glide X.Y.Z · Checked YYYY-MM-DD · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+```
+
+- **Reading.** If the line names an older release than the one you use, the doc may be behind. Open a
+  [doc update issue](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml) so it gets a follow-up.
+- **Writing.** After you check a doc against the current code, set its line to the version in
+  `package.json` and today's date. Don't move the line forward without checking the doc.
+- **Checking.** `npm run docs:check` lists versioned docs that are behind the current major or minor
+  version, and maintained docs that have no line yet. The maintained list is in
+  `scripts/check-doc-versions.mjs`. `npm run verify:release` runs it last. It reports and never
+  fails the release; run `npm run docs:check -- --strict` to make it fail.
 
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">

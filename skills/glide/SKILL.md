@@ -12,6 +12,8 @@ description: >
 
 # Glide
 
+> Doc version: Glide 3.1.1 · Checked 2026-12-15 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+
 Glide is a visual editor that runs next to the dev server. The user selects an element on a live
 preview of the app, changes it, and Glide writes the change into the source file. There is no
 second copy of the design: the source file is the only record.

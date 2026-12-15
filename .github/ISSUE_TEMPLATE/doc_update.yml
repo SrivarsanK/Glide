@@ -1,0 +1,32 @@
+name: 📄 Doc Update
+description: A doc is behind the Glide release you use
+title: "[Docs]: "
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for catching this. Maintained docs have a "Doc version" line near the top naming the
+        Glide release they were last checked against. If it's older than the release you use, the
+        doc may be out of date.
+  - type: input
+    id: doc
+    attributes:
+      label: Doc
+      description: Its path or link, for example docs/INSTALL.md
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Glide version you use
+      placeholder: "3.1.0"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What's out of date
+      description: What the doc says, and what Glide does now.
+    validations:
+      required: true
