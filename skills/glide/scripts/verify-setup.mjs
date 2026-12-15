@@ -17,13 +17,45 @@ const CONFIG_CANDIDATES = [
 ];
 
 export function isSupportedNodeVersion(version) {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? '').trim());
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(version ?? '').trim());
   if (!match) return false;
   const parsed = [Number(match[1]), Number(match[2]), Number(match[3])];
   for (let i = 0; i < MIN_NODE.length; i++) {
     if (parsed[i] !== MIN_NODE[i]) return parsed[i] > MIN_NODE[i];
   }
-  return true;
+  return !match[4];
+}
+
+function globMatch(pattern, text) {
+  let p = 0;
+  let t = 0;
+  let star = -1;
+  let match = 0;
+  while (t < text.length) {
+    if (p < pattern.length && (pattern[p] === '?' || pattern[p] === text[t])) {
+      p++;
+      t++;
+    } else if (p < pattern.length && pattern[p] === '*') {
+      star = p++;
+      match = t;
+    } else if (star !== -1) {
+      p = star + 1;
+      t = ++match;
+    } else {
+      return false;
+    }
+  }
+  while (p < pattern.length && pattern[p] === '*') p++;
+  return p === pattern.length;
+}
+
+function stripTrailingUnescapedSpaces(rawLine) {
+  let end = rawLine.length;
+  while (end > 0 && rawLine[end - 1] === ' ') end--;
+  if (end === rawLine.length) return rawLine;
+  let backslashes = 0;
+  for (let i = end - 1; i >= 0 && rawLine[i] === '\\'; i--) backslashes++;
+  return backslashes % 2 === 1 ? rawLine.slice(0, end + 1) : rawLine.slice(0, end);
 }
 
 function matchesRootFilename(pattern, filename) {
@@ -31,17 +63,14 @@ function matchesRootFilename(pattern, filename) {
   let normalized = pattern.startsWith('/') ? pattern.slice(1) : pattern;
   while (normalized.startsWith('**/')) normalized = normalized.slice(3);
   if (!normalized || normalized.includes('/')) return false;
-  const regex = new RegExp(
-    '^' + normalized.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]') + '$',
-  );
-  return regex.test(filename);
+  return globMatch(normalized, filename);
 }
 
 export function isGlideRegistryIgnored(gitignoreContent) {
   let ignored = false;
   for (const rawLine of String(gitignoreContent ?? '').split(/\r?\n/)) {
     // Git strips trailing unescaped spaces and skips blank or #-commented lines.
-    const line = rawLine.replace(/ +$/, (_spaces, offset) => (offset > 0 && rawLine[offset - 1] === '\\' ? ' ' : ''));
+    const line = stripTrailingUnescapedSpaces(rawLine);
     if (!line || line.trim() === '' || line.startsWith('#')) continue;
     const negated = line.startsWith('!');
     const pattern = negated ? line.slice(1) : line;
@@ -69,7 +98,7 @@ export function verifySetup({ cwd = process.cwd(), nodeVersion = process.version
   }
 
   const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8'));
-  const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+  const deps = Object.assign(Object.create(null), pkg.dependencies || {}, pkg.devDependencies || {});
 
   const isNext = Boolean(deps['next']);
   const isAstro = Boolean(deps['astro']);
