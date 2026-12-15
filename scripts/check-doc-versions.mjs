@@ -11,6 +11,22 @@ export const MAINTAINED = ['README.md', 'CONTRIBUTING.md', 'docs/INSTALL.md', 's
 const STAMP_LINE = /^> Doc version: Glide (\d+\.\d+\.\d+)\b/;
 const FENCE_OPEN = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/;
+const GIT_LOCATION_VARS = new Set([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+  'GIT_PREFIX',
+  'GIT_SUPER_PREFIX',
+  'GIT_NAMESPACE',
+]);
+
+/** Drop inherited Git repo-location env overrides so `cwd` governs discovery. */
+export function sanitizedGitEnv(baseEnv = process.env) {
+  return Object.fromEntries(Object.entries(baseEnv).filter(([key]) => !GIT_LOCATION_VARS.has(key.toUpperCase())));
+}
 
 export function readStamp(text) {
   let fence = null;
@@ -45,14 +61,21 @@ export function isBehind(stamp, current) {
 export function checkDocs(files, read, current) {
   const report = [];
   for (const file of files) {
-    const stamp = readStamp(read(file));
+    let text;
+    try {
+      text = read(file);
+    } catch (err) {
+      report.push({ file, stamp: null, error: err instanceof Error ? err.message : String(err) });
+      continue;
+    }
+    const stamp = readStamp(text);
     if (stamp ? isBehind(stamp, current) : MAINTAINED.includes(file)) report.push({ file, stamp });
   }
   return report;
 }
 
 export function listTrackedMarkdown(root) {
-  return execFileSync('git', ['ls-files', '-z', '--', '*.md'], { cwd: root, encoding: 'utf8' })
+  return execFileSync('git', ['ls-files', '-z', '--', '*.md'], { cwd: root, encoding: 'utf8', env: sanitizedGitEnv() })
     .split('\0')
     .filter(Boolean);
 }
@@ -61,13 +84,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const root = fileURLToPath(new URL('../', import.meta.url));
   const { version } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
   const files = listTrackedMarkdown(root);
-  const read = file => { try { return readFileSync(path.join(root, file), 'utf8'); } catch { return ''; } };
+  const read = file => readFileSync(path.join(root, file), 'utf8');
   const report = checkDocs(files, read, version);
   if (report.length === 0) {
     console.log(`Docs: every versioned doc is on Glide ${version}.`);
   } else {
     console.log(`Docs to re-check against Glide ${version}, then update their Doc version line (CONTRIBUTING.md):`);
-    for (const { file, stamp } of report) console.log(`  ${file}: ${stamp ? `Glide ${stamp}` : 'no Doc version line'}`);
+    for (const { file, stamp, error } of report) {
+      const detail = error ? `could not read (${error})` : stamp ? `Glide ${stamp}` : 'no Doc version line';
+      console.log(`  ${file}: ${detail}`);
+    }
   }
   if (report.length > 0 && process.argv.includes('--strict')) process.exitCode = 1;
 }
