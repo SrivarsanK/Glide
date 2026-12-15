@@ -74,16 +74,25 @@ export function checkDocs(files, read, current) {
   return report;
 }
 
-export function listTrackedMarkdown(root) {
-  return execFileSync('git', ['ls-files', '-z', '--', '*.md'], { cwd: root, encoding: 'utf8', env: sanitizedGitEnv() })
+export function listTrackedMarkdown(root, baseEnv = process.env) {
+  return execFileSync('git', ['ls-files', '-z', '--', '*.md'], {
+    cwd: root,
+    encoding: 'utf8',
+    env: sanitizedGitEnv(baseEnv),
+    windowsHide: true,
+  })
     .split('\0')
     .filter(Boolean);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const root = fileURLToPath(new URL('../', import.meta.url));
+/** CLI runner: reports stale, unstamped maintained, or unreadable docs; exits 1 with `--strict`. */
+export function main(
+  root = fileURLToPath(new URL('../', import.meta.url)),
+  argv = process.argv.slice(2),
+  baseEnv = process.env,
+) {
   const { version } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
-  const files = listTrackedMarkdown(root);
+  const files = listTrackedMarkdown(root, baseEnv);
   const read = file => readFileSync(path.join(root, file), 'utf8');
   const report = checkDocs(files, read, version);
   if (report.length === 0) {
@@ -95,5 +104,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       console.log(`  ${file}: ${detail}`);
     }
   }
-  if (report.length > 0 && process.argv.includes('--strict')) process.exitCode = 1;
+  return report.length > 0 && argv.includes('--strict') ? 1 : 0;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  process.exitCode = main();
 }
