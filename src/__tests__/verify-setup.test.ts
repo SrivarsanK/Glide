@@ -84,6 +84,7 @@ describe('verify-setup.mjs', () => {
       expect(isGlideRegistryIgnored('glide-[c]omponents.json\n')).toBe(true);
       expect(isGlideRegistryIgnored('glide-[a-z]omponents.json\n!glide-[!x]omponents.json\n')).toBe(false);
       expect(isGlideRegistryIgnored('*'.repeat(200) + 'x\n')).toBe(false);
+      expect(isGlideRegistryIgnored('['.repeat(20000) + '\n')).toBe(false);
       expect(isGlideRegistryIgnored('!glide-components.json\nglide-components.json\n')).toBe(true);
     });
   });
@@ -138,16 +139,25 @@ describe('verify-setup.mjs', () => {
     const ctsRes = runVerifier(tempDir);
     expect(ctsRes.status).toBe(0);
     expect(ctsRes.stdout).toContain('glideSourceStamping plugin configured in vite.config.cts');
+
+    fs.writeFileSync(
+      path.join(tempDir, 'vite.config.cts'),
+      "const { glideSourceStamping } = require('@srivarsank/glide/vite-plugin');\nconst unusedPlugin = glideSourceStamping();\nmodule.exports = {};\n",
+    );
+    const unusedRes = runVerifier(tempDir);
+    expect(unusedRes.status).toBe(0);
+    expect(unusedRes.stderr).toContain('vite.config.cts found, but glideSourceStamping plugin is not yet registered');
+    expect(unusedRes.stdout).toContain('To configure, add to your vite.config.cts:');
   });
 
-  it('prints Astro-specific vite.plugins hint when astro.config.ts only mentions glideSourceStamping in comments or imports', () => {
+  it('prints Astro-specific vite.plugins hint when astro.config.ts does not register glideSourceStamping under vite.plugins', () => {
     fs.writeFileSync(
       path.join(tempDir, 'package.json'),
       JSON.stringify({ dependencies: { astro: '^5.0.0' } }),
     );
     fs.writeFileSync(
       path.join(tempDir, 'astro.config.ts'),
-      "// TODO: register glideSourceStamping()\nimport { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst note = 'glideSourceStamping()';\nexport default {};\n",
+      "// TODO: register glideSourceStamping()\nimport { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst unusedPlugin = glideSourceStamping();\nconst note = 'plugins: [glideSourceStamping()]';\nexport default { plugins: [glideSourceStamping()] };\n",
     );
 
     const res = runVerifier(tempDir);
