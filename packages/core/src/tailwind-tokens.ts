@@ -77,80 +77,13 @@ function linearToSrgb(x: number): number {
   return Math.round(Math.min(1, Math.max(0, v)) * 255);
 }
 
-const CSS_NUMBER = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/;
-const CSS_ANGLE = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(deg|rad|grad|turn)?$/;
-
-/** A CSS hue in degrees: unitless, deg, rad, grad, turn, or `none`; null on other units or non-finite values. */
-function angle(raw: string): number | null {
-  if (raw === 'none') return 0;
-  const match = raw.match(CSS_ANGLE);
-  if (!match) return null;
-  const n = Number(match[1]);
-  const degrees = match[2] === 'rad' ? n * 180 / Math.PI
-    : match[2] === 'grad' ? n * 0.9
-    : match[2] === 'turn' ? n * 360
-    : n;
-  return Number.isFinite(degrees) ? degrees : null;
-}
-
-function normalizeHue(degrees: number): number {
-  return ((degrees % 360) + 360) % 360;
-}
-
-function oklabToRgb(rawL: number, A: number, B: number): [number, number, number] {
-  const L = Math.min(1, Math.max(0, rawL));
-  const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
-  const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
-  const s = (L - 0.0894841775 * A - 1.2914855480 * B) ** 3;
-  return [
-    linearToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
-    linearToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
-    linearToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s),
-  ];
-}
-
-function parseNumericComponent(raw: string, percentScale: number): number | null {
-  if (raw === 'none') return 0;
-  const isPercent = raw.endsWith('%');
-  const numStr = isPercent ? raw.slice(0, -1) : raw;
-  if (!CSS_NUMBER.test(numStr)) return null;
-  const n = Number(numStr);
-  const scaled = isPercent ? n / 100 * percentScale : n;
-  return Number.isFinite(scaled) ? scaled : null;
-}
-
-function parseOklab(body: string): RGBA | null {
-  if (body.includes(',')) return null;
-  const slashParts = body.split('/');
-  if (slashParts.length > 2) return null;
-  const channels = slashParts[0].trim().split(/\s+/).filter(Boolean);
-  if (channels.length !== 3) return null;
-  const L = parseNumericComponent(channels[0], 1);
-  const A = parseNumericComponent(channels[1], 0.4);
-  const B = parseNumericComponent(channels[2], 0.4);
-  if (L === null || A === null || B === null) return null;
-  let a = 1;
-  if (slashParts.length === 2) {
-    const alphaTokens = slashParts[1].trim().split(/\s+/).filter(Boolean);
-    if (alphaTokens.length !== 1) return null;
-    if (alphaTokens[0] !== 'none') {
-      const parsed = parseNumericComponent(alphaTokens[0], 1);
-      if (parsed === null) return null;
-      a = Math.min(1, Math.max(0, parsed));
-    }
-  }
-  const [r, g, b] = oklabToRgb(L, A, B);
-  return { r, g, b, a };
-}
-
-function hslToRgb(hue: number, s: number, l: number): [number, number, number] {
-  const h = normalizeHue(hue);
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   const k = (n: number) => (n + h / 30) % 12;
   const f = (n: number) => l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
   return [f(0), f(8), f(4)].map(v => Math.round(v * 255)) as [number, number, number];
 }
 
-/** Parse the CSS color forms Tailwind themes use: hex, rgb(), hsl(), oklch(), oklab(). */
+/** Parse the CSS color forms Tailwind themes use: hex, rgb(), hsl(), oklch(). */
 export function parseColor(input: string): RGBA | null {
   const value = input.trim().toLowerCase();
   if (NAMED_COLORS[value]) return parseColor(NAMED_COLORS[value]);
@@ -162,9 +95,8 @@ export function parseColor(input: string): RGBA | null {
     const n = (i: number) => parseInt(digits.slice(i, i + 2), 16);
     return { r: n(0), g: n(2), b: n(4), a: digits.length === 8 ? Math.round(n(6) / 255 * 100) / 100 : 1 };
   }
-  const fn = value.match(/^(rgba?|hsla?|oklch|oklab)\(([^()]*)\)$/);
+  const fn = value.match(/^(rgba?|hsla?|oklch)\((.*)\)$/);
   if (!fn) return null;
-  if (fn[1] === 'oklab') return parseOklab(fn[2]);
   const parts = fn[2].replace(/,/g, ' ').replace(/\//g, ' / ').split(/\s+/).filter(Boolean);
   const slash = parts.indexOf('/');
   const [c1, c2, c3, legacyAlpha] = slash >= 0 ? parts.slice(0, slash) : parts;
@@ -176,18 +108,22 @@ export function parseColor(input: string): RGBA | null {
     return { r, g, b, a };
   }
   if (fn[1].startsWith('hsl')) {
-    const hue = angle(c1);
-    if (hue === null) return null;
-    const [r, g, b] = hslToRgb(hue, num(c2) / 100, num(c3) / 100);
+    const [r, g, b] = hslToRgb(num(c1), num(c2) / 100, num(c3) / 100);
     return { r, g, b, a };
   }
   const L = c1.endsWith('%') ? num(c1) / 100 : num(c1);
   const C = c2.endsWith('%') ? num(c2) / 100 * 0.4 : num(c2);
-  const hue = angle(c3);
-  if (hue === null) return null;
-  const h = normalizeHue(hue) * Math.PI / 180;
-  const [r, g, b] = oklabToRgb(L, C * Math.cos(h), C * Math.sin(h));
-  return { r, g, b, a };
+  const h = num(c3) * Math.PI / 180;
+  const A = C * Math.cos(h), B = C * Math.sin(h);
+  const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
+  const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
+  const s = (L - 0.0894841775 * A - 1.2914855480 * B) ** 3;
+  return {
+    r: linearToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    g: linearToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    b: linearToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s),
+    a,
+  };
 }
 
 /** `var(--x)` or `hsl(var(--x))`, including shadcn's `<alpha-value>` form. */
