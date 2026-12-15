@@ -4,6 +4,7 @@ import { createComments } from './comments.js';
 import { createMutationTransport } from './mutation-transport.js';
 import { createSourceProps } from './source-props.js';
 import { createMutationScope } from './mutation-scope.js';
+import { formatComputedLineHeight } from './line-height.js';
 import { createInteractions } from './interactions.js';
 import { createSelectionFeedback } from './selection-feedback.js';
 import { createWorkspaceCanvas } from './workspace-canvas.js';
@@ -9144,7 +9145,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (styles.fontFamily) setVal('prop-font-family', styles.fontFamily);
             if (styles.fontSize)   setVal('prop-font-size', parsePixels(styles.fontSize));
             if (styles.fontWeight) setVal('prop-font-weight', styles.fontWeight);
-            if (styles.lineHeight) setVal('prop-line-height', parseFloat(styles.lineHeight) || '');
+            if (styles.lineHeight) setVal('prop-line-height', formatComputedLineHeight(styles.lineHeight));
             if (styles.letterSpacing) setVal('prop-letter-spacing', parsePixels(styles.letterSpacing));
 
             const taMap = {'left':'ta-left','center':'ta-center','right':'ta-right','justify':'ta-justify'};
@@ -9606,6 +9607,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           if (tdItalic) tdItalic.addEventListener('click', (e) => { e.currentTarget.classList.toggle('active'); });
           const tdStrike = document.getElementById('td-strike');
           if (tdStrike) tdStrike.addEventListener('click', (e) => { e.currentTarget.classList.toggle('active'); });
+
+          ${formatComputedLineHeight.toString()}
 
           /** Append px only for bare numeric input; preserve explicit CSS units and unitless line-height. */
           function formatCssLength(raw, allowUnitless) {
