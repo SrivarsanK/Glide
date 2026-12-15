@@ -9,7 +9,7 @@
     "dev": "tsc --watch"
   },
   "dependencies": {
-    "svelte": "^5.56.4"
+    "svelte": "^5.60.2"
   },
   "devDependencies": {
     "typescript": "^7.0.2"
