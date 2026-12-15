@@ -312,6 +312,40 @@ describe('Color parsing', () => {
     expect(parseColor('hsl(120px 100% 50%)')).toBeNull();
     expect(parseColor('hsl(1foo 100% 50%)')).toBeNull();
     expect(parseColor('oklch(0.6 0.15 30vw)')).toBeNull();
+    expect(parseColor('hsl(180.deg 100% 50%)')).toBeNull();
+    expect(parseColor('hsl(1e400deg 100% 50%)')).toBeNull();
+    expect(parseColor('oklch(0.5 0.1 1e308turn)')).toBeNull();
+    expect(parseColor(`hsl(${'9'.repeat(16000)}px 100% 50%)`)).toBeNull();
+  });
+
+  test('clamps OKLab lightness to [0, 1] and rejects malformed oklab() syntax', () => {
+    const clampedHigh = parseColor('oklab(100% 0.1 0)')!;
+    expect(clampedHigh).toEqual({ r: 255, g: 227, b: 252, a: 1 });
+    expect(parseColor('oklab(120% 0.1 0)')).toEqual(clampedHigh);
+    expect(parseColor('oklab(-20% 0.1 0)')).toEqual(parseColor('oklab(0% 0.1 0)'));
+    expect(parseColor('oklch(120% 0.1 0)')).toEqual(parseColor('oklch(100% 0.1 0)'));
+    expect(parseColor('oklab(0.5 0.1 0/50%)')?.a).toBe(0.5);
+    expect(parseColor('oklab(0.5 0.1 0 / 120%)')?.a).toBe(1);
+    expect(parseColor('oklab(0.5 0.1 0 / -10%)')?.a).toBe(0);
+    expect(parseColor('oklab(none 0.1 -0.1 / none)')?.a).toBe(1);
+
+    const theme = defaultTailwindTheme();
+    theme.colors.set('pinkish', 'oklab(100% 0.1 0)');
+    theme.projectColors.add('pinkish');
+    expect(colorToken('oklab(120% 0.1 0)', theme)).toBe('pinkish');
+
+    for (const bad of [
+      'oklab(0.5 0.1px 0)',
+      'oklab(0.5, 0.1, 0)',
+      'oklab(0.5 0.1 0 / foo)',
+      'oklab(0.5 0.1 0 /)',
+      'oklab(0.5 0.1 0 / 0.5 / 0.2)',
+      'oklab(0.5 0.1 0 0.5)',
+      'oklab(0.5 0.1 0);--evil:rgb(1)',
+      'oklab(1e400 0 0)',
+    ]) {
+      expect(parseColor(bad)).toBeNull();
+    }
   });
 
   test('default theme names classify but never match a value', () => {
