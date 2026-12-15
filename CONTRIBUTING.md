@@ -104,7 +104,7 @@ React editing goes through the AST writer. `packages/overlay/src/editor-html.ts`
 | `npm run test:hosted` | Exercise the editor hosted by Vite, and cross-origin isolation, in Chromium |
 | `npm run test:freeze` | Check that Design mode holds a settled page still, with entrance content visible, in Chromium |
 | `npm run knip` | Check for unused files, exports, and dependencies (run in CI after a build; separate from `verify:release`) |
-| `npm run docs:check` | Check maintained docs and Doc version lines (`--strict` exits 1 when behind or missing) |
+| `npm run docs:check` | Check maintained docs and Doc version lines (`npm run docs:check -- --strict` exits 1 when behind, missing, or unreadable) |
 | `npm run verify:release` | Build, then run typecheck, `npm test`, `test:artifact`, all three Chromium acceptance checks (`consumer`, `hosted`, `freeze`), and `docs:check` |
 
 Before the browser checks, install Chromium with `npx playwright install chromium` (Linux CI adds `--with-deps`). The consumer check needs access to npm to install the packed tarball's dependencies.
@@ -155,7 +155,7 @@ A maintained doc has one line near the top saying which Glide release it was las
 - **Checking.** `npm run docs:check` lists versioned docs that are behind the current major or minor
   version, and maintained docs that have no line yet. The maintained list is in
   `scripts/check-doc-versions.mjs`. `npm run verify:release` runs it last. It reports and never
-  fails the release; add `--strict` to make it fail.
+  fails the release; run `npm run docs:check -- --strict` to make it fail.
 
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
