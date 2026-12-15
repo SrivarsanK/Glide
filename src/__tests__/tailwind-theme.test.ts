@@ -266,6 +266,96 @@ describe('Color parsing', () => {
     expect(parseColor('var(--x)')).toBeNull();
   });
 
+  test('oklab converts to sRGB with numeric, percentage and alpha forms', () => {
+    const red = parseColor('oklab(0.628 0.2249 0.1258)')!;
+    expect(Math.abs(red.r - 255)).toBeLessThanOrEqual(1);
+    expect(red.g).toBeLessThanOrEqual(1);
+    expect(red.b).toBeLessThanOrEqual(1);
+    expect(red.a).toBe(1);
+    expect(parseColor('oklab(62.8% 56.225% 31.45%)')).toEqual(red);
+    expect(parseColor('oklab(0.628 0.2249 0.1258 / 0.5)')).toEqual({ ...red, a: 0.5 });
+    expect(parseColor('oklab(1 0 0)')).toEqual({ r: 255, g: 255, b: 255, a: 1 });
+    expect(parseColor('oklab(0 0 0 / 50%)')).toEqual({ r: 0, g: 0, b: 0, a: 0.5 });
+    expect(parseColor('oklab(0.5 0.1)')).toBeNull();
+  });
+
+  test('oklab tokens match edited colors', () => {
+    const theme = defaultTailwindTheme();
+    theme.colors.set('brand', 'oklab(0.628 0.2249 0.1258)');
+    theme.projectColors.add('brand');
+    expect(colorToken('#ff0000', theme)).toBe('brand');
+    expect(colorToken('rgb(255 0 0 / 0.5)', theme)).toBe('brand/50');
+  });
+
+  test('hsl and oklch hues accept angle units and wrap negative values', () => {
+    const cyan = { r: 0, g: 255, b: 255, a: 1 };
+    expect(parseColor('hsl(180 100% 50%)')).toEqual(cyan);
+    expect(parseColor('hsl(180deg 100% 50%)')).toEqual(cyan);
+    expect(parseColor('hsl(0.5turn 100% 50%)')).toEqual(cyan);
+    expect(parseColor('hsl(200grad 100% 50%)')).toEqual(cyan);
+    expect(parseColor(`hsl(${Math.PI}rad 100% 50%)`)).toEqual(cyan);
+    expect(parseColor('hsl(-180deg 100% 50%)')).toEqual(cyan);
+    expect(parseColor('hsl(540 100% 50%)')).toEqual(cyan);
+    expect(parseColor('hsl(-60deg 100% 50%)')).toEqual({ r: 255, g: 0, b: 255, a: 1 });
+    expect(parseColor('hsl(none 0% 100%)')).toEqual({ r: 255, g: 255, b: 255, a: 1 });
+
+    const degrees = parseColor('oklch(0.6 0.15 180)');
+    expect(parseColor('oklch(0.6 0.15 180deg)')).toEqual(degrees);
+    expect(parseColor('oklch(0.6 0.15 0.5turn)')).toEqual(degrees);
+    expect(parseColor('oklch(0.6 0.15 200grad)')).toEqual(degrees);
+    expect(parseColor(`oklch(0.6 0.15 ${Math.PI}rad)`)).toEqual(degrees);
+    expect(parseColor('oklch(0.6 0.15 -180deg)')).toEqual(degrees);
+    expect(parseColor('oklch(0.6 0.15 540)')).toEqual(degrees);
+  });
+
+  test('unknown hue units are invalid', () => {
+    expect(parseColor('hsl(120px 100% 50%)')).toBeNull();
+    expect(parseColor('hsl(1foo 100% 50%)')).toBeNull();
+    expect(parseColor('oklch(0.6 0.15 30vw)')).toBeNull();
+    expect(parseColor('hsl(180.deg 100% 50%)')).toBeNull();
+    expect(parseColor('hsl(1e400deg 100% 50%)')).toBeNull();
+    expect(parseColor('oklch(0.5 0.1 1e308turn)')).toBeNull();
+    expect(parseColor(`hsl(${'9'.repeat(16000)}px 100% 50%)`)).toBeNull();
+  });
+
+  test('clamps OKLab lightness to [0, 1] with pure black/white endpoints and rejects malformed oklab() syntax', () => {
+    const pureWhite = { r: 255, g: 255, b: 255, a: 1 };
+    const pureBlack = { r: 0, g: 0, b: 0, a: 1 };
+    expect(parseColor('oklab(100% 0.1 0)')).toEqual(pureWhite);
+    expect(parseColor('oklab(120% 0.1 0)')).toEqual(pureWhite);
+    expect(parseColor('oklch(120% 0.1 0)')).toEqual(pureWhite);
+    expect(parseColor('oklab(0% 0.1 0)')).toEqual(pureBlack);
+    expect(parseColor('oklab(-20% 0.1 0)')).toEqual(pureBlack);
+    expect(parseColor('oklab(0.5 0.1 0/50%)')?.a).toBe(0.5);
+    expect(parseColor('oklab(0.5 0.1 0 / 120%)')?.a).toBe(1);
+    expect(parseColor('oklab(0.5 0.1 0 / -10%)')?.a).toBe(0);
+    expect(parseColor('oklab(none 0.1 -0.1 / none)')?.a).toBe(0);
+    expect(parseColor('oklch(0.6 -0.15 180)')).toEqual(parseColor('oklch(0.6 0 180)'));
+
+    const theme = defaultTailwindTheme();
+    theme.colors.set('bright', 'oklch(120% 0.1 0)');
+    theme.projectColors.add('bright');
+    expect(colorToken('#ffffff', theme)).toBe('bright');
+    expect(colorToken('oklab(100% 0.1 0)', theme)).toBe('bright');
+
+    for (const bad of [
+      'constructor',
+      '__proto__',
+      'oklab(0.5 0.1px 0)',
+      'oklab(0.5, 0.1, 0)',
+      'oklab(0.5 0.1 0 / foo)',
+      'oklab(0.5 0.1 0 /)',
+      'oklab(0.5 0.1 0 / 0.5 / 0.2)',
+      'oklab(0.5 0.1 0 0.5)',
+      'oklab(0.5 0.1 0);--evil:rgb(1)',
+      'oklab(1e400 0 0)',
+      'oklab(0.5 1e200 0)',
+      'oklab(100% 1e200 0)',
+    ]) {
+      expect(parseColor(bad)).toBeNull();
+    }
+  });
+
   test('default theme names classify but never match a value', () => {
     expect(colorToken('#ef4444', defaultTailwindTheme())).toBeNull();
     expect(colorToken('#ffffff', defaultTailwindTheme())).toBe('white');
