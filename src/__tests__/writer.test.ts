@@ -3,6 +3,7 @@ import { findJSXElementAt, jsxElementRange, transformJSXBatch, updateClassName, 
 import { forwardsClassName } from '../../packages/ast-writer/src/edit-scope.js';
 import { inspectJSXProps } from '../../packages/ast-writer/src/props.js';
 import { buildComponentTree } from '../../packages/core/src/tree.js';
+import { defaultTailwindTheme } from '../../packages/core/src/tailwind-tokens.js';
 
 describe('AST Write-back Engine', () => {
   test('should find a JSX opening element by coordinates', () => {
@@ -389,19 +390,52 @@ describe('AST Write-back Engine', () => {
       .toBe('font-[bold] font-medium');
 
     const source = `export function Title() {\n  return <h1 className="font-normal">Hi</h1>;\n}\n`;
-    for (const invalid of ['bolder', 'lighter', '0', '-100']) {
+    for (const invalid of ['bolder', 'lighter', '0', '-100', 'constructor', '__proto__']) {
       expect(() => transformJSXBatch(source, [
         { line: 2, column: 10, change: { type: 'class', property: 'fontWeight', value: invalid } },
       ])).toThrow('UNSUPPORTED_OPERATION');
     }
+
+    // Tailwind v4 resolves unhinted font-[var(--...)] and font-(--...) to font-weight; family-name hints stay untouched.
+    const v4 = { ...defaultTailwindTheme(), version: 4 as const };
+    expect(updateClassString('font-[var(--w)]! font-[family-name:var(--font-sans)]', 'fontWeight', 500, undefined, undefined, v4))
+      .toBe('font-[family-name:var(--font-sans)] font-medium');
+    expect(updateClassString('font-(--w) font-(family-name:--font-sans)', 'fontWeight', '', undefined, undefined, v4))
+      .toBe('font-(family-name:--font-sans)');
+
+    // A loaded font family named after a weight token is preserved and avoided when emitting weights.
+    const colliding = { ...defaultTailwindTheme(), version: 4 as const, fontFamilies: new Map([...defaultTailwindTheme().fontFamilies, ['bold', 'CustomBold']]) };
+    expect(updateClassString('font-bold font-light', 'fontWeight', 500, undefined, undefined, colliding))
+      .toBe('font-bold font-medium');
+    expect(updateClassString('font-light', 'fontWeight', 700, undefined, undefined, colliding))
+      .toBe('font-[700]');
+    expect(updateClassString('font-light', 'fontWeight', 'bold', undefined, undefined, colliding))
+      .toBe('font-[700]');
   });
 
-  test('refuses runtime-built typography classes inside cn()', () => {
+  test('preserves units for relative typography edits and refuses unresolvable baselines', () => {
+    expect(updateClassString('leading-[22px]', 'lineHeight', '+=2px')).toBe('leading-[24px]');
+    expect(updateClassString('leading-[1.4]', 'lineHeight', '+=0.2')).toBe('leading-[1.6]');
+    expect(updateClassString('tracking-[0.02em]', 'letterSpacing', '+=0.01em')).toBe('tracking-[0.03em]');
+    expect(updateClassString('-tracking-[0.02em]', 'letterSpacing', '+=0.01em')).toBe('tracking-[-0.01em]');
+
+    expect(() => updateClassString('tracking-[0.02em]', 'letterSpacing', '+=1px')).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('leading-tight', 'lineHeight', '+=2px')).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('p-4', 'lineHeight', '+=2px')).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('leading-[1px]', 'lineHeight', '-=2px')).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('font-light', 'fontWeight', '+=100')).toThrow('UNSUPPORTED_OPERATION');
+  });
+
+  test('refuses runtime-built typography classes inside cn() and selected cva variant options', () => {
     const cases: Array<[string, string, string | number]> = [
       ["cn('font-light', `font-${v}`)", 'fontWeight', 700],
+      ["cn('font-light', `font${v}`)", 'fontWeight', 700],
       ["cn('leading-tight', `leading-${v}`)", 'lineHeight', 1.5],
+      ["cn('leading-tight', `leading${v}`)", 'lineHeight', 1.5],
       ["cn('tracking-wide', `tracking-${v}`)", 'letterSpacing', '0.02em'],
+      ["cn('tracking-wide', `tracking${v}`)", 'letterSpacing', '0.02em'],
       ["cn('tracking-wide', `-tracking-${v}`)", 'letterSpacing', '-0.02em'],
+      ["cn('tracking-wide', `-tracking${v}`)", 'letterSpacing', '-0.02em'],
     ];
     for (const [expr, property, value] of cases) {
       const source = `export function Card({ v }: { v: string }) {\n  return <div className={${expr}}>Card</div>;\n}\n`;
@@ -409,6 +443,22 @@ describe('AST Write-back Engine', () => {
         { line: 2, column: 10, change: { type: 'class', property, value } },
       ])).toThrow('UNSUPPORTED_OPERATION');
     }
+
+    const unrelated = `export function Card({ v }: { v: string }) {\n  return <div className={cn('font-light', \`btn\${v}\`)}>Card</div>;\n}\n`;
+    expect(transformJSXBatch(unrelated, [
+      { line: 2, column: 10, change: { type: 'class', property: 'fontWeight', value: 700 } },
+    ]).code).toContain("cn('font-bold', `btn${v}`)");
+
+    const cvaSource = `const card = cva('p-4', {
+  variants: { size: { lg: \`font-light font-\${v}\` } },
+});
+export function Card({ v }: { v: string }) {
+  return <div className={card({ size: 'lg' })}>Card</div>;
+}
+`;
+    expect(() => transformJSXBatch(cvaSource, [
+      { line: 5, column: 10, change: { type: 'class', property: 'fontWeight', value: 500, variant: { group: 'size', option: 'lg' } } },
+    ])).toThrow('UNSUPPORTED_OPERATION');
   });
 
   test('variant scopes and unsetting with columnGap, marginInline, and marginBlock', () => {
