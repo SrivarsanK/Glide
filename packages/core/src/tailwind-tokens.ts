@@ -97,11 +97,12 @@ function normalizeHue(degrees: number): number {
   return ((degrees % 360) + 360) % 360;
 }
 
-function oklabToRgb(rawL: number, A: number, B: number): [number, number, number] {
+function oklabToRgb(rawL: number, A: number, B: number): [number, number, number] | null {
   const L = Math.min(1, Math.max(0, rawL));
   const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
   const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
   const s = (L - 0.0894841775 * A - 1.2914855480 * B) ** 3;
+  if (!Number.isFinite(l) || !Number.isFinite(m) || !Number.isFinite(s)) return null;
   return [
     linearToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
     linearToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
@@ -133,13 +134,13 @@ function parseOklab(body: string): RGBA | null {
   if (slashParts.length === 2) {
     const alphaTokens = slashParts[1].trim().split(/\s+/).filter(Boolean);
     if (alphaTokens.length !== 1) return null;
-    if (alphaTokens[0] !== 'none') {
-      const parsed = parseNumericComponent(alphaTokens[0], 1);
-      if (parsed === null) return null;
-      a = Math.min(1, Math.max(0, parsed));
-    }
+    const parsed = parseNumericComponent(alphaTokens[0], 1);
+    if (parsed === null) return null;
+    a = Math.min(1, Math.max(0, parsed));
   }
-  const [r, g, b] = oklabToRgb(L, A, B);
+  const rgb = oklabToRgb(L, A, B);
+  if (!rgb) return null;
+  const [r, g, b] = rgb;
   return { r, g, b, a };
 }
 
@@ -153,7 +154,7 @@ function hslToRgb(hue: number, s: number, l: number): [number, number, number] {
 /** Parse the CSS color forms Tailwind themes use: hex, rgb(), hsl(), oklch(), oklab(). */
 export function parseColor(input: string): RGBA | null {
   const value = input.trim().toLowerCase();
-  if (NAMED_COLORS[value]) return parseColor(NAMED_COLORS[value]);
+  if (Object.hasOwn(NAMED_COLORS, value)) return parseColor(NAMED_COLORS[value]);
   const hex = value.match(/^#([0-9a-f]{3,8})$/);
   if (hex) {
     let digits = hex[1];
@@ -182,11 +183,13 @@ export function parseColor(input: string): RGBA | null {
     return { r, g, b, a };
   }
   const L = c1.endsWith('%') ? num(c1) / 100 : num(c1);
-  const C = c2.endsWith('%') ? num(c2) / 100 * 0.4 : num(c2);
+  const C = Math.max(0, c2.endsWith('%') ? num(c2) / 100 * 0.4 : num(c2));
   const hue = angle(c3);
   if (hue === null) return null;
   const h = normalizeHue(hue) * Math.PI / 180;
-  const [r, g, b] = oklabToRgb(L, C * Math.cos(h), C * Math.sin(h));
+  const rgb = oklabToRgb(L, C * Math.cos(h), C * Math.sin(h));
+  if (!rgb) return null;
+  const [r, g, b] = rgb;
   return { r, g, b, a };
 }
 
