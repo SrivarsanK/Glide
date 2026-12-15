@@ -1,11 +1,11 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, vi } from 'vitest';
 // @ts-expect-error: a plain .mjs script with no type declarations
-import { checkDocs, isBehind, listTrackedMarkdown, main, readStamp, sanitizedGitEnv } from '../../scripts/check-doc-versions.mjs';
+import { checkDocs, isBehind, listTrackedMarkdown, MAINTAINED, main, readStamp, sanitizedGitEnv } from '../../scripts/check-doc-versions.mjs';
 
 test('reads the Doc version line, and only as a quoted line outside fenced code', () => {
   expect(readStamp('# Install\n\n> Doc version: Glide 3.1.2 · Checked 2026-12-06\n')).toBe('3.1.2');
@@ -106,18 +106,63 @@ test('lists tracked markdown files with non-ASCII names unquoted and isolates ma
   }
 });
 
-test('CLI entrypoint passes --strict even when GIT_DIR is set in the child environment', () => {
+test('CLI entrypoint passes matching stamps, reports stale docs cleanly, and exits 1 with --strict despite inherited GIT_DIR', () => {
   const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
-  const scriptPath = path.join(repoRoot, 'scripts/check-doc-versions.mjs');
-  const output = execFileSync(process.execPath, [scriptPath, '--strict'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    windowsHide: true,
-    env: {
+  const realScript = path.join(repoRoot, 'scripts/check-doc-versions.mjs');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'glide-doc-cli-'));
+  try {
+    const cleanEnv = sanitizedGitEnv();
+    execFileSync('git', ['init', '-q'], { cwd: dir, env: cleanEnv, windowsHide: true });
+    mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+    const tempScript = path.join(dir, 'scripts/check-doc-versions.mjs');
+    writeFileSync(tempScript, readFileSync(realScript, 'utf8'), 'utf8');
+    writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ version: '3.2.0' }), 'utf8');
+
+    for (const file of MAINTAINED) {
+      const target = path.join(dir, file);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, '> Doc version: Glide 3.2.0 · Checked 2026-12-15\n', 'utf8');
+    }
+    execFileSync('git', ['add', '--', ...MAINTAINED], { cwd: dir, env: cleanEnv, windowsHide: true });
+
+    const pollutedEnv = {
       ...process.env,
-      GIT_DIR: path.join(repoRoot, 'nonexistent-decoy.git'),
-      GIT_INDEX_FILE: path.join(repoRoot, 'nonexistent-decoy-index'),
-    },
-  });
-  expect(output).toContain('Docs: every versioned doc is on Glide ');
+      GIT_DIR: path.join(dir, 'nonexistent-decoy.git'),
+      GIT_INDEX_FILE: path.join(dir, 'nonexistent-decoy-index'),
+    };
+
+    const upToDate = spawnSync(process.execPath, [tempScript, '--strict'], {
+      cwd: dir,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: pollutedEnv,
+    });
+    expect(upToDate.status).toBe(0);
+    expect(upToDate.stdout).toContain('Docs: every versioned doc is on Glide 3.2.0.');
+
+    const stalePath = path.join(dir, 'docs/guide.md');
+    mkdirSync(path.dirname(stalePath), { recursive: true });
+    writeFileSync(stalePath, '> Doc version: Glide 3.1.0 · Checked 2026-12-06\n', 'utf8');
+    execFileSync('git', ['add', '--', 'docs/guide.md'], { cwd: dir, env: cleanEnv, windowsHide: true });
+
+    const reportOnly = spawnSync(process.execPath, [tempScript], {
+      cwd: dir,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: pollutedEnv,
+    });
+    expect(reportOnly.status).toBe(0);
+    expect(reportOnly.stdout).toContain('docs/guide.md: Glide 3.1.0');
+
+    const strict = spawnSync(process.execPath, [tempScript, '--strict'], {
+      cwd: dir,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: pollutedEnv,
+    });
+    expect(strict.status).toBe(1);
+    expect(strict.stdout).toContain('docs/guide.md: Glide 3.1.0');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

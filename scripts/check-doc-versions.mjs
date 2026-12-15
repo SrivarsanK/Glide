@@ -100,7 +100,9 @@ export function main(
   } else {
     console.log(`Docs to re-check against Glide ${version}, then update their Doc version line (CONTRIBUTING.md):`);
     for (const { file, stamp, error } of report) {
-      const detail = error ? `could not read (${error})` : stamp ? `Glide ${stamp}` : 'no Doc version line';
+      let detail = 'no Doc version line';
+      if (error) detail = `could not read (${error})`;
+      else if (stamp) detail = `Glide ${stamp}`;
       console.log(`  ${file}: ${detail}`);
     }
   }
