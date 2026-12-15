@@ -103,6 +103,8 @@ function oklabToRgb(rawL: number, A: number, B: number): [number, number, number
   const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
   const s = (L - 0.0894841775 * A - 1.2914855480 * B) ** 3;
   if (!Number.isFinite(l) || !Number.isFinite(m) || !Number.isFinite(s)) return null;
+  if (L === 0) return [0, 0, 0];
+  if (L === 1) return [255, 255, 255];
   return [
     linearToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
     linearToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
