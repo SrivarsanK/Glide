@@ -327,7 +327,8 @@ describe('Color parsing', () => {
     expect(parseColor('oklab(0.5 0.1 0/50%)')?.a).toBe(0.5);
     expect(parseColor('oklab(0.5 0.1 0 / 120%)')?.a).toBe(1);
     expect(parseColor('oklab(0.5 0.1 0 / -10%)')?.a).toBe(0);
-    expect(parseColor('oklab(none 0.1 -0.1 / none)')?.a).toBe(1);
+    expect(parseColor('oklab(none 0.1 -0.1 / none)')?.a).toBe(0);
+    expect(parseColor('oklch(0.6 -0.15 180)')).toEqual(parseColor('oklch(0.6 0 180)'));
 
     const theme = defaultTailwindTheme();
     theme.colors.set('pinkish', 'oklab(100% 0.1 0)');
@@ -335,6 +336,8 @@ describe('Color parsing', () => {
     expect(colorToken('oklab(120% 0.1 0)', theme)).toBe('pinkish');
 
     for (const bad of [
+      'constructor',
+      '__proto__',
       'oklab(0.5 0.1px 0)',
       'oklab(0.5, 0.1, 0)',
       'oklab(0.5 0.1 0 / foo)',
@@ -343,6 +346,7 @@ describe('Color parsing', () => {
       'oklab(0.5 0.1 0 0.5)',
       'oklab(0.5 0.1 0);--evil:rgb(1)',
       'oklab(1e400 0 0)',
+      'oklab(0.5 1e200 0)',
     ]) {
       expect(parseColor(bad)).toBeNull();
     }
