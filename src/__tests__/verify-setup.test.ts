@@ -79,6 +79,10 @@ describe('verify-setup.mjs', () => {
       expect(isGlideRegistryIgnored('glide-components.json\n!glide-components.json\n')).toBe(false);
       expect(isGlideRegistryIgnored('*.json\n!glide-components.json\n')).toBe(false);
       expect(isGlideRegistryIgnored('glide-components.json\\ \n')).toBe(false);
+      expect(isGlideRegistryIgnored('glide-components\\.json\n')).toBe(true);
+      expect(isGlideRegistryIgnored('glide-components.json\n!glide-components\\.json\n')).toBe(false);
+      expect(isGlideRegistryIgnored('glide-[c]omponents.json\n')).toBe(true);
+      expect(isGlideRegistryIgnored('glide-[a-z]omponents.json\n!glide-[!x]omponents.json\n')).toBe(false);
       expect(isGlideRegistryIgnored('*'.repeat(200) + 'x\n')).toBe(false);
       expect(isGlideRegistryIgnored('!glide-components.json\nglide-components.json\n')).toBe(true);
     });
@@ -136,12 +140,15 @@ describe('verify-setup.mjs', () => {
     expect(ctsRes.stdout).toContain('glideSourceStamping plugin configured in vite.config.cts');
   });
 
-  it('prints Astro-specific vite.plugins hint when astro.config.ts is missing glideSourceStamping', () => {
+  it('prints Astro-specific vite.plugins hint when astro.config.ts only mentions glideSourceStamping in comments or imports', () => {
     fs.writeFileSync(
       path.join(tempDir, 'package.json'),
       JSON.stringify({ dependencies: { astro: '^5.0.0' } }),
     );
-    fs.writeFileSync(path.join(tempDir, 'astro.config.ts'), 'export default {};\n');
+    fs.writeFileSync(
+      path.join(tempDir, 'astro.config.ts'),
+      "// TODO: register glideSourceStamping()\nimport { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst note = 'glideSourceStamping()';\nexport default {};\n",
+    );
 
     const res = runVerifier(tempDir);
     expect(res.status).toBe(0);
@@ -151,6 +158,8 @@ describe('verify-setup.mjs', () => {
     expect(res.stdout).toContain('To configure, add to your astro.config.ts:');
     expect(res.stdout).toContain('vite: { plugins: [glideSourceStamping()] }');
     expect(res.stdout).not.toContain('vite.config.ts');
+    expect(res.stdout).toContain('add glide-components.json to .gitignore');
+    expect(fs.existsSync(path.join(tempDir, '.gitignore'))).toBe(false);
   });
 
   it('detects configured astro.config.mts without emitting a setup hint', () => {
