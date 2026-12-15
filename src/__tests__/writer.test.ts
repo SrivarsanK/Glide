@@ -403,7 +403,7 @@ describe('AST Write-back Engine', () => {
     expect(updateClassString('font-(--w) font-(family-name:--font-sans)', 'fontWeight', '', undefined, undefined, v4))
       .toBe('font-(family-name:--font-sans)');
 
-    // A loaded font family named after a weight token is preserved and avoided when emitting weights.
+    // A loaded font family named after a weight token is preserved in v4, refused as dual-purpose in v3, and avoided when emitting weights.
     const colliding = { ...defaultTailwindTheme(), version: 4 as const, fontFamilies: new Map([...defaultTailwindTheme().fontFamilies, ['bold', 'CustomBold']]) };
     expect(updateClassString('font-bold font-light', 'fontWeight', 500, undefined, undefined, colliding))
       .toBe('font-bold font-medium');
@@ -411,18 +411,17 @@ describe('AST Write-back Engine', () => {
       .toBe('font-[700]');
     expect(updateClassString('font-light', 'fontWeight', 'bold', undefined, undefined, colliding))
       .toBe('font-[700]');
+    const collidingV3 = { ...colliding, version: 3 as const };
+    expect(() => updateClassString('!font-bold font-light', 'fontWeight', 500, undefined, undefined, collidingV3))
+      .toThrow('UNSUPPORTED_OPERATION');
+    expect(updateClassString('font-light', 'fontWeight', 700, undefined, undefined, collidingV3))
+      .toBe('font-[700]');
   });
 
-  test('preserves units for relative typography edits and refuses unresolvable baselines', () => {
-    expect(updateClassString('leading-[22px]', 'lineHeight', '+=2px')).toBe('leading-[24px]');
-    expect(updateClassString('leading-[1.4]', 'lineHeight', '+=0.2')).toBe('leading-[1.6]');
-    expect(updateClassString('tracking-[0.02em]', 'letterSpacing', '+=0.01em')).toBe('tracking-[0.03em]');
-    expect(updateClassString('-tracking-[0.02em]', 'letterSpacing', '+=0.01em')).toBe('tracking-[-0.01em]');
-
+  test('refuses relative typography edits instead of silently dropping units', () => {
+    expect(() => updateClassString('leading-[22px]', 'lineHeight', '+=2px')).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('leading-[1.4]', 'lineHeight', '+=0.2')).toThrow('UNSUPPORTED_OPERATION');
     expect(() => updateClassString('tracking-[0.02em]', 'letterSpacing', '+=1px')).toThrow('UNSUPPORTED_OPERATION');
-    expect(() => updateClassString('leading-tight', 'lineHeight', '+=2px')).toThrow('UNSUPPORTED_OPERATION');
-    expect(() => updateClassString('p-4', 'lineHeight', '+=2px')).toThrow('UNSUPPORTED_OPERATION');
-    expect(() => updateClassString('leading-[1px]', 'lineHeight', '-=2px')).toThrow('UNSUPPORTED_OPERATION');
     expect(() => updateClassString('font-light', 'fontWeight', '+=100')).toThrow('UNSUPPORTED_OPERATION');
   });
 
@@ -458,6 +457,17 @@ export function Card({ v }: { v: string }) {
 `;
     expect(() => transformJSXBatch(cvaSource, [
       { line: 5, column: 10, change: { type: 'class', property: 'fontWeight', value: 500, variant: { group: 'size', option: 'lg' } } },
+    ])).toThrow('UNSUPPORTED_OPERATION');
+
+    const importantBaseCva = `const card = cva('leading-[30px]!', {
+  variants: { size: { lg: 'leading-[22px]' } },
+});
+export function Card() {
+  return <div className={card({ size: 'lg' })}>Card</div>;
+}
+`;
+    expect(() => transformJSXBatch(importantBaseCva, [
+      { line: 5, column: 10, change: { type: 'class', property: 'lineHeight', value: '24px', variant: { group: 'size', option: 'lg' } } },
     ])).toThrow('UNSUPPORTED_OPERATION');
   });
 
