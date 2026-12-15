@@ -186,3 +186,20 @@ test('surfaces all 8 Figma frame resolution categories directly in topbar viewpo
     expect(html).toContain(presetFragment);
   }
 });
+
+test('computed line-height is written by populatePropsFromComputed through formatComputedLineHeight', () => {
+  const html = getEditorHTML();
+  expect(html).toContain("setVal('prop-line-height', formatComputedLineHeight(styles.lineHeight))");
+  expect(html).not.toContain("parseFloat(styles.lineHeight)");
+});
+
+test('formatComputedLineHeight returns Auto, px, rem, and unitless values', async () => {
+  const { formatComputedLineHeight } = await import('../../packages/overlay/src/line-height.js');
+  expect(formatComputedLineHeight('normal')).toBe('');
+  expect(formatComputedLineHeight('')).toBe('');
+  expect(formatComputedLineHeight('24px')).toBe('24px');
+  expect(formatComputedLineHeight('24.5px')).toBe('24.5px');
+  expect(formatComputedLineHeight('24.0px')).toBe('24px');
+  expect(formatComputedLineHeight('1.5rem')).toBe('1.5rem');
+  expect(formatComputedLineHeight('1.4')).toBe('1.4');
+});
