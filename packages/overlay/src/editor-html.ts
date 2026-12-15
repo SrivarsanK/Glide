@@ -4,7 +4,7 @@ import { createComments } from './comments.js';
 import { createMutationTransport } from './mutation-transport.js';
 import { createSourceProps } from './source-props.js';
 import { createMutationScope } from './mutation-scope.js';
-import { formatComputedLineHeight } from './line-height.js';
+import { parsePixels, formatComputedLineHeight, formatCssLength } from './css-length.js';
 import { createInteractions } from './interactions.js';
 import { createSelectionFeedback } from './selection-feedback.js';
 import { createWorkspaceCanvas } from './workspace-canvas.js';
@@ -9025,11 +9025,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (sidebarTitle) sidebarTitle.textContent = friendlyName;
           }
 
-          function parsePixels(val) {
-            if (!val) return '';
-            return parseInt(val, 10) || 0;
-          }
-
           function populatePropsFromComputed(styles, rect, textContent) {
             showPropsPanel(styles.tagName);
             const activeEl = document.activeElement;
@@ -9608,17 +9603,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           const tdStrike = document.getElementById('td-strike');
           if (tdStrike) tdStrike.addEventListener('click', (e) => { e.currentTarget.classList.toggle('active'); });
 
+          ${parsePixels.toString()}
           ${formatComputedLineHeight.toString()}
-
-          /** Append px only for bare numeric input; preserve explicit CSS units and unitless line-height. */
-          function formatCssLength(raw, allowUnitless) {
-            const trimmed = String(raw == null ? '' : raw).trim();
-            if (!trimmed) return '';
-            if (/^-?\\d*\\.?\\d+$/.test(trimmed)) {
-              return allowUnitless ? trimmed : trimmed + 'px';
-            }
-            return trimmed;
-          }
+          ${formatCssLength.toString()}
 
           // Numeric inputs — typography/spacing via class, layout (w/h) via style
           const numericClassMap = {

@@ -2,7 +2,7 @@ import vm from 'node:vm';
 import { parse } from '@babel/parser';
 import { describe, expect, test, vi, beforeEach } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
-import { formatComputedLineHeight } from '../../packages/overlay/src/line-height.js';
+import { formatComputedLineHeight } from '../../packages/overlay/src/css-length.js';
 import { createWorkspaceCanvas } from '../../packages/overlay/src/workspace-canvas.js';
 import postcss from 'postcss';
 
