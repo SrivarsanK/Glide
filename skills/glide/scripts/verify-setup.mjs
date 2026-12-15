@@ -26,16 +26,75 @@ export function isSupportedNodeVersion(version) {
   return !match[4];
 }
 
+function parseGlobTokens(pattern) {
+  const tokens = [];
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '*') {
+      if (tokens[tokens.length - 1]?.kind !== 'star') tokens.push({ kind: 'star' });
+    } else if (ch === '?') {
+      tokens.push({ kind: 'any' });
+    } else if (ch === '\\') {
+      tokens.push({ kind: 'lit', ch: i + 1 < pattern.length ? pattern[++i] : '\\' });
+    } else if (ch === '[') {
+      let j = i + 1;
+      let negate = false;
+      if (j < pattern.length && (pattern[j] === '!' || pattern[j] === '^')) {
+        negate = true;
+        j++;
+      }
+      const ranges = [];
+      const start = j;
+      let closed = false;
+      while (j < pattern.length) {
+        if (pattern[j] === ']' && j > start) {
+          closed = true;
+          break;
+        }
+        const lo = pattern[j] === '\\' && j + 1 < pattern.length ? pattern[++j] : pattern[j];
+        if (j + 2 < pattern.length && pattern[j + 1] === '-' && pattern[j + 2] !== ']') {
+          j += 2;
+          const hi = pattern[j] === '\\' && j + 1 < pattern.length ? pattern[++j] : pattern[j];
+          ranges.push([lo, hi]);
+        } else {
+          ranges.push([lo, lo]);
+        }
+        j++;
+      }
+      if (closed) {
+        tokens.push({ kind: 'class', negate, ranges });
+        i = j;
+      } else {
+        tokens.push({ kind: 'lit', ch: '[' });
+      }
+    } else {
+      tokens.push({ kind: 'lit', ch });
+    }
+  }
+  return tokens;
+}
+
+function tokenMatchesChar(tok, ch) {
+  if (tok.kind === 'any') return true;
+  if (tok.kind === 'lit') return tok.ch === ch;
+  if (tok.kind === 'class') {
+    const inRange = tok.ranges.some(([lo, hi]) => ch >= lo && ch <= hi);
+    return tok.negate ? !inRange : inRange;
+  }
+  return false;
+}
+
 function globMatch(pattern, text) {
+  const tokens = parseGlobTokens(pattern);
   let p = 0;
   let t = 0;
   let star = -1;
   let match = 0;
   while (t < text.length) {
-    if (p < pattern.length && (pattern[p] === '?' || pattern[p] === text[t])) {
+    if (p < tokens.length && tokens[p].kind !== 'star' && tokenMatchesChar(tokens[p], text[t])) {
       p++;
       t++;
-    } else if (p < pattern.length && pattern[p] === '*') {
+    } else if (p < tokens.length && tokens[p].kind === 'star') {
       star = p++;
       match = t;
     } else if (star !== -1) {
@@ -45,8 +104,47 @@ function globMatch(pattern, text) {
       return false;
     }
   }
-  while (p < pattern.length && pattern[p] === '*') p++;
-  return p === pattern.length;
+  while (p < tokens.length && tokens[p].kind === 'star') p++;
+  return p === tokens.length;
+}
+
+function stripJsCommentsAndStrings(source) {
+  let out = '';
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      out += ' ';
+      i++;
+      while (i < source.length) {
+        if (source[i] === '\\' && i + 1 < source.length) {
+          i += 2;
+        } else if (source[i] === quote) {
+          i++;
+          break;
+        } else {
+          i++;
+        }
+      }
+    } else if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n') i++;
+    } else if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      i += 2;
+      out += ' ';
+    } else {
+      out += source[i++];
+    }
+  }
+  return out;
+}
+
+function hasGlidePluginRegistration(configContent) {
+  return /\bglideSourceStamping\s*\(/.test(stripJsCommentsAndStrings(String(configContent ?? '')));
 }
 
 function stripTrailingUnescapedSpaces(rawLine) {
@@ -125,7 +223,7 @@ export function verifySetup({ cwd = process.cwd(), nodeVersion = process.version
     let pluginFound = false;
     for (const cand of foundConfigs) {
       const content = fs.readFileSync(path.join(cwd, cand), 'utf-8');
-      if (content.includes('glideSourceStamping')) {
+      if (hasGlidePluginRegistration(content)) {
         io.log(`✅ glideSourceStamping plugin configured in ${cand}`);
         pluginFound = true;
       } else {
@@ -146,13 +244,11 @@ export function verifySetup({ cwd = process.cwd(), nodeVersion = process.version
   }
 
   const gitignorePath = path.join(cwd, '.gitignore');
-  if (fs.existsSync(gitignorePath)) {
-    const gitignore = fs.readFileSync(gitignorePath, 'utf-8');
-    if (isGlideRegistryIgnored(gitignore)) {
-      io.log('✅ glide-components.json is ignored in .gitignore');
-    } else {
-      io.log('💡 Tip: add glide-components.json to .gitignore to avoid committing generated component metadata.');
-    }
+  const gitignore = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, 'utf-8') : '';
+  if (isGlideRegistryIgnored(gitignore)) {
+    io.log('✅ glide-components.json is ignored in .gitignore');
+  } else {
+    io.log('💡 Tip: add glide-components.json to .gitignore to avoid committing generated component metadata.');
   }
 
   const skillFolders = ['.agents', '.claude'].filter(dir => fs.existsSync(path.join(cwd, dir, 'skills', 'glide', 'SKILL.md')));
