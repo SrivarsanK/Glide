@@ -860,43 +860,6 @@ interface ClassEditPlan {
 
 const ANIMATION_WRAPPER_VARIANTS = new Set(['motion-safe', 'supports-[animation-timeline:view()]']);
 
-function resolveRelativeTypography(inScopeClasses: string[], property: string, valStr: string, theme: TailwindTheme): string {
-  if (property === 'fontWeight') {
-    throw new Error('UNSUPPORTED_OPERATION: Relative fontWeight edits are not supported in Tailwind.');
-  }
-  const deltaMatch = /^([+-])=(\d+(?:\.\d+)?|\.\d+)([a-z%]*)$/i.exec(valStr);
-  if (!deltaMatch) {
-    throw new Error(`UNSUPPORTED_OPERATION: Cannot apply relative ${property} edit "${valStr}".`);
-  }
-  const delta = (deltaMatch[1] === '-' ? -1 : 1) * Number(deltaMatch[2]);
-  const deltaUnit = deltaMatch[3].toLowerCase();
-  const matched = inScopeClasses.filter(c => matchesProperty(c, property, theme));
-  const tier = matched.some(isImportantClass) ? matched.filter(isImportantClass) : matched;
-  if (tier.length === 0) {
-    throw new Error(`UNSUPPORTED_OPERATION: Cannot resolve baseline for relative ${property} edit.`);
-  }
-  const prefix = property === 'lineHeight' ? 'leading' : 'tracking';
-  const parsed = tier.map(c => {
-    const bare = splitClassVariants(c).pop()!.replace(/^!|!$/g, '');
-    const m = new RegExp(`^(-?)${prefix}-\\[(-?(?:\\d+(?:\\.\\d+)?|\\.\\d+))([a-z%]*)\\]$`, 'i').exec(bare);
-    if (!m) return null;
-    const raw = Number(m[2]);
-    return { value: m[1] === '-' && !m[2].startsWith('-') ? -raw : raw, unit: m[3].toLowerCase() };
-  });
-  const base = parsed[parsed.length - 1];
-  if (!base || parsed.some(p => !p || p.value !== base.value || p.unit !== base.unit)) {
-    throw new Error(`UNSUPPORTED_OPERATION: Cannot resolve baseline for relative ${property} edit.`);
-  }
-  if (base.unit !== deltaUnit && !(property === 'letterSpacing' && base.value === 0 && base.unit === '')) {
-    throw new Error(`UNSUPPORTED_OPERATION: Relative ${property} unit "${deltaUnit || 'unitless'}" does not match baseline "${base.unit || 'unitless'}".`);
-  }
-  const next = Number((base.value + delta).toFixed(4));
-  if (property === 'lineHeight' && next < 0) {
-    throw new Error('UNSUPPORTED_OPERATION: Relative lineHeight edit cannot produce a negative value.');
-  }
-  return `${next}${deltaUnit}`;
-}
-
 function planClassEdit(classes: string[], property: string, value: any, breakpoint?: string, pseudoState?: string,
   theme: TailwindTheme = DEFAULT_THEME, preferred?: string): ClassEditPlan | null {
   const variants = mutationVariants({ breakpoint, pseudoState }, [...theme.breakpoints.keys()]);
@@ -913,14 +876,22 @@ function planClassEdit(classes: string[], property: string, value: any, breakpoi
   const inScopeClasses = classes.filter(inScope);
   if (valStr.startsWith('+=') || valStr.startsWith('-=')) {
     if (property === 'fontWeight' || property === 'lineHeight' || property === 'letterSpacing') {
-      finalValue = resolveRelativeTypography(inScopeClasses, property, valStr, theme);
-    } else {
-      const isNegative = valStr.startsWith('-=');
-      const change = Number(valStr.slice(2).replace('px', ''));
-      if (!isNaN(change)) {
-        const current = getExistingValue(inScopeClasses.join(' '), property, theme);
-        finalValue = isNegative ? (current - change) : (current + change);
-      }
+      throw new Error(`UNSUPPORTED_OPERATION: Relative ${property} edits are not supported in Tailwind.`);
+    }
+    const isNegative = valStr.startsWith('-=');
+    const change = Number(valStr.slice(2).replace('px', ''));
+    if (!isNaN(change)) {
+      const current = getExistingValue(inScopeClasses.join(' '), property, theme);
+      finalValue = isNegative ? (current - change) : (current + change);
+    }
+  }
+  if (property === 'fontWeight' && theme.version === 3) {
+    const dual = inScopeClasses.find(c => {
+      const bareName = splitClassVariants(c).pop()!.replace(/^!|!$/g, '');
+      return bareName.startsWith('font-') && FONT_WEIGHT_TOKENS.includes(bareName.slice(5)) && theme.fontFamilies.has(bareName.slice(5));
+    });
+    if (dual) {
+      throw new Error(`UNSUPPORTED_OPERATION: \`${dual}\` sets both font-family and font-weight in Tailwind v3. Edit it in source.`);
     }
   }
 
@@ -1091,8 +1062,8 @@ function mutateVariant(pieces: ClassPiece[], property: string, value: any, break
       if (token.prefix !== undefined && plan.overlapsPartial(token.prefix)) {
         throw new Error(`UNSUPPORTED_OPERATION: The ${label} depends on a class built at runtime (\`${token.prefix}…\`).`);
       }
-      // The variant follows the cva base, so only other variants, conditions and the element's own classes can win.
-      if (!isOwn && !token.partial && (piece.condition || !piece.shared) && plan.overlaps(token.name)) {
+      // The variant follows the cva base, so only other variants, conditions, important base rules, and the element's own classes can win.
+      if (!isOwn && !token.partial && (piece.condition || !piece.shared || isImportantClass(token.name)) && plan.overlaps(token.name)) {
         throw new Error(`UNSUPPORTED_OPERATION: The ${label} is also set ${piece.condition ?? `by \`${token.name}\` on this element`}. Edit that case in source.`);
       }
     }
