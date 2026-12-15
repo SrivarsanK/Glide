@@ -3,6 +3,7 @@ import { findJSXElementAt, jsxElementRange, transformJSXBatch, updateClassName, 
 import { forwardsClassName } from '../../packages/ast-writer/src/edit-scope.js';
 import { inspectJSXProps } from '../../packages/ast-writer/src/props.js';
 import { buildComponentTree } from '../../packages/core/src/tree.js';
+import { defaultTailwindTheme } from '../../packages/core/src/tailwind-tokens.js';
 
 describe('AST Write-back Engine', () => {
   test('should find a JSX opening element by coordinates', () => {
@@ -343,6 +344,131 @@ describe('AST Write-back Engine', () => {
     expect(updateClassString('m-4 my-2', 'marginInline', 8)).toBe('my-2 mx-2');
     expect(updateClassString('!gap-4 !gap-y-2', 'columnGap', 8)).toBe('!gap-y-2 gap-x-2');
     expect(updateClassString('gap-4 gap-y-2', 'columnGap', 8)).toBe('gap-y-2 gap-x-2');
+  });
+
+  test('rewrites font weights while preserving font families', () => {
+    expect(updateClassString('font-sans font-mono font-display font-[family-name:Inter] font-light', 'fontWeight', 700))
+      .toBe('font-sans font-mono font-display font-[family-name:Inter] font-bold');
+    expect(updateClassString('font-[550] font-serif', 'fontWeight', 575)).toBe('font-serif font-[575]');
+  });
+
+  test('rewrites line height while preserving font-size slash modifiers', () => {
+    expect(updateClassString('text-lg/7 leading-tight', 'lineHeight', 1.4)).toBe('text-lg/7 leading-[1.4]');
+    expect(updateClassString('leading-[1.4]', 'lineHeight', '22px')).toBe('leading-[22px]');
+  });
+
+  test('rewrites negative tracking and adds px to unitless letter spacing', () => {
+    expect(updateClassString('-tracking-[0.02em]', 'letterSpacing', '-0.04em')).toBe('tracking-[-0.04em]');
+    expect(updateClassString('tracking-[-0.04em]', 'letterSpacing', -1)).toBe('tracking-[-1px]');
+  });
+
+  test.each([
+    ['fontWeight', 'font-light', 'font-medium', 700, 'font-bold'],
+    ['lineHeight', 'leading-6', 'leading-relaxed', 1.5, 'leading-[1.5]'],
+    ['letterSpacing', 'tracking-tighter', 'tracking-wide', '0.02em', 'tracking-[0.02em]'],
+  ])('scopes and unsets %s in Tailwind classes and JSX cn()', (property, base, previous, value, replacement) => {
+    const classes = `${base} md:${previous} hover:${previous}`;
+    expect(updateClassString(classes, property, value, 'md')).toBe(`${base} hover:${previous} md:${replacement}`);
+    expect(updateClassString(classes, property, '', undefined, 'hover')).toBe(`${base} md:${previous}`);
+
+    const source = `export function Card({ active }: { active: boolean }) {
+  return <div className={cn('${previous}', active && 'font-mono')}>Card</div>;
+}
+`;
+    const operation = { line: 2, column: 10, change: { type: 'class' as const, property, value } };
+    expect(transformJSXBatch(source, [operation]).code).toContain(`cn('${replacement}', active && 'font-mono')`);
+  });
+
+  test('maps fontWeight keywords, matches hinted weight utilities, and rejects unsupported values', () => {
+    expect(updateClassString('font-light', 'fontWeight', 'normal')).toBe('font-normal');
+    expect(updateClassString('font-light', 'fontWeight', 'bold')).toBe('font-bold');
+    expect(updateClassString('font-[number:var(--w)] font-[var(--font-sans)]', 'fontWeight', 600))
+      .toBe('font-[var(--font-sans)] font-semibold');
+    expect(updateClassString('font-[weight:var(--w)] font-(--font-sans)', 'fontWeight', ''))
+      .toBe('font-(--font-sans)');
+    expect(updateClassString('font-(weight:--w) font-[bold]', 'fontWeight', 500))
+      .toBe('font-[bold] font-medium');
+
+    const source = `export function Title() {\n  return <h1 className="font-normal">Hi</h1>;\n}\n`;
+    for (const invalid of ['bolder', 'lighter', '0', '-100', 'constructor', '__proto__']) {
+      expect(() => transformJSXBatch(source, [
+        { line: 2, column: 10, change: { type: 'class', property: 'fontWeight', value: invalid } },
+      ])).toThrow('UNSUPPORTED_OPERATION');
+    }
+
+    // Tailwind v4 resolves unhinted font-[var(--...)] and font-(--...) to font-weight; family-name hints stay untouched.
+    const v4 = { ...defaultTailwindTheme(), version: 4 as const };
+    expect(updateClassString('font-[var(--w)]! font-[family-name:var(--font-sans)]', 'fontWeight', 500, undefined, undefined, v4))
+      .toBe('font-[family-name:var(--font-sans)] font-medium');
+    expect(updateClassString('font-(--w) font-(family-name:--font-sans)', 'fontWeight', '', undefined, undefined, v4))
+      .toBe('font-(family-name:--font-sans)');
+
+    // A loaded font family named after a weight token is preserved in v4, refused as dual-purpose in v3, and avoided when emitting weights.
+    const colliding = { ...defaultTailwindTheme(), version: 4 as const, fontFamilies: new Map([...defaultTailwindTheme().fontFamilies, ['bold', 'CustomBold']]) };
+    expect(updateClassString('font-bold font-light', 'fontWeight', 500, undefined, undefined, colliding))
+      .toBe('font-bold font-medium');
+    expect(updateClassString('font-light', 'fontWeight', 700, undefined, undefined, colliding))
+      .toBe('font-[700]');
+    expect(updateClassString('font-light', 'fontWeight', 'bold', undefined, undefined, colliding))
+      .toBe('font-[700]');
+    const collidingV3 = { ...colliding, version: 3 as const };
+    expect(() => updateClassString('!font-bold font-light', 'fontWeight', 500, undefined, undefined, collidingV3))
+      .toThrow('UNSUPPORTED_OPERATION');
+    expect(updateClassString('font-light', 'fontWeight', 700, undefined, undefined, collidingV3))
+      .toBe('font-[700]');
+  });
+
+  test('refuses relative typography edits instead of silently dropping units', () => {
+    expect(() => updateClassString('leading-[22px]', 'lineHeight', '+=2px')).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('leading-[1.4]', 'lineHeight', '+=0.2')).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('tracking-[0.02em]', 'letterSpacing', '+=1px')).toThrow('UNSUPPORTED_OPERATION');
+    expect(() => updateClassString('font-light', 'fontWeight', '+=100')).toThrow('UNSUPPORTED_OPERATION');
+  });
+
+  test('refuses runtime-built typography classes inside cn() and selected cva variant options', () => {
+    const cases: Array<[string, string, string | number]> = [
+      ["cn('font-light', `font-${v}`)", 'fontWeight', 700],
+      ["cn('font-light', `font${v}`)", 'fontWeight', 700],
+      ["cn('leading-tight', `leading-${v}`)", 'lineHeight', 1.5],
+      ["cn('leading-tight', `leading${v}`)", 'lineHeight', 1.5],
+      ["cn('tracking-wide', `tracking-${v}`)", 'letterSpacing', '0.02em'],
+      ["cn('tracking-wide', `tracking${v}`)", 'letterSpacing', '0.02em'],
+      ["cn('tracking-wide', `-tracking-${v}`)", 'letterSpacing', '-0.02em'],
+      ["cn('tracking-wide', `-tracking${v}`)", 'letterSpacing', '-0.02em'],
+    ];
+    for (const [expr, property, value] of cases) {
+      const source = `export function Card({ v }: { v: string }) {\n  return <div className={${expr}}>Card</div>;\n}\n`;
+      expect(() => transformJSXBatch(source, [
+        { line: 2, column: 10, change: { type: 'class', property, value } },
+      ])).toThrow('UNSUPPORTED_OPERATION');
+    }
+
+    const unrelated = `export function Card({ v }: { v: string }) {\n  return <div className={cn('font-light', \`btn\${v}\`)}>Card</div>;\n}\n`;
+    expect(transformJSXBatch(unrelated, [
+      { line: 2, column: 10, change: { type: 'class', property: 'fontWeight', value: 700 } },
+    ]).code).toContain("cn('font-bold', `btn${v}`)");
+
+    const cvaSource = `const card = cva('p-4', {
+  variants: { size: { lg: \`font-light font-\${v}\` } },
+});
+export function Card({ v }: { v: string }) {
+  return <div className={card({ size: 'lg' })}>Card</div>;
+}
+`;
+    expect(() => transformJSXBatch(cvaSource, [
+      { line: 5, column: 10, change: { type: 'class', property: 'fontWeight', value: 500, variant: { group: 'size', option: 'lg' } } },
+    ])).toThrow('UNSUPPORTED_OPERATION');
+
+    const importantBaseCva = `const card = cva('leading-[30px]!', {
+  variants: { size: { lg: 'leading-[22px]' } },
+});
+export function Card() {
+  return <div className={card({ size: 'lg' })}>Card</div>;
+}
+`;
+    expect(() => transformJSXBatch(importantBaseCva, [
+      { line: 5, column: 10, change: { type: 'class', property: 'lineHeight', value: '24px', variant: { group: 'size', option: 'lg' } } },
+    ])).toThrow('UNSUPPORTED_OPERATION');
   });
 
   test('variant scopes and unsetting with columnGap, marginInline, and marginBlock', () => {
