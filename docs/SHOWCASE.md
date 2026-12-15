@@ -32,7 +32,7 @@ Inside class expressions such as `cn(...)` or `cva(...)`, Glide replaces only th
 
 ## 3. Tailwind v4 `@theme` token update
 
-Editing a color token in the **Tokens** tab updates that `@theme` declaration in CSS without touching adjacent variables or rules:
+Editing a literal color token in the **Tokens** tab updates that `@theme` declaration in CSS without touching adjacent variables or rules (when a token points to `var(--brand)`, Glide updates the underlying `--brand` declaration instead):
 
 ```diff
  @import "tailwindcss";
