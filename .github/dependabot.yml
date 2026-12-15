@@ -8,12 +8,18 @@ updates:
     cooldown:
       default-days: 7
     groups:
+      babel-7:
+        patterns:
+          - "@babel/*"
+        update-types: [minor, patch]
       npm-minor-and-patch:
+        exclude-patterns:
+          - "@babel/*"
         update-types: [minor, patch]
     ignore:
-      # recast 0.24+ raises engines.node to >=22; keep on 0.23.x while Glide supports Node 20.
-      - dependency-name: "recast"
-        versions: [">=0.24.0"]
+      # Hold Babel on 7.29.x until recast/ast-types support Babel 8 TypeScript AST and tokens (Babel 7 security support runs until 2027-06-30).
+      - dependency-name: "@babel/*"
+        versions: [">=8.0.0"]
 
   - package-ecosystem: github-actions
     directory: /
