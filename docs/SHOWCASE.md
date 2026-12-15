@@ -1,12 +1,10 @@
 # Glide Edit Showcase
 
-Real before-and-after diffs showing how Glide splices visual edits directly back into source files without reformatting unrelated code, dropping responsive variants, or touching `<script>` and `<style>` blocks.
+Real before-and-after diffs showing how Glide writes visual edits directly back into source files while preserving surrounding formatting, responsive variants, and `<script>`/`<style>` blocks.
 
----
+## 1. Surgical Tailwind class swap
 
-## 1. Surgical Tailwind Class Swap (Preserving Variants & Comments)
-
-Updating the background color and padding on a card leaves `hover:`, `md:`, and surrounding JSX comments intact:
+Updating the background color and padding on a card removes the replaced base utilities, appends the new ones, and leaves `hover:`, `md:`, and surrounding JSX comments intact:
 
 ```diff
  {/* Hero summary card */}
@@ -16,11 +14,9 @@ Updating the background color and padding on a card leaves `hover:`, `md:`, and 
  </div>
 ```
 
----
+## 2. Scoped `cn()` button edit
 
-## 2. Scoped `cn()` / `cva()` Button Edit
-
-Inside helper expressions like `cn(...)`, Glide updates only the targeted class token inside the static string argument:
+Inside class expressions such as `cn(...)` or `cva(...)`, Glide replaces only the targeted class tokens in place inside the static string argument:
 
 ```diff
  <button
@@ -34,11 +30,9 @@ Inside helper expressions like `cn(...)`, Glide updates only the targeted class 
  </button>
 ```
 
----
+## 3. Tailwind v4 `@theme` token update
 
-## 3. Tailwind v4 `@theme` Token Update
-
-Editing a design token in the **Tokens** tab updates the `@theme` declaration in CSS without disturbing adjacent variables or rules:
+Editing a color token in the **Tokens** tab updates that `@theme` declaration in CSS without touching adjacent variables or rules:
 
 ```diff
  @import "tailwindcss";
@@ -50,11 +44,9 @@ Editing a design token in the **Tokens** tab updates the `@theme` declaration in
  }
 ```
 
----
+## 4. Vue SFC template edit
 
-## 4. Vue SFC Template Edit (Script & Style Untouched)
-
-In Vue, Svelte, and Astro components, Glide edits only the selected template element while preserving `<script setup>` and `<style>` blocks byte-for-byte:
+In Vue, Svelte, and Astro components, Glide edits only the selected template element (appending updated utility classes via `updateClassString()`) and leaves `<script setup>` and `<style>` blocks untouched:
 
 ```diff
  <script setup lang="ts">
@@ -63,7 +55,7 @@ In Vue, Svelte, and Astro components, Glide edits only the selected template ele
 
  <template>
 -  <section class="flex flex-col gap-3 p-4">
-+  <section class="flex flex-col gap-6 p-4">
++  <section class="flex flex-col p-4 gap-6">
      <h3>{{ props.title }}</h3>
    </section>
  </template>
@@ -73,11 +65,9 @@ In Vue, Svelte, and Astro components, Glide edits only the selected template ele
  </style>
 ```
 
----
-
 ## Submit your edit
 
-Made a clean diff with Glide? Share it in [Discussion #77 — Show what you edited with Glide](https://github.com/SrivarsanK/Glide/discussions/77) to be featured in the community showcase on [glidesrc.com](https://www.glidesrc.com).
+Made a clean diff with Glide? Share it in [Discussion #77: Show what you edited with Glide](https://github.com/SrivarsanK/Glide/discussions/77) to be featured in the community showcase on [glidesrc.com](https://www.glidesrc.com).
 
 Include:
 - [ ] **Stack:** framework and styling setup (e.g. Next.js 15 + Tailwind v4, Vite + React, Vue 3, Svelte 5, or Astro)
