@@ -28,6 +28,8 @@
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
+> Doc version: Glide 3.1.1 · Checked 2026-12-15 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+
 Glide is an npm workspace that publishes one package, `@srivarsank/glide`. The packages under `packages/` are private modules that the build bundles into it.
 
 ## Set up a checkout
