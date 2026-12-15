@@ -179,9 +179,14 @@ const OTHER_PREFIXES: Record<string, string> = {
   opacity: 'opacity-', borderRadius: 'rounded-', borderTopLeftRadius: 'rounded-tl-', borderTopRightRadius: 'rounded-tr-',
   borderBottomRightRadius: 'rounded-br-', borderBottomLeftRadius: 'rounded-bl-', borderWidth: 'border-',
 };
+const TYPOGRAPHY_PREFIXES: Record<string, string> = {
+  fontSize: 'text-', fontWeight: 'font-', lineHeight: 'leading-', letterSpacing: 'tracking-',
+};
 const SHADOW_SIZES = new Set(['shadow', 'shadow-none', 'shadow-inner', 'shadow-2xs', 'shadow-xs', 'shadow-sm', 'shadow-md', 'shadow-lg', 'shadow-xl', 'shadow-2xl']);
 const INSET_SHADOW_SIZES = new Set(['inset-shadow-none', 'inset-shadow-2xs', 'inset-shadow-xs', 'inset-shadow-sm']);
 const FONT_WEIGHT_TOKENS = ['thin', 'extralight', 'light', 'normal', 'medium', 'semibold', 'bold', 'extrabold', 'black'];
+const FONT_WEIGHT_KEYWORDS: Record<string, string> = { normal: 'font-normal', bold: 'font-bold' };
+const FONT_WEIGHT_ARBITRARY = /^font-(?:\[\d*\.?\d+\]|\[(?:number|weight):[^\]]+\]|\((?:number|weight):--[^)]+\))$/;
 const ROTATE_STEPS = new Set([0, 1, 2, 3, 6, 12, 45, 90, 180]);
 // v4 inserted an `xs` step and shifted the old names up. Bare `blur` is the v3 8px step only.
 const BLUR_V3: Record<number, string> = { 0: 'none', 4: 'sm', 8: '', 12: 'md', 16: 'lg', 24: 'xl', 40: '2xl', 64: '3xl' };
@@ -275,8 +280,7 @@ function matchesProperty(c: string, property: string, theme: TailwindTheme = DEF
     case 'fontSize':
       return name.startsWith('text-') && isFontSizeValue(name.slice(5), theme) && !isColorValue(name.slice(5), theme);
     case 'fontWeight':
-      return name.startsWith('font-') && (FONT_WEIGHT_TOKENS.includes(name.slice(5))
-        || /^font-\[(?:\d*\.?\d+|normal|bold|bolder|lighter)\]$/.test(name));
+      return name.startsWith('font-') && (FONT_WEIGHT_TOKENS.includes(name.slice(5)) || FONT_WEIGHT_ARBITRARY.test(name));
     case 'lineHeight': return name.startsWith('leading-');
     case 'letterSpacing': return unsigned.startsWith('tracking-');
     case 'textAlign':
@@ -359,8 +363,13 @@ function getNewClass(property: string, value: any, theme: TailwindTheme = DEFAUL
     case 'alignItems':
       return `items-${ALIGN_ITEMS[clean] ?? clean}`;
     case 'fontWeight': {
-      const token = FONT_WEIGHT_TOKENS[Number(clean) / 100 - 1];
-      return token ? `font-${token}` : `font-[${arbitraryValue}]`;
+      const keyword = FONT_WEIGHT_KEYWORDS[clean.toLowerCase()];
+      if (keyword) return keyword;
+      if (!/^\d*\.?\d+$/.test(clean)) return '';
+      const weight = Number(clean);
+      if (!(weight > 0 && Number.isFinite(weight))) return '';
+      const token = FONT_WEIGHT_TOKENS[weight / 100 - 1];
+      return token ? `font-${token}` : `font-[${clean}]`;
     }
     case 'lineHeight':
       return `leading-[${arbitraryValue}]`;
@@ -900,7 +909,7 @@ function planClassEdit(classes: string[], property: string, value: any, breakpoi
 
   const related = overlappingProperties(property);
   const relatedPrefixes = related.flatMap(p => SPACING_PREFIXES[p] || COLOR_PREFIXES[p] || OTHER_PREFIXES[p]
-    || (p === 'fontSize' ? 'text-' : []));
+    || TYPOGRAPHY_PREFIXES[p] || []);
   const alsoSets = (c: string) => !!ALSO_SETS[property]?.test(bare(c).replace(/^-/, ''));
   const inScopeClasses = classes.filter(inScope);
   return {
