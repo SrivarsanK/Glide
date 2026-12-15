@@ -378,6 +378,39 @@ describe('AST Write-back Engine', () => {
     expect(transformJSXBatch(source, [operation]).code).toContain(`cn('${replacement}', active && 'font-mono')`);
   });
 
+  test('maps fontWeight keywords, matches hinted weight utilities, and rejects unsupported values', () => {
+    expect(updateClassString('font-light', 'fontWeight', 'normal')).toBe('font-normal');
+    expect(updateClassString('font-light', 'fontWeight', 'bold')).toBe('font-bold');
+    expect(updateClassString('font-[number:var(--w)] font-[var(--font-sans)]', 'fontWeight', 600))
+      .toBe('font-[var(--font-sans)] font-semibold');
+    expect(updateClassString('font-[weight:var(--w)] font-(--font-sans)', 'fontWeight', ''))
+      .toBe('font-(--font-sans)');
+    expect(updateClassString('font-(weight:--w) font-[bold]', 'fontWeight', 500))
+      .toBe('font-[bold] font-medium');
+
+    const source = `export function Title() {\n  return <h1 className="font-normal">Hi</h1>;\n}\n`;
+    for (const invalid of ['bolder', 'lighter', '0', '-100']) {
+      expect(() => transformJSXBatch(source, [
+        { line: 2, column: 10, change: { type: 'class', property: 'fontWeight', value: invalid } },
+      ])).toThrow('UNSUPPORTED_OPERATION');
+    }
+  });
+
+  test('refuses runtime-built typography classes inside cn()', () => {
+    const cases: Array<[string, string, string | number]> = [
+      ["cn('font-light', `font-${v}`)", 'fontWeight', 700],
+      ["cn('leading-tight', `leading-${v}`)", 'lineHeight', 1.5],
+      ["cn('tracking-wide', `tracking-${v}`)", 'letterSpacing', '0.02em'],
+      ["cn('tracking-wide', `-tracking-${v}`)", 'letterSpacing', '-0.02em'],
+    ];
+    for (const [expr, property, value] of cases) {
+      const source = `export function Card({ v }: { v: string }) {\n  return <div className={${expr}}>Card</div>;\n}\n`;
+      expect(() => transformJSXBatch(source, [
+        { line: 2, column: 10, change: { type: 'class', property, value } },
+      ])).toThrow('UNSUPPORTED_OPERATION');
+    }
+  });
+
   test('variant scopes and unsetting with columnGap, marginInline, and marginBlock', () => {
     expect(updateClassString('md:gap-4', 'columnGap', 16, 'md')).toBe('md:gap-y-4 md:gap-x-4');
     expect(updateClassString('md:m-4', 'marginInline', 16, 'md')).toBe('md:my-4 md:mx-4');
