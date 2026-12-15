@@ -1,7 +1,7 @@
 // Lists docs whose "Doc version" line is behind package.json, and maintained docs that have no line.
 // Reports only; `--strict` makes it exit 1 when anything is listed.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -109,6 +109,15 @@ export function main(
   return report.length > 0 && argv.includes('--strict') ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+function isCliEntrypoint(entry = process.argv[1]) {
+  if (!entry) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(entry)).href;
+  } catch {
+    return import.meta.url === pathToFileURL(path.resolve(entry)).href;
+  }
+}
+
+if (isCliEntrypoint()) {
   process.exitCode = main();
 }

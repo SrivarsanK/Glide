@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -109,7 +109,7 @@ test('lists tracked markdown files with non-ASCII names unquoted and isolates ma
 test('CLI entrypoint passes matching stamps, reports stale docs cleanly, and exits 1 with --strict despite inherited GIT_DIR', () => {
   const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
   const realScript = path.join(repoRoot, 'scripts/check-doc-versions.mjs');
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'glide-doc-cli-'));
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'glide-doc-cli-')));
   try {
     const cleanEnv = sanitizedGitEnv();
     execFileSync('git', ['init', '-q'], { cwd: dir, env: cleanEnv, windowsHide: true });
