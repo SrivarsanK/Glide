@@ -51,9 +51,12 @@ describe('verify-setup.mjs', () => {
       expect(isSupportedNodeVersion('20.19.0')).toBe(false);
       expect(isSupportedNodeVersion('22.21.0')).toBe(false);
       expect(isSupportedNodeVersion('22.21.9')).toBe(false);
+      expect(isSupportedNodeVersion('22.22.0-rc.1')).toBe(false);
+      expect(isSupportedNodeVersion('22.22.0foo')).toBe(false);
       expect(isSupportedNodeVersion('22.22.0')).toBe(true);
       expect(isSupportedNodeVersion('v22.22.0')).toBe(true);
       expect(isSupportedNodeVersion('22.22.1')).toBe(true);
+      expect(isSupportedNodeVersion('24.0.0-nightly.1')).toBe(true);
       expect(isSupportedNodeVersion('24.0.0')).toBe(true);
       expect(isSupportedNodeVersion('invalid')).toBe(false);
     });
@@ -75,6 +78,8 @@ describe('verify-setup.mjs', () => {
 
       expect(isGlideRegistryIgnored('glide-components.json\n!glide-components.json\n')).toBe(false);
       expect(isGlideRegistryIgnored('*.json\n!glide-components.json\n')).toBe(false);
+      expect(isGlideRegistryIgnored('glide-components.json\\ \n')).toBe(false);
+      expect(isGlideRegistryIgnored('*'.repeat(200) + 'x\n')).toBe(false);
       expect(isGlideRegistryIgnored('!glide-components.json\nglide-components.json\n')).toBe(true);
     });
   });
