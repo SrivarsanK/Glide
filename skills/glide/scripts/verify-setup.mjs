@@ -1,68 +1,156 @@
 #!/usr/bin/env node
-import * as fs from 'fs';
-import * as path from 'path';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const projectRoot = process.cwd();
-const pkgJsonPath = path.join(projectRoot, 'package.json');
-
-console.log(`[Glide Setup Verifier] Checking project at: ${projectRoot}`);
-
-if (!fs.existsSync(pkgJsonPath)) {
-  console.error('❌ No package.json found. Run inside a frontend project root.');
-  process.exit(1);
-}
-
-const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8'));
-const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-
-// Check Vite
-if (deps['vite']) {
-  console.log('✅ Vite detected:', deps['vite']);
-} else {
-  console.warn('⚠️ Vite not found in package.json. Glide is optimized for Vite projects.');
-}
-
-// Check Glide
-if (deps['@srivarsank/glide']) {
-  console.log('✅ @srivarsank/glide detected:', deps['@srivarsank/glide']);
-} else {
-  console.log('ℹ️ @srivarsank/glide not yet in package.json. (Can also run via npx @srivarsank/glide)');
-}
-
-// Check Vite config for plugin
-const configCandidates = [
+const MIN_NODE = [22, 22, 0];
+const REGISTRY_FILE = 'glide-components.json';
+const CONFIG_CANDIDATES = [
   'vite.config.ts',
   'vite.config.js',
   'vite.config.mjs',
+  'vite.config.mts',
+  'vite.config.cts',
   'astro.config.mjs',
+  'astro.config.ts',
+  'astro.config.mts',
 ];
 
-let pluginFound = false;
-for (const cand of configCandidates) {
-  const p = path.join(projectRoot, cand);
-  if (fs.existsSync(p)) {
-    const content = fs.readFileSync(p, 'utf-8');
-    if (content.includes('glideSourceStamping')) {
-      console.log(`✅ glideSourceStamping plugin configured in ${cand}`);
-      pluginFound = true;
-    } else {
-      console.warn(`⚠️ ${cand} found, but glideSourceStamping plugin is not yet registered.`);
+export function isSupportedNodeVersion(version) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? '').trim());
+  if (!match) return false;
+  const parsed = [Number(match[1]), Number(match[2]), Number(match[3])];
+  for (let i = 0; i < MIN_NODE.length; i++) {
+    if (parsed[i] !== MIN_NODE[i]) return parsed[i] > MIN_NODE[i];
+  }
+  return true;
+}
+
+function matchesRootFilename(pattern, filename) {
+  if (!pattern || pattern.endsWith('/')) return false;
+  let normalized = pattern.startsWith('/') ? pattern.slice(1) : pattern;
+  while (normalized.startsWith('**/')) normalized = normalized.slice(3);
+  if (!normalized || normalized.includes('/')) return false;
+  const regex = new RegExp(
+    '^' + normalized.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]') + '$',
+  );
+  return regex.test(filename);
+}
+
+export function isGlideRegistryIgnored(gitignoreContent) {
+  let ignored = false;
+  for (const rawLine of String(gitignoreContent ?? '').split(/\r?\n/)) {
+    // Git strips trailing unescaped spaces and skips blank or #-commented lines.
+    const line = rawLine.replace(/ +$/, (_spaces, offset) => (offset > 0 && rawLine[offset - 1] === '\\' ? ' ' : ''));
+    if (!line || line.trim() === '' || line.startsWith('#')) continue;
+    const negated = line.startsWith('!');
+    const pattern = negated ? line.slice(1) : line;
+    if (matchesRootFilename(pattern, REGISTRY_FILE)) {
+      ignored = !negated;
     }
   }
+  return ignored;
 }
 
-if (!pluginFound) {
-  console.log('💡 To configure, add to your vite.config.ts:');
-  console.log('   import { glideSourceStamping } from \'@srivarsank/glide/vite-plugin\';');
-  console.log('   plugins: [..., glideSourceStamping()]');
+export function verifySetup({ cwd = process.cwd(), nodeVersion = process.versions.node, io = console } = {}) {
+  const pkgJsonPath = path.join(cwd, 'package.json');
+
+  io.log(`[Glide Setup Verifier] Checking project at: ${cwd}`);
+
+  if (!fs.existsSync(pkgJsonPath)) {
+    io.error('❌ No package.json found. Run inside a frontend project root.');
+    return 1;
+  }
+
+  if (isSupportedNodeVersion(nodeVersion)) {
+    io.log(`✅ Node.js ${nodeVersion} meets >= 22.22.0`);
+  } else {
+    io.warn(`⚠️ Node.js ${nodeVersion} detected. Glide requires Node.js >= 22.22.0.`);
+  }
+
+  const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8'));
+  const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+
+  const isNext = Boolean(deps['next']);
+  const isAstro = Boolean(deps['astro']);
+
+  if (isNext) {
+    io.log('✅ Next.js detected:', deps['next']);
+    io.log('ℹ️ Next.js uses plugin-free attach mode: run npx @srivarsank/glide 3000');
+  } else if (isAstro) {
+    io.log('✅ Astro detected:', deps['astro']);
+  } else if (deps['vite']) {
+    io.log('✅ Vite detected:', deps['vite']);
+  } else {
+    io.warn('⚠️ Vite not found in package.json. Glide is optimized for Vite projects.');
+  }
+
+  if (deps['@srivarsank/glide']) {
+    io.log('✅ @srivarsank/glide detected:', deps['@srivarsank/glide']);
+  } else {
+    io.log('ℹ️ @srivarsank/glide not yet in package.json. (Can also run via npx @srivarsank/glide)');
+  }
+
+  if (!isNext) {
+    const foundConfigs = CONFIG_CANDIDATES.filter(cand => fs.existsSync(path.join(cwd, cand)));
+    let pluginFound = false;
+    for (const cand of foundConfigs) {
+      const content = fs.readFileSync(path.join(cwd, cand), 'utf-8');
+      if (content.includes('glideSourceStamping')) {
+        io.log(`✅ glideSourceStamping plugin configured in ${cand}`);
+        pluginFound = true;
+      } else {
+        io.warn(`⚠️ ${cand} found, but glideSourceStamping plugin is not yet registered.`);
+      }
+    }
+
+    if (!pluginFound) {
+      const astroConfig = foundConfigs.find(cand => cand.startsWith('astro.config.'));
+      const useAstroHint = isAstro || Boolean(astroConfig);
+      const targetConfig = useAstroHint
+        ? (astroConfig || 'astro.config.mjs')
+        : (foundConfigs[0] || 'vite.config.ts');
+      io.log(`💡 To configure, add to your ${targetConfig}:`);
+      io.log("   import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';");
+      io.log(useAstroHint ? '   vite: { plugins: [glideSourceStamping()] }' : '   plugins: [..., glideSourceStamping()]');
+    }
+  }
+
+  const gitignorePath = path.join(cwd, '.gitignore');
+  if (fs.existsSync(gitignorePath)) {
+    const gitignore = fs.readFileSync(gitignorePath, 'utf-8');
+    if (isGlideRegistryIgnored(gitignore)) {
+      io.log('✅ glide-components.json is ignored in .gitignore');
+    } else {
+      io.log('💡 Tip: add glide-components.json to .gitignore to avoid committing generated component metadata.');
+    }
+  }
+
+  const skillFolders = ['.agents', '.claude'].filter(dir => fs.existsSync(path.join(cwd, dir, 'skills', 'glide', 'SKILL.md')));
+  if (skillFolders.length) {
+    io.log('✅ Glide skills installed in: ' + skillFolders.map(dir => dir + '/skills/').join(', '));
+  } else {
+    io.log('💡 AI skills not installed. Run: npx @srivarsank/glide install-skills');
+  }
+
+  io.log('[Glide Setup Verifier] Check complete.');
+  return 0;
 }
 
-// Check skills
-const skillFolders = ['.agents', '.claude'].filter(dir => fs.existsSync(path.join(projectRoot, dir, 'skills', 'glide', 'SKILL.md')));
-if (skillFolders.length) {
-  console.log('✅ Glide skills installed in: ' + skillFolders.map(dir => dir + '/skills/').join(', '));
-} else {
-  console.log('💡 AI skills not installed. Run: npx @srivarsank/glide install-skills');
+function isDirectExecution() {
+  if (!process.argv[1]) return false;
+  const resolveCanonical = (filePath) => {
+    try {
+      return fs.realpathSync(filePath);
+    } catch {
+      return path.resolve(filePath);
+    }
+  };
+  const entry = resolveCanonical(process.argv[1]);
+  const self = resolveCanonical(fileURLToPath(import.meta.url));
+  return process.platform === 'win32' ? entry.toLowerCase() === self.toLowerCase() : entry === self;
 }
 
-console.log('[Glide Setup Verifier] Check complete.');
+if (isDirectExecution()) {
+  process.exit(verifySetup());
+}
