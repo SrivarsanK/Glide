@@ -2,7 +2,7 @@ import vm from 'node:vm';
 import { parse } from '@babel/parser';
 import { describe, expect, test, vi, beforeEach } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
-import { formatComputedLineHeight } from '../../packages/overlay/src/css-length.js';
+import { parsePixels, formatComputedLineHeight, formatCssLength } from '../../packages/overlay/src/css-length.js';
 import { createWorkspaceCanvas } from '../../packages/overlay/src/workspace-canvas.js';
 import postcss from 'postcss';
 
@@ -190,21 +190,22 @@ test('surfaces all 8 Figma frame resolution categories directly in topbar viewpo
   }
 });
 
-function extractServedFunction(ast: unknown, script: string, name: string): string {
+function extractServedNode(
+  ast: unknown,
+  script: string,
+  predicate: (node: Record<string, unknown>, slice: string) => boolean,
+  label: string,
+): string {
   let found: { start: number; end: number } | undefined;
   function walk(node: unknown): void {
     if (!node || typeof node !== 'object' || found) return;
     const record = node as Record<string, unknown>;
-    if (
-      record.type === 'FunctionDeclaration'
-      && record.id
-      && typeof record.id === 'object'
-      && (record.id as Record<string, unknown>).name === name
-      && typeof record.start === 'number'
-      && typeof record.end === 'number'
-    ) {
-      found = { start: record.start, end: record.end };
-      return;
+    if (typeof record.start === 'number' && typeof record.end === 'number') {
+      const slice = script.slice(record.start, record.end);
+      if (predicate(record, slice)) {
+        found = { start: record.start, end: record.end };
+        return;
+      }
     }
     for (const value of Object.values(record)) {
       if (Array.isArray(value)) value.forEach(walk);
@@ -212,12 +213,26 @@ function extractServedFunction(ast: unknown, script: string, name: string): stri
     }
   }
   walk(ast);
-  if (!found) throw new Error(`Missing served function: ${name}`);
+  if (!found) throw new Error(`Missing served node: ${label}`);
   return script.slice(found.start, found.end);
 }
 
-test('populatePropsFromComputed preserves computed line-height units through the served script round-trip', () => {
+function extractServedFunction(ast: unknown, script: string, name: string): string {
+  return extractServedNode(
+    ast,
+    script,
+    (record) =>
+      record.type === 'FunctionDeclaration'
+      && typeof record.id === 'object'
+      && record.id !== null
+      && (record.id as Record<string, unknown>).name === name,
+    `function ${name}`,
+  );
+}
+
+test('populatePropsFromComputed and numericClassMap preserve computed line-height units through round-trip commits', () => {
   const html = getEditorHTML();
+  expect(html).toMatch(/id="prop-line-height"[^>]*type="text"/);
   const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)?.[1];
   expect(script).toBeTruthy();
   const ast = parse(script!);
@@ -225,13 +240,41 @@ test('populatePropsFromComputed preserves computed line-height units through the
   const fnFormatComputedLineHeight = extractServedFunction(ast, script!, 'formatComputedLineHeight');
   const fnFormatCssLength = extractServedFunction(ast, script!, 'formatCssLength');
   const fnPopulateProps = extractServedFunction(ast, script!, 'populatePropsFromComputed');
+  const numericClassMapDecl = extractServedNode(
+    ast,
+    script!,
+    (record) =>
+      record.type === 'VariableDeclaration'
+      && Array.isArray(record.declarations)
+      && typeof record.declarations[0] === 'object'
+      && record.declarations[0] !== null
+      && typeof (record.declarations[0] as Record<string, unknown>).id === 'object'
+      && (record.declarations[0] as Record<string, unknown>).id !== null
+      && ((record.declarations[0] as Record<string, unknown>).id as Record<string, unknown>).name === 'numericClassMap',
+    'const numericClassMap',
+  );
+  const numericClassListeners = extractServedNode(
+    ast,
+    script!,
+    (record, slice) =>
+      record.type === 'ExpressionStatement'
+      && slice.startsWith('Object.entries(numericClassMap)'),
+    'Object.entries(numericClassMap) listener registration',
+  );
 
   const context = vm.createContext({});
   vm.runInContext([
     'const elems = new Map();',
-    'const el = (id) => { if (!elems.has(id)) elems.set(id, { id, value: "", disabled: false, style: {}, classList: { toggle() {} }, setAttribute() {} }); return elems.get(id); };',
+    'const edits = [];',
+    'const el = (id) => {',
+    '  if (!elems.has(id)) {',
+    '    elems.set(id, { id, value: "", disabled: false, style: {}, listeners: {}, classList: { toggle() {} }, setAttribute() {}, addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); } });',
+    '  }',
+    '  return elems.get(id);',
+    '};',
     'const document = { activeElement: null, getElementById: el };',
     'let gradType = "linear";',
+    'function sendEdit(edit) { edits.push(edit); }',
     'function showPropsPanel() {}',
     'function setActiveBtn() {}',
     'function setFillMode() {}',
@@ -242,18 +285,23 @@ test('populatePropsFromComputed preserves computed line-height units through the
     fnFormatComputedLineHeight,
     fnFormatCssLength,
     fnPopulateProps,
+    numericClassMapDecl,
+    numericClassListeners,
     'function probe(lh) {',
     '  populatePropsFromComputed({ lineHeight: lh }, { x: 0, y: 0, width: 100, height: 24 });',
-    '  const displayed = el("prop-line-height").value;',
-    '  const committed = formatCssLength(displayed, true);',
-    '  return { displayed, committed };',
+    '  const input = el("prop-line-height");',
+    '  for (const fn of input.listeners.change || []) fn({ target: input });',
+    '  return { displayed: input.value, edit: edits[edits.length - 1] };',
     '}',
   ].join('\n'), context);
 
-  const probe = vm.runInContext('probe', context) as (lh: string) => { displayed: string; committed: string };
+  const probe = vm.runInContext('probe', context) as (lh: string) => {
+    displayed: string;
+    edit: { type: string; property: string; value: string };
+  };
   const cases: Array<[string, string, string]> = [
-    ['normal', '', ''],
     ['24px', '24px', '24px'],
+    ['normal', '', ''],
     ['24.5px', '24.5px', '24.5px'],
     ['24.0px', '24px', '24px'],
     ['1.5rem', '1.5rem', '1.5rem'],
@@ -265,7 +313,7 @@ test('populatePropsFromComputed preserves computed line-height units through the
   for (const [computed, expectedDisplay, expectedCommitted] of cases) {
     expect(probe(computed)).toEqual({
       displayed: expectedDisplay,
-      committed: expectedCommitted,
+      edit: { type: 'class', property: 'lineHeight', value: expectedCommitted },
     });
   }
 });
@@ -288,4 +336,28 @@ test('formatComputedLineHeight normalizes valid units and rejects negative, over
   expect(formatComputedLineHeight('-1.5')).toBe('');
   expect(formatComputedLineHeight('9'.repeat(400) + 'px')).toBe('');
   expect(formatComputedLineHeight('calc(1.5 * 16px)')).toBe('');
+});
+
+test('parsePixels extracts integer pixels and handles empty or keyword values', () => {
+  expect(parsePixels('16px')).toBe(16);
+  expect(parsePixels('24.5px')).toBe(24);
+  expect(parsePixels('0px')).toBe(0);
+  expect(parsePixels('auto')).toBe(0);
+  expect(parsePixels('')).toBe('');
+  expect(parsePixels(null)).toBe('');
+  expect(parsePixels(undefined)).toBe('');
+});
+
+test('formatCssLength appends px only to bare numbers when allowUnitless is false', () => {
+  expect(formatCssLength('24px', true)).toBe('24px');
+  expect(formatCssLength('1.4', true)).toBe('1.4');
+  expect(formatCssLength('150%', true)).toBe('150%');
+  expect(formatCssLength('normal', true)).toBe('normal');
+  expect(formatCssLength('16', false)).toBe('16px');
+  expect(formatCssLength('16')).toBe('16px');
+  expect(formatCssLength('-4.5', false)).toBe('-4.5px');
+  expect(formatCssLength('1.5rem', false)).toBe('1.5rem');
+  expect(formatCssLength('')).toBe('');
+  expect(formatCssLength(null)).toBe('');
+  expect(formatCssLength(undefined)).toBe('');
 });
