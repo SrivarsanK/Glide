@@ -1,5 +1,8 @@
+import vm from 'node:vm';
+import { parse } from '@babel/parser';
 import { describe, expect, test, vi, beforeEach } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
+import { formatComputedLineHeight } from '../../packages/overlay/src/line-height.js';
 import { createWorkspaceCanvas } from '../../packages/overlay/src/workspace-canvas.js';
 import postcss from 'postcss';
 
@@ -187,19 +190,102 @@ test('surfaces all 8 Figma frame resolution categories directly in topbar viewpo
   }
 });
 
-test('computed line-height is written by populatePropsFromComputed through formatComputedLineHeight', () => {
+function extractServedFunction(ast: unknown, script: string, name: string): string {
+  let found: { start: number; end: number } | undefined;
+  function walk(node: unknown): void {
+    if (!node || typeof node !== 'object' || found) return;
+    const record = node as Record<string, unknown>;
+    if (
+      record.type === 'FunctionDeclaration'
+      && record.id
+      && typeof record.id === 'object'
+      && (record.id as Record<string, unknown>).name === name
+      && typeof record.start === 'number'
+      && typeof record.end === 'number'
+    ) {
+      found = { start: record.start, end: record.end };
+      return;
+    }
+    for (const value of Object.values(record)) {
+      if (Array.isArray(value)) value.forEach(walk);
+      else if (value && typeof value === 'object') walk(value);
+    }
+  }
+  walk(ast);
+  if (!found) throw new Error(`Missing served function: ${name}`);
+  return script.slice(found.start, found.end);
+}
+
+test('populatePropsFromComputed preserves computed line-height units through the served script round-trip', () => {
   const html = getEditorHTML();
-  expect(html).toContain("setVal('prop-line-height', formatComputedLineHeight(styles.lineHeight))");
-  expect(html).not.toContain("parseFloat(styles.lineHeight)");
+  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)?.[1];
+  expect(script).toBeTruthy();
+  const ast = parse(script!);
+  const fnParsePixels = extractServedFunction(ast, script!, 'parsePixels');
+  const fnFormatComputedLineHeight = extractServedFunction(ast, script!, 'formatComputedLineHeight');
+  const fnFormatCssLength = extractServedFunction(ast, script!, 'formatCssLength');
+  const fnPopulateProps = extractServedFunction(ast, script!, 'populatePropsFromComputed');
+
+  const context = vm.createContext({});
+  vm.runInContext([
+    'const elems = new Map();',
+    'const el = (id) => { if (!elems.has(id)) elems.set(id, { id, value: "", disabled: false, style: {}, classList: { toggle() {} }, setAttribute() {} }); return elems.get(id); };',
+    'const document = { activeElement: null, getElementById: el };',
+    'let gradType = "linear";',
+    'function showPropsPanel() {}',
+    'function setActiveBtn() {}',
+    'function setFillMode() {}',
+    'function rgbToHex(v) { return v || "#000000"; }',
+    'function rotationFromTransform() { return 0; }',
+    'function renderEffects() {}',
+    fnParsePixels,
+    fnFormatComputedLineHeight,
+    fnFormatCssLength,
+    fnPopulateProps,
+    'function probe(lh) {',
+    '  populatePropsFromComputed({ lineHeight: lh }, { x: 0, y: 0, width: 100, height: 24 });',
+    '  const displayed = el("prop-line-height").value;',
+    '  const committed = formatCssLength(displayed, true);',
+    '  return { displayed, committed };',
+    '}',
+  ].join('\n'), context);
+
+  const probe = vm.runInContext('probe', context) as (lh: string) => { displayed: string; committed: string };
+  const cases: Array<[string, string, string]> = [
+    ['normal', '', ''],
+    ['24px', '24px', '24px'],
+    ['24.5px', '24.5px', '24.5px'],
+    ['24.0px', '24px', '24px'],
+    ['1.5rem', '1.5rem', '1.5rem'],
+    ['1.4', '1.4', '1.4'],
+    ['150%', '150%', '150%'],
+    ['0px', '0px', '0px'],
+    ['-10px', '', ''],
+  ];
+  for (const [computed, expectedDisplay, expectedCommitted] of cases) {
+    expect(probe(computed)).toEqual({
+      displayed: expectedDisplay,
+      committed: expectedCommitted,
+    });
+  }
 });
 
-test('formatComputedLineHeight returns Auto, px, rem, and unitless values', async () => {
-  const { formatComputedLineHeight } = await import('../../packages/overlay/src/line-height.js');
+test('formatComputedLineHeight normalizes valid units and rejects negative, overflow, and non-numeric values', () => {
   expect(formatComputedLineHeight('normal')).toBe('');
   expect(formatComputedLineHeight('')).toBe('');
+  expect(formatComputedLineHeight('   ')).toBe('');
+  expect(formatComputedLineHeight(null)).toBe('');
+  expect(formatComputedLineHeight(undefined)).toBe('');
   expect(formatComputedLineHeight('24px')).toBe('24px');
+  expect(formatComputedLineHeight(' 24px ')).toBe('24px');
   expect(formatComputedLineHeight('24.5px')).toBe('24.5px');
   expect(formatComputedLineHeight('24.0px')).toBe('24px');
   expect(formatComputedLineHeight('1.5rem')).toBe('1.5rem');
   expect(formatComputedLineHeight('1.4')).toBe('1.4');
+  expect(formatComputedLineHeight('150%')).toBe('150%');
+  expect(formatComputedLineHeight('0px')).toBe('0px');
+  expect(formatComputedLineHeight('-10px')).toBe('');
+  expect(formatComputedLineHeight('-1.5')).toBe('');
+  expect(formatComputedLineHeight('9'.repeat(400) + 'px')).toBe('');
+  expect(formatComputedLineHeight('calc(1.5 * 16px)')).toBe('');
 });
