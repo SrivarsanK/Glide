@@ -185,8 +185,9 @@ const TYPOGRAPHY_PREFIXES: Record<string, string> = {
 const SHADOW_SIZES = new Set(['shadow', 'shadow-none', 'shadow-inner', 'shadow-2xs', 'shadow-xs', 'shadow-sm', 'shadow-md', 'shadow-lg', 'shadow-xl', 'shadow-2xl']);
 const INSET_SHADOW_SIZES = new Set(['inset-shadow-none', 'inset-shadow-2xs', 'inset-shadow-xs', 'inset-shadow-sm']);
 const FONT_WEIGHT_TOKENS = ['thin', 'extralight', 'light', 'normal', 'medium', 'semibold', 'bold', 'extrabold', 'black'];
-const FONT_WEIGHT_KEYWORDS: Record<string, string> = { normal: 'font-normal', bold: 'font-bold' };
+const FONT_WEIGHT_KEYWORDS = new Map<string, number>([['normal', 400], ['bold', 700]]);
 const FONT_WEIGHT_ARBITRARY = /^font-(?:\[\d*\.?\d+\]|\[(?:number|weight):[^\]]+\]|\((?:number|weight):--[^)]+\))$/;
+const FONT_WEIGHT_V4_VAR = /^font-(?:\[var\(--[^\]]+\)\]|\(--[^)]+\))$/;
 const ROTATE_STEPS = new Set([0, 1, 2, 3, 6, 12, 45, 90, 180]);
 // v4 inserted an `xs` step and shifted the old names up. Bare `blur` is the v3 8px step only.
 const BLUR_V3: Record<number, string> = { 0: 'none', 4: 'sm', 8: '', 12: 'md', 16: 'lg', 24: 'xl', 40: '2xl', 64: '3xl' };
@@ -279,8 +280,13 @@ function matchesProperty(c: string, property: string, theme: TailwindTheme = DEF
     // `text-*` is a color or a font size depending on the theme; a class that is both stays put.
     case 'fontSize':
       return name.startsWith('text-') && isFontSizeValue(name.slice(5), theme) && !isColorValue(name.slice(5), theme);
-    case 'fontWeight':
-      return name.startsWith('font-') && (FONT_WEIGHT_TOKENS.includes(name.slice(5)) || FONT_WEIGHT_ARBITRARY.test(name));
+    case 'fontWeight': {
+      if (!name.startsWith('font-')) return false;
+      const token = name.slice(5);
+      return (FONT_WEIGHT_TOKENS.includes(token) && !theme.fontFamilies.has(token))
+        || FONT_WEIGHT_ARBITRARY.test(name)
+        || (theme.version === 4 && FONT_WEIGHT_V4_VAR.test(name));
+    }
     case 'lineHeight': return name.startsWith('leading-');
     case 'letterSpacing': return unsigned.startsWith('tracking-');
     case 'textAlign':
@@ -363,13 +369,11 @@ function getNewClass(property: string, value: any, theme: TailwindTheme = DEFAUL
     case 'alignItems':
       return `items-${ALIGN_ITEMS[clean] ?? clean}`;
     case 'fontWeight': {
-      const keyword = FONT_WEIGHT_KEYWORDS[clean.toLowerCase()];
-      if (keyword) return keyword;
-      if (!/^\d*\.?\d+$/.test(clean)) return '';
-      const weight = Number(clean);
+      const weight = FONT_WEIGHT_KEYWORDS.get(clean.toLowerCase())
+        ?? (/^\d*\.?\d+$/.test(clean) ? Number(clean) : NaN);
       if (!(weight > 0 && Number.isFinite(weight))) return '';
       const token = FONT_WEIGHT_TOKENS[weight / 100 - 1];
-      return token ? `font-${token}` : `font-[${clean}]`;
+      return token && !theme.fontFamilies.has(token) ? `font-${token}` : `font-[${weight}]`;
     }
     case 'lineHeight':
       return `leading-[${arbitraryValue}]`;
@@ -856,6 +860,43 @@ interface ClassEditPlan {
 
 const ANIMATION_WRAPPER_VARIANTS = new Set(['motion-safe', 'supports-[animation-timeline:view()]']);
 
+function resolveRelativeTypography(inScopeClasses: string[], property: string, valStr: string, theme: TailwindTheme): string {
+  if (property === 'fontWeight') {
+    throw new Error('UNSUPPORTED_OPERATION: Relative fontWeight edits are not supported in Tailwind.');
+  }
+  const deltaMatch = /^([+-])=(\d+(?:\.\d+)?|\.\d+)([a-z%]*)$/i.exec(valStr);
+  if (!deltaMatch) {
+    throw new Error(`UNSUPPORTED_OPERATION: Cannot apply relative ${property} edit "${valStr}".`);
+  }
+  const delta = (deltaMatch[1] === '-' ? -1 : 1) * Number(deltaMatch[2]);
+  const deltaUnit = deltaMatch[3].toLowerCase();
+  const matched = inScopeClasses.filter(c => matchesProperty(c, property, theme));
+  const tier = matched.some(isImportantClass) ? matched.filter(isImportantClass) : matched;
+  if (tier.length === 0) {
+    throw new Error(`UNSUPPORTED_OPERATION: Cannot resolve baseline for relative ${property} edit.`);
+  }
+  const prefix = property === 'lineHeight' ? 'leading' : 'tracking';
+  const parsed = tier.map(c => {
+    const bare = splitClassVariants(c).pop()!.replace(/^!|!$/g, '');
+    const m = new RegExp(`^(-?)${prefix}-\\[(-?(?:\\d+(?:\\.\\d+)?|\\.\\d+))([a-z%]*)\\]$`, 'i').exec(bare);
+    if (!m) return null;
+    const raw = Number(m[2]);
+    return { value: m[1] === '-' && !m[2].startsWith('-') ? -raw : raw, unit: m[3].toLowerCase() };
+  });
+  const base = parsed[parsed.length - 1];
+  if (!base || parsed.some(p => !p || p.value !== base.value || p.unit !== base.unit)) {
+    throw new Error(`UNSUPPORTED_OPERATION: Cannot resolve baseline for relative ${property} edit.`);
+  }
+  if (base.unit !== deltaUnit && !(property === 'letterSpacing' && base.value === 0 && base.unit === '')) {
+    throw new Error(`UNSUPPORTED_OPERATION: Relative ${property} unit "${deltaUnit || 'unitless'}" does not match baseline "${base.unit || 'unitless'}".`);
+  }
+  const next = Number((base.value + delta).toFixed(4));
+  if (property === 'lineHeight' && next < 0) {
+    throw new Error('UNSUPPORTED_OPERATION: Relative lineHeight edit cannot produce a negative value.');
+  }
+  return `${next}${deltaUnit}`;
+}
+
 function planClassEdit(classes: string[], property: string, value: any, breakpoint?: string, pseudoState?: string,
   theme: TailwindTheme = DEFAULT_THEME, preferred?: string): ClassEditPlan | null {
   const variants = mutationVariants({ breakpoint, pseudoState }, [...theme.breakpoints.keys()]);
@@ -869,12 +910,17 @@ function planClassEdit(classes: string[], property: string, value: any, breakpoi
 
   let finalValue = value;
   const valStr = String(value).trim();
+  const inScopeClasses = classes.filter(inScope);
   if (valStr.startsWith('+=') || valStr.startsWith('-=')) {
-    const isNegative = valStr.startsWith('-=');
-    const change = Number(valStr.slice(2).replace('px', ''));
-    if (!isNaN(change)) {
-      const current = getExistingValue(classes.filter(inScope).join(' '), property, theme);
-      finalValue = isNegative ? (current - change) : (current + change);
+    if (property === 'fontWeight' || property === 'lineHeight' || property === 'letterSpacing') {
+      finalValue = resolveRelativeTypography(inScopeClasses, property, valStr, theme);
+    } else {
+      const isNegative = valStr.startsWith('-=');
+      const change = Number(valStr.slice(2).replace('px', ''));
+      if (!isNaN(change)) {
+        const current = getExistingValue(inScopeClasses.join(' '), property, theme);
+        finalValue = isNegative ? (current - change) : (current + change);
+      }
     }
   }
 
@@ -911,7 +957,6 @@ function planClassEdit(classes: string[], property: string, value: any, breakpoi
   const relatedPrefixes = related.flatMap(p => SPACING_PREFIXES[p] || COLOR_PREFIXES[p] || OTHER_PREFIXES[p]
     || TYPOGRAPHY_PREFIXES[p] || []);
   const alsoSets = (c: string) => !!ALSO_SETS[property]?.test(bare(c).replace(/^-/, ''));
-  const inScopeClasses = classes.filter(inScope);
   return {
     added: newClass
       ? newClass.split(' ').filter(Boolean).map(token => [...variants, token].join(':')).join(' ')
@@ -925,7 +970,7 @@ function planClassEdit(classes: string[], property: string, value: any, breakpoi
       || related.some(p => matchesProperty(c, p, theme)) || alsoSets(c) || mayBeColor(c, property, theme)),
     overlapsPartial: start => {
       const name = splitClassVariants(start).pop()!.replace(/^!|!$/g, '').replace(/^-/, '');
-      return inScope(start) && (relatedPrefixes.some(p => name.startsWith(p)) || alsoSets(start));
+      return inScope(start) && ((name !== '' && relatedPrefixes.some(p => name.startsWith(p) || p.startsWith(name))) || alsoSets(start));
     },
   };
 }
@@ -1040,13 +1085,14 @@ function mutateVariant(pieces: ClassPiece[], property: string, value: any, break
   if (!plan) return;
   const label = property.replace(/[A-Z]/g, letter => ' ' + letter.toLowerCase());
   for (const piece of pieces) {
-    if (own.includes(piece) || piece.variant?.group === variant.group) continue;
+    const isOwn = own.includes(piece);
+    if (!isOwn && piece.variant?.group === variant.group) continue;
     for (const token of piece.tokens) {
       if (token.prefix !== undefined && plan.overlapsPartial(token.prefix)) {
         throw new Error(`UNSUPPORTED_OPERATION: The ${label} depends on a class built at runtime (\`${token.prefix}…\`).`);
       }
       // The variant follows the cva base, so only other variants, conditions and the element's own classes can win.
-      if (!token.partial && (piece.condition || !piece.shared) && plan.overlaps(token.name)) {
+      if (!isOwn && !token.partial && (piece.condition || !piece.shared) && plan.overlaps(token.name)) {
         throw new Error(`UNSUPPORTED_OPERATION: The ${label} is also set ${piece.condition ?? `by \`${token.name}\` on this element`}. Edit that case in source.`);
       }
     }
