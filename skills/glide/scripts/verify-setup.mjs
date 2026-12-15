@@ -28,6 +28,7 @@ export function isSupportedNodeVersion(version) {
 
 function parseGlobTokens(pattern) {
   const tokens = [];
+  let hasUnclosedBracket = false;
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i];
     if (ch === '*') {
@@ -36,7 +37,7 @@ function parseGlobTokens(pattern) {
       tokens.push({ kind: 'any' });
     } else if (ch === '\\') {
       tokens.push({ kind: 'lit', ch: i + 1 < pattern.length ? pattern[++i] : '\\' });
-    } else if (ch === '[') {
+    } else if (ch === '[' && !hasUnclosedBracket) {
       let j = i + 1;
       let negate = false;
       if (j < pattern.length && (pattern[j] === '!' || pattern[j] === '^')) {
@@ -65,6 +66,7 @@ function parseGlobTokens(pattern) {
         tokens.push({ kind: 'class', negate, ranges });
         i = j;
       } else {
+        hasUnclosedBracket = true;
         tokens.push({ kind: 'lit', ch: '[' });
       }
     } else {
@@ -143,8 +145,38 @@ function stripJsCommentsAndStrings(source) {
   return out;
 }
 
-function hasGlidePluginRegistration(configContent) {
-  return /\bglideSourceStamping\s*\(/.test(stripJsCommentsAndStrings(String(configContent ?? '')));
+function extractBalanced(text, openIndex, openCh, closeCh) {
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i++) {
+    if (text[i] === openCh) depth++;
+    else if (text[i] === closeCh) {
+      depth--;
+      if (depth === 0) return text.slice(openIndex + 1, i);
+    }
+  }
+  return null;
+}
+
+function hasCallInPluginsArray(scopeText) {
+  const re = /\bplugins\s*:\s*\[/g;
+  let match;
+  while ((match = re.exec(scopeText)) !== null) {
+    const body = extractBalanced(scopeText, match.index + match[0].length - 1, '[', ']');
+    if (body && /\bglideSourceStamping\s*\(/.test(body)) return true;
+  }
+  return false;
+}
+
+function hasGlidePluginRegistration(configContent, isAstroConfig = false) {
+  const cleaned = stripJsCommentsAndStrings(String(configContent ?? ''));
+  if (!isAstroConfig) return hasCallInPluginsArray(cleaned);
+  const viteRe = /\bvite\s*:\s*\{/g;
+  let match;
+  while ((match = viteRe.exec(cleaned)) !== null) {
+    const body = extractBalanced(cleaned, match.index + match[0].length - 1, '{', '}');
+    if (body && hasCallInPluginsArray(body)) return true;
+  }
+  return false;
 }
 
 function stripTrailingUnescapedSpaces(rawLine) {
@@ -223,7 +255,7 @@ export function verifySetup({ cwd = process.cwd(), nodeVersion = process.version
     let pluginFound = false;
     for (const cand of foundConfigs) {
       const content = fs.readFileSync(path.join(cwd, cand), 'utf-8');
-      if (hasGlidePluginRegistration(content)) {
+      if (hasGlidePluginRegistration(content, cand.startsWith('astro.config.'))) {
         io.log(`✅ glideSourceStamping plugin configured in ${cand}`);
         pluginFound = true;
       } else {
