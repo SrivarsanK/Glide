@@ -145,7 +145,9 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
       if (isTemplateFile(full)) {
         const range = findTemplateElementRange(full, code, ref.line, ref.column);
         if (!range) throw new Error(`INVALID_TARGET: No element starts at ${ref.line}:${ref.column} in ${relative(full)}.`);
-        return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: contentDigest(code), code: code.slice(range.start, range.end) };
+        if (range.whole) {
+          return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: contentDigest(code), code: code.slice(range.start, range.end) };
+        }
       }
       const text = code.split('\n').slice(ref.line - 1, ref.line + 19).join('\n');
       return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: contentDigest(code), code: text,

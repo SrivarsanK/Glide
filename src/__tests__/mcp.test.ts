@@ -356,3 +356,28 @@ test('an owner position that is not the element stays read-only', async () => {
   expect(glide.ownerEditError('App.tsx', 3, 5)).toBeNull();
   expect(glide.ownerEditError('Other.tsx', 1, 1)).toBe('UNMAPPED_SOURCE: keep');
 });
+
+test('get_source returns a line excerpt for unclosed HTML tags while keeping complete, void, and invalid targets accurate', async () => {
+  const { root, ctx } = project();
+  const html = '<ul><li>a<li>b</ul>\n<img src="/a.png" />\n<div>ok</div>\n';
+  fs.writeFileSync(path.join(root, 'index.html'), html);
+
+  const partial = await call(ctx, 'get_source', { source: 'index.html:1:5' });
+  expect(partial.error).toBe(false);
+  expect(partial.data.excerpt).toEqual({ fromLine: 1, toLine: 4 });
+  expect(partial.data.code).toContain('<ul><li>a<li>b</ul>');
+
+  const voidEl = await call(ctx, 'get_source', { source: 'index.html:2:1' });
+  expect(voidEl.error).toBe(false);
+  expect(voidEl.data.excerpt).toBeUndefined();
+  expect(voidEl.data.code).toBe('<img src="/a.png" />');
+
+  const wholeEl = await call(ctx, 'get_source', { source: 'index.html:3:1' });
+  expect(wholeEl.error).toBe(false);
+  expect(wholeEl.data.excerpt).toBeUndefined();
+  expect(wholeEl.data.code).toBe('<div>ok</div>');
+
+  const missing = await call(ctx, 'get_source', { source: 'index.html:1:2' });
+  expect(missing.error).toBe(true);
+  expect(missing.text).toMatch(/INVALID_TARGET/);
+});

@@ -68,12 +68,12 @@ export function isTemplateFile(file: string): boolean {
 }
 
 /** Find the exact source byte span for an element in a Vue, Svelte, Astro, or HTML template. */
-export function findTemplateElementRange(file: string, code: string, line: number, column: number): { start: number; end: number } | null {
+export function findTemplateElementRange(file: string, code: string, line: number, column: number): { start: number; end: number; whole: boolean } | null {
   const writer = writerFor(file);
   if (!writer) return null;
   try {
     const span = writer.spans(code).find(item => item.line === line && item.column === column);
-    return span ? { start: span.start, end: span.end } : null;
+    return span ? { start: span.start, end: span.end, whole: span.whole !== false } : null;
   } catch {
     return null;
   }
