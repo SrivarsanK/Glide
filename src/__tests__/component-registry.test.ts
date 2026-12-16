@@ -401,6 +401,10 @@ describe('shared JS template scanners', () => {
     expect(expr.slice(close).trim()).toBe('after');
     const spreadExpr = `{...typeof /}/.test(x)} rest`;
     expect(spreadExpr.slice(skipBraceExpr(spreadExpr, 0)).trim()).toBe('rest');
+    const divAfterComment = `{ a // comment\n/ b } rest`;
+    expect(divAfterComment.slice(skipBraceExpr(divAfterComment, 0)).trim()).toBe('rest');
+    const regexAfterComment = `{ const x = // comment\n/}/; } rest`;
+    expect(regexAfterComment.slice(skipBraceExpr(regexAfterComment, 0)).trim()).toBe('rest');
     expect(skipBraceExpr('{ unclosed', 0)).toBe(-1);
   });
 

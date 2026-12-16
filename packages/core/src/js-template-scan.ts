@@ -71,8 +71,6 @@ export function skipBraceExpr(code: string, open: number): number {
       const nl = code.indexOf('\n', i + 2);
       if (nl < 0) return -1;
       i = nl;
-      regexAllowed = true;
-      afterDot = false;
       continue;
     }
     if (ch === '/' && code[i + 1] === '*') {

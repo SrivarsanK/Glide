@@ -82,8 +82,6 @@ export function findAstroFrontmatterEnd(code: string): number {
       const nl = code.indexOf('\n', i + 2);
       if (nl < 0) return 0;
       i = nl;
-      regexAllowed = true;
-      afterDot = false;
       continue;
     }
     if (ch === '/' && code[i + 1] === '*') {
@@ -227,8 +225,6 @@ export function stampHTMLTemplate(code: string, filepath: string, sourceAttribut
       if (ch === '/' && code[i + 1] === '/') {
         const nl = code.indexOf('\n', i + 2);
         i = nl < 0 ? code.length : nl + 1;
-        astroRegexAllowed = true;
-        astroAfterDot = false;
         continue;
       }
       if (ch === '/' && code[i + 1] === '*') {

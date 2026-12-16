@@ -272,8 +272,6 @@ function tree(code: string, expressions = true): TreeNode[] {
       if (ch === '/' && clean[i + 1] === '/') {
         const nl = clean.indexOf('\n', i + 2);
         i = nl < 0 ? clean.length : nl + 1;
-        regexAllowed = true;
-        afterDot = false;
         continue;
       }
       if (ch === '/' && clean[i + 1] === '*') {

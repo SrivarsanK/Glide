@@ -349,4 +349,9 @@ test('Astro template mutations validate stale hashes, forward color tokens, and 
   const spreadTag = '---\nconst a = 1;\n---\n<section {...(typeof /}/ ? {} : {})}><p class="p-2">Inside</p></section>\n';
   expect(stampHTMLTemplate(spreadTag, 'Page.astro')).toContain('<p data-gl-source="Page.astro:4:');
   expect(setAstroClassAt(spreadTag, 4, spreadTag.split('\n')[3].indexOf('<p') + 1, 'p-4')).toContain('<p class="p-4">Inside</p>');
+
+  const commentDiv = '---\nconst a = 4, b = 2;\n---\n<div data-x={a // comment\n/ b} class="p-2">Hi</div>\n';
+  expect(readAstroClassAt(commentDiv, 4, 1)).toBe('p-2');
+  expect(setAstroClassAt(commentDiv, 4, 1, 'p-4')).toContain('class="p-4">Hi</div>');
+  expect(stampHTMLTemplate(commentDiv, 'Page.astro')).toContain('data-gl-source="Page.astro:4:1"');
 });
