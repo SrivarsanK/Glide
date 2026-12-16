@@ -80,6 +80,7 @@ Start with [README.md](../README.md) for the product overview, quick start, feat
 | Document | Purpose |
 | --- | --- |
 | [Contributor guide](../CONTRIBUTING.md) | Local setup, package map, docs image style, PR checklist, and release workflow |
+| [Community guide](COMMUNITY.md) | Where to get help, share edits, or report an issue on [Glide Discord](https://discord.gg/xZeCUKAk8X) or GitHub |
 | [Repository agent guide](../AGENTS.md) | Commands, package layout, ground rules, `knip` rules, and implementation gotchas |
 | [Test suite architecture](../src/__tests__/README.md) | Centralized Vitest suites by domain and Chromium acceptance checks |
 | [Security policy](../SECURITY.md) | Loopback trust boundaries, scope, and private vulnerability reporting |
