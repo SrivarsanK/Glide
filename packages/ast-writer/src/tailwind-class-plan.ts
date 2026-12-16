@@ -787,7 +787,8 @@ export function planClassEdit(classes: string[], property: string, value: any, b
   const bare = (c: string) => splitClassVariants(c).pop()!.replace(/^!|!$/g, '');
   const replaces = (c: string): boolean => inScope(c)
     && (toggle ? bare(c) === 'hidden' && ownHide(c) : matchesProperty(c, property, theme));
-  const prefix = COLOR_PREFIXES[property] || (property === 'fontFamily' ? 'font-' : property === 'fontSize' ? 'text-' : '');
+  const usesTypographyToken = property === 'fontFamily' || property === 'fontSize';
+  const prefix = COLOR_PREFIXES[property] || (usesTypographyToken ? TYPOGRAPHY_PREFIXES[property] : '');
   const existingTokens = prefix ? classes.filter(replaces).flatMap(c => classToken(c, prefix) ?? []) : [];
   // The hiding class must beat the display class: an important one wins over a plain one, and
   // Tailwind v4 orders same-property classes alphabetically, so `inline-block` beats a plain `hidden`.
