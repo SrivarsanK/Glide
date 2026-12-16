@@ -31,6 +31,9 @@ function target(code: string, id: string): any {
 function escape(value: string) {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/{/g, '&#123;').replace(/}/g, '&#125;');
 }
+function escapeClass(value: string) {
+  return value.replace(/"/g, '&quot;');
+}
 function replace(code: string, start: number, end: number, text: string) {
   const result = code.slice(0, start) + text + code.slice(end);
   if (parse(result).errors.length) throw new Error('INVALID_OUTPUT: The edit produced an invalid SFC.');
@@ -57,7 +60,8 @@ function attribute(code: string, id: string, name: string, value: string | true 
     const sep = start < attr.loc.start.offset && code[end] && !/[\s/>]/.test(code[end]) ? ' ' : '';
     return replace(code, start, end, sep);
   }
-  const text = value === true ? name : `${name}="${escape(typeof value === 'string' ? value : mergeInlineStyle(attr?.value?.content || '', value))}"`;
+  const esc = name.toLowerCase() === 'class' ? escapeClass : escape;
+  const text = value === true ? name : `${name}="${esc(typeof value === 'string' ? value : mergeInlineStyle(attr?.value?.content || '', value))}"`;
   if (attr) return replace(code, attr.loc.start.offset, attr.loc.end.offset, text);
   const offset = node.props.length ? node.props[node.props.length - 1].loc.end.offset : node.loc.start.offset + node.tag.length + 1;
   return replace(code, offset, offset, ` ${text}`);

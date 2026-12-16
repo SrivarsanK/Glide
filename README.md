@@ -481,7 +481,7 @@ While Glide is not running, the stdio bridge still answers `initialize` and `too
 | `get_requests` | Open user requests pinned to canvas elements (including `detached` flags) |
 | `resolve_request` | Mark a pinned request done with a one-line note shown on its pin |
 | `get_tree` | Element tree of one source file with source references |
-| `get_source` | Exact source (or up to 20-line template excerpt) and SHA-256 file digest |
+| `get_source` | Exact source (JSX, Vue, Svelte, Astro, HTML) and SHA-256 file digest |
 | `update_styles` | Write Tailwind classes or inline styles for camelCase CSS properties, with optional `breakpoint` and `state` |
 | `set_text` | Replace the literal text of an element |
 | `set_attribute` | Add, change or remove an allowlisted HTML attribute (`href`, `target`, `rel`, `id`, `popover*`, `aria-*`, etc.) |

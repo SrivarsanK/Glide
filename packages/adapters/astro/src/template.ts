@@ -36,6 +36,7 @@ function findCloseTemplate(code: string, open: number): number {
 function findCloseBrace(code: string, open: number): number {
   let depth = 0;
   let regexAllowed = true;
+  let afterDot = false;
   for (let i = open; i < code.length; i++) {
     const ch = code[i];
     if (/\s/.test(ch)) continue;
@@ -43,6 +44,7 @@ function findCloseBrace(code: string, open: number): number {
       for (i++; i < code.length && code[i] !== ch; i++) if (code[i] === '\\') i++;
       if (i >= code.length) return -1;
       regexAllowed = false;
+      afterDot = false;
       continue;
     }
     if (ch === '`') {
@@ -50,6 +52,7 @@ function findCloseBrace(code: string, open: number): number {
       if (end < 0) return -1;
       i = end - 1;
       regexAllowed = false;
+      afterDot = false;
       continue;
     }
     if (ch === '/' && code[i + 1] === '/') {
@@ -76,26 +79,31 @@ function findCloseBrace(code: string, open: number): number {
       }
       if (i >= code.length) return -1;
       regexAllowed = false;
+      afterDot = false;
       continue;
     }
-    if (ch === '{') { depth++; regexAllowed = true; continue; }
+    if (ch === '{') { depth++; regexAllowed = true; afterDot = false; continue; }
     if (ch === '}') {
       if (--depth === 0) return i + 1;
       regexAllowed = false;
+      afterDot = false;
       continue;
     }
     if (/[a-zA-Z0-9_$]/.test(ch)) {
       let end = i + 1;
       while (end < code.length && /[a-zA-Z0-9_$]/.test(code[end])) end++;
-      regexAllowed = REGEX_KEYWORDS.has(code.slice(i, end));
+      regexAllowed = !afterDot && REGEX_KEYWORDS.has(code.slice(i, end));
+      afterDot = false;
       i = end - 1;
       continue;
     }
     if ((ch === '+' && code[i + 1] === '+') || (ch === '-' && code[i + 1] === '-')) {
       i++;
       regexAllowed = false;
+      afterDot = false;
       continue;
     }
+    afterDot = ch === '.';
     regexAllowed = /[([,;?:=!&|^~+\-*%<>]/.test(ch);
   }
   return -1;

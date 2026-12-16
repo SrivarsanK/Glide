@@ -333,4 +333,12 @@ test('Astro template mutations validate stale hashes, forward color tokens, and 
     line: 4, column: col('<div'),
     change: { type: 'attribute', property: 'id', value: 'hero' },
   }], theme)).toThrow('INVALID_PROP');
+
+  const dotted = '---\nconst obj = { return: 10 };\n---\n<div data-x={obj.return / 2} class="p-2">Hi</div>\n';
+  const dottedCol = dotted.split('\n')[3].indexOf('<div') + 1;
+  expect(stampHTMLTemplate(dotted, 'Page.astro')).toContain('data-gl-source="Page.astro:4:1"');
+  const dottedEdited = transformTemplateBatch('Page.astro', dotted, [{
+    line: 4, column: dottedCol, change: { type: 'class', property: 'padding', value: 16 },
+  }], theme).code;
+  expect(dottedEdited).toContain('<div data-x={obj.return / 2} class="p-4">Hi</div>');
 });

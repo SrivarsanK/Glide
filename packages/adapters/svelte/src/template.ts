@@ -69,6 +69,10 @@ function escape(value: string): string {
     .replace(/{/g, '&#123;').replace(/}/g, '&#125;');
 }
 
+function escapeClass(value: string): string {
+  return value.replace(/"/g, '&quot;').replace(/{/g, '&#123;').replace(/}/g, '&#125;');
+}
+
 function replace(code: string, start: number, end: number, text: string): string {
   const result = code.slice(0, start) + text + code.slice(end);
   try { parseSvelte(result); }
@@ -107,7 +111,8 @@ function setAttribute(code: string, line: number, column: number, name: string, 
   const node = target(code, line, column);
   if (!node) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   const current = staticAttribute(node, name);
-  const text = `${name}="${escape(next(current?.value ?? ''))}"`;
+  const esc = name.toLowerCase() === 'class' ? escapeClass : escape;
+  const text = `${name}="${esc(next(current?.value ?? ''))}"`;
   if (current) return replace(code, current.attribute.start, current.attribute.end, text);
   const offset = node.start + 1 + node.name.length;
   return replace(code, offset, offset, ' ' + text);

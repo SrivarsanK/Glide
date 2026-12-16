@@ -126,3 +126,32 @@ test.each(Object.keys(retagFiles))('retag in %s preserves noopener noreferrer wh
   const withNull = retag(file, code, '<div', 'a', { href: 'https://example.com', target: '_blank', rel: null });
   expect(withNull).toContain('rel="noopener noreferrer"');
 });
+
+test('Tailwind arbitrary class variants stay unescaped across Vue, Svelte, Astro, and HTML', () => {
+  const variant = '[&>div]:p-4 [&_p]:mt-2 [&:nth-child(2)]:text-red-500';
+  const templates: Array<[string, string]> = [
+    ['App.vue', `<template>\n  <div class="${variant}">Hi</div>\n</template>\n`],
+    ['App.svelte', `<div class="${variant}">Hi</div>\n`],
+    ['Page.astro', `---\n---\n<div class="${variant}">Hi</div>\n`],
+    ['index.html', `<div class="${variant}">Hi</div>\n`],
+  ];
+  for (const [file, code] of templates) {
+    const edited = transformTemplateBatch(file, code, [{
+      ...at(code, '<div'),
+      change: { type: 'class', property: 'margin', value: '8px' } as any,
+    }], theme).code;
+    expect(edited).toContain(variant);
+    expect(edited).toContain('m-2');
+    expect(edited).not.toContain('&amp;');
+    expect(edited).not.toContain('&gt;');
+
+    const titleUpdated = set(file, code, '<div', 'title', 'Use <b> & co');
+    expect(titleUpdated).toContain('title="Use &lt;b&gt; &amp; co"');
+  }
+
+  // Svelte attributes must still escape braces so Tailwind classes never become expression tags.
+  const svelteBraces = transformTemplateBatch('App.svelte', '<div class="p-2">Hi</div>\n', [{
+    line: 1, column: 1, change: { type: 'class', property: 'className', value: "content-['{x}']" } as any,
+  }], theme).code;
+  expect(svelteBraces).toContain("&#123;x&#125;");
+});

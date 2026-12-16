@@ -71,11 +71,35 @@ test('edit refusals come back as readable tool errors', async () => {
   expect((await call(ctx, 'set_text', { source: 'App.tsx:3:5' })).text).toMatch(/text is a string/);
 });
 
-test('template source comes back as a marked excerpt, and a saved edit is announced', async () => {
+test('template source returns exact element slices across HTML, Vue, Svelte, and Astro, and a saved edit is announced', async () => {
   const { root, ctx } = project();
-  fs.writeFileSync(path.join(root, 'index.html'), '<main><p>Hi</p><p>Other</p></main>\n');
-  const source = await call(ctx, 'get_source', { source: 'index.html:1:7' });
-  expect(source.data).toMatchObject({ excerpt: { fromLine: 1, toLine: 2 } });
+  fs.writeFileSync(path.join(root, 'index.html'), '<main>\n  <p>Hi</p>\n  <p>Other</p>\n</main>\n');
+  fs.writeFileSync(path.join(root, 'App.vue'), '<template>\n  <section><span>Vue</span></section>\n</template>\n');
+  fs.writeFileSync(path.join(root, 'App.svelte'), '<article><b>Svelte</b></article>\n');
+  fs.writeFileSync(path.join(root, 'Page.astro'), '---\nconst x = 1;\n---\n<footer>Astro</footer>\n');
+  fs.writeFileSync(path.join(root, 'styles.css'), '.a { color: red; }\n.b { color: blue; }\n');
+
+  const html = await call(ctx, 'get_source', { source: 'index.html:2:3' });
+  expect(html.data).toMatchObject({ source: 'index.html:2:3', code: '<p>Hi</p>' });
+  expect(html.data.excerpt).toBeUndefined();
+
+  const vue = await call(ctx, 'get_source', { source: 'App.vue:2:3' });
+  expect(vue.data).toMatchObject({ source: 'App.vue:2:3', code: '<section><span>Vue</span></section>' });
+  expect(vue.data.excerpt).toBeUndefined();
+
+  const svelte = await call(ctx, 'get_source', { source: 'App.svelte:1:1' });
+  expect(svelte.data).toMatchObject({ source: 'App.svelte:1:1', code: '<article><b>Svelte</b></article>' });
+  expect(svelte.data.excerpt).toBeUndefined();
+
+  const astro = await call(ctx, 'get_source', { source: 'Page.astro:4:1' });
+  expect(astro.data).toMatchObject({ source: 'Page.astro:4:1', code: '<footer>Astro</footer>' });
+  expect(astro.data.excerpt).toBeUndefined();
+
+  expect((await call(ctx, 'get_source', { source: 'App.vue:99:1' })).text).toMatch(/INVALID_TARGET/);
+
+  const css = await call(ctx, 'get_source', { source: 'styles.css:1:1' });
+  expect(css.data).toMatchObject({ excerpt: { fromLine: 1, toLine: 3 } });
+
   const committed: string[] = [];
   const edited = await call({ ...ctx, committed: (file: string) => committed.push(path.basename(file)) }, 'set_text', { source: 'App.tsx:3:5', text: 'Yo' });
   expect(edited.error, edited.text).toBe(false);

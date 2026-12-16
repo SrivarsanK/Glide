@@ -6,6 +6,7 @@ import { buildComponentTree, detectProjectMeta, listRoutes, loadTailwindTheme, M
 import type { ComponentTreeNode } from '@srivarsank/core';
 import { contentDigest, type MutationService } from './mutation-service.js';
 import type { ProjectPaths } from './project-paths.js';
+import { findTemplateElementRange, isTemplateFile } from './template-mutations.js';
 
 /** What the MCP tools need from the running Glide server. */
 export interface McpContext {
@@ -146,17 +147,22 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
     case 'get_source': {
       const ref = parseReference(args.source);
       const { full, code } = read(ref.file);
-      let element: t.JSXElement | undefined;
       if (/\.[jt]sx?$/.test(full)) {
+        let element: t.JSXElement | undefined;
         t.traverseFast(parseTSX(code), node => {
           if (!element && t.isJSXElement(node) && node.loc?.start.line === ref.line && node.loc.start.column + 1 === ref.column) element = node;
         });
         if (!element) throw new Error(`INVALID_TARGET: No element starts at ${ref.line}:${ref.column} in ${relative(full)}.`);
+        return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: contentDigest(code), code: code.slice(element.start!, element.end!) };
       }
-      // shortcut: templates (Vue, Svelte, Astro, HTML) get the lines from the element on, until template parsing is shared here.
-      const text = element ? code.slice(element.start!, element.end!) : code.split('\n').slice(ref.line - 1, ref.line + 19).join('\n');
+      if (isTemplateFile(full)) {
+        const range = findTemplateElementRange(full, code, ref.line, ref.column);
+        if (!range) throw new Error(`INVALID_TARGET: No element starts at ${ref.line}:${ref.column} in ${relative(full)}.`);
+        return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: contentDigest(code), code: code.slice(range.start, range.end) };
+      }
+      const text = code.split('\n').slice(ref.line - 1, ref.line + 19).join('\n');
       return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: contentDigest(code), code: text,
-        ...(element ? {} : { excerpt: { fromLine: ref.line, toLine: ref.line + text.split('\n').length - 1 } }) };
+        excerpt: { fromLine: ref.line, toLine: ref.line + text.split('\n').length - 1 } };
     }
     case 'get_guide': return MCP_GUIDE;
     case 'update_styles': case 'set_text': case 'delete_element': case 'set_attribute': case 'retag':
