@@ -1117,35 +1117,105 @@ export const editorChromeCSS = `
   }
 
   #figma-toolbar {
-    bottom: 14px !important;
-    max-width: calc(100% - 32px);
-    overflow-x: auto;
-    border-radius: 6px !important;
-    border: 1px solid var(--rule-strong) !important;
-    padding: 4px !important;
-    gap: 3px !important;
-    background: var(--bg-panel) !important;
-    box-shadow: var(--shadow-pixel), var(--chrome-shadow) !important;
+    position: absolute;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    overflow: visible;
+    border-radius: 8px;
+    border: 1px solid var(--rule-strong);
+    padding: 4px;
+    gap: 2px;
+    background: var(--bg-panel);
+    box-shadow: var(--shadow-pixel), var(--chrome-shadow);
   }
   #figma-toolbar .tool-btn {
-    width: 32px;
-    height: 30px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
     flex-shrink: 0;
     border-radius: 4px;
+    border: 1px solid transparent;
+    background: transparent;
     color: var(--ink-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
   }
   #figma-toolbar .tool-btn:hover { background: var(--bg-hover); color: var(--ink-1); }
-  #figma-toolbar .tool-btn-sep { flex-shrink: 0; margin: 0 2px !important; background: var(--rule); }
+  #figma-toolbar .tool-btn-sep { width: 1px; height: 18px; flex-shrink: 0; margin: 0 2px; background: var(--rule); }
+  #figma-toolbar .dock-split { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
+  #figma-toolbar .dock-caret-btn {
+    width: 14px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--ink-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  #figma-toolbar .dock-caret-btn:hover,
+  #figma-toolbar .dock-caret-btn[aria-expanded="true"] { background: var(--bg-hover); color: var(--ink-1); }
+  #figma-toolbar .dock-menu {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 8px);
+    min-width: 168px;
+    padding: 4px;
+    border-radius: 6px;
+    border: 1px solid var(--rule-strong);
+    background: var(--bg-panel);
+    box-shadow: var(--chrome-shadow);
+    z-index: 140;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  #figma-toolbar .dock-menu[hidden] { display: none !important; }
+  #figma-toolbar .dock-menu-item {
+    width: 100%;
+    height: 28px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ink-2);
+    font-family: var(--font-ui);
+    font-size: 11.5px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    white-space: nowrap;
+    text-align: left;
+  }
+  #figma-toolbar .dock-menu-item:hover { background: var(--bg-hover); color: var(--ink-1); }
+  #figma-toolbar .dock-menu-item.active { background: var(--sig-select-bg); color: var(--ink-1); font-weight: 500; }
+  #figma-toolbar .dock-menu-item kbd {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--ink-muted);
+  }
   #figma-toolbar .dock-diff-btn {
-    height: 30px;
-    padding: 0 9px;
+    height: 28px;
+    padding: 0 7px;
     border: 1px solid var(--rule);
     border-radius: 4px;
     background: var(--bg-field);
     color: var(--ink-2);
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     cursor: pointer;
     white-space: nowrap;
     flex-shrink: 0;
@@ -1153,8 +1223,10 @@ export const editorChromeCSS = `
   #figma-toolbar .dock-diff-btn:hover { background: var(--bg-hover); border-color: var(--rule-strong); color: var(--ink-1); }
   #figma-toolbar .dock-diff-btn.active,
   #figma-toolbar .dock-diff-btn.is-active { background: var(--bg-elevated); border-color: var(--bg-active); color: var(--ink-1); }
-  .diff-stat-plus { color: var(--sig-pass); font-family: var(--font-mono); font-size: 10.5px; }
-  .diff-stat-minus { color: var(--sig-fail); font-family: var(--font-mono); font-size: 10.5px; }
+  #figma-toolbar svg.lucide { width: 16px; height: 16px; stroke-width: 1.5; }
+  #figma-toolbar .dock-caret-btn svg.lucide { width: 10px; height: 10px; stroke-width: 1.75; }
+  .diff-stat-plus { color: var(--sig-pass); font-family: var(--font-mono); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .diff-stat-minus { color: var(--sig-fail); font-family: var(--font-mono); font-size: 10.5px; font-variant-numeric: tabular-nums; }
 
   /* ── WATCH THE AST DIFF DRAWER ── */
   .ast-drawer {

@@ -22,6 +22,7 @@ import { createStudioShell, computeLineDiff } from './studio-shell.js';
 import { createOverlaySvg } from './overlay-svg.js';
 import { createColorPopup } from './color-popup.js';
 import { createViewportPresets } from './viewport-presets.js';
+import { createToolDock } from './tool-dock.js';
 
 /**
  * The served editor. `hosted` means the dev server itself serves the editor at
@@ -45,6 +46,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
         <style>
 ${getEditorBaseStyles(config)}
         </style>
+        <script src="/__glide_assets__/lucide.js"></script>
       </head>
       <body>
 ${getEditorBodyMarkup(config)}
@@ -2537,6 +2539,7 @@ ${getEditorBodyMarkup(config)}
           function setTool(name) {
             if (name === 'reaction') {
               toggleReactionSelector();
+              if (typeof toolDock !== 'undefined' && toolDock) toolDock.closeMenus();
               return;
             }
             currentTool = name;
@@ -2546,12 +2549,7 @@ ${getEditorBodyMarkup(config)}
               const penEl = document.getElementById('pen-overlay');
               if (penEl) { penEl.style.display = 'none'; penEl.innerHTML = ''; }
             }
-            document.querySelectorAll('.tool-btn').forEach(b => {
-              b.classList.remove('active');
-              b.setAttribute('aria-pressed', String(b.dataset.tool === name));
-            });
-            const btn = document.querySelector('[data-tool="' + name + '"]');
-            if (btn) btn.classList.add('active');
+            if (typeof toolDock !== 'undefined' && toolDock) toolDock.syncTool(name);
 
             const config = TOOL_CONFIGS[name] || TOOL_CONFIGS.select;
             const container = document.getElementById('canvas-container');
@@ -2572,10 +2570,18 @@ ${getEditorBodyMarkup(config)}
             }
           }
 
-          document.querySelectorAll('.tool-btn[data-tool]').forEach(btn => {
-            btn.setAttribute('aria-pressed', String(btn.dataset.tool === currentTool));
-            btn.addEventListener('click', () => setTool(btn.dataset.tool));
+          const toolDock = (${createToolDock.toString()})({
+            dock: document.getElementById('figma-toolbar'),
+            storage: (() => { try { return window.localStorage; } catch (_) { return null; } })(),
+            onSelectTool: setTool,
+            onClosePopovers: () => {
+              if (typeof studioShell !== 'undefined' && studioShell && studioShell.closePopovers) {
+                studioShell.closePopovers();
+              }
+            },
           });
+          toolDock.init();
+          toolDock.syncTool(currentTool);
 
           // ═══════════════════════════════════════════════════════════════
           // KEYBOARD SHORTCUTS

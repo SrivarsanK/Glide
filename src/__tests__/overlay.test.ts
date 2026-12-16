@@ -3,6 +3,7 @@ import { parse } from '@babel/parser';
 import { describe, expect, test, vi, beforeEach } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createPixelIcons } from '../../packages/overlay/src/pixel-icons.js';
+import { createToolDock } from '../../packages/overlay/src/tool-dock.js';
 import { parsePixels, formatComputedLineHeight, formatCssLength } from '../../packages/overlay/src/css-length.js';
 import { createWorkspaceCanvas } from '../../packages/overlay/src/workspace-canvas.js';
 import postcss from 'postcss';
@@ -599,10 +600,10 @@ test('createPixelIcons hydrate preserves styles/attributes and setIcon swaps hyd
   }
 });
 
-test('getEditorHTML omits dead Lucide fallback, uncalled pickers, _sg stub, and orphaned nav IDs', () => {
+test('getEditorHTML loads Lucide for the bottom dock while omitting uncalled pickers, _sg stub, and orphaned nav IDs', () => {
   const html = getEditorHTML();
+  expect(html).toContain('/__glide_assets__/lucide.js');
   for (const dead of [
-    '/__glide_assets__/lucide.js',
     'bindColorPicker',
     'bindGradientPicker',
     'const _sg =',
@@ -616,6 +617,129 @@ test('getEditorHTML omits dead Lucide fallback, uncalled pickers, _sg stub, and 
     'btn-editor-shortcuts',
   ]) {
     expect(html, `Unexpected dead reference "${dead}"`).not.toContain(dead);
+  }
+});
+
+test('bottom tool dock groups shapes and comments, preserves all tool IDs, keeps Lucide icons scoped to the dock, and remembers the last shape', () => {
+  const html = getEditorHTML();
+  for (const id of [
+    'tool-select', 'tool-hand', 'tool-frame', 'tool-shape-active', 'btn-shape-menu', 'menu-shape-tools',
+    'tool-rect', 'tool-ellipse', 'tool-line', 'tool-arrow', 'tool-polygon', 'tool-star',
+    'tool-text', 'tool-pen', 'tool-comment', 'btn-comment-menu', 'menu-comment-tools', 'tool-reaction',
+    'btn-toggle-diff',
+  ]) {
+    expect(html, `Missing dock element id="${id}"`).toContain(`id="${id}"`);
+  }
+  const dockStart = html.indexOf('id="figma-toolbar"');
+  const dockEnd = html.indexOf('id="reaction-selector-bar"');
+  const dockHtml = html.slice(dockStart, dockEnd);
+  expect(dockHtml).toContain('data-dock-icon=');
+  expect(dockHtml).not.toContain('data-px=');
+  expect(dockHtml).not.toContain('AST DIFF');
+  const railHtml = html.slice(html.indexOf('class="left-rail"'), html.indexOf('id="glide-layers"'));
+  expect(railHtml).toContain('data-px="layers"');
+
+  const mkNode = (opts: { id?: string; cls?: string; tool?: string; hidden?: boolean } = {}) => {
+    const attrs: Record<string, string> = {};
+    const listeners = new Map<string, Array<(ev: any) => void>>();
+    const classSet = new Set((opts.cls || '').split(/\s+/).filter(Boolean));
+    const node: any = {
+      id: opts.id || '',
+      title: '',
+      innerHTML: '',
+      hidden: !!opts.hidden,
+      dataset: opts.tool ? { tool: opts.tool } : {},
+      classList: {
+        toggle: (cls: string, force?: boolean) => {
+          const add = force === undefined ? !classSet.has(cls) : !!force;
+          if (add) classSet.add(cls); else classSet.delete(cls);
+        },
+        contains: (cls: string) => classSet.has(cls),
+      },
+      setAttribute: (k: string, v: string) => { attrs[k] = String(v); },
+      getAttribute: (k: string) => attrs[k] ?? null,
+      addEventListener(type: string, fn: (ev: any) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      dispatch(type: string, ev: any = {}) {
+        for (const fn of [...(listeners.get(type) ?? [])]) fn({ preventDefault() {}, stopPropagation() {}, ...ev });
+      },
+    };
+    return node;
+  };
+
+  const selectBtn = mkNode({ id: 'tool-select', cls: 'tool-btn', tool: 'select' });
+  const shapeBtn = mkNode({ id: 'tool-shape-active', cls: 'tool-btn dock-group-btn' });
+  const shapeMenuBtn = mkNode({ id: 'btn-shape-menu', cls: 'dock-caret-btn' });
+  const shapeMenu = mkNode({ id: 'menu-shape-tools', cls: 'dock-menu', hidden: true });
+  const commentMenuBtn = mkNode({ id: 'btn-comment-menu', cls: 'dock-caret-btn' });
+  const commentMenu = mkNode({ id: 'menu-comment-tools', cls: 'dock-menu', hidden: true });
+  const rectItem = mkNode({ id: 'tool-rect', cls: 'dock-menu-item', tool: 'rect' });
+  const ellipseItem = mkNode({ id: 'tool-ellipse', cls: 'dock-menu-item', tool: 'ellipse' });
+  const arrowItem = mkNode({ id: 'tool-arrow', cls: 'dock-menu-item', tool: 'arrow' });
+  const byId: Record<string, any> = {
+    '#tool-shape-active': shapeBtn,
+    '#btn-shape-menu': shapeMenuBtn,
+    '#menu-shape-tools': shapeMenu,
+    '#btn-comment-menu': commentMenuBtn,
+    '#menu-comment-tools': commentMenu,
+  };
+  const dockEl: any = {
+    querySelector: (sel: string) => byId[sel] || null,
+    querySelectorAll: (sel: string) => sel === '.tool-btn[data-tool]' ? [selectBtn] : [rectItem, ellipseItem, arrowItem],
+  };
+
+  const storeData = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => storeData.get(k) ?? null,
+    setItem: (k: string, v: string) => { storeData.set(k, v); },
+  };
+  const selectedTools: string[] = [];
+  const createIconsCalls: any[] = [];
+  const prevWin = (globalThis as any).window;
+  (globalThis as any).window = {
+    lucide: {
+      icons: { square: [] },
+      createIcons: (args: any) => createIconsCalls.push(args),
+    },
+  };
+  try {
+    const dock = createToolDock({
+      dock: dockEl,
+      storage,
+      onSelectTool: tool => { selectedTools.push(tool); dock.syncTool(tool); },
+    });
+    dock.init();
+    expect(createIconsCalls.some(c => c.nameAttr === 'data-dock-icon' && c.attrs.width === 16 && c.attrs['stroke-width'] === 1.5)).toBe(true);
+
+    shapeMenuBtn.dispatch('click');
+    expect(shapeMenu.hidden).toBe(false);
+    expect(shapeMenuBtn.getAttribute('aria-expanded')).toBe('true');
+
+    ellipseItem.dispatch('click');
+    expect(selectedTools).toEqual(['ellipse']);
+    expect(shapeMenu.hidden).toBe(true);
+    expect(shapeBtn.title).toBe('Ellipse (O)');
+    expect(shapeBtn.innerHTML).toContain('data-dock-icon="circle"');
+    expect(shapeBtn.classList.contains('active')).toBe(true);
+    expect(dock.getLastShape()).toBe('ellipse');
+
+    selectBtn.dispatch('click');
+    expect(shapeBtn.classList.contains('active')).toBe(false);
+    shapeBtn.dispatch('click');
+    expect(selectedTools[selectedTools.length - 1]).toBe('ellipse');
+
+    // Keyboard shortcut (Arrow via syncTool) updates the remembered shape in storage.
+    dock.syncTool('arrow');
+    expect(shapeBtn.title).toBe('Arrow (Shift+L)');
+    expect(shapeBtn.innerHTML).toContain('data-dock-icon="arrow-up-right"');
+
+    const restoredDock = createToolDock({ dock: dockEl, storage, onSelectTool: () => {} });
+    expect(restoredDock.getLastShape()).toBe('arrow');
+  } finally {
+    (globalThis as any).window = prevWin;
   }
 });
 
