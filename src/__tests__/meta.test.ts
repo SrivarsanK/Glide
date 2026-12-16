@@ -47,4 +47,55 @@ describe('Project Metadata & IDE Configuration', () => {
     expect(meta.srcDir).toBe('/projects/vue-app'); // no src folder simulated
   });
 
+  test('should detect SvelteKit in dependencies', () => {
+    vi.spyOn(fs, 'existsSync').mockReturnValueOnce(true).mockReturnValue(false);
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(
+      JSON.stringify({
+        dependencies: {
+          svelte: '^5.0.0',
+          '@sveltejs/kit': '^2.0.0',
+        },
+      })
+    );
+
+    const meta = detectProjectMeta('/projects/sveltekit-app');
+
+    expect(meta.framework).toBe('svelte');
+    expect(meta.metaFramework).toBe('sveltekit');
+    expect(meta.srcDir).toBe('/projects/sveltekit-app');
+  });
+
+  test('should detect SvelteKit in devDependencies', () => {
+    vi.spyOn(fs, 'existsSync').mockReturnValueOnce(true).mockReturnValue(false);
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(
+      JSON.stringify({
+        devDependencies: {
+          '@sveltejs/kit': '^2.0.0',
+        },
+      })
+    );
+
+    const meta = detectProjectMeta('/projects/sveltekit-dev-app');
+
+    expect(meta.framework).toBe('svelte');
+    expect(meta.metaFramework).toBe('sveltekit');
+  });
+
+  test('plain Vite + Svelte without SvelteKit keeps no meta framework', () => {
+    vi.spyOn(fs, 'existsSync').mockReturnValueOnce(true).mockReturnValue(false);
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(
+      JSON.stringify({
+        dependencies: {
+          svelte: '^5.0.0',
+          vite: '^8.0.0',
+        },
+      })
+    );
+
+    const meta = detectProjectMeta('/projects/svelte-vite-app');
+
+    expect(meta.framework).toBe('svelte');
+    expect(meta.metaFramework).toBe('none');
+  });
+
 });

@@ -31,6 +31,7 @@ export function detectProjectMeta(projectRoot: string): ProjectMeta {
     metaFramework = 'astro';
   } else if (deps['svelte'] || deps['@sveltejs/kit']) {
     framework = 'svelte';
+    if (deps['@sveltejs/kit']) metaFramework = 'sveltekit';
   }
 
   let srcDir = projectRoot;
