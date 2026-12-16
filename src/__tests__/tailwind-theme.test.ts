@@ -426,6 +426,7 @@ describe('Color parsing', () => {
       'color(display-p3 1 0)',
       'color(srgb-linear 1 0 0 / 0.5 / 0.2)',
       'color(display-p3 1 0 foo)',
+      'color(display-p3 1e200 1e200 0)',
     ]) {
       expect(parseColor(bad)).toBeNull();
     }

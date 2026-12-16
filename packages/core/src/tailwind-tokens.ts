@@ -211,6 +211,7 @@ function parseHwbOrColor(fn: 'hwb' | 'color', body: string): RGBA | null {
     const lr = srgbToLinear(c0);
     const lg = srgbToLinear(c1);
     const lb = srgbToLinear(c2);
+    if (!Number.isFinite(lr) || !Number.isFinite(lg) || !Number.isFinite(lb)) return null;
     return {
       r: linearToSrgb(1.2249401762805586 * lr - 0.2249401762805586 * lg),
       g: linearToSrgb(-0.04205695470968816 * lr + 1.0420569547096882 * lg),
