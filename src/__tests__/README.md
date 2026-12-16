@@ -39,6 +39,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 ### 1. Core (`packages/core`)
 - `animation-layer.test.ts`: CSS keyframe animation inspection, Tailwind v3/v4 and plain CSS writing, `prefers-reduced-motion`, JS animation refusal, and atomic multi-file undo.
 - `bridge.test.ts`: Injected bridge script parsing, initialization guard, and runtime messaging (`buildBridgeScript`).
+- `bridge-snap.test.ts`: Object snapping, alignment guides, equal-gap detection, and distance indicator calculation (`bridge-snap.ts`).
 - `clipboard.test.ts`: System clipboard classification, SVG inline thresholds, HTML sanitization, and JSX paste writes.
 - `code-panel.test.ts`: Syntax highlighting (`code-highlight.ts`), source span extraction, and read-only Code tab behavior.
 - `component-registry.test.ts`: Component discovery, project metadata, and file watching.
@@ -108,6 +109,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `live-preview.test.ts`: Live Preview panel/pop-out URL anchoring, write reload, animation replay, and untrusted-frame isolation.
 - `mutation-transport.test.ts`: Serialized mutation queue, transaction tracking, and ACK remapping.
 - `overlay.test.ts`: Served editor HTML/CSS generation, chrome controls, and inline script syntax.
+- `overlay-controllers.test.ts`: Extracted SVG overlay, color popup, and viewport preset controller units (`overlay-svg.ts`, `color-popup.ts`, `viewport-presets.ts`).
 - `previews.test.ts`: Breakpoint preview mirrors and viewport widths.
 - `source-mapping.test.ts`: `data-gl-source` parsing and coordinate remapping after writes.
 
