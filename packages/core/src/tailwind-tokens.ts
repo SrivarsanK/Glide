@@ -153,15 +153,19 @@ function hslToRgb(hue: number, s: number, l: number): [number, number, number] {
   return [f(0), f(8), f(4)];
 }
 
+function trimCssWhitespace(value: string): string {
+  return value.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, '');
+}
+
 function parseHwbOrSrgb(fn: 'hwb' | 'color', body: string): RGBA | null {
   if (body.includes(',')) return null;
   const parts = body.split('/');
   if (parts.length > 2) return null;
-  const channels = parts[0].trim().split(/\s+/);
+  const channels = trimCssWhitespace(parts[0]).split(/[ \t\n\r\f]+/);
   if (fn === 'color' && channels.shift() !== 'srgb') return null;
   if (channels.length !== 3) return null;
 
-  const alphaText = parts[1]?.trim();
+  const alphaText = parts[1] === undefined ? undefined : trimCssWhitespace(parts[1]);
   const a = alphaText === undefined ? 1 : parseNumericComponent(alphaText, 1);
   if (a === null) return null;
 
@@ -174,17 +178,21 @@ function parseHwbOrSrgb(fn: 'hwb' | 'color', body: string): RGBA | null {
     const white = parseNumericComponent(w, 1);
     const black = parseNumericComponent(b, 1);
     if (hue === null || white === null || black === null) return null;
-    const W = clamp(white), B = clamp(black);
-    const sum = W + B;
-    rgb = sum >= 1
-      ? [W / sum, W / sum, W / sum]
-      : hslToRgb(hue, 1, 0.5).map(v => v * (1 - B) + (1 - v) * W);
+    const sum = white + black;
+    if (sum >= 1) {
+      const gray = white / sum;
+      rgb = [gray, gray, gray];
+    } else {
+      rgb = hslToRgb(hue, 1, 0.5).map(v => v * (1 - black) + (1 - v) * white);
+    }
   } else {
-    const parsed = channels.map(raw => parseNumericComponent(raw, 1));
-    if (parsed.some(n => n === null)) return null;
-    rgb = parsed.map(n => clamp(n!));
+    const r = parseNumericComponent(channels[0], 1);
+    const g = parseNumericComponent(channels[1], 1);
+    const b = parseNumericComponent(channels[2], 1);
+    if (r === null || g === null || b === null) return null;
+    rgb = [r, g, b];
   }
-  const [r, g, b] = rgb.map(v => Math.round(v * 255));
+  const [r, g, b] = rgb.map(v => Math.round(clamp(v) * 255));
   return { r, g, b, a: clamp(a) };
 }
 

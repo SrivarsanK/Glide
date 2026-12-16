@@ -267,6 +267,19 @@ describe('Color parsing', () => {
     expect(parseColor('hwb(120 0% 0% / -0.25)')).toEqual({ r: 0, g: 255, b: 0, a: 0 });
   });
 
+  test.each([
+    ['hwb(0 200% 100%)', 170],
+    ['hwb(0 150% 50%)', 191],
+  ])('preserves the white-black ratio for %s', (value, grey) => {
+    expect(parseColor(value)).toEqual({ r: grey, g: grey, b: grey, a: 1 });
+  });
+
+  test('accepts CSS whitespace in color channels and alpha', () => {
+    const green = { r: 0, g: 255, b: 0, a: 0.5 };
+    expect(parseColor('hwb(\r120\t0%\n0%\f/\r50%\t)')).toEqual(green);
+    expect(parseColor('color(\fsrgb\t0 1\n0 / 50%\r)')).toEqual(green);
+  });
+
   test('color(srgb) accepts numbers, percentages and missing components', () => {
     expect(parseColor('color(srgb 1 50% 0 / .5)')).toEqual({ r: 255, g: 128, b: 0, a: 0.5 });
     expect(parseColor(' COLOR(SRGB 120% -0.2 none / 200%) ')).toEqual({ r: 255, g: 0, b: 0, a: 1 });
@@ -276,6 +289,8 @@ describe('Color parsing', () => {
   test.each([
     'hwb(180, 20%, 10%)', 'hwb(10px 0% 0%)', 'hwb(120 .5 0%)', 'hwb(120 20%)',
     'hwb(120 20% 10% /)', 'hwb(120 20% 10% / 50% .2)', 'hwb(120 20% 10% / 1 / 1)',
+    'hwb(120 foo% 0%)', 'hwb(120\u00a00% 0%)', 'hwb(120 0% 0% /\u00a050%)',
+    'color(srgb\u00a00 1 0)', 'color(srgb 0 1 0 / 50%\u00a0)',
     'color(srgb 0, 1, 0)', 'color(srgb 0 1)', 'color(srgb 0 1 0 extra)',
     'color(srgb 0 1 0 / nope)', 'color(srgb 0 1e999 0)', 'color(display-p3 0 1 0)', 'color(xyz 0 1 0)',
   ])('rejects malformed or unsupported CSS color: %s', value => {
