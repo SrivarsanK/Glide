@@ -73,6 +73,8 @@ export default defineConfig({
 
 For a complete React setup with Tailwind v4 and a first visual edit, see the [React + Vite + Tailwind v4 starter guide](guides/react-vite-starter.md).
 
+For Tailwind v3 projects using a root config file, see the [Tailwind CSS v3 + Glide starter guide](guides/tailwind-v3-starter.md).
+
 <details>
 <summary><strong>Vue, Svelte, Astro, and plain HTML examples</strong></summary>
 
