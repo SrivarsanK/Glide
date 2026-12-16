@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 export const START_MARKER = '<!-- CONTRIBUTORS:START -->';
 export const END_MARKER = '<!-- CONTRIBUTORS:END -->';
@@ -239,32 +240,69 @@ export async function fetchContributors({ repo, token = '', sha = '', extraLogin
   return filterAndSortContributors(all);
 }
 
-export async function main() {
+const USAGE = `Usage: node scripts/update-contributors.mjs [--dry-run] [--json]
+
+  --dry-run   Report whether README.md would change without writing it.
+  --json      Print contributors and wouldChange as JSON without writing.
+  -h, --help  Show this help without fetching or writing.`;
+
+export async function main({ argv = [], env = process.env, fetchImpl = fetch, log = console.log } = {}) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      'dry-run': { type: 'boolean' },
+      json: { type: 'boolean' },
+      help: { type: 'boolean', short: 'h' },
+    },
+  });
+  if (values.help) {
+    log(USAGE);
+    return;
+  }
+
   const root = fileURLToPath(new URL('../', import.meta.url));
-  const repo = process.env.GITHUB_REPOSITORY || 'SrivarsanK/Glide';
-  const token = process.env.GITHUB_TOKEN || '';
-  const sha = process.env.GITHUB_SHA || '';
-  const readmePath = process.env.README_PATH || path.resolve(root, 'README.md');
-  const extraPath = process.env.EXTRA_CONTRIBUTORS_PATH || path.resolve(root, '.github', 'contributors.json');
+  const repo = env.GITHUB_REPOSITORY || 'SrivarsanK/Glide';
+  const token = env.GITHUB_TOKEN || '';
+  const sha = env.GITHUB_SHA || '';
+  const readmePath = env.README_PATH || path.resolve(root, 'README.md');
+  const extraPath = env.EXTRA_CONTRIBUTORS_PATH || path.resolve(root, '.github', 'contributors.json');
 
   const contributors = await fetchContributors({
     repo,
     token,
     sha,
     extraLogins: readExtraContributors(extraPath),
+    fetchImpl,
   });
   const rendered = renderContributorsTable(contributors);
   const current = fs.readFileSync(readmePath, 'utf8');
   const updated = replaceContributorsSection(current, rendered);
 
-  if (updated !== current) {
+  const wouldChange = updated !== current;
+  if (values.json) {
+    log(JSON.stringify({ contributors, wouldChange }));
+    return;
+  }
+  if (values['dry-run']) {
+    log(wouldChange
+      ? `dry-run: Would update ${readmePath} with ${contributors.length} contributor(s).`
+      : `dry-run: README already up to date (${contributors.length} contributor(s)).`);
+    return;
+  }
+
+  if (wouldChange) {
     fs.writeFileSync(readmePath, updated, 'utf8');
-    console.log(`Updated ${readmePath} with ${contributors.length} contributor(s).`);
+    log(`Updated ${readmePath} with ${contributors.length} contributor(s).`);
   } else {
-    console.log(`README already up to date (${contributors.length} contributor(s)).`);
+    log(`README already up to date (${contributors.length} contributor(s)).`);
   }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  await main();
+  try {
+    await main({ argv: process.argv.slice(2) });
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }
