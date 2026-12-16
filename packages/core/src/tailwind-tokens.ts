@@ -17,6 +17,8 @@ export interface TailwindTheme {
   fontFamilies: Map<string, string>;
   /** Font families the project defines, preferred over Tailwind's defaults. */
   projectFonts: Set<string>;
+  /** Resolved v3 font-weight names: a colliding family utility sets both properties. */
+  fontWeightTokens?: Set<string>;
   /** Spacing token → CSS length. */
   spacing: Map<string, string>;
   /** v4 spacing multiplier (e.g. '0.25rem'): `p-6` is 6 steps. */
@@ -31,6 +33,7 @@ const SHADES = ['50', '100', '200', '300', '400', '500', '600', '700', '800', '9
 const FONT_SIZES: [string, string][] = [['xs', '0.75rem'], ['sm', '0.875rem'], ['base', '1rem'], ['lg', '1.125rem'],
   ['xl', '1.25rem'], ['2xl', '1.5rem'], ['3xl', '1.875rem'], ['4xl', '2.25rem'], ['5xl', '3rem'], ['6xl', '3.75rem'],
   ['7xl', '4.5rem'], ['8xl', '6rem'], ['9xl', '8rem']];
+export const FONT_WEIGHT_TOKENS = ['thin', 'extralight', 'light', 'normal', 'medium', 'semibold', 'bold', 'extrabold', 'black'];
 const FONT_FAMILIES: [string, string][] = [
   ['sans', 'ui-sans-serif, system-ui, sans-serif'],
   ['serif', 'ui-serif, Georgia, serif'],
@@ -245,6 +248,82 @@ export function isFontSizeValue(suffix: string, theme: TailwindTheme): boolean {
   if (inner.startsWith('length:') || inner.startsWith('size:')) return true;
   if (/^[a-z-]+:/.test(inner)) return false;
   return lengthToPx(inner) !== null || /^(clamp|min|max|calc)\(/.test(inner);
+}
+
+const GENERIC_FONT_FAMILIES = new Set([
+  'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif',
+  'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'math', 'emoji', 'fangsong',
+]);
+const QUOTED_FONT_NAME = /^(["'])(?:\\.|(?!\1).)+\1$/u;
+const FONT_IDENTIFIER = /^[\p{L}_-][\p{L}\p{N}\p{M}_-]*(?:\s+[\p{L}_-][\p{L}\p{N}\p{M}_-]*)*$/u;
+const FONT_VARIABLE = /^var\(\s*--[\w-]+\s*(?:,.*)?\)$/;
+
+function fontStackParts(value: string): string[] | null {
+  const parts: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let quote = '';
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = '';
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === '(') depth++;
+    else if (c === ')') {
+      if (--depth < 0) return null;
+    } else if (c === ',' && depth === 0) {
+      parts.push(value.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (quote || depth) return null;
+  parts.push(value.slice(start).trim());
+  return parts.every(p => p && (QUOTED_FONT_NAME.test(p) || FONT_IDENTIFIER.test(p) || FONT_VARIABLE.test(p))) ? parts : null;
+}
+
+export function isV3FontFamilyWeightCollision(suffix: string, theme: TailwindTheme): boolean {
+  return theme.version === 3 && theme.fontFamilies.has(suffix)
+    && (FONT_WEIGHT_TOKENS.includes(suffix) || theme.fontWeightTokens?.has(suffix) === true);
+}
+
+/** Select a family, never a weight or an untyped CSS variable that Tailwind compiles as a weight. */
+export function isFontFamilyValue(suffix: string, theme: TailwindTheme): boolean {
+  if (FONT_WEIGHT_TOKENS.includes(suffix) || isV3FontFamilyWeightCollision(suffix, theme)) return false;
+  if (/^\((?:family-name|generic-name):--[\w-]+\)$/.test(suffix)) return theme.version !== 3;
+  if (!suffix.startsWith('[') || !suffix.endsWith(']')) return /^[\w-]+$/.test(suffix) && theme.fontFamilies.has(suffix);
+  const body = suffix.slice(1, -1);
+  if (/^(?:family-name|generic-name):\S/.test(body)) return true;
+  if (/^[a-z-]+:/i.test(body) || /^(?:var\(|--)/.test(body) || !Number.isNaN(Number(body))) return false;
+  const parts = fontStackParts(body.replace(/(?<!\\)_/g, ' ').replace(/\\_/g, '_'));
+  if (!parts) return false;
+  return parts.every(p => QUOTED_FONT_NAME.test(p) || GENERIC_FONT_FAMILIES.has(p)
+    || (FONT_IDENTIFIER.test(p) && Number.isNaN(Number(p)) && !FONT_WEIGHT_TOKENS.includes(p)
+      && (theme.version === 4 || !/\s/.test(p))));
+}
+
+function normalizedFontStack(value: string): string[] | null {
+  return fontStackParts(value)?.map(part => FONT_VARIABLE.test(part) ? part : part
+    .replace(/^(["'])(.*)\1$/, '$2').trim().replace(/\s+/g, ' ').toLowerCase()) ?? null;
+}
+
+/** Match the full CSS stack, or the primary name when the input is just one family. */
+export function fontFamilyToken(value: string, theme: TailwindTheme, preferred: string[] = []): string | null {
+  const target = normalizedFontStack(value);
+  if (!target) return null;
+  for (const token of new Set([...preferred, ...theme.projectFonts, ...theme.fontFamilies.keys()])) {
+    if (!/^[\w-]+$/.test(token) || !isFontFamilyValue(token, theme)) continue;
+    const candidate = normalizedFontStack(theme.fontFamilies.get(token) ?? '');
+    if (candidate && (target.length === 1 ? candidate[0] === target[0]
+      : target.length === candidate.length && target.every((part, i) => part === candidate[i]))) return token;
+  }
+  return null;
+}
+
+/** Escape a CSS font stack for a hinted arbitrary utility, or decline unsupported syntax. */
+export function fontFamilyArbitrary(value: string): string | null {
+  if (/[\r\n;{}<>\[\]`\\]/.test(value)) return null;
+  return fontStackParts(value)?.join(',').replace(/_/g, '\\_').replace(/\s+/g, '_') ?? null;
 }
 
 /** Resolved px value of a spacing token, if the theme defines it. */

@@ -2,9 +2,14 @@ import {
   checkTransitionName,
   colorToken,
   defaultTailwindTheme,
+  FONT_WEIGHT_TOKENS,
+  fontFamilyArbitrary,
+  fontFamilyToken,
   fontSizeToken,
   isColorValue,
+  isFontFamilyValue,
   isFontSizeValue,
+  isV3FontFamilyWeightCollision,
   isValidAnimationClassList,
   lengthToPx,
   mutationVariants,
@@ -46,11 +51,10 @@ const OTHER_PREFIXES: Record<string, string> = {
   borderBottomRightRadius: 'rounded-br-', borderBottomLeftRadius: 'rounded-bl-', borderWidth: 'border-',
 };
 const TYPOGRAPHY_PREFIXES: Record<string, string> = {
-  fontSize: 'text-', fontWeight: 'font-', lineHeight: 'leading-', letterSpacing: 'tracking-',
+  fontSize: 'text-', fontFamily: 'font-', fontWeight: 'font-', lineHeight: 'leading-', letterSpacing: 'tracking-',
 };
 const SHADOW_SIZES = new Set(['shadow', 'shadow-none', 'shadow-inner', 'shadow-2xs', 'shadow-xs', 'shadow-sm', 'shadow-md', 'shadow-lg', 'shadow-xl', 'shadow-2xl']);
 const INSET_SHADOW_SIZES = new Set(['inset-shadow-none', 'inset-shadow-2xs', 'inset-shadow-xs', 'inset-shadow-sm']);
-const FONT_WEIGHT_TOKENS = ['thin', 'extralight', 'light', 'normal', 'medium', 'semibold', 'bold', 'extrabold', 'black'];
 const FONT_WEIGHT_KEYWORDS = new Map<string, number>([['normal', 400], ['bold', 700]]);
 const FONT_WEIGHT_ARBITRARY = /^font-(?:\[\d*\.?\d+\]|\[(?:number|weight):[^\]]+\]|\((?:number|weight):--[^)]+\))$/;
 const FONT_WEIGHT_V4_VAR = /^font-(?:\[var\(--[^\]]+\)\]|\(--[^)]+\))$/;
@@ -146,6 +150,14 @@ function matchesProperty(c: string, property: string, theme: TailwindTheme = DEF
     // `text-*` is a color or a font size depending on the theme; a class that is both stays put.
     case 'fontSize':
       return name.startsWith('text-') && isFontSizeValue(name.slice(5), theme) && !isColorValue(name.slice(5), theme);
+    case 'fontFamily': {
+      if (!name.startsWith('font-')) return false;
+      const suffix = name.slice(5);
+      if (isV3FontFamilyWeightCollision(suffix, theme)) {
+        throw new Error(`UNSUPPORTED_OPERATION: \`${c}\` sets both font-family and font-weight in Tailwind v3. Edit it in source.`);
+      }
+      return isFontFamilyValue(suffix, theme);
+    }
     case 'fontWeight': {
       if (!name.startsWith('font-')) return false;
       const token = name.slice(5);
@@ -234,6 +246,13 @@ export function getNewClass(property: string, value: any, theme: TailwindTheme =
       return `justify-${JUSTIFY_CONTENT[clean] ?? clean}`;
     case 'alignItems':
       return `items-${ALIGN_ITEMS[clean] ?? clean}`;
+    case 'fontFamily': {
+      const stack = String(value).trim();
+      const token = fontFamilyToken(stack, theme, preferred ? [preferred, ...existing] : existing);
+      if (token) return `font-${token}`;
+      const arbitrary = fontFamilyArbitrary(stack);
+      return arbitrary ? `font-[family-name:${arbitrary}]` : '';
+    }
     case 'fontWeight': {
       const weight = FONT_WEIGHT_KEYWORDS.get(clean.toLowerCase())
         ?? (/^\d*\.?\d+$/.test(clean) ? Number(clean) : NaN);
@@ -741,7 +760,7 @@ export function planClassEdit(classes: string[], property: string, value: any, b
   const valStr = String(value).trim();
   const inScopeClasses = classes.filter(inScope);
   if (valStr.startsWith('+=') || valStr.startsWith('-=')) {
-    if (property === 'fontWeight' || property === 'lineHeight' || property === 'letterSpacing') {
+    if (property === 'fontFamily' || property === 'fontWeight' || property === 'lineHeight' || property === 'letterSpacing') {
       throw new Error(`UNSUPPORTED_OPERATION: Relative ${property} edits are not supported in Tailwind.`);
     }
     const isNegative = valStr.startsWith('-=');
@@ -768,7 +787,7 @@ export function planClassEdit(classes: string[], property: string, value: any, b
   const bare = (c: string) => splitClassVariants(c).pop()!.replace(/^!|!$/g, '');
   const replaces = (c: string): boolean => inScope(c)
     && (toggle ? bare(c) === 'hidden' && ownHide(c) : matchesProperty(c, property, theme));
-  const prefix = COLOR_PREFIXES[property] || (property === 'fontSize' ? 'text-' : '');
+  const prefix = COLOR_PREFIXES[property] || (property === 'fontFamily' ? 'font-' : property === 'fontSize' ? 'text-' : '');
   const existingTokens = prefix ? classes.filter(replaces).flatMap(c => classToken(c, prefix) ?? []) : [];
   // The hiding class must beat the display class: an important one wins over a plain one, and
   // Tailwind v4 orders same-property classes alphabetically, so `inline-block` beats a plain `hidden`.

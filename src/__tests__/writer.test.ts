@@ -379,6 +379,36 @@ describe('AST Write-back Engine', () => {
     expect(transformJSXBatch(source, [operation]).code).toContain(`cn('${replacement}', active && 'font-mono')`);
   });
 
+  test('fontFamily replaces or unsets only family utilities in the edited scope', () => {
+    const theme = defaultTailwindTheme();
+    theme.version = 4;
+    theme.fontFamilies.set('display', '"Inter", sans-serif');
+    theme.projectFonts.add('display');
+    const weights = 'font-thin font-extralight font-light font-normal font-medium font-semibold font-bold font-extrabold font-black font-[550] font-[-550] font-[-1e3] font-[number:600] font-[weight:var(--w)] font-(weight:--w) font-[var(--font-sans)] font-(--font-sans)';
+    const existing = `${weights} font-serif font-['Geist'] font-[system-ui] md:font-mono hover:font-serif`;
+    expect(updateClassString(existing, 'fontFamily', '"Inter", sans-serif', undefined, undefined, theme))
+      .toBe(`${weights} md:font-mono hover:font-serif font-display`);
+    expect(updateClassString(existing, 'fontFamily', '', undefined, undefined, theme))
+      .toBe(`${weights} md:font-mono hover:font-serif`);
+    expect(updateClassString('font-mono md:hover:font-serif md:hover:font-bold md:font-serif', 'fontFamily', 'Open Sans, sans-serif', 'md', 'hover', theme))
+      .toBe('font-mono md:hover:font-bold md:font-serif md:hover:font-[family-name:Open_Sans,sans-serif]');
+    expect(updateClassString('font-[family-name:var(--old)] font-(family-name:--old-2)', 'fontFamily', 'var(--local-font)', undefined, undefined, theme))
+      .toBe('font-[family-name:var(--local-font)]');
+  });
+
+  test('fontFamily rewrites JSX class strings and refuses dynamic font templates', () => {
+    const operation = { line: 2, column: 10, change: { type: 'class' as const, property: 'fontFamily', value: '"Open Sans", sans-serif' } };
+    const source = 'export function Title() {\n  return <h1 className="font-serif font-bold">Hi</h1>;\n}\n';
+    const updated = transformJSXBatch(source, [operation]).code;
+    expect(updated).toContain('font-bold font-[family-name:');
+    expect(updated).toContain('Open_Sans');
+    expect(updated).not.toContain('font-serif');
+    expect(transformJSXBatch(updated, [{ ...operation, change: { ...operation.change, value: '' } }]).code)
+      .toContain('className={"font-bold"}');
+    const dynamic = "export function Title({v}) {\n  return <h1 className={cn('font-serif', `font-${v}`)}>Hi</h1>;\n}\n";
+    expect(() => transformJSXBatch(dynamic, [operation])).toThrow('built at runtime');
+  });
+
   test('maps fontWeight keywords, matches hinted weight utilities, and rejects unsupported values', () => {
     expect(updateClassString('font-light', 'fontWeight', 'normal')).toBe('font-normal');
     expect(updateClassString('font-light', 'fontWeight', 'bold')).toBe('font-bold');
