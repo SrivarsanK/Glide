@@ -29,6 +29,7 @@ Start with [README.md](../README.md) for the product overview, quick start, feat
 | Guide | Covers |
 | --- | --- |
 | [Installation & integration guide](INSTALL.md) | Vite (React, Vue, Svelte, Astro, HTML), Next.js dev servers, standalone proxy mode, `glide.config.json`, remote access, MCP installation, and troubleshooting |
+| [React + Vite + Tailwind v4 starter guide](guides/react-vite-starter.md) | Vite plugin setup, first static and `cn()` JSX edits, **Tokens** tab editing, and JSX write-back boundaries |
 | [Next.js + Tailwind v4 quick-test guide](guides/nextjs-tailwind-v4.md) | Plugin-free attachment (`npx @srivarsank/glide 3000`), minimal App Router + `@theme` setup, first `WATCH AST` diff, **Tokens** tab editing, and `UNMAPPED_SOURCE` boundaries |
 | [Vue 3 + Vite + Glide starter guide](guides/vue-starter.md) | `glideSourceStamping()` alongside `vue()` in `vite.config.ts`, a first verified SFC edit with its `WATCH AST` diff, and Vue `<template>` write-back boundaries |
 | [Svelte 5 & SvelteKit starter guide](guides/svelte-starter.md) | Vite + Svelte and SvelteKit setup with `glideSourceStamping()`, automatic `src/routes/**/+page.svelte` discovery, a first verified diff, and Svelte write-back boundaries |
