@@ -1,8 +1,13 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   fetchGuildMemberCount,
   fetchRepoStats,
   formatChannelNames,
+  isHumanDiscordMember,
+  main,
   syncChannelNames,
 } from '../../scripts/update-discord-stats.mjs';
 
@@ -53,12 +58,17 @@ describe('update-discord-stats', () => {
     });
   });
 
-  it('fetches Discord guild member count and validates guild ID and token', async () => {
+  it('counts only real human guild members and validates guild ID and token', async () => {
     const fetchStub = async (url: string, init?: RequestInit) => {
-      expect(url).toBe('https://discord.com/api/v10/guilds/1581705970785189921?with_counts=true');
+      expect(url).toBe('https://discord.com/api/v10/guilds/1581705970785189921/members?limit=1000');
       const headers = init?.headers as Record<string, string> | undefined;
       expect(headers?.Authorization).toBe('Bot bot-token');
-      return makeResponse({ id: '1581705970785189921', approximate_member_count: 19 });
+      return makeResponse([
+        { user: { id: '100000000000000001' } },
+        { user: { id: '100000000000000002', bot: false } },
+        { user: { id: '100000000000000003', bot: true } },
+        { user: { id: '100000000000000004', system: true } },
+      ]);
     };
 
     const count = await fetchGuildMemberCount({
@@ -66,7 +76,7 @@ describe('update-discord-stats', () => {
       token: 'bot-token',
       fetchImpl: fetchStub as typeof fetch,
     });
-    expect(count).toBe(19);
+    expect(count).toBe(2);
 
     await expect(
       fetchGuildMemberCount({ guildId: 'bad-id', token: 'bot-token', fetchImpl: fetchStub as typeof fetch }),
@@ -75,6 +85,223 @@ describe('update-discord-stats', () => {
     await expect(
       fetchGuildMemberCount({ guildId: '1581705970785189921', token: '', fetchImpl: fetchStub as typeof fetch }),
     ).rejects.toThrow('Missing DISCORD_BOT_TOKEN');
+  });
+
+  it('classifies human, bot, system, and malformed Discord member records', () => {
+    expect(isHumanDiscordMember({ user: { id: '100000000000000001' } })).toBe(true);
+    expect(isHumanDiscordMember({ user: { id: '100000000000000002', bot: false, system: false } })).toBe(true);
+    expect(isHumanDiscordMember({ user: { id: '100000000000000003', bot: true } })).toBe(false);
+    expect(isHumanDiscordMember({ user: { id: '100000000000000004', system: true } })).toBe(false);
+    expect(isHumanDiscordMember({})).toBe(false);
+    expect(isHumanDiscordMember({ user: { id: 'not-a-snowflake' } })).toBe(false);
+  });
+
+  it('paginates Discord guild members via after cursor even when the page ends on a bot and deduplicates IDs', async () => {
+    const urls: string[] = [];
+    const firstPage = Array.from({ length: 1000 }, (_, index) => {
+      const id = `100000000000000${String(index).padStart(4, '0')}`;
+      return { user: index === 999 ? { id, bot: true } : { id, bot: false } };
+    });
+    const botCursorId = firstPage[999].user.id;
+
+    const fetchStub = async (url: string) => {
+      urls.push(url);
+      if (url === 'https://discord.com/api/v10/guilds/1581705970785189921/members?limit=1000') {
+        return makeResponse(firstPage);
+      }
+      if (url === `https://discord.com/api/v10/guilds/1581705970785189921/members?limit=1000&after=${botCursorId}`) {
+        return makeResponse([
+          { user: { id: firstPage[1].user.id, bot: false } },
+          { user: { id: '1000000000000001000', bot: true } },
+          { user: { id: '1000000000000001001', bot: false } },
+        ]);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const count = await fetchGuildMemberCount({
+      guildId: '1581705970785189921',
+      token: 'bot-token',
+      fetchImpl: fetchStub as typeof fetch,
+    });
+
+    expect(urls).toEqual([
+      'https://discord.com/api/v10/guilds/1581705970785189921/members?limit=1000',
+      `https://discord.com/api/v10/guilds/1581705970785189921/members?limit=1000&after=${botCursorId}`,
+    ]);
+    expect(count).toBe(1000);
+  });
+
+  it('rejects missing Server Members Intent (403) without leaking token and guards bad member payloads', async () => {
+    const secret = 'super-secret-bot-token';
+
+    const forbiddenFetch = async () => makeResponse({ message: 'Missing Access' }, 403);
+    let err403 = '';
+    try {
+      await fetchGuildMemberCount({
+        guildId: '1581705970785189921',
+        token: secret,
+        fetchImpl: forbiddenFetch as typeof fetch,
+      });
+    } catch (err) {
+      err403 = err instanceof Error ? err.message : String(err);
+    }
+    expect(err403).toContain('HTTP 403');
+    expect(err403).toContain('Server Members Intent');
+    expect(err403).not.toContain(secret);
+
+    const objectPayloadFetch = async () => makeResponse({ unexpected: true });
+    await expect(
+      fetchGuildMemberCount({
+        guildId: '1581705970785189921',
+        token: secret,
+        fetchImpl: objectPayloadFetch as typeof fetch,
+      }),
+    ).rejects.toThrow('Invalid members payload');
+
+    const badCursorPage = Array.from({ length: 1000 }, (_, index) => ({
+      user: { id: index === 999 ? 'bad-cursor' : `100000000000000${String(index).padStart(4, '0')}` },
+    }));
+    const badCursorFetch = async () => makeResponse(badCursorPage);
+    await expect(
+      fetchGuildMemberCount({
+        guildId: '1581705970785189921',
+        token: secret,
+        fetchImpl: badCursorFetch as typeof fetch,
+      }),
+    ).rejects.toThrow('Invalid pagination cursor');
+
+    const staticFullPage = Array.from({ length: 1000 }, (_, index) => ({
+      user: { id: `100000000000000${String(index).padStart(4, '0')}` },
+    }));
+    const nonAdvancingFetch = async () => makeResponse(staticFullPage);
+    await expect(
+      fetchGuildMemberCount({
+        guildId: '1581705970785189921',
+        token: secret,
+        fetchImpl: nonAdvancingFetch as typeof fetch,
+      }),
+    ).rejects.toThrow('Non-advancing pagination cursor');
+  });
+
+  it('rejects after 100 full pages and succeeds on a short final page at the 100-page boundary', async () => {
+    const sharedBot = { user: { id: '1000000000000000000', bot: true } };
+    const sharedBots = Array.from({ length: 999 }, () => sharedBot);
+    const fullPageFor = (pageNum: number) => [
+      ...sharedBots,
+      { user: { id: String(1000000000000000000n + BigInt(pageNum)), bot: false } },
+    ];
+
+    let exhaustedRequests = 0;
+    const exhaustedFetch = async (url: string) => {
+      exhaustedRequests += 1;
+      const expectedAfter =
+        exhaustedRequests === 1 ? '' : String(1000000000000000000n + BigInt(exhaustedRequests - 1));
+      const expectedQuery = expectedAfter ? `limit=1000&after=${expectedAfter}` : 'limit=1000';
+      expect(url).toBe(`https://discord.com/api/v10/guilds/1581705970785189921/members?${expectedQuery}`);
+      return makeResponse(fullPageFor(exhaustedRequests));
+    };
+
+    await expect(
+      fetchGuildMemberCount({
+        guildId: '1581705970785189921',
+        token: 'bot-token',
+        fetchImpl: exhaustedFetch as typeof fetch,
+      }),
+    ).rejects.toThrow('Exceeded maximum Discord member pagination limit (100 pages)');
+    expect(exhaustedRequests).toBe(100);
+
+    let boundaryRequests = 0;
+    const boundaryFetch = async (url: string) => {
+      boundaryRequests += 1;
+      const expectedAfter =
+        boundaryRequests === 1 ? '' : String(1000000000000000000n + BigInt(boundaryRequests - 1));
+      const expectedQuery = expectedAfter ? `limit=1000&after=${expectedAfter}` : 'limit=1000';
+      expect(url).toBe(`https://discord.com/api/v10/guilds/1581705970785189921/members?${expectedQuery}`);
+      if (boundaryRequests < 100) {
+        return makeResponse(fullPageFor(boundaryRequests));
+      }
+      return makeResponse([
+        { user: { id: '1000000000000000100', bot: false } },
+        { user: { id: '1000000000000000101', bot: true } },
+      ]);
+    };
+
+    const count = await fetchGuildMemberCount({
+      guildId: '1581705970785189921',
+      token: 'bot-token',
+      fetchImpl: boundaryFetch as typeof fetch,
+    });
+    expect(boundaryRequests).toBe(100);
+    expect(count).toBe(100);
+  });
+
+  it('publishes GitHub counters even if Discord member listing fails, then throws the member error', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-discord-test-'));
+    const extraPath = path.join(tempDir, 'contributors.json');
+    fs.writeFileSync(extraPath, '[]', 'utf8');
+
+    const patched: Record<string, string> = {};
+    const touchedChannels: string[] = [];
+
+    const fetchStub = async (url: string, init?: RequestInit) => {
+      if (url === 'https://api.github.com/repos/SrivarsanK/Glide') {
+        return makeResponse({ stargazers_count: 245 });
+      }
+      if (url === 'https://api.github.com/search/issues?q=repo%3ASrivarsanK%2FGlide%20type%3Aissue%20state%3Aopen&per_page=1') {
+        return makeResponse({ total_count: 10 });
+      }
+      if (url === 'https://api.github.com/repos/SrivarsanK/Glide/contributors?per_page=100') {
+        return makeResponse([{ login: 'SrivarsanK', type: 'User', contributions: 950 }]);
+      }
+      if (url === 'https://api.github.com/repos/SrivarsanK/Glide/commits?per_page=30') {
+        return makeResponse([]);
+      }
+      if (url === 'https://discord.com/api/v10/guilds/1581705970785189921/members?limit=1000') {
+        return makeResponse({ message: 'Missing Access' }, 403);
+      }
+      const match = /^https:\/\/discord\.com\/api\/v10\/channels\/(\d+)$/.exec(url);
+      if (match) {
+        const channelId = match[1];
+        touchedChannels.push(channelId);
+        if (init?.method === 'GET') {
+          return makeResponse({ id: channelId, name: 'old-name' });
+        }
+        if (init?.method === 'PATCH') {
+          const parsed = JSON.parse(String(init.body));
+          patched[channelId] = parsed.name;
+          return makeResponse({ id: channelId, name: parsed.name });
+        }
+      }
+      throw new Error(`Unexpected call: ${init?.method ?? 'GET'} ${url}`);
+    };
+
+    try {
+      await expect(
+        main({
+          env: {
+            GITHUB_REPOSITORY: 'SrivarsanK/Glide',
+            DISCORD_BOT_TOKEN: 'bot-token',
+            DISCORD_GUILD_ID: '1581705970785189921',
+            EXTRA_CONTRIBUTORS_PATH: extraPath,
+            DISCORD_MEMBERS_CHANNEL_ID: '1581882928080748564',
+            DISCORD_STARS_CHANNEL_ID: '1581876817206181972',
+            DISCORD_CONTRIBUTORS_CHANNEL_ID: '1581876819211059360',
+            DISCORD_ISSUES_CHANNEL_ID: '1581876820968476694',
+          },
+          fetchImpl: fetchStub as typeof fetch,
+        }),
+      ).rejects.toThrow('Server Members Intent');
+
+      expect(touchedChannels).not.toContain('1581882928080748564');
+      expect(patched).toEqual({
+        '1581876817206181972': '⭐・Stars: 245',
+        '1581876819211059360': '🧩・Contributors: 1',
+        '1581876820968476694': '🐛・Open Issues: 10',
+      });
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it('rejects invalid repo slugs and API errors', async () => {

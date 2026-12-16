@@ -4,6 +4,8 @@ import { fetchContributors, readExtraContributors } from './update-contributors.
 
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
+const DISCORD_MEMBERS_PAGE_LIMIT = 1000;
+const MAX_MEMBER_PAGES = 100;
 
 function githubHeaders(token) {
   const headers = {
@@ -68,24 +70,62 @@ export async function fetchRepoStats({ repo, token = '', sha = '', extraLogins =
   };
 }
 
+export function isHumanDiscordMember(member) {
+  const user = member?.user;
+  if (!user || typeof user !== 'object') return false;
+  if (typeof user.id !== 'string' || !SNOWFLAKE_PATTERN.test(user.id)) return false;
+  return !user.bot && !user.system;
+}
+
 export async function fetchGuildMemberCount({ guildId, token, fetchImpl = fetch }) {
   if (typeof guildId !== 'string' || !SNOWFLAKE_PATTERN.test(guildId)) {
     throw new Error(`Invalid Discord guild ID: ${String(guildId)}`);
   }
   const headers = discordHeaders(token);
-  const res = await fetchImpl(`https://discord.com/api/v10/guilds/${guildId}?with_counts=true`, {
-    method: 'GET',
-    headers,
-  });
-  if (!res.ok) {
-    throw new Error(`Discord GET guild ${guildId} failed with HTTP ${res.status}`);
+  const humanIds = new Set();
+  let after = '';
+
+  for (let pageIndex = 0; pageIndex < MAX_MEMBER_PAGES; pageIndex += 1) {
+    const query = after
+      ? `limit=${DISCORD_MEMBERS_PAGE_LIMIT}&after=${after}`
+      : `limit=${DISCORD_MEMBERS_PAGE_LIMIT}`;
+    const res = await fetchImpl(`https://discord.com/api/v10/guilds/${guildId}/members?${query}`, {
+      method: 'GET',
+      headers,
+    });
+    if (!res.ok) {
+      const hint =
+        res.status === 403
+          ? ' (ensure Server Members Intent is enabled for this bot in the Discord Developer Portal)'
+          : '';
+      throw new Error(`Discord GET guild ${guildId} members failed with HTTP ${res.status}${hint}`);
+    }
+    const page = await res.json();
+    if (!Array.isArray(page)) {
+      throw new Error(`Invalid members payload from Discord API for guild ${guildId}`);
+    }
+
+    for (const member of page) {
+      if (isHumanDiscordMember(member)) {
+        humanIds.add(member.user.id);
+      }
+    }
+
+    if (page.length < DISCORD_MEMBERS_PAGE_LIMIT) {
+      return humanIds.size;
+    }
+
+    const lastId = page[page.length - 1]?.user?.id;
+    if (typeof lastId !== 'string' || !SNOWFLAKE_PATTERN.test(lastId)) {
+      throw new Error(`Invalid pagination cursor from Discord members API for guild ${guildId}`);
+    }
+    if (after && BigInt(lastId) <= BigInt(after)) {
+      throw new Error(`Non-advancing pagination cursor from Discord members API for guild ${guildId}`);
+    }
+    after = lastId;
   }
-  const data = await res.json();
-  const members = Number(data?.approximate_member_count);
-  if (!Number.isInteger(members) || members < 0) {
-    throw new Error(`Invalid approximate_member_count from Discord API: ${String(data?.approximate_member_count)}`);
-  }
-  return members;
+
+  throw new Error(`Exceeded maximum Discord member pagination limit (${MAX_MEMBER_PAGES} pages) for guild ${guildId}`);
 }
 
 export function formatChannelNames({ members, stars, contributors, openIssues }) {
@@ -133,29 +173,34 @@ export async function syncChannelNames({ token, targets, fetchImpl = fetch }) {
   return results;
 }
 
-export async function main() {
+export async function main({ env = process.env, fetchImpl = fetch } = {}) {
   const root = fileURLToPath(new URL('../', import.meta.url));
-  const repo = process.env.GITHUB_REPOSITORY || 'SrivarsanK/Glide';
-  const githubToken = process.env.GITHUB_TOKEN || '';
-  const sha = process.env.GITHUB_SHA || '';
-  const discordToken = process.env.DISCORD_BOT_TOKEN || '';
-  const guildId = process.env.DISCORD_GUILD_ID || '';
-  const extraPath = process.env.EXTRA_CONTRIBUTORS_PATH || path.resolve(root, '.github', 'contributors.json');
+  const repo = env.GITHUB_REPOSITORY || 'SrivarsanK/Glide';
+  const githubToken = env.GITHUB_TOKEN || '';
+  const sha = env.GITHUB_SHA || '';
+  const discordToken = env.DISCORD_BOT_TOKEN || '';
+  const guildId = env.DISCORD_GUILD_ID || '';
+  const extraPath = env.EXTRA_CONTRIBUTORS_PATH || path.resolve(root, '.github', 'contributors.json');
 
-  const membersChannelId = process.env.DISCORD_MEMBERS_CHANNEL_ID || '';
-  const starsChannelId = process.env.DISCORD_STARS_CHANNEL_ID || '';
-  const contributorsChannelId = process.env.DISCORD_CONTRIBUTORS_CHANNEL_ID || '';
-  const issuesChannelId = process.env.DISCORD_ISSUES_CHANNEL_ID || '';
+  const membersChannelId = env.DISCORD_MEMBERS_CHANNEL_ID || '';
+  const starsChannelId = env.DISCORD_STARS_CHANNEL_ID || '';
+  const contributorsChannelId = env.DISCORD_CONTRIBUTORS_CHANNEL_ID || '';
+  const issuesChannelId = env.DISCORD_ISSUES_CHANNEL_ID || '';
 
+  let membersError = null;
   const [stats, members] = await Promise.all([
     fetchRepoStats({
       repo,
       token: githubToken,
       sha,
       extraLogins: readExtraContributors(extraPath),
+      fetchImpl,
     }),
     guildId && membersChannelId
-      ? fetchGuildMemberCount({ guildId, token: discordToken })
+      ? fetchGuildMemberCount({ guildId, token: discordToken, fetchImpl }).catch(err => {
+          membersError = err instanceof Error ? err : new Error(String(err));
+          return undefined;
+        })
       : Promise.resolve(undefined),
   ]);
   const names = formatChannelNames({ ...stats, members });
@@ -170,10 +215,15 @@ export async function main() {
   const results = await syncChannelNames({
     token: discordToken,
     targets,
+    fetchImpl,
   });
 
   for (const item of results) {
     console.log(`${item.status}: ${item.channelId} -> ${item.name}`);
+  }
+
+  if (membersError) {
+    throw membersError;
   }
 }
 
