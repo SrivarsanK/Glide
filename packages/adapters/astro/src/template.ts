@@ -358,6 +358,12 @@ function tree(code: string, expressions = true): TreeNode[] {
           afterDot = false;
           continue;
         }
+        if (ch === '.' && clean[i + 1] === '.' && clean[i + 2] === '.') {
+          i += 3;
+          regexAllowed = true;
+          afterDot = false;
+          continue;
+        }
         afterDot = ch === '.';
         regexAllowed = /[([,;?:=!&|^~+\-*%<>]/.test(ch);
         i++;
@@ -617,6 +623,12 @@ function expressionStarts(code: string, regex: boolean): Set<number> {
     if ((ch === '+' && clean[i + 1] === '+') || (ch === '-' && clean[i + 1] === '-')) {
       i++;
       regexAllowed = false;
+      afterDot = false;
+      continue;
+    }
+    if (ch === '.' && clean[i + 1] === '.' && clean[i + 2] === '.') {
+      i += 2;
+      regexAllowed = true;
       afterDot = false;
       continue;
     }

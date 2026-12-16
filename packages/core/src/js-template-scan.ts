@@ -115,6 +115,12 @@ export function skipBraceExpr(code: string, open: number): number {
       afterDot = false;
       continue;
     }
+    if (ch === '.' && code[i + 1] === '.' && code[i + 2] === '.') {
+      i += 2;
+      regexAllowed = true;
+      afterDot = false;
+      continue;
+    }
     afterDot = ch === '.';
     regexAllowed = /[([,;?:=!&|^~+\-*%<>]/.test(ch);
   }

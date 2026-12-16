@@ -138,6 +138,12 @@ export function findAstroFrontmatterEnd(code: string): number {
       afterDot = false;
       continue;
     }
+    if (ch === '.' && code[i + 1] === '.' && code[i + 2] === '.') {
+      i += 3;
+      regexAllowed = true;
+      afterDot = false;
+      continue;
+    }
     afterDot = ch === '.';
     regexAllowed = /[([,;?:=!&|^~+\-*%<>]/.test(ch);
     i++;
@@ -318,6 +324,12 @@ export function stampHTMLTemplate(code: string, filepath: string, sourceAttribut
         if ((ch === '+' && code[i + 1] === '+') || (ch === '-' && code[i + 1] === '-')) {
           i += 2;
           astroRegexAllowed = false;
+          astroAfterDot = false;
+          continue;
+        }
+        if (ch === '.' && code[i + 1] === '.' && code[i + 2] === '.') {
+          i += 3;
+          astroRegexAllowed = true;
           astroAfterDot = false;
           continue;
         }

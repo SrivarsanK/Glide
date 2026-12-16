@@ -288,7 +288,7 @@ test('Astro frontmatter scanner skips --- fences inside template literals, strin
 test('Astro template mutations validate stale hashes, forward color tokens, and scope id checks to markup', async () => {
   const { defaultTailwindTheme } = await import('../../packages/core/src/tailwind-tokens.js');
   const { computeNodeHash } = await import('../../packages/core/src/utils.js');
-  const { listAstroSpans } = await import('../../packages/adapters/astro/src/template.js');
+  const { listAstroSpans, readAstroClassAt, setAstroClassAt } = await import('../../packages/adapters/astro/src/template.js');
   const { transformTemplateBatch } = await import('../../packages/server/src/template-mutations.js');
 
   const theme = defaultTailwindTheme();
@@ -341,4 +341,12 @@ test('Astro template mutations validate stale hashes, forward color tokens, and 
     line: 4, column: dottedCol, change: { type: 'class', property: 'padding', value: 16 },
   }], theme).code;
   expect(dottedEdited).toContain('<div data-x={obj.return / 2} class="p-4">Hi</div>');
+
+  const spreadObj = '---\nconst x = "";\n---\n<div data-x={{ ...typeof /}/.test(x) }} class="p-2">Hi</div>\n';
+  expect(readAstroClassAt(spreadObj, 4, 1)).toBe('p-2');
+  expect(setAstroClassAt(spreadObj, 4, 1, 'p-4')).toContain('class="p-4">Hi</div>');
+
+  const spreadTag = '---\nconst a = 1;\n---\n<section {...(typeof /}/ ? {} : {})}><p class="p-2">Inside</p></section>\n';
+  expect(stampHTMLTemplate(spreadTag, 'Page.astro')).toContain('<p data-gl-source="Page.astro:4:');
+  expect(setAstroClassAt(spreadTag, 4, spreadTag.split('\n')[3].indexOf('<p') + 1, 'p-4')).toContain('<p class="p-4">Inside</p>');
 });

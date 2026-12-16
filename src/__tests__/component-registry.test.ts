@@ -399,6 +399,8 @@ describe('shared JS template scanners', () => {
     const expr = `{ const re = /[}]/; const tpl = \`v=\${a + '}'} // }\n\`; /* } */ return re.test(tpl); } after`;
     const close = skipBraceExpr(expr, 0);
     expect(expr.slice(close).trim()).toBe('after');
+    const spreadExpr = `{...typeof /}/.test(x)} rest`;
+    expect(spreadExpr.slice(skipBraceExpr(spreadExpr, 0)).trim()).toBe('rest');
     expect(skipBraceExpr('{ unclosed', 0)).toBe(-1);
   });
 
