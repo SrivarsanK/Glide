@@ -1405,7 +1405,11 @@ function mutateStyle(node: t.JSXElement, styles: Record<string, string>, scope?:
 
   // An empty value unsets the property, as showing an element unsets `display: none`.
   const unset = new Set(Object.keys(styles).filter(key => styles[key] === ''));
-  const keyOf = (p: t.ObjectProperty) => t.isIdentifier(p.key) ? p.key.name : t.isStringLiteral(p.key) ? p.key.value : '';
+  const keyOf = (p: t.ObjectProperty) => {
+    if (t.isIdentifier(p.key)) return p.key.name;
+    if (t.isStringLiteral(p.key)) return p.key.value;
+    return '';
+  };
   const newProperties = Object.entries(styles).filter(([key]) => !unset.has(key)).map(([key, val]) => {
     return t.objectProperty(t.isValidIdentifier(key) ? t.identifier(key) : t.stringLiteral(key), t.stringLiteral(val));
   });
