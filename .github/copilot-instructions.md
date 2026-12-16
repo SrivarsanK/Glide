@@ -37,8 +37,4 @@ Glide runs on the developer's machine and rewrites their source, so these deserv
 - `var` and older JavaScript inside the browser scripts Glide injects as strings (`packages/core/src/bridge-script.ts`, `packages/core/src/frame-queries.ts`, `packages/core/src/static-freeze.ts`, `packages/core/src/window-messages.ts`, `packages/overlay/src/editor-html.ts`).
 - `innerHTML` that builds the editor's own static markup. Flag it when page- or user-controlled data reaches it unescaped, or reaches a URL attribute such as `href` or `src` without a check on its scheme: escaping does not stop a `javascript:` URL.
 
-## Deeper local review
-
-For a full review before opening a PR, run `/open-code-review-delegate` in GitHub Copilot CLI. It uses the `ocr` CLI (`npm install -g @alibaba-group/open-code-review`) to pick the files and the rules for each, and Copilot's own model to review them, so no API key is needed.
-
 The review checklists here and in `.github/instructions/` are adapted (modified) from [alibaba/open-code-review](https://github.com/alibaba/open-code-review) v1.14.4, licensed under the [Apache License 2.0](https://github.com/alibaba/open-code-review/blob/main/LICENSE).
