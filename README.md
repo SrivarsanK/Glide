@@ -50,7 +50,7 @@
 
 <br>
 
-> Doc version: Glide 3.1.1 · Checked 2026-12-15 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+> Doc version: Glide 3.1.1 · Checked 2026-12-16 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
 There is no design file to keep in sync and no export step. Open Glide on your dev server, select an element on the live page, and every change lands as an ordinary, reviewable Git diff in the file that rendered it. **Your source files are the design.**
 
@@ -168,10 +168,12 @@ Vite serves the editor itself, so artboards load your app directly and hot modul
 Start your app, then start Glide in a second terminal and open `http://localhost:7777` (which redirects to `http://127.0.0.1:7777/` for loopback origin isolation while the proxied app stays on `localhost`). With no port argument, Glide detects your dev server automatically.
 
 ```bash
-npx @srivarsank/glide          # or: npx @srivarsank/glide 5173
+npx @srivarsank/glide              # auto-detects common dev server ports
+npx @srivarsank/glide 5173         # explicit target port
+npx @srivarsank/glide -p 7778 5173 # custom editor port and target port
 ```
 
-To keep it alongside your other scripts, add `"glide": "glide"` to `package.json`. Keep `glideSourceStamping()` in your Vite config so elements stay selectable; pass `glideSourceStamping({ editor: false })` to disable `/__glide/`. Set `PORT` to change the editor port. Other settings live in `glide.config.json`; see the [installation guide](docs/INSTALL.md).
+To keep it alongside your other scripts, add `"glide": "glide"` to `package.json`. Keep `glideSourceStamping()` in your Vite config so elements stay selectable; pass `glideSourceStamping({ editor: false })` to disable `/__glide/`. Pass `-p <port>` / `--port <port>` or set `PORT` to change the editor port. Other settings live in `glide.config.json`; see the [installation guide](docs/INSTALL.md).
 
 </details>
 
@@ -354,7 +356,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - Frame, rectangle, ellipse, line, arrow, polygon, star, pen and text tools plus `AST DIFF` dock toggle
 - Collapsible `WATCH AST` live diff drawer (`D`) with `Undo` and `Copy`
 - Asset board (`Ctrl Alt A`) to browse, upload, insert and drop project media
-- `Design`, read-only `Code` (`Ctrl Alt C`), and `Tokens` inspector tabs
+- `Design`, read-only `Code` (`Ctrl Alt C`, with TSX, Vue, Svelte, Astro, HTML, CSS, JSON/JSONC, and MDX highlighting), and `Tokens` inspector tabs
 - Pasteboard: drag an element off-page to keep it in JSX source without rendering
 
 </td>
@@ -368,7 +370,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - Insert, delete, move, group and reparent in JSX
 - System clipboard copy/paste for JSX, images, SVG, sanitized HTML and plain text (JSX only)
 - CSS keyframe animations in Tailwind v4 (`@theme`), Tailwind v3 (`tailwind.config`) and plain CSS with `prefers-reduced-motion`
-- Theme tokens &amp; fonts editor for Tailwind v3/v4 and CSS variables in the `Tokens` tab
+- Theme tokens &amp; fonts editor for Tailwind v3/v4 (including `oklch`, `oklab`, `hwb`, and `color(srgb)`) and CSS variables in the `Tokens` tab
 - Jump from component usage to its definition
 
 </td>
@@ -440,7 +442,7 @@ Glide ships three skills that teach AI coding agents to work cleanly alongside t
 npx @srivarsank/glide install-skills
 ```
 
-This copies the skills into `.agents/skills/` (and `.claude/skills/` if `.claude` or `CLAUDE.md` is present; Cursor also gets `.cursor/rules/glide.mdc`). Pass `--agent claude`, `--agent agents`, or `--agent all` to choose explicitly.
+This copies the skills into `.agents/skills/` (and `.claude/skills/` if `.claude` or `CLAUDE.md` is present; Cursor also gets `.cursor/rules/glide.mdc`). Pass `--agent claude`, `--agent agents`, or `--agent all` to choose explicitly, and add `--dry-run` or `--json` to preview or script installs.
 
 | Skill | Teaches the agent to |
 | --- | --- |
@@ -541,6 +543,7 @@ glide-components.json
 
 Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for checkout setup, the package dependency graph, verification checks, and PR rules.
 
+- **[Glide Discord](https://discord.gg/xZeCUKAk8X).** Ask setup questions, share diffs, get quick PR reviews, and pick up contributor roles automatically.
 - **[GitHub Discussions](https://github.com/SrivarsanK/Glide/discussions).** Post before/after edits in *Show what you edited*, or upvote and propose integrations in *Request a framework/feature*.
 - **[Good first issues](https://github.com/SrivarsanK/Glide/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).** Self-contained tasks in starter guides, CLI, core, server, and the AST writer.
 - **[Creator setup, support &amp; sponsorship](https://www.glidesrc.com/contact).** Reach the maintainer directly for hands-on setup, team support, or sponsoring Glide.
@@ -549,9 +552,10 @@ Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for che
 | Document | Covers |
 | --- | --- |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Checkout setup, workspace package map, verification commands, PR checklist, and releases |
+| [docs/COMMUNITY.md](docs/COMMUNITY.md) | Glide Discord channels, contributor roles, GitHub Discussions, and community guidelines |
 | [docs/README.md](docs/README.md) | Master documentation index linking setup, architecture specs, skills, and governance |
 | [docs/SHOWCASE.md](docs/SHOWCASE.md) | Real before-and-after edits in JSX, `cn()`, Tailwind v4, and Vue |
-| [Framework starter guides](docs/README.md#getting-started) | Setup for Next.js, Vue, Svelte, Astro, and MCP workflows |
+| [Framework starter guides](docs/README.md#getting-started) | Setup for React, Next.js, Vue, Svelte, Astro, plain HTML, and MCP workflows |
 | [docs/INSTALL.md](docs/INSTALL.md) | Vite, Astro, Next.js, standalone proxy mode, `glide.config.json`, remote access, and troubleshooting |
 | [AGENTS.md](AGENTS.md) | Repository commands, package boundaries, ground rules, `knip` rules, and gotchas |
 | [GLOSSARY.md](GLOSSARY.md) | One definition per term across stamps, transactions, artboards, Live Preview, and MCP |

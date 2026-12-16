@@ -27,7 +27,7 @@
 
 # Glide Installation & Integration Guide
 
-> Doc version: Glide 3.1.1 · Checked 2026-12-15 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+> Doc version: Glide 3.1.1 · Checked 2026-12-16 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
 Add **Glide** (`@srivarsank/glide`), a local code-native visual editor, to Vite projects (React, Vue, Svelte, Astro, or plain HTML) or Next.js dev servers.
 
@@ -118,6 +118,8 @@ import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
 export default defineConfig({ plugins: [glideSourceStamping()] });
 ```
 
+For a step-by-step walkthrough with a first static HTML edit, see the [Plain HTML + Vite starter guide](guides/html-starter.md).
+
 </details>
 
 In production builds, `glideSourceStamping()` is a complete no-op: zero `data-gl-source` attributes, bridge scripts, or editor assets are emitted.
@@ -170,8 +172,9 @@ For a step-by-step walkthrough with a minimal App Router + Tailwind v4 (`@theme`
 To run the editor on its own port (`http://localhost:7777`, which redirects to `http://127.0.0.1:7777/` for loopback origin isolation while the proxied app stays on `localhost`) instead of `/__glide/`:
 
 ```bash
-npx @srivarsank/glide        # auto-detects common dev server ports
-npx @srivarsank/glide 5173   # explicit target port
+npx @srivarsank/glide              # auto-detects common dev server ports
+npx @srivarsank/glide 5173         # explicit target port
+npx @srivarsank/glide -p 7778 5173 # custom editor port (--port also accepted)
 ```
 
 Keep `glideSourceStamping()` in your Vite config so elements stay stamped. Pass `glideSourceStamping({ editor: false })` if you want to disable `/__glide/` while keeping source stamping active.
@@ -192,6 +195,7 @@ Install the three bundled coding-agent skills (`glide`, `glide-component-segrega
 
 ```bash
 npx @srivarsank/glide install-skills --agent all
+npx @srivarsank/glide install-skills --dry-run --json   # preview without writing
 ```
 
 Register Glide's 18-tool stdio MCP server for Claude Code (`.mcp.json`), Cursor (`.cursor/mcp.json`), and VS Code (`.vscode/mcp.json`):
@@ -289,4 +293,4 @@ Glide writes drag and resize changes directly into your source files. There is n
 | `STALE_DIGEST` / `STALE_NODE` | The file changed on disk after selection. Re-select the element on the canvas. |
 | `UNSUPPORTED_OPERATION` | Target uses a dynamic binding (`:class`, `class:list`, `{...spread}`) or an unsupported template operation. Edit directly in source. |
 | Editor says `Disconnected` | Open the exact `http://127.0.0.1:<port>/__glide/` URL printed in your terminal (or check the **Dev Target** port popover in the topbar), or allow the host via `remoteAccess` in `glide.config.json`. |
-| Port conflict on `7777` | Run `PORT=8888 npx @srivarsank/glide` or set `"port"` in `glide.config.json`. |
+| Port conflict on `7777` | Run `npx @srivarsank/glide -p 8888`, set `PORT=8888`, or set `"port"` in `glide.config.json`. |
