@@ -5,20 +5,21 @@ on:
     types: [published]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  id-token: write
-  packages: write
+permissions: {}
 
 jobs:
   verify-release:
     name: Verify release tarball
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+          cache: 'npm'
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run verify:release
@@ -27,6 +28,10 @@ jobs:
     name: Publish to npm
     needs: verify-release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -35,6 +40,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 22
+          cache: 'npm'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Install dependencies
@@ -58,6 +64,7 @@ jobs:
     name: Publish to GitHub Packages
     needs: verify-release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: write
@@ -69,6 +76,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 22
+          cache: 'npm'
           registry-url: 'https://npm.pkg.github.com'
           scope: '@srivarsank'
 
