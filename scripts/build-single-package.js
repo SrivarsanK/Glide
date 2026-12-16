@@ -287,7 +287,6 @@ async function runBuild() {
       if (fs.existsSync(src)) {
         fs.mkdirSync(dst, { recursive: true });
         fs.cpSync(src, dst, { recursive: true, filter: excludeEvals });
-        fs.rmSync(path.join(dst, 'evals'), { recursive: true, force: true });
       }
     }
     console.log('Synchronized skills to .agents/skills/');
