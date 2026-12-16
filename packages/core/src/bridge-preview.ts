@@ -1,9 +1,11 @@
-type PreviewAny = any;
+type PreviewTimerId = ReturnType<typeof setTimeout>;
+type PreviewSetTimeoutFn = (fn: () => void, ms: number) => PreviewTimerId;
+type PreviewClearTimeoutFn = (id: PreviewTimerId | null | undefined) => void;
 
 interface PreviewTextEntry {
-  nodes: PreviewAny[];
-  node?: PreviewAny;
-  value?: string;
+  nodes: Node[];
+  node?: ChildNode | null;
+  value?: string | null;
   seq?: number;
 }
 
@@ -17,34 +19,35 @@ interface PreviewStyleEntry {
  * Self-contained optimistic preview stylesheet and text-node cache injected into the page bridge via `.toString()`.
  * Keeps inline styles untouched by the bridge and uses passed native timers so frozen page timers are respected.
  */
-export function createBridgePreview(nativeSetTimeout: PreviewAny, nativeClearTimeout: PreviewAny) {
-  var optimisticStyles = new Map<PreviewAny, PreviewStyleEntry>();
-  var optimisticTexts = new Map<PreviewAny, PreviewTextEntry>();
-  var optimisticSeq = 0;
-  var optimisticSettle: { upTo: number; saved: boolean; timer: PreviewAny } | null = null;
+export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativeClearTimeout: PreviewClearTimeoutFn) {
+  const optimisticStyles = new Map<Element, PreviewStyleEntry>();
+  const optimisticTexts = new Map<Element, PreviewTextEntry>();
+  let optimisticSeq = 0;
+  let optimisticSettle: { upTo: number; saved: boolean; timer: PreviewTimerId | null } | null = null;
 
   function renderOptimisticStyles() {
-    var node: PreviewAny = document.getElementById('__glide_optimistic__');
+    let node = document.getElementById('__glide_optimistic__') as HTMLStyleElement | null;
     if (!node) {
       if (!optimisticStyles.size) return;
       node = document.createElement('style');
       node.id = '__glide_optimistic__';
       (document.head || document.documentElement).appendChild(node);
     }
-    var sheet = node.sheet;
+    const sheet = node.sheet;
     if (!sheet) return;
     while (sheet.cssRules.length) sheet.deleteRule(0);
     optimisticStyles.forEach(function(entry) {
-      var rule = sheet.cssRules[sheet.insertRule('[data-glide-optimistic="' + entry.id + '"]{}', sheet.cssRules.length)];
-      for (var prop in entry.styles) {
-        var name = prop.indexOf('-') === -1 ? prop.replace(/[A-Z]/g, function(c) { return '-' + c.toLowerCase(); }) : prop;
+      const rule = sheet.cssRules[sheet.insertRule('[data-glide-optimistic="' + entry.id + '"]{}', sheet.cssRules.length)] as CSSStyleRule | undefined;
+      if (!rule) return;
+      for (const prop in entry.styles) {
+        const name = prop.indexOf('-') === -1 ? prop.replace(/[A-Z]/g, function(c) { return '-' + c.toLowerCase(); }) : prop;
         rule.style.setProperty(name, entry.styles[prop], 'important');
       }
     });
   }
 
-  function showsPreview(el: PreviewAny, entry: { node?: PreviewAny; value?: string }) {
-    var node = entry.node;
+  function showsPreview(el: Element, entry: { node?: ChildNode | null; value?: string | null }) {
+    const node = entry.node;
     return node ? el.childNodes.length === 1 && el.firstChild === node && node.nodeValue === entry.value : el.childNodes.length === 0;
   }
 
@@ -68,20 +71,21 @@ export function createBridgePreview(nativeSetTimeout: PreviewAny, nativeClearTim
   function settle() {
     if (!optimisticSettle) return;
     nativeClearTimeout(optimisticSettle.timer);
-    var settled = optimisticSettle;
+    const settled = optimisticSettle;
     optimisticSettle = null;
     clearOptimistic(settled.upTo, settled.saved);
   }
 
-  function applyText(el: PreviewAny, value: unknown) {
-    if (el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea') {
-      el.value = value;
+  function applyText(el: Element, value: string) {
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'input' || tag === 'textarea') {
+      (el as HTMLInputElement | HTMLTextAreaElement).value = value;
       return;
     }
     if (!el.children || el.children.length === 0) {
-      var textEntry = optimisticTexts.get(el) || null;
+      let textEntry = optimisticTexts.get(el) || null;
       if (!textEntry || !showsPreview(el, textEntry)) {
-        textEntry = { nodes: Array.prototype.slice.call(el.childNodes) };
+        textEntry = { nodes: Array.prototype.slice.call(el.childNodes) as Node[] };
       }
       el.textContent = value;
       textEntry.node = el.firstChild;
@@ -91,11 +95,11 @@ export function createBridgePreview(nativeSetTimeout: PreviewAny, nativeClearTim
     }
   }
 
-  function applyStyle(el: PreviewAny, styles: Record<string, string> | undefined) {
-    var entry = optimisticStyles.get(el) || { id: String(++optimisticSeq), styles: {}, seq: 0 };
-    var nextStyles = styles || {};
-    for (var prop in nextStyles) {
-      if (nextStyles.hasOwnProperty(prop)) entry.styles[prop] = nextStyles[prop];
+  function applyStyle(el: Element, styles: Record<string, string> | undefined) {
+    const entry = optimisticStyles.get(el) || { id: String(++optimisticSeq), styles: {}, seq: 0 };
+    const nextStyles = styles || {};
+    for (const prop in nextStyles) {
+      if (Object.prototype.hasOwnProperty.call(nextStyles, prop)) entry.styles[prop] = nextStyles[prop];
     }
     entry.seq = ++optimisticSeq;
     optimisticStyles.set(el, entry);

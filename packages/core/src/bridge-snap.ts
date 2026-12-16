@@ -51,8 +51,8 @@ export function createBridgeSnap(
   maxGapDetection?: number,
   maxDistanceIndicator?: number,
 ) {
-  var gapDetectionLimit = typeof maxGapDetection === 'number' && maxGapDetection > 0 ? maxGapDetection : 500;
-  var distanceIndicatorLimit = typeof maxDistanceIndicator === 'number' && maxDistanceIndicator > 0 ? maxDistanceIndicator : 120;
+  const gapDetectionLimit = typeof maxGapDetection === 'number' && maxGapDetection > 0 ? maxGapDetection : 500;
+  const distanceIndicatorLimit = typeof maxDistanceIndicator === 'number' && maxDistanceIndicator > 0 ? maxDistanceIndicator : 120;
 
   function xCandidates(r: SnapRect): SnapCandidate[] {
     return [
@@ -87,20 +87,20 @@ export function createBridgeSnap(
   }
 
   function resolveSnapAxis(rawOffset: number, dragAnchors: SnapAnchor[], sibCands: SnapCandidate[], threshold: number) {
-    var bestDelta = Infinity;
-    var bestGuide: number | null = null;
-    var bestIsCenter = true;
-    var bestAnchorOffset = 0;
-    var bestRect: SnapRect | null = null;
-    for (var i = 0; i < dragAnchors.length; i++) {
-      var da = dragAnchors[i];
-      for (var j = 0; j < sibCands.length; j++) {
-        var cp = sibCands[j];
-        var delta = Math.abs(da.anchor - cp.pos);
+    let bestDelta = Infinity;
+    let bestGuide: number | null = null;
+    let bestIsCenter = true;
+    let bestAnchorOffset = 0;
+    let bestRect: SnapRect | null = null;
+    for (let i = 0; i < dragAnchors.length; i++) {
+      const da = dragAnchors[i];
+      for (let j = 0; j < sibCands.length; j++) {
+        const cp = sibCands[j];
+        const delta = Math.abs(da.anchor - cp.pos);
         if (delta > threshold) continue;
-        var currentIsCenter = cp.isCenter;
-        var currentIsEdge = !currentIsCenter;
-        var isBetter = false;
+        const currentIsCenter = cp.isCenter;
+        const currentIsEdge = !currentIsCenter;
+        let isBetter = false;
         if (delta < bestDelta) {
           isBetter = true;
         } else if (delta === bestDelta) {
@@ -123,14 +123,14 @@ export function createBridgeSnap(
   }
 
   function findHorizontalGaps(siblings: SnapRect[]): SnapGap[] {
-    var gaps: SnapGap[] = [];
-    var sorted = siblings.slice().sort(function(a, b) { return a.left - b.left; });
-    for (var i = 0; i < sorted.length - 1; i++) {
-      var a = sorted[i];
-      var b = sorted[i + 1];
-      var overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+    const gaps: SnapGap[] = [];
+    const sorted = siblings.slice().sort(function(a, b) { return a.left - b.left; });
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const a = sorted[i];
+      const b = sorted[i + 1];
+      const overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
       if (overlap > 0) {
-        var gap = b.left - a.right;
+        const gap = b.left - a.right;
         if (gap > 0 && gap < gapDetectionLimit) {
           gaps.push({ type: 'h', a: a, b: b, size: gap });
         }
@@ -140,14 +140,14 @@ export function createBridgeSnap(
   }
 
   function findVerticalGaps(siblings: SnapRect[]): SnapGap[] {
-    var gaps: SnapGap[] = [];
-    var sorted = siblings.slice().sort(function(a, b) { return a.top - b.top; });
-    for (var i = 0; i < sorted.length - 1; i++) {
-      var a = sorted[i];
-      var b = sorted[i + 1];
-      var overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+    const gaps: SnapGap[] = [];
+    const sorted = siblings.slice().sort(function(a, b) { return a.top - b.top; });
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const a = sorted[i];
+      const b = sorted[i + 1];
+      const overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
       if (overlap > 0) {
-        var gap = b.top - a.bottom;
+        const gap = b.top - a.bottom;
         if (gap > 0 && gap < gapDetectionLimit) {
           gaps.push({ type: 'v', a: a, b: b, size: gap });
         }
@@ -163,39 +163,39 @@ export function createBridgeSnap(
     siblings: SnapRect[],
     userGuides?: SnapUserGuide[],
   ): { dx: number; dy: number; guides: SnapGuide[] } {
-    var activeGuides = userGuides || [];
-    var xCands: SnapCandidate[] = [];
-    var yCands: SnapCandidate[] = [];
-    for (var i = 0; i < siblings.length; i++) {
-      var s = siblings[i];
+    const activeGuides = userGuides || [];
+    let xCands: SnapCandidate[] = [];
+    let yCands: SnapCandidate[] = [];
+    for (let i = 0; i < siblings.length; i++) {
+      const s = siblings[i];
       xCands = xCands.concat(xCandidates(s));
       yCands = yCands.concat(yCandidates(s));
     }
-    for (var i = 0; i < activeGuides.length; i++) {
-      var ug = activeGuides[i];
+    for (let i = 0; i < activeGuides.length; i++) {
+      const ug = activeGuides[i];
       if (ug.axis === 'x') {
         xCands.push({ pos: ug.position, isCenter: false, rect: null });
       } else {
         yCands.push({ pos: ug.position, isCenter: false, rect: null });
       }
     }
-    var xr = resolveSnapAxis(dx, dragXAnchors(dragRect, dx), xCands, snapThresholdPx);
-    var yr = resolveSnapAxis(dy, dragYAnchors(dragRect, dy), yCands, snapThresholdPx);
+    const xr = resolveSnapAxis(dx, dragXAnchors(dragRect, dx), xCands, snapThresholdPx);
+    const yr = resolveSnapAxis(dy, dragYAnchors(dragRect, dy), yCands, snapThresholdPx);
 
-    var guides: SnapGuide[] = [];
-    var snappedDx = xr.snappedOffset;
-    var snappedDy = yr.snappedOffset;
+    const guides: SnapGuide[] = [];
+    let snappedDx = xr.snappedOffset;
+    let snappedDy = yr.snappedOffset;
 
-    var hGaps = findHorizontalGaps(siblings);
-    var bestHGapDelta = snapThresholdPx;
-    var snappedHGapDx: number | null = null;
-    var hGapGuide: SnapGapGuide | null = null;
+    const hGaps = findHorizontalGaps(siblings);
+    let bestHGapDelta = snapThresholdPx;
+    let snappedHGapDx: number | null = null;
+    let hGapGuide: SnapGapGuide | null = null;
 
-    for (var i = 0; i < hGaps.length; i++) {
-      var hGap = hGaps[i];
+    for (let i = 0; i < hGaps.length; i++) {
+      const hGap = hGaps[i];
       if (dragRect.left + dx > hGap.b.right - 20) {
-        var targetLeft = hGap.b.right + hGap.size;
-        var delta = Math.abs((dragRect.left + dx) - targetLeft);
+        const targetLeft = hGap.b.right + hGap.size;
+        const delta = Math.abs((dragRect.left + dx) - targetLeft);
         if (delta < bestHGapDelta) {
           bestHGapDelta = delta;
           snappedHGapDx = targetLeft - dragRect.left;
@@ -212,8 +212,8 @@ export function createBridgeSnap(
         }
       }
       if (hGap.a.left > dragRect.right + dx - 20) {
-        var targetRight = hGap.a.left - hGap.size;
-        var delta = Math.abs((dragRect.right + dx) - targetRight);
+        const targetRight = hGap.a.left - hGap.size;
+        const delta = Math.abs((dragRect.right + dx) - targetRight);
         if (delta < bestHGapDelta) {
           bestHGapDelta = delta;
           snappedHGapDx = targetRight - dragRect.right;
@@ -231,16 +231,16 @@ export function createBridgeSnap(
       }
     }
 
-    var vGaps = findVerticalGaps(siblings);
-    var bestVGapDelta = snapThresholdPx;
-    var snappedVGapDy: number | null = null;
-    var vGapGuide: SnapGapGuide | null = null;
+    const vGaps = findVerticalGaps(siblings);
+    let bestVGapDelta = snapThresholdPx;
+    let snappedVGapDy: number | null = null;
+    let vGapGuide: SnapGapGuide | null = null;
 
-    for (var i = 0; i < vGaps.length; i++) {
-      var vGap = vGaps[i];
+    for (let i = 0; i < vGaps.length; i++) {
+      const vGap = vGaps[i];
       if (dragRect.top + dy > vGap.b.bottom - 20) {
-        var targetTop = vGap.b.bottom + vGap.size;
-        var delta = Math.abs((dragRect.top + dy) - targetTop);
+        const targetTop = vGap.b.bottom + vGap.size;
+        const delta = Math.abs((dragRect.top + dy) - targetTop);
         if (delta < bestVGapDelta) {
           bestVGapDelta = delta;
           snappedVGapDy = targetTop - dragRect.top;
@@ -257,8 +257,8 @@ export function createBridgeSnap(
         }
       }
       if (vGap.a.top > dragRect.bottom + dy - 20) {
-        var targetBottom = vGap.a.top - vGap.size;
-        var delta = Math.abs((dragRect.bottom + dy) - targetBottom);
+        const targetBottom = vGap.a.top - vGap.size;
+        const delta = Math.abs((dragRect.bottom + dy) - targetBottom);
         if (delta < bestVGapDelta) {
           bestVGapDelta = delta;
           snappedVGapDy = targetBottom - dragRect.bottom;
@@ -278,10 +278,10 @@ export function createBridgeSnap(
 
     if (xr.guidePosition !== null) {
       if (xr.rect) {
-        for (var i = 0; i < siblings.length; i++) {
-          var s = siblings[i];
-          var cands = xCandidates(s);
-          for (var j = 0; j < cands.length; j++) {
+        for (let i = 0; i < siblings.length; i++) {
+          const s = siblings[i];
+          const cands = xCandidates(s);
+          for (let j = 0; j < cands.length; j++) {
             if (Math.abs(cands[j].pos - xr.guidePosition) < 0.1) {
               guides.push({
                 type: 'snap-line',
@@ -298,21 +298,21 @@ export function createBridgeSnap(
       }
     } else if (snappedHGapDx !== null && hGapGuide) {
       snappedDx = snappedHGapDx;
-      var hr0 = hGapGuide.rects[0];
-      var hr1 = hGapGuide.rects[1];
-      var hr2 = hGapGuide.rects[2];
-      var midY01 = (Math.max(hr0.top, hr1.top) + Math.min(hr0.bottom, hr1.bottom)) / 2;
-      var midY12 = (Math.max(hr1.top, hr2.top) + Math.min(hr1.bottom, hr2.bottom)) / 2;
+      const hr0 = hGapGuide.rects[0];
+      const hr1 = hGapGuide.rects[1];
+      const hr2 = hGapGuide.rects[2];
+      const midY01 = (Math.max(hr0.top, hr1.top) + Math.min(hr0.bottom, hr1.bottom)) / 2;
+      const midY12 = (Math.max(hr1.top, hr2.top) + Math.min(hr1.bottom, hr2.bottom)) / 2;
       guides.push({ type: 'distance-indicator', x1: hr0.right, y1: midY01, x2: hr1.left, y2: midY01, text: Math.round(hGapGuide.gapSize) + 'px' });
-      guides.push({ type: 'distance-indicator', x1: hr1.right, y1: midY12, x2: hr2.left + snappedDx, y2: midY12, text: Math.round(hGapGuide.gapSize) + 'px' });
+      guides.push({ type: 'distance-indicator', x1: hr1.right, y1: midY12, x2: hr2.left, y2: midY12, text: Math.round(hGapGuide.gapSize) + 'px' });
     }
 
     if (yr.guidePosition !== null) {
       if (yr.rect) {
-        for (var i = 0; i < siblings.length; i++) {
-          var s = siblings[i];
-          var cands = yCandidates(s);
-          for (var j = 0; j < cands.length; j++) {
+        for (let i = 0; i < siblings.length; i++) {
+          const s = siblings[i];
+          const cands = yCandidates(s);
+          for (let j = 0; j < cands.length; j++) {
             if (Math.abs(cands[j].pos - yr.guidePosition) < 0.1) {
               guides.push({
                 type: 'snap-line',
@@ -329,49 +329,49 @@ export function createBridgeSnap(
       }
     } else if (snappedVGapDy !== null && vGapGuide) {
       snappedDy = snappedVGapDy;
-      var vr0 = vGapGuide.rects[0];
-      var vr1 = vGapGuide.rects[1];
-      var vr2 = vGapGuide.rects[2];
-      var midX01 = (Math.max(vr0.left, vr1.left) + Math.min(vr0.right, vr1.right)) / 2;
-      var midX12 = (Math.max(vr1.left, vr2.left) + Math.min(vr1.right, vr2.right)) / 2;
+      const vr0 = vGapGuide.rects[0];
+      const vr1 = vGapGuide.rects[1];
+      const vr2 = vGapGuide.rects[2];
+      const midX01 = (Math.max(vr0.left, vr1.left) + Math.min(vr0.right, vr1.right)) / 2;
+      const midX12 = (Math.max(vr1.left, vr2.left) + Math.min(vr1.right, vr2.right)) / 2;
       guides.push({ type: 'distance-indicator', x1: midX01, y1: vr0.bottom, x2: midX01, y2: vr1.top, text: Math.round(vGapGuide.gapSize) + 'px' });
-      guides.push({ type: 'distance-indicator', x1: midX12, y1: vr1.bottom, x2: midX12, y2: vr2.top + snappedDy, text: Math.round(vGapGuide.gapSize) + 'px' });
+      guides.push({ type: 'distance-indicator', x1: midX12, y1: vr1.bottom, x2: midX12, y2: vr2.top, text: Math.round(vGapGuide.gapSize) + 'px' });
     }
 
     if (snappedHGapDx === null && snappedVGapDy === null) {
-      for (var i = 0; i < siblings.length; i++) {
-        var s = siblings[i];
-        var dTop = Math.abs((dragRect.top + snappedDy) - s.top);
-        var dBottom = Math.abs((dragRect.bottom + snappedDy) - s.bottom);
+      for (let i = 0; i < siblings.length; i++) {
+        const s = siblings[i];
+        const dTop = Math.abs((dragRect.top + snappedDy) - s.top);
+        const dBottom = Math.abs((dragRect.bottom + snappedDy) - s.bottom);
         if (dTop < 2 || dBottom < 2) {
           if (dragRect.left + snappedDx > s.right) {
-            var distLeft = (dragRect.left + snappedDx) - s.right;
+            const distLeft = (dragRect.left + snappedDx) - s.right;
             if (distLeft > 0 && distLeft < distanceIndicatorLimit) {
-              var midY = (dragRect.top + dragRect.bottom) / 2 + snappedDy;
+              const midY = (dragRect.top + dragRect.bottom) / 2 + snappedDy;
               guides.push({ type: 'distance-indicator', x1: s.right, y1: midY, x2: dragRect.left + snappedDx, y2: midY, text: Math.round(distLeft) + 'px' });
             }
           } else if (s.left > dragRect.right + snappedDx) {
-            var distRight = s.left - (dragRect.right + snappedDx);
+            const distRight = s.left - (dragRect.right + snappedDx);
             if (distRight > 0 && distRight < distanceIndicatorLimit) {
-              var midY = (dragRect.top + dragRect.bottom) / 2 + snappedDy;
+              const midY = (dragRect.top + dragRect.bottom) / 2 + snappedDy;
               guides.push({ type: 'distance-indicator', x1: dragRect.right + snappedDx, y1: midY, x2: s.left, y2: midY, text: Math.round(distRight) + 'px' });
             }
           }
         }
 
-        var dLeft = Math.abs((dragRect.left + snappedDx) - s.left);
-        var dRight = Math.abs((dragRect.right + snappedDx) - s.right);
+        const dLeft = Math.abs((dragRect.left + snappedDx) - s.left);
+        const dRight = Math.abs((dragRect.right + snappedDx) - s.right);
         if (dLeft < 2 || dRight < 2) {
           if (dragRect.top + snappedDy > s.bottom) {
-            var distTop = (dragRect.top + snappedDy) - s.bottom;
+            const distTop = (dragRect.top + snappedDy) - s.bottom;
             if (distTop > 0 && distTop < distanceIndicatorLimit) {
-              var midX = (dragRect.left + dragRect.right) / 2 + snappedDx;
+              const midX = (dragRect.left + dragRect.right) / 2 + snappedDx;
               guides.push({ type: 'distance-indicator', x1: midX, y1: s.bottom, x2: midX, y2: dragRect.top + snappedDy, text: Math.round(distTop) + 'px' });
             }
           } else if (s.top > dragRect.bottom + snappedDy) {
-            var distBottom = s.top - (dragRect.bottom + snappedDy);
+            const distBottom = s.top - (dragRect.bottom + snappedDy);
             if (distBottom > 0 && distBottom < distanceIndicatorLimit) {
-              var midX = (dragRect.left + dragRect.right) / 2 + snappedDx;
+              const midX = (dragRect.left + dragRect.right) / 2 + snappedDx;
               guides.push({ type: 'distance-indicator', x1: midX, y1: dragRect.bottom + snappedDy, x2: midX, y2: s.top, text: Math.round(distBottom) + 'px' });
             }
           }

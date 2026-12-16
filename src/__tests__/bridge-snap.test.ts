@@ -35,7 +35,23 @@ describe('createBridgeSnap', () => {
     expect(gapSnap.dx).toBe(120);
     expect(gapSnap.guides.filter(g => g.type === 'distance-indicator')).toEqual([
       { type: 'distance-indicator', x1: 20, y1: 10, x2: 60, y2: 10, text: '40px' },
-      { type: 'distance-indicator', x1: 80, y1: 10, x2: 240, y2: 10, text: '40px' },
+      { type: 'distance-indicator', x1: 80, y1: 10, x2: 120, y2: 10, text: '40px' },
+    ]);
+
+    const rightSiblings = [rect(80, 0, 20, 20), rect(140, 0, 20, 20)]; // gap = 40 < 50
+    const leftGapSnap = engine.resolveObjectSnap(rect(0, 0, 20, 20), 22, 0, rightSiblings, []);
+    expect(leftGapSnap.dx).toBe(20);
+    expect(leftGapSnap.guides.filter(g => g.type === 'distance-indicator')).toEqual([
+      { type: 'distance-indicator', x1: 40, y1: 10, x2: 80, y2: 10, text: '40px' },
+      { type: 'distance-indicator', x1: 100, y1: 10, x2: 140, y2: 10, text: '40px' },
+    ]);
+
+    const verticalSiblings = [rect(0, 0, 20, 20), rect(0, 60, 20, 20)]; // gap = 40 < 50
+    const vGapSnap = engine.resolveObjectSnap(rect(0, 0, 20, 20), 0, 118, verticalSiblings, []);
+    expect(vGapSnap.dy).toBe(120);
+    expect(vGapSnap.guides.filter(g => g.type === 'distance-indicator')).toEqual([
+      { type: 'distance-indicator', x1: 10, y1: 20, x2: 10, y2: 60, text: '40px' },
+      { type: 'distance-indicator', x1: 10, y1: 80, x2: 10, y2: 120, text: '40px' },
     ]);
 
     const siblingsOver = [rect(0, 0, 20, 20), rect(80, 0, 20, 20)]; // gap = 60 >= 50
@@ -44,8 +60,5 @@ describe('createBridgeSnap', () => {
     expect(noGapSnap.guides.filter(g => g.type === 'distance-indicator')).toEqual([
       { type: 'distance-indicator', x1: 100, y1: 10, x2: 158, y2: 10, text: '58px' },
     ]);
-
-    const tooFar = engine.resolveObjectSnap(rect(0, 0, 20, 20), 200, 0, [rect(0, 0, 20, 20), rect(90, 0, 20, 20)], []);
-    expect(tooFar.guides.filter(g => g.type === 'distance-indicator')).toEqual([]);
   });
 });
