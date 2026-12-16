@@ -32,21 +32,27 @@ describe('preview widths', () => {
   });
 });
 
+const declaredCache = new Map<string, Map<string, string>>();
+
 function declared(source: string, name: string): string {
-  const ast = parse(source);
-  let found = '';
-  const walk = (node: unknown) => {
-    if (!node || typeof node !== 'object') return;
-    const record = node as { type?: string; start?: number; end?: number; id?: { name?: string } };
-    if (record.type === 'FunctionDeclaration' && record.id?.name === name && record.start != null && record.end != null) {
-      found = source.slice(record.start, record.end);
-    }
-    for (const value of Object.values(record)) {
-      if (Array.isArray(value)) value.forEach(walk);
-      else if (value && typeof value === 'object') walk(value);
-    }
-  };
-  walk(ast);
+  let index = declaredCache.get(source);
+  if (!index) {
+    index = new Map<string, string>();
+    const walk = (node: unknown) => {
+      if (!node || typeof node !== 'object') return;
+      const record = node as { type?: string; start?: number; end?: number; id?: { name?: string } };
+      if (record.type === 'FunctionDeclaration' && record.id?.name && record.start != null && record.end != null) {
+        index!.set(record.id.name, source.slice(record.start, record.end));
+      }
+      for (const value of Object.values(record)) {
+        if (Array.isArray(value)) value.forEach(walk);
+        else if (value && typeof value === 'object') walk(value);
+      }
+    };
+    walk(parse(source));
+    declaredCache.set(source, index);
+  }
+  const found = index.get(name);
   if (!found) throw new Error(`Missing ${name}`);
   return found;
 }
