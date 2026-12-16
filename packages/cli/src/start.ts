@@ -34,7 +34,7 @@ export function resolveCliPorts(
     const arg = args[i];
     if (arg === '-p' || arg === '--port') {
       const next = args[i + 1];
-      if (next === undefined || (next.startsWith('-') && !/^-\d+$/.test(next))) {
+      if (next === undefined || next.trim() === '' || (next.startsWith('-') && !/^-\d+$/.test(next))) {
         throw new Error(`Missing port after ${arg}.`);
       }
       cliPort = parseValidPort(next, arg);
@@ -54,11 +54,14 @@ export function resolveCliPorts(
     }
   }
 
-  const port = cliPort !== undefined
-    ? cliPort
-    : env.PORT !== undefined && env.PORT !== ''
-      ? parseValidPort(env.PORT, 'PORT')
-      : parseValidPort(config.port, 'config port');
+  let port: number;
+  if (cliPort !== undefined) {
+    port = cliPort;
+  } else if (env.PORT !== undefined && env.PORT !== '') {
+    port = parseValidPort(env.PORT, 'PORT');
+  } else {
+    port = parseValidPort(config.port, 'config port');
+  }
   const explicitTargetPort = portArgument !== undefined;
   const targetPort = portArgument !== undefined
     ? parseValidPort(portArgument, 'target port')
@@ -119,7 +122,7 @@ export async function startCli(
   }
 
   if (targetPort === port) {
-    console.error(`[Glide] Target dev-server port (${targetPort}) cannot equal editor port (${port}). Pass a different target port or set PORT.`);
+    console.error(`[Glide] Target dev-server port (${targetPort}) cannot equal editor port (${port}). Pass a different target port, pass -p/--port, or set PORT.`);
     process.exit(1);
     return;
   }

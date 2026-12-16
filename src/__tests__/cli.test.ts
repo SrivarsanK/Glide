@@ -185,6 +185,8 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
     expect(() => resolveCliPorts(['node', 'glide', '--port'], {}, defaults)).toThrow(/Missing port after --port/);
     expect(() => resolveCliPorts(['node', 'glide', '-p'], {}, defaults)).toThrow(/Missing port after -p/);
     expect(() => resolveCliPorts(['node', 'glide', '-p', '--no-skills'], {}, defaults)).toThrow(/Missing port after -p/);
+    expect(() => resolveCliPorts(['node', 'glide', '-p', ''], {}, defaults)).toThrow(/Missing port after -p/);
+    expect(() => resolveCliPorts(['node', 'glide', '--port', '   '], {}, defaults)).toThrow(/Missing port after --port/);
     expect(() => resolveCliPorts(['node', 'glide', '--port='], {}, defaults)).toThrow(/Missing port after --port/);
 
     // Rejects invalid or out-of-range port values
