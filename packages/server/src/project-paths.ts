@@ -2,6 +2,17 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const writable = new Set(['.tsx', '.jsx', '.ts', '.js', '.cjs', '.mjs', '.cts', '.mts', '.vue', '.svelte', '.astro', '.html', '.css']);
+const panelReadOnly = new Set(['.json', '.jsonc', '.mdx']);
+const panelSourceDirs = new Set(['app', 'components', 'content', 'docs', 'pages', 'public', 'src']);
+const panelRootFiles = new Set(['glide.config.json', 'package.json', 'tsconfig.json', 'tsconfig.jsonc', 'index.mdx', 'readme.mdx']);
+const privatePathPart = /(?:^|[._-])(?:auth|credential(?:s)?|private|secret(?:s)?|service[-_]?account)(?:[._-]|$)/;
+
+function isPanelReadOnlySource(relative: string): boolean {
+  const parts = relative.toLowerCase().split(path.sep);
+  return panelReadOnly.has(path.extname(relative).toLowerCase())
+    && parts.every(part => !part.startsWith('.') && !privatePathPart.test(part))
+    && (parts.length === 1 ? panelRootFiles.has(parts[0]) : panelSourceDirs.has(parts[0]));
+}
 
 export class ProjectPaths {
   readonly root: string;
@@ -57,6 +68,21 @@ export class ProjectPaths {
     const stat = fs.statSync(canonical);
     if (!stat.isFile() || !writable.has(path.extname(canonical).toLowerCase()) || stat.nlink > 1) {
       throw new Error('UNSUPPORTED_OPERATION: This file type or hard link is not writable.');
+    }
+    return canonical;
+  }
+
+  codePanelFile(target: string): string {
+    const canonical = this.resolve(target);
+    const stat = fs.statSync(canonical);
+    const requested = path.resolve(this.root, target.replace(/\\/g, '/'));
+    // Scope these formats to ordinary authored source, not arbitrary project data.
+    // Check the requested name as well as the canonical path so aliases cannot broaden it.
+    const readable = writable.has(path.extname(canonical).toLowerCase())
+      || (isPanelReadOnlySource(path.relative(this.root, requested))
+        && isPanelReadOnlySource(path.relative(this.root, canonical)));
+    if (!stat.isFile() || stat.nlink > 1 || !readable) {
+      throw new Error('UNSUPPORTED_OPERATION: This file is outside the Code panel source scope.');
     }
     return canonical;
   }

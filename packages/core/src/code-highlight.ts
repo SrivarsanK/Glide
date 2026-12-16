@@ -72,6 +72,35 @@ export function createCodeHighlighter() {
     }
   }
 
+  // Index each maximal run once, grouped by Markdown paragraph and delimiter length.
+  // Each per-length cursor moves only forward as the tokenizer walks the source.
+  function mdxSpanIndex(lines: string[]) {
+    type Runs = { starts: number[]; cursor: number };
+    const rows: { offset: number; runs: Map<number, Runs> }[] = [];
+    const empty = new Map<number, Runs>();
+    let paragraph: Map<number, Runs> | null = null;
+    let offset = 0;
+    for (const line of lines) {
+      if (!line.trim() || /^ {0,3}(?:`{3,}|~{3,})/.test(line)) {
+        paragraph = null;
+      } else {
+        for (const match of line.matchAll(/`+/g)) {
+          paragraph ??= new Map();
+          const length = match[0].length;
+          let bucket = paragraph.get(length);
+          if (!bucket) {
+            bucket = { starts: [], cursor: 0 };
+            paragraph.set(length, bucket);
+          }
+          bucket.starts.push(offset + match.index!);
+        }
+      }
+      rows.push({ offset, runs: paragraph ?? empty });
+      offset += line.length + 1;
+    }
+    return rows;
+  }
+
   function tokenizeLines(code: string, language?: string): CodeToken[][] {
     const lang = language || 'tsx';
     const isCss = lang === 'css';
@@ -81,6 +110,7 @@ export function createCodeHighlighter() {
     const hasJs = lang !== 'html' && lang !== 'css' && lang !== 'text';
     const rawLines = String(code || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     const result: CodeToken[][] = [];
+    const mdxSpans = isMdx ? mdxSpanIndex(rawLines) : [];
 
     let inBlockComment = false;
     let inHtmlComment = false;
@@ -90,14 +120,21 @@ export function createCodeHighlighter() {
     const jsonContainers: string[] = [];
     let jsonKey = false;
     let mdxFence: string | null = null;
+    let mdxSpanEnd = -1;
+    let mdxJsContinuation = false;
+    let mdxJsDepth = 0;
 
     for (let li = 0; li < rawLines.length; li++) {
       const line = rawLines[li];
       const tokens: CodeToken[] = [];
       let i = 0;
       const n = line.length;
-      const mdxJsLine = isMdx && /^\s*(?:import|export)\b/.test(line);
-      if (isMdx && !inTag && !inBlockComment && !inHtmlComment && !inTemplateString) {
+      const mdxRow = mdxSpans[li];
+      const lineOffset = mdxRow?.offset ?? 0;
+      const inMdxSpan = mdxSpanEnd > lineOffset;
+      const mdxJsLine = isMdx && !inMdxSpan && !mdxFence &&
+        (mdxJsContinuation || (!inTag && !inHtmlComment && /^\s*(?:import|export)\b/.test(line)));
+      if (isMdx && !inMdxSpan && !mdxJsLine && !inTag && !inBlockComment && !inHtmlComment && !inTemplateString) {
         const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
         if (mdxFence || fence) {
           if (mdxFence && fence && fence[1][0] === mdxFence[0] &&
@@ -163,16 +200,33 @@ export function createCodeHighlighter() {
 
         const mdxProse = isMdx && !mdxJsLine && !inTag;
 
-        // Preserve Markdown code spans as prose, even if they contain JSX examples.
+        // Markdown escapes are literal in prose, but inside a code span even a
+        // backslash followed by backticks can be the closing run.
+        if (mdxProse && lineOffset + i < mdxSpanEnd) {
+          const end = Math.min(n, mdxSpanEnd - lineOffset);
+          pushToken(tokens, 'plain', line.slice(i, end));
+          i = end;
+          continue;
+        }
+        if (mdxProse && ch === '\\' && /[!-/:-@\[-`{-~]/.test(next)) {
+          pushToken(tokens, 'plain', line.slice(i, i + 2));
+          i += 2;
+          continue;
+        }
         if (mdxProse && ch === BACKTICK) {
           let end = i + 1;
           while (line[end] === BACKTICK) end++;
-          const marker = line.slice(i, end);
-          let close = line.indexOf(marker, end);
-          while (close !== -1 && (line[close - 1] === BACKTICK || line[close + marker.length] === BACKTICK)) {
-            close = line.indexOf(marker, close + 1);
+          const length = end - i;
+          const bucket = mdxRow.runs.get(length);
+          if (bucket) {
+            while (bucket.cursor < bucket.starts.length && bucket.starts[bucket.cursor] < lineOffset + end) {
+              bucket.cursor++;
+            }
+            if (bucket.cursor < bucket.starts.length) {
+              mdxSpanEnd = bucket.starts[bucket.cursor] + length;
+              end = Math.min(n, mdxSpanEnd - lineOffset);
+            }
           }
-          if (close !== -1) end = close + marker.length;
           pushToken(tokens, 'plain', line.slice(i, end));
           i = end;
           continue;
@@ -390,6 +444,10 @@ export function createCodeHighlighter() {
 
         // Punctuation
         if (/[{}()[\];,:?.=<>!+\-/*&|]/.test(ch)) {
+          if (mdxJsLine && !inTag) {
+            if (ch === '{' || ch === '(' || ch === '[') mdxJsDepth++;
+            if (ch === '}' || ch === ')' || ch === ']') mdxJsDepth = Math.max(0, mdxJsDepth - 1);
+          }
           pushToken(tokens, 'punctuation', ch);
           i++;
           continue;
@@ -397,6 +455,22 @@ export function createCodeHighlighter() {
 
         pushToken(tokens, 'plain', ch);
         i++;
+      }
+
+      if (mdxJsLine) {
+        let lastToken: CodeToken | undefined;
+        for (let ti = tokens.length - 1; ti >= 0; ti--) {
+          const token = tokens[ti];
+          if (token.type !== 'comment' && token.text.trim()) {
+            lastToken = token;
+            break;
+          }
+        }
+        const tail = lastToken?.text.trimEnd() ?? '';
+        mdxJsContinuation = mdxJsDepth > 0 || inBlockComment || inTemplateString || inTag ||
+          (lastToken?.type === 'punctuation' && /(?:[=,+?:]|=>)$/.test(tail)) ||
+          (lastToken?.type === 'keyword' && /^(?:import|export|from|default)$/.test(tail)) ||
+          (!tail.endsWith(';') && /^\s*from\s*['"]/.test(rawLines[li + 1] ?? ''));
       }
 
       result.push(tokens);

@@ -222,7 +222,8 @@ function handleGetTree(ws: WebSocket, message: any, ctx: GlideWsContext): void {
 
 function handleElementSource(ws: WebSocket, message: any, ctx: GlideWsContext): void {
   try {
-    const file = ctx.projectPaths.sourceFile(message.file);
+    const includeFile = message.includeFile === true;
+    const file = includeFile ? ctx.projectPaths.codePanelFile(message.file) : ctx.projectPaths.sourceFile(message.file);
     const relFile = path.relative(ctx.projectPaths.root, file).split(path.sep).join('/');
     const code = fs.readFileSync(file, 'utf8');
     const line = Number(message.line), column = Number(message.column);
@@ -270,7 +271,6 @@ function handleElementSource(ws: WebSocket, message: any, ctx: GlideWsContext): 
         };
       }
     }
-    const includeFile = message.includeFile === true;
     let fullCode: string | undefined;
     let truncated = false;
     if (includeFile) {

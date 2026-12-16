@@ -98,6 +98,66 @@ describe('E6 code panel core helpers', () => {
     expect(lines[10]).toContainEqual({ type: 'tag', text: 'Card' });
   });
 
+  test('keeps unequal backtick runs, multiline code spans, and unmatched runs lossless in MDX', () => {
+    const source = [
+      'Use `<Card',
+      '  title="x" />` here, then <Card />.',
+      'Use ``<Card title="`" /> ``` more`` and <Real />.',
+      'An unmatched ` or `` before <Visible />.',
+      '',
+      'A new paragraph with a ` and <Visible />.',
+    ];
+    const lines = createCodeHighlighter().tokenizeLines(source.join('\n'), 'mdx');
+    expect(lines.map(line => line.map(token => token.text).join(''))).toEqual(source);
+    expect(lines[0]).toEqual([{ type: 'plain', text: source[0] }]);
+    expect(lines[1].find(token => token.type === 'plain')?.text).toBe('  title="x" />` here, then ');
+    expect(lines[1].filter(token => token.type === 'tag').map(token => token.text)).toEqual(['Card']);
+    expect(lines[2].filter(token => token.type === 'tag').map(token => token.text)).toEqual(['Real']);
+    for (const index of [3, 5]) expect(lines[index]).toContainEqual({ type: 'tag', text: 'Visible' });
+  });
+
+  test('keeps escapes literal in MDX prose without disabling real tags or closing code spans', () => {
+    const source = [
+      'Write \\<Card',
+      '# Heading true and false',
+      'A \\` literal, <First />, and \\` <Second />.',
+      'A `code with a slash \\` and <Third />.',
+      'A double slash \\\\<Fourth />.',
+    ];
+    const lines = createCodeHighlighter().tokenizeLines(source.join('\n'), 'mdx');
+    expect(lines.map(line => line.map(token => token.text).join(''))).toEqual(source);
+    expect(lines[0]).toEqual([{ type: 'plain', text: source[0] }]);
+    expect(lines[1]).toEqual([{ type: 'plain', text: source[1] }]);
+    expect(lines.slice(2).map(line => line.filter(token => token.type === 'tag').map(token => token.text)))
+      .toEqual([['First', 'Second'], ['Third'], ['Fourth']]);
+  });
+
+  test('highlights multiline MDX modules and restores prose at the statement boundary', () => {
+    const source = [
+      'import {',
+      '  Card,',
+      '  Box /* a brace } in a comment */',
+      '}',
+      'from "./cards"',
+      '# A heading after the import',
+      'export const config =',
+      '  { ready: true, title: "Example" };',
+      'export {',
+      '  Box',
+      '} from "./box";',
+      '',
+      '# A heading with true and "quotes"',
+    ];
+    const lines = createCodeHighlighter().tokenizeLines(source.join('\n'), 'mdx');
+    expect(lines.map(line => line.map(token => token.text).join(''))).toEqual(source);
+    expect(lines[2]).toContainEqual({ type: 'comment', text: '/* a brace } in a comment */' });
+    expect(lines[4]).toContainEqual({ type: 'string', text: '"./cards"' });
+    expect(lines[7]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(lines[7]).toContainEqual({ type: 'string', text: '"Example"' });
+    expect(lines[10]).toContainEqual({ type: 'string', text: '"./box"' });
+    for (const index of [5, 12]) expect(lines[index]).toEqual([{ type: 'plain', text: source[index] }]);
+  });
+
   test('offsetToLineColumn maps 0-based offsets to 1-based line and column for LF and CRLF', () => {
     const lf = 'line1\n  <div>hi</div>\nline3';
     expect(offsetToLineColumn(lf, 0)).toEqual({ line: 1, column: 1 });
