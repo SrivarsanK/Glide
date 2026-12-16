@@ -91,9 +91,9 @@ glide-components.json
 ## Your First Visual Edit
 
 1. Run `npm run dev`. Open the exact `http://127.0.0.1:<port>/__glide/` address printed in your terminal (usually `http://127.0.0.1:5173/__glide/`).
-2. Open the `/` preview and select the heading. In **Design**, change its text to `Hello from Glide`.
-3. If you're in **Staged** mode, click **Apply Changes**. In **Instant** mode the change is written immediately.
-4. Open the **WATCH AST** drawer (shortcut **D**) and confirm that `index.html` shows only the heading text change:
+2. Open the `/` preview and select the heading. Set the topbar writeback toggle to **Staged** so the whole replacement is saved in one change.
+3. In **Design**, replace the heading text with `Hello from Glide`, then click **Apply Changes**.
+4. Open the **WATCH AST** drawer (shortcut **D**) and confirm that the staged edit changed only the heading text in `index.html`:
 
 ```diff
      <main>
