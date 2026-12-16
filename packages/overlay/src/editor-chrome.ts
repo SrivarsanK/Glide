@@ -944,6 +944,10 @@ export const editorChromeCSS = `
   .layer-item:focus-within .layer-actions,
   .layer-item.locked-node .layer-actions,
   .layer-item.hidden-node .layer-actions { opacity: 1; width: auto; overflow: visible; pointer-events: auto; }
+  .layer-item.locked-node:not(:hover):not(:focus-within) .layer-action-btn:not(.locked-state):not(.hidden-state),
+  .layer-item.hidden-node:not(:hover):not(:focus-within) .layer-action-btn:not(.locked-state):not(.hidden-state) {
+    display: none;
+  }
   .layer-tag { flex-shrink: 3; min-width: 0; color: var(--ink-muted); font-size: 10.5px; }
 
   .props-section { padding: 14px; border-bottom: 1px solid var(--rule-subtle); }
