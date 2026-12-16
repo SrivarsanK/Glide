@@ -181,22 +181,47 @@ alwaysApply: false
   return { success: installed.length > 0 || skipped.length > 0, skillsDir: skillsDirs[0], skillsDirs, installed, skipped, harnesses };
 }
 
+function parseInstallAgent(args: string[]): string | undefined {
+  let agent: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--agent') {
+      const next = args[i + 1];
+      if (next === undefined || next.trim() === '' || next.startsWith('-')) {
+        throw new Error('Missing agent name after --agent.');
+      }
+      agent = next;
+      i++;
+      continue;
+    }
+    if (arg.startsWith('--agent=')) {
+      const value = arg.slice('--agent='.length);
+      if (value.trim() === '') {
+        throw new Error('Missing agent name after --agent.');
+      }
+      agent = value;
+    }
+  }
+  return agent;
+}
+
 /**
  * Install the skills when the command asks for it; otherwise only say how.
  * Starting the editor never writes skill files into the project by itself.
  */
 export async function promptOrInstallSkills(projectRoot: string, argv: string[] = process.argv): Promise<boolean> {
-  if (argv.includes('--no-skills') || argv.includes('--skip-skills')) return false;
+  const args = argv.slice(2);
+  if (args.includes('--no-skills') || args.includes('--skip-skills')) return false;
 
-  const explicitInstall = ['--install-skills', '-i', 'install-skills', 'init', '--init'].some(flag => argv.includes(flag));
+  const explicitInstall = ['--install-skills', '-i', 'install-skills', 'init', '--init'].some(flag => args.includes(flag));
   if (explicitInstall) {
-    const agentIndex = argv.indexOf('--agent');
-    const dryRun = argv.includes('--dry-run');
-    const json = argv.includes('--json');
+    const agent = parseInstallAgent(args);
+    const dryRun = args.includes('--dry-run');
+    const json = args.includes('--json');
     const result = installSkills(projectRoot, {
       // An explicit install brings the project to this version, unless only missing skills are wanted.
       force: true,
-      agent: agentIndex >= 0 ? argv[agentIndex + 1] : undefined,
+      agent,
       dryRun,
       silent: json,
     });

@@ -116,6 +116,7 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
     expect(isStandaloneSkillCommand(['node', 'glide', '--init'])).toBe(true);
     expect(isStandaloneSkillCommand(['node', 'glide', 'install-skills'])).toBe(true);
     expect(isStandaloneSkillCommand(['node', 'glide', '5173'])).toBe(false);
+    expect(isStandaloneSkillCommand(['/usr/local/init/node', '/tmp/init/glide.js', '5173'])).toBe(false);
 
     expect(parseValidPort('5173', 'port')).toBe(5173);
     expect(() => parseValidPort('0', 'port')).toThrow(/between 1 and 65535/);

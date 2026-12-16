@@ -135,6 +135,36 @@ describe('Glide AI Skill Installer', () => {
     expect(() => installSkills(tempDir, { silent: true, agent: 'nope' })).toThrow('Unknown agent');
   });
 
+  it('supports --agent=<name> and rejects missing or flag-like --agent values', async () => {
+    await promptOrInstallSkills(tempDir, ['node', 'cli.js', 'install-skills', '--agent=claude']);
+    expect(fs.existsSync(path.join(tempDir, '.claude', 'skills', 'glide', 'SKILL.md'))).toBe(true);
+
+    const allDir = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-install-all-'));
+    try {
+      await promptOrInstallSkills(allDir, ['node', 'cli.js', 'install-skills', '--agent=all']);
+      expect(fs.existsSync(path.join(allDir, '.agents', 'skills', 'glide', 'SKILL.md'))).toBe(true);
+      expect(fs.existsSync(path.join(allDir, '.claude', 'skills', 'glide', 'SKILL.md'))).toBe(true);
+    } finally {
+      fs.rmSync(allDir, { recursive: true, force: true });
+    }
+
+    await expect(
+      promptOrInstallSkills(tempDir, ['node', 'cli.js', 'install-skills', '--agent'])
+    ).rejects.toThrow(/Missing agent name after --agent/);
+    await expect(
+      promptOrInstallSkills(tempDir, ['node', 'cli.js', 'install-skills', '--agent', '--dry-run'])
+    ).rejects.toThrow(/Missing agent name after --agent/);
+    await expect(
+      promptOrInstallSkills(tempDir, ['node', 'cli.js', 'install-skills', '--agent='])
+    ).rejects.toThrow(/Missing agent name after --agent/);
+    await expect(
+      promptOrInstallSkills(tempDir, ['node', 'cli.js', 'install-skills', '--agent', ''])
+    ).rejects.toThrow(/Missing agent name after --agent/);
+    await expect(
+      promptOrInstallSkills(tempDir, ['node', 'cli.js', 'install-skills', '--agent=unknown'])
+    ).rejects.toThrow(/Unknown agent "unknown"/);
+  });
+
   it('a forced install replaces the folder, so files from an older version do not stay', () => {
     installSkills(tempDir, { silent: true });
     const stale = path.join(tempDir, '.agents', 'skills', 'glide', 'scripts', 'query-components.js');
