@@ -3,6 +3,7 @@ import { trustedWindowMessage } from './window-messages.js';
 import { createFrameQueries } from './frame-queries.js';
 import { glideBridge } from './bridge-script.js';
 import { createStaticFreeze } from './static-freeze.js';
+import { createBridgeSnap } from './bridge-snap.js';
 
 const NONCE_VALUE_RE = /^[A-Za-z0-9+/=_-]+$/;
 const NONCE_TOKEN_RE = /^'nonce-([A-Za-z0-9+/=_-]+)'$/i;
@@ -216,7 +217,7 @@ export function buildBridgeScript(
   const distLimit = typeof maxDistanceIndicator === 'number' && Number.isFinite(maxDistanceIndicator) && maxDistanceIndicator > 0
     ? maxDistanceIndicator
     : DEFAULT_CONFIG.maxDistanceIndicator;
-  const call = `(${glideBridge.toString()})(${snapThresholdPx}, ${trustedWindowMessage.toString()}, ${createFrameQueries.toString()}, ${createStaticFreeze.toString()}, ${gapLimit}, ${distLimit});`;
+  const call = `(${glideBridge.toString()})(${snapThresholdPx}, ${trustedWindowMessage.toString()}, ${createFrameQueries.toString()}, ${createStaticFreeze.toString()}, ${createBridgeSnap.toString()}, ${gapLimit}, ${distLimit});`;
   // Replacer functions insert the names literally; a replacement string would expand `$&`.
   return '\n' + call
     .replace(/__GLIDE_SOURCE_ATTR__/g, () => sourceAttr)

@@ -1,6 +1,7 @@
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { glideBridge } from '../../packages/core/src/bridge-script.js';
+import { createBridgeSnap } from '../../packages/core/src/bridge-snap.js';
 import { trustedWindowMessage } from '../../packages/core/src/window-messages.js';
 import { resolveLivePreviewUrl } from '../../packages/overlay/src/live-preview.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
@@ -125,7 +126,7 @@ describe('E2 bridge live-preview fast path and glide:replay-animation', () => {
     const script = `(${glideBridge.toString()
       .replace(/__GLIDE_SOURCE_ATTR__/g, 'data-gl-source')
       .replace(/__GLIDE_SELECTED_ATTR__/g, 'data-gl-selected')
-      .replace(/__GLIDE_HOVER_ATTR__/g, 'data-gl-hover')})(8, ${trustedWindowMessage.toString()}, () => () => null, () => { freezeCalled = true; return { natives: {}, setStatic() {} }; })`;
+      .replace(/__GLIDE_HOVER_ATTR__/g, 'data-gl-hover')})(8, ${trustedWindowMessage.toString()}, () => () => null, () => { freezeCalled = true; return { natives: {}, setStatic() {} }; }, ${createBridgeSnap.toString()})`;
 
     const ctx = vm.createContext({ window: win, document: doc, URL, freezeCalled: false });
     vm.runInContext(script, ctx);
