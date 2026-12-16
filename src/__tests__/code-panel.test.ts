@@ -36,6 +36,68 @@ describe('E6 code panel core helpers', () => {
     expect(detectCodeLanguage('notes.txt')).toBe('text');
   });
 
+  test('detects JSON, JSONC, and MDX regardless of case', () => {
+    expect(detectCodeLanguage('package.json')).toBe('json');
+    expect(detectCodeLanguage('glide.config.JSONC')).toBe('json');
+    expect(detectCodeLanguage('pages/Guide.MDX')).toBe('mdx');
+  });
+
+  test('highlights JSON keys, values and JSONC comments losslessly', () => {
+    const source = [
+      '{ // settings',
+      '  "server" /* comment between key',
+      '              and separator */ : "https://example.org/path",',
+      '  "enabled": true, "disabled": false, "empty": null,',
+      '  "items": ["value", { "nested": -1.25e+3 }]',
+      '}',
+      '',
+    ];
+    const lines = createCodeHighlighter().tokenizeLines(source.join('\n'), 'json');
+    expect(lines.map(line => line.map(token => token.text).join(''))).toEqual(source);
+    expect(lines[0]).toEqual([
+      { type: 'punctuation', text: '{' },
+      { type: 'plain', text: ' ' },
+      { type: 'comment', text: '// settings' },
+    ]);
+    expect(lines[1]).toContainEqual({ type: 'attr', text: '"server"' });
+    expect(lines[2]).toContainEqual({ type: 'comment', text: '              and separator */' });
+    expect(lines[2]).toContainEqual({ type: 'punctuation', text: ':' });
+    expect(lines[2]).toContainEqual({ type: 'string', text: '"https://example.org/path"' });
+    expect(lines[3].filter(token => token.type === 'keyword').map(token => token.text)).toEqual(['true', 'false', 'null']);
+    expect(lines[4]).toContainEqual({ type: 'string', text: '"value"' });
+    expect(lines[4]).toContainEqual({ type: 'attr', text: '"nested"' });
+    expect(lines[4]).toContainEqual({ type: 'number', text: '-1.25e+3' });
+  });
+
+  test('highlights MDX module syntax and multiline JSX while preserving Markdown prose', () => {
+    const source = [
+      'import { Card } from "./Card";',
+      'export const title = "Example";',
+      '# A guide to true/false',
+      "Don't highlight https://example.org or `<Card />` here.",
+      '~~~jsx',
+      '<Card disabled />',
+      '~~~',
+      'See <Card',
+      '  title="Example"',
+      '  count={2}',
+      '>plain true and false</Card>',
+    ];
+    const lines = createCodeHighlighter().tokenizeLines(source.join('\n'), 'mdx');
+    expect(lines.map(line => line.map(token => token.text).join(''))).toEqual(source);
+    expect(lines[0]).toContainEqual({ type: 'keyword', text: 'import' });
+    expect(lines[0]).toContainEqual({ type: 'string', text: '"./Card"' });
+    expect(lines[1]).toContainEqual({ type: 'keyword', text: 'export' });
+    for (const index of [2, 3, 4, 5, 6]) {
+      expect(lines[index]).toEqual([{ type: 'plain', text: source[index] }]);
+    }
+    expect(lines[7]).toContainEqual({ type: 'tag', text: 'Card' });
+    expect(lines[8]).toContainEqual({ type: 'attr', text: 'title' });
+    expect(lines[9]).toContainEqual({ type: 'number', text: '2' });
+    expect(lines[10]).toContainEqual({ type: 'plain', text: 'plain true and false' });
+    expect(lines[10]).toContainEqual({ type: 'tag', text: 'Card' });
+  });
+
   test('offsetToLineColumn maps 0-based offsets to 1-based line and column for LF and CRLF', () => {
     const lf = 'line1\n  <div>hi</div>\nline3';
     expect(offsetToLineColumn(lf, 0)).toEqual({ line: 1, column: 1 });

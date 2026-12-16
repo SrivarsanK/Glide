@@ -5,7 +5,7 @@
  * `packages/overlay/src/editor-html.ts` can embed it directly via `.toString()`.
  */
 
-export type CodeLanguage = 'tsx' | 'jsx' | 'ts' | 'js' | 'vue' | 'svelte' | 'astro' | 'html' | 'css' | 'text';
+export type CodeLanguage = 'tsx' | 'jsx' | 'ts' | 'js' | 'vue' | 'svelte' | 'astro' | 'html' | 'css' | 'json' | 'mdx' | 'text';
 
 type CodeTokenType = 'plain' | 'comment' | 'string' | 'keyword' | 'tag' | 'attr' | 'number' | 'punctuation';
 
@@ -28,6 +28,8 @@ export function detectCodeLanguage(filePath: string): CodeLanguage {
   if (lower.endsWith('.astro')) return 'astro';
   if (lower.endsWith('.html') || lower.endsWith('.htm') || lower.endsWith('.svg')) return 'html';
   if (lower.endsWith('.css') || lower.endsWith('.scss') || lower.endsWith('.less')) return 'css';
+  if (lower.endsWith('.json') || lower.endsWith('.jsonc')) return 'json';
+  if (lower.endsWith('.mdx')) return 'mdx';
   return 'text';
 }
 
@@ -58,6 +60,7 @@ export function createCodeHighlighter() {
     'readonly', 'void', 'in', 'of', 'instanceof', 'satisfies', 'enum', 'namespace',
   ]);
   const BACKTICK = String.fromCharCode(96);
+  const JSON_VALUE = /true\b|false\b|null\b|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?/y;
 
   function pushToken(list: CodeToken[], type: CodeTokenType, text: string) {
     if (!text) return;
@@ -72,7 +75,9 @@ export function createCodeHighlighter() {
   function tokenizeLines(code: string, language?: string): CodeToken[][] {
     const lang = language || 'tsx';
     const isCss = lang === 'css';
-    const isMarkup = lang === 'tsx' || lang === 'jsx' || lang === 'html' || lang === 'vue' || lang === 'svelte' || lang === 'astro';
+    const isJson = lang === 'json';
+    const isMdx = lang === 'mdx';
+    const isMarkup = isMdx || lang === 'tsx' || lang === 'jsx' || lang === 'html' || lang === 'vue' || lang === 'svelte' || lang === 'astro';
     const hasJs = lang !== 'html' && lang !== 'css' && lang !== 'text';
     const rawLines = String(code || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     const result: CodeToken[][] = [];
@@ -82,12 +87,30 @@ export function createCodeHighlighter() {
     let inTemplateString = false;
     let inTag = false;
     let tagBraceDepth = 0;
+    const jsonContainers: string[] = [];
+    let jsonKey = false;
+    let mdxFence: string | null = null;
 
     for (let li = 0; li < rawLines.length; li++) {
       const line = rawLines[li];
       const tokens: CodeToken[] = [];
       let i = 0;
       const n = line.length;
+      const mdxJsLine = isMdx && /^\s*(?:import|export)\b/.test(line);
+      if (isMdx && !inTag && !inBlockComment && !inHtmlComment && !inTemplateString) {
+        const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+        if (mdxFence || fence) {
+          if (mdxFence && fence && fence[1][0] === mdxFence[0] &&
+              fence[1].length >= mdxFence.length && !fence[2].trim()) {
+            mdxFence = null;
+          } else if (!mdxFence && fence) {
+            mdxFence = fence[1];
+          }
+          pushToken(tokens, 'plain', line);
+          result.push(tokens);
+          continue;
+        }
+      }
 
       while (i < n) {
         if (inBlockComment) {
@@ -138,8 +161,25 @@ export function createCodeHighlighter() {
         const ch = line[i];
         const next = i + 1 < n ? line[i + 1] : '';
 
+        const mdxProse = isMdx && !mdxJsLine && !inTag;
+
+        // Preserve Markdown code spans as prose, even if they contain JSX examples.
+        if (mdxProse && ch === BACKTICK) {
+          let end = i + 1;
+          while (line[end] === BACKTICK) end++;
+          const marker = line.slice(i, end);
+          let close = line.indexOf(marker, end);
+          while (close !== -1 && (line[close - 1] === BACKTICK || line[close + marker.length] === BACKTICK)) {
+            close = line.indexOf(marker, close + 1);
+          }
+          if (close !== -1) end = close + marker.length;
+          pushToken(tokens, 'plain', line.slice(i, end));
+          i = end;
+          continue;
+        }
+
         // Comments
-        if ((hasJs || isCss) && ch === '/' && next === '*') {
+        if ((hasJs || isCss) && !mdxProse && ch === '/' && next === '*') {
           inBlockComment = true;
           const end = line.indexOf('*/', i + 2);
           if (end === -1) {
@@ -152,7 +192,7 @@ export function createCodeHighlighter() {
           }
           continue;
         }
-        if (hasJs && ch === '/' && next === '/' && (!inTag || tagBraceDepth > 0)) {
+        if (hasJs && !mdxProse && ch === '/' && next === '/' && (!inTag || tagBraceDepth > 0)) {
           pushToken(tokens, 'comment', line.slice(i));
           i = n;
           continue;
@@ -172,7 +212,7 @@ export function createCodeHighlighter() {
         }
 
         // Quoted strings and single/multi-line template strings
-        if (ch === '"' || ch === "'" || (hasJs && ch === BACKTICK)) {
+        if (!mdxProse && (ch === '"' || (!isJson && (ch === "'" || (hasJs && ch === BACKTICK))))) {
           const quote = ch;
           let j = i + 1;
           let closed = false;
@@ -189,8 +229,26 @@ export function createCodeHighlighter() {
             j++;
           }
           if (quote === BACKTICK && !closed) inTemplateString = true;
-          pushToken(tokens, 'string', line.slice(i, j));
+          pushToken(tokens, isJson && jsonKey ? 'attr' : 'string', line.slice(i, j));
+          if (isJson) jsonKey = false;
           i = j;
+          continue;
+        }
+
+        if (isJson) {
+          JSON_VALUE.lastIndex = i;
+          const value = JSON_VALUE.exec(line);
+          if (value) {
+            pushToken(tokens, /[tfn]/.test(ch) ? 'keyword' : 'number', value[0]);
+            i = JSON_VALUE.lastIndex;
+            continue;
+          }
+          if (ch === '{' || ch === '[') jsonContainers.push(ch);
+          if (ch === '}' || ch === ']') jsonContainers.pop();
+          if (ch === '{' || ch === ',') jsonKey = jsonContainers[jsonContainers.length - 1] === '{';
+          if (ch === '[' || ch === ']' || ch === '}' || ch === ':') jsonKey = false;
+          pushToken(tokens, /[{}\[\]:,]/.test(ch) ? 'punctuation' : 'plain', ch);
+          i++;
           continue;
         }
 
@@ -255,7 +313,7 @@ export function createCodeHighlighter() {
           const nameStart = isClose ? i + 2 : i + 1;
           const prevChar = i > 0 ? line[i - 1] : '';
           const afterExpr = !isClose && /[A-Za-z0-9_)\]]/.test(prevChar);
-          if (!afterExpr && nameStart < n && /[A-Za-z_]/.test(line[nameStart])) {
+          if ((mdxProse || !afterExpr) && nameStart < n && /[A-Za-z_]/.test(line[nameStart])) {
             let j = nameStart + 1;
             while (j < n && /[A-Za-z0-9_.:-]/.test(line[j])) j++;
             pushToken(tokens, 'punctuation', isClose ? '</' : '<');
@@ -265,6 +323,12 @@ export function createCodeHighlighter() {
             i = j;
             continue;
           }
+        }
+
+        if (mdxProse) {
+          pushToken(tokens, 'plain', ch);
+          i++;
+          continue;
         }
 
         // CSS rules & custom properties
