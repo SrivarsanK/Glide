@@ -20,7 +20,7 @@ export interface GlideConfig {
   // Server
   port: number;
   targetPort: number;
-  remoteAccess?: { bindAddress: string; allowedHosts: string[]; allowedOrigins: string[] };
+  remoteAccess?: { bindAddress?: string; allowedHosts?: string[]; allowedOrigins?: string[] };
   // Behavior
   historyLimit: number;
   selfWriteDebounceMs: number;
@@ -98,8 +98,12 @@ export function resolveConfig(overrides?: DeepPartial<GlideConfig>): GlideConfig
     ...base,
     remoteAccess: {
       bindAddress: typeof remote.bindAddress === 'string' && remote.bindAddress ? remote.bindAddress : '127.0.0.1',
-      allowedHosts: Array.isArray(remote.allowedHosts) ? remote.allowedHosts.filter((x): x is string => typeof x === 'string') : [],
-      allowedOrigins: Array.isArray(remote.allowedOrigins) ? remote.allowedOrigins.filter((x): x is string => typeof x === 'string') : [],
+      ...(Array.isArray(remote.allowedHosts)
+        ? { allowedHosts: remote.allowedHosts.filter((x): x is string => typeof x === 'string') }
+        : {}),
+      ...(Array.isArray(remote.allowedOrigins)
+        ? { allowedOrigins: remote.allowedOrigins.filter((x): x is string => typeof x === 'string') }
+        : {}),
     },
   };
 }

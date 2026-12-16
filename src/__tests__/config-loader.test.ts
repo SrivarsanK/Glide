@@ -2,8 +2,10 @@ import { afterEach, expect, test, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { IncomingMessage } from 'node:http';
 import { loadConfigFromDisk } from '../../packages/core/src/config-loader.js';
 import { resolveConfig, DEFAULT_CONFIG } from '../../packages/core/src/config.js';
+import { trustedRequest } from '../../packages/server/src/session-security.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -162,10 +164,25 @@ test('resolveConfig clones nested defaults and merges/clones remoteAccess overri
   expect(withRemote.remoteAccess?.allowedHosts).toEqual(['dev.local']);
   expect(withRemote.remoteAccess?.allowedOrigins).toEqual(['https://dev.local']);
 
+  const fakeReq = (host: string, origin?: string): IncomingMessage =>
+    ({ headers: { host, ...(origin ? { origin } : {}) }, socket: {} } as IncomingMessage);
+
+  const bindOnly = resolveConfig({ remoteAccess: { bindAddress: '127.0.0.1' } });
+  expect(bindOnly.remoteAccess).toEqual({ bindAddress: '127.0.0.1' });
+  expect(bindOnly.remoteAccess?.allowedHosts).toBeUndefined();
+  expect(bindOnly.remoteAccess?.allowedOrigins).toBeUndefined();
+  expect(trustedRequest(fakeReq('127.0.0.1:7777', 'http://127.0.0.1:7777'), 7777, bindOnly.remoteAccess)).toBe(true);
+
   const partialRemote = resolveConfig({ remoteAccess: { allowedHosts: ['a.local'] } });
   expect(partialRemote.remoteAccess).toEqual({
     bindAddress: '127.0.0.1',
     allowedHosts: ['a.local'],
-    allowedOrigins: [],
   });
+  expect(partialRemote.remoteAccess?.allowedOrigins).toBeUndefined();
+  expect(trustedRequest(fakeReq('a.local', 'http://a.local'), 7777, partialRemote.remoteAccess)).toBe(true);
+  expect(trustedRequest(fakeReq('b.local', 'http://b.local'), 7777, partialRemote.remoteAccess)).toBe(false);
+
+  const denyAll = resolveConfig({ remoteAccess: { allowedHosts: [], allowedOrigins: [] } });
+  expect(denyAll.remoteAccess).toEqual({ bindAddress: '127.0.0.1', allowedHosts: [], allowedOrigins: [] });
+  expect(trustedRequest(fakeReq('127.0.0.1:7777', 'http://127.0.0.1:7777'), 7777, denyAll.remoteAccess)).toBe(false);
 });
