@@ -1,8 +1,8 @@
 import { checkAttributeValue, checkRetag, layoutStyles, RETAG_TARGETS, templateAttributeName, updateClassString, type JSXMutation, type RetagSurroundings } from '@srivarsank/ast-writer';
 import { assertTransitionResult, checkTransitionName, clampShapeCount, clampShapeInner, clearNullTransitionName, computeNodeHash, detectTemplateJsAnimation, mutationVariants, nameSetters, polygonPoints, transitionNameOf, type JsAnimationDetection, type TailwindTheme } from '@srivarsank/core';
-import { acceptVue, listVueElements, listVueSpans, readVueAttribute, readVueClass, readVueTag, renameVueTag, updateVueSFCAttribute, updateVueSFCClass, updateVueSFCStyle, updateVueSFCText } from '@srivarsank/adapter-vue';
-import { assertAstroTemplate, listAstroElements, listAstroSpans, readAstroAttributeAt, readAstroClassAt, readAstroTagAt, renameAstroTagAt, setAstroAttributeAt, setAstroClassAt, setAstroStyleAt, setAstroTextAt } from '@srivarsank/adapter-astro';
-import { acceptSvelte, listSvelteElements, listSvelteSpans, readSvelteAttributeAt, readSvelteClassAt, readSvelteTagAt, renameSvelteTagAt, setSvelteAttributeAt, setSvelteClassAt, setSvelteStyleAt, setSvelteTextAt } from '@srivarsank/adapter-svelte';
+import { acceptVue, listVueSpans, readVueAttribute, readVueClass, readVueTag, renameVueTag, updateVueSFCAttribute, updateVueSFCClass, updateVueSFCStyle, updateVueSFCText } from '@srivarsank/adapter-vue';
+import { assertAstroTemplate, listAstroSpans, readAstroAttributeAt, readAstroClassAt, readAstroTagAt, renameAstroTagAt, setAstroAttributeAt, setAstroClassAt, setAstroStyleAt, setAstroTextAt } from '@srivarsank/adapter-astro';
+import { acceptSvelte, listSvelteSpans, readSvelteAttributeAt, readSvelteClassAt, readSvelteTagAt, renameSvelteTagAt, setSvelteAttributeAt, setSvelteClassAt, setSvelteStyleAt, setSvelteTextAt } from '@srivarsank/adapter-svelte';
 import { alignSpans, applyTemplateStructure, type TemplateSpan } from './template-structure.js';
 
 type Edit = Pick<JSXMutation, 'line' | 'column' | 'hash' | 'breakpoint' | 'pseudoState' | 'authoringRepresentation' | 'change'>;
@@ -12,7 +12,6 @@ type Point = { line: number; column: number };
 /** How one template language finds an element by the position of its opening tag and rewrites it. */
 interface TemplateWriter {
   label: string;
-  list(code: string): { line: number; column: number }[];
   spans(code: string): TemplateSpan[];
   accept(code: string): void;
   readClass(code: string, line: number, column: number): string | null;
@@ -27,7 +26,7 @@ interface TemplateWriter {
 
 const vueId = (line: number, column: number) => `vue:${line}:${column}`;
 const writers: Record<string, TemplateWriter> = {
-  '.vue': { label: 'Vue', list: listVueElements, spans: listVueSpans, accept: acceptVue,
+  '.vue': { label: 'Vue', spans: listVueSpans, accept: acceptVue,
     readClass: (code, line, column) => readVueClass(code, vueId(line, column)),
     setClass: (code, line, column, classes) => updateVueSFCClass(code, vueId(line, column), classes),
     setStyle: (code, line, column, styles) => updateVueSFCStyle(code, vueId(line, column), styles),
@@ -36,15 +35,14 @@ const writers: Record<string, TemplateWriter> = {
     setAttribute: (code, line, column, name, value) => updateVueSFCAttribute(code, vueId(line, column), name, value),
     readTag: (code, line, column) => readVueTag(code, vueId(line, column)),
     renameTag: (code, line, column, to) => renameVueTag(code, vueId(line, column), to) },
-  '.svelte': { label: 'Svelte', list: listSvelteElements, spans: listSvelteSpans, accept: acceptSvelte, readClass: readSvelteClassAt,
+  '.svelte': { label: 'Svelte', spans: listSvelteSpans, accept: acceptSvelte, readClass: readSvelteClassAt,
     setClass: setSvelteClassAt, setStyle: setSvelteStyleAt, setText: setSvelteTextAt,
     readAttribute: readSvelteAttributeAt, setAttribute: setSvelteAttributeAt, readTag: readSvelteTagAt, renameTag: renameSvelteTagAt },
-  '.astro': { label: 'Astro', list: listAstroElements, spans: listAstroSpans, accept: assertAstroTemplate, readClass: readAstroClassAt,
+  '.astro': { label: 'Astro', spans: listAstroSpans, accept: assertAstroTemplate, readClass: readAstroClassAt,
     setClass: setAstroClassAt, setStyle: setAstroStyleAt, setText: setAstroTextAt,
     readAttribute: readAstroAttributeAt, setAttribute: setAstroAttributeAt, readTag: readAstroTagAt, renameTag: renameAstroTagAt },
   // Plain HTML uses the same tag scanner; it has no expressions, so braces in text are literal.
   '.html': { label: 'HTML',
-    list: code => listAstroElements(code, false),
     spans: code => listAstroSpans(code, false),
     accept: code => assertAstroTemplate(code, false),
     readClass: (code, line, column) => readAstroClassAt(code, line, column, false),
@@ -110,14 +108,14 @@ export function inspectTemplateAnimation(
 }
 
 /** Add, change or remove one attribute with the same rules as JSX (props.ts), with names as HTML spells them. */
-function writeAttribute(writer: TemplateWriter, code: string, line: number, column: number, property: unknown, raw: unknown): string {
+function writeAttribute(writer: TemplateWriter, code: string, line: number, column: number, property: unknown, raw: unknown, getSpans?: () => TemplateSpan[]): string {
   const name = templateAttributeName(String(property ?? ''));
   if (!name) throw new Error(`UNSUPPORTED_OPERATION: ${property} is not an attribute the editor can set. Edit it in source.`);
   let value = checkAttributeValue(name, raw);
   if (name === 'data-sides' && typeof value === 'string') value = String(clampShapeCount(value, 3));
   if (name === 'data-inner' && typeof value === 'string') value = String(clampShapeInner(value));
   if (name === 'id' && typeof value === 'string') {
-    const duplicate = writer.list(code).some(pos => {
+    const duplicate = (getSpans ? getSpans() : writer.spans(code)).filter(span => span.editable !== false).some(pos => {
       if (pos.line === line && pos.column === column) return false;
       try {
         return writer.readAttribute(code, pos.line, pos.column, 'id') === value;
@@ -179,8 +177,8 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
       })),
     };
   }
-  const before = writer.list(source);
   const beforeSpans = writer.spans(source);
+  const before = beforeSpans.filter(span => span.editable !== false);
   const beforeSpanByPos = new Map(beforeSpans.map(span => [`${span.line}:${span.column}`, span]));
   for (const edit of edits) {
     if (!edit.hash || edit.hash === 'nohash') continue;
@@ -190,6 +188,8 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
     }
   }
   let code = source;
+  let spanCache: { code: string; spans: TemplateSpan[] } = { code: source, spans: beforeSpans };
+  const currentSpans = () => spanCache.code === code ? spanCache.spans : (spanCache = { code, spans: writer.spans(code) }).spans;
   for (const edit of edits) checkTransitionName(transitionNameOf(edit.change) ?? '');
   // The last name each element is given, and its opening tag when that clears it. Read right after its own
   // edits: the loop runs from the end of the file, so nothing before the element has moved yet.
@@ -205,11 +205,11 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
       pseudoState: edit.pseudoState ?? raw.pseudoState,
       authoringRepresentation: edit.authoringRepresentation ?? raw.authoringRepresentation,
     };
-    if (!writer.list(code).some(at => at.line === line && at.column === column)) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
+    if (!currentSpans().some(at => at.editable !== false && at.line === line && at.column === column)) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
     const scoped = mutationVariants(change, [...theme.breakpoints.keys()]).length > 0;
     const clearsName = (values: Record<string, unknown>) => Object.prototype.hasOwnProperty.call(values, 'viewTransitionName') && (values.viewTransitionName == null || values.viewTransitionName === '');
     const opening = () => {
-      const span = writer.spans(code).find(item => item.line === line && item.column === column);
+      const span = currentSpans().find(item => item.line === line && item.column === column);
       if (!span) return '';
       let end = span.start;
       let quote = '';
@@ -273,7 +273,7 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
         code = writer.setText(code, line, column, change.value);
         break;
       case 'attribute':
-        code = writeAttribute(writer, code, line, column, change.property, change.value);
+        code = writeAttribute(writer, code, line, column, change.property, change.value, currentSpans);
         break;
       case 'retag': {
         // The JSX rules (structure.ts): check the tag, set the attributes, then check validity and rename.
@@ -286,11 +286,11 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
           ...entries.filter(([name, value]) => !(name.toLowerCase() === 'target' && value === '_blank')),
           ...entries.filter(([name, value]) => name.toLowerCase() === 'target' && value === '_blank'),
         ];
-        for (const [name, value] of orderedAttrs) code = writeAttribute(writer, code, line, column, name, value);
+        for (const [name, value] of orderedAttrs) code = writeAttribute(writer, code, line, column, name, value, currentSpans);
         if (entries.some(([name]) => name.toLowerCase() === 'rel')
           && !entries.some(([name, value]) => name.toLowerCase() === 'target' && value === '_blank')
           && writer.readAttribute(code, line, column, 'target') === '_blank') {
-          code = writeAttribute(writer, code, line, column, 'target', '_blank');
+          code = writeAttribute(writer, code, line, column, 'target', '_blank', currentSpans);
         }
         if (from === to) break;
         checkRetag(from, to, { ...writer.readTag(code, line, column), attribute: name => writer.readAttribute(code, line, column, name) });
@@ -310,9 +310,10 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
     }
   }
   assertTransitionResult(code, names, cleared.values());
-  const after = writer.list(code);
+  const afterSpans = currentSpans();
+  const after = afterSpans.filter(span => span.editable !== false);
   if (after.length !== before.length) throw new Error('INVALID_OUTPUT: The template structure changed unexpectedly.');
-  const afterSpanByPos = new Map(writer.spans(code).map(span => [`${span.line}:${span.column}`, span]));
+  const afterSpanByPos = new Map(afterSpans.map(span => [`${span.line}:${span.column}`, span]));
   return { code, removed: [], created: [], remaps: before.map((node, index) => {
     const next = after[index];
     const oldSpan = beforeSpanByPos.get(`${node.line}:${node.column}`);
@@ -322,7 +323,7 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
       oldColumn: node.column,
       oldHash: oldSpan ? computeNodeHash(source.slice(oldSpan.start, oldSpan.end)) : '00000000',
       newHash: newSpan ? computeNodeHash(code.slice(newSpan.start, newSpan.end)) : '00000000',
-      newCoordinates: next,
+      newCoordinates: { line: next.line, column: next.column },
     };
   }) };
 }

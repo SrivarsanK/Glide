@@ -237,6 +237,8 @@ export interface SvelteSpan {
   scopes: number[];
   /** True when the element binds names for its children with a let: directive. */
   binds: boolean;
+  /** False for non-RegularElement nodes included only for tree/span selection. */
+  editable?: boolean;
 }
 
 const TEXT_ONLY = new Set(['textarea', 'title']);
@@ -276,8 +278,9 @@ export function listSvelteSpans(code: string): SvelteSpan[] {
       const textOnly = TEXT_ONLY.has(name.toLowerCase());
       const container = ast.type === 'RegularElement' && !VOID.has(name.toLowerCase()) && !selfClosing && !textOnly && !!closeMatch;
       const binds = (ast.attributes || []).some(attr => attr.type === 'LetDirective');
+      const editable = ast.type === 'RegularElement';
       result.push({
-        line: at.line, column: at.column, start: nodeStart, end: nodeEnd, innerEnd: container && closeMatch ? nodeEnd - closeMatch[0].length : nodeEnd, container, scopes, binds,
+        line: at.line, column: at.column, start: nodeStart, end: nodeEnd, innerEnd: container && closeMatch ? nodeEnd - closeMatch[0].length : nodeEnd, container, scopes, binds, editable,
       });
       if (ast.fragment) walk(ast.fragment, binds ? [...scopes, nodeStart] : scopes);
       return;

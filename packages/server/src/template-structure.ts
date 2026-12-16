@@ -22,6 +22,8 @@ export interface TemplateSpan {
   scopes?: number[];
   /** True when the element binds names for its children, such as its own v-for or slot. */
   binds?: boolean;
+  /** False for nodes included for span/selection indexing (e.g. Svelte SlotElement) that stay read-only to batch edits. */
+  editable?: boolean;
 }
 
 interface Change {
