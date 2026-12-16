@@ -150,10 +150,45 @@ function hslToRgb(hue: number, s: number, l: number): [number, number, number] {
   const h = normalizeHue(hue);
   const k = (n: number) => (n + h / 30) % 12;
   const f = (n: number) => l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
-  return [f(0), f(8), f(4)].map(v => Math.round(v * 255)) as [number, number, number];
+  return [f(0), f(8), f(4)];
 }
 
-/** Parse the CSS color forms Tailwind themes use: hex, rgb(), hsl(), oklch(), oklab(). */
+function parseHwbOrSrgb(fn: 'hwb' | 'color', body: string): RGBA | null {
+  if (body.includes(',')) return null;
+  const parts = body.split('/');
+  if (parts.length > 2) return null;
+  const channels = parts[0].trim().split(/\s+/);
+  if (fn === 'color' && channels.shift() !== 'srgb') return null;
+  if (channels.length !== 3) return null;
+
+  const alphaText = parts[1]?.trim();
+  const a = alphaText === undefined ? 1 : parseNumericComponent(alphaText, 1);
+  if (a === null) return null;
+
+  const clamp = (n: number) => Math.min(1, Math.max(0, n));
+  let rgb: number[];
+  if (fn === 'hwb') {
+    const [h, w, b] = channels;
+    if ([w, b].some(raw => raw !== 'none' && !raw.endsWith('%'))) return null;
+    const hue = angle(h);
+    const white = parseNumericComponent(w, 1);
+    const black = parseNumericComponent(b, 1);
+    if (hue === null || white === null || black === null) return null;
+    const W = clamp(white), B = clamp(black);
+    const sum = W + B;
+    rgb = sum >= 1
+      ? [W / sum, W / sum, W / sum]
+      : hslToRgb(hue, 1, 0.5).map(v => v * (1 - B) + (1 - v) * W);
+  } else {
+    const parsed = channels.map(raw => parseNumericComponent(raw, 1));
+    if (parsed.some(n => n === null)) return null;
+    rgb = parsed.map(n => clamp(n!));
+  }
+  const [r, g, b] = rgb.map(v => Math.round(v * 255));
+  return { r, g, b, a: clamp(a) };
+}
+
+/** Parse the CSS color forms Tailwind themes use, including HWB and explicit sRGB. */
 export function parseColor(input: string): RGBA | null {
   const value = input.trim().toLowerCase();
   if (Object.hasOwn(NAMED_COLORS, value)) return parseColor(NAMED_COLORS[value]);
@@ -165,9 +200,10 @@ export function parseColor(input: string): RGBA | null {
     const n = (i: number) => parseInt(digits.slice(i, i + 2), 16);
     return { r: n(0), g: n(2), b: n(4), a: digits.length === 8 ? Math.round(n(6) / 255 * 100) / 100 : 1 };
   }
-  const fn = value.match(/^(rgba?|hsla?|oklch|oklab)\(([^()]*)\)$/);
+  const fn = value.match(/^(rgba?|hsla?|oklch|oklab|hwb|color)\(([^()]*)\)$/);
   if (!fn) return null;
   if (fn[1] === 'oklab') return parseOklab(fn[2]);
+  if (fn[1] === 'hwb' || fn[1] === 'color') return parseHwbOrSrgb(fn[1], fn[2]);
   const parts = fn[2].replace(/,/g, ' ').replace(/\//g, ' / ').split(/\s+/).filter(Boolean);
   const slash = parts.indexOf('/');
   const [c1, c2, c3, legacyAlpha] = slash >= 0 ? parts.slice(0, slash) : parts;
@@ -181,7 +217,7 @@ export function parseColor(input: string): RGBA | null {
   if (fn[1].startsWith('hsl')) {
     const hue = angle(c1);
     if (hue === null) return null;
-    const [r, g, b] = hslToRgb(hue, num(c2) / 100, num(c3) / 100);
+    const [r, g, b] = hslToRgb(hue, num(c2) / 100, num(c3) / 100).map(v => Math.round(v * 255));
     return { r, g, b, a };
   }
   const L = c1.endsWith('%') ? num(c1) / 100 : num(c1);
