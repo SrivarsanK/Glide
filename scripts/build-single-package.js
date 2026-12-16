@@ -280,14 +280,14 @@ async function runBuild() {
     fs.cpSync(skillsSrcDir, distSkillsDir, { recursive: true, filter: excludeEvals });
     console.log('Copied skills to dist/skills/');
 
-    // Keep workspace .agents/skills in sync
+    // Keep workspace .agents/skills in sync without removing local-only files.
     for (const skill of ['glide', 'glide-component-segregator', 'glide-setup']) {
       const src = path.join(skillsSrcDir, skill);
       const dst = path.join(agentSkillsDir, skill);
       if (fs.existsSync(src)) {
-        fs.rmSync(dst, { recursive: true, force: true });
         fs.mkdirSync(dst, { recursive: true });
         fs.cpSync(src, dst, { recursive: true, filter: excludeEvals });
+        fs.rmSync(path.join(dst, 'evals'), { recursive: true, force: true });
       }
     }
     console.log('Synchronized skills to .agents/skills/');
