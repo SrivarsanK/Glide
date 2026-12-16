@@ -7,7 +7,7 @@
 import * as t from '@babel/types';
 import { parse as recastParse } from 'recast';
 import { animationTokens, checkedThemeToken, colorVariableRef, parseAnimationShorthand, parseTSX, type AnimationSpec, type ThemeTokenWrite } from '@srivarsank/core';
-import { printEdited } from './writer.js';
+import { printEdited } from './jsx-print.js';
 
 const configParser = {
   parse(source: string) {
