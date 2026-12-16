@@ -38,7 +38,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
         <meta charset="UTF-8">
         <title>Glide — Code-Native Visual Designer</title>
         <link rel="icon" type="image/png" href="data:image/png;base64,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">
-        <script src="/__glide_assets__/lucide.js"></script>
         <style>
           ${[300, 400, 500, 600, 700].map(weight => `@font-face {
             font-family: 'Inter'; font-style: normal; font-weight: ${weight}; font-display: swap;
@@ -3257,9 +3256,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           const pixelIcons = (${createPixelIcons.toString()})();
           function hydrateIcons(root) {
             pixelIcons.hydrate(root);
-            if (typeof lucide !== 'undefined' && lucide && typeof lucide.createIcons === 'function') {
-              try { lucide.createIcons(); } catch (e) {}
-            }
           }
           let socket = null;
           let studioShell = null;
@@ -3365,13 +3361,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           let resizeInitialTop = 0;
           let resizeFinalW = 0;
           let resizeFinalH = 0;
-          let dragStartPos = null;
-           let dragSource = null;
-           let dragInitialML = 0;
-           let dragInitialMT = 0;
-           let isDraggingElement = false;
-           let lastPointerX = 0;
-           let lastPointerY = 0;
 
             let leftSidebar = null;
             let rightSidebar = null;
@@ -4394,8 +4383,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                         btn.classList.add('active');
                         btn.textContent = '⎇ ' + activeBranch.split('/').pop();
                       }
-                      const navBtn = document.getElementById('btn-branching-nav');
-                      if (navBtn) navBtn.classList.add('active');
                       const nameLabel = document.getElementById('active-branch-name');
                       if (nameLabel) {
                         nameLabel.textContent = activeBranch.split('/').pop();
@@ -4412,8 +4399,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                           btn.classList.add('active');
                           btn.textContent = '⎇ ' + activeBranch.split('/').pop();
                         }
-                        const navBtn = document.getElementById('btn-branching-nav');
-                        if (navBtn) navBtn.classList.add('active');
                         const nameLabel = document.getElementById('active-branch-name');
                         if (nameLabel) {
                           nameLabel.textContent = activeBranch.split('/').pop();
@@ -4529,8 +4514,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const btnStaged = document.getElementById('mode-btn-staged');
             if (btnLive) btnLive.classList.toggle('active', !stagingModeActive);
             if (btnStaged) btnStaged.classList.toggle('active', stagingModeActive);
-            const oldBtn = document.getElementById('btn-staged-mode-nav');
-            if (oldBtn) oldBtn.classList.toggle('active', stagingModeActive);
             updateStagingBarUI();
           }
 
@@ -5431,13 +5414,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             // The page measures its drag threshold in screen pixels, so it needs the zoom.
             const appFrame = primaryPreview();
             if (appFrame && appFrame.contentWindow) appFrame.contentWindow.postMessage({ type: 'glide:set-zoom', zoom: zoomLevel }, '*');
-            const dzs = document.getElementById('draw-zoom-select');
-            if (dzs) {
-              const roundedPct = Math.round(zoomLevel * 100);
-              if (['50','75','100','150','200'].includes(roundedPct.toString())) {
-                dzs.value = roundedPct.toString();
-              }
-            }
             drawRulers();
           }
 
@@ -7314,60 +7290,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // BRIDGE COMMUNICATION (postMessage from iframe)
           // ═══════════════════════════════════════════════════════════════
 
-          // ── Inline SceneGraph ─────────────────────────────────────────
-          // Lightweight in-memory spatial index — replaces elementFromPoint
-          // for parent-at-point resolution during shape insertion.
-          // Built from glide:scene-nodes messages (rects captured in iframe).
-          const _sg = {
-            _index: new Map(),
-            _roots: [],
-            build(nodes) {
-              const idx = new Map();
-              const hydrate = (data, parent) => {
-                const node = { id: data.id, tag: data.tag, rect: data.rect,
-                  isStamped: !data.id.startsWith('__glide_cst_'),
-                  children: [], parent };
-                idx.set(data.id, node);
-                node.children = (data.children || []).map(c => hydrate(c, node));
-                return node;
-              };
-              this._roots = (nodes || []).map(n => hydrate(n, null));
-              this._index = idx;
-            },
-            patch(id, rect) {
-              const node = this._index.get(id);
-              if (node && rect) node.rect = { ...rect };
-            },
-            patchMany(updates) {
-              if (!Array.isArray(updates)) return;
-              for (const u of updates) {
-                if (u && u.id && u.rect) this.patch(u.id, u.rect);
-              }
-            },
-            hitTest(x, y) {
-              const inside = (r, px, py) =>
-                px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
-              const search = (nodes) => {
-                for (let i = nodes.length - 1; i >= 0; i--) {
-                  const n = nodes[i];
-                  if (!inside(n.rect, x, y)) continue;
-                  const deeper = search(n.children);
-                  if (deeper !== null) {
-                    if (deeper.isStamped || !n.isStamped) return deeper;
-                    return n;
-                  }
-                  return n;
-                }
-                return null;
-              };
-              return search(this._roots);
-            },
-            getById(id) {
-              return this._index.get(id) || null;
-            },
-            get isEmpty() { return this._index.size === 0; }
-          };
-
           /**
            * A click on the page does not take focus from the properties panel. Blur the field being edited while the
            * old element is still selected: it commits there, and stops holding that element's value for the next one.
@@ -7646,11 +7568,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               }
             }
 
-            // ── SceneGraph update from bridge ─────────────────────────
             if (data.type === 'glide:scene-nodes') {
-              if (Array.isArray(data.nodes)) {
-                _sg.build(data.nodes);
-              }
               return;
             }
 
@@ -10069,7 +9987,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             rows.forEach(row => appendEffectRow(row));
           }
 
-          const addShadowBtn = document.getElementById('btn-add-effect') || document.getElementById('add-shadow-btn');
+          const addShadowBtn = document.getElementById('btn-add-effect');
           if (addShadowBtn) {
             addShadowBtn.addEventListener('click', (e) => {
               e.stopPropagation();
@@ -10170,191 +10088,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               viewportWidth: iframeWidth.current,
               change: scoped.change
             }));
-          }
-
-          function bindColorPicker(inputId, swatchId, styleProp, hexInputId) {
-            const input = document.getElementById(inputId);
-            if (!input) return;
-            const swatch = document.getElementById(swatchId);
-            const hexInput = hexInputId ? document.getElementById(hexInputId) : null;
-
-            // Guard against double-close (change fires then blur fires)
-            let pickerClosed = false;
-
-            function closePicker() {
-              if (pickerClosed) return;
-              pickerClosed = true;
-              // Replace the element with a clone to force-dismiss the native OS dialog
-              const oldInput = document.getElementById(inputId);
-              if (!oldInput) return;
-              const newInput = oldInput.cloneNode(true);
-              oldInput.parentNode.replaceChild(newInput, oldInput);
-              // Rebind on the fresh element
-              bindColorPicker(inputId, swatchId, styleProp, hexInputId);
-            }
-
-            // ─── Throttle input events with rAF to prevent event-flood crash ───
-            let rafPending = false;
-            let lastInputVal = null;
-
-            const onInput = (e) => {
-              lastInputVal = e.target.value;
-              if (rafPending) return;
-              rafPending = true;
-              requestAnimationFrame(() => {
-                rafPending = false;
-                const val = lastInputVal;
-                if (val === null) return;
-                if (hexInput) hexInput.value = val;
-                if (swatch) swatch.style.background = val;
-                if (selectedElement) {
-                  const iframe = primaryPreview();
-                  if (iframe && iframe.contentWindow) {
-                    iframe.contentWindow.postMessage({
-                      type: stagingModeActive ? 'glide:preview-style' : 'glide:optimistic-style',
-                      source: selectedElement.source,
-                      styles: { [styleProp]: val }
-                    }, '*');
-                  }
-                }
-              });
-            };
-
-            // ─── change = user confirmed a colour (OK / click) → commit + close ───
-            const onChange = (e) => {
-              const val = e.target.value;
-              if (selectedElement) {
-                sendStylePropsChange(selectedElement.source, { [styleProp]: val });
-              }
-              closePicker();
-            };
-
-            // ─── blur = picker dismissed via Escape / click-outside → just close ──
-            const onBlur = () => {
-              // Small delay so that if 'change' fired first, it wins
-              setTimeout(closePicker, 80);
-            };
-
-            input.addEventListener('input', onInput);
-            input.addEventListener('change', onChange);
-            input.addEventListener('blur', onBlur);
-
-            if (hexInput) {
-              const newHexInput = hexInput.cloneNode(true);
-              hexInput.parentNode.replaceChild(newHexInput, hexInput);
-              newHexInput.addEventListener('change', (e) => {
-                const val = e.target.value;
-                const freshInput = document.getElementById(inputId);
-                if (freshInput) freshInput.value = val;
-                if (swatch) swatch.style.background = val;
-                if (selectedElement) {
-                  sendStylePropsChange(selectedElement.source, { [styleProp]: val });
-                }
-              });
-            }
-          }
-
-          function bindGradientPicker(inputId, swatchId, isStart, hexInputId) {
-            const input = document.getElementById(inputId);
-            if (!input) return;
-            const swatch = document.getElementById(swatchId);
-            const hexInput = document.getElementById(hexInputId);
-
-            let pickerClosed = false;
-
-            function closePicker() {
-              if (pickerClosed) return;
-              pickerClosed = true;
-              const oldInput = document.getElementById(inputId);
-              if (!oldInput) return;
-              const newInput = oldInput.cloneNode(true);
-              oldInput.parentNode.replaceChild(newInput, oldInput);
-              bindGradientPicker(inputId, swatchId, isStart, hexInputId);
-            }
-
-            function getVal(id) {
-              const el = document.getElementById(id);
-              return el ? el.value : '';
-            }
-
-            // ─── Throttle gradient input with rAF ─────────────────────────────
-            let rafPending = false;
-            let lastInputVal = null;
-
-            const onInput = (e) => {
-              lastInputVal = e.target.value;
-              if (rafPending) return;
-              rafPending = true;
-              requestAnimationFrame(() => {
-                rafPending = false;
-                const val = lastInputVal;
-                if (val === null) return;
-                if (hexInput) hexInput.value = val;
-                if (swatch) swatch.style.background = val;
-                if (selectedElement) {
-                  const start = isStart ? val : getVal('prop-grad-start');
-                  const end = isStart ? getVal('prop-grad-end') : val;
-                  const angle = getVal('prop-grad-angle');
-                  const type = gradType;
-                  const gradVal = type === 'linear' ? 'linear-gradient(' + angle + 'deg, ' + start + ', ' + end + ')' : 'radial-gradient(circle, ' + start + ', ' + end + ')';
-                  const preview = document.getElementById('grad-preview');
-                  if (preview) preview.style.background = gradVal;
-                  const iframe = primaryPreview();
-                  if (iframe && iframe.contentWindow) {
-                    iframe.contentWindow.postMessage({
-                      type: stagingModeActive ? 'glide:preview-style' : 'glide:optimistic-style',
-                      source: selectedElement.source,
-                      styles: { backgroundImage: gradVal, backgroundColor: 'transparent' }
-                    }, '*');
-                  }
-                }
-              });
-            };
-
-            const onChange = (e) => {
-              if (selectedElement) {
-                const start = isStart ? e.target.value : getVal('prop-grad-start');
-                const end = isStart ? getVal('prop-grad-end') : e.target.value;
-                const angle = getVal('prop-grad-angle');
-                const type = gradType;
-                const gradVal = type === 'linear' ? 'linear-gradient(' + angle + 'deg, ' + start + ', ' + end + ')' : 'radial-gradient(circle, ' + start + ', ' + end + ')';
-                sendStylePropsChange(selectedElement.source, {
-                  backgroundImage: gradVal,
-                  backgroundColor: 'transparent'
-                });
-              }
-              closePicker();
-            };
-
-            const onBlur = () => {
-              setTimeout(closePicker, 80);
-            };
-
-            input.addEventListener('input', onInput);
-            input.addEventListener('change', onChange);
-            input.addEventListener('blur', onBlur);
-
-            if (hexInput) {
-              const newHexInput = hexInput.cloneNode(true);
-              hexInput.parentNode.replaceChild(newHexInput, hexInput);
-              newHexInput.addEventListener('change', (e) => {
-                const val = e.target.value;
-                const freshInput = document.getElementById(inputId);
-                if (freshInput) freshInput.value = val;
-                if (swatch) swatch.style.background = val;
-                if (selectedElement) {
-                  const start = isStart ? val : getVal('prop-grad-start');
-                  const end = isStart ? getVal('prop-grad-end') : val;
-                  const angle = getVal('prop-grad-angle');
-                  const type = gradType;
-                  const gradVal = type === 'linear' ? 'linear-gradient(' + angle + 'deg, ' + start + ', ' + end + ')' : 'radial-gradient(circle, ' + start + ', ' + end + ')';
-                  sendStylePropsChange(selectedElement.source, {
-                    backgroundImage: gradVal,
-                    backgroundColor: 'transparent'
-                  });
-                }
-              });
-            }
           }
 
           // Pending style saves by target and scope: a quick edit on another element must not cancel this one.
@@ -12524,18 +12257,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // ═══════════════════════════════════════════════════════════════
           // PAGE-LEVEL PROPERTIES LISTENERS (FIGMA COPY)
           // ═══════════════════════════════════════════════════════════════
-          // Draw Zoom Select
-          const drawZoomSelect = document.getElementById('draw-zoom-select');
-          if (drawZoomSelect) {
-            drawZoomSelect.addEventListener('change', (e) => {
-              const val = parseFloat(e.target.value) / 100;
-              if (!isNaN(val)) {
-                zoomLevel = val;
-                applyTransform();
-              }
-            });
-          }
-
           // Figma Standard Frame Resolutions Dropdown & Custom Size Logic
           const viewportPresets = [
             {
@@ -12989,63 +12710,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
 
 
 
-          // Navbar Snapping, Grid, Guides and branching toggles
-          const btnSnapObjectNav = document.getElementById('btn-snap-object-nav');
-          if (btnSnapObjectNav) {
-            btnSnapObjectNav.addEventListener('click', () => {
-              const btn = document.getElementById('btn-snap-object');
-              if (btn) {
-                btn.click();
-                btnSnapObjectNav.classList.toggle('active', snapObjectEnabled);
-                const chk = document.getElementById('chk-snap-object');
-                if (chk) chk.checked = snapObjectEnabled;
-              }
-            });
-          }
-
-          const btnSnapPixelNav = document.getElementById('btn-snap-pixel-nav');
-          if (btnSnapPixelNav) {
-            btnSnapPixelNav.addEventListener('click', () => {
-              const btn = document.getElementById('btn-snap-pixel');
-              if (btn) {
-                btn.click();
-                btnSnapPixelNav.classList.toggle('active', snapPixelEnabled);
-                const chk = document.getElementById('chk-snap-pixel');
-                if (chk) chk.checked = snapPixelEnabled;
-              }
-            });
-          }
-
-          const btnToggleGridNav = document.getElementById('btn-toggle-grid-nav');
-          if (btnToggleGridNav) {
-            btnToggleGridNav.addEventListener('click', () => {
-              const btn = document.getElementById('btn-toggle-grid');
-              if (btn) {
-                btn.click();
-                btnToggleGridNav.classList.toggle('active', gridVisible);
-              }
-            });
-          }
-
-          const btnToggleGuidesNav = document.getElementById('btn-toggle-guides-nav');
-          if (btnToggleGuidesNav) {
-            btnToggleGuidesNav.addEventListener('click', () => {
-              const btn = document.getElementById('btn-toggle-guides');
-              if (btn) {
-                btn.click();
-                btnToggleGuidesNav.classList.toggle('active', guidesVisible);
-              }
-            });
-          }
-
-          const btnBranchingNav = document.getElementById('btn-branching-nav');
-          if (btnBranchingNav) {
-            btnBranchingNav.addEventListener('click', () => {
-              const btn = document.getElementById('btn-branching');
-              if (btn) btn.click();
-            });
-          }
-
           const btnModeLive = document.getElementById('mode-btn-live');
           if (btnModeLive) {
             btnModeLive.addEventListener('click', () => setWritebackMode('live'));
@@ -13054,13 +12718,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           const btnModeStaged = document.getElementById('mode-btn-staged');
           if (btnModeStaged) {
             btnModeStaged.addEventListener('click', () => setWritebackMode('staged'));
-          }
-
-          const btnStagedMode = document.getElementById('btn-staged-mode-nav');
-          if (btnStagedMode) {
-            btnStagedMode.addEventListener('click', () => {
-              setWritebackMode(stagingModeActive ? 'live' : 'staged');
-            });
           }
 
           syncWritebackModeUI();

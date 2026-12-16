@@ -451,3 +451,23 @@ test('createPixelIcons hydrate preserves styles/attributes and setIcon swaps hyd
     (globalThis as any).document = prevDoc;
   }
 });
+
+test('getEditorHTML omits dead Lucide fallback, uncalled pickers, _sg stub, and orphaned nav IDs', () => {
+  const html = getEditorHTML();
+  for (const dead of [
+    '/__glide_assets__/lucide.js',
+    'bindColorPicker',
+    'bindGradientPicker',
+    'const _sg =',
+    'btn-toggle-grid-nav',
+    'btn-toggle-guides-nav',
+    'btn-snap-object-nav',
+    'btn-snap-pixel-nav',
+    'btn-branching-nav',
+    'btn-staged-mode-nav',
+    'draw-zoom-select',
+    'btn-editor-shortcuts',
+  ]) {
+    expect(html, `Unexpected dead reference "${dead}"`).not.toContain(dead);
+  }
+});

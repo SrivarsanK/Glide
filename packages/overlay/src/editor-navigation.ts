@@ -36,7 +36,6 @@ export function createEditorNavigation(doc: Document, actions: {
   const helpButton = doc.getElementById('btn-help-floating');
   const showHelp = () => { if (!help.open) help.showModal(); };
   helpButton?.addEventListener('click', showHelp);
-  doc.getElementById('btn-editor-shortcuts')?.addEventListener('click', showHelp);
   menu.addEventListener('click', event => {
     const target = (event.target as Element).closest<HTMLElement>('[data-canvas-zoom]');
     if (!target) return;
