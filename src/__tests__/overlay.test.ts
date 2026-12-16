@@ -106,12 +106,15 @@ test('Frame tool guards toolbar clicks, falls back to first-container, auto-sele
   expect(html).toContain("['prop-x', 'prop-y'].forEach");
 
   const mkEl = (tag: string) => {
+    const attrs: Record<string, string> = {};
     const el: any = {
       tagName: tag,
+      className: '',
       style: {},
       dataset: {},
       children: [] as any[],
-      setAttribute: () => {},
+      setAttribute: (k: string, v: string) => { attrs[k] = String(v); },
+      getAttribute: (k: string) => attrs[k] ?? null,
       addEventListener: () => {},
       setPointerCapture: () => {},
       hasPointerCapture: () => false,
@@ -143,10 +146,154 @@ test('Frame tool guards toolbar clicks, falls back to first-container, auto-sele
       { id: 'filled', source: 'App.tsx:11:5', file: 'App.tsx', x: 300, y: 40, width: 100, height: 100, tagName: 'div', text: '', styles: { backgroundColor: '#38bdf8' } },
     ]);
     expect(host.children[0].dataset.emptyFrame).toBe('1');
-    expect(host.children[0].style.backgroundColor).toBe('rgba(56, 189, 248, 0.08)');
-    expect(host.children[0].style.outline).toContain('dashed');
+    expect(host.children[0].className).toContain('workspace-preview');
+    expect(host.children[0].className).toContain('is-empty-frame');
     expect(host.children[1].dataset.emptyFrame).toBe('');
-    expect(host.children[1].style.outline).toBe('1px solid #777');
+    expect(host.children[1].className).toBe('workspace-preview');
+    expect(html).toContain('.workspace-preview.is-empty-frame');
+    expect(html).toContain('var(--sig-select-bg)');
+    expect(html).toContain('var(--rule-strong)');
+  } finally {
+    (globalThis as any).document = prevDoc;
+  }
+});
+
+test('outside-frame workspace rows use theme variables, layer-item styling, inline double-click rename, and bounded setSize', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const wsSource = fs.readFileSync(path.join(process.cwd(), 'packages/overlay/src/workspace-canvas.ts'), 'utf8');
+  expect(wsSource).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+  expect(wsSource).not.toMatch(/rgba?\(/);
+  expect(wsSource).not.toContain('style.cssText');
+
+  const mkEl = (tag: string) => {
+    const attrs: Record<string, string> = {};
+    const listeners = new Map<string, Array<(ev: any) => void>>();
+    const el: any = {
+      tagName: tag,
+      type: '',
+      value: '',
+      placeholder: '',
+      title: '',
+      tabIndex: 0,
+      className: '',
+      style: {},
+      dataset: {},
+      children: [] as any[],
+      setAttribute: (k: string, v: string) => { attrs[k] = String(v); },
+      getAttribute: (k: string) => attrs[k] ?? null,
+      addEventListener(type: string, fn: (ev: any) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      dispatch(type: string, ev: any = {}) {
+        for (const fn of [...(listeners.get(type) ?? [])]) fn({ preventDefault() {}, stopPropagation() {}, ...ev });
+      },
+      setPointerCapture: () => {},
+      hasPointerCapture: () => false,
+      releasePointerCapture: () => {},
+      append(...nodes: any[]) { el.children.push(...nodes); },
+      appendChild(node: any) { el.children.push(node); return node; },
+      replaceChildren(...nodes: any[]) { el.children = [...nodes]; },
+      querySelectorAll(sel: string) {
+        const out: any[] = [];
+        const walk = (n: any) => {
+          for (const c of n.children || []) {
+            if ((sel === '[data-workspace-id]' && c.dataset?.workspaceId) || (sel === '[data-workspace-layer]' && c.dataset?.workspaceLayer)) {
+              out.push(c);
+            }
+            walk(c);
+          }
+        };
+        walk(el);
+        return out;
+      },
+      focus: () => {},
+      select: () => {},
+    };
+    return el;
+  };
+  const collectTags = (root: any, tag: string): any[] => {
+    const out: any[] = [];
+    for (const c of root.children || []) {
+      if (String(c.tagName).toLowerCase() === tag) out.push(c);
+      out.push(...collectTags(c, tag));
+    }
+    return out;
+  };
+
+  const prevDoc = (globalThis as any).document;
+  (globalThis as any).document = { createElement: mkEl };
+  try {
+    const host = mkEl('div');
+    const layers = mkEl('div');
+    const mutated: any[] = [];
+    const selectedCalls: any[] = [];
+    const canvas = createWorkspaceCanvas({
+      host,
+      layers,
+      point: () => ({ x: 0, y: 0 }),
+      inside: () => false,
+      destination: () => null,
+      mutate: (source, change) => mutated.push({ source, change }),
+      error: () => {},
+      select: (source, object) => selectedCalls.push({ source, object }),
+    });
+    canvas.update('App.tsx', [
+      { id: 'ws-1', source: 'App.tsx:10:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Floating card', styles: {} },
+    ]);
+
+    const header = layers.children[0];
+    expect(header.className).toContain('layer-section-header');
+    expect(header.children[0].textContent).toBe('OUTSIDE FRAME');
+    expect(header.children[1].textContent).toBe('1');
+
+    const row = layers.children[1];
+    expect(row.className).toContain('layer-item');
+    expect(row.getAttribute('aria-label')).toBe('Select Floating card');
+    expect(collectTags(row, 'input')).toHaveLength(0);
+
+    const sizeTag = row.children[1].children[1];
+    expect(sizeTag.textContent).toBe('200 \u00d7 120');
+
+    const buttons = collectTags(row, 'button');
+    expect(buttons.map(b => b.getAttribute('aria-label'))).toEqual(['Restore', 'Delete']);
+    expect(buttons.every(b => b.className.includes('layer-action-btn'))).toBe(true);
+
+    // Double-click opens inline rename input; Escape cancels cleanly.
+    row.dispatch('dblclick', { target: row });
+    expect(selectedCalls).toHaveLength(1);
+    const inputs = collectTags(row, 'input');
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0].className).toBe('layer-inline-input');
+    expect(inputs[0].getAttribute('aria-label')).toBe('Canvas object text');
+    inputs[0].value = 'Cancelled edit';
+    inputs[0].dispatch('keydown', { key: 'Escape' });
+    expect(mutated).toHaveLength(0);
+
+    // Double-click again, type new name, Enter commits text mutation.
+    row.dispatch('dblclick', { target: row });
+    const editInput = collectTags(row, 'input')[0];
+    editInput.value = 'Renamed card';
+    editInput.dispatch('keydown', { key: 'Enter' });
+    expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'text', value: 'Renamed card' } });
+
+    // Restore and Delete button payloads.
+    buttons[0].dispatch('click');
+    buttons[1].dispatch('click');
+    expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'attach' } });
+    expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'delete' } });
+
+    // setSize bounds checks (1..10000).
+    expect(canvas.setSize('App.tsx:10:5', { width: 0 })).toBe(false);
+    expect(canvas.setSize('App.tsx:10:5', { height: 10001 })).toBe(false);
+    expect(canvas.setSize('App.tsx:10:5', { width: Number.NaN })).toBe(false);
+    expect(canvas.setSize('App.tsx:10:5', { width: 180 })).toBe(true);
+    expect(mutated[mutated.length - 1]).toEqual({
+      source: 'App.tsx:10:5',
+      change: { type: 'style', value: { width: '180px' }, authoringRepresentation: 'inline' },
+    });
   } finally {
     (globalThis as any).document = prevDoc;
   }

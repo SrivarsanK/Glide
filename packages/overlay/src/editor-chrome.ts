@@ -938,7 +938,8 @@ export const editorChromeCSS = `
     color: var(--ink-muted);
     opacity: 1;
   }
-  .layer-action-btn { min-width: 22px; min-height: 22px; border-radius: 3px; }
+  .layer-action-btn { min-width: 22px; min-height: 22px; border-radius: 3px; color: var(--ink-muted); justify-content: center; }
+  .layer-action-btn:hover { color: var(--ink-1); background: var(--bg-hover); }
   .layer-actions { display: flex; opacity: 0; width: 0; overflow: hidden; pointer-events: none; }
   .layer-item:hover .layer-actions,
   .layer-item:focus-within .layer-actions,
@@ -949,6 +950,58 @@ export const editorChromeCSS = `
     display: none;
   }
   .layer-tag { flex-shrink: 3; min-width: 0; color: var(--ink-muted); font-size: 10.5px; }
+  .layer-inline-input {
+    background: var(--bg-field);
+    border: 1px solid var(--sig-select);
+    color: var(--ink-1);
+    box-shadow: 0 0 0 1px var(--sig-select-bg);
+  }
+  #workspace-layers:not(:empty) { border-top: 1px solid var(--rule); padding-bottom: 6px; }
+  .workspace-section-header { display: flex; align-items: center; gap: 6px; }
+  .workspace-section-header::after { order: 1; }
+  .workspace-section-count {
+    order: 2;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--ink-muted);
+    background: var(--bg-elevated);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    padding: 0 5px;
+    line-height: 15px;
+    flex-shrink: 0;
+  }
+  .workspace-layer-item { padding-left: 8px; }
+  .workspace-layer-size {
+    margin-left: auto;
+    flex-shrink: 0;
+    max-width: none;
+    color: var(--ink-muted);
+    background: transparent;
+    padding: 0;
+  }
+  .layer-item.active .workspace-layer-size {
+    color: var(--ink-2) !important;
+    background: transparent !important;
+  }
+  .workspace-layer-item:hover .workspace-layer-size,
+  .workspace-layer-item:focus-within .workspace-layer-size { display: none; }
+  .workspace-delete-btn:hover { color: var(--sig-fail); }
+  .workspace-preview {
+    position: absolute;
+    box-sizing: border-box;
+    pointer-events: auto;
+    cursor: move;
+    user-select: none;
+    overflow: hidden;
+    outline: 1px solid var(--rule-strong);
+    color: var(--ink-1);
+  }
+  .workspace-preview.is-empty-frame {
+    outline: 1.5px dashed var(--sig-select);
+    background-color: var(--sig-select-bg);
+  }
+  .workspace-preview.is-selected { outline: 2px solid var(--sig-select); }
 
   .props-section { padding: 14px; border-bottom: 1px solid var(--rule-subtle); }
   .props-section-title {
