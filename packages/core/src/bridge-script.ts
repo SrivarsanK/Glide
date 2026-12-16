@@ -1,3 +1,4 @@
+// The bridge handles browser DOM/events and React fiber internals whose runtime shapes aren't stable enough to model.
 type BridgeAny = any;
 interface BridgeRect { left: number; top: number; right: number; bottom: number; width: number; height: number; }
 interface BridgeGap { type: string; a: BridgeRect; b: BridgeRect; size: number; }
