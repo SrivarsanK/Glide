@@ -154,8 +154,8 @@ A maintained doc has one line near the top saying which Glide release it was las
   `package.json` and today's date. Don't move the line forward without checking the doc.
 - **Checking.** `npm run docs:check` lists versioned docs that are behind the current major or minor
   version, and maintained docs that have no line yet. The maintained list is in
-  `scripts/check-doc-versions.mjs`. `npm run verify:release` runs it last. It reports and never
-  fails the release; run `npm run docs:check -- --strict` to make it fail.
+  `scripts/check-doc-versions.mjs`. `npm run verify:release` runs `npm run docs:check -- --strict`
+  last and fails the release check on stale or missing documentation stamps.
 
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
