@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { findJSXElementAt, jsxElementRange, transformJSXBatch, updateClassName, updateClassString, updateJSXText } from '../../packages/ast-writer/src/writer.js';
+import { findJSXElementAt, jsxElementRange, transformJSXBatch, updateClassName, updateClassString, updateJSXStyleProp, updateJSXText } from '../../packages/ast-writer/src/writer.js';
 import { forwardsClassName } from '../../packages/ast-writer/src/edit-scope.js';
 import { inspectJSXProps } from '../../packages/ast-writer/src/props.js';
 import { buildComponentTree } from '../../packages/core/src/tree.js';
@@ -531,6 +531,14 @@ export function Card() {
     expect(edited.code).toContain('<h2 className="p-4">');
     expect(edited.code).toContain('@dec accessor label');
     expect(edited.code).toContain('using _guard');
+  });
+
+  test('updateJSXStyleProp handles boolean attributes and removes empty final style props', () => {
+    const withBool = '<button disabled style={{ color: "blue" }}>Go</button>';
+    expect(updateJSXStyleProp(withBool, 1, 1, { color: 'red' })).toBe('<button disabled style={{ color: "red" }}>Go</button>');
+
+    const clearStyle = '<button style={{ color: "blue" }}>Go</button>';
+    expect(updateJSXStyleProp(clearStyle, 1, 1, { color: '' })).toBe('<button>Go</button>');
   });
 });
 import { computeNodeHash } from '../../packages/ast-writer/src/writer.js';

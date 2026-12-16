@@ -77,15 +77,6 @@ export function computeNodeHash(sourceCodeSlice: string): string {
   return crypto.createHash('sha1').update(sourceCodeSlice.trim()).digest('hex').substring(0, 8);
 }
 
-/** The edited file must still parse. Babel does this check, so the TypeScript compiler is not bundled into dist. */
-function validateTypeScript(code: string) {
-  try {
-    parseTSX(code);
-  } catch (error) {
-    throw new Error(`TypeScript syntax validation failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
 export function findJSXElementAt(
   sourceCode: string,
   line: number,
@@ -1168,6 +1159,10 @@ function jsxNodes(ast: any): t.JSXElement[] {
 
 /** Resolve all locations from the original source. Public columns start at one. */
 export function transformJSXBatch(source: string, operations: JSXMutation[], options: { theme?: TailwindTheme } = {}) {
+  return runJSXBatch(source, operations, options);
+}
+
+function runJSXBatch(source: string, operations: JSXMutation[], options: { theme?: TailwindTheme; staticClassOnly?: boolean } = {}) {
   const theme = options.theme ?? DEFAULT_THEME;
   const ast = recastParse(source, { parser: tsxParser });
   const nodes = jsxNodes(ast);
@@ -1214,7 +1209,7 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
     named.set(located[index].node, name);
   });
   operations.forEach((op, index) => {
-    const scope = scopes.get(located[index].node);
+    const scope = options.staticClassOnly ? undefined : scopes.get(located[index].node);
     const change = { ...clearNullTransitionName(op.change), breakpoint: op.breakpoint ?? op.change.breakpoint,
       pseudoState: op.pseudoState ?? op.change.pseudoState,
       authoringRepresentation: op.authoringRepresentation ?? op.change.authoringRepresentation };
@@ -1408,66 +1403,12 @@ export function updateClassName(
   breakpoint?: string,
   expectedHash?: string
 ): string {
-  // Parse with babel for precise location/hash check
-  const babelAst = parseTSX(sourceCode);
-
-  let babelTarget: any = null;
-  traverse(babelAst, {
-    JSXElement(path: any) {
-      const loc = path.node.openingElement.loc;
-      if (loc && loc.start.line === line && loc.start.column === column - 1) {
-        babelTarget = path;
-        path.stop();
-      }
-    },
-  });
-
-  if (!babelTarget) {
-    throw new Error(`NODE_NOT_FOUND: JSX element not found at line ${line}, column ${column}`);
-  }
-
-  if (expectedHash && expectedHash !== 'nohash') {
-    const currentSlice = sourceCode.slice(babelTarget.node.start, babelTarget.node.end);
-    const currentHash = computeNodeHash(currentSlice);
-    if (currentHash !== expectedHash) {
-      throw new Error(`STALE_NODE: Reference is stale. Expected hash ${expectedHash}, got ${currentHash}`);
-    }
-  }
-
-  // Now parse with recast for CST mutation and print
-  const ast = recastParse(sourceCode, { parser: tsxParser });
-  const recastNodes = jsxNodes(ast);
-  const originalNodes = jsxNodes(babelAst);
-  if (recastNodes.length !== originalNodes.length) {
-    throw new Error('INVALID_OUTPUT: Source JSX tree did not match recast AST.');
-  }
-
-  const target = recastNodes[originalNodes.indexOf(babelTarget.node)];
-  const newVal = mutateClass(target, property, value, breakpoint);
-
-  const printed = printEditedResult(sourceCode, ast, { untouchedAst: babelAst });
-  const updatedSourceCode = printed.code;
-  if (!printed.ast) validateTypeScript(updatedSourceCode);
-
-  const newJSXCode = recastPrint(target).code;
-  const confirmAst = recastParse(newJSXCode, { parser: tsxParser });
-  let hasExpectedValue = false;
-  traverse(confirmAst, {
-    JSXOpeningElement(path: any) {
-      const attr = path.node.attributes.find(
-        (a: any) => a.type === 'JSXAttribute' && a.name.name === 'className'
-      );
-      if (attr && classLiteral(attr)?.value === newVal) {
-        hasExpectedValue = true;
-        path.stop();
-      }
-    }
-  });
-  if (!hasExpectedValue) {
-    throw new Error('Round-trip validation failed: Target node attribute was not updated as expected.');
-  }
-
-  return updatedSourceCode;
+  return runJSXBatch(sourceCode, [{
+    line,
+    column,
+    hash: expectedHash,
+    change: { type: 'class', property, value, breakpoint },
+  }], { staticClassOnly: true }).code;
 }
 
 export function updateJSXText(
@@ -1477,67 +1418,12 @@ export function updateJSXText(
   newText: string,
   expectedHash?: string
 ): string {
-  // Parse with babel for precise location/hash check
-  const babelAst = parseTSX(sourceCode);
-
-  let babelTarget: any = null;
-  traverse(babelAst, {
-    JSXElement(path: any) {
-      const loc = path.node.openingElement.loc;
-      if (loc && loc.start.line === line && loc.start.column === column - 1) {
-        babelTarget = path;
-        path.stop();
-      }
-    },
-  });
-
-  if (!babelTarget) {
-    throw new Error(`NODE_NOT_FOUND: JSX element not found at line ${line}, column ${column}`);
-  }
-
-  if (expectedHash && expectedHash !== 'nohash') {
-    const currentSlice = sourceCode.slice(babelTarget.node.start, babelTarget.node.end);
-    const currentHash = computeNodeHash(currentSlice);
-    if (currentHash !== expectedHash) {
-      throw new Error(`STALE_NODE: Reference is stale. Expected hash ${expectedHash}, got ${currentHash}`);
-    }
-  }
-
-  // Now parse with recast for CST mutation and print
-  const ast = recastParse(sourceCode, { parser: tsxParser });
-  const recastNodes = jsxNodes(ast);
-  const originalNodes = jsxNodes(babelAst);
-  if (recastNodes.length !== originalNodes.length) {
-    throw new Error('INVALID_OUTPUT: Source JSX tree did not match recast AST.');
-  }
-
-  const target = recastNodes[originalNodes.indexOf(babelTarget.node)];
-  mutateText(target, newText);
-
-  const printed = printEditedResult(sourceCode, ast, { untouchedAst: babelAst });
-  const updatedSourceCode = printed.code;
-  if (!printed.ast) validateTypeScript(updatedSourceCode);
-
-  const newJSXCode = recastPrint(target).code;
-  const confirmAst = recastParse(newJSXCode, { parser: tsxParser });
-  let hasExpectedValue = false;
-  traverse(confirmAst, {
-    JSXText(path: any) {
-      if (path.node.value.trim() === newText.trim()) {
-        hasExpectedValue = true;
-      }
-    },
-    StringLiteral(path: any) {
-      if (path.node.value.trim() === newText.trim()) {
-        hasExpectedValue = true;
-      }
-    }
-  });
-  if (!hasExpectedValue) {
-    throw new Error('Round-trip validation failed: Target text content was not updated as expected.');
-  }
-
-  return updatedSourceCode;
+  return transformJSXBatch(sourceCode, [{
+    line,
+    column,
+    hash: expectedHash,
+    change: { type: 'text', value: newText },
+  }]).code;
 }
 
 export function updateJSXStyleProp(
@@ -1547,62 +1433,12 @@ export function updateJSXStyleProp(
   styles: Record<string, string>,
   expectedHash?: string
 ): string {
-  // Parse with babel for precise location/hash check
-  const babelAst = parseTSX(sourceCode);
-
-  let babelTarget: any = null;
-  traverse(babelAst, {
-    JSXElement(path: any) {
-      const loc = path.node.openingElement.loc;
-      if (loc && loc.start.line === line && loc.start.column === column - 1) {
-        babelTarget = path;
-        path.stop();
-      }
-    },
-  });
-
-  if (!babelTarget) {
-    throw new Error(`NODE_NOT_FOUND: JSX element not found at line ${line}, column ${column}`);
-  }
-
-  if (expectedHash && expectedHash !== 'nohash') {
-    const currentSlice = sourceCode.slice(babelTarget.node.start, babelTarget.node.end);
-    const currentHash = computeNodeHash(currentSlice);
-    if (currentHash !== expectedHash) {
-      throw new Error(`STALE_NODE: Reference is stale. Expected hash ${expectedHash}, got ${currentHash}`);
-    }
-  }
-
-  // Now parse with recast for CST mutation and print
-  const ast = recastParse(sourceCode, { parser: tsxParser });
-  const recastNodes = jsxNodes(ast);
-  const originalNodes = jsxNodes(babelAst);
-  if (recastNodes.length !== originalNodes.length) {
-    throw new Error('INVALID_OUTPUT: Source JSX tree did not match recast AST.');
-  }
-
-  const target = recastNodes[originalNodes.indexOf(babelTarget.node)];
-  mutateStyle(target, styles);
-
-  const printed = printEditedResult(sourceCode, ast, { untouchedAst: babelAst });
-  const updatedSourceCode = printed.code;
-  if (!printed.ast) validateTypeScript(updatedSourceCode);
-
-  const newJSXCode = recastPrint(target).code;
-  const confirmAst = recastParse(newJSXCode, { parser: tsxParser });
-  let hasExpectedValue = false;
-  traverse(confirmAst, {
-    JSXAttribute(path: any) {
-      if (path.node.name.name === 'style' && path.node.value.type === 'JSXExpressionContainer' && path.node.value.expression.type === 'ObjectExpression') {
-        hasExpectedValue = true;
-      }
-    }
-  });
-  if (!hasExpectedValue) {
-    throw new Error('Round-trip validation failed: Target style prop was not updated as expected.');
-  }
-
-  return updatedSourceCode;
+  return transformJSXBatch(sourceCode, [{
+    line,
+    column,
+    hash: expectedHash,
+    change: { type: 'style', value: styles, authoringRepresentation: 'inline' },
+  }]).code;
 }
 
 const FRAMER_MOTION_PROPS = new Set([
