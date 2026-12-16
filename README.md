@@ -542,7 +542,7 @@ glide-components.json
 Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for checkout setup, the package dependency graph, verification checks, and PR rules.
 
 - **[GitHub Discussions](https://github.com/SrivarsanK/Glide/discussions).** Post before/after edits in *Show what you edited*, or upvote and propose integrations in *Request a framework/feature*.
-- **[Good first issues](https://github.com/SrivarsanK/Glide/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).** Self-contained starter guides, MCP recipes, and docs tasks scoped outside the core AST writer.
+- **[Good first issues](https://github.com/SrivarsanK/Glide/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).** Self-contained tasks in starter guides, CLI, core, server, and the AST writer.
 - **[Creator setup, support &amp; sponsorship](https://www.glidesrc.com/contact).** Reach the maintainer directly for hands-on setup, team support, or sponsoring Glide.
 - **[Buy Me a Coffee](https://buymeacoffee.com/srivarsank).** Glide is free and open source under Apache 2.0. Donate directly to support ongoing development and maintenance.
 
@@ -550,6 +550,8 @@ Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for che
 | --- | --- |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Checkout setup, workspace package map, verification commands, PR checklist, and releases |
 | [docs/README.md](docs/README.md) | Master documentation index linking setup, architecture specs, skills, and governance |
+| [docs/SHOWCASE.md](docs/SHOWCASE.md) | Real before-and-after edits in JSX, `cn()`, Tailwind v4, and Vue |
+| [Framework starter guides](docs/README.md#getting-started) | Setup for Next.js, Vue, Svelte, Astro, and MCP workflows |
 | [docs/INSTALL.md](docs/INSTALL.md) | Vite, Astro, Next.js, standalone proxy mode, `glide.config.json`, remote access, and troubleshooting |
 | [AGENTS.md](AGENTS.md) | Repository commands, package boundaries, ground rules, `knip` rules, and gotchas |
 | [GLOSSARY.md](GLOSSARY.md) | One definition per term across stamps, transactions, artboards, Live Preview, and MCP |
@@ -557,6 +559,10 @@ Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for che
 | [skills/glide/references/](skills/glide/references/) | WebSocket protocol, Tailwind token rewriting, staged edits, and framework adapter rules |
 | [SECURITY.md](SECURITY.md) | Loopback trust boundaries and private vulnerability reporting |
 | [CHANGELOG.md](CHANGELOG.md) | Release history and breaking changes by version |
+
+### Community Showcase
+
+See real before-and-after edits in the [Community Showcase](docs/SHOWCASE.md). Made something with Glide? Share your framework and a small `git diff` in [Show what you edited](https://github.com/SrivarsanK/Glide/discussions/77).
 
 ## License
 
