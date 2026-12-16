@@ -5,8 +5,8 @@ on:
     types: [started]
   issues:
     types: [opened, closed, reopened]
-  pull_request:
-    types: [closed]
+  push:
+    branches: [main]
   schedule:
     - cron: '*/30 * * * *'
   workflow_dispatch:
@@ -21,7 +21,7 @@ concurrency:
 jobs:
   update-discord-stats:
     name: Sync GitHub stats to Discord counters
-    if: github.repository == 'SrivarsanK/Glide' && (github.event_name != 'pull_request' || github.event.pull_request.merged == true)
+    if: github.repository == 'SrivarsanK/Glide' && (github.event_name != 'push' || github.actor != 'github-actions[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
