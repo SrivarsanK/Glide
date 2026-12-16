@@ -24,7 +24,7 @@ import { fetchNpmUpdateStatus, readBundledChangelog, readInstalledGlideVersion, 
 import { listProjectAssets, readProjectAsset, saveUploadedAssetBuffer } from './assets.js';
 import { isTemplateFile, findTemplateElementRange, inspectTemplateAnimation } from './template-mutations.js';
 import { maintainRegistryFile } from './registry-file.js';
-import type { MutationScope } from '@srivarsank/core';
+import type { EditCallback, EditChange, EditMessage } from '@srivarsank/core';
 
 const execFileAsync = promisify(execFile);
 
@@ -558,30 +558,7 @@ function positiveCoord(value: unknown): number {
 
 
 
-export interface EditChange extends MutationScope {
-  type: 'style' | 'class' | 'text' | 'multi-class' | 'position' | 'layout' | 'group' | 'ungroup';
-  layoutPosition?: string;
-  property?: string;
-  value?: any;
-  sources?: string[];
-  source?: string;
-}
-
-export interface EditMessage {
-  type: 'edit';
-  file: string;
-  line: number;
-  column: number;
-  change: EditChange;
-}
-
-export type EditCallback = (
-  file: string,
-  line: number,
-  column: number,
-  change: EditChange,
-  hash?: string
-) => void | Promise<void>;
+export type { EditChange, EditMessage, EditCallback };
 
 /** `127.0.0.1:5173` or `[::1]:5173`: a loopback address written as an IP, not as a name. */
 function loopbackLiteral(host: string | undefined): boolean {

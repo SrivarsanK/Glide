@@ -9,6 +9,7 @@
     "dev": "tsc --watch"
   },
   "dependencies": {
+    "@srivarsank/core": "^1.0.1",
     "svelte": "^5.60.2"
   },
   "devDependencies": {

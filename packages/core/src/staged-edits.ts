@@ -17,17 +17,6 @@ export interface StagedEditSet {
   createdAt: number;
 }
 
-export interface PreviewStyleMessage {
-  type: 'glide:preview-style';
-  sourceId: string;
-  styles: Record<string, string>;
-}
-
-export interface ClearPreviewMessage {
-  type: 'glide:clear-preview';
-  sourceId?: string;
-}
-
 export interface BatchEditItem {
   file: string;
   line: number;
