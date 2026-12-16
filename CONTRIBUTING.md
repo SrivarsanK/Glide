@@ -117,6 +117,8 @@ Rebuild after a change when you test the bundled editor or CLI. A build clears t
 
 ## Open a pull request
 
+For setup questions or feedback on an idea, join [Glide Discord](https://discord.gg/xZeCUKAk8X) or see the [community guide](docs/COMMUNITY.md) for the right place to ask.
+
 Keep collaboration respectful. For a substantial change in behavior, open an issue first to agree on it, and keep each pull request to one concern.
 
 1. Preserve source formatting, and edit only the selected authored node.
