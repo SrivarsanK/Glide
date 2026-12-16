@@ -150,10 +150,58 @@ function hslToRgb(hue: number, s: number, l: number): [number, number, number] {
   const h = normalizeHue(hue);
   const k = (n: number) => (n + h / 30) % 12;
   const f = (n: number) => l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
-  return [f(0), f(8), f(4)].map(v => Math.round(v * 255)) as [number, number, number];
+  return [f(0), f(8), f(4)];
 }
 
-/** Parse the CSS color forms Tailwind themes use: hex, rgb(), hsl(), oklch(), oklab(). */
+function trimCssWhitespace(value: string): string {
+  const whitespace = ' \t\n\r\f';
+  let start = 0;
+  let end = value.length;
+  while (start < end && whitespace.includes(value[start])) start++;
+  while (end > start && whitespace.includes(value[end - 1])) end--;
+  return value.slice(start, end);
+}
+
+function parseHwbOrSrgb(fn: 'hwb' | 'color', body: string): RGBA | null {
+  if (body.includes(',')) return null;
+  const parts = body.split('/');
+  if (parts.length > 2) return null;
+  const channels = trimCssWhitespace(parts[0]).split(/[ \t\n\r\f]+/);
+  if (fn === 'color' && channels.shift() !== 'srgb') return null;
+  if (channels.length !== 3) return null;
+
+  const alphaText = parts[1] === undefined ? undefined : trimCssWhitespace(parts[1]);
+  const a = alphaText === undefined ? 1 : parseNumericComponent(alphaText, 1);
+  if (a === null) return null;
+
+  const clamp = (n: number) => Math.min(1, Math.max(0, n));
+  let rgb: number[];
+  if (fn === 'hwb') {
+    const [h, w, b] = channels;
+    if ([w, b].some(raw => raw !== 'none' && !raw.endsWith('%'))) return null;
+    const hue = angle(h);
+    const white = parseNumericComponent(w, 1);
+    const black = parseNumericComponent(b, 1);
+    if (hue === null || white === null || black === null) return null;
+    const sum = white + black;
+    if (sum >= 1) {
+      const gray = white / sum;
+      rgb = [gray, gray, gray];
+    } else {
+      rgb = hslToRgb(hue, 1, 0.5).map(v => v * (1 - black) + (1 - v) * white);
+    }
+  } else {
+    const r = parseNumericComponent(channels[0], 1);
+    const g = parseNumericComponent(channels[1], 1);
+    const b = parseNumericComponent(channels[2], 1);
+    if (r === null || g === null || b === null) return null;
+    rgb = [r, g, b];
+  }
+  const [r, g, b] = rgb.map(v => Math.round(clamp(v) * 255));
+  return { r, g, b, a: clamp(a) };
+}
+
+/** Parse the CSS color forms Tailwind themes use, including HWB and explicit sRGB. */
 export function parseColor(input: string): RGBA | null {
   const value = input.trim().toLowerCase();
   if (Object.hasOwn(NAMED_COLORS, value)) return parseColor(NAMED_COLORS[value]);
@@ -165,9 +213,10 @@ export function parseColor(input: string): RGBA | null {
     const n = (i: number) => parseInt(digits.slice(i, i + 2), 16);
     return { r: n(0), g: n(2), b: n(4), a: digits.length === 8 ? Math.round(n(6) / 255 * 100) / 100 : 1 };
   }
-  const fn = value.match(/^(rgba?|hsla?|oklch|oklab)\(([^()]*)\)$/);
+  const fn = value.match(/^(rgba?|hsla?|oklch|oklab|hwb|color)\(([^()]*)\)$/);
   if (!fn) return null;
   if (fn[1] === 'oklab') return parseOklab(fn[2]);
+  if (fn[1] === 'hwb' || fn[1] === 'color') return parseHwbOrSrgb(fn[1], fn[2]);
   const parts = fn[2].replace(/,/g, ' ').replace(/\//g, ' / ').split(/\s+/).filter(Boolean);
   const slash = parts.indexOf('/');
   const [c1, c2, c3, legacyAlpha] = slash >= 0 ? parts.slice(0, slash) : parts;
@@ -181,7 +230,7 @@ export function parseColor(input: string): RGBA | null {
   if (fn[1].startsWith('hsl')) {
     const hue = angle(c1);
     if (hue === null) return null;
-    const [r, g, b] = hslToRgb(hue, num(c2) / 100, num(c3) / 100);
+    const [r, g, b] = hslToRgb(hue, num(c2) / 100, num(c3) / 100).map(v => Math.round(v * 255));
     return { r, g, b, a };
   }
   const L = c1.endsWith('%') ? num(c1) / 100 : num(c1);

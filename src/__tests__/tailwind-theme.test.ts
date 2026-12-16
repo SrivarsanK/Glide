@@ -256,6 +256,58 @@ describe('Tailwind theme', () => {
 });
 
 describe('Color parsing', () => {
+  test('hwb accepts hue units, mixes white and black, and normalizes grey', () => {
+    const cyan = { r: 51, g: 230, b: 230, a: 1 };
+    for (const hue of ['180', '180deg', '-0.5turn', '200grad', `${Math.PI}rad`]) {
+      expect(parseColor(`hwb(${hue} 20% 10%)`)).toEqual(cyan);
+    }
+    expect(parseColor('hwb(45 40% 80% / 25%)')).toEqual({ r: 85, g: 85, b: 85, a: 0.25 });
+    expect(parseColor('hwb(none none none / none)')).toEqual({ r: 255, g: 0, b: 0, a: 0 });
+    expect(parseColor('hwb(120 0% 0% / 125%)')).toEqual({ r: 0, g: 255, b: 0, a: 1 });
+    expect(parseColor('hwb(120 0% 0% / -0.25)')).toEqual({ r: 0, g: 255, b: 0, a: 0 });
+  });
+
+  test.each([
+    ['hwb(0 200% 100%)', 170],
+    ['hwb(0 150% 50%)', 191],
+  ])('preserves the white-black ratio for %s', (value, grey) => {
+    expect(parseColor(value)).toEqual({ r: grey, g: grey, b: grey, a: 1 });
+  });
+
+  test('accepts CSS whitespace in color channels and alpha', () => {
+    const green = { r: 0, g: 255, b: 0, a: 0.5 };
+    expect(parseColor('hwb(\r120\t0%\n0%\f/\r50%\t)')).toEqual(green);
+    expect(parseColor('color(\fsrgb\t0 1\n0 / 50%\r)')).toEqual(green);
+  });
+
+  test('color(srgb) accepts numbers, percentages and missing components', () => {
+    expect(parseColor('color(srgb 1 50% 0 / .5)')).toEqual({ r: 255, g: 128, b: 0, a: 0.5 });
+    expect(parseColor(' COLOR(SRGB 120% -0.2 none / 200%) ')).toEqual({ r: 255, g: 0, b: 0, a: 1 });
+    expect(parseColor('color(srgb none 1e-1 1 / none)')).toEqual({ r: 0, g: 26, b: 255, a: 0 });
+  });
+
+  test.each([
+    'hwb(180, 20%, 10%)', 'hwb(10px 0% 0%)', 'hwb(120 .5 0%)', 'hwb(120 20%)',
+    'hwb(120 20% 10% /)', 'hwb(120 20% 10% / 50% .2)', 'hwb(120 20% 10% / 1 / 1)',
+    'hwb(120 foo% 0%)', 'hwb(120\u00a00% 0%)', 'hwb(120 0% 0% /\u00a050%)',
+    'color(srgb\u00a00 1 0)', 'color(srgb 0 1 0 / 50%\u00a0)',
+    'color(srgb 0, 1, 0)', 'color(srgb 0 1)', 'color(srgb 0 1 0 extra)',
+    'color(srgb 0 1 0 / nope)', 'color(srgb 0 1e999 0)', 'color(display-p3 0 1 0)', 'color(xyz 0 1 0)',
+  ])('rejects malformed or unsupported CSS color: %s', value => {
+    expect(parseColor(value)).toBeNull();
+  });
+
+  test('HWB and sRGB resolve to project tokens, including in JSX write-back', () => {
+    const theme = defaultTailwindTheme();
+    theme.colors.set('brand', 'hwb(120 0% 0%)');
+    theme.projectColors.add('brand');
+    expect(colorToken('color(srgb 0 1 0 / 50%)', theme)).toBe('brand/50');
+    expect(updateClassString('p-2', 'backgroundColor', 'color(srgb 0 1 0)', undefined, undefined, theme))
+      .toBe('p-2 bg-brand');
+    theme.colors.set('brand', 'color(srgb 0 1 0)');
+    expect(colorToken('hwb(120 0% 0%)', theme)).toBe('brand');
+  });
+
   test('oklch converts to sRGB', () => {
     const red = parseColor('oklch(62.8% 0.2577 29.23)')!;
     expect(Math.abs(red.r - 255)).toBeLessThanOrEqual(1);
