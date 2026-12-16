@@ -36,6 +36,11 @@ const FONT_FAMILIES: [string, string][] = [
   ['serif', 'ui-serif, Georgia, serif'],
   ['mono', 'ui-monospace, monospace'],
 ];
+const FONT_WEIGHT_VALUES = new Set(['thin', 'extralight', 'light', 'normal', 'medium', 'semibold', 'bold', 'extrabold', 'black']);
+const GENERIC_FONT_FAMILIES = new Set([
+  'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
+  'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'math', 'emoji', 'fangsong',
+]);
 // Keys shared by the v3 scale and v4 multiples, so either version accepts them.
 const SPACING_STEPS = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 20, 24, 28, 32, 36, 40,
   44, 48, 52, 56, 60, 64, 72, 80, 96];
@@ -245,6 +250,57 @@ export function isFontSizeValue(suffix: string, theme: TailwindTheme): boolean {
   if (inner.startsWith('length:') || inner.startsWith('size:')) return true;
   if (/^[a-z-]+:/.test(inner)) return false;
   return lengthToPx(inner) !== null || /^(clamp|min|max|calc)\(/.test(inner);
+}
+
+/** Is this `font-*` value a font family (and never a font weight)? */
+export function isFontFamilyValue(suffix: string, theme: TailwindTheme): boolean {
+  const value = baseValue(suffix);
+  if (FONT_WEIGHT_VALUES.has(value)) return false;
+  const inner = arbitrary(value);
+  if (inner === null) {
+    return theme.fontFamilies.has(value);
+  }
+  if (inner.startsWith('family-name:')) return true;
+  if (/^(?:number|weight):/.test(inner)) return false;
+  if (/^[a-z-]+:/.test(inner)) return false;
+  if (/^\d*\.?\d+$/.test(inner)) return false;
+  if (inner.startsWith('var(--') || inner.startsWith('--')) return true;
+  if (inner.startsWith("'") || inner.startsWith('"')) return true;
+  return GENERIC_FONT_FAMILIES.has(inner.toLowerCase());
+}
+
+function normalizeFontStack(raw: string): string[] {
+  return raw
+    .split(',')
+    .map(part => part.trim().replace(/^['"]+|['"]+$/g, '').replace(/\s+/g, ' ').toLowerCase())
+    .filter(Boolean);
+}
+
+/**
+ * The theme's font-family token for a CSS font stack or primary family name,
+ * or null when none matches. Prefers `preferred`, then `theme.projectFonts`,
+ * then Tailwind's defaults.
+ */
+export function fontFamilyToken(value: string, theme: TailwindTheme, preferred: string[] = []): string | null {
+  const target = normalizeFontStack(value);
+  if (target.length === 0) return null;
+  const targetKey = target.join(', ');
+  const targetPrimary = target[0];
+  const order = [...new Set([...preferred, ...theme.projectFonts, ...theme.fontFamilies.keys()])];
+
+  for (const name of order) {
+    const raw = theme.fontFamilies.get(name);
+    if (!raw) continue;
+    const candidate = normalizeFontStack(raw);
+    if (candidate.join(', ') === targetKey) return name;
+  }
+  for (const name of order) {
+    const raw = theme.fontFamilies.get(name);
+    if (!raw) continue;
+    const candidate = normalizeFontStack(raw);
+    if (candidate[0] === targetPrimary) return name;
+  }
+  return null;
 }
 
 /** Resolved px value of a spacing token, if the theme defines it. */

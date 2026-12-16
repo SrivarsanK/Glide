@@ -23,6 +23,7 @@ Glide's surgical rewriter:
 | Background Color | `bg-` | `bg-white` | `bg-slate-900` or `bg-[#0f172a]` |
 | Text Color | `text-` | `text-gray-800` | `text-white` or `text-[#f43f5e]` |
 | Font Size | `text-` | `text-base` | `text-lg` (when replacing a token) or `text-[20px]` |
+| Font Family | `font-` (theme tokens, `[family-name:…]`, quoted stacks, CSS vars, generic families; excludes font weights) | `font-sans`, `font-['Inter']` | `font-mono` or `font-[family-name:'Space_Grotesk',_sans-serif]` |
 | Font Weight | Named weights (excluding colliding `--font-*` families), numeric `font-[…]`, hinted `font-[number:…]` / `font-[weight:…]` / `font-(weight:--…)`, and v4 `font-[var(--…)]` / `font-(--…)` | `font-light`, `font-[550]`, `font-(weight:--w)` | `font-bold` for `700` or `bold`, `font-[575]` for `575` |
 | Line Height | `leading-*` | `leading-6`, `leading-tight` | `leading-[1.4]` or `leading-[22px]`. Keeps `text-lg/7` intact. |
 | Letter Spacing | `tracking-*` and `-tracking-*` | `tracking-wide`, `-tracking-[0.02em]` | `tracking-[-0.04em]` or `tracking-[1px]` for `1` |

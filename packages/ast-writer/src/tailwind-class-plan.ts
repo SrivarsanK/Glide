@@ -2,8 +2,10 @@ import {
   checkTransitionName,
   colorToken,
   defaultTailwindTheme,
+  fontFamilyToken,
   fontSizeToken,
   isColorValue,
+  isFontFamilyValue,
   isFontSizeValue,
   isValidAnimationClassList,
   lengthToPx,
@@ -46,7 +48,7 @@ const OTHER_PREFIXES: Record<string, string> = {
   borderBottomRightRadius: 'rounded-br-', borderBottomLeftRadius: 'rounded-bl-', borderWidth: 'border-',
 };
 const TYPOGRAPHY_PREFIXES: Record<string, string> = {
-  fontSize: 'text-', fontWeight: 'font-', lineHeight: 'leading-', letterSpacing: 'tracking-',
+  fontSize: 'text-', fontWeight: 'font-', fontFamily: 'font-', lineHeight: 'leading-', letterSpacing: 'tracking-',
 };
 const SHADOW_SIZES = new Set(['shadow', 'shadow-none', 'shadow-inner', 'shadow-2xs', 'shadow-xs', 'shadow-sm', 'shadow-md', 'shadow-lg', 'shadow-xl', 'shadow-2xl']);
 const INSET_SHADOW_SIZES = new Set(['inset-shadow-none', 'inset-shadow-2xs', 'inset-shadow-xs', 'inset-shadow-sm']);
@@ -146,6 +148,8 @@ function matchesProperty(c: string, property: string, theme: TailwindTheme = DEF
     // `text-*` is a color or a font size depending on the theme; a class that is both stays put.
     case 'fontSize':
       return name.startsWith('text-') && isFontSizeValue(name.slice(5), theme) && !isColorValue(name.slice(5), theme);
+    case 'fontFamily':
+      return name.startsWith('font-') && isFontFamilyValue(name.slice(5), theme);
     case 'fontWeight': {
       if (!name.startsWith('font-')) return false;
       const token = name.slice(5);
@@ -234,6 +238,17 @@ export function getNewClass(property: string, value: any, theme: TailwindTheme =
       return `justify-${JUSTIFY_CONTENT[clean] ?? clean}`;
     case 'alignItems':
       return `items-${ALIGN_ITEMS[clean] ?? clean}`;
+    case 'fontFamily': {
+      const raw = String(value).trim();
+      const token = fontFamilyToken(raw, theme, preferred ? [preferred] : []);
+      if (token) return `font-${token}`;
+      const escaped = raw.replace(/\s+/g, '_');
+      if (/^var\(--[^)]+\)$/.test(raw)) return `font-[${escaped}]`;
+      if (/^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-serif|ui-sans-serif|ui-monospace|ui-rounded|math|emoji|fangsong)$/i.test(raw)) {
+        return `font-[${raw.toLowerCase()}]`;
+      }
+      return `font-[family-name:${escaped}]`;
+    }
     case 'fontWeight': {
       const weight = FONT_WEIGHT_KEYWORDS.get(clean.toLowerCase())
         ?? (/^\d*\.?\d+$/.test(clean) ? Number(clean) : NaN);

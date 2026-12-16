@@ -584,3 +584,33 @@ export function Card() {
 });
 import { computeNodeHash } from '../../packages/ast-writer/src/writer.js';
 
+
+describe('fontFamily Tailwind class edits', () => {
+  test('replaces font-* family utilities without touching font-bold or font-[550]', () => {
+    const out = updateClassString('font-sans font-bold font-[550] text-sm', 'fontFamily', 'ui-monospace, monospace');
+    expect(out).toBe('font-bold font-[550] text-sm font-mono');
+  });
+
+  test('emits arbitrary family-name with escaped spaces when no theme token matches', () => {
+    const out = updateClassString('font-sans text-base', 'fontFamily', "'Space Grotesk', sans-serif");
+    expect(out).toBe("text-base font-[family-name:'Space_Grotesk',_sans-serif]");
+  });
+
+  test('supports unset and variant scopes (md:, hover:)', () => {
+    expect(updateClassString('font-serif font-semibold', 'fontFamily', '')).toBe('font-semibold');
+    expect(updateClassString('font-sans md:font-serif', 'fontFamily', 'ui-monospace, monospace', 'md')).toBe(
+      'font-sans md:font-mono',
+    );
+    expect(updateClassString('font-sans', 'fontFamily', 'ui-serif, Georgia, serif', undefined, 'hover')).toBe(
+      'font-sans hover:font-serif',
+    );
+  });
+
+  test('refuses runtime font-${...} templates in cn()', () => {
+    const src = 'export const Hero = ({ f }: { f: string }) => <div className={cn("p-4", `font-${f}`)} />;';
+    const col = src.indexOf('<div') + 1;
+    expect(() =>
+      transformJSXBatch(src, [{ line: 1, column: col, change: { type: 'class', property: 'fontFamily', value: 'ui-monospace, monospace' } }]),
+    ).toThrow(/UNSUPPORTED_OPERATION/);
+  });
+});

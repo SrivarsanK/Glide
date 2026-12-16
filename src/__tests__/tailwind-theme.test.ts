@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { transformJSXBatch, updateClassString } from '../../packages/ast-writer/src/writer.js';
 import { loadTailwindTheme, themePanel } from '../../packages/core/src/tailwind-theme.js';
-import { colorToken, defaultTailwindTheme, parseColor, type TailwindTheme } from '../../packages/core/src/tailwind-tokens.js';
+import { colorToken, defaultTailwindTheme, fontFamilyToken, isFontFamilyValue, parseColor, type TailwindTheme } from '../../packages/core/src/tailwind-tokens.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 
@@ -506,4 +506,42 @@ test('resolves parenthesized and nested var() fallbacks and detects alternative 
   expect(theme.colors.get('nested')).toBe('rgb(59 130 246)');
   expect(theme.colors.get('surface')).toBe('#ffffff');
   expect(theme.darkColors?.get('surface')).toBe('#09090b');
+});
+
+test('isFontFamilyValue classifies font families and rejects font weights', () => {
+  const theme = defaultTailwindTheme();
+  theme.fontFamilies.set('display', '"Space Grotesk", sans-serif');
+  theme.projectFonts.add('display');
+
+  expect(isFontFamilyValue('sans', theme)).toBe(true);
+  expect(isFontFamilyValue('serif', theme)).toBe(true);
+  expect(isFontFamilyValue('mono', theme)).toBe(true);
+  expect(isFontFamilyValue('display', theme)).toBe(true);
+  expect(isFontFamilyValue('[family-name:Inter]', theme)).toBe(true);
+  expect(isFontFamilyValue("['Inter']", theme)).toBe(true);
+  expect(isFontFamilyValue('["Geist_Mono"]', theme)).toBe(true);
+  expect(isFontFamilyValue('[var(--font-sans)]', theme)).toBe(true);
+  expect(isFontFamilyValue('(--font-sans)', theme)).toBe(true);
+  expect(isFontFamilyValue('[sans-serif]', theme)).toBe(true);
+
+  expect(isFontFamilyValue('thin', theme)).toBe(false);
+  expect(isFontFamilyValue('bold', theme)).toBe(false);
+  expect(isFontFamilyValue('black', theme)).toBe(false);
+  expect(isFontFamilyValue('[550]', theme)).toBe(false);
+  expect(isFontFamilyValue('[number:550]', theme)).toBe(false);
+  expect(isFontFamilyValue('[weight:550]', theme)).toBe(false);
+  expect(isFontFamilyValue('(weight:--font-weight)', theme)).toBe(false);
+});
+
+test('fontFamilyToken matches stacks and primary family names with preference order', () => {
+  const theme = defaultTailwindTheme();
+  theme.fontFamilies.set('display', '"Space Grotesk", ui-sans-serif, sans-serif');
+  theme.fontFamilies.set('brand', '"Space Grotesk", Georgia, serif');
+  theme.projectFonts.add('display');
+  theme.projectFonts.add('brand');
+
+  expect(fontFamilyToken('ui-monospace, monospace', theme)).toBe('mono');
+  expect(fontFamilyToken("'space grotesk'", theme)).toBe('display');
+  expect(fontFamilyToken("'space grotesk'", theme, ['brand'])).toBe('brand');
+  expect(fontFamilyToken('"Unknown Font", sans-serif', theme)).toBeNull();
 });
