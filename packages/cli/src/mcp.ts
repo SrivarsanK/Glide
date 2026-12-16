@@ -2,6 +2,7 @@
  * `glide mcp`: an MCP server over stdio for coding agents. Each JSON-RPC line is forwarded to the running
  * Glide server (found through its run file); without one, the tools are still listed so agents can start.
  * `glide mcp install [--agent claude|cursor|vscode|all]` adds Glide to this project's agent config.
+ * `glide mcp status [--json]` reports agent configs and whether a Glide server is answering, without writing anything.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -34,31 +35,34 @@ export function parseMcpArgs(args: string[], cwd = process.cwd()): {
   project: string;
   subcommand: string | undefined;
   agent: string;
+  json: boolean;
   error?: string;
 } {
   let projectArg: string | undefined;
   let agent = 'claude';
+  let json = false;
   const positionals: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--project') {
       const next = args[i + 1];
-      if (!next || next.startsWith('-')) return { project: path.resolve(cwd), subcommand: undefined, agent, error: 'Missing path after --project.' };
+      if (!next || next.startsWith('-')) return { project: path.resolve(cwd), subcommand: undefined, agent, json, error: 'Missing path after --project.' };
       projectArg = next;
       i++;
       continue;
     }
     if (arg === '--agent') {
       const next = args[i + 1];
-      if (!next || next.startsWith('-')) return { project: path.resolve(cwd), subcommand: undefined, agent, error: 'Missing agent name after --agent.' };
+      if (!next || next.startsWith('-')) return { project: path.resolve(cwd), subcommand: undefined, agent, json, error: 'Missing agent name after --agent.' };
       agent = next;
       i++;
       continue;
     }
+    if (arg === '--json') { json = true; continue; }
     if (!arg.startsWith('-')) positionals.push(arg);
   }
   const subcommand = positionals[0] === 'mcp' ? positionals[1] : positionals[0];
-  return { project: path.resolve(cwd, projectArg ?? '.'), subcommand, agent };
+  return { project: path.resolve(cwd, projectArg ?? '.'), subcommand, agent, json };
 }
 
 /** A JSON-RPC error for each request in `message`; notifications get no reply. */
@@ -102,6 +106,63 @@ const CONFIGS: Record<string, { file: string; key: string; entry: (command: stri
   cursor: { file: '.cursor/mcp.json', key: 'mcpServers', entry: (command, args) => ({ command, args }) },
   vscode: { file: '.vscode/mcp.json', key: 'servers', entry: (command, args) => ({ type: 'stdio', command, args }) },
 };
+
+
+/**
+ * Read-only diagnostic for `glide mcp status`: which agent configs contain a `glide` entry, and whether
+ * the server named by the run file answers an MCP `ping`. The run file's bearer token is used for the
+ * probe but never included in the result. Nothing is written.
+ */
+export async function inspectMcpStatus(project: string, fetchImpl: typeof fetch = fetch) {
+  const configs = Object.entries(CONFIGS).map(([agent, { file: relative, key }]) => {
+    let status: 'configured' | 'missing' | 'invalid-json' = 'missing';
+    let raw: string | undefined;
+    try { raw = fs.readFileSync(path.join(project, relative), 'utf8'); } catch {}
+    if (raw !== undefined) {
+      try {
+        const config = JSON.parse(raw);
+        if (!config || typeof config !== 'object' || Array.isArray(config)) status = 'invalid-json';
+        else if (config[key] && typeof config[key] === 'object' && !Array.isArray(config[key]) && config[key].glide) status = 'configured';
+      } catch { status = 'invalid-json'; }
+    }
+    return { agent, file: relative, status };
+  });
+
+  const runFile = path.join(project, 'node_modules', '.cache', 'glide', 'mcp.json');
+  let server: { state: 'running' | 'stale' | 'stopped'; runFileExists: boolean; url?: string } =
+    { state: 'stopped', runFileExists: false };
+  let raw: string | undefined;
+  try { raw = fs.readFileSync(runFile, 'utf8'); } catch {}
+  if (raw !== undefined) {
+    let run: { url?: unknown; token?: unknown } | null = null;
+    try { run = JSON.parse(raw); } catch {}
+    if (!run || typeof run.url !== 'string' || typeof run.token !== 'string') {
+      server = { state: 'stale', runFileExists: true };
+    } else {
+      server = { state: 'stale', runFileExists: true, url: run.url };
+      try {
+        const response = await fetchImpl(run.url, { method: 'POST',
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+          headers: { 'content-type': 'application/json', accept: 'application/json', authorization: `Bearer ${run.token}` },
+          signal: AbortSignal.timeout(2000) });
+        if (response.ok) server.state = 'running';
+      } catch {}
+    }
+  }
+  return { project, configs, server };
+}
+
+/** Render an `inspectMcpStatus` result as a human summary, or as JSON when `json` is set. */
+export function formatMcpStatus(status: Awaited<ReturnType<typeof inspectMcpStatus>>, json: boolean): string {
+  if (json) return JSON.stringify(status, null, 2);
+  const lines = [`Glide MCP status for ${status.project}`];
+  for (const config of status.configs) lines.push(`  ${config.agent} (${config.file}): ${config.status}`);
+  const { server } = status;
+  if (server.state === 'running') lines.push(`  server: running at ${server.url}`);
+  else if (server.state === 'stale') lines.push(`  server: stale run file${server.url ? ` (${server.url} did not answer)` : ''} — restart Glide`);
+  else lines.push('  server: stopped (no run file) — start the dev server with Glide enabled');
+  return lines.join('\n');
+}
 
 export function installMcpConfig(project: string, agent: string): boolean {
   const { file: relative, key, entry } = CONFIGS[agent];
@@ -167,6 +228,10 @@ export async function runMcpCli(args: string[] = process.argv.slice(2), cwd = pr
   if (parsed.error) {
     console.error(parsed.error);
     process.exit(1);
+    return;
+  }
+  if (parsed.subcommand === 'status') {
+    console.log(formatMcpStatus(await inspectMcpStatus(parsed.project), parsed.json));
     return;
   }
   if (parsed.subcommand === 'install') {

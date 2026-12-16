@@ -27,6 +27,7 @@ Usage: glide [target-port]            Start the editor for the dev server on tha
        glide install-skills [options] Copy the Glide skills for AI coding agents into this project.
        glide mcp                      Run Glide's MCP server over stdio, for coding agents.
        glide mcp install [--agent a]  Add Glide to this project's agent config (claude, cursor, vscode, all).
+       glide mcp status [--json]      Show agent MCP configs and whether a Glide server is answering.
 
 Options:
   -h, --help        Show this help and exit
