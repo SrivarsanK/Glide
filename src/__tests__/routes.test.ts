@@ -43,6 +43,36 @@ test('SvelteKit and Astro routes', () => {
     'src/pages/_draft.astro', 'src/pages/_components/Card.astro']))).toEqual(['/@team/about', '~/post-[slug]']);
 });
 
+test('SvelteKit includes named-layout and layout-reset pages, but not layout or error components', () => {
+  const root = project({ '@sveltejs/kit': '2', svelte: '5' }, [
+    'src/routes/+page.svelte',
+    'src/routes/login/+page@.svelte',
+    'src/routes/(app)/settings/+page@(app).svelte',
+    'src/routes/posts/[id]/+page@posts.svelte',
+    'src/routes/ignored/+layout@.svelte',
+    'src/routes/ignored/+error.svelte',
+  ]);
+  expect(listRoutes(root)).toEqual([
+    { path: '/', file: 'src/routes/+page.svelte', dynamic: false },
+    { path: '/login', file: 'src/routes/login/+page@.svelte', dynamic: false },
+    { path: '/posts/[id]', file: 'src/routes/posts/[id]/+page@posts.svelte', dynamic: true },
+    { path: '/settings', file: 'src/routes/(app)/settings/+page@(app).svelte', dynamic: false },
+  ]);
+});
+
+test('Astro includes HTML pages and folder indexes without exposing private files or folders', () => {
+  const root = project({ astro: '5' }, [
+    'src/pages/privacy.html',
+    'src/pages/docs/index.html',
+    'src/pages/_preview.html',
+    'src/pages/_internal/index.html',
+  ]);
+  expect(listRoutes(root)).toEqual([
+    { path: '/docs', file: 'src/pages/docs/index.html', dynamic: false },
+    { path: '/privacy', file: 'src/pages/privacy.html', dynamic: false },
+  ]);
+});
+
 test('Nuxt 4 (app/pages) routes: index mapping, nested folders and dynamic segments', () => {
   const root = project({ nuxt: '4' }, ['app/pages/index.vue', 'app/pages/about.vue', 'app/pages/blog/index.vue',
     'app/pages/blog/post.vue', 'app/pages/blog/[slug].vue', 'app/pages/[...slug].vue', 'app/pages/[[optional]].vue',

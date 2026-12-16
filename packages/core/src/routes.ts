@@ -45,7 +45,7 @@ export function listRoutes(projectRoot: string): RouteEntry[] {
     if (/^page\.(tsx|jsx|ts|js|mdx)$/.test(parts[parts.length - 1]) && !parts.some(part => part.startsWith('_'))) add(file, parts.slice(0, -1), 'app');
   }
   const pagesBase = next ? first('pages', 'src/pages') : astro ? first('src/pages') : undefined;
-  const pattern = next ? /\.(tsx|jsx|ts|js)$/ : /\.(astro|md|mdx)$/;
+  const pattern = next ? /\.(tsx|jsx|ts|js)$/ : /\.(astro|md|mdx|html)$/;
   for (const file of pagesBase ? walk(pagesBase) : []) {
     const parts = under(pagesBase!, file);
     const name = parts[parts.length - 1];
@@ -71,7 +71,7 @@ export function listRoutes(projectRoot: string): RouteEntry[] {
     const base = path.join(projectRoot, 'src/routes');
     for (const file of walk(base)) {
       const parts = under(base, file);
-      if (parts[parts.length - 1] === '+page.svelte') add(file, parts.slice(0, -1), 'kit');
+      if (/^\+page(?:@[^/]*)?\.svelte$/.test(parts[parts.length - 1])) add(file, parts.slice(0, -1), 'kit');
     }
   }
   return routes.sort((a, b) => a.path.localeCompare(b.path));
