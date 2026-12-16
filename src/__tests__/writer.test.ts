@@ -557,6 +557,30 @@ export function Card() {
     expect(updateClassName('<div className="a" />', 1, 1, 'className', "content-['hello']")).toBe('<div className="content-[\'hello\']" />');
     expect(updateClassName('<div className="a" />', 1, 1, 'padding', '16px')).toBe('<div className="a p-4" />');
   });
+
+  test('transformJSXBatch validates className against final mutated AST after inline viewTransitionName cleanup', () => {
+    const code = 'export const Hero = () => <div className="[view-transition-name:hero] p-2" />;';
+    const col = code.indexOf('<div') + 1;
+
+    for (const clearOp of [
+      { type: 'style' as const, value: { viewTransitionName: '' } },
+      { type: 'class' as const, authoringRepresentation: 'inline' as const, property: 'viewTransitionName', value: '' },
+      { type: 'multi-class' as const, authoringRepresentation: 'inline' as const, value: { viewTransitionName: '' } },
+    ]) {
+      const result = transformJSXBatch(code, [
+        { line: 1, column: col, change: { type: 'class', property: 'padding', value: '16px' } },
+        { line: 1, column: col, change: clearOp },
+      ]);
+      expect(result.code).toBe('export const Hero = () => <div className="p-4" />;');
+    }
+
+    const withEntity = 'export const Icon = () => <div className={"[view-transition-name:hero] content-[\'&copy;\']"} />;';
+    const entityCol = withEntity.indexOf('<div') + 1;
+    const entityCleared = transformJSXBatch(withEntity, [
+      { line: 1, column: entityCol, change: { type: 'style', value: { viewTransitionName: '' } } },
+    ]);
+    expect(entityCleared.code).toContain("className={\"content-['&copy;']\"}");
+  });
 });
 import { computeNodeHash } from '../../packages/ast-writer/src/writer.js';
 

@@ -312,21 +312,22 @@ function dropTransitionName(node: t.JSXElement): void {
 }
 
 /** An empty shared name drops the class token and the inline property. Neither path may add the attribute it is clearing. */
-function releaseTransition(node: t.JSXElement, change: { type: string; property?: string; value?: unknown; authoringRepresentation?: string }, theme: TailwindTheme): void {
+function releaseTransition(node: t.JSXElement, change: { type: string; property?: string; value?: unknown; authoringRepresentation?: string }, theme: TailwindTheme): boolean {
   const values = change.value && typeof change.value === 'object' && !Array.isArray(change.value) ? change.value as Record<string, unknown> : null;
   const clearing = change.type === 'class' && change.property === 'viewTransitionName'
     ? change.value == null || change.value === ''
     : !!values && (change.type === 'style' || change.type === 'multi-class') && Object.prototype.hasOwnProperty.call(values, 'viewTransitionName') && (values.viewTransitionName == null || values.viewTransitionName === '');
-  if (!clearing) return;
+  if (!clearing) return false;
   const wroteClass = change.authoringRepresentation === 'tailwind' || (change.type !== 'style' && change.authoringRepresentation !== 'inline');
   if (wroteClass) {
     dropTransitionName(node);
-    return;
+    return false;
   }
   const attr = attributeNamed(node, 'className');
   const literal = attr && (t.isStringLiteral(attr.value) ? attr.value
     : t.isJSXExpressionContainer(attr.value) && t.isStringLiteral(attr.value.expression) ? attr.value.expression : null);
-  if (literal?.value.includes('[view-transition-name:')) mutateClass(node, 'viewTransitionName', '', undefined, undefined, theme);
+  return !!literal?.value.includes('[view-transition-name:')
+    && mutateClass(node, 'viewTransitionName', '', undefined, undefined, theme) !== null;
 }
 
 function jsxNodes(ast: t.File): t.JSXElement[] {
@@ -384,7 +385,7 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
     named.delete(located[index].node);
     named.set(located[index].node, name);
   });
-  const expectedStaticClasses = new Map<t.JSXElement, string>();
+  const classTouchedNodes = new Set<t.JSXElement>();
   operations.forEach((op, index) => {
     const scope = options.staticClassOnly ? undefined : scopes.get(located[index].node);
     const change = { ...clearNullTransitionName(op.change), breakpoint: op.breakpoint ?? op.change.breakpoint,
@@ -399,13 +400,19 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
     }
     let wroteStaticClass = false;
     switch (change.type) {
-      case 'prop': mutateProp(ast, located[index].node, change.property, change.value, change.scope); break;
-      case 'attribute': setAttribute(ast, located[index].node, change.property, change.value); break;
+      case 'prop':
+        mutateProp(ast, located[index].node, change.property, change.value, change.scope);
+        if (change.property === 'className') wroteStaticClass = true;
+        break;
+      case 'attribute':
+        setAttribute(ast, located[index].node, change.property, change.value);
+        if (change.property === 'className') wroteStaticClass = true;
+        break;
       case 'class':
         if (!change.property) throw new Error('INVALID_OPERATION: Class edits need a property.');
         if (change.authoringRepresentation === 'inline') mutateStyle(located[index].node, { [change.property]: change.value }, scope);
         else wroteStaticClass = mutateClass(located[index].node, change.property, change.value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[change.property] || change.token) !== null;
-        releaseTransition(located[index].node, change, theme);
+        if (releaseTransition(located[index].node, change, theme)) wroteStaticClass = true;
         break;
       case 'style':
         if (change.authoringRepresentation === 'tailwind') {
@@ -415,7 +422,7 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
             }
           }
         } else mutateStyle(located[index].node, change.value, scope);
-        releaseTransition(located[index].node, change, theme);
+        if (releaseTransition(located[index].node, change, theme)) wroteStaticClass = true;
         break;
       case 'layout': {
         const styles = layoutStyles(change.value, change.layoutPosition);
@@ -445,7 +452,7 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
             }
           }
         }
-        releaseTransition(located[index].node, change, theme);
+        if (releaseTransition(located[index].node, change, theme)) wroteStaticClass = true;
         break;
       case 'text':
         if (typeof change.value !== 'string') throw new Error('INVALID_OPERATION: Text must be a string.');
@@ -462,11 +469,13 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
           mutateClass(node, 'className', classes.join(' '), undefined, undefined, theme);
         }, source);
     }
-    if (wroteStaticClass) {
-      const finalClass = staticClassValue(attributeNamed(located[index].node, 'className'));
-      if (finalClass !== undefined) expectedStaticClasses.set(located[index].node, finalClass);
-    }
+    if (wroteStaticClass) classTouchedNodes.add(located[index].node);
   });
+  const expectedStaticClasses = new Map<t.JSXElement, string>();
+  for (const node of classTouchedNodes) {
+    const finalClass = staticClassValue(attributeNamed(node, 'className'));
+    if (finalClass !== undefined) expectedStaticClasses.set(node, finalClass);
+  }
   const printed = printEditedResult(source, ast, { untouchedAst });
   const code = printed.code;
   assertTransitionResult(code, named.values(),
