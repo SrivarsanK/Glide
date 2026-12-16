@@ -4,7 +4,7 @@
  * function's source text, so the body must not use imports or anything declared outside it.
  * __GLIDE_*_ATTR__ strings are replaced with the configured attribute names.
  */
-export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createStaticFreeze) {
+export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createStaticFreeze, maxGapDetection, maxDistanceIndicator) {
   // ── GUARD: Only activate inside the Glide editor iframe ──────────────
   // When accessed directly in a browser tab (localhost:5173), window === window.top.
   // We bail out immediately so end-users see a normal, uneditable page.
@@ -12,6 +12,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   if (window.__glide_initialized__) return;
   window.__glide_initialized__ = true;
+  var gapDetectionLimit = (typeof maxGapDetection === 'number' && maxGapDetection > 0) ? maxGapDetection : 500;
+  var distanceIndicatorLimit = (typeof maxDistanceIndicator === 'number' && maxDistanceIndicator > 0) ? maxDistanceIndicator : 120;
 
   // shortcut: a published page does not load this bridge, so a "none" link still cross-fades there.
   var skipViewTransition = false;
@@ -397,7 +399,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       className: typeof el.className === 'string' ? el.className : ((el.getAttribute && el.getAttribute('class')) || ''),
       inlineStyle: (el.getAttribute && el.getAttribute('style')) || ''
     };
-    var isUnstamped = !el.hasAttribute('__GLIDE_SOURCE_ATTR__');
+    var isUnstamped = !(el.hasAttribute && el.hasAttribute('__GLIDE_SOURCE_ATTR__'));
     window.parent.postMessage({
       type: type,
       source: src,
@@ -682,114 +684,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   // `refresh` re-reports an element that is already selected (it moved or re-rendered); it is not a click.
   function sendMsg(type, el, isShift, refresh) {
-    if (type === 'glide:element-selected') rememberSlot(el);
-    var src = (el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__')) || getElId(el);
-    var r = el.getBoundingClientRect();
-
-    // Extract computed styles
-    var cs = window.getComputedStyle(el);
-    var computedStyles = {
-      tagName: el.tagName.toLowerCase(),
-      display: cs.display,
-      flexDirection: cs.flexDirection,
-      justifyContent: cs.justifyContent,
-      alignItems: cs.alignItems,
-      flexWrap: cs.flexWrap,
-      gap: cs.gap,
-      rowGap: cs.rowGap,
-      columnGap: cs.columnGap,
-      marginTop: cs.marginTop,
-      marginBottom: cs.marginBottom,
-      marginLeft: cs.marginLeft,
-      marginRight: cs.marginRight,
-      paddingTop: cs.paddingTop,
-      paddingBottom: cs.paddingBottom,
-      paddingLeft: cs.paddingLeft,
-      paddingRight: cs.paddingRight,
-      fontFamily: cs.fontFamily,
-      fontSize: cs.fontSize,
-      fontWeight: cs.fontWeight,
-      lineHeight: cs.lineHeight,
-      letterSpacing: cs.letterSpacing,
-      textAlign: cs.textAlign,
-      textDecoration: cs.textDecoration,
-      color: cs.color,
-      backgroundColor: cs.backgroundColor,
-      background: cs.background,
-      backgroundImage: cs.backgroundImage,
-      opacity: cs.opacity,
-      borderColor: cs.borderColor,
-      borderWidth: cs.borderWidth,
-      borderStyle: cs.borderStyle,
-      borderTopLeftRadius: cs.borderTopLeftRadius,
-      borderTopRightRadius: cs.borderTopRightRadius,
-      borderBottomRightRadius: cs.borderBottomRightRadius,
-      borderBottomLeftRadius: cs.borderBottomLeftRadius,
-      boxShadow: cs.boxShadow,
-      filter: cs.filter,
-      backdropFilter: cs.backdropFilter,
-      outlineWidth: cs.outlineWidth,
-      outlineStyle: cs.outlineStyle,
-      outlineColor: cs.outlineColor,
-      shapeSides: (el.getAttribute && el.getAttribute('data-sides')) || '',
-      shapeInner: (el.getAttribute && el.getAttribute('data-inner')) || '',
-      shapeWidth: (el.getAttribute && el.getAttribute('data-width')) || '',
-      shapeHeight: (el.getAttribute && el.getAttribute('data-height')) || '',
-      pathD: (el.tagName && String(el.tagName).toLowerCase() === 'path' && el.getAttribute('d')) || '',
-      pathBox: (function () {
-        if (!el.getBBox || !el.tagName || String(el.tagName).toLowerCase() !== 'path') return '';
-        try {
-          var b = el.getBBox();
-          return b.x + ',' + b.y + ',' + b.width + ',' + b.height;
-        } catch (err) { return ''; }
-      })(),
-      transform: cs.transform,
-      width: cs.width,
-      height: cs.height,
-      position: cs.position,
-      top: cs.top,
-      left: cs.left,
-      flex: cs.flex,
-      flexGrow: cs.flexGrow,
-      alignSelf: cs.alignSelf,
-      className: typeof el.className === 'string' ? el.className : ((el.getAttribute && el.getAttribute('class')) || ''),
-      inlineStyle: (el.getAttribute && el.getAttribute('style')) || ''
-    };
-
-    window.parent.postMessage({
-      type: type,
-      source: src,
-      tagName: el.tagName.toLowerCase(),
-      classNames: el.className,
-      isShift: !!isShift,
-      refresh: !!refresh,
-      rect: {
-        left: r.left,
-        top: r.top,
-        width: r.width,
-        height: r.height
-      }
-    }, '*');
-
-    if (type !== 'glide:element-deselected') {
-      window.parent.postMessage({
-        type: 'glide:overlay',
-        source: src,
-        isShift: !!isShift,
-        refresh: !!refresh,
-        rect: {
-          x: r.left,
-          y: r.top,
-          width: r.width,
-          height: r.height
-        },
-        isHover: type === 'glide:element-hovered',
-        owners: type === 'glide:element-hovered' ? [] : glideOwners(el),
-        computedStyles: computedStyles,
-        textContent: getElementTextContent(el)
-      }, '*');
-    }
-    postResolveSource(type, el, src);
+    return sendMsgForAny(type, el, isShift, refresh);
   }
 
   var isDragging = false;
@@ -920,7 +815,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       var overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
       if (overlap > 0) {
         var gap = b.left - a.right;
-        if (gap > 0 && gap < 500) {
+        if (gap > 0 && gap < gapDetectionLimit) {
           gaps.push({ type: 'h', a: a, b: b, size: gap });
         }
       }
@@ -937,7 +832,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       var overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
       if (overlap > 0) {
         var gap = b.top - a.bottom;
-        if (gap > 0 && gap < 500) {
+        if (gap > 0 && gap < gapDetectionLimit) {
           gaps.push({ type: 'v', a: a, b: b, size: gap });
         }
       }
@@ -1162,7 +1057,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         if (dTop < 2 || dBottom < 2) {
           if (dragRect.left + snappedDx > s.right) {
             var gap = (dragRect.left + snappedDx) - s.right;
-            if (gap > 0 && gap < 120) {
+            if (gap > 0 && gap < distanceIndicatorLimit) {
               var midY = (dragRect.top + dragRect.bottom)/2 + snappedDy;
               guides.push({
                 type: 'distance-indicator',
@@ -1175,7 +1070,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
             }
           } else if (s.left > dragRect.right + snappedDx) {
             var gap = s.left - (dragRect.right + snappedDx);
-            if (gap > 0 && gap < 120) {
+            if (gap > 0 && gap < distanceIndicatorLimit) {
               var midY = (dragRect.top + dragRect.bottom)/2 + snappedDy;
               guides.push({
                 type: 'distance-indicator',
@@ -1195,7 +1090,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         if (dLeft < 2 || dRight < 2) {
           if (dragRect.top + snappedDy > s.bottom) {
             var gap = (dragRect.top + snappedDy) - s.bottom;
-            if (gap > 0 && gap < 120) {
+            if (gap > 0 && gap < distanceIndicatorLimit) {
               var midX = (dragRect.left + dragRect.right)/2 + snappedDx;
               guides.push({
                 type: 'distance-indicator',
@@ -1208,7 +1103,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
             }
           } else if (s.top > dragRect.bottom + snappedDy) {
             var gap = s.top - (dragRect.bottom + snappedDy);
-            if (gap > 0 && gap < 120) {
+            if (gap > 0 && gap < distanceIndicatorLimit) {
               var midX = (dragRect.left + dragRect.right)/2 + snappedDx;
               guides.push({
                 type: 'distance-indicator',

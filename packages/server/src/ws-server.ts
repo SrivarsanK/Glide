@@ -79,7 +79,9 @@ export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   const hoverAttr = cfg.hoverAttribute || 'data-glide-hover';
   const selectedAttr = cfg.selectedAttribute || 'data-glide-selected';
   const snapThreshold = typeof cfg.snapThresholdPx === 'number' ? cfg.snapThresholdPx : DEFAULT_CONFIG.snapThresholdPx;
-  const script = buildBridgeScript(sourceAttr, hoverAttr, selectedAttr, snapThreshold).replace(/<\/script>/gi, '<\\/script>');
+  const maxGapDetection = typeof cfg.maxGapDetection === 'number' ? cfg.maxGapDetection : DEFAULT_CONFIG.maxGapDetection;
+  const maxDistanceIndicator = typeof cfg.maxDistanceIndicator === 'number' ? cfg.maxDistanceIndicator : DEFAULT_CONFIG.maxDistanceIndicator;
+  const script = buildBridgeScript(sourceAttr, hoverAttr, selectedAttr, snapThreshold, maxGapDetection, maxDistanceIndicator).replace(/<\/script>/gi, '<\\/script>');
   return `<script data-glide-bridge="1">${script}<\/script>`;
 }
 
@@ -1106,7 +1108,9 @@ export class GlideServer {
             const hoverAttr = this.config.hoverAttribute || 'data-glide-hover';
             const selectedAttr = this.config.selectedAttribute || 'data-glide-selected';
             const snapThreshold = typeof this.config.snapThresholdPx === 'number' ? this.config.snapThresholdPx : DEFAULT_CONFIG.snapThresholdPx;
-            const script = buildBridgeScript(sourceAttr, hoverAttr, selectedAttr, snapThreshold);
+            const maxGapDetection = typeof this.config.maxGapDetection === 'number' ? this.config.maxGapDetection : DEFAULT_CONFIG.maxGapDetection;
+            const maxDistanceIndicator = typeof this.config.maxDistanceIndicator === 'number' ? this.config.maxDistanceIndicator : DEFAULT_CONFIG.maxDistanceIndicator;
+            const script = buildBridgeScript(sourceAttr, hoverAttr, selectedAttr, snapThreshold, maxGapDetection, maxDistanceIndicator);
             res.writeHead(200, {
               'Content-Type': 'application/javascript; charset=utf-8',
               'Cache-Control': 'no-store',

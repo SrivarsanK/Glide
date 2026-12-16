@@ -1,3 +1,4 @@
+import { DEFAULT_CONFIG } from './config.js';
 import { trustedWindowMessage } from './window-messages.js';
 import { createFrameQueries } from './frame-queries.js';
 import { glideBridge } from './bridge-script.js';
@@ -195,9 +196,17 @@ export function buildBridgeScript(
   sourceAttr: string,
   hoverAttr: string,
   selectedAttr: string,
-  snapThresholdPx: number
+  snapThresholdPx: number,
+  maxGapDetection: number = DEFAULT_CONFIG.maxGapDetection,
+  maxDistanceIndicator: number = DEFAULT_CONFIG.maxDistanceIndicator,
 ): string {
-  const call = `(${glideBridge.toString()})(${snapThresholdPx}, ${trustedWindowMessage.toString()}, ${createFrameQueries.toString()}, ${createStaticFreeze.toString()});`;
+  const gapLimit = typeof maxGapDetection === 'number' && Number.isFinite(maxGapDetection) && maxGapDetection > 0
+    ? maxGapDetection
+    : DEFAULT_CONFIG.maxGapDetection;
+  const distLimit = typeof maxDistanceIndicator === 'number' && Number.isFinite(maxDistanceIndicator) && maxDistanceIndicator > 0
+    ? maxDistanceIndicator
+    : DEFAULT_CONFIG.maxDistanceIndicator;
+  const call = `(${glideBridge.toString()})(${snapThresholdPx}, ${trustedWindowMessage.toString()}, ${createFrameQueries.toString()}, ${createStaticFreeze.toString()}, ${gapLimit}, ${distLimit});`;
   // Replacer functions insert the names literally; a replacement string would expand `$&`.
   return '\n' + call
     .replace(/__GLIDE_SOURCE_ATTR__/g, () => sourceAttr)

@@ -164,7 +164,9 @@ export function glideSourceStamping(options: { editor?: boolean } = {}): Plugin 
     DEFAULT_CONFIG.sourceAttribute,
     DEFAULT_CONFIG.hoverAttribute,
     DEFAULT_CONFIG.selectedAttribute,
-    DEFAULT_CONFIG.snapThresholdPx
+    DEFAULT_CONFIG.snapThresholdPx,
+    DEFAULT_CONFIG.maxGapDetection,
+    DEFAULT_CONFIG.maxDistanceIndicator
   );
   const bridgeUrl = () => (baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`) + '__glide_bridge.js';
 
@@ -218,7 +220,9 @@ export function glideSourceStamping(options: { editor?: boolean } = {}): Plugin 
             cfg.sourceAttribute,
             cfg.hoverAttribute,
             cfg.selectedAttribute,
-            cfg.snapThresholdPx
+            cfg.snapThresholdPx,
+            cfg.maxGapDetection,
+            cfg.maxDistanceIndicator
           );
         }).catch(() => { /* use defaults */ }).finally(() => {
           configPending = false;

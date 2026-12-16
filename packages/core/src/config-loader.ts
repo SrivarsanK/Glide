@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { createJiti } from 'jiti';
-import { resolveConfig, GlideConfig, DEFAULT_CONFIG, DeepPartial } from './config.js';
+import { resolveConfig, GlideConfig, DeepPartial } from './config.js';
 
 const JS_CONFIG_FILES = ['glide.config.ts', 'glide.config.mts', 'glide.config.cts', 'glide.config.js', 'glide.config.mjs', 'glide.config.cjs'];
 
@@ -21,12 +21,12 @@ export async function loadConfigFromDisk(projectRoot: string): Promise<GlideConf
       const raw: unknown = JSON.parse(fs.readFileSync(jsonPath, 'utf-8'));
       if (!isConfigObject(raw)) {
         warnConfigLoadFailure('glide.config.json', new TypeError('config must be a JSON object'));
-        return DEFAULT_CONFIG;
+        return resolveConfig();
       }
       return resolveConfig(raw);
     } catch (error) {
       warnConfigLoadFailure('glide.config.json', error);
-      return DEFAULT_CONFIG;
+      return resolveConfig();
     }
   }
 
@@ -39,14 +39,14 @@ export async function loadConfigFromDisk(projectRoot: string): Promise<GlideConf
       const mod = await jiti.import<DeepPartial<GlideConfig>>(p, { default: true });
       if (!isConfigObject(mod)) {
         warnConfigLoadFailure(file, new TypeError(`${file} must export a configuration object`));
-        return DEFAULT_CONFIG;
+        return resolveConfig();
       }
       return resolveConfig(mod);
     } catch (error) {
       warnConfigLoadFailure(file, error);
-      return DEFAULT_CONFIG;
+      return resolveConfig();
     }
   }
 
-  return DEFAULT_CONFIG;
+  return resolveConfig();
 }

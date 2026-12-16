@@ -132,6 +132,40 @@ test('missing config falls back to defaults without warning', async () => {
   const root = project({});
   const config = await loadConfigFromDisk(root);
   expect(config).toEqual(DEFAULT_CONFIG);
+  expect(config).not.toBe(DEFAULT_CONFIG);
+  expect(config.editorTheme).not.toBe(DEFAULT_CONFIG.editorTheme);
+  expect(config.defaultViewport).not.toBe(DEFAULT_CONFIG.defaultViewport);
   expect(warn).not.toHaveBeenCalled();
   warn.mockRestore();
+});
+
+test('resolveConfig clones nested defaults and merges/clones remoteAccess overrides', () => {
+  const baseline = resolveConfig();
+  expect(baseline).not.toBe(DEFAULT_CONFIG);
+  expect(baseline.editorTheme).not.toBe(DEFAULT_CONFIG.editorTheme);
+  expect(baseline.defaultViewport).not.toBe(DEFAULT_CONFIG.defaultViewport);
+  baseline.editorTheme.accentColor = '#000000';
+  baseline.defaultViewport.width = 999;
+  expect(DEFAULT_CONFIG.editorTheme.accentColor).toBe('#38BDF8');
+  expect(DEFAULT_CONFIG.defaultViewport.width).toBe(1440);
+
+  const hosts = ['dev.local'];
+  const origins = ['https://dev.local'];
+  const withRemote = resolveConfig({ remoteAccess: { bindAddress: '0.0.0.0', allowedHosts: hosts, allowedOrigins: origins } });
+  expect(withRemote.remoteAccess).toEqual({
+    bindAddress: '0.0.0.0',
+    allowedHosts: ['dev.local'],
+    allowedOrigins: ['https://dev.local'],
+  });
+  hosts.push('mutated.local');
+  origins.push('https://mutated.local');
+  expect(withRemote.remoteAccess?.allowedHosts).toEqual(['dev.local']);
+  expect(withRemote.remoteAccess?.allowedOrigins).toEqual(['https://dev.local']);
+
+  const partialRemote = resolveConfig({ remoteAccess: { allowedHosts: ['a.local'] } });
+  expect(partialRemote.remoteAccess).toEqual({
+    bindAddress: '127.0.0.1',
+    allowedHosts: ['a.local'],
+    allowedOrigins: [],
+  });
 });

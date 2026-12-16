@@ -915,4 +915,94 @@ describe('Bridge Script Syntax & Integrity', () => {
     observerCallback!([{ type: 'attributes', attributeName: 'class', target: { nodeType: 1, id: 'btn' } }]);
     expect(rafScheduled).toBe(1);
   });
+
+  test('buildBridgeScript and buildGlideBridgeInlineScript forward configured gap and distance limits', () => {
+    const direct = buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 5, 250, 80);
+    expect(() => new vm.Script(direct)).not.toThrow();
+    expect(direct).toMatch(/,\s*250,\s*80\);\s*$/);
+
+    const inline = buildGlideBridgeInlineScript({
+      ...DEFAULT_CONFIG,
+      maxGapDetection: 333,
+      maxDistanceIndicator: 77,
+    });
+    const cleaned = inline.replace(/^<script[^>]*>/, '').replace(/<\/script>$/, '');
+    expect(() => new vm.Script(cleaned)).not.toThrow();
+    expect(cleaned).toMatch(/,\s*333,\s*77\);\s*$/);
+  });
+
+  test('Layers-panel selection via sendMsg includes borderRadius and isUnstamped on overlay messages', () => {
+    const scriptCode = buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 5);
+    const messages: any[] = [];
+    const windowListeners: Record<string, Function[]> = {};
+    const attrs = new Map<string, string>([['data-gl-source', 'src/App.tsx:4:3']]);
+    const el: any = {
+      nodeType: 1,
+      tagName: 'DIV',
+      className: 'rounded-lg',
+      isConnected: true,
+      childNodes: [{ nodeType: 3, textContent: 'Card' }],
+      children: [],
+      parentNode: null,
+      contentEditable: 'inherit',
+      getAttribute: (attr: string) => (attrs.has(attr) ? attrs.get(attr)! : null),
+      hasAttribute: (attr: string) => attrs.has(attr),
+      setAttribute: (attr: string, val: string) => attrs.set(attr, val),
+      removeAttribute: (attr: string) => attrs.delete(attr),
+      closest: () => el,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 110, bottom: 50, width: 100, height: 40 }),
+    };
+    const parentWindow = { postMessage: (data: any) => messages.push(data) };
+    const doc: any = {
+      head: { appendChild: () => {} },
+      referrer: 'http://localhost:5173/',
+      createElement: () => ({ id: '', textContent: '', appendChild: () => {} }),
+      addEventListener: () => {},
+      readyState: 'complete',
+      body: { tagName: 'BODY', children: [el], querySelectorAll: () => [el] },
+      documentElement: { tagName: 'HTML', setAttribute: () => {}, removeAttribute: () => {} },
+      querySelectorAll: (sel: string) => (sel === '[data-gl-source]' ? [el] : []),
+      querySelector: (sel: string) => (sel.includes('src/App.tsx:4:3') ? el : null),
+    };
+    el.parentNode = doc.body;
+    const win: any = {
+      __glide_initialized__: false,
+      get top() { return {}; },
+      parent: parentWindow,
+      location: { href: 'http://localhost:5173/', ancestorOrigins: ['http://localhost:5173'] },
+      addEventListener: (ev: string, fn: Function) => { (windowListeners[ev] ||= []).push(fn); },
+      removeEventListener: () => {},
+      getComputedStyle: () => ({
+        position: 'static',
+        borderRadius: '12px',
+        marginLeft: '0px',
+        marginTop: '0px',
+        left: 'auto',
+        top: 'auto',
+      }),
+    };
+    win.window = win;
+    win.document = doc;
+    const sandbox = {
+      window: win, document: doc, URL, Set, Map,
+      setTimeout: () => 1, clearTimeout: () => {},
+      setInterval: () => 1, clearInterval: () => {},
+      requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+      Math, String, Number, Boolean, Array, Object, parseInt, parseFloat, isFinite, console,
+    };
+    new vm.Script(scriptCode).runInContext(vm.createContext(sandbox));
+    messages.length = 0;
+
+    windowListeners.message.forEach(fn => fn({
+      source: parentWindow,
+      origin: 'http://localhost:5173',
+      data: { type: 'glide:select-element-by-id', id: 'src/App.tsx:4:3', isShift: false },
+    }));
+
+    const selectedMsg = messages.find(m => m.type === 'glide:element-selected');
+    const overlayMsg = messages.find(m => m.type === 'glide:overlay');
+    expect(selectedMsg?.isUnstamped).toBe(false);
+    expect(overlayMsg?.isUnstamped).toBe(false);
+    expect(overlayMsg?.computedStyles?.borderRadius).toBe('12px');
+  });
 });
