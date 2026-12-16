@@ -5334,11 +5334,11 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
           // ═══════════════════════════════════════════════════════════════
           // DEVICE PREVIEW
           // ═══════════════════════════════════════════════════════════════
-          document.querySelectorAll('.device-btn').forEach(btn => {
+          document.querySelectorAll('.device-btn[data-width]').forEach(btn => {
             btn.addEventListener('click', () => {
               const w = parseInt(btn.dataset.width, 10);
               setIframeWidth(w);
-              document.querySelectorAll('.device-btn').forEach(b => b.classList.remove('active'));
+              document.querySelectorAll('.device-btn[data-width]').forEach(b => b.classList.remove('active'));
               btn.classList.add('active');
               document.getElementById('custom-width').value = '';
             });
@@ -5348,7 +5348,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const w = parseInt(e.target.value, 10);
             if (w >= 100 && w <= 4000) {
               setIframeWidth(w);
-              document.querySelectorAll('.device-btn').forEach(b => b.classList.remove('active'));
+              document.querySelectorAll('.device-btn[data-width]').forEach(b => b.classList.remove('active'));
             }
           });
 

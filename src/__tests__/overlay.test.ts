@@ -471,3 +471,9 @@ test('getEditorHTML omits dead Lucide fallback, uncalled pickers, _sg stub, and 
     expect(html, `Unexpected dead reference "${dead}"`).not.toContain(dead);
   }
 });
+
+test('viewport width buttons scope .device-btn selectors to [data-width] without clearing feature toggles', () => {
+  const html = getEditorHTML();
+  expect(html).toContain("document.querySelectorAll('.device-btn[data-width]').forEach");
+  expect(html).not.toContain("querySelectorAll('.device-btn')");
+});
