@@ -18,7 +18,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
-import { parse as parseBabel, type ParseResult } from '@babel/parser';
 import _traverse from '@babel/traverse';
 import type { File } from '@babel/types';
 import { parse as parseVueSFC } from '@vue/compiler-sfc';
@@ -26,6 +25,7 @@ import parseDOMModule from 'html-dom-parser';
 import type { FrameworkId } from './types.js';
 import { detectProjectMeta } from './detect.js';
 import { findAstroFrontmatterEnd } from './utils.js';
+import { parseTSX } from './tsx-parser.js';
 
 // CJS interop
 const traverse = (_traverse as any).default ?? _traverse;
@@ -164,7 +164,7 @@ interface RawComponent {
   functionPath: any; // Babel NodePath to the function node
 }
 
-function extractJsxComponents(ast: ParseResult<File>): RawComponent[] {
+function extractJsxComponents(ast: File): RawComponent[] {
   const components: RawComponent[] = [];
 
   traverse(ast, {
@@ -332,9 +332,9 @@ function scanJsxFile(filePath: string): ComponentBucket[] {
   let code: string;
   try { code = fs.readFileSync(filePath, 'utf-8'); } catch { return []; }
 
-  let ast: ParseResult<File>;
+  let ast: File;
   try {
-    ast = parseBabel(code, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+    ast = parseTSX(code);
   } catch { return []; }
 
   const cssFiles = findColocatedCss(filePath);
@@ -371,36 +371,40 @@ function scanJsxFile(filePath: string): ComponentBucket[] {
   });
 }
 
-// ── Vue SFC scanner ───────────────────────────────────────────────────────────
+const SCRIPT_AND_STYLE = new Set(['script', 'style']);
+const TEMPLATE_METADATA_TAGS = new Set(['script', 'style', 'head']);
 
-function scanVueFile(filePath: string): ComponentBucket[] {
-  let code: string;
-  try { code = fs.readFileSync(filePath, 'utf-8'); } catch { return []; }
-  let templateContent = '';
-  let baseOffset = 0;
-  try {
-    const template = parseVueSFC(code).descriptor.template;
-    templateContent = template?.content ?? '';
-    baseOffset = template?.loc?.start?.offset ?? 0;
-  } catch { return []; }
+// ── Shared DOM template scanner (Vue, Svelte, Astro, HTML) ───────────────────
+
+function scanDomTemplate(
+  filePath: string,
+  fullCode: string,
+  templateContent: string,
+  options: { baseOffset?: number; skipTags?: ReadonlySet<string>; exportType: 'sfc' | 'html'; ext: string },
+): ComponentBucket[] {
   if (!templateContent.trim()) return [];
-
   const dom = parseDOM(templateContent, { withStartIndices: true });
   const elements: RegistryElement[] = [];
   const normalizedFile = normalizeRegistryPath(filePath);
+  const baseOffset = options.baseOffset ?? 0;
   let rootFound = false;
 
   function walk(nodes: any[], depth = 0) {
     for (const node of nodes) {
-      if (node.type !== 'tag') { if (node.children) walk(node.children, depth); continue; }
-      if (['script', 'style'].includes(node.name?.toLowerCase() ?? '')) continue;
+      if (node.type !== 'tag') {
+        if (node.children) walk(node.children, depth);
+        continue;
+      }
+      if (options.skipTags?.has(node.name?.toLowerCase() ?? '')) continue;
       const pos = typeof node.startIndex === 'number'
-        ? offsetToLineColumn(code, baseOffset + node.startIndex)
+        ? offsetToLineColumn(fullCode, baseOffset + node.startIndex)
         : { line: 0, column: 0 };
       const id = node.attribs?.['data-gl-source'] ?? `${normalizedFile}:${pos.line}:${pos.column}`;
       const className = (node.attribs?.['class'] ?? '').split(/\s+/).filter(Boolean);
       let rawText = '';
-      for (const c of node.children ?? []) { if (c.type === 'text') { rawText = c.data; break; } }
+      for (const c of node.children ?? []) {
+        if (c.type === 'text') { rawText = c.data; break; }
+      }
       const isRoot = !rootFound && depth === 0;
       if (isRoot) rootFound = true;
       elements.push({ id, tagName: node.name, line: pos.line, column: pos.column, isRoot, classNames: className, text: trimText(rawText) });
@@ -409,10 +413,30 @@ function scanVueFile(filePath: string): ComponentBucket[] {
   }
   walk(dom);
   if (elements.length === 0) return [];
-  return [{ name: path.basename(filePath, '.vue'), file: filePath, exportType: 'sfc', line: 1, column: 0, elements, cssFiles: findColocatedCss(filePath) }];
+  return [{
+    name: path.basename(filePath, options.ext),
+    file: filePath,
+    exportType: options.exportType,
+    line: 1,
+    column: 0,
+    elements,
+    cssFiles: findColocatedCss(filePath),
+  }];
 }
 
-// ── Svelte file scanner ───────────────────────────────────────────────────────
+function scanVueFile(filePath: string): ComponentBucket[] {
+  let code: string;
+  try { code = fs.readFileSync(filePath, 'utf-8'); } catch { return []; }
+  try {
+    const template = parseVueSFC(code).descriptor.template;
+    return scanDomTemplate(filePath, code, template?.content ?? '', {
+      baseOffset: template?.loc?.start?.offset ?? 0,
+      skipTags: SCRIPT_AND_STYLE,
+      exportType: 'sfc',
+      ext: '.vue',
+    });
+  } catch { return []; }
+}
 
 function scanSvelteFile(filePath: string): ComponentBucket[] {
   let code: string;
@@ -420,100 +444,29 @@ function scanSvelteFile(filePath: string): ComponentBucket[] {
   const stripped = code
     .replace(/<script[\s\S]*?<\/script>/gi, blankPreservingNewlines)
     .replace(/<style[\s\S]*?<\/style>/gi, blankPreservingNewlines);
-  if (!stripped.trim()) return [];
-
-  const dom = parseDOM(stripped, { withStartIndices: true });
-  const elements: RegistryElement[] = [];
-  const normalizedFile = normalizeRegistryPath(filePath);
-  let rootFound = false;
-
-  function walk(nodes: any[], depth = 0) {
-    for (const node of nodes) {
-      if (node.type !== 'tag') { if (node.children) walk(node.children, depth); continue; }
-      const pos = typeof node.startIndex === 'number'
-        ? offsetToLineColumn(code, node.startIndex)
-        : { line: 0, column: 0 };
-      const id = node.attribs?.['data-gl-source'] ?? `${normalizedFile}:${pos.line}:${pos.column}`;
-      const className = (node.attribs?.['class'] ?? '').split(/\s+/).filter(Boolean);
-      let rawText = '';
-      for (const c of node.children ?? []) { if (c.type === 'text') { rawText = c.data; break; } }
-      const isRoot = !rootFound && depth === 0;
-      if (isRoot) rootFound = true;
-      elements.push({ id, tagName: node.name, line: pos.line, column: pos.column, isRoot, classNames: className, text: trimText(rawText) });
-      if (node.children) walk(node.children, depth + 1);
-    }
-  }
-  walk(dom);
-  if (elements.length === 0) return [];
-  return [{ name: path.basename(filePath, '.svelte'), file: filePath, exportType: 'sfc', line: 1, column: 0, elements, cssFiles: findColocatedCss(filePath) }];
+  return scanDomTemplate(filePath, code, stripped, { exportType: 'sfc', ext: '.svelte' });
 }
-
-// ── Astro file scanner ─────────────────────────────────────────────────────────
 
 function scanAstroFile(filePath: string): ComponentBucket[] {
   let code: string;
   try { code = fs.readFileSync(filePath, 'utf-8'); } catch { return []; }
-
   const fmEnd = findAstroFrontmatterEnd(code);
   const templateCode = fmEnd > 0 ? blankPreservingNewlines(code.slice(0, fmEnd)) + code.slice(fmEnd) : code;
-
-  const dom = parseDOM(templateCode, { withStartIndices: true });
-  const elements: RegistryElement[] = [];
-  const normalizedFile = normalizeRegistryPath(filePath);
-  let rootFound = false;
-
-  function walk(nodes: any[], depth = 0) {
-    for (const node of nodes) {
-      if (node.type !== 'tag') { if (node.children) walk(node.children, depth); continue; }
-      if (['script', 'style', 'head'].includes(node.name?.toLowerCase() ?? '')) continue;
-      const pos = typeof node.startIndex === 'number'
-        ? offsetToLineColumn(code, node.startIndex)
-        : { line: 0, column: 0 };
-      const id = node.attribs?.['data-gl-source'] ?? `${normalizedFile}:${pos.line}:${pos.column}`;
-      const className = (node.attribs?.['class'] ?? '').split(/\s+/).filter(Boolean);
-      let rawText = '';
-      for (const c of node.children ?? []) { if (c.type === 'text') { rawText = c.data; break; } }
-      const isRoot = !rootFound && depth === 0;
-      if (isRoot) rootFound = true;
-      elements.push({ id, tagName: node.name, line: pos.line, column: pos.column, isRoot, classNames: className, text: trimText(rawText) });
-      if (node.children) walk(node.children, depth + 1);
-    }
-  }
-  walk(dom);
-  if (elements.length === 0) return [];
-  return [{ name: path.basename(filePath, '.astro'), file: filePath, exportType: 'sfc', line: 1, column: 0, elements, cssFiles: findColocatedCss(filePath) }];
+  return scanDomTemplate(filePath, code, templateCode, {
+    skipTags: TEMPLATE_METADATA_TAGS,
+    exportType: 'sfc',
+    ext: '.astro',
+  });
 }
-
-// ── HTML file scanner ─────────────────────────────────────────────────────────
 
 function scanHtmlFile(filePath: string): ComponentBucket[] {
   let code: string;
   try { code = fs.readFileSync(filePath, 'utf-8'); } catch { return []; }
-  const dom = parseDOM(code, { withStartIndices: true });
-  const elements: RegistryElement[] = [];
-  const normalizedFile = normalizeRegistryPath(filePath);
-  let rootFound = false;
-
-  function walk(nodes: any[], depth = 0) {
-    for (const node of nodes) {
-      if (node.type !== 'tag') { if (node.children) walk(node.children, depth); continue; }
-      if (['script', 'style', 'head'].includes(node.name?.toLowerCase() ?? '')) continue;
-      const pos = typeof node.startIndex === 'number'
-        ? offsetToLineColumn(code, node.startIndex)
-        : { line: 0, column: 0 };
-      const id = node.attribs?.['data-gl-source'] ?? `${normalizedFile}:${pos.line}:${pos.column}`;
-      const className = (node.attribs?.['class'] ?? '').split(/\s+/).filter(Boolean);
-      let rawText = '';
-      for (const c of node.children ?? []) { if (c.type === 'text') { rawText = c.data; break; } }
-      const isRoot = !rootFound && depth === 0;
-      if (isRoot) rootFound = true;
-      elements.push({ id, tagName: node.name, line: pos.line, column: pos.column, isRoot, classNames: className, text: trimText(rawText) });
-      if (node.children) walk(node.children, depth + 1);
-    }
-  }
-  walk(dom);
-  if (elements.length === 0) return [];
-  return [{ name: path.basename(filePath, '.html'), file: filePath, exportType: 'html', line: 1, column: 0, elements, cssFiles: findColocatedCss(filePath) }];
+  return scanDomTemplate(filePath, code, code, {
+    skipTags: TEMPLATE_METADATA_TAGS,
+    exportType: 'html',
+    ext: '.html',
+  });
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────

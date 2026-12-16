@@ -3,110 +3,26 @@
  * exactly at line:column; its attributes are scanned with quotes and `{}`
  * expressions respected. Anything dynamic or ambiguous is refused, not guessed.
  */
-import { findAstroFrontmatterEnd, formattingWhitespace, mergeInlineStyle } from '@srivarsank/core';
+import {
+  REGEX_PREFIX_KEYWORDS,
+  findAstroFrontmatterEnd,
+  formattingWhitespace,
+  mergeInlineStyle,
+  sameAstroTag,
+  scanRegexLiteral,
+  skipBraceExpr,
+  skipTemplateString,
+} from '@srivarsank/core';
 
 interface Attribute { name: string; start: number; end: number; value: string | null; dynamic: boolean }
 interface Tag { name: string; start: number; end: number; selfClosing: boolean; attributes: Attribute[]; spread: boolean }
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
-const REGEX_KEYWORDS = new Set(['return', 'case', 'typeof', 'in', 'new', 'void', 'delete', 'throw', 'else', 'yield', 'await', 'do']);
 const invalid = (): never => { throw new Error('UNSUPPORTED_OPERATION: This tag has a form Glide cannot read safely. Edit it in source.'); };
 
 /** Treat lowercase and ALL-CAPS HTML void tags (`<br>`, `<BR>`, `<IMG>`) as void, keeping PascalCase Astro components (`<Link>`). */
 function isVoidTag(name: string): boolean {
   return (name === name.toLowerCase() || name === name.toUpperCase()) && VOID.has(name.toLowerCase());
-}
-
-/** The offset after the closing backtick of a template literal starting at `open`, handling nested `${...}` expressions. */
-function findCloseTemplate(code: string, open: number): number {
-  for (let i = open + 1; i < code.length; i++) {
-    const ch = code[i];
-    if (ch === '\\') { i++; continue; }
-    if (ch === '`') return i + 1;
-    if (ch === '$' && code[i + 1] === '{') {
-      const end = findCloseBrace(code, i + 1);
-      if (end < 0) return -1;
-      i = end - 1;
-    }
-  }
-  return -1;
-}
-
-/** The offset after the `}` that closes `{` at `open`, skipping strings, nested templates, comments, and regex literals. */
-function findCloseBrace(code: string, open: number): number {
-  let depth = 0;
-  let regexAllowed = true;
-  let afterDot = false;
-  for (let i = open; i < code.length; i++) {
-    const ch = code[i];
-    if (/\s/.test(ch)) continue;
-    if (ch === '"' || ch === "'") {
-      for (i++; i < code.length && code[i] !== ch; i++) if (code[i] === '\\') i++;
-      if (i >= code.length) return -1;
-      regexAllowed = false;
-      afterDot = false;
-      continue;
-    }
-    if (ch === '`') {
-      const end = findCloseTemplate(code, i);
-      if (end < 0) return -1;
-      i = end - 1;
-      regexAllowed = false;
-      afterDot = false;
-      continue;
-    }
-    if (ch === '/' && code[i + 1] === '/') {
-      const nl = code.indexOf('\n', i + 2);
-      if (nl < 0) return -1;
-      i = nl;
-      continue;
-    }
-    if (ch === '/' && code[i + 1] === '*') {
-      const end = code.indexOf('*/', i + 2);
-      if (end < 0) return -1;
-      i = end + 1;
-      continue;
-    }
-    if (ch === '/' && regexAllowed) {
-      let inClass = false;
-      for (i++; i < code.length; i++) {
-        const rc = code[i];
-        if (rc === '\\') { i++; continue; }
-        if (rc === '[') inClass = true;
-        else if (rc === ']') inClass = false;
-        else if (rc === '/' && !inClass) break;
-        else if (rc === '\n' || rc === '\r') return -1;
-      }
-      if (i >= code.length) return -1;
-      regexAllowed = false;
-      afterDot = false;
-      continue;
-    }
-    if (ch === '{') { depth++; regexAllowed = true; afterDot = false; continue; }
-    if (ch === '}') {
-      if (--depth === 0) return i + 1;
-      regexAllowed = false;
-      afterDot = false;
-      continue;
-    }
-    if (/[a-zA-Z0-9_$]/.test(ch)) {
-      let end = i + 1;
-      while (end < code.length && /[a-zA-Z0-9_$]/.test(code[end])) end++;
-      regexAllowed = !afterDot && REGEX_KEYWORDS.has(code.slice(i, end));
-      afterDot = false;
-      i = end - 1;
-      continue;
-    }
-    if ((ch === '+' && code[i + 1] === '+') || (ch === '-' && code[i + 1] === '-')) {
-      i++;
-      regexAllowed = false;
-      afterDot = false;
-      continue;
-    }
-    afterDot = ch === '.';
-    regexAllowed = /[([,;?:=!&|^~+\-*%<>]/.test(ch);
-  }
-  return -1;
 }
 
 /** Frontmatter, comments, scripts, styles, and textarea/title bodies blanked out in one pass, with every offset kept. */
@@ -223,7 +139,7 @@ function tryReadTag(code: string, start: number, anyName = false): Tag | null {
     if (code[i] === '>') return { name, start, end: i + 1, selfClosing: false, attributes, spread };
     if (code.startsWith('/>', i)) return { name, start, end: i + 2, selfClosing: true, attributes, spread };
     if (code[i] === '{') {
-      const close = findCloseBrace(code, i);
+      const close = skipBraceExpr(code, i);
       if (close < 0) return null;
       const inner = code.slice(i + 1, close - 1).trim();
       // Astro shorthand `{id}` is equivalent to `id={id}`, not a spread attribute.
@@ -255,12 +171,12 @@ function tryReadTag(code: string, start: number, anyName = false): Tag | null {
         i = close + 1;
       } else if (quote === '{') {
         dynamic = true;
-        const close = findCloseBrace(code, i);
+        const close = skipBraceExpr(code, i);
         if (close < 0) return null;
         i = close;
       } else if (quote === '`') {
         dynamic = true;
-        const close = findCloseTemplate(code, i);
+        const close = skipTemplateString(code, i);
         if (close < 0) return null;
         i = close;
       } else {
@@ -335,7 +251,7 @@ function tree(code: string, expressions = true): TreeNode[] {
     if (!['template', 'script', 'style'].includes(name.toLowerCase())) {
       let depthIdx = open.length - 1;
       while (depthIdx >= 0) {
-        if (sameTag(nodes[open[depthIdx]].name, name)) break;
+        if (sameAstroTag(nodes[open[depthIdx]].name, name)) break;
         depthIdx--;
       }
       // A stray closing tag closes nothing; unclosed elements in between keep close = null.
@@ -345,7 +261,7 @@ function tree(code: string, expressions = true): TreeNode[] {
   };
   const popJsx = (name: string) => {
     for (let s = jsxStack.length - 1; s >= 0; s--) {
-      if (sameTag(jsxStack[s].name, name)) { jsxStack.length = s; break; }
+      if (sameAstroTag(jsxStack[s].name, name)) { jsxStack.length = s; break; }
     }
   };
   for (let i = 0; i < clean.length;) {
@@ -372,14 +288,14 @@ function tree(code: string, expressions = true): TreeNode[] {
         continue;
       }
       if (ch === '`') {
-        const end = findCloseTemplate(clean, i);
+        const end = skipTemplateString(clean, i);
         i = end < 0 ? clean.length : end;
         regexAllowed = false;
         afterDot = false;
         continue;
       }
       if (ch === '/' && regexAllowed) {
-        const end = scanRegex(clean, i);
+        const end = scanRegexLiteral(clean, i);
         if (end >= 0) { i = end + 1; regexAllowed = false; afterDot = false; continue; }
       }
       if (ch === '{') { depth++; regexAllowed = true; afterDot = false; i++; continue; }
@@ -431,7 +347,7 @@ function tree(code: string, expressions = true): TreeNode[] {
         if (/[a-zA-Z0-9_$]/.test(ch)) {
           let end = i + 1;
           while (end < clean.length && /[a-zA-Z0-9_$]/.test(clean[end])) end++;
-          regexAllowed = !afterDot && REGEX_KEYWORDS.has(clean.slice(i, end));
+          regexAllowed = !afterDot && REGEX_PREFIX_KEYWORDS.has(clean.slice(i, end));
           afterDot = false;
           i = end;
           continue;
@@ -589,26 +505,6 @@ export interface AstroSpan {
 
 const TEXT_ONLY = new Set(['textarea', 'title']);
 
-function sameTag(open: string, close: string): boolean {
-  if (open === close) return true;
-  const html = (name: string) => name === name.toLowerCase() || name === name.toUpperCase();
-  return html(open) && html(close) && open.toLowerCase() === close.toLowerCase();
-}
-
-/** The index of the closing `/` of a regex that starts at `open`, or -1 when it is not a regex. */
-function scanRegex(code: string, open: number): number {
-  let inClass = false;
-  for (let i = open + 1; i < code.length; i++) {
-    const ch = code[i];
-    if (ch === '\\') { i++; continue; }
-    if (ch === '[') inClass = true;
-    else if (ch === ']') inClass = false;
-    else if (ch === '/' && !inClass) return i;
-    else if (ch === '\n' || ch === '\r') return -1;
-  }
-  return -1;
-}
-
 /**
  * Opening tags whose `<` sits inside `{...}`. Element text is not JavaScript, so an apostrophe
  * there is not a string. A brace inside a regex does not extend the expression.
@@ -642,7 +538,7 @@ function expressionStarts(code: string, regex: boolean): Set<number> {
     if (inJs() && clean.startsWith('//', i)) { line = true; i++; continue; }
     if (inJs() && (ch === '"' || ch === "'")) { quote = ch; continue; }
     if (inJs() && ch === '`') {
-      const end = findCloseTemplate(clean, i);
+      const end = skipTemplateString(clean, i);
       if (end < 0) break;
       i = end - 1;
       regexAllowed = false;
@@ -650,7 +546,7 @@ function expressionStarts(code: string, regex: boolean): Set<number> {
       continue;
     }
     if (regex && inJs() && ch === '/' && regexAllowed) {
-      const end = scanRegex(clean, i);
+      const end = scanRegexLiteral(clean, i);
       if (end >= 0) { i = end; regexAllowed = false; afterDot = false; continue; }
     }
     if (ch === '{') { depth++; regexAllowed = true; afterDot = false; continue; }
@@ -676,7 +572,7 @@ function expressionStarts(code: string, regex: boolean): Set<number> {
         const match = /^<\/([A-Za-z][A-Za-z0-9:.-]*)/.exec(clean.slice(i));
         if (match) {
           for (let s = elements.length - 1; s >= 0; s--) {
-            if (sameTag(elements[s].name, match[1])) { elements.length = s; break; }
+            if (sameAstroTag(elements[s].name, match[1])) { elements.length = s; break; }
           }
           const gt = clean.indexOf('>', i);
           if (gt >= 0) i = gt;
@@ -713,7 +609,7 @@ function expressionStarts(code: string, regex: boolean): Set<number> {
     if (/[A-Za-z0-9_$]/.test(ch)) {
       let end = i + 1;
       while (end < clean.length && /[A-Za-z0-9_$]/.test(clean[end])) end++;
-      regexAllowed = !afterDot && REGEX_KEYWORDS.has(clean.slice(i, end));
+      regexAllowed = !afterDot && REGEX_PREFIX_KEYWORDS.has(clean.slice(i, end));
       afterDot = false;
       i = end - 1;
       continue;
