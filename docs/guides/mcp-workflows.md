@@ -12,6 +12,8 @@ Select a button in your running app, ask your coding agent to adjust its spacing
 2. Run the setup command for **one** client from the application root. Check the resulting entry if you already have a server named `glide`. The installer replaces that entry.
 3. Reopen the project in the agent and review the configuration when prompted. Ask it to call `get_project_info` and report the framework and entry file **without editing anything**. Confirm that the result belongs to your app. A list of 18 tools can appear even when Glide is stopped.
 
+To check the setup without changing anything, run `npx @srivarsank/glide mcp status` (add `--json` for machine-readable output, `--project <dir>` for another app root). It reports which agent configs (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`) contain a `glide` entry and whether a running Glide server answers, distinguishing `running`, `stale` (a leftover run file whose server does not respond) and `stopped`.
+
 Use the [numbered editor map](../../.github/assets/docs/editor-guide.png) to find MCP Hub on the left rail (07), the inspector tabs (10) and the bottom toolbar (15).
 
 ### Claude Code
