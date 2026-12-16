@@ -48,7 +48,7 @@ export type EditCallback = (
 // ── Framework Types ────────────────────────────────────────────────────
 
 export type FrameworkId = 'react' | 'vue' | 'svelte' | 'astro' | 'html' | 'unknown';
-export type MetaFrameworkId = 'next' | 'nuxt' | 'astro' | 'none';
+export type MetaFrameworkId = 'next' | 'nuxt' | 'astro' | 'sveltekit' | 'none';
 
 export interface ProjectMeta {
   framework: FrameworkId;

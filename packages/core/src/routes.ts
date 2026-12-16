@@ -27,7 +27,7 @@ export function listRoutes(projectRoot: string): RouteEntry[] {
   const pkg = (() => { try { return JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8')); } catch { return {}; } })();
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
   // Astro projects often install React too, which the framework detector reports first.
-  const astro = !!deps.astro || metaFramework === 'astro', next = !astro && metaFramework === 'next', kit = !!deps['@sveltejs/kit'], nuxt = !!deps.nuxt || metaFramework === 'nuxt';
+  const astro = !!deps.astro || metaFramework === 'astro', next = !astro && metaFramework === 'next', kit = metaFramework === 'sveltekit' || !!deps['@sveltejs/kit'], nuxt = !!deps.nuxt || metaFramework === 'nuxt';
   const routes: RouteEntry[] = [];
   const add = (file: string, segments: string[], router: 'app' | 'pages' | 'astro' | 'kit' | 'nuxt') => {
     // Route groups `(name)` (App Router, SvelteKit) and parallel slots `@name` (App Router) add nothing to the URL.
