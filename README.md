@@ -17,6 +17,7 @@
   <a href="https://github.com/SrivarsanK/Glide/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/SrivarsanK/Glide/ci.yml?branch=main&style=for-the-badge&label=ci&logo=githubactions&logoColor=F5F6F8&labelColor=0E0F12&color=272930"></a>
   <img alt="Node.js 22.22 or later" src="https://img.shields.io/badge/node-%E2%89%A5%2022.22-272930?style=for-the-badge&logo=nodedotjs&logoColor=F5F6F8&labelColor=0E0F12">
   <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache%202.0-272930?style=for-the-badge&labelColor=0E0F12"></a>
+  <a href="https://www.codetriage.com/srivarsank/glide"><img alt="CodeTriage open source helpers" src="https://img.shields.io/badge/codetriage-help%20triage-272930?style=for-the-badge&labelColor=0E0F12"></a>
   <a href="https://buymeacoffee.com/srivarsank"><img alt="Buy Me a Coffee" src="https://img.shields.io/badge/support-buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=0E0F12&labelColor=0E0F12"></a>
 </p>
 
@@ -541,8 +542,11 @@ glide-components.json
 
 Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for checkout setup, the package dependency graph, verification checks, and PR rules.
 
+[![Open Source Helpers](https://www.codetriage.com/srivarsank/glide/badges/users.svg)](https://www.codetriage.com/srivarsank/glide)
+
 - **[GitHub Discussions](https://github.com/SrivarsanK/Glide/discussions).** Post before/after edits in *Show what you edited*, or upvote and propose integrations in *Request a framework/feature*.
 - **[Good first issues](https://github.com/SrivarsanK/Glide/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).** Self-contained starter guides, MCP recipes, and docs tasks scoped outside the core AST writer.
+- **[CodeTriage](https://www.codetriage.com/srivarsank/glide).** Subscribe to receive an open issue in your inbox to help triage and contribute.
 - **[Creator setup, support &amp; sponsorship](https://www.glidesrc.com/contact).** Reach the maintainer directly for hands-on setup, team support, or sponsoring Glide.
 - **[Buy Me a Coffee](https://buymeacoffee.com/srivarsank).** Glide is free and open source under Apache 2.0. Donate directly to support ongoing development and maintenance.
 
