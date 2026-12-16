@@ -129,4 +129,68 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
     expect(() => resolveCliPorts(['node', 'glide', '0'], {}, defaults)).toThrow(/between 1 and 65535/);
     expect(() => resolveCliPorts(['node', 'glide'], { PORT: '99999' }, defaults)).toThrow(/between 1 and 65535/);
   });
+
+  test('resolveCliPorts supports -p, --port, and --port= with precedence and validation', () => {
+    const defaults = { port: 7777, targetPort: 5173 };
+
+    expect(resolveCliPorts(['node', 'glide', '-p', '7778'], {}, defaults)).toEqual({
+      port: 7778,
+      targetPort: 5173,
+      explicitTargetPort: false,
+    });
+    expect(resolveCliPorts(['node', 'glide', '--port', '7778'], {}, defaults)).toEqual({
+      port: 7778,
+      targetPort: 5173,
+      explicitTargetPort: false,
+    });
+    expect(resolveCliPorts(['node', 'glide', '--port=7778'], {}, defaults)).toEqual({
+      port: 7778,
+      targetPort: 5173,
+      explicitTargetPort: false,
+    });
+
+    // CLI flag takes precedence over env.PORT and config.port
+    expect(resolveCliPorts(['node', 'glide', '--port', '7778'], { PORT: '8888' }, defaults)).toEqual({
+      port: 7778,
+      targetPort: 5173,
+      explicitTargetPort: false,
+    });
+    expect(resolveCliPorts(['node', 'glide', '-p', '7778'], { PORT: '8888' }, defaults)).toEqual({
+      port: 7778,
+      targetPort: 5173,
+      explicitTargetPort: false,
+    });
+
+    // Combines cleanly with positional [target-port] before or after the flag
+    expect(resolveCliPorts(['node', 'glide', '--port', '7778', '3000'], {}, defaults)).toEqual({
+      port: 7778,
+      targetPort: 3000,
+      explicitTargetPort: true,
+    });
+    expect(resolveCliPorts(['node', 'glide', '3000', '-p', '7778'], {}, defaults)).toEqual({
+      port: 7778,
+      targetPort: 3000,
+      explicitTargetPort: true,
+    });
+    expect(resolveCliPorts(['node', 'glide', '--port=7778', '3000'], {}, defaults)).toEqual({
+      port: 7778,
+      targetPort: 3000,
+      explicitTargetPort: true,
+    });
+
+    // Rejects self-proxying when explicit target port matches CLI editor port
+    expect(() => resolveCliPorts(['node', 'glide', '--port', '3000', '3000'], {}, defaults)).toThrow(/cannot equal editor port/);
+
+    // Rejects missing flag values
+    expect(() => resolveCliPorts(['node', 'glide', '--port'], {}, defaults)).toThrow(/Missing port after --port/);
+    expect(() => resolveCliPorts(['node', 'glide', '-p'], {}, defaults)).toThrow(/Missing port after -p/);
+    expect(() => resolveCliPorts(['node', 'glide', '-p', '--no-skills'], {}, defaults)).toThrow(/Missing port after -p/);
+    expect(() => resolveCliPorts(['node', 'glide', '--port='], {}, defaults)).toThrow(/Missing port after --port/);
+
+    // Rejects invalid or out-of-range port values
+    expect(() => resolveCliPorts(['node', 'glide', '--port', '0'], {}, defaults)).toThrow(/between 1 and 65535/);
+    expect(() => resolveCliPorts(['node', 'glide', '-p', '70000'], {}, defaults)).toThrow(/between 1 and 65535/);
+    expect(() => resolveCliPorts(['node', 'glide', '--port=abc'], {}, defaults)).toThrow(/integer/);
+    expect(() => resolveCliPorts(['node', 'glide', '-p', '-5'], {}, defaults)).toThrow(/integer/);
+  });
 });
