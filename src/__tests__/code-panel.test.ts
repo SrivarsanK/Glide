@@ -158,6 +158,17 @@ describe('E6 code panel core helpers', () => {
     for (const index of [5, 12]) expect(lines[index]).toEqual([{ type: 'plain', text: source[index] }]);
   });
 
+  test('does not treat an inline triple-backtick code span as an MDX fenced block', () => {
+    const source = [
+      '```foo```',
+      '<Badge label="ok" />',
+    ];
+    const lines = createCodeHighlighter().tokenizeLines(source.join('\n'), 'mdx');
+    expect(lines.map(line => line.map(token => token.text).join(''))).toEqual(source);
+    expect(lines[1]).toContainEqual({ type: 'tag', text: 'Badge' });
+    expect(lines[1]).toContainEqual({ type: 'string', text: '"ok"' });
+  });
+
   test('offsetToLineColumn maps 0-based offsets to 1-based line and column for LF and CRLF', () => {
     const lf = 'line1\n  <div>hi</div>\nline3';
     expect(offsetToLineColumn(lf, 0)).toEqual({ line: 1, column: 1 });

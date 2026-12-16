@@ -81,7 +81,7 @@ export function createCodeHighlighter() {
     let paragraph: Map<number, Runs> | null = null;
     let offset = 0;
     for (const line of lines) {
-      if (!line.trim() || /^ {0,3}(?:`{3,}|~{3,})/.test(line)) {
+      if (!line.trim() || /^ {0,3}(?:`{3,}[^`]*|~{3,}.*)$/.test(line)) {
         paragraph = null;
       } else {
         for (const match of line.matchAll(/`+/g)) {
@@ -136,7 +136,7 @@ export function createCodeHighlighter() {
         (mdxJsContinuation || (!inTag && !inHtmlComment && /^\s*(?:import|export)\b/.test(line)));
       if (isMdx && !inMdxSpan && !mdxJsLine && !inTag && !inBlockComment && !inHtmlComment && !inTemplateString) {
         const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-        if (mdxFence || fence) {
+        if (mdxFence || (fence && (fence[1][0] !== '`' || !fence[2].includes('`')))) {
           if (mdxFence && fence && fence[1][0] === mdxFence[0] &&
               fence[1].length >= mdxFence.length && !fence[2].trim()) {
             mdxFence = null;
