@@ -254,7 +254,8 @@ const GENERIC_FONT_FAMILIES = new Set([
   'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif',
   'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'math', 'emoji', 'fangsong',
 ]);
-const QUOTED_FONT_NAME = /^(["'])(?:\\.|(?!\1).)+\1$/u;
+// Escapes and ordinary characters are disjoint, as in the stack scanner.
+const QUOTED_FONT_NAME = /^(["'])(?:\\.|(?!\1)[^\\\r\n\u2028\u2029])+\1$/u;
 const FONT_IDENTIFIER = /^[\p{L}_-][\p{L}\p{N}\p{M}_-]*(?:\s+[\p{L}_-][\p{L}\p{N}\p{M}_-]*)*$/u;
 const FONT_VARIABLE = /^var\(\s*--[\w-]+\s*(?:,.*)?\)$/;
 
@@ -289,22 +290,29 @@ export function isV3FontFamilyWeightCollision(suffix: string, theme: TailwindThe
 
 /** Select a family, never a weight or an untyped CSS variable that Tailwind compiles as a weight. */
 export function isFontFamilyValue(suffix: string, theme: TailwindTheme): boolean {
-  if (FONT_WEIGHT_TOKENS.includes(suffix) || isV3FontFamilyWeightCollision(suffix, theme)) return false;
+  if (isV3FontFamilyWeightCollision(suffix, theme)) return false;
   if (/^\((?:family-name|generic-name):--[\w-]+\)$/.test(suffix)) return theme.version !== 3;
-  if (!suffix.startsWith('[') || !suffix.endsWith(']')) return /^[\w-]+$/.test(suffix) && theme.fontFamilies.has(suffix);
+  if (!suffix.startsWith('[') || !suffix.endsWith(']')) {
+    // Tailwind v4 picks --font-<name> before --font-weight-<name>.
+    return /^[\w-]+$/.test(suffix) && theme.fontFamilies.has(suffix)
+      && (theme.version === 4 || !FONT_WEIGHT_TOKENS.includes(suffix));
+  }
   const body = suffix.slice(1, -1);
   if (/^(?:family-name|generic-name):\S/.test(body)) return true;
   if (/^[a-z-]+:/i.test(body) || /^(?:var\(|--)/.test(body) || !Number.isNaN(Number(body))) return false;
   const parts = fontStackParts(body.replace(/(?<!\\)_/g, ' ').replace(/\\_/g, '_'));
   if (!parts) return false;
-  return parts.every(p => QUOTED_FONT_NAME.test(p) || GENERIC_FONT_FAMILIES.has(p)
-    || (FONT_IDENTIFIER.test(p) && Number.isNaN(Number(p)) && !FONT_WEIGHT_TOKENS.includes(p)
-      && (theme.version === 4 || !/\s/.test(p))));
+  return parts.every(p => QUOTED_FONT_NAME.test(p) || FONT_VARIABLE.test(p) || GENERIC_FONT_FAMILIES.has(p)
+    || (FONT_IDENTIFIER.test(p) && Number.isNaN(Number(p)) && (theme.version === 4 || !/\s/.test(p))));
 }
 
 function normalizedFontStack(value: string): string[] | null {
-  return fontStackParts(value)?.map(part => FONT_VARIABLE.test(part) ? part : part
-    .replace(/^(["'])(.*)\1$/, '$2').trim().replace(/\s+/g, ' ').toLowerCase()) ?? null;
+  return fontStackParts(value)?.map(part => {
+    if (FONT_VARIABLE.test(part)) return part;
+    const quoted = part.startsWith('"') || part.startsWith("'");
+    const name = (quoted ? part.slice(1, -1) : part).trim().replace(/\s+/g, ' ').toLowerCase();
+    return quoted && GENERIC_FONT_FAMILIES.has(name) ? `"${name}"` : name;
+  }) ?? null;
 }
 
 /** Match the full CSS stack, or the primary name when the input is just one family. */

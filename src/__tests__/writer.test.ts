@@ -396,6 +396,55 @@ describe('AST Write-back Engine', () => {
       .toBe('font-[family-name:var(--local-font)]');
   });
 
+  test('fontFamily replaces important v4 family aliases without touching named weights', () => {
+    const v4 = { ...defaultTailwindTheme(), version: 4 as const };
+    const colliding = { ...v4, fontFamilies: new Map([...v4.fontFamilies, ['bold', 'Inter'], ['thin', 'Oswald']]) };
+    expect(updateClassString('font-bold! font-extrabold', 'fontFamily', 'Oswald', undefined, undefined, colliding))
+      .toBe('font-extrabold font-thin');
+    expect(updateClassString('font-bold! font-serif', 'fontFamily', 'Oswald', undefined, undefined, v4))
+      .toBe('font-bold! font-[family-name:Oswald]');
+    expect(() => updateClassString('!font-bold font-serif', 'fontFamily', 'Oswald', undefined, undefined, { ...colliding, version: 3 }))
+      .toThrow('UNSUPPORTED_OPERATION');
+  });
+
+  test('fontFamily replaces arbitrary family names that look like weight keywords', () => {
+    for (const version of [3, 4] as const) {
+      const theme = { ...defaultTailwindTheme(), version };
+      const oldFamily = version === 3 ? '!font-[bold]' : 'font-[bold]!';
+      expect(updateClassString(oldFamily + ' font-bold font-[550]', 'fontFamily', 'Oswald', undefined, undefined, theme))
+        .toBe('font-bold font-[550] font-[family-name:Oswald]');
+    }
+  });
+
+  test('fontFamily accepts variable fallbacks only after an unambiguous family', () => {
+    for (const version of [3, 4] as const) {
+      const theme = { ...defaultTailwindTheme(), version };
+      const oldFamily = version === 3 ? '!font-[Inter,var(--fallback,serif)]' : 'font-[Inter,var(--fallback,serif)]!';
+      expect(updateClassString(oldFamily + ' font-[var(--w)] font-bold', 'fontFamily', 'Oswald', undefined, undefined, theme))
+        .toBe('font-[var(--w)] font-bold font-[family-name:Oswald]');
+    }
+    const v4 = { ...defaultTailwindTheme(), version: 4 as const };
+    expect(updateClassString('font-[var(--w),Inter] font-(--w)', 'fontFamily', 'Oswald', undefined, undefined, v4))
+      .toBe('font-[var(--w),Inter] font-(--w) font-[family-name:Oswald]');
+  });
+
+  test('fontFamily keeps literal generic spellings separate from CSS generics', () => {
+    const theme = { ...defaultTailwindTheme(), version: 4 as const };
+    theme.fontFamilies.set('literal', '"ui-serif", Georgia');
+    theme.fontFamilies.set('display', 'Inter, sans-serif');
+    expect(updateClassString('font-serif', 'fontFamily', '"ui-serif"', undefined, undefined, theme))
+      .toBe('font-literal');
+    expect(updateClassString('font-literal', 'fontFamily', 'ui-serif', undefined, undefined, theme))
+      .toBe('font-serif');
+    theme.fontFamilies.delete('literal');
+    expect(updateClassString('font-serif', 'fontFamily', "'ui-serif'", undefined, undefined, theme))
+      .toBe("font-[family-name:'ui-serif']");
+    expect(updateClassString('font-serif', 'fontFamily', '"Inter"', undefined, undefined, theme))
+      .toBe('font-display');
+    expect(updateClassString('font-serif', 'fontFamily', '"O\'Neil", serif', undefined, undefined, theme))
+      .toBe('font-[family-name:"O\'Neil",serif]');
+  });
+
   test('fontFamily rewrites JSX class strings and refuses dynamic font templates', () => {
     const operation = { line: 2, column: 10, change: { type: 'class' as const, property: 'fontFamily', value: '"Open Sans", sans-serif' } };
     const source = 'export function Title() {\n  return <h1 className="font-serif font-bold">Hi</h1>;\n}\n';
