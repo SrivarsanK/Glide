@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   END_MARKER,
   START_MARKER,
@@ -9,6 +9,7 @@ import {
   fetchContributors,
   filterAndSortContributors,
   isHumanContributor,
+  main,
   parseNextLink,
   readExtraContributors,
   renderContributorsTable,
@@ -328,5 +329,117 @@ describe('update-contributors', () => {
       ['SrivarsanK', 925],
       ['flaviomartil', 4],
     ]);
+  });
+});
+
+describe('update-contributors CLI', () => {
+  const original = '# Glide\r\n' + START_MARKER + '\r\nold table\r\n' + END_MARKER + '\r\nFooter\r\n';
+  const staleContributors = [
+    { login: 'zoe', type: 'User', contributions: 1 },
+    { login: 'helper[bot]', type: 'User', contributions: 20 },
+    { login: 'amy', type: 'User', contributions: 2 },
+    { login: 'sel', type: 'User', contributions: 3 },
+    { login: 'Zoe', type: 'User', contributions: 2 },
+  ];
+  const filteredContributors = [
+    { login: 'sel', type: 'User', contributions: 3 },
+    { login: 'amy', type: 'User', contributions: 2 },
+    { login: 'Zoe', type: 'User', contributions: 2 },
+  ];
+  const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+    const repoUrl = 'https://api.github.com/repos/example/glide';
+    if (url === repoUrl + '/contributors?per_page=100') return makeResponse(staleContributors);
+    if (url === repoUrl + '/commits?per_page=30') return makeResponse([]);
+    throw new Error('Unexpected request: ' + String(url));
+  });
+  const log = vi.fn();
+  let dir: string;
+  let env: Record<string, string>;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-contrib-cli-'));
+    env = {
+      EXTRA_CONTRIBUTORS_PATH: path.join(dir, 'missing.json'),
+      GITHUB_REPOSITORY: 'example/glide',
+      README_PATH: path.join(dir, 'README.md'),
+    };
+    fs.writeFileSync(env.README_PATH, original, 'utf8');
+    fetchImpl.mockClear();
+    log.mockClear();
+    vi.stubGlobal('fetch', async () => { throw new Error('Tests must use the injected fetch.'); });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reports a pending change in dry-run without rewriting the file', async () => {
+    await main({ argv: ['--dry-run'], env, fetchImpl, log });
+
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/would update.*3 contributor/i));
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fs.readFileSync(env.README_PATH, 'utf8')).toBe(original);
+  });
+
+  it('reports when a dry-run preview is already current', async () => {
+    const upToDate = replaceContributorsSection(original, renderContributorsTable(filteredContributors));
+    fs.writeFileSync(env.README_PATH, upToDate, 'utf8');
+
+    await main({ argv: ['--dry-run'], env, fetchImpl, log });
+
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/already up to date/i));
+    expect(fs.readFileSync(env.README_PATH, 'utf8')).toBe(upToDate);
+  });
+
+  it.each([{ argv: ['--json'] }, { argv: ['--dry-run', '--json'] }])(
+    'prints only sorted and filtered JSON for $argv and leaves the file unchanged',
+    async ({ argv }) => {
+      await main({ argv, env, fetchImpl, log });
+
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(log.mock.calls[0][0])).toEqual({ contributors: filteredContributors, wouldChange: true });
+      expect(fs.readFileSync(env.README_PATH, 'utf8')).toBe(original);
+    },
+  );
+
+  it('reports wouldChange as false in JSON when the README is already current', async () => {
+    const upToDate = replaceContributorsSection(original, renderContributorsTable(filteredContributors));
+    fs.writeFileSync(env.README_PATH, upToDate, 'utf8');
+
+    await main({ argv: ['--json'], env, fetchImpl, log });
+
+    expect(log).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ contributors: filteredContributors, wouldChange: false }));
+    expect(fs.readFileSync(env.README_PATH, 'utf8')).toBe(upToDate);
+  });
+
+  it.each(['-h', '--help'])('prints usage for %s without accessing the file or GitHub', async (arg) => {
+    await main({ argv: [arg], env: { ...env, README_PATH: path.join(dir, 'missing.md') }, fetchImpl, log });
+
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/usage:.*update-contributors/si));
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(fs.readFileSync(env.README_PATH, 'utf8')).toBe(original);
+  });
+
+  it('rejects unrecognized options before fetching or writing', async () => {
+    await expect(main({ argv: ['--dryrun'], env, fetchImpl, log })).rejects.toThrow(/Unknown option.*--dryrun/);
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+    expect(fs.readFileSync(env.README_PATH, 'utf8')).toBe(original);
+  });
+
+  it('still updates the README without flags and reports when another run is current', async () => {
+    await main({ env, fetchImpl, log });
+
+    const expected = replaceContributorsSection(original, renderContributorsTable(filteredContributors));
+    expect(fs.readFileSync(env.README_PATH, 'utf8')).toBe(expected);
+    expect(log).toHaveBeenCalledExactlyOnceWith('Updated ' + env.README_PATH + ' with 3 contributor(s).');
+
+    log.mockClear();
+    await main({ env, fetchImpl, log });
+
+    expect(log).toHaveBeenCalledExactlyOnceWith('README already up to date (3 contributor(s)).');
+    expect(fs.readFileSync(env.README_PATH, 'utf8')).toBe(expected);
   });
 });
