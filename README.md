@@ -613,13 +613,19 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
         </a>
       </td>
       <td align="center" valign="top" width="140">
+        <a href="https://github.com/kapilrc">
+          <img src="https://avatars.githubusercontent.com/u/9781393?v=4&amp;s=96" width="64" height="64" alt="@kapilrc"><br>
+          <sub><b>@kapilrc</b></sub>
+        </a>
+      </td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="140">
         <a href="https://github.com/m-levi">
           <img src="https://avatars.githubusercontent.com/u/6935732?v=4&amp;s=96" width="64" height="64" alt="@m-levi"><br>
           <sub><b>@m-levi</b></sub>
         </a>
       </td>
-    </tr>
-    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/Yuren0312">
           <img src="https://avatars.githubusercontent.com/u/168316868?v=4&amp;s=96" width="64" height="64" alt="@Yuren0312"><br>
