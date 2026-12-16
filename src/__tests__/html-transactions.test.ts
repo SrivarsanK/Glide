@@ -157,3 +157,29 @@ test('HTML template mutations enforce node hashes, emit real remap hashes, and h
   }], theme);
   expect(followUp.code).toContain('<section>Changed</section>');
 });
+
+test('HTML5 named character references in HTML attributes stay accurate across edits', async () => {
+  const { readAstroAttributeAt, readAstroClassAt, setAstroClassAt } = await import('../../packages/adapters/astro/src/template.js');
+  const { transformTemplateBatch } = await import('../../packages/server/src/template-mutations.js');
+  const { defaultTailwindTheme } = await import('../../packages/core/src/tailwind-tokens.js');
+
+  const theme = defaultTailwindTheme();
+  theme.version = 4;
+
+  const decodedEntityDoc = '<div class="content-[\'&copy;\'] p-2">Hi</div>\n';
+  const padded = transformTemplateBatch('index.html', decodedEntityDoc, [{
+    line: 1, column: 1, change: { type: 'class', property: 'padding', value: 16 },
+  }], theme).code;
+  expect(padded).toBe('<div class="content-[\'©\'] p-4">Hi</div>\n');
+  expect(padded).not.toContain('&amp;copy;');
+
+  const literalRefDoc = '<div class="content-[\'&amp;copy;\'] p-2">Hi</div>\n';
+  const paddedLiteral = transformTemplateBatch('index.html', literalRefDoc, [{
+    line: 1, column: 1, change: { type: 'class', property: 'padding', value: 16 },
+  }], theme).code;
+  expect(paddedLiteral).toBe('<div class="content-[\'&amp;copy;\'] p-4">Hi</div>\n');
+  expect(readAstroClassAt(paddedLiteral, 1, 1, false)).toBe("content-['&copy;'] p-4");
+
+  expect(setAstroClassAt('<div class="a">Hi</div>', 1, 1, "content-['&copy;']", false)).toBe('<div class="content-[\'&amp;copy;\']">Hi</div>');
+  expect(readAstroAttributeAt('<a href="/search?a=1&copy=2">Go</a>', 1, 1, 'href', false)).toBe('/search?a=1&copy=2');
+});

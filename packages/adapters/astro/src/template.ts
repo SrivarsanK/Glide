@@ -5,6 +5,7 @@
  */
 import {
   REGEX_PREFIX_KEYWORDS,
+  decodeHtmlAttributeEntities,
   escapeTemplateClass,
   findAstroFrontmatterEnd,
   formattingWhitespace,
@@ -104,29 +105,6 @@ function position(code: string, offset: number): { line: number; column: number 
   return { line: before.split('\n').length, column: offset - before.lastIndexOf('\n') };
 }
 
-/** Decode HTML character references in a single pass so `&amp;quot;` becomes `&quot;`, not `"`. */
-function decodeHtmlEntities(raw: string): string {
-  if (!raw.includes('&')) return raw;
-  return raw.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g, (match, dec, hex, named) => {
-    if (dec !== undefined) {
-      const cp = Number.parseInt(dec, 10);
-      return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
-    }
-    if (hex !== undefined) {
-      const cp = Number.parseInt(hex, 16);
-      return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
-    }
-    switch (named) {
-      case 'quot': return '"';
-      case 'apos': return "'";
-      case 'lt': return '<';
-      case 'gt': return '>';
-      case 'amp': return '&';
-      default: return match;
-    }
-  });
-}
-
 function tryReadTag(code: string, start: number, anyName = false): Tag | null {
   const match = /^<([a-zA-Z][a-zA-Z0-9.-]*)(?=[\s/>])/.exec(code.slice(start, start + 128));
   if (!match) return null;
@@ -168,7 +146,7 @@ function tryReadTag(code: string, start: number, anyName = false): Tag | null {
       if (quote === '"' || quote === "'") {
         const close = code.indexOf(quote, i + 1);
         if (close < 0) return null;
-        value = decodeHtmlEntities(code.slice(i + 1, close));
+        value = decodeHtmlAttributeEntities(code.slice(i + 1, close));
         i = close + 1;
       } else if (quote === '{') {
         dynamic = true;
@@ -184,7 +162,7 @@ function tryReadTag(code: string, start: number, anyName = false): Tag | null {
         const valueStart = i;
         while (i < code.length && !/[\s>"'`=]/.test(code[i]) && !code.startsWith('/>', i)) i++;
         if (i === valueStart) return null;
-        value = decodeHtmlEntities(code.slice(valueStart, i));
+        value = decodeHtmlAttributeEntities(code.slice(valueStart, i));
       }
     } else {
       i = nameEnd;

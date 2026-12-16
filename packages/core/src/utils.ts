@@ -3,7 +3,12 @@
  */
 
 import * as crypto from 'crypto';
+import parseDOMModule from 'html-dom-parser';
 import { REGEX_PREFIX_KEYWORDS, sameAstroTag, scanRegexLiteral, skipBraceExpr, skipTemplateString } from './js-template-scan.js';
+
+type AttributeParseNode = { attribs?: Record<string, string> };
+type ParseDOMFn = (html: string) => AttributeParseNode[];
+const parseDOM = ((parseDOMModule as unknown as { default?: ParseDOMFn }).default ?? parseDOMModule) as ParseDOMFn;
 
 export function computeNodeHash(sourceCodeSlice: string): string {
   return crypto.createHash('sha1').update(sourceCodeSlice.trim()).digest('hex').substring(0, 8);
@@ -581,4 +586,11 @@ const ENTITY_AMP_RE = /&(?=(?:[A-Za-z][A-Za-z0-9]+(?![A-Za-z0-9=])|#\d+|#[xX][0-
 export function escapeTemplateClass(value: string, escapeBraces = false): string {
   const escaped = value.replace(ENTITY_AMP_RE, '&amp;').replace(/"/g, '&quot;');
   return escapeBraces ? escaped.replace(/{/g, '&#123;').replace(/}/g, '&#125;') : escaped;
+}
+
+/** Decode HTML5 named and numeric character references in an attribute value using HTML attribute-mode rules. */
+export function decodeHtmlAttributeEntities(raw: string): string {
+  if (!raw.includes('&')) return raw;
+  const nodes = parseDOM(`<a v="${raw.replace(/"/g, '&quot;')}">`);
+  return nodes[0]?.attribs?.v ?? raw;
 }
