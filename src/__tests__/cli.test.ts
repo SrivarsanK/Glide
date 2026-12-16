@@ -130,6 +130,11 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
     expect(() => resolveCliPorts(['node', 'glide'], { PORT: '99999' }, defaults)).toThrow(/between 1 and 65535/);
   });
 
+  test('standalone install ignores the executable and script argv slots', () => {
+    expect(isStandaloneSkillCommand(['init', 'glide', '5173'])).toBe(false);
+    expect(isStandaloneSkillCommand(['node', 'init', '5173'])).toBe(false);
+  });
+
   test('resolveCliPorts supports -p, --port, and --port= with precedence and validation', () => {
     const defaults = { port: 7777, targetPort: 5173 };
 

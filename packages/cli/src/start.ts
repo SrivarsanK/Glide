@@ -6,7 +6,8 @@ import { promptOrInstallSkills } from './installer.js';
 const STANDALONE_SKILL_FLAGS = ['--install-skills', '-i', 'install-skills', 'init', '--init'] as const;
 
 export function isStandaloneSkillCommand(argv: string[]): boolean {
-  return STANDALONE_SKILL_FLAGS.some(flag => argv.includes(flag));
+  const args = argv.slice(2);
+  return STANDALONE_SKILL_FLAGS.some(flag => args.includes(flag));
 }
 
 export function parseValidPort(raw: string | number, label: string): number {

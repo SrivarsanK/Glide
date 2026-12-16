@@ -227,6 +227,46 @@ describe('Glide AI Skill Installer', () => {
     },
   );
 
+  it.each(['agents', 'claude', 'all'])('accepts both --agent spellings for %s without writing in dry-run mode', async (agent) => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const preview = async (...option: string[]) => {
+        log.mockClear();
+        await expect(promptOrInstallSkills(tempDir, [
+          'node', 'glide', 'install-skills', '--dry-run', '--json', ...option,
+        ])).resolves.toBe(true);
+        expect(log).toHaveBeenCalledTimes(1);
+        return JSON.parse(log.mock.calls[0][0]);
+      };
+      expect(await preview('--agent=' + agent)).toEqual(await preview('--agent', agent));
+      expect(fs.readdirSync(tempDir)).toEqual([]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each([
+    { option: ['--agent'] },
+    { option: ['--agent='] },
+    { option: ['--agent', ''] },
+    { option: ['--agent', '--dry-run'] },
+  ])('reports the missing --agent value for $option without writing', async ({ option }) => {
+    await expect(promptOrInstallSkills(tempDir, [
+      'node', 'glide', 'install-skills', '--dry-run', ...option,
+    ])).rejects.toThrow('Missing agent name after --agent.');
+    expect(fs.readdirSync(tempDir)).toEqual([]);
+  });
+
+  it('does not treat argv[1] named init as an install request', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await expect(promptOrInstallSkills(tempDir, ['node', 'init', '5173', '--dry-run'])).resolves.toBe(false);
+      expect(fs.readdirSync(tempDir)).toEqual([]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('documents installer output and preview flags in CLI help', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
