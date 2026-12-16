@@ -595,15 +595,15 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
         </a>
       </td>
       <td align="center" valign="top" width="140">
-        <a href="https://github.com/atom2558">
-          <img src="https://avatars.githubusercontent.com/u/172835377?v=4&amp;s=96" width="64" height="64" alt="@atom2558"><br>
-          <sub><b>@atom2558</b></sub>
-        </a>
-      </td>
-      <td align="center" valign="top" width="140">
         <a href="https://github.com/luckey8031">
           <img src="https://avatars.githubusercontent.com/u/362657962?v=4&amp;s=96" width="64" height="64" alt="@luckey8031"><br>
           <sub><b>@luckey8031</b></sub>
+        </a>
+      </td>
+      <td align="center" valign="top" width="140">
+        <a href="https://github.com/atom2558">
+          <img src="https://avatars.githubusercontent.com/u/172835377?v=4&amp;s=96" width="64" height="64" alt="@atom2558"><br>
+          <sub><b>@atom2558</b></sub>
         </a>
       </td>
       <td align="center" valign="top" width="140">
