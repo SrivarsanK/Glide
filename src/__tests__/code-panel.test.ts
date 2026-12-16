@@ -251,6 +251,47 @@ describe('E6 code panel core helpers', () => {
     ]);
     expect(tplLines[2].some(t => t.type === 'keyword' && t.text === 'const')).toBe(true);
   });
+
+  test('detectCodeLanguage and createCodeHighlighter support YAML files losslessly', () => {
+    expect(detectCodeLanguage('.github/workflows/ci.yml')).toBe('yaml');
+    expect(detectCodeLanguage('PNPM-WORKSPACE.YAML')).toBe('yaml');
+
+    const highlighter = createCodeHighlighter();
+    const yaml = [
+      '---',
+      '# workflow config',
+      'name: "CI Pipeline"',
+      'enabled: true',
+      'retries: 3',
+      'empty: null',
+      'tilde: ~',
+      'color: "#fff"',
+      'url: https://example.com#section',
+      'items: [1, 2, \'three\']',
+      '- step: build',
+      '...',
+    ].join('\n');
+
+    const lines = highlighter.tokenizeLines(yaml, 'yaml');
+    expect(lines).toHaveLength(12);
+    yaml.split('\n').forEach((expected, idx) => {
+      expect(lines[idx].map(t => t.text).join('')).toBe(expected);
+    });
+
+    expect(lines[0]).toEqual([{ type: 'punctuation', text: '---' }]);
+    expect(lines[1]).toEqual([{ type: 'comment', text: '# workflow config' }]);
+    expect(lines[2].some(t => t.type === 'attr' && t.text === 'name')).toBe(true);
+    expect(lines[2].some(t => t.type === 'string' && t.text === '"CI Pipeline"')).toBe(true);
+    expect(lines[3].some(t => t.type === 'keyword' && t.text === 'true')).toBe(true);
+    expect(lines[4].some(t => t.type === 'number' && t.text === '3')).toBe(true);
+    expect(lines[5].some(t => t.type === 'keyword' && t.text === 'null')).toBe(true);
+    expect(lines[6].some(t => t.type === 'keyword' && t.text === '~')).toBe(true);
+    expect(lines[7].some(t => t.type === 'comment')).toBe(false);
+    expect(lines[8].some(t => t.type === 'comment')).toBe(false);
+    expect(lines[9].some(t => t.type === 'string' && t.text === "'three'")).toBe(true);
+    expect(lines[10].some(t => t.type === 'punctuation' && t.text === '-')).toBe(true);
+    expect(lines[11]).toEqual([{ type: 'punctuation', text: '...' }]);
+  });
 });
 
 describe('E6 server get-element-source full file and exact spans', () => {

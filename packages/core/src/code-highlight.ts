@@ -5,7 +5,7 @@
  * `packages/overlay/src/editor-html.ts` can embed it directly via `.toString()`.
  */
 
-export type CodeLanguage = 'tsx' | 'jsx' | 'ts' | 'js' | 'vue' | 'svelte' | 'astro' | 'html' | 'css' | 'json' | 'mdx' | 'text';
+export type CodeLanguage = 'tsx' | 'jsx' | 'ts' | 'js' | 'vue' | 'svelte' | 'astro' | 'html' | 'css' | 'json' | 'yaml' | 'mdx' | 'text';
 
 type CodeTokenType = 'plain' | 'comment' | 'string' | 'keyword' | 'tag' | 'attr' | 'number' | 'punctuation';
 
@@ -29,6 +29,7 @@ export function detectCodeLanguage(filePath: string): CodeLanguage {
   if (lower.endsWith('.html') || lower.endsWith('.htm') || lower.endsWith('.svg')) return 'html';
   if (lower.endsWith('.css') || lower.endsWith('.scss') || lower.endsWith('.less')) return 'css';
   if (lower.endsWith('.json') || lower.endsWith('.jsonc')) return 'json';
+  if (lower.endsWith('.yml') || lower.endsWith('.yaml')) return 'yaml';
   if (lower.endsWith('.mdx')) return 'mdx';
   return 'text';
 }
@@ -105,9 +106,10 @@ export function createCodeHighlighter() {
     const lang = language || 'tsx';
     const isCss = lang === 'css';
     const isJson = lang === 'json';
+    const isYaml = lang === 'yaml';
     const isMdx = lang === 'mdx';
     const isMarkup = isMdx || lang === 'tsx' || lang === 'jsx' || lang === 'html' || lang === 'vue' || lang === 'svelte' || lang === 'astro';
-    const hasJs = lang !== 'html' && lang !== 'css' && lang !== 'text';
+    const hasJs = lang !== 'html' && lang !== 'css' && lang !== 'text' && !isYaml;
     const rawLines = String(code || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     const result: CodeToken[][] = [];
     const mdxSpans = isMdx ? mdxSpanIndex(rawLines) : [];
@@ -129,6 +131,94 @@ export function createCodeHighlighter() {
       const tokens: CodeToken[] = [];
       let i = 0;
       const n = line.length;
+      if (isYaml) {
+        const docMarker = /^(---|\.\.\.)(?=\s|$)/.exec(line);
+        if (docMarker) {
+          pushToken(tokens, 'punctuation', docMarker[1]);
+          i = docMarker[1].length;
+        }
+        let sawColonOnLine = false;
+        while (i < n) {
+          const ch = line[i];
+          if (ch === ' ' || ch === '\t') {
+            let j = i + 1;
+            while (j < n && (line[j] === ' ' || line[j] === '\t')) j++;
+            pushToken(tokens, 'plain', line.slice(i, j));
+            i = j;
+            continue;
+          }
+          if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+            pushToken(tokens, 'comment', line.slice(i));
+            break;
+          }
+          if (ch === '"' || ch === "'") {
+            let j = i + 1;
+            while (j < n) {
+              if (ch === '"' && line[j] === '\\' && j + 1 < n) {
+                j += 2;
+                continue;
+              }
+              if (ch === "'" && line[j] === "'" && j + 1 < n && line[j + 1] === "'") {
+                j += 2;
+                continue;
+              }
+              if (line[j] === ch) {
+                j++;
+                break;
+              }
+              j++;
+            }
+            const isKey = !sawColonOnLine && /^[ \t]*:(?:\s|$)/.test(line.slice(j));
+            pushToken(tokens, isKey ? 'attr' : 'string', line.slice(i, j));
+            i = j;
+            continue;
+          }
+          if (ch === ':' && (i + 1 === n || /\s/.test(line[i + 1]))) {
+            sawColonOnLine = true;
+            pushToken(tokens, 'punctuation', ':');
+            i++;
+            continue;
+          }
+          if (ch === '-' && (i + 1 === n || /\s/.test(line[i + 1]))) {
+            pushToken(tokens, 'punctuation', '-');
+            i++;
+            continue;
+          }
+          if ('[]{},'.includes(ch)) {
+            pushToken(tokens, 'punctuation', ch);
+            i++;
+            continue;
+          }
+          if (!sawColonOnLine) {
+            const keyMatch = /^([^\s:#\[\]{},"'](?:[^:#\[\]{}]*?[^\s:#\[\]{}])?)(?=[ \t]*:(?:\s|$))/.exec(line.slice(i));
+            if (keyMatch) {
+              pushToken(tokens, 'attr', keyMatch[1]);
+              i += keyMatch[1].length;
+              continue;
+            }
+          }
+          const kwMatch = /^(true|false|null|~)(?=$|[\s,\]\}#])/.exec(line.slice(i));
+          if (kwMatch) {
+            pushToken(tokens, 'keyword', kwMatch[1]);
+            i += kwMatch[1].length;
+            continue;
+          }
+          const numMatch = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?=$|[\s,\]\}#])/.exec(line.slice(i));
+          if (numMatch) {
+            pushToken(tokens, 'number', numMatch[0]);
+            i += numMatch[0].length;
+            continue;
+          }
+          let j = i + 1;
+          while (j < n && !' \t[]{},'.includes(line[j]) && !(line[j] === ':' && (j + 1 === n || /\s/.test(line[j + 1])))) {
+            j++;
+          }
+          pushToken(tokens, 'plain', line.slice(i, j));
+          i = j;
+        }
+        result.push(tokens);
+        continue;
+      }
       const mdxRow = mdxSpans[li];
       const lineOffset = mdxRow?.offset ?? 0;
       const inMdxSpan = mdxSpanEnd > lineOffset;
