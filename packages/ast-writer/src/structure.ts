@@ -1,5 +1,5 @@
 import * as t from '@babel/types';
-import traverseModule from '@babel/traverse';
+import traverseModule, { type Binding, type NodePath, type Scope } from '@babel/traverse';
 import { drawnShape, parseTSXExpression, type DrawnShape, type ShapeAttrs } from '@srivarsank/core';
 import { checkAttributeValue, isEditableAttribute, setAttribute } from './props.js';
 
@@ -105,10 +105,11 @@ export function checkRetag(from: string, to: string, { ancestors, childTags, des
 }
 const tagOf = (node: t.Node): string | null => t.isJSXElement(node) && t.isJSXIdentifier(node.openingElement.name) ? node.openingElement.name.name : null;
 /** Whether a binding is declared inside the extracted markup itself (such as a callback parameter). */
-const isInside = (inner: any, outer: any) => !!inner?.findParent((q: any) => q === outer);
+const isInside = (inner: NodePath | null | undefined, outer: NodePath) => !!inner?.findParent(q => q === outer);
 const attributeOf = (node: t.JSXElement, name: string) => node.openingElement.attributes.find((a): a is t.JSXAttribute => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name }));
 
-const traverse = (traverseModule as any).default || traverseModule;
+type TraverseFn = typeof traverseModule.default;
+const traverse = ((traverseModule as unknown as { default?: TraverseFn }).default ?? traverseModule) as unknown as TraverseFn;
 
 function jsxAttributes(attrs: ShapeAttrs = {}): t.JSXAttribute[] {
   return Object.entries(attrs).map(([name, value]) => t.jsxAttribute(t.jsxIdentifier(name), t.stringLiteral(value)));
@@ -184,7 +185,7 @@ export function dormantElement(child: t.Node): t.JSXElement | null {
 }
 
 /** Structural edits deliberately require direct JSX children, never inferred runtime instances. */
-export function mutateStructure(ast: any, target: t.JSXElement, change: StructuralChange,
+export function mutateStructure(ast: t.File, target: t.JSXElement, change: StructuralChange,
   resolve: (source: string) => t.JSXElement,
   /** Writes a new element's starting styles in the project's format; inline styles without it. */
   applyStyles: (node: t.JSXElement, styles: Record<string, string>) => void = inlineStyles,
@@ -205,7 +206,7 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
   }
   function sameScope(first: t.JSXElement, second: t.JSXElement): boolean {
     let a: unknown, b: unknown;
-    traverse(ast, { JSXElement(p: any) { if (p.node === first) a = p.scope; if (p.node === second) b = p.scope; } });
+    traverse(ast, { JSXElement(p: NodePath<t.JSXElement>) { if (p.node === first) a = p.scope; if (p.node === second) b = p.scope; } });
     return !!a && a === b;
   }
   function coordinates(required = false) {
@@ -296,30 +297,31 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
       throw new Error('UNSUPPORTED_OPERATION: Attach the workspace object before extracting it.');
     }
     let found = false;
-    traverse(ast, { JSXElement(p: any) {
+    traverse(ast, { JSXElement(p: NodePath<t.JSXElement>) {
       if (p.node !== target) return;
       found = true;
-      if (p.parentPath?.isLogicalExpression({ operator: '&&' }) && dormantElement(p.parentPath.parentPath?.node) === target) {
+      if (p.parentPath?.isLogicalExpression({ operator: '&&' }) && p.parentPath.parentPath && dormantElement(p.parentPath.parentPath.node) === target) {
         throw new Error('UNSUPPORTED_OPERATION: Attach the workspace object before extracting it.');
       }
       if (p.scope.getProgramParent().hasBinding(name) || p.scope.hasBinding(name)) throw new Error(`INVALID_OPERATION: ${name} is already used in this file.`);
       const enclosingTypeParams = new Set<string>();
-      for (let anc = p.parentPath; anc && !anc.isProgram(); anc = anc.parentPath) {
-        const params = anc.node?.typeParameters?.params;
+      for (let anc: NodePath | null = p.parentPath; anc && !anc.isProgram(); anc = anc.parentPath) {
+        const nodeWithParams = anc.node as t.Node & { typeParameters?: t.TSTypeParameterDeclaration | t.TypeParameterDeclaration | null };
+        const params = nodeWithParams.typeParameters?.params;
         if (Array.isArray(params)) {
           for (const param of params) {
-            if (param?.name && typeof param.name === 'string') enclosingTypeParams.add(param.name);
+            if ('name' in param && typeof param.name === 'string') enclosingTypeParams.add(param.name);
           }
         }
       }
-      const enclosingNonArrowFn = (pathLike: any) => {
+      const enclosingNonArrowFn = (pathLike: NodePath) => {
         let owner = pathLike.getFunctionParent();
         while (owner && owner.isArrowFunctionExpression()) owner = owner.getFunctionParent();
         return owner;
       };
       const targetEnclosingFn = enclosingNonArrowFn(p);
       // The markup moves to module level, so it may only use names defined there or globally.
-      p.traverse({ 'Identifier|JSXIdentifier'(inner: any) {
+      const checkExtractedIdentifier = (inner: NodePath<t.Identifier | t.JSXIdentifier>) => {
         const id = inner.node.name;
         const isMemberObject = inner.isJSXIdentifier() && inner.parentPath.isJSXMemberExpression() && inner.key === 'object';
         const isElementTag = inner.isJSXIdentifier() && (inner.parentPath.isJSXOpeningElement() || inner.parentPath.isJSXClosingElement());
@@ -338,34 +340,42 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
         if (binding && binding.scope.block !== p.scope.getProgramParent().block && !isInside(binding.path, p)) {
           throw new Error(`UNSUPPORTED_OPERATION: The markup uses \`${id}\` from the component around it. Pass it as a prop in source, then extract.`);
         }
-      }, ThisExpression(inner: any) {
-        // An arrow function shares the `this` around it; any other function has its own.
-        const owner = enclosingNonArrowFn(inner);
-        if (!owner || !isInside(owner, p)) throw new Error('UNSUPPORTED_OPERATION: The markup uses `this` from the component around it. Pass the values as props in source, then extract.');
-      }, Super(inner: any) {
-        const owner = enclosingNonArrowFn(inner);
-        if (!owner || !isInside(owner, p)) throw new Error('UNSUPPORTED_OPERATION: The markup uses `super` from the component around it. Pass the values as props in source, then extract.');
-      }, TSTypeReference(inner: any) {
-        if (!enclosingTypeParams.size) return;
-        let root: any = inner.node.typeName;
-        while (t.isTSQualifiedName(root)) root = root.left;
-        if (!t.isIdentifier(root) || !enclosingTypeParams.has(root.name)) return;
-        // Allow shadowing by a generic type parameter declared inside the extracted markup itself.
-        for (let anc = inner.parentPath; anc && anc !== p; anc = anc.parentPath) {
-          const params = anc.node?.typeParameters?.params;
-          if (Array.isArray(params) && params.some((param: any) => param?.name === root.name)) return;
-        }
-        throw new Error(`UNSUPPORTED_OPERATION: The markup uses type parameter \`${root.name}\` from the component around it. Pass concrete types in source, then extract.`);
-      } });
+      };
+      p.traverse({
+        Identifier: checkExtractedIdentifier,
+        JSXIdentifier: checkExtractedIdentifier,
+        ThisExpression(inner: NodePath<t.ThisExpression>) {
+          // An arrow function shares the `this` around it; any other function has its own.
+          const owner = enclosingNonArrowFn(inner);
+          if (!owner || !isInside(owner, p)) throw new Error('UNSUPPORTED_OPERATION: The markup uses `this` from the component around it. Pass the values as props in source, then extract.');
+        },
+        Super(inner: NodePath<t.Super>) {
+          const owner = enclosingNonArrowFn(inner);
+          if (!owner || !isInside(owner, p)) throw new Error('UNSUPPORTED_OPERATION: The markup uses `super` from the component around it. Pass the values as props in source, then extract.');
+        },
+        TSTypeReference(inner: NodePath<t.TSTypeReference>) {
+          if (!enclosingTypeParams.size) return;
+          let root: t.TSEntityName = inner.node.typeName;
+          while (t.isTSQualifiedName(root)) root = root.left;
+          if (!t.isIdentifier(root) || !enclosingTypeParams.has(root.name)) return;
+          // Allow shadowing by a generic type parameter declared inside the extracted markup itself.
+          for (let anc: NodePath | null = inner.parentPath; anc && anc !== p; anc = anc.parentPath) {
+            const nodeWithParams = anc.node as t.Node & { typeParameters?: t.TSTypeParameterDeclaration | t.TypeParameterDeclaration | null };
+            const params = nodeWithParams.typeParameters?.params;
+            if (Array.isArray(params) && params.some(param => 'name' in param && param.name === root.name)) return;
+          }
+          throw new Error(`UNSUPPORTED_OPERATION: The markup uses type parameter \`${root.name}\` from the component around it. Pass concrete types in source, then extract.`);
+        },
+      });
       // Writes count too (`ref={node => { input = node; }}`): reads alone miss assignment targets.
-      for (let scope = p.scope; scope && scope !== p.scope.getProgramParent(); scope = scope.parent) {
-        for (const [id, binding] of Object.entries(scope.bindings) as [string, any][]) {
-          if (binding.constantViolations.some((write: any) => isInside(write, p))) {
+      for (let scope: Scope | undefined = p.scope; scope && scope !== p.scope.getProgramParent(); scope = scope.parent) {
+        for (const [id, binding] of Object.entries(scope.bindings as Record<string, Binding>)) {
+          if (binding.constantViolations.some((write: NodePath) => isInside(write, p))) {
             throw new Error(`UNSUPPORTED_OPERATION: The markup changes \`${id}\` from the component around it. Move that logic into the markup's own component in source.`);
           }
         }
       }
-      const statement = p.findParent((q: any) => q.parentPath?.isProgram());
+      const statement = p.findParent(q => Boolean(q.parentPath?.isProgram()));
       if (!statement) throw new Error('UNSUPPORTED_OPERATION: This markup is not inside a module-level component.');
       statement.insertBefore(t.functionDeclaration(t.identifier(name), [], t.blockStatement([t.returnStatement(target)])));
       p.replaceWith(t.jsxElement(t.jsxOpeningElement(t.jsxIdentifier(name), [], true), null, [], true));
@@ -396,7 +406,7 @@ export function mutateStructure(ast: any, target: t.JSXElement, change: Structur
     }
     if (from === to) return;
     const ancestors: string[] = [];
-    traverse(ast, { JSXElement(p: any) { if (p.node === target) p.findParent((q: any) => { const tag = tagOf(q.node); if (tag) ancestors.push(tag); return false; }); } });
+    traverse(ast, { JSXElement(p: NodePath<t.JSXElement>) { if (p.node === target) p.findParent(q => { const tag = tagOf(q.node); if (tag) ancestors.push(tag); return false; }); } });
     const descendants: t.JSXElement[] = [];
     t.traverseFast(target, item => { if (item !== target && t.isJSXElement(item)) descendants.push(item); });
     // Fragments are transparent: their children render as this element's children.

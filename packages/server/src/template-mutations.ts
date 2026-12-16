@@ -249,7 +249,7 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
       if (classes !== current) code = writer.setClass(code, line, column, classes);
     };
     const values = change.value && typeof change.value === 'object' && !Array.isArray(change.value) ? change.value : null;
-    if ((change as any).variant) throw new Error('UNSUPPORTED_OPERATION: Variant edits need a JSX cva className.');
+    if (change.variant) throw new Error('UNSUPPORTED_OPERATION: Variant edits need a JSX cva className.');
     switch (change.type) {
       case 'class':
         if (!change.property) throw new Error('INVALID_OPERATION: Class edits need a property.');
@@ -277,10 +277,10 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
         break;
       case 'retag': {
         // The JSX rules (structure.ts): check the tag, set the attributes, then check validity and rename.
-        const from = writer.readTag(code, line, column).name, to = String((change as any).tagName ?? '');
+        const from = writer.readTag(code, line, column).name, to = String(change.tagName ?? '');
         if (!/^[a-z]/.test(from)) throw new Error('UNSUPPORTED_OPERATION: Only HTML elements can change their tag; a component decides what it renders.');
         if (!RETAG_TARGETS.has(to)) throw new Error(`UNSUPPORTED_OPERATION: <${to}> is not a tag the editor can switch to.`);
-        const attributes = (change as any).attributes && typeof (change as any).attributes === 'object' ? (change as any).attributes : {};
+        const attributes = change.attributes && typeof change.attributes === 'object' ? change.attributes : {};
         const entries = Object.entries(attributes);
         const orderedAttrs = [
           ...entries.filter(([name, value]) => !(name.toLowerCase() === 'target' && value === '_blank')),

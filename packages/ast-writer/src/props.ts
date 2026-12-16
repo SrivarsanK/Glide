@@ -1,43 +1,45 @@
-import traverseModule from '@babel/traverse';
+import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import { clampShapeCount, clampShapeInner, parseTSX, polygonPoints } from '@srivarsank/core';
 
-const traverse = (traverseModule as any).default || traverseModule;
+type TraverseFn = typeof traverseModule.default;
+const traverse = ((traverseModule as unknown as { default?: TraverseFn }).default ?? traverseModule) as unknown as TraverseFn;
 type Scalar = string | number | boolean;
 interface Prop { name: string; kind: string; value?: Scalar; choices?: Scalar[]; reason?: string }
 
-function literal(value: any): Scalar | undefined {
-  if (value === null) return true; // JSX shorthand boolean
+function literal(value: t.Node | null | undefined): Scalar | undefined {
+  if (value === null || value === undefined) return true; // JSX shorthand boolean
   if (t.isJSXExpressionContainer(value)) return literal(value.expression);
   if (t.isStringLiteral(value) || t.isNumericLiteral(value) || t.isBooleanLiteral(value)) return value.value;
   if (t.isUnaryExpression(value, { operator: '-' }) && t.isNumericLiteral(value.argument)) return -value.argument.value;
   return undefined;
 }
 
-function describe(ast: any, node: t.JSXElement) {
+function describe(ast: t.File, node: t.JSXElement) {
   const name = node.openingElement.name;
   const component = t.isJSXIdentifier(name) && /^[A-Z]/.test(name.name);
   const scope = component ? 'call-site' : 'source-element';
   const schema = new Map<string, Prop>();
   // Only resolve local function declarations and simple parameter annotations.
   // Imported, generic, inherited and computed schemas remain explicitly unknown.
-  traverse(ast, { JSXElement(p: any) {
+  traverse(ast, { JSXElement(p: NodePath<t.JSXElement>) {
     if (p.node !== node || !component || !t.isJSXIdentifier(name)) return;
     const binding = p.scope.getBinding(name.name)?.path.node;
     const fn = t.isVariableDeclarator(binding) ? binding.init : binding;
     if (!t.isFunctionDeclaration(fn) && !t.isArrowFunctionExpression(fn) && !t.isFunctionExpression(fn)) return;
     const parameter = fn.params[0];
-    let annotation: any = parameter && 'typeAnnotation' in parameter ? parameter.typeAnnotation : undefined;
-    if (t.isTSTypeAnnotation(annotation)) annotation = annotation.typeAnnotation;
+    let annotation: t.TSType | t.TSInterfaceBody | undefined = parameter && 'typeAnnotation' in parameter && t.isTSTypeAnnotation(parameter.typeAnnotation)
+      ? parameter.typeAnnotation.typeAnnotation
+      : undefined;
     if (t.isTSTypeReference(annotation) && t.isIdentifier(annotation.typeName)) {
-      const matches: any[] = [];
+      const matches: Array<t.TSTypeAliasDeclaration | t.TSInterfaceDeclaration> = [];
       const typeName = annotation.typeName.name;
       t.traverseFast(ast, item => {
         if ((t.isTSTypeAliasDeclaration(item) || t.isTSInterfaceDeclaration(item)) && item.id.name === typeName) matches.push(item);
       });
       if (matches.length !== 1) return;
       const declaration = matches[0];
-      if (declaration.typeParameters || declaration.extends?.length) return;
+      if (declaration.typeParameters || (t.isTSInterfaceDeclaration(declaration) && declaration.extends?.length)) return;
       annotation = t.isTSTypeAliasDeclaration(declaration) ? declaration.typeAnnotation : declaration.body;
     }
     const members = t.isTSTypeLiteral(annotation) ? annotation.members : t.isTSInterfaceBody(annotation) ? annotation.body : [];
@@ -119,7 +121,7 @@ export function checkAttributeValue(name: string, value: unknown): string | true
 }
 
 /** Add, change (`string` or `true`) or remove (`null`) an attribute on a plain HTML element. */
-export function setAttribute(ast: any, node: t.JSXElement, name: string | undefined, value: unknown) {
+export function setAttribute(ast: t.File, node: t.JSXElement, name: string | undefined, value: unknown) {
   const opening = node.openingElement;
   if (!name || !isEditableAttribute(name)) throw new Error(`UNSUPPORTED_OPERATION: ${name} is not an attribute the editor can set. Edit it in source.`);
   if (!t.isJSXIdentifier(opening.name) || !/^[a-z]/.test(opening.name.name)) {
@@ -177,7 +179,7 @@ export function setAttribute(ast: any, node: t.JSXElement, name: string | undefi
   }
 }
 
-export function mutateProp(ast: any, node: t.JSXElement, property: string | undefined, value: unknown, scope?: string) {
+export function mutateProp(ast: t.File, node: t.JSXElement, property: string | undefined, value: unknown, scope?: string) {
   const info = describe(ast, node);
   if (scope !== info.scope) throw new Error('INVALID_SCOPE: Confirm the authored call site or source element scope.');
   // HTML attributes go through the same checks whichever control edits them.

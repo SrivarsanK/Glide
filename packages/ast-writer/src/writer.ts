@@ -1,4 +1,4 @@
-import traverseModule from '@babel/traverse';
+import traverseModule, { type NodePath } from '@babel/traverse';
 import _generate from '@babel/generator';
 import * as t from '@babel/types';
 import * as crypto from 'crypto';
@@ -17,8 +17,10 @@ const tsxParser = {
   },
 };
 
-const traverse = (traverseModule as any).default || traverseModule;
-const generate = (_generate as any).default || _generate;
+type TraverseFn = typeof traverseModule.default;
+type GenerateFn = typeof _generate.default;
+const traverse = ((traverseModule as unknown as { default?: TraverseFn }).default ?? traverseModule) as unknown as TraverseFn;
+const generate = ((_generate as unknown as { default?: GenerateFn }).default ?? _generate) as unknown as GenerateFn;
 
 function detectIndent(source: string): { tabWidth: number; useTabs: boolean } {
   let tabLines = 0;
@@ -41,12 +43,12 @@ function detectIndent(source: string): { tabWidth: number; useTabs: boolean } {
 
 function printEditedResult(
   source: string,
-  ast: any,
-  options: { untouchedAst?: any; jsx?: boolean } = {},
-): { code: string; ast: any | null } {
+  ast: t.File,
+  options: { untouchedAst?: t.File; jsx?: boolean } = {},
+): { code: string; ast: t.File | null } {
   // Recast prints every changed string with one quote style. Keep single quotes when every changed string had them.
   const quotes = new Set<string>();
-  traverse(ast, { StringLiteral(p: { node: t.StringLiteral }) {
+  traverse(ast, { StringLiteral(p: NodePath<t.StringLiteral>) {
     const raw = p.node.extra?.raw;
     if (typeof raw === 'string' && p.node.extra?.rawValue !== p.node.value) quotes.add(raw[0]);
   } });
@@ -64,12 +66,12 @@ function printEditedResult(
     node => recastPrint(node, printOpts).code,
     options.untouchedAst,
   );
-  if (spliced !== null) return spliced;
+  if (spliced !== null) return spliced as { code: string; ast: t.File | null };
   return { code: recastPrint(ast, printOpts).code, ast: null };
 }
 
 /** Print an edited file. Edits are spliced into the source where possible, so nothing else changes. */
-export function printEdited(source: string, ast: any, options: { untouchedAst?: any; jsx?: boolean } = {}): string {
+export function printEdited(source: string, ast: t.File, options: { untouchedAst?: t.File; jsx?: boolean } = {}): string {
   return printEditedResult(source, ast, options).code;
 }
 
@@ -81,13 +83,13 @@ export function findJSXElementAt(
   sourceCode: string,
   line: number,
   column: number
-): any {
+): t.JSXOpeningElement | null {
   const ast = parseTSX(sourceCode);
 
-  let targetNode: any = null;
+  let targetNode: t.JSXOpeningElement | null = null;
 
   traverse(ast, {
-    JSXOpeningElement(path: any) {
+    JSXOpeningElement(path: NodePath<t.JSXOpeningElement>) {
       const loc = path.node.loc;
       if (loc && loc.start.line === line && loc.start.column === column - 1) {
         targetNode = path.node;
@@ -105,7 +107,7 @@ export function jsxElementRange(
   line: number,
   column: number,
 ): { name: string; start: number; end: number; startLine: number; startColumn: number; endLine: number; endColumn: number } | null {
-  let ast: any;
+  let ast: t.File;
   try {
     ast = parseTSX(sourceCode);
   } catch {
@@ -113,7 +115,7 @@ export function jsxElementRange(
   }
   let found: { name: string; start: number; end: number; startLine: number; startColumn: number; endLine: number; endColumn: number } | null = null;
   traverse(ast, {
-    JSXElement(path: any) {
+    JSXElement(path: NodePath<t.JSXElement>) {
       const opening = path.node.openingElement;
       const loc = opening?.loc;
       if (!loc || loc.start.line !== line || loc.start.column !== column - 1) return;
@@ -1151,9 +1153,9 @@ function releaseTransition(node: t.JSXElement, change: { type: string; property?
   if (literal?.value.includes('[view-transition-name:')) mutateClass(node, 'viewTransitionName', '', undefined, undefined, theme);
 }
 
-function jsxNodes(ast: any): t.JSXElement[] {
+function jsxNodes(ast: t.File): t.JSXElement[] {
   const nodes: t.JSXElement[] = [];
-  traverse(ast, { JSXElement(p: { node: t.JSXElement }) { nodes.push(p.node); } });
+  traverse(ast, { JSXElement(p: NodePath<t.JSXElement>) { nodes.push(p.node); } });
   return nodes;
 }
 
@@ -1164,11 +1166,11 @@ export function transformJSXBatch(source: string, operations: JSXMutation[], opt
 
 function runJSXBatch(source: string, operations: JSXMutation[], options: { theme?: TailwindTheme; staticClassOnly?: boolean } = {}) {
   const theme = options.theme ?? DEFAULT_THEME;
-  const ast = recastParse(source, { parser: tsxParser });
+  const ast = recastParse(source, { parser: tsxParser }) as t.File;
   const nodes = jsxNodes(ast);
   // Scopes let class edits resolve `...props` and cva definitions.
   const scopes = new Map<t.JSXElement, BindingScope>();
-  traverse(ast, { JSXElement(p: { node: t.JSXElement; scope: BindingScope }) { scopes.set(p.node, p.scope); } });
+  traverse(ast, { JSXElement(p: NodePath<t.JSXElement>) { scopes.set(p.node, p.scope); } });
   // Recast expands leading tabs and normalizes line endings before parsing.
   // Resolve public coordinates and hashes against Babel's untouched input,
   // then pair the structure-identical trees by traversal order.
@@ -1351,16 +1353,16 @@ function mutateStyle(node: t.JSXElement, styles: Record<string, string>, scope?:
 
   // An empty value unsets the property, as showing an element unsets `display: none`.
   const unset = new Set(Object.keys(styles).filter(key => styles[key] === ''));
-  const keyOf = (p: any) => t.isIdentifier(p.key) ? p.key.name : p.key.value;
+  const keyOf = (p: t.ObjectProperty) => t.isIdentifier(p.key) ? p.key.name : t.isStringLiteral(p.key) ? p.key.value : '';
   const newProperties = Object.entries(styles).filter(([key]) => !unset.has(key)).map(([key, val]) => {
     return t.objectProperty(t.isValidIdentifier(key) ? t.identifier(key) : t.stringLiteral(key), t.stringLiteral(val));
   });
 
   if (styleAttr) {
     if (styleAttr.value && styleAttr.value.type === 'JSXExpressionContainer' && styleAttr.value.expression.type === 'ObjectExpression') {
-      const existingProperties = styleAttr.value.expression.properties as any[];
+      const existingProperties = styleAttr.value.expression.properties.filter((p): p is t.ObjectProperty => t.isObjectProperty(p));
       const display = existingProperties.find(p => keyOf(p) === 'display');
-      if (styles.display === 'none' && display && display.value.value !== 'none') {
+      if (styles.display === 'none' && display && t.isStringLiteral(display.value) && display.value.value !== 'none') {
         throw new Error('UNSUPPORTED_OPERATION: This element sets its own display, which inline hiding would lose. Use Tailwind format, or hide it in source.');
       }
       const mergedProperties = existingProperties.filter(p => !unset.has(keyOf(p)));
@@ -1369,9 +1371,8 @@ function mutateStyle(node: t.JSXElement, styles: Record<string, string>, scope?:
         return;
       }
       newProperties.forEach(newProp => {
-        const keyName = t.isIdentifier(newProp.key) ? newProp.key.name : (newProp.key as t.StringLiteral).value;
-        const idx = mergedProperties.findIndex(p => p.type === 'ObjectProperty' &&
-          (t.isIdentifier(p.key) ? p.key.name : p.key.value) === keyName);
+        const keyName = keyOf(newProp);
+        const idx = mergedProperties.findIndex(p => keyOf(p) === keyName);
         if (idx !== -1) {
           mergedProperties[idx].value = newProp.value;
         } else {
@@ -1466,15 +1467,15 @@ export function inspectJSXAnimation(
   const ast = parseTSX(sourceCode);
 
   let importsGsap = false;
-  let targetPath: any = null;
+  let targetPath: NodePath<t.JSXElement> | null = null;
   traverse(ast, {
-    ImportDeclaration(p: any) {
+    ImportDeclaration(p: NodePath<t.ImportDeclaration>) {
       const src = p.node.source?.value;
       if (typeof src === 'string' && (src === 'gsap' || src.startsWith('gsap/') || src === '@gsap/react')) {
         importsGsap = true;
       }
     },
-    JSXElement(p: any) {
+    JSXElement(p: NodePath<t.JSXElement>) {
       const loc = p.node.openingElement?.loc;
       if (loc && loc.start.line === line && loc.start.column === column - 1) {
         targetPath = p;
@@ -1482,11 +1483,12 @@ export function inspectJSXAnimation(
     },
   });
 
-  if (!targetPath) {
+  const matched = targetPath as NodePath<t.JSXElement> | null;
+  if (!matched) {
     throw new Error(`NODE_NOT_FOUND: No JSX element exists at ${line}:${column}.`);
   }
 
-  const opening: t.JSXOpeningElement = targetPath.node.openingElement;
+  const opening: t.JSXOpeningElement = matched.node.openingElement;
   const tag = jsxTagParts(opening.name);
   let jsAnimation: JsAnimationDetection | null = null;
 
@@ -1553,7 +1555,7 @@ export function inspectJSXAnimation(
         className = expr.value;
       } else if (t.isExpression(expr)) {
         try {
-          const { pieces } = readClassExpression(expr, targetPath.scope);
+          const { pieces } = readClassExpression(expr, matched.scope);
           className = pieces
             .filter(piece => !piece.condition)
             .flatMap(piece => piece.tokens.filter(tok => !tok.partial).map(tok => tok.name))

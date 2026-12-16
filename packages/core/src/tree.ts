@@ -3,14 +3,27 @@
  * Handles local component definition resolution for unified nesting.
  */
 
-import _traverse from '@babel/traverse';
+import _traverse, { type NodePath } from '@babel/traverse';
+import * as t from '@babel/types';
 import { parseTSX } from './tsx-parser.js';
 import { computeNodeHash, findAstroFrontmatterEnd, stampHTMLTemplate } from './utils.js';
 import parseDOMModule from 'html-dom-parser';
 import { parse as parseVueSFC } from '@vue/compiler-sfc';
 
-const traverse = (_traverse as any).default || _traverse;
-const parseDOM = (parseDOMModule as any).default || parseDOMModule;
+interface TreeDomNode {
+  type?: string;
+  name?: string;
+  data?: string;
+  attribs?: Record<string, string>;
+  startIndex?: number | null;
+  endIndex?: number | null;
+  children?: TreeDomNode[];
+}
+type ParseDOMFn = (html: string, options?: { withStartIndices?: boolean }) => TreeDomNode[];
+type TraverseFn = typeof _traverse.default;
+
+const traverse = ((_traverse as unknown as { default?: TraverseFn }).default ?? _traverse) as unknown as TraverseFn;
+const parseDOM = ((parseDOMModule as unknown as { default?: ParseDOMFn }).default ?? parseDOMModule) as ParseDOMFn;
 
 export function buildComponentTree(code: string, filepath?: string): import('./types.js').ComponentTreeNode[] {
   const isHTML = filepath?.endsWith('.html');
@@ -38,10 +51,10 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
 
     const dom = parseDOM(templateContent);
 
-    function convertNodes(nodes: any[]): import('./types.js').ComponentTreeNode[] {
+    function convertNodes(nodes: TreeDomNode[]): import('./types.js').ComponentTreeNode[] {
       const result: import('./types.js').ComponentTreeNode[] = [];
       for (const node of nodes) {
-        if (node.type === 'tag') {
+        if (node.type === 'tag' && node.name) {
           // Skip script and style tags inside the template (if any)
           if (['script', 'style', 'template'].includes(node.name.toLowerCase())) {
             if (node.children) {
@@ -106,38 +119,40 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
     return convertNodes(dom);
   }
 
-  let ast: any;
+  let ast: t.File;
   try {
     ast = parseTSX(code);
   } catch (e) {
-    console.warn(`[Glide] AST parse warning for ${filepath || 'file'}:`, (e as any).message);
+    console.warn(`[Glide] AST parse warning for ${filepath || 'file'}:`, e instanceof Error ? e.message : String(e));
     return [];
   }
   const roots: import('./types.js').ComponentTreeNode[] = [];
-  const nodeMap = new Map<any, import('./types.js').ComponentTreeNode>();
+  const nodeMap = new Map<t.JSXElement | t.JSXFragment, import('./types.js').ComponentTreeNode>();
 
   traverse(ast, {
-    JSXElement(path: any) {
+    JSXElement(path: NodePath<t.JSXElement>) {
       processNode(path);
     },
-    JSXFragment(path: any) {
+    JSXFragment(path: NodePath<t.JSXFragment>) {
       processNode(path);
     }
   });
 
-  function processNode(path: any) {
-    const isFragment = path.node.type === 'JSXFragment';
+  function processNode(path: NodePath<t.JSXElement | t.JSXFragment>) {
+    const node = path.node;
+    const isFragment = t.isJSXFragment(node);
     let id = '';
     if (!isFragment) {
-      id = path.node.openingElement.attributes.find((attr: any) =>
-        attr.type === 'JSXAttribute' && attr.name.name === 'data-gl-source'
-      )?.value?.value;
+      const glAttr = node.openingElement.attributes.find((attr): attr is t.JSXAttribute =>
+        t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name, { name: 'data-gl-source' })
+      );
+      if (t.isStringLiteral(glAttr?.value)) id = glAttr.value.value;
     }
     if (!id) {
-      const loc = path.node.loc;
+      const loc = node.loc;
       if (loc) {
-        const start = path.node.start;
-        const end = path.node.end;
+        const start = node.start;
+        const end = node.end;
         let hash = 'nohash';
         if (start != null && end != null) {
           const slice = code.slice(start, end);
@@ -151,17 +166,17 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
 
     let name = isFragment ? 'Fragment' : 'div';
     if (!isFragment) {
-      const nameNode = path.node.openingElement.name;
-      if (nameNode.type === 'JSXIdentifier') {
+      const nameNode = node.openingElement.name;
+      if (t.isJSXIdentifier(nameNode)) {
         name = nameNode.name;
-      } else if (nameNode.type === 'JSXMemberExpression') {
-        let part = nameNode;
+      } else if (t.isJSXMemberExpression(nameNode)) {
+        let part: t.JSXIdentifier | t.JSXMemberExpression = nameNode;
         const nameParts: string[] = [];
         while (part) {
-          if (part.type === 'JSXMemberExpression') {
+          if (t.isJSXMemberExpression(part)) {
             nameParts.unshift(part.property.name);
             part = part.object;
-          } else if (part.type === 'JSXIdentifier') {
+          } else {
             nameParts.unshift(part.name);
             break;
           }
@@ -172,9 +187,9 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
 
     let className = '';
     if (!isFragment) {
-      path.node.openingElement.attributes.forEach((attr: any) => {
-        if (attr.type === 'JSXAttribute' && attr.name.name === 'className') {
-          if (attr.value && attr.value.type === 'StringLiteral') {
+      node.openingElement.attributes.forEach(attr => {
+        if (t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name, { name: 'className' })) {
+          if (t.isStringLiteral(attr.value)) {
             className = attr.value.value;
           }
         }
@@ -182,18 +197,18 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
     }
 
     let text = '';
-    if (path.node.children) {
+    if (node.children) {
       const parts: string[] = [];
-      path.node.children.forEach((child: any) => {
-        if (child.type === 'JSXText') {
+      node.children.forEach(child => {
+        if (t.isJSXText(child)) {
           const val = child.value.trim();
           if (val) parts.push(val);
-        } else if (child.type === 'JSXExpressionContainer') {
-          if (child.expression && child.expression.type === 'StringLiteral') {
+        } else if (t.isJSXExpressionContainer(child)) {
+          if (t.isStringLiteral(child.expression)) {
             const val = child.expression.value.trim();
             if (val) parts.push(val);
-          } else if (child.expression && child.expression.type === 'TemplateLiteral' && child.expression.quasis) {
-            const val = child.expression.quasis.map((q: any) => q.value.raw).join('').trim();
+          } else if (t.isTemplateLiteral(child.expression) && child.expression.quasis) {
+            const val = child.expression.quasis.map(q => q.value.raw).join('').trim();
             if (val) parts.push(val);
           }
         }
@@ -205,11 +220,11 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
     let src = '';
     let imageLabel = '';
     if (!isFragment && name.toLowerCase() === 'img') {
-      path.node.openingElement.attributes.forEach((attr: any) => {
-        if (attr.type === 'JSXAttribute') {
-          if (attr.name?.name === 'alt' && attr.value?.type === 'StringLiteral') {
+      node.openingElement.attributes.forEach(attr => {
+        if (t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name)) {
+          if (attr.name.name === 'alt' && t.isStringLiteral(attr.value)) {
             alt = attr.value.value;
-          } else if (attr.name?.name === 'src' && attr.value?.type === 'StringLiteral') {
+          } else if (attr.name.name === 'src' && t.isStringLiteral(attr.value)) {
             src = attr.value.value;
           }
         }
@@ -233,12 +248,12 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
       ...(imageLabel ? { imageLabel } : {})
     };
 
-    nodeMap.set(path.node, treeNode);
+    nodeMap.set(node, treeNode);
 
-    let parentPath = path.parentPath;
-    let jsxParent: any = null;
+    let parentPath: NodePath | null = path.parentPath;
+    let jsxParent: t.JSXElement | t.JSXFragment | null = null;
     while (parentPath) {
-      if (parentPath.isJSXElement() || parentPath.isJSXFragment()) {
+      if (t.isJSXElement(parentPath.node) || t.isJSXFragment(parentPath.node)) {
         jsxParent = parentPath.node;
         break;
       }

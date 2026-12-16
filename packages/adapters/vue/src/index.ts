@@ -3,27 +3,61 @@ import { formattingWhitespace, mergeInlineStyle } from '@srivarsank/core';
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 
+interface VueLoc {
+  start: { line: number; column: number; offset: number };
+  end: { line: number; column: number; offset: number };
+  source: string;
+}
+
+interface VuePropNode {
+  type: number;
+  name: string;
+  arg?: { isStatic?: boolean; content?: string };
+  value?: { content: string };
+  loc: VueLoc;
+}
+
+interface VueChildNode {
+  type: number;
+  content?: string;
+  tag?: string;
+  tagType?: number;
+  isSelfClosing?: boolean;
+  props?: VuePropNode[];
+  children?: VueChildNode[];
+  loc: VueLoc;
+}
+
+interface VueElementNode extends VueChildNode {
+  type: 1;
+  tag: string;
+  tagType: number;
+  props: VuePropNode[];
+  children: VueChildNode[];
+}
+
 function matchClosingTag(source: string, tag: string): RegExpExecArray | null {
   const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`</(${escaped})(\\s*)>$`, 'i').exec(source);
 }
 
 // compiler-sfc 3.5 template AST locations refer to the complete authored SFC.
-function target(code: string, id: string): any {
+function target(code: string, id: string): VueElementNode | null {
   const parsed = parse(code);
   if (parsed.errors.length || !parsed.descriptor.template?.ast) throw new Error('UNSUPPORTED_OPERATION: A valid HTML Vue template is required.');
   if (parsed.descriptor.template.lang && parsed.descriptor.template.lang !== 'html') throw new Error('UNSUPPORTED_OPERATION: Template preprocessors are not supported.');
   const coordinates = id.match(/^.*?:(\d+):(\d+)(?::[a-fA-F0-9]+)?$/);
-  const matches: any[] = [];
-  function walk(node: any) {
+  const matches: VueElementNode[] = [];
+  function walk(node: VueChildNode) {
     if (node.type === 1) {
-      const stamped = node.props.some((p: any) => p.type === 6 && p.name === 'data-gl-source' && p.value?.content === id);
-      const located = coordinates && node.loc.start.line === Number(coordinates[1]) && node.loc.start.column === Number(coordinates[2]);
-      if (stamped || located) matches.push(node);
+      const el = node as VueElementNode;
+      const stamped = el.props.some(p => p.type === 6 && p.name === 'data-gl-source' && p.value?.content === id);
+      const located = coordinates && el.loc.start.line === Number(coordinates[1]) && el.loc.start.column === Number(coordinates[2]);
+      if (stamped || located) matches.push(el);
     }
     for (const child of node.children || []) walk(child);
   }
-  walk(parsed.descriptor.template.ast);
+  walk(parsed.descriptor.template.ast as unknown as VueChildNode);
   if (matches.length > 1) throw new Error('INVALID_TARGET: Select exactly one authored Vue template node.');
   if (matches.length === 0) return null;
   return matches[0];
@@ -40,11 +74,11 @@ function replace(code: string, start: number, end: number, text: string) {
   return result;
 }
 /** The static attribute `name`, or null; throws when a binding may set it or it is duplicated. */
-function staticAttribute(node: any, name: string): any {
-  if (node.props.some((p: any) => p.type === 7 && p.name === 'bind'
-    && (!p.arg || !p.arg.isStatic || p.arg.content.toLowerCase() === name.toLowerCase()))) throw new Error('UNSUPPORTED_OPERATION: Preserve the dynamic Vue binding in source.');
+function staticAttribute(node: VueElementNode, name: string): VuePropNode | null {
+  if (node.props.some(p => p.type === 7 && p.name === 'bind'
+    && (!p.arg || !p.arg.isStatic || p.arg.content?.toLowerCase() === name.toLowerCase()))) throw new Error('UNSUPPORTED_OPERATION: Preserve the dynamic Vue binding in source.');
   // HTML attribute names ignore case, and the parser keeps them as written.
-  const attrs = node.props.filter((p: any) => p.type === 6 && p.name.toLowerCase() === name.toLowerCase());
+  const attrs = node.props.filter(p => p.type === 6 && p.name.toLowerCase() === name.toLowerCase());
   if (attrs.length > 1) throw new Error('UNSUPPORTED_OPERATION: Duplicate attributes are ambiguous.');
   return attrs[0] ?? null;
 }
@@ -81,7 +115,7 @@ export function updateVueSFCAttribute(code: string, id: string, name: string, va
   if (node.tagType !== 0) throw new Error('UNSUPPORTED_OPERATION: Components take props they declare; set this on an HTML element, or add the prop in source.');
   return attribute(code, id, name, value);
 }
-function htmlElement(code: string, id: string): any {
+function htmlElement(code: string, id: string): VueElementNode {
   const node = target(code, id);
   if (node === null) throw new Error('NODE_NOT_FOUND: No template element exists here.');
   if (node.tagType !== 0) throw new Error('UNSUPPORTED_OPERATION: Only HTML elements can change their tag; a component decides what it renders.');
@@ -90,22 +124,22 @@ function htmlElement(code: string, id: string): any {
 /** The element at `id` with what a retag checks: its ancestors (nearest first), children and descendants. */
 export function readVueTag(code: string, id: string) {
   const node = htmlElement(code, id);
-  const all: any[] = [];
-  const walk = (item: any) => { if (item.type === 1) all.push(item); for (const child of item.children || []) walk(child); };
-  for (const child of parse(code).descriptor.template?.ast?.children || []) walk(child);
-  const start = (item: any) => item.loc.start.offset, end = (item: any) => item.loc.end.offset;
+  const all: VueElementNode[] = [];
+  const walk = (item: VueChildNode) => { if (item.type === 1) all.push(item as VueElementNode); for (const child of item.children || []) walk(child); };
+  for (const child of (parse(code).descriptor.template?.ast?.children || []) as unknown as VueChildNode[]) walk(child);
+  const start = (item: VueElementNode) => item.loc.start.offset, end = (item: VueElementNode) => item.loc.end.offset;
   // A <template> wrapper (v-for, v-if, slots; tagType 3) renders only its children, so it is see-through here.
-  const rendered = (item: any) => item.tagType !== 3;
+  const rendered = (item: VueElementNode) => item.tagType !== 3;
   const inside = all.filter(item => start(item) > start(node) && end(item) <= end(node) && rendered(item));
-  const focusable = (item: any) => item.props.some((p: any) =>
+  const focusable = (item: VueElementNode) => item.props.some(p =>
     (p.type === 6 && p.name.toLowerCase() === 'tabindex')
     || (p.type === 7 && p.name === 'bind' && p.arg?.content?.toLowerCase() === 'tabindex'));
-  const children = (item: any): string[] => item.children.filter((child: any) => child.type === 1)
-    .flatMap((child: any) => rendered(child) ? [child.tag as string] : children(child));
-  return { name: node.tag as string,
-    ancestors: all.filter(item => start(item) < start(node) && end(item) >= end(node) && rendered(item)).reverse().map(item => item.tag as string),
+  const children = (item: VueElementNode): string[] => item.children.filter((child): child is VueElementNode => child.type === 1)
+    .flatMap(child => rendered(child) ? [child.tag] : children(child));
+  return { name: node.tag,
+    ancestors: all.filter(item => start(item) < start(node) && end(item) >= end(node) && rendered(item)).reverse().map(item => item.tag),
     childTags: children(node),
-    descendants: inside.map(item => ({ tag: item.tag as string, focusable: focusable(item) })) };
+    descendants: inside.map(item => ({ tag: item.tag, focusable: focusable(item) })) };
 }
 /** Rename the element at `id`, opening and closing tag together. */
 export function renameVueTag(code: string, id: string, to: string): string {
@@ -126,8 +160,8 @@ export function updateVueSFCStyle(code: string, id: string, styles: Record<strin
 export function updateVueSFCText(code: string, id: string, text: string): string {
   const node = target(code, id);
   if (node === null) throw new Error('NODE_NOT_FOUND: No template element exists here.');
-  if (node.props.some((p: any) => p.type === 7 && ['text', 'html', 'pre'].includes(p.name))) throw new Error('UNSUPPORTED_OPERATION: Text is controlled by a directive.');
-  const literals = node.children.filter((child: any) => child.type === 2 && child.content.trim());
+  if (node.props.some(p => p.type === 7 && ['text', 'html', 'pre'].includes(p.name))) throw new Error('UNSUPPORTED_OPERATION: Text is controlled by a directive.');
+  const literals = node.children.filter(child => child.type === 2 && child.content?.trim());
   if (literals.length !== 1) throw new Error('UNSUPPORTED_OPERATION: Select one literal text segment.');
   const child = literals[0], raw = child.loc.source;
   const index = node.children.indexOf(child);
@@ -165,22 +199,23 @@ export function listVueSpans(code: string): VueSpan[] {
   if (!ast) return [];
   if (parsed.descriptor.template?.lang && parsed.descriptor.template.lang !== 'html') throw new Error('UNSUPPORTED_OPERATION: Template preprocessors are not supported.');
   const result: VueSpan[] = [];
-  const walk = (node: any, scopes: number[]) => {
+  const walk = (node: VueChildNode, scopes: number[]) => {
     if (node.type === 1) {
-      const start = node.loc.start.offset as number, end = node.loc.end.offset as number, tag = String(node.tag);
-      const closeMatch = node.isSelfClosing ? null : matchClosingTag(String(node.loc.source), tag);
+      const el = node as VueElementNode;
+      const start = el.loc.start.offset, end = el.loc.end.offset, tag = el.tag;
+      const closeMatch = el.isSelfClosing ? null : matchClosingTag(el.loc.source, tag);
       const textOnly = TEXT_ONLY.has(tag.toLowerCase());
-      const container = node.tagType === 0 && !node.isSelfClosing && !VOID.has(tag.toLowerCase()) && !textOnly && !!closeMatch;
-      const binds = (node.props || []).some((prop: any) => prop.type === 7 && ['for', 'slot', 'slot-scope'].includes(prop.name));
+      const container = el.tagType === 0 && !el.isSelfClosing && !VOID.has(tag.toLowerCase()) && !textOnly && !!closeMatch;
+      const binds = el.props.some(prop => prop.type === 7 && ['for', 'slot', 'slot-scope'].includes(prop.name));
       result.push({
-        line: node.loc.start.line, column: node.loc.start.column, start, end, innerEnd: container && closeMatch ? end - closeMatch[0].length : end, container, scopes, binds,
+        line: el.loc.start.line, column: el.loc.start.column, start, end, innerEnd: container && closeMatch ? end - closeMatch[0].length : end, container, scopes, binds,
       });
-      for (const child of node.children || []) walk(child, binds ? [...scopes, start] : scopes);
+      for (const child of el.children) walk(child, binds ? [...scopes, start] : scopes);
       return;
     }
     for (const child of node.children || []) walk(child, scopes);
   };
-  walk(ast, []);
+  walk(ast as unknown as VueChildNode, []);
   return result;
 }
 
@@ -195,10 +230,10 @@ export function acceptVue(code: string): void {
 export function listVueElements(code: string): { line: number; column: number }[] {
   const ast = parse(code).descriptor.template?.ast;
   const result: { line: number; column: number }[] = [];
-  const walk = (node: any) => {
+  const walk = (node: VueChildNode) => {
     if (node.type === 1) result.push({ line: node.loc.start.line, column: node.loc.start.column });
     for (const child of node.children || []) walk(child);
   };
-  if (ast) walk(ast);
+  if (ast) walk(ast as unknown as VueChildNode);
   return result;
 }

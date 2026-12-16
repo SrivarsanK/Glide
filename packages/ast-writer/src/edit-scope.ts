@@ -4,18 +4,19 @@
  * options it renders with.
  */
 
-import traverseModule from '@babel/traverse';
+import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import { parseTSX } from '@srivarsank/core';
 import { cvaDefinition, propertyName, readClassExpression, type BindingScope, type VariantOption } from './class-expression.js';
 import { restWithout } from './writer.js';
 
-const traverse = (traverseModule as any).default || traverseModule;
+type TraverseFn = typeof traverseModule.default;
+const traverse = ((traverseModule as unknown as { default?: TraverseFn }).default ?? traverseModule) as unknown as TraverseFn;
 
-function elementAt(source: string, line: number, column: number): any {
+function elementAt(source: string, line: number, column: number): NodePath<t.JSXElement> {
   const ast = parseTSX(source);
-  let found: any = null;
-  traverse(ast, { JSXElement(path: any) {
+  let found: NodePath<t.JSXElement> | null = null;
+  traverse(ast, { JSXElement(path: NodePath<t.JSXElement>) {
     const start = path.node.loc?.start;
     if (start?.line === line && start.column === column - 1) { found = path; path.stop(); }
   } });
@@ -39,15 +40,15 @@ function fromProps(scope: BindingScope, name: string): boolean {
  */
 export function forwardsClassName(source: string, line: number, column: number): boolean {
   const element = elementAt(source, line, column);
-  const attributes: any[] = element.get('openingElement.attributes');
+  const attributes = element.get('openingElement').get('attributes');
   const index = attributes.findIndex(attr => attr.isJSXAttribute() && t.isJSXIdentifier(attr.node.name, { name: 'className' }));
   let uses = false;
   if (index >= 0) {
     attributes[index].traverse({
-      ReferencedIdentifier(path: any) {
+      ReferencedIdentifier(path: NodePath<t.Identifier | t.JSXIdentifier>) {
         if (path.node.name === 'className' && fromProps(path.scope, 'className')) { uses = true; path.stop(); }
       },
-      MemberExpression(path: any) {
+      MemberExpression(path: NodePath<t.MemberExpression>) {
         const { object, property, computed } = path.node;
         if (!computed && t.isIdentifier(property, { name: 'className' }) && t.isIdentifier(object) && fromProps(path.scope, object.name)) {
           uses = true; path.stop();
@@ -56,7 +57,7 @@ export function forwardsClassName(source: string, line: number, column: number):
     });
   }
   // A spread after the attribute (or anywhere, without one) passes className on unless it was taken out.
-  const spreads = attributes.slice(index + 1).filter(attr => attr.isJSXSpreadAttribute());
+  const spreads = attributes.slice(index + 1).filter((attr): attr is NodePath<t.JSXSpreadAttribute> => attr.isJSXSpreadAttribute());
   return uses || spreads.some(spread => t.isIdentifier(spread.node.argument)
     && fromProps(spread.scope, spread.node.argument.name) && !restWithout(spread.node, 'className', spread.scope));
 }
@@ -74,7 +75,7 @@ export interface ActiveVariant extends VariantOption {
  */
 export function activeVariants(source: string, line: number, column: number, props: Record<string, unknown>): ActiveVariant[] {
   const element = elementAt(source, line, column);
-  const attribute = element.node.openingElement.attributes.find((attr: any) =>
+  const attribute = element.node.openingElement.attributes.find((attr): attr is t.JSXAttribute =>
     t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name, { name: 'className' }));
   if (!t.isJSXExpressionContainer(attribute?.value) || t.isJSXEmptyExpression(attribute.value.expression)) return [];
   const result: ActiveVariant[] = [];
@@ -88,9 +89,12 @@ export function activeVariants(source: string, line: number, column: number, pro
           ...option, definition: (node.callee as t.Identifier).name, shared: definition.usedElsewhere })));
       }
     }
+    const record = node as unknown as Record<string, unknown>;
     for (const key of t.VISITOR_KEYS[node.type] ?? []) {
-      const child = (node as any)[key];
-      for (const item of Array.isArray(child) ? child : [child]) if (item && typeof item.type === 'string') visit(item);
+      const child = record[key];
+      for (const item of Array.isArray(child) ? child : [child]) {
+        if (item && typeof item === 'object' && typeof (item as t.Node).type === 'string') visit(item as t.Node);
+      }
     }
   };
   visit(attribute.value.expression);
