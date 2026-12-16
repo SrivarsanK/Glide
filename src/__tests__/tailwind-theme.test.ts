@@ -138,6 +138,27 @@ describe('Tailwind class edits keep classes they cannot classify', () => {
       .toBe('border-[1.5px] border-white');
   });
 
+  test('flexWrap, overflow, and zIndex rewrite cleanly, respect scopes, and refuse relative keyword edits', () => {
+    expect(updateClassString('flex flex-row flex-1 flex-nowrap', 'flexWrap', 'wrap')).toBe('flex flex-row flex-1 flex-wrap');
+    expect(updateClassString('flex flex-wrap-reverse', 'flexWrap', '')).toBe('flex');
+    expect(updateClassString('overflow-x-auto overflow-y-hidden overflow-visible', 'overflow', 'hidden'))
+      .toBe('overflow-x-auto overflow-y-hidden overflow-hidden');
+    expect(updateClassString('overflow-hidden', 'overflow', '')).toBe('');
+    expect(updateClassString('relative z-10', 'zIndex', 30)).toBe('relative z-30');
+    expect(updateClassString('relative -z-20', 'zIndex', -10)).toBe('relative -z-10');
+    expect(updateClassString('relative z-20', 'zIndex', 'auto')).toBe('relative z-auto');
+    expect(updateClassString('relative z-[999]', 'zIndex', 25)).toBe('relative z-[25]');
+    expect(updateClassString('relative -z-[15]', 'zIndex', '')).toBe('relative');
+
+    expect(updateClassString('flex-nowrap md:flex-nowrap hover:overflow-hidden md:z-10', 'flexWrap', 'wrap', 'md'))
+      .toBe('flex-nowrap hover:overflow-hidden md:z-10 md:flex-wrap');
+    expect(updateClassString('overflow-visible hover:overflow-hidden', 'overflow', 'scroll', undefined, 'hover'))
+      .toBe('overflow-visible hover:overflow-scroll');
+
+    expect(() => updateClassString('flex-wrap', 'flexWrap', '+=1')).toThrow(/UNSUPPORTED_OPERATION/);
+    expect(() => updateClassString('overflow-hidden', 'overflow', '-=1')).toThrow(/UNSUPPORTED_OPERATION/);
+  });
+
   test('Tailwind important modifiers are matched and replaced across properties', () => {
     expect(updateClassString('!p-4 text-sm', 'padding', '8px')).toBe('text-sm p-2');
     expect(updateClassString('p-4! text-sm', 'padding', '8px')).toBe('text-sm p-2');
