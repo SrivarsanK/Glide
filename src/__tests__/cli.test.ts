@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { isDirectExecution, getSkillsSourceDir } from '../../packages/cli/src/index.js';
-import { forwardMcp, installMcpConfig, isTlsCertificateError, parseMcpArgs, serveMcpStdio } from '../../packages/cli/src/mcp.js';
+import { formatMcpStatus, forwardMcp, inspectMcpStatus, installMcpConfig, isTlsCertificateError, parseMcpArgs, serveMcpStdio } from '../../packages/cli/src/mcp.js';
 import { isStandaloneSkillCommand, parseValidPort, resolveCliPorts } from '../../packages/cli/src/start.js';
 
 const roots: string[] = [];
@@ -29,9 +29,11 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
   test('parseMcpArgs handles --project before or after install and validates missing flag values', () => {
     const base = tempProject();
     const before = parseMcpArgs(['mcp', '--project', 'sub', 'install', '--agent', 'cursor'], base);
-    expect(before).toEqual({ project: path.resolve(base, 'sub'), subcommand: 'install', agent: 'cursor' });
+    expect(before).toEqual({ project: path.resolve(base, 'sub'), subcommand: 'install', agent: 'cursor', json: false });
     const after = parseMcpArgs(['mcp', 'install', '--project', 'sub'], base);
-    expect(after).toEqual({ project: path.resolve(base, 'sub'), subcommand: 'install', agent: 'claude' });
+    expect(after).toEqual({ project: path.resolve(base, 'sub'), subcommand: 'install', agent: 'claude', json: false });
+    expect(parseMcpArgs(['mcp', 'status', '--json', '--project', 'sub'], base))
+      .toEqual({ project: path.resolve(base, 'sub'), subcommand: 'status', agent: 'claude', json: true });
     expect(parseMcpArgs(['mcp', '--project'], base).error).toMatch(/Missing path/);
     expect(parseMcpArgs(['mcp', 'install', '--agent'], base).error).toMatch(/Missing agent/);
   });
@@ -78,6 +80,48 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
     const parsed = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
     expect(parsed.mcpServers.other).toEqual({ command: 'x' });
     expect(parsed.mcpServers.glide).toBeDefined();
+  });
+
+  test('inspectMcpStatus reports configured/missing/invalid configs and a stopped server without writing', async () => {
+    const project = tempProject();
+    fs.writeFileSync(path.join(project, '.mcp.json'), JSON.stringify({ mcpServers: { glide: { command: 'npx', args: [] } } }));
+    fs.mkdirSync(path.join(project, '.cursor'), { recursive: true });
+    fs.writeFileSync(path.join(project, '.cursor', 'mcp.json'), '{ not json');
+    // .vscode/mcp.json absent entirely.
+    const status = await inspectMcpStatus(project, (async () => { throw new Error('must not probe without a run file'); }) as any);
+    expect(status.configs).toEqual([
+      { agent: 'claude', file: '.mcp.json', status: 'configured' },
+      { agent: 'cursor', file: '.cursor/mcp.json', status: 'invalid-json' },
+      { agent: 'vscode', file: '.vscode/mcp.json', status: 'missing' },
+    ]);
+    expect(status.server).toEqual({ state: 'stopped', runFileExists: false });
+    expect(fs.existsSync(path.join(project, '.vscode'))).toBe(false);
+  });
+
+  test('inspectMcpStatus distinguishes running from stale and never leaks the bearer token', async () => {
+    const project = tempProject();
+    const runFile = path.join(project, 'node_modules', '.cache', 'glide', 'mcp.json');
+    fs.mkdirSync(path.dirname(runFile), { recursive: true });
+    fs.writeFileSync(runFile, JSON.stringify({ url: 'http://127.0.0.1:7777/__glide/mcp', token: 'secret-token' }));
+
+    const running = await inspectMcpStatus(project, (async (_url: string, init: any) => {
+      expect(JSON.parse(init.body)).toEqual({ jsonrpc: '2.0', id: 1, method: 'ping' });
+      expect(init.headers.authorization).toBe('Bearer secret-token');
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), { status: 200 });
+    }) as any);
+    expect(running.server).toEqual({ state: 'running', runFileExists: true, url: 'http://127.0.0.1:7777/__glide/mcp' });
+
+    const stale = await inspectMcpStatus(project, (async () => { throw new Error('ECONNREFUSED'); }) as any);
+    expect(stale.server.state).toBe('stale');
+    expect(stale.server.url).toBe('http://127.0.0.1:7777/__glide/mcp');
+
+    for (const status of [running, stale]) {
+      expect(formatMcpStatus(status, false)).not.toContain('secret-token');
+      expect(formatMcpStatus(status, true)).not.toContain('secret-token');
+    }
+    expect(JSON.parse(formatMcpStatus(running, true))).toEqual(running);
+    expect(formatMcpStatus(running, false)).toMatch(/server: running at http:\/\/127\.0\.0\.1:7777/);
+    expect(formatMcpStatus(stale, false)).toMatch(/server: stale/);
   });
 
   test('serveMcpStdio serializes concurrent piped JSON-RPC lines in request order', async () => {
