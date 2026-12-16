@@ -1,31 +1,89 @@
+import vm from 'node:vm';
+import { parse } from '@babel/parser';
 import { describe, expect, test } from 'vitest';
+import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createOverlaySvg } from '../../packages/overlay/src/overlay-svg.js';
 import { createColorPopup } from '../../packages/overlay/src/color-popup.js';
 import { createViewportPresets } from '../../packages/overlay/src/viewport-presets.js';
 
-function makeElement(tagName: string, id = '') {
+interface FakeEvent {
+  currentTarget: FakeElement;
+  target: FakeElement;
+  key?: string;
+  pointerId?: number;
+  stopPropagation: () => void;
+  preventDefault: () => void;
+}
+
+interface FakeElement {
+  tagName: string;
+  id: string;
+  attrs: Record<string, string>;
+  children: FakeElement[];
+  style: Record<string, string>;
+  dataset: Record<string, string>;
+  value: string;
+  textContent: string;
+  innerHTML: string;
+  title: string;
+  offsetWidth: number;
+  offsetHeight: number;
+  parentElement: FakeElement | null;
+  classList: {
+    add: (c: string) => void;
+    contains: (c: string) => boolean;
+    toggle: (c: string, force?: boolean) => void;
+  };
+  setAttribute: (name: string, val: string) => void;
+  getAttribute: (name: string) => string | null;
+  removeAttribute: (name: string) => void;
+  appendChild: <T extends FakeElement>(child: T) => T;
+  insertBefore: <T extends FakeElement>(child: T, ref: FakeElement | null) => T;
+  removeChild: (child: FakeElement) => void;
+  remove: () => void;
+  contains: (target: FakeElement | null) => boolean;
+  closest: (selector: string) => FakeElement | null;
+  addEventListener: (type: string, fn: (e: FakeEvent) => void) => void;
+  dispatchEvent: (type: string, event?: Partial<FakeEvent>) => void;
+  click: () => void;
+  focus: () => void;
+  select: () => void;
+  blur: () => void;
+  getComputedTextLength: () => number;
+  querySelectorAll: (selector: string) => FakeElement[];
+}
+
+function makeElement(tagName: string, id = ''): FakeElement {
   const attrs: Record<string, string> = {};
-  const listeners: Record<string, Array<(e: any) => void>> = {};
+  const listeners: Record<string, Array<(e: FakeEvent) => void>> = {};
   const classes = new Set<string>();
-  const children: any[] = [];
-  const el: any = {
+  const children: FakeElement[] = [];
+  const el: FakeElement = {
     tagName,
     id,
     attrs,
     children,
-    style: {} as Record<string, any>,
-    dataset: {} as Record<string, string>,
+    style: {},
+    dataset: {},
     value: '',
     textContent: '',
-    innerHTML: '',
+    get innerHTML() {
+      return '';
+    },
+    set innerHTML(value: string) {
+      if (value === '') children.length = 0;
+    },
     title: '',
     offsetWidth: 220,
     offsetHeight: 200,
     parentElement: null,
     classList: {
-      add: (c: string) => classes.add(c),
+      add: (c: string) => { classes.add(c); },
       contains: (c: string) => classes.has(c),
-      toggle: (c: string, force?: boolean) => (force === false ? classes.delete(c) : classes.add(c)),
+      toggle: (c: string, force?: boolean) => {
+        if (force === false) classes.delete(c);
+        else classes.add(c);
+      },
     },
     setAttribute(name: string, val: string) {
       attrs[name] = String(val);
@@ -38,32 +96,34 @@ function makeElement(tagName: string, id = '') {
     removeAttribute(name: string) {
       delete attrs[name];
     },
-    appendChild(child: any) {
+    appendChild<T extends FakeElement>(child: T): T {
       child.parentElement = el;
       children.push(child);
       return child;
     },
-    insertBefore(child: any, ref: any) {
+    insertBefore<T extends FakeElement>(child: T, ref: FakeElement | null): T {
       child.parentElement = el;
-      const idx = children.indexOf(ref);
+      const idx = ref ? children.indexOf(ref) : -1;
       if (idx === -1) children.push(child);
       else children.splice(idx, 0, child);
       return child;
     },
-    removeChild(child: any) {
+    removeChild(child: FakeElement) {
       const idx = children.indexOf(child);
       if (idx !== -1) children.splice(idx, 1);
     },
     remove() {
       if (el.parentElement) el.parentElement.removeChild(el);
     },
-    contains: (target: any) => target === el || children.some(c => c.contains?.(target)),
+    contains: (target: FakeElement | null) => target === el || children.some(c => c.contains(target)),
     closest: (selector: string) => (selector.startsWith('.') && classes.has(selector.slice(1)) ? el : null),
-    addEventListener(type: string, fn: (e: any) => void) {
+    addEventListener(type: string, fn: (e: FakeEvent) => void) {
       (listeners[type] = listeners[type] || []).push(fn);
     },
-    dispatchEvent(type: string, event: any = {}) {
-      (listeners[type] || []).forEach(fn => fn({ currentTarget: el, target: el, stopPropagation() {}, preventDefault() {}, ...event }));
+    dispatchEvent(type: string, event: Partial<FakeEvent> = {}) {
+      (listeners[type] || []).forEach(fn =>
+        fn({ currentTarget: el, target: el, stopPropagation() {}, preventDefault() {}, ...event }),
+      );
     },
     click() {
       el.dispatchEvent('click');
@@ -73,11 +133,11 @@ function makeElement(tagName: string, id = '') {
     blur() {},
     getComputedTextLength: () => el.textContent.length * 6,
     querySelectorAll(selector: string) {
-      const out: any[] = [];
+      const out: FakeElement[] = [];
       const cls = selector.startsWith('.') ? selector.slice(1) : null;
-      const walk = (node: any) => {
-        for (const c of node.children || []) {
-          if (cls ? c.classList?.contains(cls) : c.tagName === selector) out.push(c);
+      const walk = (node: FakeElement) => {
+        for (const c of node.children) {
+          if (cls ? c.classList.contains(cls) : c.tagName === selector) out.push(c);
           walk(c);
         }
       };
@@ -88,17 +148,33 @@ function makeElement(tagName: string, id = '') {
   return el;
 }
 
-function withFakeGlobals<T>(setup: () => { doc: any; win: any }, run: () => T): T {
-  const prevDoc = (globalThis as any).document;
-  const prevWin = (globalThis as any).window;
+interface FakeDocumentStub {
+  getElementById: (id: string) => FakeElement | null;
+  createElementNS?: (ns: string, tag: string) => FakeElement;
+  createElement?: (tag: string) => FakeElement;
+  querySelectorAll?: (selector: string) => FakeElement[];
+  querySelector?: (selector: string) => FakeElement | null;
+  addEventListener?: (type: string, fn: () => void, capture?: boolean) => void;
+}
+
+interface FakeWindowStub {
+  innerWidth?: number;
+  innerHeight?: number;
+  addEventListener?: (type: string, fn: () => void) => void;
+}
+
+function withFakeGlobals<T>(setup: () => { doc: FakeDocumentStub; win: FakeWindowStub }, run: () => T): T {
+  const globals = globalThis as unknown as { document?: Document; window?: Window };
+  const prevDoc = globals.document;
+  const prevWin = globals.window;
   const { doc, win } = setup();
-  (globalThis as any).document = doc;
-  (globalThis as any).window = win;
+  globals.document = doc as unknown as Document;
+  globals.window = win as unknown as Window;
   try {
     return run();
   } finally {
-    (globalThis as any).document = prevDoc;
-    (globalThis as any).window = prevWin;
+    globals.document = prevDoc;
+    globals.window = prevWin;
   }
 }
 
@@ -109,7 +185,7 @@ describe('overlay controllers', () => {
     const snapGroup = makeElement('g', 'snap-guides-group');
     svgEl.appendChild(selectionGroup);
     svgEl.appendChild(snapGroup);
-    const byId: Record<string, any> = {
+    const byId: Record<string, FakeElement> = {
       'overlay-svg': svgEl,
       'selection-group': selectionGroup,
       'snap-guides-group': snapGroup,
@@ -148,10 +224,11 @@ describe('overlay controllers', () => {
           onGuideDragStart: () => {},
         });
 
+        expect(ctrl.svg).toBe(svgEl as unknown as HTMLElement);
         ctrl.drawOverlay();
         expect(selectionGroup.children.length).toBeGreaterThanOrEqual(10);
-        const labelGroup = selectionGroup.children.find((c: any) => c.classList.contains('glide-selection-label'));
-        expect(labelGroup.getAttribute('transform')).toContain('scale(0.5)');
+        const labelGroup = selectionGroup.children.find(c => c.classList.contains('glide-selection-label'));
+        expect(labelGroup?.getAttribute('transform')).toContain('scale(0.5)');
         expect(svgEl.querySelectorAll('.glide-measure-element').length).toBe(2);
         expect(svgEl.querySelectorAll('.glide-guide-line').length).toBe(1);
         expect(svgEl.querySelectorAll('.glide-hover-rect').length).toBe(1);
@@ -160,21 +237,87 @@ describe('overlay controllers', () => {
         expect(snapGroup.children.length).toBe(5);
 
         ctrl.clearOverlay();
-        expect(selectionGroup.innerHTML).toBe('');
-        expect(snapGroup.innerHTML).toBe('');
+        expect(selectionGroup.children).toHaveLength(0);
+        expect(snapGroup.children).toHaveLength(0);
         expect(svgEl.querySelectorAll('.glide-hover-rect').length).toBe(0);
         expect(svgEl.querySelectorAll('.glide-measure-element').length).toBe(0);
       },
     );
   });
 
-  test('createColorPopup normalizes hex colors, selects theme tokens, and closes cleanly', () => {
+  test('served marquee handlers attach and resize marquee-select-rect using overlaySvg.svg', () => {
+    const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
+    const ast = parse(script);
+    const findBranch = (messageType: string) => {
+      const start = script.indexOf(`if (data.type === '${messageType}')`);
+      let found: { start: number; end: number } | undefined;
+      const walk = (node: unknown) => {
+        if (!node || typeof node !== 'object' || found) return;
+        const record = node as Record<string, unknown>;
+        if (record.type === 'IfStatement' && record.start === start && typeof record.end === 'number') {
+          found = { start: record.start, end: record.end };
+          return;
+        }
+        for (const value of Object.values(record)) {
+          if (Array.isArray(value)) value.forEach(walk);
+          else if (value && typeof value === 'object') walk(value);
+        }
+      };
+      walk(ast);
+      if (!found) throw new Error(`Missing branch: ${messageType}`);
+      return script.slice(found.start, found.end);
+    };
+
+    const svgEl = makeElement('svg', 'overlay-svg');
+    const findById = (node: FakeElement, id: string): FakeElement | null => {
+      if (node.id === id) return node;
+      for (const child of node.children) {
+        const hit = findById(child, id);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const doc = {
+      getElementById: (id: string) => findById(svgEl, id),
+      createElementNS: (_ns: string, tag: string) => makeElement(tag),
+      querySelectorAll: (sel: string) => svgEl.querySelectorAll(sel),
+    };
+    const context = vm.createContext({ document: doc, createOverlaySvg });
+    vm.runInContext(`
+      const overlaySvg = (${createOverlaySvg.toString()})({
+        getState: () => ({ selectedElement: null, selectedRects: [], selectedSources: [], hoveredRect: null, hoveredElement: null, altPressed: false, zoomLevel: 1, guidesVisible: true, guides: [] }),
+        parseSource: () => null,
+        isSourceSelected: () => false,
+        drawPenAnchors: () => {},
+        primaryPreview: () => null,
+        onResizeStart: () => {},
+        onGuideDragStart: () => {},
+      });
+      const svg = overlaySvg.svg;
+      function handleMarquee(data) {
+        ${findBranch('glide:marquee-start')}
+        ${findBranch('glide:marquee-move')}
+      }
+      handleMarquee({ type: 'glide:marquee-start', x: 10, y: 20 });
+      handleMarquee({ type: 'glide:marquee-move', startX: 10, startY: 20, x: 90, y: 65 });
+    `, context);
+
+    expect(svgEl.children).toHaveLength(1);
+    const marquee = svgEl.children[0];
+    expect(marquee.id).toBe('marquee-select-rect');
+    expect(marquee.getAttribute('x')).toBe('10');
+    expect(marquee.getAttribute('y')).toBe('20');
+    expect(marquee.getAttribute('width')).toBe('80');
+    expect(marquee.getAttribute('height')).toBe('45');
+  });
+
+  test('createColorPopup normalizes hex colors, selects theme tokens, retains token on Apply, and closes', () => {
     const ids = ['glide-color-popup', 'color-popup-hex', 'color-popup-preview', 'color-popup-presets', 'color-popup-apply', 'color-popup-drop', 'color-swatch-bg', 'prop-bg-hex'];
-    const map: Record<string, any> = Object.fromEntries(ids.map(id => [id, makeElement('div', id)]));
+    const map: Record<string, FakeElement> = Object.fromEntries(ids.map(id => [id, makeElement('div', id)]));
     map['glide-color-popup'].style.display = 'none';
     map['color-swatch-bg'].style.background = 'rgb(255, 0, 128)';
 
-    const sent: any[] = [];
+    const sent: Array<{ src: string; props: Record<string, string>; picked?: Record<string, string> }> = [];
     withFakeGlobals(
       () => ({
         doc: {
@@ -190,18 +333,17 @@ describe('overlay controllers', () => {
           getSelectedElement: () => ({ source: 'App.tsx:2:1' }),
           setSelectedElement: () => {},
           getGradType: () => 'linear',
-          sendStylePropsChange: (src: string, props: any, picked: any) => sent.push({ src, props, picked }),
+          sendStylePropsChange: (src, props, picked) => sent.push({ src, props, picked }),
         });
 
         expect(ctrl.cssColorToHex('#abc')).toBe('#aabbcc');
         expect(ctrl.cssColorToHex('rgb(15, 255, 0)')).toBe('#0fff00');
         expect(ctrl.cssColorToHex('transparent')).toBe('#000000');
 
-        ctrl.openColorPopup({ getBoundingClientRect: () => ({ left: 100, top: 40, bottom: 60, width: 20, height: 20 }) }, {
-          swatchId: 'color-swatch-bg',
-          styleProp: 'backgroundColor',
-          hexInputId: 'prop-bg-hex',
-        });
+        ctrl.openColorPopup(
+          { getBoundingClientRect: () => ({ left: 100, top: 40, bottom: 60, width: 20, height: 20 }) } as unknown as HTMLElement,
+          { swatchId: 'color-swatch-bg', styleProp: 'backgroundColor', hexInputId: 'prop-bg-hex' },
+        );
         expect(map['glide-color-popup'].style.display).toBe('block');
         expect(map['color-popup-hex'].value).toBe('#ff0080');
 
@@ -214,14 +356,19 @@ describe('overlay controllers', () => {
         expect(map['prop-bg-hex'].value).toBe('#38bdf8');
 
         ctrl.applyAndClosePopup();
+        expect(sent[1]).toEqual({
+          src: 'App.tsx:2:1',
+          props: { backgroundColor: '#38bdf8' },
+          picked: { backgroundColor: 'brand-primary' },
+        });
         expect(map['glide-color-popup'].style.display).toBe('none');
       },
     );
   });
 
-  test('createViewportPresets matches, selects, clears, and syncs trigger labels', () => {
+  test('createViewportPresets matches, selects, clears disambiguation, and syncs trigger labels', () => {
     const ids = ['viewport-width-input', 'viewport-height-input', 'viewport-preset-search', 'btn-viewport-swap', 'viewport-dropdown-trigger', 'viewport-dropdown-menu', 'viewport-trigger-text', 'viewport-preset-list', 'viewport-dropdown-container'];
-    const map: Record<string, any> = Object.fromEntries(ids.map(id => [id, makeElement('div', id)]));
+    const map: Record<string, FakeElement> = Object.fromEntries(ids.map(id => [id, makeElement('div', id)]));
     let width = 1280;
     let height = 720;
     let fits = 0;
@@ -239,7 +386,7 @@ describe('overlay controllers', () => {
         const ctrl = createViewportPresets({
           defaultWidth: 1280,
           defaultHeight: 720,
-          getHomePreview: () => ({ style: { height: height + 'px' } }),
+          getHomePreview: () => ({ style: { height: height + 'px' } }) as unknown as HTMLElement,
           getIframeWidth: () => width,
           setIframeWidth: (w: number) => { width = w; },
           setIframeHeight: (h: number) => { height = h; },
@@ -255,6 +402,8 @@ describe('overlay controllers', () => {
         expect(ctrl.findMatchingPreset(393, 852)?.id).toBe('iphone-14-15-pro');
 
         ctrl.clearActivePreset();
+        expect(ctrl.findMatchingPreset(393, 852)?.id).toBe('iphone-16');
+
         ctrl.syncViewportTriggerLabel(1111, 777);
         expect(map['viewport-trigger-text'].textContent).toBe('1111 \u00d7 777');
       },

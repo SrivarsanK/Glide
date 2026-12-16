@@ -3712,6 +3712,7 @@ ${getEditorBodyMarkup(config)}
               draggingGuide = { index, axis };
             },
           });
+          const svg = overlaySvg.svg;
           const clearOverlay = overlaySvg.clearOverlay;
           const createSelectionGroup = overlaySvg.createSelectionGroup;
           function scaleSelectionLabel(group) { overlaySvg.scaleSelectionLabel(group); }

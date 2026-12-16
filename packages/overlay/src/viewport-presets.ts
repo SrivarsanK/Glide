@@ -1,9 +1,32 @@
+interface ViewportPresetItem {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+}
+
+interface ViewportPresetGroup {
+  category: string;
+  items: ViewportPresetItem[];
+}
+
+interface ViewportPresetsDeps {
+  defaultWidth: number;
+  defaultHeight: number;
+  getHomePreview: () => HTMLElement | null;
+  getIframeWidth: () => number;
+  setIframeWidth: (w: number) => void;
+  setIframeHeight: (h: number) => void;
+  fitToScreen: () => void;
+  closeStudioPopovers: (id: string) => void;
+}
+
 /**
  * Browser-injected Figma frame viewport preset dropdown and custom W x H controller.
  * Serialized into the served editor script via `.toString()`, so this module must stay self-contained.
  */
-export function createViewportPresets(deps: any) {
-  const viewportPresets = [
+export function createViewportPresets(deps: ViewportPresetsDeps) {
+  const viewportPresets: ViewportPresetGroup[] = [
     {
       category: 'Phone',
       items: [
@@ -102,9 +125,9 @@ export function createViewportPresets(deps: any) {
   ];
 
   const hasDoc = typeof document !== 'undefined';
-  const vpWidthInput = hasDoc ? (document.getElementById('viewport-width-input') as any) : null;
-  const vpHeightInput = hasDoc ? (document.getElementById('viewport-height-input') as any) : null;
-  const vpSearchInput = hasDoc ? (document.getElementById('viewport-preset-search') as any) : null;
+  const vpWidthInput = hasDoc ? (document.getElementById('viewport-width-input') as HTMLInputElement | null) : null;
+  const vpHeightInput = hasDoc ? (document.getElementById('viewport-height-input') as HTMLInputElement | null) : null;
+  const vpSearchInput = hasDoc ? (document.getElementById('viewport-preset-search') as HTMLInputElement | null) : null;
   const vpSwapBtn = hasDoc ? document.getElementById('btn-viewport-swap') : null;
   const viewportTrigger = hasDoc ? document.getElementById('viewport-dropdown-trigger') : null;
   const viewportMenu = hasDoc ? document.getElementById('viewport-dropdown-menu') : null;
@@ -141,7 +164,7 @@ export function createViewportPresets(deps: any) {
     return null;
   }
 
-  function syncViewportTriggerLabel(w?: any, h?: any) {
+  function syncViewportTriggerLabel(w?: number | string, h?: number | string) {
     const wNum = Math.round(Number(w) || deps.getIframeWidth() || deps.defaultWidth);
     const hNum = Math.round(Number(h) || getCurrentViewportHeight());
     const matched = findMatchingPreset(wNum, hNum);
@@ -158,7 +181,7 @@ export function createViewportPresets(deps: any) {
     if (viewportTrigger) viewportTrigger.setAttribute('aria-expanded', 'false');
   }
 
-  function selectPreset(item: { id: string; name: string; width: number; height: number }) {
+  function selectPreset(item: ViewportPresetItem) {
     activeViewportPresetId = item.id;
     if (vpWidthInput) vpWidthInput.value = String(item.width);
     if (vpHeightInput) vpHeightInput.value = String(item.height);
@@ -245,22 +268,22 @@ export function createViewportPresets(deps: any) {
   }
 
   if (viewportMenu) {
-    viewportMenu.addEventListener('click', (e: any) => {
+    viewportMenu.addEventListener('click', (e: MouseEvent) => {
       e.stopPropagation();
     });
   }
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('click', (e: any) => {
+    window.addEventListener('click', (e: MouseEvent) => {
       const container = hasDoc ? document.getElementById('viewport-dropdown-container') : null;
-      if (container && viewportMenu && !container.contains(e.target)) {
+      if (container && viewportMenu && !container.contains(e.target as Node | null)) {
         closeViewportMenu();
       }
     });
   }
 
   if (viewportTrigger) {
-    viewportTrigger.addEventListener('click', (e: any) => {
+    viewportTrigger.addEventListener('click', (e: MouseEvent) => {
       e.stopPropagation();
       if (!viewportMenu) return;
       const isOpen = viewportMenu.style.display === 'flex';
@@ -287,10 +310,10 @@ export function createViewportPresets(deps: any) {
     vpSearchInput.addEventListener('input', () => {
       buildViewportDropdown(vpSearchInput.value);
     });
-    vpSearchInput.addEventListener('keydown', (e: any) => {
+    vpSearchInput.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        const firstOption = document.querySelector('#viewport-preset-list .vp-item') as any;
+        const firstOption = document.querySelector('#viewport-preset-list .vp-item') as HTMLButtonElement | null;
         if (firstOption) firstOption.click();
       } else if (e.key === 'Escape') {
         e.stopPropagation();
@@ -339,7 +362,7 @@ export function createViewportPresets(deps: any) {
 
     vpWidthInput.addEventListener('input', updateCustomSize);
     vpWidthInput.addEventListener('change', updateCustomSize);
-    vpWidthInput.addEventListener('keydown', (e: any) => {
+    vpWidthInput.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key === 'Enter') {
         updateCustomSize();
         vpWidthInput.blur();
@@ -350,7 +373,7 @@ export function createViewportPresets(deps: any) {
 
     vpHeightInput.addEventListener('input', updateCustomSize);
     vpHeightInput.addEventListener('change', updateCustomSize);
-    vpHeightInput.addEventListener('keydown', (e: any) => {
+    vpHeightInput.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key === 'Enter') {
         updateCustomSize();
         vpHeightInput.blur();

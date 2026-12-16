@@ -1,13 +1,40 @@
+interface ColorPopupTarget {
+  swatchId?: string | null;
+  swatchEl?: HTMLElement | null;
+  styleProp: string | null;
+  hexInputId?: string | null;
+  isGradient?: boolean;
+  isGradEnd?: boolean;
+  onSelect?: (hex: string) => void;
+}
+
+interface ColorTokenSelection {
+  name: string;
+  value: string;
+}
+
+interface ColorPopupDeps {
+  getHomePreview: () => HTMLElement | null;
+  getSelectedElement: () => { source: string } | null;
+  setSelectedElement: (el: { source: string } | null) => void;
+  getGradType: () => string;
+  sendStylePropsChange: (source: string, props: Record<string, string>, picked?: Record<string, string>) => void;
+}
+
+interface EyeDropperWindow extends Window {
+  EyeDropper: new () => { open: () => Promise<{ sRGBHex: string }> };
+}
+
 /**
  * Browser-injected color picker popup factory (`glide-color-popup`).
  * Serialized into the served editor script via `.toString()`, so this module must stay self-contained.
  */
-export function createColorPopup(deps: any) {
-  let _cpTarget: any = null;
-  let _cpAnchor: any = null;
-  let _cpToken: any = null;
+export function createColorPopup(deps: ColorPopupDeps) {
+  let _cpTarget: ColorPopupTarget | null = null;
+  let _cpAnchor: HTMLElement | null = null;
+  let _cpToken: ColorTokenSelection | null = null;
 
-  function cssColorToHex(color: any) {
+  function cssColorToHex(color: string) {
     if (!color || color === 'transparent' || color === 'initial') return '#000000';
     color = color.trim();
     if (/^#[0-9a-fA-F]{3,8}$/.test(color)) {
@@ -16,23 +43,23 @@ export function createColorPopup(deps: any) {
     }
     const m = color.match(/\d+(\.\d+)?/g);
     if (m && m.length >= 3) {
-      return '#' + [m[0], m[1], m[2]].map((n: any) => Math.round(parseFloat(n)).toString(16).padStart(2, '0')).join('');
+      return '#' + [m[0], m[1], m[2]].map((n) => Math.round(parseFloat(n)).toString(16).padStart(2, '0')).join('');
     }
     return '#000000';
   }
 
-  function _applyColorToTarget(hex: any, tokenName?: any) {
+  function _applyColorToTarget(hex: string, tokenName?: string) {
     if (!_cpTarget) return;
     const { swatchId, swatchEl, styleProp, hexInputId, isGradient, isGradEnd, onSelect } = _cpTarget;
     const swatch = swatchEl || (swatchId ? document.getElementById(swatchId) : null);
     if (swatch) swatch.style.background = hex;
     if (hexInputId) {
-      const hexEl = document.getElementById(hexInputId) as any;
+      const hexEl = document.getElementById(hexInputId) as HTMLInputElement | null;
       if (hexEl) hexEl.value = hex;
     }
     const preview = document.getElementById('color-popup-preview');
     if (preview) preview.style.background = hex;
-    const hexInput = document.getElementById('color-popup-hex') as any;
+    const hexInput = document.getElementById('color-popup-hex') as HTMLInputElement | null;
     if (hexInput) hexInput.value = hex;
 
     if (typeof onSelect === 'function') {
@@ -48,7 +75,7 @@ export function createColorPopup(deps: any) {
     const selectedElement = deps.getSelectedElement();
     if (!selectedElement) return;
     if (isGradient) {
-      const gv = (id: string) => (document.getElementById(id) as any)?.value || '';
+      const gv = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value || '';
       const startHex = isGradEnd ? gv('prop-grad-start-hex') : hex;
       const endHex = isGradEnd ? hex : gv('prop-grad-end-hex');
       const angle = gv('prop-grad-angle') || '90';
@@ -59,8 +86,8 @@ export function createColorPopup(deps: any) {
       const gp = document.getElementById('grad-preview');
       if (gp) gp.style.background = gradVal;
       deps.sendStylePropsChange(selectedElement.source, { backgroundImage: gradVal, backgroundColor: 'transparent' });
-    } else {
-      const picked: any = {};
+    } else if (styleProp) {
+      const picked: Record<string, string> = {};
       picked[styleProp] = tokenName || '';
       deps.sendStylePropsChange(selectedElement.source, { [styleProp]: hex }, picked);
     }
@@ -73,7 +100,7 @@ export function createColorPopup(deps: any) {
   }
 
   function applyAndClosePopup() {
-    const hexInput = document.getElementById('color-popup-hex') as any;
+    const hexInput = document.getElementById('color-popup-hex') as HTMLInputElement | null;
     const hex = hexInput ? hexInput.value.trim() : '';
     if (_cpToken && hex === _cpToken.value) {
       _applyColorToTarget(_cpToken.value, _cpToken.name);
@@ -84,13 +111,13 @@ export function createColorPopup(deps: any) {
   }
 
   // Keep standalone VM extractability for canvas-selection-regressions (uses only module locals + DOM globals).
-  function openColorPopup(anchorEl: any, config: any) {
+  function openColorPopup(anchorEl: HTMLElement, config: ColorPopupTarget) {
     _cpAnchor = anchorEl;
     _cpTarget = config;
     _cpToken = null;
-    const popup = document.getElementById('glide-color-popup') as any;
-    const hexInp = document.getElementById('color-popup-hex') as any;
-    const prev = document.getElementById('color-popup-preview') as any;
+    const popup = document.getElementById('glide-color-popup') as HTMLElement;
+    const hexInp = document.getElementById('color-popup-hex') as HTMLInputElement;
+    const prev = document.getElementById('color-popup-preview') as HTMLElement;
     const swatch = config.swatchEl || (config.swatchId ? document.getElementById(config.swatchId) : null);
     const cur = cssColorToHex(swatch ? swatch.style.background : '#000000');
     hexInp.value = cur;
@@ -109,9 +136,9 @@ export function createColorPopup(deps: any) {
     setTimeout(() => { hexInp.select(); hexInp.focus(); }, 30);
   }
 
-  function selectThemeToken(name: any, value: any) {
+  function selectThemeToken(name: string, value: string) {
     _cpToken = { name, value };
-    const hexInput = document.getElementById('color-popup-hex') as any;
+    const hexInput = document.getElementById('color-popup-hex') as HTMLInputElement | null;
     const preview = document.getElementById('color-popup-preview');
     if (hexInput) hexInput.value = value;
     if (preview) preview.style.background = value;
@@ -135,7 +162,7 @@ export function createColorPopup(deps: any) {
         s.addEventListener('mouseleave', () => { s.style.transform = ''; });
         s.addEventListener('click', () => {
           _cpToken = null;
-          const hexEl = document.getElementById('color-popup-hex') as any;
+          const hexEl = document.getElementById('color-popup-hex') as HTMLInputElement | null;
           const prevEl = document.getElementById('color-popup-preview');
           if (hexEl) hexEl.value = c;
           if (prevEl) prevEl.style.background = c;
@@ -145,17 +172,18 @@ export function createColorPopup(deps: any) {
       });
     }
 
-    const hexInp = document.getElementById('color-popup-hex') as any;
+    const hexInp = document.getElementById('color-popup-hex') as HTMLInputElement | null;
     if (hexInp) {
-      hexInp.addEventListener('input', (e: any) => {
+      hexInp.addEventListener('input', (e) => {
         _cpToken = null;
-        const v = e.target.value.trim();
+        const input = e.target as HTMLInputElement;
+        const v = input.value.trim();
         if (/^#[0-9a-fA-F]{3,8}$/.test(v) || /^(rgba?|hsla?|oklch)\([^)]+\)$/i.test(v)) {
           const prevEl = document.getElementById('color-popup-preview');
           if (prevEl) prevEl.style.background = v;
         }
       });
-      hexInp.addEventListener('keydown', (e: any) => {
+      hexInp.addEventListener('keydown', (e: KeyboardEvent) => {
         if (e.key === 'Enter') { e.preventDefault(); applyAndClosePopup(); }
         if (e.key === 'Escape') { e.preventDefault(); closeColorPopup(); }
       });
@@ -181,12 +209,12 @@ export function createColorPopup(deps: any) {
           const savedSelected = deps.getSelectedElement();
           closeColorPopup();
           try {
-            const result = await new (window as any).EyeDropper().open();
+            const result = await new (window as unknown as EyeDropperWindow).EyeDropper().open();
             _cpAnchor = savedAnchor;
             _cpTarget = savedTarget;
             deps.setSelectedElement(savedSelected);
             _applyColorToTarget(result.sRGBHex);
-            openColorPopup(savedAnchor, savedTarget);
+            if (savedAnchor && savedTarget) openColorPopup(savedAnchor, savedTarget);
           } catch {
             _cpAnchor = savedAnchor;
             _cpTarget = savedTarget;
@@ -199,10 +227,11 @@ export function createColorPopup(deps: any) {
       }
     }
 
-    document.addEventListener('pointerdown', (e: any) => {
+    document.addEventListener('pointerdown', (e: PointerEvent) => {
       const popup = document.getElementById('glide-color-popup');
-      if (popup && popup.style.display !== 'none' && !popup.contains(e.target)) {
-        if (!e.target.classList.contains('color-swatch') && !e.target.closest('.color-swatch')) {
+      const target = e.target as Element | null;
+      if (popup && popup.style.display !== 'none' && (!target || !popup.contains(target))) {
+        if (!target || (!target.classList.contains('color-swatch') && !target.closest('.color-swatch'))) {
           closeColorPopup();
         }
       }
