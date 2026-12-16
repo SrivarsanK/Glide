@@ -26,12 +26,44 @@ export function resolveCliPorts(
   env: NodeJS.ProcessEnv,
   config: { port: number; targetPort: number }
 ): { port: number; targetPort: number; explicitTargetPort: boolean } {
-  const port = env.PORT !== undefined && env.PORT !== ''
-    ? parseValidPort(env.PORT, 'PORT')
-    : parseValidPort(config.port, 'config port');
-  const portArgument = argv.slice(2).find(arg => /^-?\d+$/.test(arg));
+  const args = argv.slice(2);
+  let cliPort: number | undefined;
+  let portArgument: string | undefined;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '-p' || arg === '--port') {
+      const next = args[i + 1];
+      if (next === undefined || next.trim() === '' || (next.startsWith('-') && !/^-\d+$/.test(next))) {
+        throw new Error(`Missing port after ${arg}.`);
+      }
+      cliPort = parseValidPort(next, arg);
+      i++;
+      continue;
+    }
+    if (arg.startsWith('--port=')) {
+      const value = arg.slice('--port='.length);
+      if (value.trim() === '') {
+        throw new Error('Missing port after --port.');
+      }
+      cliPort = parseValidPort(value, '--port');
+      continue;
+    }
+    if (portArgument === undefined && /^-?\d+$/.test(arg)) {
+      portArgument = arg;
+    }
+  }
+
+  let port: number;
+  if (cliPort !== undefined) {
+    port = cliPort;
+  } else if (env.PORT !== undefined && env.PORT !== '') {
+    port = parseValidPort(env.PORT, 'PORT');
+  } else {
+    port = parseValidPort(config.port, 'config port');
+  }
   const explicitTargetPort = portArgument !== undefined;
-  const targetPort = explicitTargetPort
+  const targetPort = portArgument !== undefined
     ? parseValidPort(portArgument, 'target port')
     : parseValidPort(config.targetPort, 'config targetPort');
   if (explicitTargetPort && targetPort === port) {
@@ -90,7 +122,7 @@ export async function startCli(
   }
 
   if (targetPort === port) {
-    console.error(`[Glide] Target dev-server port (${targetPort}) cannot equal editor port (${port}). Pass a different target port or set PORT.`);
+    console.error(`[Glide] Target dev-server port (${targetPort}) cannot equal editor port (${port}). Pass a different target port, pass -p/--port, or set PORT.`);
     process.exit(1);
     return;
   }

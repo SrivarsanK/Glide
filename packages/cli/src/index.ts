@@ -31,11 +31,12 @@ Usage: glide [target-port]            Start the editor for the dev server on tha
 Options:
   -h, --help        Show this help and exit
   -v, --version     Show the package version and exit
+  -p, --port <port> Set the editor port (overrides PORT and glide.config.json)
   --agent <name>    With install-skills: agents (.agents/skills), claude (.claude/skills) or all.
                     Default: .agents/skills, and .claude/skills when the project uses Claude Code.
   --no-skills       Do not print the skills tip at start
 
-PORT sets the editor port. Project settings are read from glide.config.json.`);
+-p/--port or PORT sets the editor port. Project settings are read from glide.config.json.`);
   } else if (args.includes('--version') || args.includes('-v')) {
     console.log(VERSION);
   } else if (args[0] === 'mcp') {
