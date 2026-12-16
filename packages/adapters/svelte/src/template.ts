@@ -267,7 +267,7 @@ export function listSvelteSpans(code: string): SvelteSpan[] {
       walk(ast.body, [...scopes, nodeStart]);
       return;
     }
-    if (ast.type === 'RegularElement' || ast.type === 'Component' || ast.type === 'TitleElement') {
+    if (ast.type === 'RegularElement' || ast.type === 'Component' || ast.type === 'TitleElement' || ast.type === 'SlotElement') {
       const nodeEnd = typeof ast.end === 'number' ? ast.end : nodeStart;
       const at = position(code, nodeStart);
       const name = String(ast.name);

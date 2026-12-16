@@ -381,3 +381,37 @@ test('get_source returns a line excerpt for unclosed HTML tags while keeping com
   expect(missing.error).toBe(true);
   expect(missing.text).toMatch(/INVALID_TARGET/);
 });
+
+test('get_source reads Svelte SlotElement spans reported by get_tree', async () => {
+  const { root, ctx } = project();
+  fs.writeFileSync(path.join(root, 'SelfSlot.svelte'), '<script>let n=0;</script>\n<slot />\n');
+  const selfTree = await call(ctx, 'get_tree', { file: 'SelfSlot.svelte' });
+  expect(selfTree.error).toBe(false);
+  expect(selfTree.data.elements).toHaveLength(1);
+  expect(selfTree.data.elements[0].source.replace(/\\/g, '/')).toMatch(/SelfSlot\.svelte:2:1$/);
+  const selfRes = await call(ctx, 'get_source', { source: selfTree.data.elements[0].source });
+  expect(selfRes.error).toBe(false);
+  expect(selfRes.data.excerpt).toBeUndefined();
+  expect(selfRes.data.code).toBe('<slot />');
+
+  fs.writeFileSync(
+    path.join(root, 'App.svelte'),
+    '<script>let n=0;</script>\n<slot></slot>\n<slot name="footer"><span>Fallback</span></slot>\n',
+  );
+  const tree = await call(ctx, 'get_tree', { file: 'App.svelte' });
+  expect(tree.error).toBe(false);
+  expect(tree.data.elements.map((e: { source: string }) => e.source.replace(/\\/g, '/').split('/').pop())).toEqual([
+    'App.svelte:2:1',
+    'App.svelte:3:1',
+  ]);
+
+  const emptySlot = await call(ctx, 'get_source', { source: 'App.svelte:2:1' });
+  expect(emptySlot.error).toBe(false);
+  expect(emptySlot.data.excerpt).toBeUndefined();
+  expect(emptySlot.data.code).toBe('<slot></slot>');
+
+  const withFallback = await call(ctx, 'get_source', { source: 'App.svelte:3:1' });
+  expect(withFallback.error).toBe(false);
+  expect(withFallback.data.excerpt).toBeUndefined();
+  expect(withFallback.data.code).toBe('<slot name="footer"><span>Fallback</span></slot>');
+});
