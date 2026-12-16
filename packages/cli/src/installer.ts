@@ -13,10 +13,11 @@ export interface AIEnvironmentInfo {
 
 export interface InstallResult {
   success: boolean;
-  /** The first skills folder written to; kept for callers of the earlier API. */
+  /** The first target skills folder; kept for callers of the earlier API. */
   skillsDir: string;
-  /** Every skills folder written to, such as `.agents/skills` and `.claude/skills`. */
+  /** Every target skills folder, such as `.agents/skills` and `.claude/skills`. */
   skillsDirs: string[];
+  /** Skill entry points and rules written, or planned in a dry run. */
   installed: string[];
   skipped: string[];
   harnesses: string[];
@@ -25,6 +26,7 @@ export interface InstallResult {
 export interface InstallOptions {
   force?: boolean;
   silent?: boolean;
+  dryRun?: boolean;
   /** Where to install: 'agents' (.agents/skills), 'claude' (.claude/skills) or 'all'. Default: by detection. */
   agent?: string;
 }
@@ -94,6 +96,7 @@ function skillsInstalled(projectRoot: string): boolean {
  * Copy the Glide skills into the project folders that AI agents read.
  * A skill that is already there is left alone unless `force` is set; with `force`
  * the folder is replaced, so files from an older version do not stay behind.
+ * A dry run reports the same plan without writing anything.
  */
 export function installSkills(projectRoot: string, options: InstallOptions = {}): InstallResult {
   const sourceDir = getSkillsSourceDir();
@@ -118,12 +121,14 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
         skipped.push(destSkillFile);
         continue;
       }
-      fs.rmSync(destSkillDir, { recursive: true, force: true });
-      fs.mkdirSync(destSkillDir, { recursive: true });
-      fs.cpSync(srcSkillDir, destSkillDir, {
-        recursive: true,
-        filter: source => !NOT_INSTALLED.has(path.basename(source)) || path.dirname(source) !== srcSkillDir,
-      });
+      if (!options.dryRun) {
+        fs.rmSync(destSkillDir, { recursive: true, force: true });
+        fs.mkdirSync(destSkillDir, { recursive: true });
+        fs.cpSync(srcSkillDir, destSkillDir, {
+          recursive: true,
+          filter: source => !NOT_INSTALLED.has(path.basename(source)) || path.dirname(source) !== srcSkillDir,
+        });
+      }
       installed.push(destSkillFile);
     }
   }
@@ -131,7 +136,11 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
   // Cursor reads rules, not skill folders: a rule points it at the installed skills.
   if (envInfo.cursor) {
     const cursorMdcFile = path.join(projectRoot, '.cursor', 'rules', 'glide.mdc');
-    if (!fs.existsSync(cursorMdcFile) || options.force) {
+    if (fs.existsSync(cursorMdcFile) && !options.force) {
+      skipped.push(cursorMdcFile);
+    } else if (options.dryRun) {
+      installed.push(cursorMdcFile);
+    } else {
       try {
         fs.mkdirSync(path.dirname(cursorMdcFile), { recursive: true });
         fs.writeFileSync(cursorMdcFile, `---
@@ -151,7 +160,15 @@ alwaysApply: false
   }
 
   if (!options.silent) {
-    if (installed.length > 0) {
+    if (options.dryRun) {
+      console.log('[Glide] Dry run. No files were written.');
+      for (const file of installed) {
+        // Reinstalling a skill replaces its whole folder, not just SKILL.md.
+        const existing = path.basename(file) === 'SKILL.md' ? path.dirname(file) : file;
+        console.log(`        Would ${fs.existsSync(existing) ? 'replace' : 'create'} ${file}`);
+      }
+      for (const file of skipped) console.log(`        Would skip ${file}`);
+    } else if (installed.length > 0) {
       console.log(`[Glide] Installed the Glide skills (${SKILL_NAMES.join(', ')}):`);
       for (const target of targets) console.log(`        ${SKILL_FOLDERS[target].folder}${path.sep}  for ${SKILL_FOLDERS[target].label}`);
       if (!targets.includes('claude')) console.log('[Glide] For Claude Code, run: npx @srivarsank/glide install-skills --agent claude');
@@ -174,11 +191,16 @@ export async function promptOrInstallSkills(projectRoot: string, argv: string[] 
   const explicitInstall = ['--install-skills', '-i', 'install-skills', 'init', '--init'].some(flag => argv.includes(flag));
   if (explicitInstall) {
     const agentIndex = argv.indexOf('--agent');
-    installSkills(projectRoot, {
+    const dryRun = argv.includes('--dry-run');
+    const json = argv.includes('--json');
+    const result = installSkills(projectRoot, {
       // An explicit install brings the project to this version, unless only missing skills are wanted.
       force: true,
       agent: agentIndex >= 0 ? argv[agentIndex + 1] : undefined,
+      dryRun,
+      silent: json,
     });
+    if (json) console.log(JSON.stringify({ ...result, dryRun }));
     return true;
   }
 
