@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'vitest';
+import { readVueClass } from '../../packages/adapters/vue/src/index.js';
+import { readSvelteClassAt } from '../../packages/adapters/svelte/src/template.js';
+import { readAstroClassAt } from '../../packages/adapters/astro/src/template.js';
 import { transformTemplateBatch } from '../../packages/server/src/template-mutations.js';
 import { defaultTailwindTheme } from '../../packages/core/src/index.js';
 
@@ -125,4 +128,69 @@ test.each(Object.keys(retagFiles))('retag in %s preserves noopener noreferrer wh
   expect(withAuthor).toContain('rel="author noopener noreferrer"');
   const withNull = retag(file, code, '<div', 'a', { href: 'https://example.com', target: '_blank', rel: null });
   expect(withNull).toContain('rel="noopener noreferrer"');
+});
+
+test('Tailwind arbitrary class variants stay unescaped across Vue, Svelte, Astro, and HTML', () => {
+  const variant = '[&>div]:p-4 [&_p]:mt-2 [&:nth-child(2)]:text-red-500';
+  const templates: Array<[string, string]> = [
+    ['App.vue', `<template>\n  <div class="${variant}">Hi</div>\n</template>\n`],
+    ['App.svelte', `<div class="${variant}">Hi</div>\n`],
+    ['Page.astro', `---\n---\n<div class="${variant}">Hi</div>\n`],
+    ['index.html', `<div class="${variant}">Hi</div>\n`],
+  ];
+  for (const [file, code] of templates) {
+    const edited = transformTemplateBatch(file, code, [{
+      ...at(code, '<div'),
+      change: { type: 'class', property: 'margin', value: '8px' } as any,
+    }], theme).code;
+    expect(edited).toContain(variant);
+    expect(edited).toContain('m-2');
+    expect(edited).not.toContain('&amp;');
+    expect(edited).not.toContain('&gt;');
+
+    const titleUpdated = set(file, code, '<div', 'title', 'Use <b> & co');
+    expect(titleUpdated).toContain('title="Use &lt;b&gt; &amp; co"');
+  }
+
+  // Svelte attributes must still escape braces so Tailwind classes never become expression tags.
+  const svelteBraces = transformTemplateBatch('App.svelte', '<div class="p-2">Hi</div>\n', [{
+    line: 1, column: 1, change: { type: 'class', property: 'className', value: "content-['{x}']" } as any,
+  }], theme).code;
+  expect(svelteBraces).toContain("&#123;x&#125;");
+});
+
+test('template class edits escape entity-forming ampersands and round-trip literal character references', () => {
+  const twTheme = defaultTailwindTheme();
+  twTheme.version = 4;
+
+  const readers: Record<string, (code: string, line: number, col: number) => string | null> = {
+    'App.vue': (code, line, col) => readVueClass(code, `App.vue:${line}:${col}`),
+    'App.svelte': readSvelteClassAt,
+    'Page.astro': readAstroClassAt,
+    'index.html': (code, line, col) => readAstroClassAt(code, line, col, false),
+  };
+
+  for (const token of ["content-['&copy;']", "content-['&amp;']", "content-['&#169;']", "content-['&copy']"]) {
+    const initial: Array<[string, string]> = [
+      ['App.vue', `<template>\n  <div class="p-2">Hi</div>\n</template>\n`],
+      ['App.svelte', `<div class="p-2">Hi</div>\n`],
+      ['Page.astro', `---\n---\n<div class="p-2">Hi</div>\n`],
+      ['index.html', `<div class="p-2">Hi</div>\n`],
+    ];
+    for (const [file, code] of initial) {
+      const pos = at(code, '<div');
+      const written = transformTemplateBatch(file, code, [{
+        ...pos,
+        change: { type: 'class', property: 'className', value: token } as any,
+      }], twTheme).code;
+      expect(written, `${file} (${token})`).toContain(`&amp;${token.slice(token.indexOf('&') + 1)}`);
+      expect(readers[file](written, pos.line, pos.column)).toBe(token);
+
+      const followUp = transformTemplateBatch(file, written, [{
+        ...pos,
+        change: { type: 'class', property: 'margin', value: '8px' } as any,
+      }], twTheme).code;
+      expect(readers[file](followUp, pos.line, pos.column)).toBe(`${token} m-2`);
+    }
+  }
 });

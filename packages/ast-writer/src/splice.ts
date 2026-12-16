@@ -73,9 +73,10 @@ export function spliceChanges(
     const code = printer.apply();
     const checked = parse(code);
     return sameTree(checked, ast) ? { code, ast: checked } : null;
-  } catch {
-    // Unsupported shapes, unparseable output and unexpected trees all fall back to recast.
-    return null;
+  } catch (err) {
+    // Unsupported shapes and unparseable spliced output fall back to recast; surface real programming bugs.
+    if (err instanceof Unsupported || err instanceof SyntaxError) return null;
+    throw err;
   }
 }
 

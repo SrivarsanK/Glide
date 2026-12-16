@@ -13,23 +13,50 @@ import { transformTemplateBatch } from '../../packages/server/src/template-mutat
 import { transformJSXBatch } from '../../packages/ast-writer/src/index.js';
 import { DEFAULT_CONFIG, loadTailwindTheme } from '../../packages/core/src/index.js';
 
+const declarationCache = new Map<string, Map<string, string>>();
+
 /** Function and variable declarations from a served script, by name. */
 function pick(script: string, names: string[]): string {
+  let index = declarationCache.get(script);
+  if (!index) {
+    index = new Map<string, string>();
+    const walk = (node: unknown) => {
+      if (!node || typeof node !== 'object') return;
+      const record = node as {
+        type?: string;
+        start?: number;
+        end?: number;
+        id?: { name?: string };
+        declarations?: Array<{ id?: { name?: string } }>;
+      };
+      if (record.type === 'FunctionDeclaration' && record.id?.name && record.start != null && record.end != null) {
+        index!.set(record.id.name, script.slice(record.start, record.end));
+      }
+      if (record.type === 'VariableDeclaration' && Array.isArray(record.declarations) && record.start != null && record.end != null) {
+        const slice = script.slice(record.start, record.end);
+        for (const decl of record.declarations) {
+          if (decl.id?.name) index!.set(decl.id.name, slice);
+        }
+      }
+      for (const value of Object.values(record)) {
+        if (Array.isArray(value)) value.forEach(walk);
+        else if (value && typeof value === 'object') walk(value);
+      }
+    };
+    walk(parse(script));
+    declarationCache.set(script, index);
+  }
   const found = new Map<string, string>();
-  const walk = (node: any) => {
-    if (!node || typeof node !== 'object') return;
-    if (node.type === 'FunctionDeclaration' && names.includes(node.id?.name)) found.set(node.id.name, script.slice(node.start, node.end));
-    if (node.type === 'VariableDeclaration' && node.declarations.some((d: any) => names.includes(d.id?.name))) {
-      found.set(node.declarations[0].id.name, script.slice(node.start, node.end));
-    }
-    for (const value of Object.values(node)) Array.isArray(value) ? value.forEach(walk) : walk(value);
-  };
-  walk(parse(script));
+  for (const name of names) {
+    const slice = index.get(name);
+    if (slice !== undefined) found.set(name, slice);
+  }
   expect([...found.keys()].sort()).toEqual([...names].sort());
-  return [...found.values()].join('\n');
+  return [...new Set(found.values())].join('\n');
 }
 
-const editorScript = () => getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
+let cachedEditorScript: string | undefined;
+const editorScript = () => (cachedEditorScript ??= getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1]);
 
 function editor(names: string[]) {
   const context = vm.createContext({ createSourceMapping, createMutationScope, setTimeout, clearTimeout });

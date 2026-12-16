@@ -29,7 +29,7 @@
 
 > Doc version: Glide 3.1.1 · Checked 2026-12-15 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
-Add **Glide** (`@srivarsank/glide`) — a local code-native visual editor — to Vite projects (React, Vue, Svelte, Astro, or plain HTML) or Next.js dev servers.
+Add **Glide** (`@srivarsank/glide`), a local code-native visual editor, to Vite projects (React, Vue, Svelte, Astro, or plain HTML) or Next.js dev servers.
 
 > [!TIP]
 > **For AI Agents:** See [skills/glide-setup/SKILL.md](../skills/glide-setup/SKILL.md) for autonomous setup, preflight checks, and troubleshooting.
@@ -58,7 +58,7 @@ npm install -D @srivarsank/glide
 ### 2. Add the Vite Plugin
 
 > [!IMPORTANT]
-> The export name is **`glideSourceStamping`** — not `glide`. Keep your existing framework plugin in place.
+> The export name is **`glideSourceStamping`**, not `glide`. Keep your existing framework plugin in place.
 
 ```ts
 // vite.config.ts

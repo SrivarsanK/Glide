@@ -15,7 +15,7 @@ Glide scans the project and writes `glide-components.json` in the project root. 
 one entry with its file and the elements it renders. Reading this file is faster and more exact
 than a search through the source tree, because each element already has its line and column.
 
-Glide writes the file when the editor server starts (the dev server with the Glide plugin and `editor` enabled — the default — or the standalone `glide` command; `glideSourceStamping({ editor: false })` alone does not start the server or write the registry) and again within 300 ms of a source change. Treat it as read-only: Glide overwrites manual changes.
+Glide writes the file when the editor server starts (either the dev server with the Glide plugin and `editor` enabled, the default, or the standalone `glide` command; `glideSourceStamping({ editor: false })` alone does not start the server or write the registry) and again within 300 ms of a source change. Treat it as read-only: Glide overwrites manual changes.
 
 ## The file
 

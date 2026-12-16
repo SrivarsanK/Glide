@@ -4,7 +4,7 @@
  * slot is refused, because the destination does not bind the same names.
  */
 import { updateClassString } from '@srivarsank/ast-writer';
-import { camelToKebab, computeNodeHash, drawnShape, type DrawnShape, type TailwindTheme } from '@srivarsank/core';
+import { camelToKebab, computeNodeHash, drawnShape, parseSourceRef, type DrawnShape, type TailwindTheme } from '@srivarsank/core';
 
 export interface TemplateSpan {
   line: number;
@@ -22,6 +22,8 @@ export interface TemplateSpan {
   scopes?: number[];
   /** True when the element binds names for its children, such as its own v-for or slot. */
   binds?: boolean;
+  /** False for nodes included for span/selection indexing (e.g. Svelte SlotElement) that stay read-only to batch edits. */
+  editable?: boolean;
 }
 
 interface Change {
@@ -56,11 +58,9 @@ function at(spans: TemplateSpan[], line: number, column: number): TemplateSpan |
 
 function point(ref: unknown): { line: number; column: number; hash?: string } | null {
   if (typeof ref !== 'string' || !ref) return null;
-  const local = /^line:(\d+):col:(\d+)(?::([a-fA-F0-9]+))?$/.exec(ref);
-  if (local) return { line: Number(local[1]), column: Number(local[2]), ...(local[3] ? { hash: local[3] } : {}) };
-  const match = /:(\d+):(\d+)(?::([a-fA-F0-9]+))?$/.exec(ref);
-  if (!match) throw new Error('INVALID_TARGET: Select an authored source element. A canvas selector is not a source reference.');
-  return { line: Number(match[1]), column: Number(match[2]), ...(match[3] ? { hash: match[3] } : {}) };
+  const parsed = parseSourceRef(ref, { allowHash: true, allowLocal: true, minCoord: 0 });
+  if (!parsed) throw new Error('INVALID_TARGET: Select an authored source element. A canvas selector is not a source reference.');
+  return { line: parsed.line, column: parsed.column, ...(parsed.hash ? { hash: parsed.hash } : {}) };
 }
 
 function lineStart(code: string, offset: number): number {

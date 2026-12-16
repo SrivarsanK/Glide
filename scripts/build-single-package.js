@@ -262,18 +262,12 @@ async function runBuild() {
     }
   }
 
-  // 5. Package skills, bundled fonts, changelog, and synchronize .agents/skills/
+  // 5. Package runtime skills, bundled fonts, and synchronize .agents/skills/
   const serverAssetsDir = path.join(projectRoot, 'packages/server/assets');
   const distAssetsDir = path.join(distDir, 'assets');
   if (fs.existsSync(serverAssetsDir)) {
     fs.cpSync(serverAssetsDir, distAssetsDir, { recursive: true });
     console.log('Copied editor assets to dist/assets/');
-  }
-
-  const changelogSrc = path.join(projectRoot, 'CHANGELOG.md');
-  if (fs.existsSync(changelogSrc)) {
-    fs.copyFileSync(changelogSrc, path.join(distDir, 'CHANGELOG.md'));
-    console.log('Copied CHANGELOG.md to dist/CHANGELOG.md');
   }
 
   console.log('Packaging AI agent skills...');
@@ -282,16 +276,17 @@ async function runBuild() {
   const agentSkillsDir = path.join(projectRoot, '.agents', 'skills');
 
   if (fs.existsSync(skillsSrcDir)) {
-    fs.cpSync(skillsSrcDir, distSkillsDir, { recursive: true });
+    const excludeEvals = src => path.basename(src) !== 'evals';
+    fs.cpSync(skillsSrcDir, distSkillsDir, { recursive: true, filter: excludeEvals });
     console.log('Copied skills to dist/skills/');
 
-    // Keep workspace .agents/skills in sync
+    // Keep workspace .agents/skills in sync without removing local-only files.
     for (const skill of ['glide', 'glide-component-segregator', 'glide-setup']) {
       const src = path.join(skillsSrcDir, skill);
       const dst = path.join(agentSkillsDir, skill);
       if (fs.existsSync(src)) {
         fs.mkdirSync(dst, { recursive: true });
-        fs.cpSync(src, dst, { recursive: true });
+        fs.cpSync(src, dst, { recursive: true, filter: excludeEvals });
       }
     }
     console.log('Synchronized skills to .agents/skills/');

@@ -288,7 +288,7 @@ test('Astro frontmatter scanner skips --- fences inside template literals, strin
 test('Astro template mutations validate stale hashes, forward color tokens, and scope id checks to markup', async () => {
   const { defaultTailwindTheme } = await import('../../packages/core/src/tailwind-tokens.js');
   const { computeNodeHash } = await import('../../packages/core/src/utils.js');
-  const { listAstroSpans } = await import('../../packages/adapters/astro/src/template.js');
+  const { listAstroSpans, readAstroClassAt, setAstroClassAt } = await import('../../packages/adapters/astro/src/template.js');
   const { transformTemplateBatch } = await import('../../packages/server/src/template-mutations.js');
 
   const theme = defaultTailwindTheme();
@@ -333,4 +333,51 @@ test('Astro template mutations validate stale hashes, forward color tokens, and 
     line: 4, column: col('<div'),
     change: { type: 'attribute', property: 'id', value: 'hero' },
   }], theme)).toThrow('INVALID_PROP');
+
+  const dotted = '---\nconst obj = { return: 10 };\n---\n<div data-x={obj.return / 2} class="p-2">Hi</div>\n';
+  const dottedCol = dotted.split('\n')[3].indexOf('<div') + 1;
+  expect(stampHTMLTemplate(dotted, 'Page.astro')).toContain('data-gl-source="Page.astro:4:1"');
+  const dottedEdited = transformTemplateBatch('Page.astro', dotted, [{
+    line: 4, column: dottedCol, change: { type: 'class', property: 'padding', value: 16 },
+  }], theme).code;
+  expect(dottedEdited).toContain('<div data-x={obj.return / 2} class="p-4">Hi</div>');
+
+  const spreadObj = '---\nconst x = "";\n---\n<div data-x={{ ...typeof /}/.test(x) }} class="p-2">Hi</div>\n';
+  expect(readAstroClassAt(spreadObj, 4, 1)).toBe('p-2');
+  expect(setAstroClassAt(spreadObj, 4, 1, 'p-4')).toContain('class="p-4">Hi</div>');
+
+  const spreadTag = '---\nconst a = 1;\n---\n<section {...(typeof /}/ ? {} : {})}><p class="p-2">Inside</p></section>\n';
+  expect(stampHTMLTemplate(spreadTag, 'Page.astro')).toContain('<p data-gl-source="Page.astro:4:');
+  expect(setAstroClassAt(spreadTag, 4, spreadTag.split('\n')[3].indexOf('<p') + 1, 'p-4')).toContain('<p class="p-4">Inside</p>');
+
+  const commentDiv = '---\nconst a = 4, b = 2;\n---\n<div data-x={a // comment\n/ b} class="p-2">Hi</div>\n';
+  expect(readAstroClassAt(commentDiv, 4, 1)).toBe('p-2');
+  expect(setAstroClassAt(commentDiv, 4, 1, 'p-4')).toContain('class="p-4">Hi</div>');
+  expect(stampHTMLTemplate(commentDiv, 'Page.astro')).toContain('data-gl-source="Page.astro:4:1"');
+});
+
+test('HTML5 named character references in Astro attributes survive unrelated edits', async () => {
+  const { readAstroAttributeAt, readAstroClassAt, setAstroClassAt } = await import('../../packages/adapters/astro/src/template.js');
+  const { transformTemplateBatch } = await import('../../packages/server/src/template-mutations.js');
+  const { defaultTailwindTheme } = await import('../../packages/core/src/tailwind-tokens.js');
+
+  const theme = defaultTailwindTheme();
+  theme.version = 4;
+
+  const decodedEntityDoc = '<div class="content-[\'&copy;\'] p-2">Hi</div>\n';
+  const padded = transformTemplateBatch('Page.astro', decodedEntityDoc, [{
+    line: 1, column: 1, change: { type: 'class', property: 'padding', value: 16 },
+  }], theme).code;
+  expect(padded).toBe('<div class="content-[\'©\'] p-4">Hi</div>\n');
+  expect(padded).not.toContain('&amp;copy;');
+
+  const literalRefDoc = '<div class="content-[\'&amp;copy;\'] p-2">Hi</div>\n';
+  const paddedLiteral = transformTemplateBatch('Page.astro', literalRefDoc, [{
+    line: 1, column: 1, change: { type: 'class', property: 'padding', value: 16 },
+  }], theme).code;
+  expect(paddedLiteral).toBe('<div class="content-[\'&amp;copy;\'] p-4">Hi</div>\n');
+  expect(readAstroClassAt(paddedLiteral, 1, 1)).toBe("content-['&copy;'] p-4");
+
+  expect(setAstroClassAt('<div class="a">Hi</div>', 1, 1, "content-['&copy;']")).toBe('<div class="content-[\'&amp;copy;\']">Hi</div>');
+  expect(readAstroAttributeAt('<a href="/search?a=1&copy=2">Go</a>', 1, 1, 'href')).toBe('/search?a=1&copy=2');
 });

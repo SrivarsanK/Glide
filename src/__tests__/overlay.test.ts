@@ -2,6 +2,7 @@ import vm from 'node:vm';
 import { parse } from '@babel/parser';
 import { describe, expect, test, vi, beforeEach } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
+import { createPixelIcons } from '../../packages/overlay/src/pixel-icons.js';
 import { parsePixels, formatComputedLineHeight, formatCssLength } from '../../packages/overlay/src/css-length.js';
 import { createWorkspaceCanvas } from '../../packages/overlay/src/workspace-canvas.js';
 import postcss from 'postcss';
@@ -360,4 +361,119 @@ test('formatCssLength appends px only to bare numbers when allowUnitless is fals
   expect(formatCssLength('')).toBe('');
   expect(formatCssLength(null)).toBe('');
   expect(formatCssLength(undefined)).toBe('');
+});
+
+test('body HTML before inline script has balanced div open and close tags', () => {
+  const html = getEditorHTML();
+  const bodyStart = html.indexOf('<body>');
+  const scriptStart = html.indexOf('<script>');
+  expect(bodyStart).toBeGreaterThan(-1);
+  expect(scriptStart).toBeGreaterThan(bodyStart);
+  const markup = html.slice(bodyStart, scriptStart).replace(/<!--[\s\S]*?-->/g, '');
+  let depth = 0;
+  let minDepth = 0;
+  for (const tag of markup.match(/<\/?div\b[^>]*>/gi) || []) {
+    depth += tag.startsWith('</') ? -1 : 1;
+    if (depth < minDepth) minDepth = depth;
+  }
+  expect(minDepth).toBe(0);
+  expect(depth).toBe(0);
+});
+
+test('createPixelIcons hydrate preserves styles/attributes and setIcon swaps hydrated SVGs', () => {
+  function makeMockEl(attrs: Record<string, string> = {}, cssText = '') {
+    const attrMap = new Map<string, string>(Object.entries(attrs));
+    const el: any = {
+      style: { cssText, width: '' },
+      parentNode: null as any,
+      get id() { return attrMap.get('id') || ''; },
+      getAttribute: (name: string) => attrMap.get(name) ?? null,
+      setAttribute: (name: string, val: string) => { attrMap.set(name, String(val)); },
+      hasAttribute: (name: string) => attrMap.has(name),
+    };
+    return el;
+  }
+  const children: any[] = [];
+  const parent = {
+    replaceChild(next: any, prev: any) {
+      const idx = children.indexOf(prev);
+      if (idx >= 0) children[idx] = next;
+      next.parentNode = parent;
+    },
+  };
+  const chevron = makeMockEl(
+    { 'data-lucide': 'chevron-down', 'data-section-chevron': '1' },
+    'width: 10px; height: 10px; transition: transform 0.15s; margin-left: auto;',
+  );
+  chevron.style.width = '10px';
+  chevron.parentNode = parent;
+  const eyeIcon = makeMockEl({ 'data-lucide': 'eye', id: 'icon-visibility', title: 'Toggle Visibility' }, 'width: 12px; height: 12px;');
+  eyeIcon.style.width = '12px';
+  eyeIcon.parentNode = parent;
+  children.push(chevron, eyeIcon);
+
+  const root = { querySelectorAll: () => [chevron, eyeIcon] };
+  const prevDoc = (globalThis as any).document;
+  (globalThis as any).document = {
+    createElement: () => {
+      let parsed: any = null;
+      return {
+        set innerHTML(markup: string) {
+          const attrs: Record<string, string> = {};
+          const svgOpen = markup.match(/^<svg\s([^>]+)>/i)?.[1] || '';
+          for (const m of svgOpen.matchAll(/\s*([a-zA-Z0-9_-]+)="([^"]*)"/g)) attrs[m[1]] = m[2];
+          parsed = makeMockEl(attrs);
+        },
+        get firstElementChild() { return parsed; },
+      };
+    },
+  };
+  try {
+    const icons = createPixelIcons();
+    icons.hydrate(root as any);
+    const hydratedChevron = children[0];
+    expect(hydratedChevron.getAttribute('data-px')).toBe('chevron-down');
+    expect(hydratedChevron.getAttribute('data-section-chevron')).toBe('1');
+    expect(hydratedChevron.style.cssText).toContain('margin-left: auto');
+
+    const hydratedEye = children[1];
+    expect(hydratedEye.getAttribute('id')).toBe('icon-visibility');
+    expect(hydratedEye.getAttribute('data-px')).toBe('eye');
+
+    const swapped = icons.setIcon(hydratedEye, 'eye-off');
+    expect(swapped).toBe(children[1]);
+    expect(swapped!.getAttribute('id')).toBe('icon-visibility');
+    expect(swapped!.getAttribute('data-px')).toBe('eye-off');
+    expect(swapped!.getAttribute('title')).toBe('Toggle Visibility');
+    expect(swapped!.getAttribute('class')).toContain('lucide-eye-off');
+    expect(swapped!.style.cssText).toContain('width: 12px');
+  } finally {
+    (globalThis as any).document = prevDoc;
+  }
+});
+
+test('getEditorHTML omits dead Lucide fallback, uncalled pickers, _sg stub, and orphaned nav IDs', () => {
+  const html = getEditorHTML();
+  for (const dead of [
+    '/__glide_assets__/lucide.js',
+    'bindColorPicker',
+    'bindGradientPicker',
+    'const _sg =',
+    'btn-toggle-grid-nav',
+    'btn-toggle-guides-nav',
+    'btn-snap-object-nav',
+    'btn-snap-pixel-nav',
+    'btn-branching-nav',
+    'btn-staged-mode-nav',
+    'draw-zoom-select',
+    'btn-editor-shortcuts',
+  ]) {
+    expect(html, `Unexpected dead reference "${dead}"`).not.toContain(dead);
+  }
+});
+
+test('viewport width buttons scope .device-btn selectors to [data-width] without clearing feature toggles', () => {
+  const html = getEditorHTML();
+  expect(html).toContain("document.querySelectorAll('.device-btn[data-width]').forEach");
+  expect(html).not.toContain("querySelectorAll('.device-btn')");
 });

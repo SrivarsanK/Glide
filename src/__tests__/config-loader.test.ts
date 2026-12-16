@@ -2,8 +2,10 @@ import { afterEach, expect, test, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { IncomingMessage } from 'node:http';
 import { loadConfigFromDisk } from '../../packages/core/src/config-loader.js';
 import { resolveConfig, DEFAULT_CONFIG } from '../../packages/core/src/config.js';
+import { trustedRequest } from '../../packages/server/src/session-security.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -132,6 +134,55 @@ test('missing config falls back to defaults without warning', async () => {
   const root = project({});
   const config = await loadConfigFromDisk(root);
   expect(config).toEqual(DEFAULT_CONFIG);
+  expect(config).not.toBe(DEFAULT_CONFIG);
+  expect(config.editorTheme).not.toBe(DEFAULT_CONFIG.editorTheme);
+  expect(config.defaultViewport).not.toBe(DEFAULT_CONFIG.defaultViewport);
   expect(warn).not.toHaveBeenCalled();
   warn.mockRestore();
+});
+
+test('resolveConfig clones nested defaults and merges/clones remoteAccess overrides', () => {
+  const baseline = resolveConfig();
+  expect(baseline).not.toBe(DEFAULT_CONFIG);
+  expect(baseline.editorTheme).not.toBe(DEFAULT_CONFIG.editorTheme);
+  expect(baseline.defaultViewport).not.toBe(DEFAULT_CONFIG.defaultViewport);
+  baseline.editorTheme.accentColor = '#000000';
+  baseline.defaultViewport.width = 999;
+  expect(DEFAULT_CONFIG.editorTheme.accentColor).toBe('#38BDF8');
+  expect(DEFAULT_CONFIG.defaultViewport.width).toBe(1440);
+
+  const hosts = ['dev.local'];
+  const origins = ['https://dev.local'];
+  const withRemote = resolveConfig({ remoteAccess: { bindAddress: '0.0.0.0', allowedHosts: hosts, allowedOrigins: origins } });
+  expect(withRemote.remoteAccess).toEqual({
+    bindAddress: '0.0.0.0',
+    allowedHosts: ['dev.local'],
+    allowedOrigins: ['https://dev.local'],
+  });
+  hosts.push('mutated.local');
+  origins.push('https://mutated.local');
+  expect(withRemote.remoteAccess?.allowedHosts).toEqual(['dev.local']);
+  expect(withRemote.remoteAccess?.allowedOrigins).toEqual(['https://dev.local']);
+
+  const fakeReq = (host: string, origin?: string): IncomingMessage =>
+    ({ headers: { host, ...(origin ? { origin } : {}) }, socket: {} } as IncomingMessage);
+
+  const bindOnly = resolveConfig({ remoteAccess: { bindAddress: '127.0.0.1' } });
+  expect(bindOnly.remoteAccess).toEqual({ bindAddress: '127.0.0.1' });
+  expect(bindOnly.remoteAccess?.allowedHosts).toBeUndefined();
+  expect(bindOnly.remoteAccess?.allowedOrigins).toBeUndefined();
+  expect(trustedRequest(fakeReq('127.0.0.1:7777', 'http://127.0.0.1:7777'), 7777, bindOnly.remoteAccess)).toBe(true);
+
+  const partialRemote = resolveConfig({ remoteAccess: { allowedHosts: ['a.local'] } });
+  expect(partialRemote.remoteAccess).toEqual({
+    bindAddress: '127.0.0.1',
+    allowedHosts: ['a.local'],
+  });
+  expect(partialRemote.remoteAccess?.allowedOrigins).toBeUndefined();
+  expect(trustedRequest(fakeReq('a.local', 'http://a.local'), 7777, partialRemote.remoteAccess)).toBe(true);
+  expect(trustedRequest(fakeReq('b.local', 'http://b.local'), 7777, partialRemote.remoteAccess)).toBe(false);
+
+  const denyAll = resolveConfig({ remoteAccess: { allowedHosts: [], allowedOrigins: [] } });
+  expect(denyAll.remoteAccess).toEqual({ bindAddress: '127.0.0.1', allowedHosts: [], allowedOrigins: [] });
+  expect(trustedRequest(fakeReq('127.0.0.1:7777', 'http://127.0.0.1:7777'), 7777, denyAll.remoteAccess)).toBe(false);
 });

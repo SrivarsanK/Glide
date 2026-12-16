@@ -38,7 +38,7 @@ body:
     attributes:
       label: Environment Info
       description: Glide version, Node.js version, OS, browser, editor mode (`/__glide/` or standalone `glide`), and framework (React / Next.js / Vue / Svelte / Astro / HTML).
-      placeholder: "Glide 3.1.0, Node 22.22+, Windows 11, Chrome, /__glide/, React 19 + Vite 8"
+      placeholder: "Glide 3.1.1, Node 22.22+, Windows 11, Chrome, /__glide/, React 19 + Vite 8"
     validations:
       required: true
   - type: textarea

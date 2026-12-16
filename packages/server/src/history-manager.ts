@@ -1,5 +1,5 @@
 import * as crypto from 'crypto';
-import { HistoryEntry, HistoryRemap, FileDiff } from '@srivarsank/core';
+import { HistoryEntry, HistoryRemap, FileDiff, parseSourceRef } from '@srivarsank/core';
 
 interface HistoryTransition {
   selectionRemaps: HistoryRemap[];
@@ -23,12 +23,8 @@ function pathsMatch(a: string, b: string): boolean {
 }
 
 function parseSourceId(sourceId: string): { file: string; line: number; column: number } | null {
-  const match = sourceId.match(/^(.*):(\d+):(\d+)$/);
-  if (!match) return null;
-  const line = Number(match[2]);
-  const column = Number(match[3]);
-  if (!Number.isInteger(line) || line < 1 || !Number.isInteger(column) || column < 1) return null;
-  return { file: match[1], line, column };
+  const parsed = parseSourceRef(sourceId, { allowHash: false, minCoord: 1 });
+  return parsed ? { file: parsed.file, line: parsed.line, column: parsed.column } : null;
 }
 
 function sameSourceId(a: string, b: string): boolean {

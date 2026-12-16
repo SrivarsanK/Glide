@@ -4,6 +4,12 @@ import * as path from 'path';
 import * as os from 'os';
 import { buildRegistry, collectSourceFiles, watchRegistry } from '../../packages/core/src/component-registry.js';
 import type { ComponentRegistry, ComponentBucket, RegistryElement } from '../../packages/core/src/component-registry.js';
+import {
+  sameAstroTag,
+  scanRegexLiteral,
+  skipBraceExpr,
+  skipTemplateString,
+} from '../../packages/core/src/index.js';
 
 // ── Test helpers ──────────────────────────────────────────────────────────────
 
@@ -385,5 +391,65 @@ describe('watchRegistry', () => {
     await watcher.close();
     await new Promise(resolve => setTimeout(resolve, 400));
     expect(calls).toBe(0);
+  });
+});
+
+describe('shared JS template scanners', () => {
+  test('skipBraceExpr skips nested template literals, comments, and regex character classes', () => {
+    const expr = `{ const re = /[}]/; const tpl = \`v=\${a + '}'} // }\n\`; /* } */ return re.test(tpl); } after`;
+    const close = skipBraceExpr(expr, 0);
+    expect(expr.slice(close).trim()).toBe('after');
+    const spreadExpr = `{...typeof /}/.test(x)} rest`;
+    expect(spreadExpr.slice(skipBraceExpr(spreadExpr, 0)).trim()).toBe('rest');
+    const divAfterComment = `{ a // comment\n/ b } rest`;
+    expect(divAfterComment.slice(skipBraceExpr(divAfterComment, 0)).trim()).toBe('rest');
+    const regexAfterComment = `{ const x = // comment\n/}/; } rest`;
+    expect(regexAfterComment.slice(skipBraceExpr(regexAfterComment, 0)).trim()).toBe('rest');
+    expect(skipBraceExpr('{ unclosed', 0)).toBe(-1);
+  });
+
+  test('skipTemplateString handles escaped backticks and nested braces', () => {
+    const code = '`hello \\`${a ? `{nested}` : "ok"}\\`!` rest';
+    const close = skipTemplateString(code, 0);
+    expect(code.slice(close).trim()).toBe('rest');
+    expect(skipTemplateString('`unterminated', 0)).toBe(-1);
+  });
+
+  test('scanRegexLiteral finds closing slash outside character classes', () => {
+    const code = '/a\\/[}]/gi + 1';
+    const close = scanRegexLiteral(code, 0);
+    expect(code[close]).toBe('/');
+    expect(code.slice(close + 1)).toBe('gi + 1');
+  });
+
+  test('sameAstroTag matches HTML tags case-insensitively while preserving PascalCase components', () => {
+    expect(sameAstroTag('div', 'DIV')).toBe(true);
+    expect(sameAstroTag('Card', 'Card')).toBe(true);
+    expect(sameAstroTag('Card', 'card')).toBe(false);
+  });
+});
+
+describe('buildRegistry multi-framework and modern TS support', () => {
+  test('scans Vue, Svelte, Astro, HTML templates and TSX with explicit resource management', () => {
+    write('src/Card.vue', `<template><article><h2>Title</h2></article></template>`);
+    write('src/Badge.svelte', `<script>let count = 1;</script><span>{count}</span>`);
+    write('src/Banner.astro', `---\nconst title = 'Hi';\n---\n<header><h1>{title}</h1></header>`);
+    write('src/widget.html', `<section><button>Go</button></section>`);
+    write('src/Modern.tsx', `export function Modern() {\n  using handle = { [Symbol.dispose]() {} };\n  void handle;\n  return <main><p>Ok</p></main>;\n}`);
+
+    const registry = buildRegistry({ projectRoot: tmpDir });
+    const names = registry.buckets.map(b => `${b.exportType}:${b.name}`);
+    expect(names).toEqual(expect.arrayContaining([
+      'sfc:Card',
+      'sfc:Badge',
+      'sfc:Banner',
+      'html:widget',
+      'named:Modern',
+    ]));
+    expect(registry.buckets.find(b => b.name === 'Card')?.elements.map(e => e.tagName)).toEqual(['article', 'h2']);
+    expect(registry.buckets.find(b => b.name === 'Badge')?.elements.map(e => e.tagName)).toEqual(['span']);
+    expect(registry.buckets.find(b => b.name === 'Banner')?.elements.map(e => e.tagName)).toEqual(['header', 'h1']);
+    expect(registry.buckets.find(b => b.name === 'widget')?.elements.map(e => e.tagName)).toEqual(['section', 'button']);
+    expect(registry.buckets.find(b => b.name === 'Modern')?.elements.map(e => e.tagName)).toEqual(['main', 'p']);
   });
 });

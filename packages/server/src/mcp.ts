@@ -1,11 +1,12 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import * as t from '@babel/types';
-import { buildComponentTree, detectProjectMeta, listRoutes, loadTailwindTheme, MCP_TOOLS, MCP_INSTRUCTIONS, MCP_PROTOCOLS, MCP_GUIDE, parseTSX } from '@srivarsank/core';
+import { buildComponentTree, detectProjectMeta, listRoutes, loadTailwindTheme, MCP_TOOLS, MCP_INSTRUCTIONS, MCP_PROTOCOLS, MCP_GUIDE, parseSourceRef, parseTSX } from '@srivarsank/core';
 import type { ComponentTreeNode } from '@srivarsank/core';
 import { contentDigest, type MutationService } from './mutation-service.js';
+import { readInstalledGlideVersion } from './package-updates.js';
 import type { ProjectPaths } from './project-paths.js';
+import { findTemplateElementRange, isTemplateFile } from './template-mutations.js';
 
 /** What the MCP tools need from the running Glide server. */
 export interface McpContext {
@@ -23,17 +24,6 @@ export interface McpContext {
 }
 
 
-/** The installed Glide version, from the nearest Glide package.json (the layout differs between the workspace and npm). */
-function glideVersion(): string {
-  let dir = path.dirname(fileURLToPath(import.meta.url));
-  for (let depth = 0; depth < 6; depth++, dir = path.dirname(dir)) {
-    try {
-      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-      if (pkg.name === '@srivarsank/glide' || pkg.name === '@srivarsank/server') return String(pkg.version);
-    } catch {}
-  }
-  return '0.0.0';
-}
 type Rpc = { jsonrpc?: string; id?: string | number | null; method?: string; params?: any };
 
 /** One JSON-RPC message or batch in, the response out (null when only notifications came in). */
@@ -54,7 +44,7 @@ async function answer(message: unknown, ctx: McpContext): Promise<unknown> {
     case 'initialize': {
       const asked = rpc.params?.protocolVersion;
       return reply({ protocolVersion: MCP_PROTOCOLS.includes(asked) ? asked : MCP_PROTOCOLS[0], capabilities: { tools: {} },
-        serverInfo: { name: 'glide', version: glideVersion() }, instructions: MCP_INSTRUCTIONS });
+        serverInfo: { name: 'glide', version: readInstalledGlideVersion() }, instructions: MCP_INSTRUCTIONS });
     }
     case 'ping': return reply({});
     case 'tools/list': return reply({ tools: MCP_TOOLS });
@@ -77,11 +67,9 @@ async function answer(message: unknown, ctx: McpContext): Promise<unknown> {
 
 /** `file:line:column` (columns from one) or the editor's `line:L:col:C` form. */
 export function parseReference(reference: unknown): { file: string; line: number; column: number } {
-  const match = typeof reference === 'string' && reference.match(/^(.*?):(\d+):(\d+)(?::[a-fA-F0-9]+)?$/);
-  const line = match ? Number(match[2]) : 0;
-  const column = match ? Number(match[3]) : 0;
-  if (!match || !match[1] || line < 1 || column < 1) throw new Error('INVALID_TARGET: Pass a source reference such as src/App.tsx:12:5.');
-  return { file: match[1], line, column };
+  const parsed = parseSourceRef(reference, { allowHash: true, requireFile: true, minCoord: 1 });
+  if (!parsed) throw new Error('INVALID_TARGET: Pass a source reference such as src/App.tsx:12:5.');
+  return { file: parsed.file, line: parsed.line, column: parsed.column };
 }
 
 async function callTool(name: string, args: any, ctx: McpContext): Promise<unknown> {
@@ -146,17 +134,24 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
     case 'get_source': {
       const ref = parseReference(args.source);
       const { full, code } = read(ref.file);
-      let element: t.JSXElement | undefined;
       if (/\.[jt]sx?$/.test(full)) {
+        let element: t.JSXElement | undefined;
         t.traverseFast(parseTSX(code), node => {
           if (!element && t.isJSXElement(node) && node.loc?.start.line === ref.line && node.loc.start.column + 1 === ref.column) element = node;
         });
         if (!element) throw new Error(`INVALID_TARGET: No element starts at ${ref.line}:${ref.column} in ${relative(full)}.`);
+        return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: contentDigest(code), code: code.slice(element.start!, element.end!) };
       }
-      // shortcut: templates (Vue, Svelte, Astro, HTML) get the lines from the element on, until template parsing is shared here.
-      const text = element ? code.slice(element.start!, element.end!) : code.split('\n').slice(ref.line - 1, ref.line + 19).join('\n');
+      if (isTemplateFile(full)) {
+        const range = findTemplateElementRange(full, code, ref.line, ref.column);
+        if (!range) throw new Error(`INVALID_TARGET: No element starts at ${ref.line}:${ref.column} in ${relative(full)}.`);
+        if (range.whole) {
+          return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: contentDigest(code), code: code.slice(range.start, range.end) };
+        }
+      }
+      const text = code.split('\n').slice(ref.line - 1, ref.line + 19).join('\n');
       return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: contentDigest(code), code: text,
-        ...(element ? {} : { excerpt: { fromLine: ref.line, toLine: ref.line + text.split('\n').length - 1 } }) };
+        excerpt: { fromLine: ref.line, toLine: ref.line + text.split('\n').length - 1 } };
     }
     case 'get_guide': return MCP_GUIDE;
     case 'update_styles': case 'set_text': case 'delete_element': case 'set_attribute': case 'retag':

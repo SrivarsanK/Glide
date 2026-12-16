@@ -8,7 +8,7 @@ import * as path from 'node:path';
 import postcss, { type AtRule, type Declaration, type Root, type Rule } from 'postcss';
 import { animationTokens, parseAnimationShorthand, VIEW_TIMELINE_CLASS, VIEW_TIMELINE_RANGE, type AnimationSpec } from './animations.js';
 import { colorVariableRef, parseColor } from './tailwind-tokens.js';
-import { entryStylesheets, isDarkThemeSelector, projectStylesheets } from './tailwind-theme.js';
+import { CONVENTIONAL_STYLESHEETS, entryStylesheets, isDarkThemeSelector, projectStylesheets } from './tailwind-theme.js';
 import { findMainStylesheet } from './view-transition.js';
 
 const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
@@ -109,14 +109,7 @@ function orderedStylesheetCandidates(projectRoot: string): string[] {
   const entryReverse = [...entryStylesheets(root)].reverse();
   const seen = new Set(entryReverse.map(file => path.resolve(file)));
   const all = projectStylesheets(root).map(file => path.resolve(file));
-  const conventional = [
-    'src/index.css',
-    'src/styles.css',
-    'src/app.css',
-    'src/style.css',
-    'app/globals.css',
-    'styles/globals.css',
-  ].map(rel => path.resolve(root, rel));
+  const conventional = CONVENTIONAL_STYLESHEETS.map(rel => path.resolve(root, rel));
   const conventionalSet = new Set(conventional);
   const out = [...entryReverse];
   const add = (file: string | null) => {

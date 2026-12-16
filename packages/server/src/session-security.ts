@@ -1,9 +1,9 @@
 import type { IncomingMessage } from 'node:http';
 
 export interface RemoteAccess {
-  bindAddress: string;
-  allowedHosts: string[];
-  allowedOrigins: string[];
+  bindAddress?: string;
+  allowedHosts?: string[];
+  allowedOrigins?: string[];
 }
 
 export function trustedRequest(req: IncomingMessage, port: number, remote?: RemoteAccess): boolean {

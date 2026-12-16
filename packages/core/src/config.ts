@@ -1,6 +1,6 @@
 /**
  * @srivarsank/core — Centralized Glide configuration.
- * Single source of truth for every value that used to be hardcoded.
+ * Default runtime configuration for Glide.
  */
 
 export interface GlideEditorTheme {
@@ -20,7 +20,7 @@ export interface GlideConfig {
   // Server
   port: number;
   targetPort: number;
-  remoteAccess?: { bindAddress: string; allowedHosts: string[]; allowedOrigins: string[] };
+  remoteAccess?: { bindAddress?: string; allowedHosts?: string[]; allowedOrigins?: string[] };
   // Behavior
   historyLimit: number;
   selfWriteDebounceMs: number;
@@ -61,27 +61,49 @@ export const DEFAULT_CONFIG: GlideConfig = {
   sidebarWidth: 260,
 };
 
+type DeepPartialValue<V> = V extends readonly (infer U)[]
+  ? U[]
+  : V extends object
+    ? DeepPartial<V>
+    : V;
+
 /** Deep-partial so nested overrides (e.g. just editorTheme.accentColor) work. */
 export type DeepPartial<T> = {
-  [P in keyof T]?: T[P] extends object ? DeepPartial<T[P]> : T[P];
+  [P in keyof T]?: DeepPartialValue<T[P]>;
 };
 
 /**
- * Merge user overrides onto DEFAULT_CONFIG. Nested objects are merged one
- * level deep so a partial theme override doesn't wipe the other tokens.
+ * Merge user overrides onto DEFAULT_CONFIG. Nested objects and optional remote
+ * access arrays are cloned so callers never mutate shared defaults.
  */
 export function resolveConfig(overrides?: DeepPartial<GlideConfig>): GlideConfig {
-  if (!overrides) return { ...DEFAULT_CONFIG };
-  return {
+  const { remoteAccess: remote, ...scalarOverrides } = overrides ?? {};
+  const base: GlideConfig = {
     ...DEFAULT_CONFIG,
-    ...overrides,
+    ...scalarOverrides,
     editorTheme: {
       ...DEFAULT_CONFIG.editorTheme,
-      ...(overrides.editorTheme ?? {}),
+      ...(overrides?.editorTheme ?? {}),
     },
     defaultViewport: {
       ...DEFAULT_CONFIG.defaultViewport,
-      ...(overrides.defaultViewport ?? {}),
+      ...(overrides?.defaultViewport ?? {}),
+    },
+  };
+  if (!remote) {
+    delete base.remoteAccess;
+    return base;
+  }
+  return {
+    ...base,
+    remoteAccess: {
+      bindAddress: typeof remote.bindAddress === 'string' && remote.bindAddress ? remote.bindAddress : '127.0.0.1',
+      ...(Array.isArray(remote.allowedHosts)
+        ? { allowedHosts: remote.allowedHosts.filter((x): x is string => typeof x === 'string') }
+        : {}),
+      ...(Array.isArray(remote.allowedOrigins)
+        ? { allowedOrigins: remote.allowedOrigins.filter((x): x is string => typeof x === 'string') }
+        : {}),
     },
   };
 }

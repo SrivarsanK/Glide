@@ -1,21 +1,48 @@
-// @ts-nocheck
+// The bridge handles browser DOM/events and React fiber internals whose runtime shapes aren't stable enough to model.
+type BridgeAny = any;
+interface BridgeRect { left: number; top: number; right: number; bottom: number; width: number; height: number; }
+interface BridgeGap { type: string; a: BridgeRect; b: BridgeRect; size: number; }
+interface BridgeGapGuide { type: string; axis: string; gapSize: number; rects: BridgeRect[]; }
+interface BridgeSnapAnchor { anchor: number; isCenter: boolean; }
+interface BridgeSnapCand { pos: number; isCenter: boolean; rect: BridgeRect | null; }
+interface BridgeUserGuide { axis: string; position: number; }
+interface BridgeDomNode {
+  id: string; name: string; className: string;
+  text?: string; alt?: string; src?: string; imageLabel?: string; children: BridgeDomNode[];
+}
+interface BridgeSceneNode { id: string; tag: string; rect: BridgeRect; children: BridgeSceneNode[]; }
+interface BridgeDebugHint {
+  type?: string; source?: string; tagName?: string;
+  frames?: string[]; fileName?: string; lineNumber?: number; columnNumber?: number;
+}
+
 /**
  * Runs in the user's page inside the editor iframe, never in Node. buildBridgeScript sends this
  * function's source text, so the body must not use imports or anything declared outside it.
  * __GLIDE_*_ATTR__ strings are replaced with the configured attribute names.
  */
-export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQueries, createStaticFreeze) {
+export function glideBridge(
+  snapThresholdPx: number,
+  trustedWindowMessage: BridgeAny,
+  createFrameQueries: BridgeAny,
+  createStaticFreeze: BridgeAny,
+  maxGapDetection?: number,
+  maxDistanceIndicator?: number,
+) {
+  var win: BridgeAny = window;
   // ── GUARD: Only activate inside the Glide editor iframe ──────────────
   // When accessed directly in a browser tab (localhost:5173), window === window.top.
   // We bail out immediately so end-users see a normal, uneditable page.
   if (window === window.top) return;
 
-  if (window.__glide_initialized__) return;
-  window.__glide_initialized__ = true;
+  if (win.__glide_initialized__) return;
+  win.__glide_initialized__ = true;
+  var gapDetectionLimit = (typeof maxGapDetection === 'number' && maxGapDetection > 0) ? maxGapDetection : 500;
+  var distanceIndicatorLimit = (typeof maxDistanceIndicator === 'number' && maxDistanceIndicator > 0) ? maxDistanceIndicator : 120;
 
   // shortcut: a published page does not load this bridge, so a "none" link still cross-fades there.
   var skipViewTransition = false;
-  document.addEventListener('click', function (event) {
+  document.addEventListener('click', function (event: BridgeAny) {
     // Design mode cancels the click, so it must not decide the next real navigation.
     var designing = document.documentElement && document.documentElement.hasAttribute('data-glide-design-mode');
     if (designing) { skipViewTransition = false; return; }
@@ -23,19 +50,19 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     if (!link) return;
     skipViewTransition = link.getAttribute('data-transition') === 'none';
   }, true);
-  window.addEventListener('pageswap', function (event) {
+  window.addEventListener('pageswap', function (event: BridgeAny) {
     if (skipViewTransition && event.viewTransition && event.viewTransition.skipTransition) event.viewTransition.skipTransition();
     skipViewTransition = false;
   });
 
-  function replayElementAnimation(sourceId) {
+  function replayElementAnimation(sourceId: unknown) {
     var norm = typeof sourceId === 'string'
       ? sourceId.replace(/^(.+?:\d+:\d+):[a-fA-F0-9]+$/, '$1').replace(/\\/g, '/').toLowerCase().trim()
       : '';
     if (!norm) return;
     var nodes = document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]');
     for (var ri = 0; ri < nodes.length; ri++) {
-      var rNode = nodes[ri];
+      var rNode: BridgeAny = nodes[ri];
       var attr = rNode.getAttribute('__GLIDE_SOURCE_ATTR__') || '';
       var key = attr.replace(/^(.+?:\d+:\d+):[a-fA-F0-9]+$/, '$1').replace(/\\/g, '/').toLowerCase().trim();
       if (key !== norm) continue;
@@ -62,10 +89,10 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   // no static freeze, no design-mode CSS, no selection hooks, and no outbound postMessage
   // traffic. It listens only to trusted editor commands to reload or replay animations.
   if (window.name === '__glide_live_preview__') {
-    window.__glide_frozen__ = false;
-    window.addEventListener('message', function(e) {
+    win.__glide_frozen__ = false;
+    window.addEventListener('message', function(e: BridgeAny) {
       var locOrigin = window.location && window.location.origin && window.location.origin !== 'null' ? window.location.origin : '';
-      var editorUrl = (window.location && window.location.ancestorOrigins && window.location.ancestorOrigins[0]) || document.referrer || locOrigin;
+      var editorUrl = (win.location && win.location.ancestorOrigins && win.location.ancestorOrigins[0]) || document.referrer || locOrigin;
       if (!trustedWindowMessage(e, window.parent, editorUrl)) return;
       if (!e.data) return;
       if (e.data.type === 'glide:reload') {
@@ -112,10 +139,10 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   ].join(' ');
   document.head.appendChild(style);
   var interactionMode = false;
-  var schemeAdded = [], schemeRemoved = [];
-  var workspaceLocked = Object.create(null);
-  var workspaceHidden = Object.create(null);
-  function isWorkspaceBlocked(el) {
+  var schemeAdded: string[] = [], schemeRemoved: string[] = [];
+  var workspaceLocked: Record<string, boolean> = Object.create(null);
+  var workspaceHidden: Record<string, boolean> = Object.create(null);
+  function isWorkspaceBlocked(el: BridgeAny): boolean {
     var cur = el;
     while (cur && cur.nodeType === 1) {
       if (cur.getAttribute && (cur.getAttribute('data-glide-locked') === '1' || cur.getAttribute('data-glide-hidden') === '1')) return true;
@@ -123,7 +150,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
     return false;
   }
-  function normLayerId(id) {
+  function normLayerId(id: unknown): string {
     return typeof id === 'string' ? stripSourceHash(id).replace(/\\/g, '/').toLowerCase().trim() : '';
   }
   function applyWorkspaceLayerFlags() {
@@ -139,7 +166,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       if (workspaceLocked[key]) node.setAttribute('data-glide-locked', '1');
       if (workspaceHidden[key]) node.setAttribute('data-glide-hidden', '1');
     }
-    var cstApply = function(map, attr) {
+    var cstApply = function(map: Record<string, boolean>, attr: string) {
       for (var k in map) {
         if (k.indexOf('__glide_cst_') !== 0) continue;
         try {
@@ -161,7 +188,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
     }
   }
-  var emptyFrameTags = Object.create(null);
+  var emptyFrameTags: Record<string, boolean> = Object.create(null);
   ['div', 'section', 'article', 'aside', 'header', 'footer', 'nav', 'main'].forEach(function(tag) { emptyFrameTags[tag] = true; });
   function applyEmptyFrameGuides() {
     if (!document || typeof document.querySelectorAll !== 'function') return;
@@ -174,7 +201,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     if (typeof window.getComputedStyle !== 'function') return;
     var allStamped = document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]');
     for (var i = 0; i < allStamped.length; i++) {
-      var el = allStamped[i];
+      var el: BridgeAny = allStamped[i];
       var tag = String(el.localName || el.tagName || '').toLowerCase();
       if (!emptyFrameTags[tag]) continue;
       if (el.children && el.children.length > 0) continue;
@@ -195,22 +222,22 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   if (document.documentElement) document.documentElement.setAttribute('data-glide-design-mode', '');
   staticFreeze.setStatic(true);
 
-  var hovered = null;
-  var selected = null;
+  var hovered: BridgeAny = null;
+  var selected: BridgeAny = null;
   // Where the selection sits among the stamped elements: a remount after a save can move every stamp.
-  var selectedSlot = null;
-  function rememberSlot(el) {
+  var selectedSlot: { index: number; count: number } | null = null;
+  function rememberSlot(el: BridgeAny) {
     var stamped = document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]');
     selectedSlot = { index: Array.prototype.indexOf.call(stamped, el), count: stamped.length };
   }
   var readyStateSent = false;
-  var readyInterval = null;
+  var readyInterval: BridgeAny = null;
 
   // ── CST: CSS Selector Tree element detection (100% fallback) ──────────
   // Generates a unique CSS selector path for ANY DOM element, even those
   // without the Vite-stamped source attribute. Used as a stable identifier
   // so the editor can track, highlight, and inspect any clicked element.
-  function getCSSPath(el) {
+  function getCSSPath(el: BridgeAny): string {
     if (!el || el === document.documentElement) return 'html';
     if (el === document.body) return 'body';
     // Prefer id — guarantees uniqueness in one step
@@ -221,7 +248,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     var parent = el.parentNode;
     if (!parent) return tag;
     // Build a class-based selector and test uniqueness within parent
-    var classes = [];
+    var classes: string[] = [];
     for (var i = 0; i < el.classList.length; i++) {
       var c = el.classList[i];
       // skip glide-internal classes
@@ -247,7 +274,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   // Returns the element's stable identifier: sourceAttr value if present,
   // otherwise a synthetic __glide_cst_<cssPath> key.
-  function getElId(el) {
+  function getElId(el: BridgeAny): string {
     var src = el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__');
     if (src) return src;
     return '__glide_cst_' + getCSSPath(el);
@@ -256,10 +283,10 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   // Resolves the deepest meaningful target element at (x, y).
   // Priority: sourceAttr ancestor → direct elementFromPoint → walk up to first
   // non-glide element with a non-zero bounding rect.
-  function collectStackedElements(x, y) {
+  function collectStackedElements(x: number, y: number): BridgeAny[] {
     var raw = typeof document.elementsFromPoint === 'function' ? document.elementsFromPoint(x, y) : [];
-    var stamped = [];
-    var fallback = [];
+    var stamped: BridgeAny[] = [];
+    var fallback: BridgeAny[] = [];
     for (var i = 0; i < raw.length; i++) {
       var node = raw[i];
       if (!node || node.nodeType !== 1 || node === document.body || node === document.documentElement) continue;
@@ -275,7 +302,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     return stamped.length ? stamped : fallback;
   }
 
-  function resolveSelectBehind(x, y, currentSelected) {
+  function resolveSelectBehind(x: number, y: number, currentSelected: BridgeAny): BridgeAny {
     var stack = collectStackedElements(x, y);
     if (!stack.length) return null;
     if (!currentSelected) return stack[0];
@@ -284,7 +311,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     return stack[(idx + 1) % stack.length];
   }
 
-  function resolveElementAtPoint(x, y, preferSrc) {
+  function resolveElementAtPoint(x: number, y: number, preferSrc?: boolean): BridgeAny {
     var stacked = collectStackedElements(x, y);
     if (stacked.length) {
       if (preferSrc !== false) {
@@ -294,7 +321,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       }
       return stacked[0];
     }
-    var direct = document.elementFromPoint(x, y);
+    var direct: BridgeAny = document.elementFromPoint(x, y);
     if (!direct || direct === document.body || direct === document.documentElement || isWorkspaceBlocked(direct)) return null;
     // Prefer source-attributed ancestor if any
     if (preferSrc !== false) {
@@ -302,7 +329,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       if (src && !isWorkspaceBlocked(src)) return src;
     }
     // Walk up until we find an element with a non-trivial bounding rect
-    var cur = direct;
+    var cur: BridgeAny = direct;
     while (cur && cur !== document.body) {
       if (cur.nodeType === 1 && !isWorkspaceBlocked(cur)) {
         var r = cur.getBoundingClientRect();
@@ -313,7 +340,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     return isWorkspaceBlocked(direct) ? null : direct;
   }
 
-  function getElementTextContent(el) {
+  function getElementTextContent(el: BridgeAny): string | undefined {
     if (!el || el.nodeType !== 1) return undefined;
     var tag = el.tagName.toLowerCase();
     if (tag === 'input' || tag === 'textarea') return el.value;
@@ -321,7 +348,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
     // Direct text node children
     var directText = '';
-    el.childNodes.forEach(function(n) {
+    el.childNodes.forEach(function(n: BridgeAny) {
       if (n.nodeType === 3) directText += n.textContent;
     });
     directText = directText.trim();
@@ -334,7 +361,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       return directText;
     }
 
-    var inlineTags = { span:1, b:1, strong:1, em:1, i:1, code:1, a:1, small:1, sub:1, sup:1, mark:1, u:1, s:1, abbr:1, label:1 };
+    var inlineTags: Record<string, number> = { span:1, b:1, strong:1, em:1, i:1, code:1, a:1, small:1, sub:1, sup:1, mark:1, u:1, s:1, abbr:1, label:1 };
     var isInlineOnly = true;
     for (var i = 0; i < el.children.length; i++) {
       if (!inlineTags[el.children[i].tagName.toLowerCase()]) {
@@ -350,7 +377,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   }
 
   // Like sendMsg() but works for ANY element — with or without sourceAttr.
-  function sendMsgForAny(type, el, isShift, refresh) {
+  function sendMsgForAny(type: string, el: BridgeAny, isShift?: boolean, refresh?: boolean) {
     if (type === 'glide:element-selected') rememberSlot(el);
     var src = getElId(el);
     var r = el.getBoundingClientRect();
@@ -397,7 +424,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       className: typeof el.className === 'string' ? el.className : ((el.getAttribute && el.getAttribute('class')) || ''),
       inlineStyle: (el.getAttribute && el.getAttribute('style')) || ''
     };
-    var isUnstamped = !el.hasAttribute('__GLIDE_SOURCE_ATTR__');
+    var isUnstamped = !(el.hasAttribute && el.hasAttribute('__GLIDE_SOURCE_ATTR__'));
     window.parent.postMessage({
       type: type,
       source: src,
@@ -428,9 +455,9 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   // ── DOM tree serializer ─────────────────────────────────────────────────
   // Builds a lightweight node tree from live DOM for the Layers panel.
   // Skips script/style/noscript/template and Glide-injected nodes.
-  var SKIP_TAGS = { SCRIPT:1, STYLE:1, NOSCRIPT:1, TEMPLATE:1, META:1, LINK:1, TITLE:1 };
+  var SKIP_TAGS: Record<string, number> = { SCRIPT:1, STYLE:1, NOSCRIPT:1, TEMPLATE:1, META:1, LINK:1, TITLE:1 };
   var MAX_DEPTH = 12;
-  function serializeDOMNode(el, depth) {
+  function serializeDOMNode(el: BridgeAny, depth: number): BridgeDomNode | null {
     if (!el || el.nodeType !== 1) return null;
     if (SKIP_TAGS[el.tagName]) return null;
     if (el.hasAttribute('data-glide-bridge')) return null;
@@ -440,7 +467,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     var cls = (typeof el.className === 'string' ? el.className : (el.getAttribute('class') || '')).trim();
     // Gather direct text content
     var text = '';
-    el.childNodes.forEach(function(n) { if (n.nodeType === 3) text += n.textContent; });
+    el.childNodes.forEach(function(n: BridgeAny) { if (n.nodeType === 3) text += n.textContent; });
     text = text.trim().replace(/\s+/g, ' ');
     if (!text && (!el.children || el.children.length === 0)) {
       text = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
@@ -464,7 +491,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       imageLabel = alt || imgName || 'Image';
     }
 
-    var children = [];
+    var children: BridgeDomNode[] = [];
     if (depth < MAX_DEPTH && el.children) {
       for (var i = 0; i < el.children.length; i++) {
         var child = serializeDOMNode(el.children[i], depth + 1);
@@ -484,7 +511,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   }
 
   // ── SceneGraph serializer (includes live bounding rects) ─────────────────
-  function serializeSceneNode(el, depth) {
+  function serializeSceneNode(el: BridgeAny, depth: number): BridgeSceneNode | null {
     if (!el || el.nodeType !== 1) return null;
     if (SKIP_TAGS[el.tagName]) return null;
     if (el.hasAttribute('data-glide-bridge')) return null;
@@ -501,7 +528,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       height: Math.round(r.height)
     };
     if (sceneRect.width === 0 && sceneRect.height === 0) return null;
-    var children = [];
+    var children: BridgeSceneNode[] = [];
     if (depth < MAX_DEPTH && el.children) {
       for (var i = 0; i < el.children.length; i++) {
         var child = serializeSceneNode(el.children[i], depth + 1);
@@ -512,17 +539,17 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   }
 
   // `rendered`: the page was just rendered from source (loaded, or elements or stamps changed), so its stamps are current.
-  function sendDOMTree(rendered) {
+  function sendDOMTree(rendered?: boolean) {
     var body = document.body;
     if (!body) return;
-    var tree = [];
+    var tree: BridgeDomNode[] = [];
     for (var i = 0; i < body.children.length; i++) {
       var node = serializeDOMNode(body.children[i], 0);
       if (node) tree.push(node);
     }
     window.parent.postMessage({ type: 'glide:dom-tree', tree: tree, rendered: !!rendered }, '*');
     // Also send scene nodes (with rects) for the SceneGraph hit-test
-    var sceneNodes = [];
+    var sceneNodes: BridgeSceneNode[] = [];
     for (var j = 0; j < body.children.length; j++) {
       var sn = serializeSceneNode(body.children[j], 0);
       if (sn) sceneNodes.push(sn);
@@ -544,19 +571,19 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
   }
 
-  window.__glide_refresh_selection__ = function() {
+  win.__glide_refresh_selection__ = function() {
     if (selected) {
       sendMsg('glide:element-selected', selected, false, true);
     }
   };
 
-  window.__glide_update_selection_node__ = function() {
+  win.__glide_update_selection_node__ = function() {
     var all = document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]');
     if (selected && selected.isConnected === false) {
       var src = selected.getAttribute('__GLIDE_SOURCE_ATTR__');
       // A remount after a save can move every stamp, so another element may now carry the old one.
       // With the same stamped elements, the selection is the element in its place.
-      var replacement = selectedSlot && selectedSlot.index >= 0 && selectedSlot.count === all.length ? all[selectedSlot.index] : null;
+      var replacement: BridgeAny = selectedSlot && selectedSlot.index >= 0 && selectedSlot.count === all.length ? all[selectedSlot.index] : null;
       if (!replacement && src) {
         for (var i = 0; i < all.length; i++) {
           if (all[i].getAttribute('__GLIDE_SOURCE_ATTR__') === src) {
@@ -570,29 +597,29 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       else window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
     }
     if (hovered && hovered.isConnected === false) {
-      var src = hovered.getAttribute('__GLIDE_SOURCE_ATTR__');
-      var replacement = null;
-      if (src) {
-        for (var i = 0; i < all.length; i++) {
-          if (all[i].getAttribute('__GLIDE_SOURCE_ATTR__') === src) {
-            replacement = all[i];
+      var hoverSrc = hovered.getAttribute('__GLIDE_SOURCE_ATTR__');
+      var hoverReplacement: BridgeAny = null;
+      if (hoverSrc) {
+        for (var j = 0; j < all.length; j++) {
+          if (all[j].getAttribute('__GLIDE_SOURCE_ATTR__') === hoverSrc) {
+            hoverReplacement = all[j];
             break;
           }
         }
       }
-      hovered = replacement;
+      hovered = hoverReplacement;
       if (!hovered) window.parent.postMessage({ type: 'glide:element-hover-exit' }, '*');
     }
   };
 
   // Components that hold el, innermost first. React keeps each component's props on its
   // fiber, and the __GLIDE_SOURCE_ATTR__ prop there is where that component is used, not where it is defined.
-  function glideComponentName(type) {
+  function glideComponentName(type: BridgeAny): string {
     if (!type) return 'Component';
     return type.displayName || type.name || (type.render && (type.render.displayName || type.render.name))
       || (type.type && glideComponentName(type.type)) || 'Component';
   }
-  function glideRootElement(fiber) {
+  function glideRootElement(fiber: BridgeAny): BridgeAny {
     for (var child = fiber.child; child; child = child.child) {
       if (typeof child.type === 'string') return child.stateNode;
     }
@@ -600,7 +627,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   }
   // An element with no data-gl-source can still name its file from React's dev fiber.
   // The page is untrusted: at most 8 frames, each cut to 2 KB, and source numbers stay in range.
-  function glideDebugHint(el) {
+  function glideDebugHint(el: BridgeAny): BridgeDebugHint | null {
     try {
       if (!el || (el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__'))) return null;
       var names = Object.keys(el);
@@ -614,7 +641,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       if (stack && typeof stack !== 'string') stack = stack.stack ? String(stack.stack) : '';
       if (typeof stack === 'string' && stack) {
         var lines = stack.split('\n');
-        var frames = [];
+        var frames: string[] = [];
         for (var j = 0; j < lines.length && frames.length < 8; j++) {
           var line = lines[j];
           if (typeof line !== 'string' || line.indexOf('://') === -1) continue;
@@ -635,7 +662,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       };
     } catch (err) { return null; }
   }
-  function postResolveSource(type, el, src) {
+  function postResolveSource(type: string, el: BridgeAny, src: string) {
     if (type !== 'glide:element-selected') return;
     var hint = glideDebugHint(el);
     if (!hint) return;
@@ -645,8 +672,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     window.parent.postMessage(hint, '*');
   }
 
-  function glideOwners(el) {
-    var owners = [];
+  function glideOwners(el: BridgeAny) {
+    var owners: Array<{ name: string; source: string; props: Record<string, unknown>; root: boolean }> = [];
     try {
       var key = Object.keys(el).find(function(name) { return name.indexOf('__reactFiber$') === 0; });
       if (!key) return owners;
@@ -668,7 +695,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         if (typeof stamp !== 'string') { if (dev) break; continue; }
         if (owners.length && owners[owners.length - 1].source === stamp) continue;
         anchor = root;
-        var simple = {};
+        var simple: Record<string, unknown> = {};
         Object.keys(props).forEach(function(name) {
           var value = props[name];
           if (name !== 'children' && name !== '__GLIDE_SOURCE_ATTR__' && name.indexOf('data-gl-') !== 0
@@ -681,123 +708,16 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   }
 
   // `refresh` re-reports an element that is already selected (it moved or re-rendered); it is not a click.
-  function sendMsg(type, el, isShift, refresh) {
-    if (type === 'glide:element-selected') rememberSlot(el);
-    var src = (el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__')) || getElId(el);
-    var r = el.getBoundingClientRect();
-
-    // Extract computed styles
-    var cs = window.getComputedStyle(el);
-    var computedStyles = {
-      tagName: el.tagName.toLowerCase(),
-      display: cs.display,
-      flexDirection: cs.flexDirection,
-      justifyContent: cs.justifyContent,
-      alignItems: cs.alignItems,
-      flexWrap: cs.flexWrap,
-      gap: cs.gap,
-      rowGap: cs.rowGap,
-      columnGap: cs.columnGap,
-      marginTop: cs.marginTop,
-      marginBottom: cs.marginBottom,
-      marginLeft: cs.marginLeft,
-      marginRight: cs.marginRight,
-      paddingTop: cs.paddingTop,
-      paddingBottom: cs.paddingBottom,
-      paddingLeft: cs.paddingLeft,
-      paddingRight: cs.paddingRight,
-      fontFamily: cs.fontFamily,
-      fontSize: cs.fontSize,
-      fontWeight: cs.fontWeight,
-      lineHeight: cs.lineHeight,
-      letterSpacing: cs.letterSpacing,
-      textAlign: cs.textAlign,
-      textDecoration: cs.textDecoration,
-      color: cs.color,
-      backgroundColor: cs.backgroundColor,
-      background: cs.background,
-      backgroundImage: cs.backgroundImage,
-      opacity: cs.opacity,
-      borderColor: cs.borderColor,
-      borderWidth: cs.borderWidth,
-      borderStyle: cs.borderStyle,
-      borderTopLeftRadius: cs.borderTopLeftRadius,
-      borderTopRightRadius: cs.borderTopRightRadius,
-      borderBottomRightRadius: cs.borderBottomRightRadius,
-      borderBottomLeftRadius: cs.borderBottomLeftRadius,
-      boxShadow: cs.boxShadow,
-      filter: cs.filter,
-      backdropFilter: cs.backdropFilter,
-      outlineWidth: cs.outlineWidth,
-      outlineStyle: cs.outlineStyle,
-      outlineColor: cs.outlineColor,
-      shapeSides: (el.getAttribute && el.getAttribute('data-sides')) || '',
-      shapeInner: (el.getAttribute && el.getAttribute('data-inner')) || '',
-      shapeWidth: (el.getAttribute && el.getAttribute('data-width')) || '',
-      shapeHeight: (el.getAttribute && el.getAttribute('data-height')) || '',
-      pathD: (el.tagName && String(el.tagName).toLowerCase() === 'path' && el.getAttribute('d')) || '',
-      pathBox: (function () {
-        if (!el.getBBox || !el.tagName || String(el.tagName).toLowerCase() !== 'path') return '';
-        try {
-          var b = el.getBBox();
-          return b.x + ',' + b.y + ',' + b.width + ',' + b.height;
-        } catch (err) { return ''; }
-      })(),
-      transform: cs.transform,
-      width: cs.width,
-      height: cs.height,
-      position: cs.position,
-      top: cs.top,
-      left: cs.left,
-      flex: cs.flex,
-      flexGrow: cs.flexGrow,
-      alignSelf: cs.alignSelf,
-      className: typeof el.className === 'string' ? el.className : ((el.getAttribute && el.getAttribute('class')) || ''),
-      inlineStyle: (el.getAttribute && el.getAttribute('style')) || ''
-    };
-
-    window.parent.postMessage({
-      type: type,
-      source: src,
-      tagName: el.tagName.toLowerCase(),
-      classNames: el.className,
-      isShift: !!isShift,
-      refresh: !!refresh,
-      rect: {
-        left: r.left,
-        top: r.top,
-        width: r.width,
-        height: r.height
-      }
-    }, '*');
-
-    if (type !== 'glide:element-deselected') {
-      window.parent.postMessage({
-        type: 'glide:overlay',
-        source: src,
-        isShift: !!isShift,
-        refresh: !!refresh,
-        rect: {
-          x: r.left,
-          y: r.top,
-          width: r.width,
-          height: r.height
-        },
-        isHover: type === 'glide:element-hovered',
-        owners: type === 'glide:element-hovered' ? [] : glideOwners(el),
-        computedStyles: computedStyles,
-        textContent: getElementTextContent(el)
-      }, '*');
-    }
-    postResolveSource(type, el, src);
+  function sendMsg(type: string, el: BridgeAny, isShift?: boolean, refresh?: boolean) {
+    return sendMsgForAny(type, el, isShift, refresh);
   }
 
   var isDragging = false;
-  var dragCandidate = null;
-  var dragPointerId = null;
+  var dragCandidate: BridgeAny = null;
+  var dragPointerId: number | null = null;
   var startX = 0;
   var startY = 0;
-  var dragEl = null;
+  var dragEl: BridgeAny = null;
   var initialMarginLeft = 0;
   var initialMarginTop = 0;
   var initialLeft = 0;
@@ -807,19 +727,19 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   var currentDy = 0;
   // The editor's canvas zoom: page pixels times this are screen pixels.
   var canvasZoom = 1;
-  var rafId = null;
-  var dragOriginalStyles = null;
+  var rafId: BridgeAny = null;
+  var dragOriginalStyles: BridgeAny = null;
   var dragBaseTransform = '';
 
-  function captureInlineStyles(el, properties) {
-    var saved = {};
+  function captureInlineStyles(el: BridgeAny, properties: string[]): Record<string, { value: string; priority: string }> {
+    var saved: Record<string, { value: string; priority: string }> = {};
     properties.forEach(function(property) {
       saved[property] = { value: el.style.getPropertyValue(property), priority: el.style.getPropertyPriority(property) };
     });
     return saved;
   }
 
-  function restoreInlineStyles(el, saved) {
+  function restoreInlineStyles(el: BridgeAny, saved: Record<string, { value: string; priority: string }> | null) {
     if (!saved) return;
     Object.keys(saved).forEach(function(property) {
       var original = saved[property];
@@ -830,10 +750,10 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   var isMarqueeing = false;
   var wasMarqueeing = false;
-  var marqueePointerId = null;
+  var marqueePointerId: number | null = null;
   var marqueeStartX = 0;
   var marqueeStartY = 0;
-  var componentRoots = new Set();
+  var componentRoots = new Set<string>();
 
   // ── Snap state ─────────────────────────────────────────────────────────
   // OUR threshold — not Figma's. Figma does not publish its capture radius.
@@ -842,19 +762,19 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   var snapPixelEnabled  = true;   // toggled by editor (postMessage)
   var gridVisible       = false;  // toggled by editor (postMessage)
   var snapDisabledForDrag = false; // true while Ctrl/Cmd is held during a drag
-  var dragStartRect = null;        // live rect captured fresh on drag start
-  var siblingRects  = [];          // fresh rects of siblings, captured on drag start
-  var userGuides    = [];          // synchronized user-created ruler guides
+  var dragStartRect: BridgeRect | null = null; // live rect captured fresh on drag start
+  var siblingRects: BridgeRect[] = [];         // fresh rects of siblings, captured on drag start
+  var userGuides: BridgeUserGuide[] = [];      // synchronized user-created ruler guides
 
   // Compute six snap candidates (left/right/hCenter, top/bottom/vCenter) from a rect.
-  function xCandidates(r) {
+  function xCandidates(r: BridgeRect): BridgeSnapCand[] {
     return [
       { pos: r.left,                isCenter: false, rect: r },
       { pos: r.right,               isCenter: false, rect: r },
       { pos: r.left + r.width / 2,  isCenter: true,  rect: r },
     ];
   }
-  function yCandidates(r) {
+  function yCandidates(r: BridgeRect): BridgeSnapCand[] {
     return [
       { pos: r.top,                  isCenter: false, rect: r },
       { pos: r.bottom,               isCenter: false, rect: r },
@@ -862,14 +782,14 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     ];
   }
   // Drag element's own snap anchors at the current offset.
-  function dragXAnchors(r, dx) {
+  function dragXAnchors(r: BridgeRect, dx: number): BridgeSnapAnchor[] {
     return [
       { anchor: r.left  + dx,            isCenter: false },
       { anchor: r.right + dx,            isCenter: false },
       { anchor: r.left  + dx + r.width / 2, isCenter: true },
     ];
   }
-  function dragYAnchors(r, dy) {
+  function dragYAnchors(r: BridgeRect, dy: number): BridgeSnapAnchor[] {
     return [
       { anchor: r.top    + dy,             isCenter: false },
       { anchor: r.bottom + dy,             isCenter: false },
@@ -879,12 +799,12 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   // Resolve snap on one axis. Returns { snappedOffset, guidePosition, rect }.
   // No snap fires if no candidate is within threshold (constraint #6).
-  function resolveSnapAxis(rawOffset, dragAnchors, sibCands, threshold) {
+  function resolveSnapAxis(rawOffset: number, dragAnchors: BridgeSnapAnchor[], sibCands: BridgeSnapCand[], threshold: number) {
     var bestDelta = Infinity;
-    var bestGuide = null;
+    var bestGuide: number | null = null;
     var bestIsCenter = true;
     var bestAnchorOffset = 0;
-    var bestRect = null;
+    var bestRect: BridgeRect | null = null;
     for (var i = 0; i < dragAnchors.length; i++) {
       var da = dragAnchors[i];
       for (var j = 0; j < sibCands.length; j++) {
@@ -911,8 +831,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     return { snappedOffset: bestGuide === null ? rawOffset : rawOffset + bestAnchorOffset, guidePosition: bestGuide, rect: bestRect };
   }
 
-  function findHorizontalGaps(siblings) {
-    var gaps = [];
+  function findHorizontalGaps(siblings: BridgeRect[]): BridgeGap[] {
+    var gaps: BridgeGap[] = [];
     var sorted = siblings.slice().sort(function(a, b) { return a.left - b.left; });
     for (var i = 0; i < sorted.length - 1; i++) {
       var a = sorted[i];
@@ -920,7 +840,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       var overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
       if (overlap > 0) {
         var gap = b.left - a.right;
-        if (gap > 0 && gap < 500) {
+        if (gap > 0 && gap < gapDetectionLimit) {
           gaps.push({ type: 'h', a: a, b: b, size: gap });
         }
       }
@@ -928,8 +848,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     return gaps;
   }
 
-  function findVerticalGaps(siblings) {
-    var gaps = [];
+  function findVerticalGaps(siblings: BridgeRect[]): BridgeGap[] {
+    var gaps: BridgeGap[] = [];
     var sorted = siblings.slice().sort(function(a, b) { return a.top - b.top; });
     for (var i = 0; i < sorted.length - 1; i++) {
       var a = sorted[i];
@@ -937,7 +857,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       var overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
       if (overlap > 0) {
         var gap = b.top - a.bottom;
-        if (gap > 0 && gap < 500) {
+        if (gap > 0 && gap < gapDetectionLimit) {
           gaps.push({ type: 'v', a: a, b: b, size: gap });
         }
       }
@@ -946,12 +866,12 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   }
 
   // Full object-snap: resolve X and Y independently, return guides.
-  function resolveObjectSnap(dragRect, dx, dy, siblings) {
+  function resolveObjectSnap(dragRect: BridgeRect, dx: number, dy: number, siblings: BridgeRect[]) {
     if (!snapObjectEnabled || snapDisabledForDrag) {
-      return { dx: dx, dy: dy, guides: [] };
+      return { dx: dx, dy: dy, guides: [] as BridgeAny[] };
     }
-    var xCands = [];
-    var yCands = [];
+    var xCands: BridgeSnapCand[] = [];
+    var yCands: BridgeSnapCand[] = [];
     for (var i = 0; i < siblings.length; i++) {
       var s = siblings[i];
       xCands = xCands.concat(xCandidates(s));
@@ -968,20 +888,20 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     var xr = resolveSnapAxis(dx, dragXAnchors(dragRect, dx), xCands, OUR_SNAP_THRESHOLD_PX);
     var yr = resolveSnapAxis(dy, dragYAnchors(dragRect, dy), yCands, OUR_SNAP_THRESHOLD_PX);
 
-    var guides = [];
+    var guides: BridgeAny[] = [];
     var snappedDx = xr.snappedOffset;
     var snappedDy = yr.snappedOffset;
 
     // Horizontal Gap Snapping
     var hGaps = findHorizontalGaps(siblings);
     var bestHGapDelta = OUR_SNAP_THRESHOLD_PX;
-    var snappedHGapDx = null;
-    var hGapGuide = null;
+    var snappedHGapDx: number | null = null;
+    var hGapGuide: BridgeGapGuide | null = null;
 
     for (var i = 0; i < hGaps.length; i++) {
-      var gap = hGaps[i];
-      if (dragRect.left + dx > gap.b.right - 20) {
-        var targetLeft = gap.b.right + gap.size;
+      var hGap = hGaps[i];
+      if (dragRect.left + dx > hGap.b.right - 20) {
+        var targetLeft = hGap.b.right + hGap.size;
         var delta = Math.abs((dragRect.left + dx) - targetLeft);
         if (delta < bestHGapDelta) {
           bestHGapDelta = delta;
@@ -989,13 +909,13 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
           hGapGuide = {
             type: 'gap-distribution',
             axis: 'x',
-            gapSize: gap.size,
-            rects: [gap.a, gap.b, { left: targetLeft, right: targetLeft + dragRect.width, top: dragRect.top + dy, bottom: dragRect.bottom + dy }]
+            gapSize: hGap.size,
+            rects: [hGap.a, hGap.b, { left: targetLeft, right: targetLeft + dragRect.width, top: dragRect.top + dy, bottom: dragRect.bottom + dy, width: dragRect.width, height: dragRect.height }]
           };
         }
       }
-      if (gap.a.left > dragRect.right + dx - 20) {
-        var targetRight = gap.a.left - gap.size;
+      if (hGap.a.left > dragRect.right + dx - 20) {
+        var targetRight = hGap.a.left - hGap.size;
         var delta = Math.abs((dragRect.right + dx) - targetRight);
         if (delta < bestHGapDelta) {
           bestHGapDelta = delta;
@@ -1003,8 +923,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
           hGapGuide = {
             type: 'gap-distribution',
             axis: 'x',
-            gapSize: gap.size,
-            rects: [{ left: targetRight - dragRect.width, right: targetRight, top: dragRect.top + dy, bottom: dragRect.bottom + dy }, gap.a, gap.b]
+            gapSize: hGap.size,
+            rects: [{ left: targetRight - dragRect.width, right: targetRight, top: dragRect.top + dy, bottom: dragRect.bottom + dy, width: dragRect.width, height: dragRect.height }, hGap.a, hGap.b]
           };
         }
       }
@@ -1013,13 +933,13 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     // Vertical Gap Snapping
     var vGaps = findVerticalGaps(siblings);
     var bestVGapDelta = OUR_SNAP_THRESHOLD_PX;
-    var snappedVGapDy = null;
-    var vGapGuide = null;
+    var snappedVGapDy: number | null = null;
+    var vGapGuide: BridgeGapGuide | null = null;
 
     for (var i = 0; i < vGaps.length; i++) {
-      var gap = vGaps[i];
-      if (dragRect.top + dy > gap.b.bottom - 20) {
-        var targetTop = gap.b.bottom + gap.size;
+      var vGap = vGaps[i];
+      if (dragRect.top + dy > vGap.b.bottom - 20) {
+        var targetTop = vGap.b.bottom + vGap.size;
         var delta = Math.abs((dragRect.top + dy) - targetTop);
         if (delta < bestVGapDelta) {
           bestVGapDelta = delta;
@@ -1027,13 +947,13 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
           vGapGuide = {
             type: 'gap-distribution',
             axis: 'y',
-            gapSize: gap.size,
-            rects: [gap.a, gap.b, { left: dragRect.left + dx, right: dragRect.right + dx, top: targetTop, bottom: targetTop + dragRect.height }]
+            gapSize: vGap.size,
+            rects: [vGap.a, vGap.b, { left: dragRect.left + dx, right: dragRect.right + dx, top: targetTop, bottom: targetTop + dragRect.height, width: dragRect.width, height: dragRect.height }]
           };
         }
       }
-      if (gap.a.top > dragRect.bottom + dy - 20) {
-        var targetBottom = gap.a.top - gap.size;
+      if (vGap.a.top > dragRect.bottom + dy - 20) {
+        var targetBottom = vGap.a.top - vGap.size;
         var delta = Math.abs((dragRect.bottom + dy) - targetBottom);
         if (delta < bestVGapDelta) {
           bestVGapDelta = delta;
@@ -1041,8 +961,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
           vGapGuide = {
             type: 'gap-distribution',
             axis: 'y',
-            gapSize: gap.size,
-            rects: [{ left: dragRect.left + dx, right: dragRect.right + dx, top: targetBottom - dragRect.height, bottom: targetBottom }, gap.a, gap.b]
+            gapSize: vGap.size,
+            rects: [{ left: dragRect.left + dx, right: dragRect.right + dx, top: targetBottom - dragRect.height, bottom: targetBottom, width: dragRect.width, height: dragRect.height }, vGap.a, vGap.b]
           };
         }
       }
@@ -1074,27 +994,27 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
           position: xr.guidePosition
         });
       }
-    } else if (snappedHGapDx !== null) {
+    } else if (snappedHGapDx !== null && hGapGuide) {
       snappedDx = snappedHGapDx;
-      var r0 = hGapGuide.rects[0];
-      var r1 = hGapGuide.rects[1];
-      var r2 = hGapGuide.rects[2];
-      var midY01 = (Math.max(r0.top, r1.top) + Math.min(r0.bottom, r1.bottom))/2;
-      var midY12 = (Math.max(r1.top, r2.top) + Math.min(r1.bottom, r2.bottom))/2;
+      var hr0 = hGapGuide.rects[0];
+      var hr1 = hGapGuide.rects[1];
+      var hr2 = hGapGuide.rects[2];
+      var midY01 = (Math.max(hr0.top, hr1.top) + Math.min(hr0.bottom, hr1.bottom))/2;
+      var midY12 = (Math.max(hr1.top, hr2.top) + Math.min(hr1.bottom, hr2.bottom))/2;
 
       guides.push({
         type: 'distance-indicator',
-        x1: r0.right,
+        x1: hr0.right,
         y1: midY01,
-        x2: r1.left,
+        x2: hr1.left,
         y2: midY01,
         text: Math.round(hGapGuide.gapSize) + 'px'
       });
       guides.push({
         type: 'distance-indicator',
-        x1: r1.right,
+        x1: hr1.right,
         y1: midY12,
-        x2: r2.left + snappedDx,
+        x2: hr2.left + snappedDx,
         y2: midY12,
         text: Math.round(hGapGuide.gapSize) + 'px'
       });
@@ -1126,28 +1046,28 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
           position: yr.guidePosition
         });
       }
-    } else if (snappedVGapDy !== null) {
+    } else if (snappedVGapDy !== null && vGapGuide) {
       snappedDy = snappedVGapDy;
-      var r0 = vGapGuide.rects[0];
-      var r1 = vGapGuide.rects[1];
-      var r2 = vGapGuide.rects[2];
-      var midX01 = (Math.max(r0.left, r1.left) + Math.min(r0.right, r1.right))/2;
-      var midX12 = (Math.max(r1.left, r2.left) + Math.min(r1.right, r2.right))/2;
+      var vr0 = vGapGuide.rects[0];
+      var vr1 = vGapGuide.rects[1];
+      var vr2 = vGapGuide.rects[2];
+      var midX01 = (Math.max(vr0.left, vr1.left) + Math.min(vr0.right, vr1.right))/2;
+      var midX12 = (Math.max(vr1.left, vr2.left) + Math.min(vr1.right, vr2.right))/2;
 
       guides.push({
         type: 'distance-indicator',
         x1: midX01,
-        y1: r0.bottom,
+        y1: vr0.bottom,
         x2: midX01,
-        y2: r1.top,
+        y2: vr1.top,
         text: Math.round(vGapGuide.gapSize) + 'px'
       });
       guides.push({
         type: 'distance-indicator',
         x1: midX12,
-        y1: r1.bottom,
+        y1: vr1.bottom,
         x2: midX12,
-        y2: r2.top + snappedDy,
+        y2: vr2.top + snappedDy,
         text: Math.round(vGapGuide.gapSize) + 'px'
       });
     }
@@ -1161,8 +1081,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         var dBottom = Math.abs((dragRect.bottom + snappedDy) - s.bottom);
         if (dTop < 2 || dBottom < 2) {
           if (dragRect.left + snappedDx > s.right) {
-            var gap = (dragRect.left + snappedDx) - s.right;
-            if (gap > 0 && gap < 120) {
+            var distLeft = (dragRect.left + snappedDx) - s.right;
+            if (distLeft > 0 && distLeft < distanceIndicatorLimit) {
               var midY = (dragRect.top + dragRect.bottom)/2 + snappedDy;
               guides.push({
                 type: 'distance-indicator',
@@ -1170,12 +1090,12 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
                 y1: midY,
                 x2: dragRect.left + snappedDx,
                 y2: midY,
-                text: Math.round(gap) + 'px'
+                text: Math.round(distLeft) + 'px'
               });
             }
           } else if (s.left > dragRect.right + snappedDx) {
-            var gap = s.left - (dragRect.right + snappedDx);
-            if (gap > 0 && gap < 120) {
+            var distRight = s.left - (dragRect.right + snappedDx);
+            if (distRight > 0 && distRight < distanceIndicatorLimit) {
               var midY = (dragRect.top + dragRect.bottom)/2 + snappedDy;
               guides.push({
                 type: 'distance-indicator',
@@ -1183,7 +1103,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
                 y1: midY,
                 x2: s.left,
                 y2: midY,
-                text: Math.round(gap) + 'px'
+                text: Math.round(distRight) + 'px'
               });
             }
           }
@@ -1194,8 +1114,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         var dRight = Math.abs((dragRect.right + snappedDx) - s.right);
         if (dLeft < 2 || dRight < 2) {
           if (dragRect.top + snappedDy > s.bottom) {
-            var gap = (dragRect.top + snappedDy) - s.bottom;
-            if (gap > 0 && gap < 120) {
+            var distTop = (dragRect.top + snappedDy) - s.bottom;
+            if (distTop > 0 && distTop < distanceIndicatorLimit) {
               var midX = (dragRect.left + dragRect.right)/2 + snappedDx;
               guides.push({
                 type: 'distance-indicator',
@@ -1203,12 +1123,12 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
                 y1: s.bottom,
                 x2: midX,
                 y2: dragRect.top + snappedDy,
-                text: Math.round(gap) + 'px'
+                text: Math.round(distTop) + 'px'
               });
             }
           } else if (s.top > dragRect.bottom + snappedDy) {
-            var gap = s.top - (dragRect.bottom + snappedDy);
-            if (gap > 0 && gap < 120) {
+            var distBottom = s.top - (dragRect.bottom + snappedDy);
+            if (distBottom > 0 && distBottom < distanceIndicatorLimit) {
               var midX = (dragRect.left + dragRect.right)/2 + snappedDx;
               guides.push({
                 type: 'distance-indicator',
@@ -1216,7 +1136,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
                 y1: dragRect.bottom + snappedDy,
                 x2: midX,
                 y2: s.top,
-                text: Math.round(gap) + 'px'
+                text: Math.round(distBottom) + 'px'
               });
             }
           }
@@ -1227,16 +1147,11 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     return { dx: snappedDx, dy: snappedDy, guides: guides };
   }
 
-  // Pixel-grid snap — separate final pass (spec constraint #5).
-  function resolvePixelGridSnap(x, y) {
-    return { x: Math.round(x), y: Math.round(y) };
-  }
-
   // Collect fresh sibling rects from the same parent. Called on drag start.
-  function collectSiblingRects(el) {
+  function collectSiblingRects(el: BridgeAny): BridgeRect[] {
     var parent = el.parentNode;
     if (!parent) return [];
-    var rects = [];
+    var rects: BridgeRect[] = [];
     if (parent && parent.getBoundingClientRect && parent.tagName.toLowerCase() !== 'body' && parent.tagName.toLowerCase() !== 'html') {
       rects.push(parent.getBoundingClientRect());
     }
@@ -1249,9 +1164,9 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     return rects;
   }
 
-  function resolveSelectTarget(el, isCmdClick) {
+  function resolveSelectTarget(el: BridgeAny, isCmdClick: boolean): BridgeAny {
     if (isCmdClick) return el;
-    var ancestors = [];
+    var ancestors: BridgeAny[] = [];
     var curr = el;
     while (curr) {
       if (curr.hasAttribute && curr.hasAttribute('__GLIDE_SOURCE_ATTR__')) {
@@ -1273,31 +1188,22 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     return compAncestors[compAncestors.length - 1];
   }
 
+  function snapGridOrPixel(dx: number, dy: number): { dx: number; dy: number } {
+    if (snapDisabledForDrag || (!gridVisible && !snapPixelEnabled)) return { dx: dx, dy: dy };
+    var step = gridVisible ? 8 : 1;
+    var snapL = Math.round((initialLeft + dx) / step) * step;
+    var snapT = Math.round((initialTop + dy) / step) * step;
+    return { dx: snapL - initialLeft, dy: snapT - initialTop };
+  }
+
   function rafDragLoop() {
-    if (!isDragging || !dragEl) { rafId = null; return; }
+    if (!isDragging || !dragEl || !dragStartRect) { rafId = null; return; }
     // Compute snap every frame using FRESH rect from dragStartRect (captured on pointerdown).
     // siblingRects are also captured fresh on pointerdown — do not reuse across drags.
     var snap = resolveObjectSnap(dragStartRect, currentDx, currentDy, siblingRects);
-    var snappedDx = snap.dx;
-    var snappedDy = snap.dy;
-
-    if (!snapDisabledForDrag) {
-      if (gridVisible) {
-        var rawLeft = initialLeft + snappedDx;
-        var rawTop = initialTop + snappedDy;
-        var snapL = Math.round(rawLeft / 8) * 8;
-        var snapT = Math.round(rawTop / 8) * 8;
-        snappedDx = snapL - initialLeft;
-        snappedDy = snapT - initialTop;
-      } else if (snapPixelEnabled) {
-        var rawLeft = initialLeft + snappedDx;
-        var rawTop = initialTop + snappedDy;
-        var snapL = Math.round(rawLeft);
-        var snapT = Math.round(rawTop);
-        snappedDx = snapL - initialLeft;
-        snappedDy = snapT - initialTop;
-      }
-    }
+    var gridSnapped = snapGridOrPixel(snap.dx, snap.dy);
+    var snappedDx = gridSnapped.dx;
+    var snappedDy = gridSnapped.dy;
 
     dragEl.style.transform = 'translate(' + snappedDx + 'px, ' + snappedDy + 'px)' + (dragBaseTransform ? ' ' + dragBaseTransform : '');
     dragEl.style.zIndex = '9999';
@@ -1305,18 +1211,18 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     rafId = nativeRaf(rafDragLoop);
   }
 
-  document.addEventListener('pointerdown', function(e) {
+  document.addEventListener('pointerdown', function(e: BridgeAny) {
     if (interactionMode) return;
     if (typeof e.button === 'number' && e.button !== 0) return;
-    if (e.target.contentEditable === 'true' || e.target.closest('[contenteditable="true"]')) {
+    if (e.target && (e.target.contentEditable === 'true' || (e.target.closest && e.target.closest('[contenteditable="true"]')))) {
       return;
     }
-    var target = e.target;
-    if (target.nodeType === 3) target = target.parentNode;
+    var target: BridgeAny = e.target;
+    if (target && target.nodeType === 3) target = target.parentNode;
     var isShift = !!e.shiftKey;
     var isCmdClick = !!(e.metaKey || e.ctrlKey);
     // ── CST DETECTION: prefer sourceAttr ancestor, fall back to point-at ──
-    var el = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
+    var el: BridgeAny = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
     if (el && isWorkspaceBlocked(el)) el = null;
     if (isCmdClick && !isShift) {
       var behind = resolveSelectBehind(e.clientX, e.clientY, selected);
@@ -1411,7 +1317,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
   }, true);
 
-  document.addEventListener('pointermove', function(e) {
+  document.addEventListener('pointermove', function(e: BridgeAny) {
     if (interactionMode) return;
     if (dragCandidate && !isDragging) {
       if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
@@ -1431,7 +1337,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         dragEl.style.setProperty('transition-property', 'none', 'important');
         try { dragEl.setPointerCapture(dragPointerId); } catch(err) {}
 
-        var r = dragStartRect;
+        var r = dragStartRect!;
         window.parent.postMessage({
           type: 'glide:element-drag-start',
           source: dragEl.getAttribute('__GLIDE_SOURCE_ATTR__'),
@@ -1491,10 +1397,10 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       e.preventDefault();
       e.stopPropagation();
     } else {
-      var target = e.target;
-      if (target.nodeType === 3) target = target.parentNode;
+      var target: BridgeAny = e.target;
+      if (target && target.nodeType === 3) target = target.parentNode;
       // ── CST HOVER DETECTION ───────────────────────────────────────────
-      var el = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
+      var el: BridgeAny = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
       if (el && isWorkspaceBlocked(el)) el = null;
       if (!el) {
         el = resolveElementAtPoint(e.clientX, e.clientY, true);
@@ -1517,34 +1423,17 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   // Ends an element drag where the pointer was released. The editor can take the release instead (its pointer
   // blocker covers the page), so it ends a drag too, at the last position this page saw.
-  function finishDrag(clientX, clientY, pointerId) {
+  function finishDrag(clientX: number, clientY: number, pointerId: number | null) {
     isDragging = false;
     if (rafId) { nativeCancelRaf(rafId); rafId = null; }
     try { dragEl.releasePointerCapture(pointerId); } catch(err) {}
 
     // Apply snap to get the final snapped deltas.
-    var snapResult = resolveObjectSnap(dragStartRect, currentDx, currentDy, siblingRects);
-    var finalDx = snapResult.dx;
-    var finalDy = snapResult.dy;
-
+    var snapResult = dragStartRect ? resolveObjectSnap(dragStartRect, currentDx, currentDy, siblingRects) : { dx: currentDx, dy: currentDy, guides: [] };
     // Pixel-grid snap: separate final pass after object-snap (spec constraint #5).
-    if (!snapDisabledForDrag) {
-      if (gridVisible) {
-        var rawLeft = initialLeft + finalDx;
-        var rawTop = initialTop + finalDy;
-        var snapL = Math.round(rawLeft / 8) * 8;
-        var snapT = Math.round(rawTop / 8) * 8;
-        finalDx = snapL - initialLeft;
-        finalDy = snapT - initialTop;
-      } else if (snapPixelEnabled) {
-        var rawLeft = initialLeft + finalDx;
-        var rawTop = initialTop + finalDy;
-        var snapL = Math.round(rawLeft);
-        var snapT = Math.round(rawTop);
-        finalDx = snapL - initialLeft;
-        finalDy = snapT - initialTop;
-      }
-    }
+    var gridSnapped = snapGridOrPixel(snapResult.dx, snapResult.dy);
+    var finalDx = gridSnapped.dx;
+    var finalDy = gridSnapped.dy;
 
     var finalLeft = initialLeft + finalDx;
     var finalTop  = initialTop  + finalDy;
@@ -1590,7 +1479,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     dragCandidate = null;
   }
 
-  document.addEventListener('pointerup', function(e) {
+  document.addEventListener('pointerup', function(e: BridgeAny) {
     if (interactionMode) return;
     // Only the pointer that started a drag ends it; another finger or pen lifting leaves the drag going.
     if (isDragging && dragEl && e.pointerId !== dragPointerId) return;
@@ -1645,13 +1534,13 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     if (wasMarquee) window.parent.postMessage({ type: 'glide:marquee-cancel' }, '*');
   }, true);
 
-  document.addEventListener('contextmenu', function(e) {
+  document.addEventListener('contextmenu', function(e: BridgeAny) {
     if (interactionMode) return;
     // ── CST CONTEXTMENU DETECTION ─────────────────────────────────────
-    var target = e.target;
-    if (target.nodeType === 3) target = target.parentNode;
+    var target: BridgeAny = e.target;
+    if (target && target.nodeType === 3) target = target.parentNode;
     // Try sourceAttr walk-up first
-    var srcEl = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
+    var srcEl: BridgeAny = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
     if (srcEl && isWorkspaceBlocked(srcEl)) srcEl = null;
     if (!srcEl) {
       // CST fallback
@@ -1660,8 +1549,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
     if (srcEl) {
       e.preventDefault();
-      var layerStack = [];
-      var curr = srcEl;
+      var layerStack: Array<{ source: string; tagName: string; name: string }> = [];
+      var curr: BridgeAny = srcEl;
       while (curr && curr !== document.body && curr !== document.documentElement) {
         if (curr.hasAttribute && curr.hasAttribute('__GLIDE_SOURCE_ATTR__')) {
           var src = curr.getAttribute('__GLIDE_SOURCE_ATTR__') || '';
@@ -1681,18 +1570,17 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
   }, true);
 
-  document.addEventListener('click', function(e) {
-    if (interactionMode || e.target.isContentEditable) return;
-    var target = e.target;
-    if (target.nodeType === 3) target = target.parentNode;
-    var el = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
+  document.addEventListener('click', function(e: BridgeAny) {
+    if (interactionMode || (e.target && e.target.isContentEditable)) return;
+    var target: BridgeAny = e.target;
+    if (target && target.nodeType === 3) target = target.parentNode;
+    var el: BridgeAny = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
     if (el && isWorkspaceBlocked(el)) el = null;
     if (!el) el = resolveElementAtPoint(e.clientX, e.clientY, true);
-    var isShift = e.shiftKey || e.ctrlKey || e.metaKey;
     if (el) {
       e.preventDefault();
       e.stopPropagation();
-    } else if (!e.target.closest('#glide-context-menu')) {
+    } else if (!e.target || !e.target.closest || !e.target.closest('#glide-context-menu')) {
       if (!wasMarqueeing) {
         var old = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
         for (var i = 0; i < old.length; i++) {
@@ -1704,11 +1592,11 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
   }, true);
 
-  document.addEventListener('dblclick', function(e) {
-    if (interactionMode || e.target.isContentEditable) return;
-    var target = e.target;
-    if (target.nodeType === 3) target = target.parentNode;
-    var el = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
+  document.addEventListener('dblclick', function(e: BridgeAny) {
+    if (interactionMode || (e.target && e.target.isContentEditable)) return;
+    var target: BridgeAny = e.target;
+    if (target && target.nodeType === 3) target = target.parentNode;
+    var el: BridgeAny = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
     if (el && isWorkspaceBlocked(el)) el = null;
     if (!el) el = resolveElementAtPoint(e.clientX, e.clientY, true);
     if (el) {
@@ -1746,7 +1634,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         el.style.outline = '2px dashed #38bdf8';
         el.style.outlineOffset = '2px';
 
-        window.__glide_inline_editing__ = el;
+        win.__glide_inline_editing__ = el;
 
         var finished = false;
         function commitInlineEdit() {
@@ -1758,7 +1646,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
           else el.setAttribute('contenteditable', originalContentEditable);
           el.style.outline = prevOutline;
           el.style.outlineOffset = prevOutlineOffset;
-          window.__glide_inline_editing__ = null;
+          win.__glide_inline_editing__ = null;
 
           var newText = el.textContent ? el.textContent.trim() : '';
           var src = (el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__')) || el.getAttribute('data-gl-source') || getElId(el);
@@ -1779,7 +1667,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
           commitInlineEdit();
         }
 
-        function onKeyDown(ev) {
+        function onKeyDown(ev: BridgeAny) {
           if (ev.key === 'Enter' && !ev.shiftKey) {
             ev.preventDefault();
             el.blur();
@@ -1797,12 +1685,12 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
   }, true);
 
-  window.addEventListener('keydown', function(e) {
+  window.addEventListener('keydown', function(e: BridgeAny) {
     if (e.key === 'Alt') {
       window.parent.postMessage({ type: 'glide:alt-state', pressed: true }, '*');
     }
-    if (interactionMode || window.__glide_inline_editing__) return;
-    var t = e.target;
+    if (interactionMode || win.__glide_inline_editing__) return;
+    var t: BridgeAny = e.target;
     if (t && t.closest && t.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
     var ctrl = !!(e.ctrlKey || e.metaKey);
     if (!ctrl && e.key === 'Escape') {
@@ -1810,17 +1698,17 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       window.parent.postMessage({ type: 'glide:shortcut', action: 'escape' }, '*');
     }
   });
-  window.addEventListener('keyup', function(e) {
+  window.addEventListener('keyup', function(e: BridgeAny) {
     if (e.key === 'Alt') {
       window.parent.postMessage({ type: 'glide:alt-state', pressed: false }, '*');
     }
   });
 
-  function stripSourceHash(id) {
+  function stripSourceHash(id: unknown): string {
     return typeof id === 'string' ? id.replace(/^(.+?:\d+:\d+):[a-fA-F0-9]+$/, '$1') : '';
   }
 
-  function highlightSource(source) {
+  function highlightSource(source: unknown) {
     var marked = document.querySelectorAll('[data-glide-highlight]');
     for (var i = 0; i < marked.length; i++) marked[i].removeAttribute('data-glide-highlight');
     if (typeof source !== 'string' || !source) return;
@@ -1832,7 +1720,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
   }
 
-  function resolveElementById(targetId) {
+  function resolveElementById(targetId: string): BridgeAny {
     if (!targetId) return null;
     var baseId = stripSourceHash(targetId);
     // A repeated JSX template has several DOM instances. Keep the clicked one.
@@ -1865,12 +1753,12 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
 
   // Instant-mode previews live in a stylesheet, not in the element's style attribute: the page owns that
   // attribute, and once a save re-renders it, restoring an old inline value would overwrite the saved one.
-  var optimisticStyles = new Map();
-  var optimisticTexts = new Map();
+  var optimisticStyles = new Map<BridgeAny, { id: string; styles: Record<string, string>; seq: number }>();
+  var optimisticTexts = new Map<BridgeAny, { nodes: BridgeAny[]; node?: BridgeAny; value?: string; seq?: number }>();
   var optimisticSeq = 0;
-  var optimisticSettle = null;
+  var optimisticSettle: { upTo: number; saved: boolean; timer: BridgeAny } | null = null;
   function renderOptimisticStyles() {
-    var node = document.getElementById('__glide_optimistic__');
+    var node: BridgeAny = document.getElementById('__glide_optimistic__');
     if (!node) {
       if (!optimisticStyles.size) return;
       node = document.createElement('style');
@@ -1889,19 +1777,19 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     });
   }
   /** The element still shows only the preview: the page has neither replaced its node nor written new text into it. */
-  function showsPreview(el, entry) {
+  function showsPreview(el: BridgeAny, entry: { node?: BridgeAny; value?: string }) {
     var node = entry.node;
     return node ? el.childNodes.length === 1 && el.firstChild === node && node.nodeValue === entry.value : el.childNodes.length === 0;
   }
   /** Drops the previews made up to `upTo`; a newer preview waits for its own save. */
-  function clearOptimistic(upTo, saved) {
+  function clearOptimistic(upTo: number, saved: boolean) {
     optimisticStyles.forEach(function(entry, el) {
       if (entry.seq > upTo) return;
       optimisticStyles.delete(el);
       el.removeAttribute('data-glide-optimistic');
     });
     optimisticTexts.forEach(function(entry, el) {
-      if (entry.seq > upTo) return;
+      if ((entry.seq ?? 0) > upTo) return;
       optimisticTexts.delete(el);
       // Put the page's own text nodes back unless it already replaced or rewrote the preview. After a save, only several
       // nodes need it: a framework keeps writing to those even while detached, but writes a lone text into
@@ -1921,11 +1809,11 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     clearOptimistic(settled.upTo, settled.saved);
   }
 
-  window.addEventListener('message', function(e) {
+  window.addEventListener('message', function(e: BridgeAny) {
     // The editor may have another origin than this page. The referrer names it only until
     // the page navigates; ancestorOrigins names the embedding page for the whole session.
     var locOrigin = window.location && window.location.origin && window.location.origin !== 'null' ? window.location.origin : '';
-    var editorUrl = (window.location && window.location.ancestorOrigins && window.location.ancestorOrigins[0]) || document.referrer || locOrigin;
+    var editorUrl = (win.location && win.location.ancestorOrigins && win.location.ancestorOrigins[0]) || document.referrer || locOrigin;
     if (!trustedWindowMessage(e, window.parent, editorUrl)) return;
     if (!e.data) return;
     if (e.data.type === 'glide:query') {
@@ -2010,7 +1898,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       });
     }
     if (e.data.type === 'glide:optimistic-text' || e.data.type === 'glide:preview-text') {
-      var el = resolveElementById(e.data.source || e.data.sourceId || e.data.id);
+      var el: BridgeAny = resolveElementById(e.data.source || e.data.sourceId || e.data.id);
       if (el) {
         if (e.data.type === 'glide:preview-text' && !('__glide_original_text__' in el)) {
           el.__glide_original_text__ = (el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea')
@@ -2019,9 +1907,9 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
         if (el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea') {
           el.value = e.data.value;
         } else if (!el.children || el.children.length === 0) {
-          var textEntry = null;
+          var textEntry: { nodes: BridgeAny[]; node?: BridgeAny; value?: string; seq?: number } | null = null;
           if (e.data.type === 'glide:optimistic-text') {
-            textEntry = optimisticTexts.get(el);
+            textEntry = optimisticTexts.get(el) || null;
             if (!textEntry || !showsPreview(el, textEntry)) textEntry = { nodes: Array.prototype.slice.call(el.childNodes) };
           }
           el.textContent = e.data.value;
@@ -2035,9 +1923,9 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       }
     }
     if (e.data.type === 'glide:optimistic-style') {
-      var el = resolveElementById(e.data.id || e.data.sourceId || e.data.source);
+      var el: BridgeAny = resolveElementById(e.data.id || e.data.sourceId || e.data.source);
       if (el) {
-        var entry = optimisticStyles.get(el) || { id: String(++optimisticSeq), styles: {} };
+        var entry = optimisticStyles.get(el) || { id: String(++optimisticSeq), styles: {}, seq: 0 };
         var styles = e.data.styles || {};
         for (var prop in styles) {
           if (styles.hasOwnProperty(prop)) entry.styles[prop] = styles[prop];
@@ -2072,12 +1960,12 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
     if (e.data.type === 'glide:clear-preview') {
       var cid = e.data.sourceId || e.data.source || e.data.id;
-      var ctargets = [];
+      var ctargets: BridgeAny[] = [];
       if (cid) {
         var cel = resolveElementById(cid);
         if (cel) ctargets.push(cel);
       } else {
-        document.querySelectorAll('*').forEach(function(node) {
+        document.querySelectorAll('*').forEach(function(node: BridgeAny) {
           if (node.__glide_original_styles__ || '__glide_original_text__' in node) ctargets.push(node);
         });
       }
@@ -2146,9 +2034,9 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       var isRightToLeft = e.data.isRightToLeft;
       var isShift = e.data.isShift;
       var elements = document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]');
-      var newSelectionEls = [];
+      var newSelectionEls: BridgeAny[] = [];
       for (var i = 0; i < elements.length; i++) {
-        var el = elements[i];
+        var el: BridgeAny = elements[i];
         var elRect = el.getBoundingClientRect();
         if (isRightToLeft) {
           var overlaps = !(elRect.left > x + w || elRect.right < x || elRect.top > y + h || elRect.bottom < y);
@@ -2190,7 +2078,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
           old[i].removeAttribute('__GLIDE_SELECTED_ATTR__');
         }
       }
-      sources.forEach(function(src) {
+      sources.forEach(function(src: string) {
         var el = resolveElementById(src);
         if (el) {
           el.setAttribute('__GLIDE_SELECTED_ATTR__', '');
@@ -2262,8 +2150,8 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       selected = null;
     }
     if (e.data.type === 'glide:refresh-selection') {
-      if (window.__glide_refresh_selection__) {
-        window.__glide_refresh_selection__();
+      if (win.__glide_refresh_selection__) {
+        win.__glide_refresh_selection__();
       }
     }
     if (e.data.type === 'glide:highlight') highlightSource(e.data.source);
@@ -2281,7 +2169,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
     }
   }, true);
 
-  document.addEventListener('pointerleave', function(e) {
+  document.addEventListener('pointerleave', function() {
     if (interactionMode) return;
     if (hovered) {
       hovered.removeAttribute('__GLIDE_HOVER_ATTR__');
@@ -2313,7 +2201,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   });
 
   // Real-time selection outline alignment loop
-  var lastSentRect = null;
+  var lastSentRect: BridgeRect | null = null;
   function updateSelectionLoop() {
     if (selected && selected.isConnected !== false && !isDragging && !interactionMode) {
       var r = selected.getBoundingClientRect();
@@ -2322,7 +2210,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
           lastSentRect.top !== r.top ||
           lastSentRect.width !== r.width ||
           lastSentRect.height !== r.height) {
-        lastSentRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+        lastSentRect = { left: r.left, top: r.top, width: r.width, height: r.height, right: r.right, bottom: r.bottom };
         sendMsg('glide:element-selected', selected, false, true);
       }
     } else {
@@ -2335,15 +2223,15 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
   // Ignore our highlight bookkeeping and coalesce application updates once per
   // animation frame. Telemetry must never feed back into another DOM refresh.
   if (typeof MutationObserver !== 'undefined') {
-    var mutationFrame = null;
+    var mutationFrame: BridgeAny = null;
     var treeDirty = false;
     // Stamped elements were added or removed, or stamps moved: the source was re-rendered. A class change may be the
     // editor's preview, and a <style> swap is Tailwind's CSS update; neither means the stamps are current.
     var stampsDirty = false;
-    function stamped(node) {
+    function stamped(node: BridgeAny): boolean {
       return node.nodeType === 1 && (node.hasAttribute('__GLIDE_SOURCE_ATTR__') || !!node.querySelector('[__GLIDE_SOURCE_ATTR__]'));
     }
-    function rendersSource(record) {
+    function rendersSource(record: BridgeAny): boolean {
       if (record.type === 'attributes') return record.attributeName === '__GLIDE_SOURCE_ATTR__';
       return record.type === 'childList' && (Array.prototype.some.call(record.addedNodes || [], stamped)
         || Array.prototype.some.call(record.removedNodes || [], stamped));
@@ -2353,7 +2241,7 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       var contentChanged = false;
       records.forEach(function(record) {
         if (record.type === 'attributes' && (record.attributeName === '__GLIDE_HOVER_ATTR__' || record.attributeName === '__GLIDE_SELECTED_ATTR__' || record.attributeName === 'data-glide-highlight' || record.attributeName === 'data-glide-design-mode' || record.attributeName === 'data-glide-optimistic' || record.attributeName === 'data-glide-locked' || record.attributeName === 'data-glide-hidden' || record.attributeName === 'data-glide-empty-frame')) return;
-        var target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        var target: BridgeAny = record.target.nodeType === 1 ? record.target : record.target.parentElement;
         if (target && ((target.id || '').indexOf('__glide_') === 0 || (target.closest && target.closest('[data-glide-bridge]')))) return;
         relevant = true;
         if (record.type !== 'attributes' || record.attributeName === 'class') contentChanged = true;
@@ -2365,13 +2253,13 @@ export function glideBridge(snapThresholdPx, trustedWindowMessage, createFrameQu
       if (!relevant || mutationFrame !== null) return;
       mutationFrame = nativeRaf(function() {
         mutationFrame = null;
-        if (isDragging || window.__glide_inline_editing__) return;
+        if (isDragging || win.__glide_inline_editing__) return;
         sendReadyState();
         // The tree goes first: it tells the editor the page re-rendered, so the stamps that follow are current.
         if (treeDirty) { treeDirty = false; sendDOMTree(stampsDirty); stampsDirty = false; }
         applyWorkspaceLayerFlags();
         applyEmptyFrameGuides();
-        window.__glide_update_selection_node__();
+        win.__glide_update_selection_node__();
         if (selected && !interactionMode) sendMsg('glide:element-selected', selected, false, true);
         if (hovered && !interactionMode) sendMsg('glide:element-hovered', hovered);
       });

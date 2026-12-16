@@ -21,7 +21,7 @@ export function camelToKebab(prop: string): string {
  * e.g. "background-color" → "backgroundColor"
  */
 export function kebabToCamel(prop: string): string {
-  return prop.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+  return prop.replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase());
 }
 
 /**

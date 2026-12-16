@@ -2,8 +2,8 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
     ".": {
-      "entry": ["src/index.ts", "scripts/*.{js,mjs}"],
-      "project": ["src/**/*.ts", "scripts/**/*.{js,mjs}"],
+      "entry": ["scripts/*.{js,mjs}"],
+      "project": ["src/**/*.{ts,svelte}", "scripts/**/*.{js,mjs}"],
       "ignoreDependencies": [
         "@babel/generator",
         "@babel/traverse",
@@ -24,12 +24,10 @@
       ]
     },
     "packages/*": {
-      "entry": ["src/index.ts"],
       "project": ["src/**/*.ts"]
     },
-    "packages/adapters/*": {
-      "entry": ["src/index.ts"],
-      "project": ["src/**/*.ts"]
+    "packages/adapters/svelte": {
+      "project": ["src/**/*.{ts,svelte}"]
     }
   }
 }

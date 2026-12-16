@@ -1,4 +1,64 @@
-// @ts-nocheck
+declare function requestAnimationFrame(cb: (time: number) => void): number;
+declare function cancelAnimationFrame(id: number): void;
+
+type FreezeFrameCallback = (time: number) => void;
+type FreezeTimerCallback = (...args: unknown[]) => unknown;
+type FreezeTimerHandle = number | ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>;
+
+interface FreezeTimerEntry {
+  interval?: boolean;
+  fn: FreezeTimerCallback;
+  args: unknown[];
+  ms?: number;
+  held?: boolean;
+  nid: FreezeTimerHandle | null;
+}
+
+interface FreezeKeyframe {
+  opacity?: string;
+  visibility?: string;
+}
+
+interface FreezeAnimation {
+  playState?: string;
+  timeline?: unknown;
+  currentTime?: number | null;
+  effect?: {
+    getComputedTiming?: () => { endTime?: number | string | null } | null;
+    getKeyframes?: () => FreezeKeyframe[];
+  };
+  finish?: () => void;
+  pause?: () => void;
+  play?: () => void;
+}
+
+interface FreezeMediaElement {
+  paused?: boolean;
+  pause?: () => void;
+  play?: () => Promise<void> | void;
+}
+
+interface FreezeDocument {
+  timeline?: unknown;
+  readyState?: string;
+  fonts?: { ready?: Promise<unknown> };
+  getAnimations?: () => FreezeAnimation[];
+  querySelectorAll?: (selector: string) => ArrayLike<FreezeMediaElement>;
+  addEventListener?: (type: string, listener: (event: { target?: unknown }) => void, useCapture?: boolean) => void;
+}
+
+export interface FreezeWindow {
+  document?: FreezeDocument;
+  requestAnimationFrame?: (cb: FreezeFrameCallback) => number;
+  cancelAnimationFrame?: (id: number) => void;
+  setTimeout?: (handler: FreezeTimerCallback, ms?: number, ...args: unknown[]) => FreezeTimerHandle;
+  clearTimeout?: (id: FreezeTimerHandle) => void;
+  setInterval?: (handler: FreezeTimerCallback, ms?: number, ...args: unknown[]) => FreezeTimerHandle;
+  clearInterval?: (id: FreezeTimerHandle) => void;
+  addEventListener?: (type: string, listener: () => void, options?: { once?: boolean }) => void;
+  __glide_frozen__?: boolean;
+}
+
 /**
  * Static mode for a design surface (Batch E1a). Runs in the user's page: buildBridgeScript sends
  * this function's source text, so it must not use imports or anything declared outside it.
@@ -10,16 +70,38 @@
  * are paused; once the page settles, the app's animation frames are held too. One-shot timeouts
  * keep running: React Refresh schedules its HMR update with one, so a frozen page still shows writes.
  */
-export function createStaticFreeze(win) {
+export function createStaticFreeze(win: FreezeWindow) {
   var doc = win.document;
-  function pick(own, global) { return typeof own === 'function' ? own : global; }
-  var raf = pick(win.requestAnimationFrame, typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null);
-  var cancelRaf = pick(win.cancelAnimationFrame, typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : null);
-  var setT = pick(win.setTimeout, typeof setTimeout === 'function' ? setTimeout : null);
-  var clearT = pick(win.clearTimeout, typeof clearTimeout === 'function' ? clearTimeout : null);
-  var setI = pick(win.setInterval, typeof setInterval === 'function' ? setInterval : null);
-  var clearI = pick(win.clearInterval, typeof clearInterval === 'function' ? clearInterval : null);
-  function bound(fn) { return fn ? function() { return fn.apply(win, arguments); } : null; }
+  function pick<T extends (...args: never[]) => unknown>(own: T | undefined, globalFn: unknown): T | null {
+    return typeof own === 'function' ? own : typeof globalFn === 'function' ? globalFn as T : null;
+  }
+  var raf = pick<(cb: FreezeFrameCallback) => number>(
+    win.requestAnimationFrame,
+    typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null,
+  );
+  var cancelRaf = pick<(id: number) => void>(
+    win.cancelAnimationFrame,
+    typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : null,
+  );
+  var setT = pick<(handler: FreezeTimerCallback, ms?: number, ...args: unknown[]) => FreezeTimerHandle>(
+    win.setTimeout,
+    typeof setTimeout === 'function' ? setTimeout : null,
+  );
+  var clearT = pick<(id: FreezeTimerHandle) => void>(
+    win.clearTimeout,
+    typeof clearTimeout === 'function' ? clearTimeout : null,
+  );
+  var setI = pick<(handler: FreezeTimerCallback, ms?: number, ...args: unknown[]) => FreezeTimerHandle>(
+    win.setInterval,
+    typeof setInterval === 'function' ? setInterval : null,
+  );
+  var clearI = pick<(id: FreezeTimerHandle) => void>(
+    win.clearInterval,
+    typeof clearInterval === 'function' ? clearInterval : null,
+  );
+  function bound<T extends (...args: never[]) => unknown>(fn: T | null): T | null {
+    return fn ? (function() { return fn.apply(win, Array.prototype.slice.call(arguments) as Parameters<T>); }) as T : null;
+  }
   var natives = {
     raf: bound(raf), cancelRaf: bound(cancelRaf),
     setTimeout: bound(setT), clearTimeout: bound(clearT),
@@ -32,21 +114,21 @@ export function createStaticFreeze(win) {
   var frozen = false;
   var settleToken = 0;
   var lastMutationAt = 0;
-  var heldFrames = {};
-  var frameIds = {};
+  var heldFrames: Record<string, FreezeFrameCallback> = {};
+  var frameIds: Record<string, number> = {};
   var frameSeq = 0;
   // App timer ids get their own range so they never collide with a native id passed straight through.
-  var timers = {};
+  var timers: Record<string, FreezeTimerEntry> = {};
   var timerSeq = 0x40000000;
   var timerDepth = 0;
   var timerEpoch = 0;
-  var pausedAnimations = [];
-  var pausedMedia = [];
+  var pausedAnimations: FreezeAnimation[] = [];
+  var pausedMedia: FreezeMediaElement[] = [];
   function now() { return Date.now(); }
 
   // Promise chains continue a few microtasks after the callback (await sleep(ms) loops), so a
   // timeout scheduled there still counts as recurring.
-  function runAppTimer(fn, args) {
+  function runAppTimer(fn: FreezeTimerCallback, args: unknown[]) {
     if (!staticMode) {
       fn.apply(win, args);
       return;
@@ -68,14 +150,14 @@ export function createStaticFreeze(win) {
     }
   }
 
-  function startTimeout(id, entry) {
+  function startTimeout(id: string | number, entry: FreezeTimerEntry) {
     entry.held = false;
-    entry.nid = natives.setTimeout(function() { delete timers[id]; runAppTimer(entry.fn, entry.args); }, entry.ms);
+    entry.nid = natives.setTimeout!(function() { delete timers[id]; runAppTimer(entry.fn, entry.args); }, entry.ms);
   }
 
-  function startInterval(id, entry) {
+  function startInterval(id: string | number, entry: FreezeTimerEntry) {
     if (entry.nid !== null && entry.nid !== undefined) return;
-    entry.nid = natives.setInterval(function() {
+    entry.nid = natives.setInterval!(function() {
       if (!timers[id] || staticMode) return;
       runAppTimer(entry.fn, entry.args);
     }, entry.ms);
@@ -85,7 +167,7 @@ export function createStaticFreeze(win) {
     Object.keys(timers).forEach(function(id) {
       var entry = timers[id];
       if (entry && entry.interval && entry.nid !== null && entry.nid !== undefined) {
-        natives.clearInterval(entry.nid);
+        natives.clearInterval!(entry.nid);
         entry.nid = null;
       }
     });
@@ -101,26 +183,28 @@ export function createStaticFreeze(win) {
   }
 
   if (raf) {
-    win.requestAnimationFrame = function(cb) {
-      if (typeof cb !== 'function') return natives.raf(cb);
+    win.requestAnimationFrame = function(cb: FreezeFrameCallback) {
+      if (typeof cb !== 'function') return natives.raf!(cb);
       var id = ++frameSeq;
-      frameIds[id] = natives.raf(function(time) {
+      frameIds[id] = natives.raf!(function(time: number) {
         delete frameIds[id];
         if (frozen) { heldFrames[id] = cb; return; }
         cb(time);
       });
       return id;
     };
-    win.cancelAnimationFrame = function(id) {
+    win.cancelAnimationFrame = function(id: number) {
       delete heldFrames[id];
-      if (frameIds[id] !== undefined) { natives.cancelRaf(frameIds[id]); delete frameIds[id]; }
+      if (frameIds[id] !== undefined) { natives.cancelRaf!(frameIds[id]); delete frameIds[id]; }
     };
   }
   if (setT) {
-    win.setTimeout = function(fn, ms) {
-      if (typeof fn !== 'function') return natives.setTimeout.apply(null, arguments);
+    win.setTimeout = function(fn: FreezeTimerCallback, ms?: number) {
+      if (typeof fn !== 'function') {
+        return natives.setTimeout!.apply(null, Array.prototype.slice.call(arguments) as [FreezeTimerCallback, number?, ...unknown[]]);
+      }
       var id = ++timerSeq;
-      var entry = { fn: fn, args: Array.prototype.slice.call(arguments, 2), ms: ms, held: false, nid: null };
+      var entry: FreezeTimerEntry = { fn: fn, args: Array.prototype.slice.call(arguments, 2), ms: ms, held: false, nid: null };
       timers[id] = entry;
       if (staticMode && timerDepth > 0) entry.held = true;
       else startTimeout(id, entry);
@@ -128,41 +212,43 @@ export function createStaticFreeze(win) {
     };
   }
   if (setI) {
-    win.setInterval = function(fn, ms) {
-      if (typeof fn !== 'function') return natives.setInterval.apply(null, arguments);
+    win.setInterval = function(fn: FreezeTimerCallback, ms?: number) {
+      if (typeof fn !== 'function') {
+        return natives.setInterval!.apply(null, Array.prototype.slice.call(arguments) as [FreezeTimerCallback, number?, ...unknown[]]);
+      }
       var id = ++timerSeq;
-      var entry = { interval: true, fn: fn, args: Array.prototype.slice.call(arguments, 2), ms: ms, nid: null };
+      var entry: FreezeTimerEntry = { interval: true, fn: fn, args: Array.prototype.slice.call(arguments, 2), ms: ms, nid: null };
       timers[id] = entry;
       if (!staticMode) startInterval(id, entry);
       return id;
     };
   }
   // The two clear functions are interchangeable, as in the HTML spec.
-  function clearAppTimer(id) {
-    var entry = timers[id];
-    if (!entry) { if (clearT) natives.clearTimeout(id); return; }
-    delete timers[id];
+  function clearAppTimer(id: FreezeTimerHandle) {
+    var entry = typeof id === 'number' ? timers[id] : undefined;
+    if (!entry) { if (clearT) natives.clearTimeout!(id); return; }
+    delete timers[id as number];
     if (entry.nid === null || entry.nid === undefined) return;
-    if (entry.interval) natives.clearInterval(entry.nid); else natives.clearTimeout(entry.nid);
+    if (entry.interval) natives.clearInterval!(entry.nid); else natives.clearTimeout!(entry.nid);
   }
   if (clearT) win.clearTimeout = clearAppTimer;
   if (clearI) win.clearInterval = clearAppTimer;
 
-  function animations() {
+  function animations(): FreezeAnimation[] {
     try { return doc && typeof doc.getAnimations === 'function' ? doc.getAnimations() : []; } catch (_) { return []; }
   }
-  function timingOf(animation) {
+  function timingOf(animation: FreezeAnimation) {
     try { return animation.effect && animation.effect.getComputedTiming ? animation.effect.getComputedTiming() : null; } catch (_) { return null; }
   }
   // Scroll- and view-driven animations run on their own timeline: they rest where they are.
-  function onDocumentTimeline(animation) {
+  function onDocumentTimeline(animation: FreezeAnimation) {
     return !animation.timeline || !doc || animation.timeline === doc.timeline;
   }
-  function endless(animation) {
+  function endless(animation: FreezeAnimation) {
     var timing = timingOf(animation);
     return !!timing && timing.endTime === Infinity;
   }
-  function hidesAtEnd(animation) {
+  function hidesAtEnd(animation: FreezeAnimation) {
     try {
       if (!animation.effect || typeof animation.effect.getKeyframes !== 'function') return false;
       var frames = animation.effect.getKeyframes();
@@ -177,26 +263,26 @@ export function createStaticFreeze(win) {
     } catch (_) { return false; }
   }
   function finiteRunning() {
-    return animations().some(function(a) { return a.playState === 'running' && onDocumentTimeline(a) && !endless(a) && !hidesAtEnd(a); });
+    return animations().some(function(a: FreezeAnimation) { return a.playState === 'running' && onDocumentTimeline(a) && !endless(a) && !hidesAtEnd(a); });
   }
-  function stillAnimations(finishFinite) {
-    animations().forEach(function(a) {
+  function stillAnimations(finishFinite: boolean) {
+    animations().forEach(function(a: FreezeAnimation) {
       if (pausedAnimations.indexOf(a) >= 0) return;
       try {
         if (!onDocumentTimeline(a) || endless(a) || hidesAtEnd(a)) {
           if (a.playState === 'paused') return;
           // Pause first: a pause still pending from before would land a frame past 0.
-          a.pause();
+          if (a.pause) a.pause();
           if (onDocumentTimeline(a)) a.currentTime = 0;
           pausedAnimations.push(a);
         } else if (finishFinite && a.playState === 'running') {
-          a.finish();
+          if (a.finish) a.finish();
         }
       } catch (_) {}
     });
   }
 
-  function pauseMedia(media) {
+  function pauseMedia(media: FreezeMediaElement | null | undefined) {
     if (!media || typeof media.pause !== 'function') return;
     if (media.paused === false) media.pause();
     if (pausedMedia.indexOf(media) < 0) pausedMedia.push(media);
@@ -207,10 +293,12 @@ export function createStaticFreeze(win) {
   }
   // Media events don't bubble, so listen in the capture phase. Autoplay and play() both land here.
   if (doc && doc.addEventListener) {
-    doc.addEventListener('play', function(event) { if (staticMode) pauseMedia(event.target); }, true);
+    doc.addEventListener('play', function(event: { target?: unknown }) {
+      if (staticMode && event && event.target) pauseMedia(event.target as FreezeMediaElement);
+    }, true);
   }
 
-  function whenLoaded(done) {
+  function whenLoaded(done: () => void) {
     var fontsThen = function() {
       var fonts = doc && doc.fonts && doc.fonts.ready;
       if (fonts && typeof fonts.then === 'function') fonts.then(done, done); else done();
@@ -223,7 +311,7 @@ export function createStaticFreeze(win) {
     var held = heldFrames;
     heldFrames = {};
     Object.keys(held).forEach(function(id) {
-      frameIds[id] = natives.raf(function(time) {
+      frameIds[id] = natives.raf!(function(time: number) {
         delete frameIds[id];
         if (frozen) { heldFrames[id] = held[id]; return; }
         held[id](time);
@@ -253,7 +341,7 @@ export function createStaticFreeze(win) {
         stillAnimations(true);
         var t = now();
         if ((t - lastMutationAt >= QUIET_MS && !finiteRunning()) || t - started >= SETTLE_CAP_MS) freeze();
-        else natives.setTimeout(tick, 50);
+        else natives.setTimeout!(tick, 50);
       };
       tick();
     });
@@ -261,7 +349,7 @@ export function createStaticFreeze(win) {
 
   return {
     natives: natives,
-    setStatic: function(on) {
+    setStatic: function(on: boolean) {
       on = !!on;
       if (on === staticMode) return;
       staticMode = on;
@@ -274,18 +362,18 @@ export function createStaticFreeze(win) {
       releaseFrames();
       Object.keys(timers).forEach(function(id) { if (timers[id].held) startTimeout(id, timers[id]); });
       resumeIntervals();
-      pausedAnimations.forEach(function(a) { try { a.play(); } catch (_) {} });
+      pausedAnimations.forEach(function(a) { try { if (a.play) a.play(); } catch (_) {} });
       pausedAnimations = [];
-      pausedMedia.forEach(function(m) { try { var p = m.play(); if (p && p.catch) p.catch(function() {}); } catch (_) {} });
+      pausedMedia.forEach(function(m) { try { var p = m.play ? m.play() : undefined; if (p && p.catch) p.catch(function() {}); } catch (_) {} });
       pausedMedia = [];
     },
     // The bridge reports page mutations. New content (a remount after a write) may start JS
     // animations, so a frozen page settles again; anything else only resets the quiet period.
-    noteMutation: function(contentChanged) {
+    noteMutation: function(contentChanged?: boolean) {
       lastMutationAt = now();
       if (!staticMode || !frozen) return;
       if (contentChanged) settle();
-      else natives.raf(function() { if (frozen) stillAnimations(true); });
+      else natives.raf!(function() { if (frozen) stillAnimations(true); });
     }
   };
 }

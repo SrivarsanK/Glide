@@ -5,17 +5,19 @@
 Internal planning, research, design briefs, session notes, video demos, and local scratch artifacts are kept outside this repository so `main` stays limited to the `@srivarsank/glide` package, public docs, and `.github/assets/`.
 
 - **Obsidian Vault (`Projects/Glide/` via Knowledge OS / `ctx status`)** — maintained source of truth for internal docs and context (not pushed to `main`):
-  - `STATE.md`, `INDEX.md`, `DECISIONS.md` — live handoff, project map, and architecture decisions
-  - `roadmap/` — feature batch roadmaps and specs (`A1`–`D8`, `E-figma-canvas.md`, `F0`, roadmap `README.md`)
-  - `research/` — AST, CST, DOM, Figma, and Gemini Deep Research reports
-  - `reports/` — historical audits, completion reports, and cleanup summaries
-  - `sessions/` — automatic conversation logs captured on session stop
-  - `archive-docs/`, `PRODUCT.md`, `meta/` — historical specs, PRDs, UI craft tokens, and workspace skill manifest
+  - `INDEX.md`, `STATE.md`, `DECISIONS.md` — master navigation, live handoff, and architecture decision records
+  - `01-Architecture/` — system architecture, package map, write pipeline, security model, and product design
+  - `02-Track-Record/` — release history, PR ledger, branch tracker, and historical audits
+  - `03-Roadmap/` — feature specs and status board (`A1`–`D8`, `E-figma-canvas.md`, `F0`)
+  - `04-Research/` — technical research and deep research reports
+  - `05-Sessions/` — automatic and manual session logs
+  - `06-Operations/` — release runbook, companion folders, and CLI/auth operations
+  - `07-Archive/` — historical early specs and retired references
   - Use `knowledge-os-vault` MCP tools (`vault_get_project_context`, `vault_read_note`, `vault_write_note`, `vault_search`, `vault_log_decision`) or `ctx status` to locate the active vault folder.
 - `../glide-videos/` — launch and demo videos, intro generators, thumbnails, and exported `marketing/videos` source scripts (`glide-demo/`, `glide-intro/`, `glide-thumbs/`, `glide-watch-the-code/`, `brag-output/`, `marketing-videos-branch/`)
 - `../glide-local-archive/` — archived local scratch scripts, test site, and tool artifacts (`scratch/`, `test-site/`, `ui/`, `logo/`, `fix/`, `graphify-out/`, `.playwright-mcp/`, `.firecrawl/`, `.planning/`)
 
-**Rule**: Do not copy or commit files from the Obsidian Vault, `../glide-videos/`, or `../glide-local-archive/` back into `main`. Keep `main` restricted to package source (`packages/`, `src/`), `scripts/`, bundled `skills/`, root config/lockfiles (including `knip.json`), `.github/` (including `.github/assets/`), public docs (`README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `LICENSE`, `SECURITY.md`, `docs/README.md`, `docs/INSTALL.md`, `AGENTS.md`, `CLAUDE.md`, `GLOSSARY.md`), and `.agents/AGENTS.md`.
+**Rule**: Do not copy or commit files from the Obsidian Vault, `../glide-videos/`, or `../glide-local-archive/` back into `main`. Keep `main` restricted to package source (`packages/`, `src/`), `scripts/`, bundled `skills/`, root config/lockfiles (including `knip.json`), `.github/` (including `.github/assets/`), public docs (`README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `LICENSE`, `SECURITY.md`, `THIRD_PARTY_NOTICES.md`, `docs/README.md`, `docs/INSTALL.md`, `docs/SHOWCASE.md`, `docs/guides/*.md`, `AGENTS.md`, `CLAUDE.md`, `GLOSSARY.md`, `src/__tests__/README.md`), and `.agents/AGENTS.md`.
 
 ---
 
@@ -133,7 +135,7 @@ Never output all changes in one block and leave sequencing to the user.
 
 Whenever requested to publish or release a new version (`X.Y.Z`):
 1. **Auto-Bump Version**: Increment the patch version in `package.json` and `package-lock.json` via `npm version <patch|minor|major> --no-git-tag-version` (default `patch`, or `minor`/`major` if specified). `README.md` uses a dynamic shields.io npm badge, so only update static version references if present.
-2. **Verify Release**: Execute `npm run verify:release` (`build`, `typecheck`, `test`, `test:artifact`, `test:consumer`, `test:hosted`, `test:freeze`) and confirm all checks pass.
+2. **Verify Release**: Execute `npm run verify:release` (`build`, `knip`, `typecheck`, `test`, `test:artifact`, `test:consumer`, `test:hosted`, `test:freeze`, `docs:check -- --strict`) and confirm all checks pass.
 3. **Commit, Tag & Push**: Commit the version bump with `chore: bump version to X.Y.Z`, create git tag (`git tag vX.Y.Z`), and push `main` & tags to GitHub (`git push origin main --tags`).
 4. **Create GitHub Release & Auto-Publish (npm + GitHub Packages)**:
    - Create the GitHub Release via `gh release create vX.Y.Z` (bypass invalid `GITHUB_TOKEN` env var on Windows using `$env:GITHUB_TOKEN=""` so keyring auth is used).

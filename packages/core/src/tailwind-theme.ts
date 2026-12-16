@@ -16,6 +16,14 @@ const CONFIG_NAMES = ['tailwind.config.js', 'tailwind.config.cjs', 'tailwind.con
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', 'coverage', '.next', '.nuxt', '.svelte-kit',
   '.astro', '.turbo', '.vercel', '.cache', '.output']);
 const RESCAN_MS = 2000;
+export const CONVENTIONAL_STYLESHEETS = [
+  'src/index.css',
+  'src/styles.css',
+  'src/app.css',
+  'src/style.css',
+  'app/globals.css',
+  'styles/globals.css',
+] as const;
 
 interface CacheEntry { theme: TailwindTheme; stamp: string; files: string[]; scannedAt: number }
 const cache = new Map<string, CacheEntry>();

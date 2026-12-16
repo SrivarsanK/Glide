@@ -1,6 +1,5 @@
 /**
  * Framework and styling auto-detection.
- * Moved from src/meta.ts, extended with styling detection per spec.
  */
 
 import * as fs from 'fs';

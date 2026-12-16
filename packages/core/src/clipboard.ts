@@ -1,4 +1,5 @@
 import parseDOMModule from 'html-dom-parser';
+import { camelToKebab, kebabToCamel } from './style-utils.js';
 
 const parseDOM = (parseDOMModule as any).default || parseDOMModule;
 
@@ -221,7 +222,7 @@ function safeStyleObject(raw: string): Record<string, string> | null {
     if (!/^[a-z][a-z0-9-]*$/.test(rawProp)) continue;
     if (rawProp === 'behavior' || rawProp === '-moz-binding') continue;
     if (/(?:expression|url)\s*\(|javascript:|vbscript:|@import|[{}<>\\]/i.test(val)) continue;
-    const camel = rawProp.replace(/-([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
+    const camel = kebabToCamel(rawProp);
     out[camel] = val;
   }
   return Object.keys(out).length ? out : null;
@@ -340,7 +341,7 @@ function cleanDomNodes(nodes: any[], inSvg: boolean, seenIds: Set<string>): Clea
           usedJsxNames.add('style');
           jsxAttrs.push({ name: 'style', value: styleObj });
           const inlineCss = Object.entries(styleObj)
-            .map(([k, v]) => `${k.replace(/[A-Z]/g, m => `-${m.toLowerCase()}`)}:${v}`)
+            .map(([k, v]) => `${camelToKebab(k)}:${v}`)
             .join(';');
           xmlAttrs.push({ name: 'style', value: inlineCss });
         }

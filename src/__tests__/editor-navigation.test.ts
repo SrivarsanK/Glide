@@ -28,15 +28,37 @@ function keyHandler(containing: string): string {
 const mainHandler = keyHandler('triggerGroup');
 const spaceHandler = keyHandler('spaceHeld = true');
 
+function makeClassList(initial: string[] = []) {
+  const classes = new Set<string>(initial);
+  return {
+    add: (name: string) => classes.add(name),
+    remove: (name: string) => classes.delete(name),
+    contains: (name: string) => classes.has(name),
+    toggle: (name: string, force?: boolean) => {
+      if (force === true) { classes.add(name); return true; }
+      if (force === false) { classes.delete(name); return false; }
+      if (classes.has(name)) { classes.delete(name); return false; }
+      classes.add(name); return true;
+    },
+  };
+}
+
 function harness({ zoomMenuOpen = false } = {}) {
   const calls = {
     group: vi.fn(), ungroup: vi.fn(), fit: vi.fn(), selection: vi.fn(),
     help: vi.fn(), click: vi.fn(), send: vi.fn(), tool: vi.fn(), toast: vi.fn(),
+    syncPrefs: vi.fn(),
   };
+  const leftSidebar = { classList: makeClassList() };
+  const rightSidebar = { classList: makeClassList() };
+  const btnLeft = { textContent: '', classList: makeClassList(['active']) };
+  const btnRight = { textContent: '', classList: makeClassList(['active']) };
   const context = vm.createContext({
     triggerGroup: calls.group, triggerUngroup: calls.ungroup,
     fitToScreen: calls.fit, fitSelection: calls.selection,
     editorNavigation: { showHelp: calls.help },
+    studioShell: { syncPrefsMenuLabels: calls.syncPrefs },
+    leftSidebar, rightSidebar, btnLeft, btnRight,
     document: {
       getElementById: (id: string) => ({ click: () => calls.click(id), style: { display: 'none' } }),
       querySelector: (query: string) => zoomMenuOpen && query.includes(':popover-open') ? {} : null,
@@ -46,7 +68,7 @@ function harness({ zoomMenuOpen = false } = {}) {
     selectedElement: null, selectedSources: [],
     spaceHeld: false, isDragging: false, canvasContainer: (() => { const classes = new Set<string>(); return { style: { cursor: 'default' }, classes, classList: { add: (name: string) => classes.add(name), remove: (name: string) => classes.delete(name) } }; })(),
   });
-  return { calls, context, handle: vm.runInContext('(' + mainHandler + ')', context) };
+  return { calls, context, leftSidebar, rightSidebar, btnLeft, btnRight, handle: vm.runInContext('(' + mainHandler + ')', context) };
 }
 
 function event(key: string, extra: Record<string, unknown> = {}) {
@@ -71,11 +93,40 @@ test.each(['ctrlKey', 'metaKey'])('%s + Shift+Z sends redo only', modifier => {
   expect(calls.send.mock.calls).toEqual([[{ type: 'redo' }]]);
 });
 
-test('Shift+G uses the visible grid control', () => {
+test('Shift+G and Ctrl+; use the live grid and guides controls', () => {
+  const html = getEditorHTML();
+  expect(html).toContain('id="btn-toggle-grid"');
+  expect(html).toContain('id="btn-toggle-guides"');
   const { calls, handle } = harness();
   handle(event('G', { shiftKey: true }));
-  expect(calls.click).toHaveBeenCalledWith('btn-toggle-grid-nav');
+  handle(event(';', { ctrlKey: true }));
+  expect(calls.click.mock.calls).toEqual([['btn-toggle-grid'], ['btn-toggle-guides']]);
+  expect(calls.syncPrefs).toHaveBeenCalledTimes(2);
   expect(calls.group).not.toHaveBeenCalled();
+});
+
+test('Ctrl+Z sends undo once and Ctrl+Y sends redo once without duplicate firing', () => {
+  const { calls, handle } = harness();
+  handle(event('z', { ctrlKey: true }));
+  handle(event('y', { ctrlKey: true }));
+  expect(calls.send.mock.calls).toEqual([[{ type: 'undo' }], [{ type: 'redo' }]]);
+});
+
+test('backslash toggles both sidebars without overwriting button icon content', () => {
+  const { leftSidebar, rightSidebar, btnLeft, btnRight, handle } = harness();
+  handle(event('\\'));
+  expect(leftSidebar.classList.contains('collapsed')).toBe(true);
+  expect(rightSidebar.classList.contains('collapsed')).toBe(true);
+  expect(btnLeft.classList.contains('active')).toBe(false);
+  expect(btnRight.classList.contains('active')).toBe(false);
+  expect(btnLeft.textContent).toBe('');
+  expect(btnRight.textContent).toBe('');
+
+  handle(event('\\'));
+  expect(leftSidebar.classList.contains('collapsed')).toBe(false);
+  expect(rightSidebar.classList.contains('collapsed')).toBe(false);
+  expect(btnLeft.classList.contains('active')).toBe(true);
+  expect(btnRight.classList.contains('active')).toBe(true);
 });
 
 test('Shift+1 fits the frame, Shift+2 fits the selection, and ? opens help', () => {

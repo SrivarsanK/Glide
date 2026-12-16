@@ -1,0 +1,13 @@
+{
+  "projectRoot": ".",
+  "generatedAt": "2026-11-12T10:00:00.000Z",
+  "framework": "react",
+  "buckets": [
+    { "name": "Card", "file": "src/components/Card.tsx", "exportType": "named", "line": 1, "column": 1, "cssFiles": [],
+      "elements": [
+        { "id": "src/components/Card.tsx:3:5", "tagName": "article", "line": 3, "column": 5, "isRoot": true, "classNames": ["rounded-xl", "border", "bg-white", "p-4", "md:p-8", "hover:bg-slate-50"] },
+        { "id": "src/components/Card.tsx:4:7", "tagName": "h3", "line": 4, "column": 7, "isRoot": false, "classNames": ["text-lg", "font-semibold"] }
+      ] },
+    { "name": "Header", "file": "src/components/Header.tsx", "exportType": "default", "line": 1, "column": 1, "cssFiles": [], "elements": [] }
+  ]
+}

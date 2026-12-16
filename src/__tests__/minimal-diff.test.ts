@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { transformJSXBatch, updateClassName, updateJSXText } from '../../packages/ast-writer/src/writer.js';
+import { spliceChanges } from '../../packages/ast-writer/src/splice.js';
 
 /** Apply one change to the element starting at `marker`. */
 function edit(source: string, marker: string, change: Record<string, unknown>) {
@@ -180,4 +181,11 @@ test('inserting the first child into a tab-indented empty multi-line element pre
   const tabbed = 'export function Box() {\n\treturn (\n\t\t<div>\n\t\t</div>\n\t)\n}\n';
   const inserted = edit(tabbed, '<div>', { type: 'insert', elementType: 'rectangle', width: 40, height: 20, authoringRepresentation: 'tailwind' }).code;
   expect(inserted).toBe('export function Box() {\n\treturn (\n\t\t<div>\n\t\t\t<div className="w-10 h-5 bg-[#38bdf8]"></div>\n\t\t</div>\n\t)\n}\n');
+});
+
+test('spliceChanges falls back on SyntaxError and rethrows unexpected bugs', () => {
+  const original = { type: 'Program', start: 0, end: 1 };
+  const ast: any = { type: 'Program', start: 0, end: 1, original };
+  expect(spliceChanges('x', ast, () => { throw new SyntaxError('bad syntax'); })).toBeNull();
+  expect(() => spliceChanges('x', ast, () => { throw new TypeError('unexpected bug'); })).toThrow(TypeError);
 });

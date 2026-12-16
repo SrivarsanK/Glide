@@ -1,30 +1,29 @@
 import { WebSocketServer, WebSocket } from 'ws';
-import { createServer, Server, request as httpRequest, type ClientRequest, type IncomingMessage, type ServerResponse } from 'http';
+import { createServer, Server, type IncomingMessage, type ServerResponse } from 'http';
 import type { Duplex } from 'stream';
 import { Server as TlsServer } from 'node:tls';
 import * as fs from 'fs';
-import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
-import { getEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, buildBridgeScript, buildBridgeScriptTag, extractCspNonce, relaxDevCspHeader, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findThemeStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel, SVG_INLINE_LIMIT_BYTES, plainTextToJsx, sanitizeClipboardMarkup, CODE_PANEL_MAX_BYTES, detectCodeLanguage, offsetToLineColumn, projectStylesheets, animationTokens, checkedAnimationSpec, extractAnimationClasses, readPlainCssAnimation, readV4Animation, type AnimationFormat, type InspectedAnimation } from '@srivarsank/core';
+import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
+import { buildComponentTree, parseSourceRef, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findThemeStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel, SVG_INLINE_LIMIT_BYTES, plainTextToJsx, sanitizeClipboardMarkup, CODE_PANEL_MAX_BYTES, detectCodeLanguage, offsetToLineColumn, projectStylesheets, animationTokens, checkedAnimationSpec, extractAnimationClasses, readPlainCssAnimation, readV4Animation, type AnimationFormat, type InspectedAnimation } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
-import { parseJSXElements, inspectJSXProps, inspectJSXAnimation, listWorkspaceObjects, forwardsClassName, activeVariants, jsxElementRange, computeNodeHash, readV3Animation } from '@srivarsank/ast-writer';
+import { parseJSXElements, inspectJSXProps, inspectJSXAnimation, listWorkspaceObjects, forwardsClassName, activeVariants, jsxElementRange, readV3Animation } from '@srivarsank/ast-writer';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { HistoryStore } from './history-manager.js';
 import { MutationService, contentDigest, type MutationOperation } from './mutation-service.js';
 import { handleMcp } from './mcp.js';
 import { ProjectPaths } from './project-paths.js';
-import { fileURLToPath } from 'node:url';
 import { trustedRequest, validateMessage } from './session-security.js';
 import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js';
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
-import { getEditorAsset } from './editor-assets.js';
-import { fetchNpmUpdateStatus, readBundledChangelog, readInstalledGlideVersion, runPackageUpdate } from './package-updates.js';
-import { listProjectAssets, readProjectAsset, saveUploadedAssetBuffer } from './assets.js';
+import { listProjectAssets, saveUploadedAssetBuffer } from './assets.js';
 import { isTemplateFile, findTemplateElementRange, inspectTemplateAnimation } from './template-mutations.js';
 import { maintainRegistryFile } from './registry-file.js';
-import type { MutationScope } from '@srivarsank/core';
+import { buildGlideBridgeInlineScript, isDevServerUpgrade, parsePathname, proxyUpgradeToDevServer, rewriteProxiedHtml, stripProxyPrefix } from './standalone-proxy.js';
+import { assessOwnerSource, checkOwnerEditError, loadOwnerModuleFromServer, ownerKeyFor, putBounded as putBoundedEntry } from './next-owner.js';
+import { createGlideRequestHandler, loopbackLiteral } from './http-routes.js';
+import type { EditCallback, EditChange, EditMessage } from '@srivarsank/core';
 
 const execFileAsync = promisify(execFile);
 
@@ -71,467 +70,7 @@ function findProjectEntryFile(projectDir: string): string | null {
   return null;
 }
 
-// ── Glide Bridge Script (injected into proxied HTML) ──────────────────────
-// Self-contained IIFE with full CST detection. Injected into user's app HTML
-// by the proxy route so no Vite plugin install is required.
-export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
-  const sourceAttr = cfg.sourceAttribute || 'data-gl-source';
-  const hoverAttr = cfg.hoverAttribute || 'data-glide-hover';
-  const selectedAttr = cfg.selectedAttribute || 'data-glide-selected';
-  const snapThreshold = typeof cfg.snapThresholdPx === 'number' ? cfg.snapThresholdPx : DEFAULT_CONFIG.snapThresholdPx;
-  const script = buildBridgeScript(sourceAttr, hoverAttr, selectedAttr, snapThreshold).replace(/<\/script>/gi, '<\\/script>');
-  return `<script data-glide-bridge="1">${script}<\/script>`;
-}
-
-const SINGLE_URL_ATTRS = new Set(['src', 'href', 'action', 'formaction', 'poster']);
-const RAW_TEXT_HTML_TAGS = new Set(['script', 'style', 'textarea', 'title']);
-const JS_SCRIPT_MIME_TYPES = new Set([
-  '',
-  'module',
-  'text/javascript',
-  'application/javascript',
-  'text/ecmascript',
-  'application/ecmascript',
-]);
-const CLOSE_TAG_STICKY_RE = /<\/([A-Za-z][A-Za-z0-9:_-]*)\s*>/y;
-const OPEN_TAG_STICKY_RE = /<([A-Za-z][A-Za-z0-9:_-]*)(?=[\s/>])/y;
-
-function rewriteProxyUrl(raw: string, targetPort: number): string {
-  const localhostPrefix = `http://localhost:${targetPort}/`;
-  const loopbackPrefix = `http://127.0.0.1:${targetPort}/`;
-  if (raw.startsWith(localhostPrefix)) return '/__glide_proxy__/' + raw.slice(localhostPrefix.length);
-  if (raw.startsWith(loopbackPrefix)) return '/__glide_proxy__/' + raw.slice(loopbackPrefix.length);
-  if (raw.startsWith('/') && !raw.startsWith('//') && raw !== '/__glide_proxy__' && !raw.startsWith('/__glide_proxy__/')) {
-    return '/__glide_proxy__' + raw;
-  }
-  return raw;
-}
-
-function rewriteSrcset(value: string, targetPort: number): string {
-  let out = '';
-  let i = 0;
-  while (i < value.length) {
-    const leadStart = i;
-    while (i < value.length && /\s/.test(value[i])) i++;
-    out += value.slice(leadStart, i);
-    if (i >= value.length) break;
-    if (value[i] === ',') {
-      out += value[i++];
-      continue;
-    }
-
-    const urlStart = i;
-    const isData = value.slice(urlStart, urlStart + 5).toLowerCase() === 'data:';
-    while (i < value.length && !/\s/.test(value[i])) {
-      if (value[i] === ',' && !isData) break;
-      i++;
-    }
-    out += rewriteProxyUrl(value.slice(urlStart, i), targetPort);
-
-    if (i < value.length && value[i] !== ',') {
-      const descStart = i;
-      while (i < value.length && value[i] !== ',') i++;
-      out += value.slice(descStart, i);
-    }
-    if (i < value.length && value[i] === ',') {
-      out += ',';
-      i++;
-    }
-  }
-  return out;
-}
-
-/**
- * Rewrite root-relative and upstream URL attributes on HTML tags to route through `/__glide_proxy__/`,
- * rewrite dev-server HMR `new WebSocket(...)` URLs only inside JS `<script>` bodies, and inject `bridgeTag`
- * without corrupting `<script>` JSON/JS strings or comments.
- */
-export function rewriteProxiedHtml(html: string, targetPort: number, bridgeTag: string): string {
-  let out = '';
-  let i = 0;
-  let headClosePos = -1;
-  let bodyOpenEnd = -1;
-
-  while (i < html.length) {
-    const lt = html.indexOf('<', i);
-    if (lt < 0) {
-      out += html.slice(i);
-      break;
-    }
-    if (lt > i) {
-      out += html.slice(i, lt);
-      i = lt;
-    }
-
-    if (html.startsWith('<!--', i)) {
-      const end = html.indexOf('-->', i + 4);
-      const next = end < 0 ? html.length : end + 3;
-      out += html.slice(i, next);
-      i = next;
-      continue;
-    }
-
-    if (html[i + 1] === '!' || html[i + 1] === '?') {
-      const end = html.indexOf('>', i + 2);
-      const next = end < 0 ? html.length : end + 1;
-      out += html.slice(i, next);
-      i = next;
-      continue;
-    }
-
-    CLOSE_TAG_STICKY_RE.lastIndex = i;
-    const closeMatch = CLOSE_TAG_STICKY_RE.exec(html);
-    if (closeMatch) {
-      if (closeMatch[1].toLowerCase() === 'head' && headClosePos < 0) {
-        headClosePos = out.length;
-      }
-      out += closeMatch[0];
-      i += closeMatch[0].length;
-      continue;
-    }
-
-    OPEN_TAG_STICKY_RE.lastIndex = i;
-    const openMatch = OPEN_TAG_STICKY_RE.exec(html);
-    if (!openMatch) {
-      out += '<';
-      i++;
-      continue;
-    }
-
-    const tagName = openMatch[1];
-    const tagLower = tagName.toLowerCase();
-    out += openMatch[0];
-    i += openMatch[0].length;
-
-    let selfClosing = false;
-    let scriptType = '';
-    while (i < html.length) {
-      const wsStart = i;
-      while (i < html.length && /\s/.test(html[i])) i++;
-      out += html.slice(wsStart, i);
-      if (i >= html.length) break;
-
-      if (html[i] === '>') {
-        out += '>';
-        i++;
-        break;
-      }
-      if (html[i] === '/' && html[i + 1] === '>') {
-        selfClosing = true;
-        out += '/>';
-        i += 2;
-        break;
-      }
-      if (html[i] === '/') {
-        out += '/';
-        i++;
-        continue;
-      }
-
-      const nameStart = i;
-      while (i < html.length && !/[\s=/>"'`]/.test(html[i])) i++;
-      const attrName = html.slice(nameStart, i);
-      out += attrName;
-      if (!attrName) {
-        if (i < html.length) {
-          out += html[i];
-          i++;
-        }
-        continue;
-      }
-
-      const afterNameStart = i;
-      while (i < html.length && /\s/.test(html[i])) i++;
-      if (html[i] !== '=') {
-        out += html.slice(afterNameStart, i);
-        continue;
-      }
-      i++; // '='
-      while (i < html.length && /\s/.test(html[i])) i++;
-      out += html.slice(afterNameStart, i);
-      if (i >= html.length) break;
-
-      const lowerAttr = attrName.toLowerCase();
-      const ch = html[i];
-      let quote = '';
-      let rawVal = '';
-      if (ch === '"' || ch === "'") {
-        quote = ch;
-        i++;
-        const valStart = i;
-        while (i < html.length && html[i] !== quote) i++;
-        rawVal = html.slice(valStart, i);
-        if (html[i] === quote) i++;
-      } else {
-        const valStart = i;
-        while (i < html.length && !/[\s>]/.test(html[i])) i++;
-        rawVal = html.slice(valStart, i);
-      }
-
-      if (tagLower === 'script' && lowerAttr === 'type') {
-        scriptType = rawVal.split(';')[0].trim().toLowerCase();
-      }
-
-      let nextVal = rawVal;
-      if (SINGLE_URL_ATTRS.has(lowerAttr)) {
-        nextVal = rewriteProxyUrl(rawVal, targetPort);
-      } else if (lowerAttr === 'srcset') {
-        nextVal = rewriteSrcset(rawVal, targetPort);
-      }
-      out += quote + nextVal + (quote ? quote : '');
-    }
-
-    if (tagLower === 'body' && bodyOpenEnd < 0) {
-      bodyOpenEnd = out.length;
-    }
-
-    if (!selfClosing && RAW_TEXT_HTML_TAGS.has(tagLower)) {
-      const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const closeRe = new RegExp(`</${escapedTag}\\s*>`, 'ig');
-      closeRe.lastIndex = i;
-      const bodyClose = closeRe.exec(html);
-      const bodyEnd = bodyClose ? bodyClose.index : html.length;
-      let body = html.slice(i, bodyEnd);
-      if (tagLower === 'script' && JS_SCRIPT_MIME_TYPES.has(scriptType)) {
-        body = body.replace(
-          /new WebSocket\((['"])ws:\/\/(?:localhost|127\.0\.0\.1):\d+/g,
-          `new WebSocket($1ws://localhost:${targetPort}`,
-        );
-      }
-      out += body;
-      if (bodyClose) {
-        out += bodyClose[0];
-        i = bodyClose.index + bodyClose[0].length;
-      } else {
-        i = html.length;
-      }
-    }
-  }
-
-  if (!bridgeTag) return out;
-  if (headClosePos >= 0) return out.slice(0, headClosePos) + bridgeTag + out.slice(headClosePos);
-  if (bodyOpenEnd >= 0) return out.slice(0, bodyOpenEnd) + bridgeTag + out.slice(bodyOpenEnd);
-  return bridgeTag + out;
-}
-
-/**
- * Proxy a request from the Glide editor to the user's dev server.
- * For HTML responses, inject the Glide bridge script before </head>.
- * For all other assets, pipe through unchanged.
- */
-function proxyToDevServer(
-  targetPort: number,
-  proxyPath: string,
-  req: any,
-  res: any,
-  injectBridge: boolean,
-  useFallback = false
-): void {
-  const hostname = useFallback ? '127.0.0.1' : 'localhost';
-  const options = {
-    hostname,
-    port: targetPort,
-    path: proxyPath,
-    method: req.method || 'GET',
-    headers: {
-      ...req.headers,
-      host: `${hostname}:${targetPort}`,
-    },
-  };
-  // Remove encoding so we get raw bytes (easier to inject text)
-  delete options.headers['accept-encoding'];
-
-  const proxyReq = httpRequest(options, (proxyRes) => {
-    const contentType = proxyRes.headers['content-type'] || '';
-    const isHTML = contentType.includes('text/html');
-    const rawCspHeader = proxyRes.headers['content-security-policy'];
-
-    // Strip framing headers so the iframe can load us, and keep external bridge scripts allowed under CSP.
-    const outHeaders: Record<string, any> = {};
-    for (const [k, v] of Object.entries(proxyRes.headers)) {
-      const lk = k.toLowerCase();
-      if (lk === 'x-frame-options') continue;
-      if (lk === 'content-security-policy' || lk === 'content-security-policy-report-only') {
-        const relaxed = Array.isArray(v)
-          ? v.map(item => relaxDevCspHeader(String(item))).filter(Boolean)
-          : relaxDevCspHeader(String(v));
-        if ((Array.isArray(relaxed) && relaxed.length > 0) || (typeof relaxed === 'string' && relaxed.length > 0)) {
-          outHeaders[k] = relaxed;
-        }
-        continue;
-      }
-      if (lk === 'content-length' && isHTML) continue; // we'll change length
-      outHeaders[k] = v;
-    }
-
-    if (isHTML) {
-      // Buffer HTML so we can inject
-      const chunks: Buffer[] = [];
-      proxyRes.on('data', (chunk: Buffer) => chunks.push(chunk));
-      proxyRes.on('error', () => { if (!res.writableEnded) res.destroy(); });
-      proxyRes.on('aborted', () => { if (!res.writableEnded) res.destroy(); });
-      proxyRes.on('end', () => {
-        if (res.headersSent || res.writableEnded || res.destroyed) return;
-        let html = Buffer.concat(chunks).toString('utf-8');
-        const nonce = extractCspNonce(html, rawCspHeader);
-        const bridgeTag = injectBridge ? buildBridgeScriptTag({ src: '/__glide_bridge.js', nonce }) : '';
-        html = rewriteProxiedHtml(html, targetPort, bridgeTag);
-        outHeaders['content-type'] = 'text/html; charset=utf-8';
-        res.writeHead(proxyRes.statusCode || 200, outHeaders);
-        res.end(html, 'utf-8');
-      });
-    } else {
-      proxyRes.on('error', () => { if (!res.writableEnded) res.destroy(); });
-      proxyRes.on('aborted', () => { if (!res.writableEnded) res.destroy(); });
-      res.writeHead(proxyRes.statusCode || 200, outHeaders);
-      proxyRes.pipe(res);
-    }
-  });
-
-  res.on('close', () => {
-    if (!res.writableEnded) proxyReq.destroy();
-  });
-
-  proxyReq.on('error', (err: any) => {
-    if (res.headersSent || res.writableEnded || res.destroyed) {
-      res.destroy();
-      return;
-    }
-    const bodyless = !req.method || ['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase());
-    if (!useFallback && bodyless && (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND')) {
-      console.log(`[Glide Proxy] Retrying connection to dev server via 127.0.0.1:${targetPort}...`);
-      return proxyToDevServer(targetPort, proxyPath, req, res, injectBridge, true);
-    }
-    res.writeHead(502, { 'Content-Type': 'text/plain' });
-    res.end('[Glide Proxy] Could not reach dev server: ' + err.message
-      + '\n\nStart the dev server of your app. If it uses a different port, type its address (for example http://localhost:4321) in the URL field of the editor and press Enter.');
-  });
-
-  if (req.readable) req.pipe(proxyReq); else proxyReq.end();
-}
-
-function parsePathname(rawUrl: string | undefined): string | null {
-  const url = rawUrl || '/';
-  if (!url.startsWith('/') || url.startsWith('//')) return null;
-  try {
-    return new URL(url, 'http://localhost').pathname;
-  } catch {
-    return null;
-  }
-}
-
-function stripProxyPrefix(rawUrl: string, pathname: string): string {
-  if (pathname !== '/__glide_proxy__' && !pathname.startsWith('/__glide_proxy__/')) return rawUrl;
-  const sliced = rawUrl.slice('/__glide_proxy__'.length);
-  if (!sliced) return '/';
-  return sliced.startsWith('/') ? sliced : `/${sliced}`;
-}
-
-/**
- * Glide's own socket is the editor's: path `/` with no subprotocol. Vite's HMR
- * client also connects to the page's host (the editor port) at its HMR base,
- * asking for the `vite-hmr` or `vite-ping` subprotocol, so those and sockets on
- * any other path belong to the dev server.
- */
-export function isDevServerUpgrade(req: IncomingMessage): boolean {
-  const pathname = parsePathname(req.url);
-  if (pathname === null) return false;
-  if (pathname !== '/') return true;
-  const protocols = String(req.headers['sec-websocket-protocol'] || '').split(',').map(p => p.trim());
-  return protocols.includes('vite-hmr') || protocols.includes('vite-ping');
-}
-
-function rawResponseHead(statusLine: string, rawHeaders: string[]): string {
-  const lines = [statusLine];
-  for (let i = 0; i < rawHeaders.length; i += 2) lines.push(`${rawHeaders[i]}: ${rawHeaders[i + 1]}`);
-  return lines.join('\r\n') + '\r\n\r\n';
-}
-
-/**
- * Proxy a WebSocket upgrade to the user's dev server and pipe both sockets
- * together. Without this the HMR socket reaches Glide's server, which drops it,
- * and Vite's client reloads the preview every time it reconnects.
- */
-function proxyUpgradeToDevServer(
-  targetPort: number,
-  proxyPath: string,
-  req: IncomingMessage,
-  socket: Duplex,
-  head: Buffer,
-  openSockets: Set<Duplex>
-): void {
-  let proxyReq: ClientRequest | undefined;
-  let upstream: Duplex | undefined;
-  let closed = false;
-  const close = () => {
-    if (closed) return;
-    closed = true;
-    openSockets.delete(socket);
-    proxyReq?.destroy();
-    upstream?.destroy();
-    socket.destroy();
-  };
-  openSockets.add(socket);
-  socket.on('error', close);
-  socket.on('close', close);
-
-  const connect = (hostname: string) => {
-    if (closed) return;
-    proxyReq = httpRequest({
-      hostname,
-      port: targetPort,
-      path: proxyPath,
-      method: 'GET',
-      headers: { ...req.headers, host: `${hostname}:${targetPort}` },
-    });
-    proxyReq.on('upgrade', (proxyRes, proxySocket, proxyHead) => {
-      if (closed) { proxySocket.destroy(); return; }
-      upstream = proxySocket;
-      proxySocket.on('error', close);
-      proxySocket.on('close', close);
-      socket.write(rawResponseHead('HTTP/1.1 101 Switching Protocols', proxyRes.rawHeaders));
-      if (proxyHead.length) socket.write(proxyHead);
-      if (head.length) proxySocket.write(head);
-      proxySocket.pipe(socket).pipe(proxySocket);
-    });
-    // The dev server refused the upgrade (bad token, unknown path): relay its answer
-    // with explicit Content-Length (never forward Transfer-Encoding: chunked over de-chunked bytes).
-    proxyReq.on('response', (proxyRes) => {
-      const chunks: Buffer[] = [];
-      let totalBytes = 0;
-      const maxRefusalBytes = 256 * 1024;
-      proxyRes.on('error', close);
-      proxyRes.on('aborted', close);
-      proxyRes.on('data', (chunk: Buffer) => {
-        if (totalBytes < maxRefusalBytes) {
-          const remaining = maxRefusalBytes - totalBytes;
-          chunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk);
-          totalBytes += chunk.length;
-        }
-      });
-      proxyRes.on('end', () => {
-        if (closed || socket.destroyed) return;
-        const body = Buffer.concat(chunks);
-        const filteredHeaders: string[] = [];
-        for (let i = 0; i < proxyRes.rawHeaders.length; i += 2) {
-          const name = proxyRes.rawHeaders[i];
-          if (['transfer-encoding', 'content-length', 'connection'].includes(name.toLowerCase())) continue;
-          filteredHeaders.push(name, proxyRes.rawHeaders[i + 1]);
-        }
-        filteredHeaders.push('Content-Length', String(body.length), 'Connection', 'close');
-        socket.write(rawResponseHead(`HTTP/1.1 ${proxyRes.statusCode || 502} ${proxyRes.statusMessage || ''}`, filteredHeaders));
-        if (body.length) socket.write(body);
-        socket.end();
-      });
-    });
-    proxyReq.on('error', (err: any) => {
-      if (!closed && hostname === 'localhost' && (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND')) connect('127.0.0.1');
-      else close();
-    });
-    proxyReq.end();
-  };
-  connect('localhost');
-}
+export { buildGlideBridgeInlineScript, rewriteProxiedHtml, isDevServerUpgrade };
 
 /**
  * Walk up from a file path to find the nearest directory containing a .git folder.
@@ -558,35 +97,7 @@ function positiveCoord(value: unknown): number {
 
 
 
-export interface EditChange extends MutationScope {
-  type: 'style' | 'class' | 'text' | 'multi-class' | 'position' | 'layout' | 'group' | 'ungroup';
-  layoutPosition?: string;
-  property?: string;
-  value?: any;
-  sources?: string[];
-  source?: string;
-}
-
-export interface EditMessage {
-  type: 'edit';
-  file: string;
-  line: number;
-  column: number;
-  change: EditChange;
-}
-
-export type EditCallback = (
-  file: string,
-  line: number,
-  column: number,
-  change: EditChange,
-  hash?: string
-) => void | Promise<void>;
-
-/** `127.0.0.1:5173` or `[::1]:5173`: a loopback address written as an IP, not as a name. */
-function loopbackLiteral(host: string | undefined): boolean {
-  return /^(127\.0\.0\.1|\[::1\]):\d+$/.test(host || '');
-}
+export type { EditChange, EditMessage, EditCallback };
 
 function normalizePathKey(filePath: string): string {
   let resolved = path.resolve(filePath);
@@ -746,7 +257,7 @@ export class GlideServer {
     if (!editor) return Promise.reject(new Error('NO_EDITOR: Open the Glide editor so the agent can see the live page.'));
     const id = ++this.agentQuerySequence;
     return new Promise((resolve, reject) => {
-      // Up to 1.5 s for the page to show a save, 3 s for a cross-origin frame query, then drawing a capture.
+      // Wait up to 10 s for the connected editor to respond to a live page query.
       const timer = setTimeout(() => { this.agentQueries.delete(id); reject(new Error('NO_EDITOR: The Glide editor did not answer.')); }, 10000);
       this.agentQueries.set(id, result => { clearTimeout(timer); resolve(result); });
       editor.send(JSON.stringify({ type: 'agent-query', id, query, ...(payload === undefined ? {} : { payload }) }));
@@ -910,249 +421,21 @@ export class GlideServer {
       try {
         this.history.setLimit(this.config.historyLimit);
 
-        const stripCorsHeaders = (res: ServerResponse) => {
-          res.removeHeader('Access-Control-Allow-Origin');
-          res.removeHeader('Access-Control-Allow-Credentials');
-          res.removeHeader('Access-Control-Allow-Headers');
-          res.removeHeader('Access-Control-Allow-Methods');
-          res.removeHeader('Access-Control-Expose-Headers');
-        };
-        const redirectAppToLocalhost = (req: IncomingMessage, res: ServerResponse, rawUrl: string, port: number) => {
-          const scheme = (req.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http';
-          const safeUrl = rawUrl.startsWith('/') && !rawUrl.startsWith('//') ? rawUrl : '/';
-          stripCorsHeaders(res);
-          res.writeHead(302, { Location: `${scheme}://localhost:${port}${safeUrl}`, 'Cache-Control': 'no-store' });
-          res.end();
-        };
-
-        this.requestHandler = (req, res, next) => {
-          const url = req.url || '/';
-          const pathname = parsePathname(url);
-          if (pathname === null) {
-            res.writeHead(400, { 'Content-Type': 'text/plain' });
-            res.end('Bad Request');
-            return;
-          }
-          const port = this.servedPort();
-          // Attached, Glide answers only its own paths; the dev server handles the rest —
-          // except on the loopback-IP editor origin, where app routes redirect to "localhost"
-          // so app scripts can never execute inside the editor's origin and read sessionToken.
-          if (this.hosted && next && !pathname.startsWith('/__glide/') && pathname !== '/__glide'
-            && !pathname.startsWith('/__glide_assets__/')) {
-            if (this.isolated() && loopbackLiteral(req.headers.host)) {
-              redirectAppToLocalhost(req, res, url, port);
-              return;
-            }
-            next();
-            return;
-          }
-          if (this.hosted) {
-            // Never inherit host dev-server CORS headers (Vite 8 runs corsMiddleware before
-            // configureServer hooks) on Glide's editor, MCP, or asset routes.
-            stripCorsHeaders(res);
-          }
-          // The MCP route checks for itself: no Origin (so no browser) and the run file's token. The bridge
-          // uses the run file's loopback address, which a remoteAccess host list may not include.
-          if (pathname === '/__glide/mcp') {
-            this.handleMcpRequest(req, res).catch(error => {
-              // An aborted upload leaves nothing to answer; anything else gets a 500 instead of a crash.
-              if (!res.headersSent && !res.destroyed) { res.writeHead(500); res.end(); }
-              if (!req.destroyed) console.warn('[Glide] MCP request failed:', error);
-            });
-            return;
-          }
-          if (!trustedRequest(req, port, this.config.remoteAccess)) {
-            res.writeHead(403);
-            res.end('Request origin or host is not allowed.');
-            return;
-          }
-          if (pathname === '/__glide/upload-asset') {
-            this.handleAssetUpload(req, res).catch(error => {
-              if (!res.headersSent && !res.destroyed) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
-              }
-            });
-            return;
-          }
-          if (pathname === '/__glide/project-asset') {
-            if (req.method !== 'GET' && req.method !== 'HEAD') {
-              res.writeHead(405, { Allow: 'GET, HEAD', 'Content-Type': 'text/plain' });
-              res.end('Method not allowed.');
-              return;
-            }
-            let relPath = '';
-            try { relPath = new URL(url, 'http://localhost').searchParams.get('path') || ''; } catch { relPath = ''; }
-            const asset = readProjectAsset(this.projectPaths.root, relPath);
-            if (!asset) {
-              res.writeHead(404, { 'Content-Type': 'text/plain', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
-              res.end('Asset not found.');
-              return;
-            }
-            const headers: Record<string, string> = {
-              'Content-Type': asset.contentType,
-              'X-Content-Type-Options': 'nosniff',
-              'Cache-Control': 'no-store',
-            };
-            if (asset.isSvg) {
-              headers['Content-Security-Policy'] = "default-src 'none'; sandbox";
-            }
-            res.writeHead(200, headers);
-            res.end(req.method === 'HEAD' ? undefined : asset.body);
-            return;
-          }
-          if (pathname === '/__glide/changelog') {
-            if (req.method !== 'GET') {
-              return this.sendJson(res, 405, { error: 'GET required.' }, { Allow: 'GET' });
-            }
-            return this.sendJson(res, 200, {
-              currentVersion: readInstalledGlideVersion(),
-              releases: readBundledChangelog(),
-            });
-          }
-          if (pathname === '/__glide/update-check') {
-            if (req.method !== 'GET') {
-              return this.sendJson(res, 405, { error: 'GET required.' }, { Allow: 'GET' });
-            }
-            if (!this.isAuthorizedHttp(req)) {
-              return this.sendJson(res, 401, { error: 'Missing or invalid session token.' });
-            }
-            fetchNpmUpdateStatus(readInstalledGlideVersion(), this.projectPaths.root)
-              .then(result => this.sendJson(res, 200, result))
-              .catch(error => {
-                if (!res.headersSent && !res.destroyed) {
-                  this.sendJson(res, 200, {
-                    ok: false,
-                    status: 'offline',
-                    currentVersion: readInstalledGlideVersion(),
-                    latestVersion: readInstalledGlideVersion(),
-                    pendingReleases: [],
-                    installCommand: 'npm install -D @srivarsank/glide@latest',
-                    packageManager: 'npm',
-                    checkedAt: new Date().toISOString(),
-                    error: error instanceof Error ? error.message : String(error),
-                  });
-                }
-              });
-            return;
-          }
-          if (pathname === '/__glide/update-install') {
-            if (req.method !== 'POST') {
-              return this.sendJson(res, 405, { error: 'POST required.' }, { Allow: 'POST' });
-            }
-            if (!this.isAuthorizedHttp(req)) {
-              return this.sendJson(res, 401, { error: 'Missing or invalid session token.' });
-            }
-            if (this.updateInFlight) {
-              return this.sendJson(res, 409, { ok: false, error: 'An update install is already in progress.' });
-            }
-            this.updateInFlight = true;
-            runPackageUpdate(this.projectPaths.root, readInstalledGlideVersion())
-              .then(result => {
-                if (!res.headersSent && !res.destroyed) {
-                  this.sendJson(res, result.ok ? 200 : 500, result);
-                }
-              })
-              .catch(error => {
-                if (!res.headersSent && !res.destroyed) {
-                  this.sendJson(res, 500, {
-                    ok: false,
-                    error: error instanceof Error ? error.message : String(error),
-                  });
-                }
-              })
-              .finally(() => {
-                this.updateInFlight = false;
-              });
-            return;
-          }
-          if (pathname.startsWith('/__glide_assets__/')) {
-            if (this.isolated() && !loopbackLiteral(req.headers.host)) {
-              res.writeHead(404, { 'Content-Type': 'text/plain' });
-              res.end('Not found.');
-              return;
-            }
-            try {
-              const asset = getEditorAsset(pathname);
-              res.writeHead(asset ? 200 : 404, {
-                'Content-Type': asset?.contentType || 'text/plain',
-                'X-Content-Type-Options': 'nosniff',
-              });
-              res.end(asset?.body || 'Editor asset not found.');
-            } catch {
-              res.writeHead(500);
-              res.end('Editor asset is missing. Reinstall Glide.');
-            }
-            return;
-          }
-
-          // ── Editor shell: '/' on Glide's own server, '/__glide/' when attached ──
-          const shell = this.hosted ? ['/__glide', '/__glide/', '/__glide/index.html'] : ['/', '/index.html'];
-          if (shell.includes(pathname)) {
-            if (this.isolated() && !loopbackLiteral(req.headers.host)) {
-              // Asked for by name ("localhost"): send the browser to the loopback IP origin.
-              // Standalone always binds 127.0.0.1; a hosted dev server may bind IPv6 only.
-              const local = (req.socket.localAddress || '127.0.0.1').replace(/^::ffff:/, '');
-              const address = this.hosted && local.includes(':') ? '[::1]' : '127.0.0.1';
-              const scheme = (req.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http';
-              const targetPath = this.hosted ? '/__glide/' : '/';
-              res.writeHead(302, { Location: `${scheme}://${address}:${port}${targetPath}`, 'Cache-Control': 'no-store' });
-              res.end();
-              return;
-            }
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'no-store',
-              'Cross-Origin-Resource-Policy': 'same-origin' });
-            // The editor keeps artboard layout per project under a hash of the root, so the path itself never reaches the page.
-            const projectKey = createHash('sha256').update(this.projectPaths.root).digest('hex').slice(0, 16);
-            res.end(getEditorHTML(this.config, this.sessionToken, { hosted: !!this.hosted, projectKey }));
-            return;
-          }
-          if (this.hosted) {
-            res.writeHead(404, { 'Content-Type': 'text/plain' });
-            res.end('Not found.');
-            return;
-          }
-
-          // Standalone mode: never serve proxied app content on the loopback-IP editor origin.
-          if (this.isolated() && loopbackLiteral(req.headers.host)) {
-            redirectAppToLocalhost(req, res, url, port);
-            return;
-          }
-
-          if (pathname === '/__glide_bridge.js' || pathname === '/__glide_proxy__/__glide_bridge.js') {
-            if (req.method !== 'GET' && req.method !== 'HEAD') {
-              res.writeHead(405, { Allow: 'GET, HEAD', 'Content-Type': 'text/plain' });
-              res.end('Method not allowed.');
-              return;
-            }
-            const sourceAttr = this.config.sourceAttribute || 'data-gl-source';
-            const hoverAttr = this.config.hoverAttribute || 'data-glide-hover';
-            const selectedAttr = this.config.selectedAttribute || 'data-glide-selected';
-            const snapThreshold = typeof this.config.snapThresholdPx === 'number' ? this.config.snapThresholdPx : DEFAULT_CONFIG.snapThresholdPx;
-            const script = buildBridgeScript(sourceAttr, hoverAttr, selectedAttr, snapThreshold);
-            res.writeHead(200, {
-              'Content-Type': 'application/javascript; charset=utf-8',
-              'Cache-Control': 'no-store',
-              'X-Content-Type-Options': 'nosniff',
-            });
-            res.end(req.method === 'HEAD' ? undefined : script);
-            return;
-          }
-
-          // ── Proxy route: forward to user's dev server + inject bridge for HTML ──
-          if (pathname === '/__glide_proxy__' || pathname.startsWith('/__glide_proxy__/')) {
-            const proxyPath = stripProxyPrefix(url, pathname);
-            proxyToDevServer(this.targetPort, proxyPath, req, res, true);
-            return;
-          }
-
-          // ── Universal pass-through for all other assets/modules/APIs ─────
-          // Any other URL requested by the browser/iframe (e.g. /_astro/..., /@id/..., /src/..., /api/...)
-          // is forwarded directly to the dev server without bridge injection — except a page the preview
-          // frame navigates to outside the proxy path (a redirect to /login, say), which needs the bridge too.
-          const framePage = req.headers['sec-fetch-dest'] === 'iframe';
-          proxyToDevServer(this.targetPort, url, req, res, framePage);
-        };
+        this.requestHandler = createGlideRequestHandler({
+          hosted: !!this.hosted,
+          config: this.config,
+          projectPaths: this.projectPaths,
+          sessionToken: this.sessionToken,
+          getServedPort: () => this.servedPort(),
+          getTargetPort: () => this.targetPort,
+          isIsolated: () => this.isolated(),
+          isAuthorizedHttp: req => this.isAuthorizedHttp(req),
+          sendJson: (res, status, body, extraHeaders) => this.sendJson(res, status, body, extraHeaders),
+          handleMcpRequest: (req, res) => this.handleMcpRequest(req, res),
+          handleAssetUpload: (req, res) => this.handleAssetUpload(req, res),
+          isUpdateInFlight: () => this.updateInFlight,
+          setUpdateInFlight: value => { this.updateInFlight = value; },
+        });
         if (!this.hosted) this.server = createServer((req, res) => this.requestHandler!(req, res));
 
 
@@ -2181,124 +1464,25 @@ export class GlideServer {
 
 
   /** A module named by an owner-stack frame. Loopback HTTP, or a file inside this project's `.next`. */
-  private async loadOwnerModule(url: string): Promise<string | null> {
-    try {
-      if (url.startsWith('webpack-internal://')) return this.webpackModule(url);
-      if (url.startsWith('file:')) return this.readNextModule(fileURLToPath(url));
-      const parsed = new URL(url);
-      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) return null;
-      if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return null;
-      const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
-      const allowedPorts = new Set<string>();
-      if (this.targetPort > 0) allowedPorts.add(String(this.targetPort));
-      const served = this.servedPort();
-      if (served > 0) allowedPorts.add(String(served));
-      if (!allowedPorts.has(port)) return null;
-      const response = await fetch(parsed.href, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
-      if (!response.ok || !response.body) return null;
-      const reader = response.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      while (true) {
-        const step = await reader.read();
-        if (step.done) break;
-        size += step.value.byteLength;
-        if (size > 2_000_000) { await reader.cancel(); return null; }
-        chunks.push(step.value);
-      }
-      return Buffer.concat(chunks).toString('utf8');
-    } catch { return null; }
-  }
-
-  /** The real `.next` directory. A symlink is refused so the scan cannot leave the project. */
-  private nextScriptsRoot(): string | null {
-    const link = path.join(this.projectPaths.root, '.next');
-    try {
-      const stat = fs.lstatSync(link);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) return null;
-      return fs.realpathSync.native(link);
-    } catch { return null; }
-  }
-
-  /** A dev chunk under `.next`. Symlinks are skipped. The chunk is never an edit target. */
-  private readNextModule(file: string): string | null {
-    try {
-      const stat = fs.lstatSync(file);
-      if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 2_000_000) return null;
-      const nextRoot = this.nextScriptsRoot();
-      if (!nextRoot) return null;
-      const relative = path.relative(nextRoot, fs.realpathSync.native(file));
-      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
-      const text = fs.readFileSync(file, 'utf8');
-      return text.length > 2_000_000 ? null : text;
-    } catch { return null; }
-  }
-
-  /** The eval whose sourceURL is this webpack-internal address. */
-  private webpackModule(url: string): string | null {
-    const cached = this.webpackModules.get(url);
-    if (cached) {
-      const text = this.readNextModule(cached);
-      if (text?.includes(url)) return text;
-      this.webpackModules.delete(url);
-    }
-    const root = this.nextScriptsRoot();
-    if (!root) return null;
-    const pending = [root];
-    let seen = 0;
-    while (pending.length) {
-      const dir = pending.pop()!;
-      let names: string[] = [];
-      try { names = fs.readdirSync(dir); } catch { continue; }
-      for (const name of names) {
-        const full = path.join(dir, name);
-        let stat: fs.Stats;
-        try { stat = fs.lstatSync(full); } catch { continue; }
-        if (stat.isSymbolicLink()) continue;
-        if (stat.isDirectory()) { pending.push(full); continue; }
-        if (!stat.isFile() || !name.endsWith('.js') || stat.size > 2_000_000) continue;
-        seen += 1;
-        let text = '';
-        try { text = fs.readFileSync(full, 'utf8'); } catch { continue; }
-        for (const mark of text.matchAll(/[#@]\s*sourceURL=([^\s"'\\]+)/g)) {
-          const spec = mark[1].split('?')[0];
-          if (spec.startsWith('webpack-internal://')) this.putBounded(this.webpackModules, spec, full, 1000);
-        }
-        if (this.webpackModules.get(url) === full) return text;
-        // shortcut: a .next with more than 400 scripts needs an index, not a wider scan
-        if (seen >= 400) return null;
-      }
-    }
-    return null;
+  private loadOwnerModule(url: string): Promise<string | null> {
+    const allowedPorts = new Set<string>();
+    if (this.targetPort > 0) allowedPorts.add(String(this.targetPort));
+    const served = this.servedPort();
+    if (served > 0) allowedPorts.add(String(served));
+    return loadOwnerModuleFromServer(this.projectPaths.root, this.webpackModules, allowedPorts, url);
   }
 
   private putBounded<V>(map: Map<string, V>, key: string, value: V, limit: number): void {
-    map.delete(key);
-    map.set(key, value);
-    if (map.size > limit) map.delete(map.keys().next().value!);
+    putBoundedEntry(map, key, value, limit);
   }
 
   private ownerKey(file: string, line: number, column: number): string | null {
-    try {
-      const full = this.projectPaths.resolve(file);
-      const relative = path.relative(this.projectPaths.root, full).split(path.sep).join('/');
-      return `${relative}:${line}:${column}`;
-    } catch { return null; }
+    return ownerKeyFor(this.projectPaths, file, line, column);
   }
 
   /** The position is the selected tag, and the map's copy of the file still matches disk. */
   private assessOwner(resolved: ResolvedSource, tagName: unknown): { digest: string; hash: string } | string {
-    if (typeof resolved.sourcesContent !== 'string') return 'UNMAPPED_SOURCE: the source map has no copy of the file';
-    let code: string;
-    try { code = fs.readFileSync(this.projectPaths.resolve(resolved.file), 'utf8'); }
-    catch { return 'UNMAPPED_SOURCE: the source map does not match the file'; }
-    const text = (value: string) => value.replace(/\r\n?/g, '\n');
-    if (text(resolved.sourcesContent) !== text(code)) return 'UNMAPPED_SOURCE: the source map does not match the file';
-    const range = jsxElementRange(code, resolved.line, resolved.column);
-    if (!range) return 'UNMAPPED_SOURCE: no element starts at that position';
-    if (!range.name || !/^[a-z]/.test(range.name)) return 'UNMAPPED_SOURCE: a component call site stays read-only';
-    if (range.name.toLowerCase() !== (typeof tagName === 'string' ? tagName.toLowerCase() : '')) return `UNMAPPED_SOURCE: the source tag is ${range.name}`;
-    return { digest: contentDigest(code), hash: computeNodeHash(code.slice(range.start, range.end)) };
+    return assessOwnerSource(this.projectPaths, resolved, tagName);
   }
 
   private ownerProofFor(file: unknown, line: unknown, column: unknown): { digest: string; hash: string } | null {
@@ -2308,20 +1492,7 @@ export class GlideServer {
   }
 
   private ownerEditError(file: unknown, line: unknown, column: unknown): string | null {
-    if (typeof file !== 'string' || typeof line !== 'number' || typeof column !== 'number') return null;
-    const key = this.ownerKey(file, line, column);
-    if (!key) return null;
-    const refused = this.ownerReadonly.get(key);
-    if (refused) return refused;
-    const proof = this.ownerProof.get(key);
-    if (!proof) return null;
-    try {
-      const code = fs.readFileSync(this.projectPaths.resolve(file), 'utf8');
-      if (contentDigest(code) !== proof.digest) return 'STALE_DIGEST: File changed before operation. Select the element again.';
-      const range = jsxElementRange(code, line, column);
-      if (!range || computeNodeHash(code.slice(range.start, range.end)) !== proof.hash) return 'STALE_NODE: Reference is stale. Select the element again.';
-    } catch { return 'STALE_DIGEST: File changed before operation. Select the element again.'; }
-    return null;
+    return checkOwnerEditError(this.projectPaths, this.ownerReadonly, this.ownerProof, file, line, column);
   }
 
   /** Inspect an element's authored animation from disk (source file + project CSS/Tailwind config). */
@@ -2419,10 +1590,9 @@ export class GlideServer {
       const target = message.type === 'insert' ? message.parentId
         : message.type === 'group' ? message.selectedIds?.[0]
         : message.sourceId || message.targetId || message.groupId;
-      const local = typeof target === 'string' && target.match(/^line:(\d+):col:(\d+)(?::([a-fA-F0-9]+))?$/);
-      const match = local || (typeof target === 'string' && target.match(/^.*?:(\d+):(\d+)(?::([a-fA-F0-9]+))?$/));
-      edits = [{ ...message, line: match ? Number(match[1]) : 0, column: match ? Number(match[2]) + (local ? 1 : 0) : 0,
-        hash: match ? match[3] : undefined, change: { ...message, source: target, parentId: message.newParentId || message.parentId, sources: message.selectedIds } }];
+      const parsed = parseSourceRef(target, { allowHash: true, allowLocal: true, minCoord: 0 });
+      edits = [{ ...message, line: parsed ? parsed.line : 0, column: parsed ? parsed.column + (parsed.local ? 1 : 0) : 0,
+        hash: parsed?.hash, change: { ...message, source: target, parentId: message.newParentId || message.parentId, sources: message.selectedIds } }];
     }
     const operations: MutationOperation[] = edits.map((item, index) => ({
       operationId: item?.operationId || `${transactionId}:${index}`, filePath: item?.file,

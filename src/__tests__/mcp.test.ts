@@ -71,11 +71,35 @@ test('edit refusals come back as readable tool errors', async () => {
   expect((await call(ctx, 'set_text', { source: 'App.tsx:3:5' })).text).toMatch(/text is a string/);
 });
 
-test('template source comes back as a marked excerpt, and a saved edit is announced', async () => {
+test('template source returns exact element slices across HTML, Vue, Svelte, and Astro, and a saved edit is announced', async () => {
   const { root, ctx } = project();
-  fs.writeFileSync(path.join(root, 'index.html'), '<main><p>Hi</p><p>Other</p></main>\n');
-  const source = await call(ctx, 'get_source', { source: 'index.html:1:7' });
-  expect(source.data).toMatchObject({ excerpt: { fromLine: 1, toLine: 2 } });
+  fs.writeFileSync(path.join(root, 'index.html'), '<main>\n  <p>Hi</p>\n  <p>Other</p>\n</main>\n');
+  fs.writeFileSync(path.join(root, 'App.vue'), '<template>\n  <section><span>Vue</span></section>\n</template>\n');
+  fs.writeFileSync(path.join(root, 'App.svelte'), '<article><b>Svelte</b></article>\n');
+  fs.writeFileSync(path.join(root, 'Page.astro'), '---\nconst x = 1;\n---\n<footer>Astro</footer>\n');
+  fs.writeFileSync(path.join(root, 'styles.css'), '.a { color: red; }\n.b { color: blue; }\n');
+
+  const html = await call(ctx, 'get_source', { source: 'index.html:2:3' });
+  expect(html.data).toMatchObject({ source: 'index.html:2:3', code: '<p>Hi</p>' });
+  expect(html.data.excerpt).toBeUndefined();
+
+  const vue = await call(ctx, 'get_source', { source: 'App.vue:2:3' });
+  expect(vue.data).toMatchObject({ source: 'App.vue:2:3', code: '<section><span>Vue</span></section>' });
+  expect(vue.data.excerpt).toBeUndefined();
+
+  const svelte = await call(ctx, 'get_source', { source: 'App.svelte:1:1' });
+  expect(svelte.data).toMatchObject({ source: 'App.svelte:1:1', code: '<article><b>Svelte</b></article>' });
+  expect(svelte.data.excerpt).toBeUndefined();
+
+  const astro = await call(ctx, 'get_source', { source: 'Page.astro:4:1' });
+  expect(astro.data).toMatchObject({ source: 'Page.astro:4:1', code: '<footer>Astro</footer>' });
+  expect(astro.data.excerpt).toBeUndefined();
+
+  expect((await call(ctx, 'get_source', { source: 'App.vue:99:1' })).text).toMatch(/INVALID_TARGET/);
+
+  const css = await call(ctx, 'get_source', { source: 'styles.css:1:1' });
+  expect(css.data).toMatchObject({ excerpt: { fromLine: 1, toLine: 3 } });
+
   const committed: string[] = [];
   const edited = await call({ ...ctx, committed: (file: string) => committed.push(path.basename(file)) }, 'set_text', { source: 'App.tsx:3:5', text: 'Yo' });
   expect(edited.error, edited.text).toBe(false);
@@ -331,4 +355,63 @@ test('an owner position that is not the element stays read-only', async () => {
   glide.announceDrift(path.join(root, 'App.tsx'));
   expect(glide.ownerEditError('App.tsx', 3, 5)).toBeNull();
   expect(glide.ownerEditError('Other.tsx', 1, 1)).toBe('UNMAPPED_SOURCE: keep');
+});
+
+test('get_source returns a line excerpt for unclosed HTML tags while keeping complete, void, and invalid targets accurate', async () => {
+  const { root, ctx } = project();
+  const html = '<ul><li>a<li>b</ul>\n<img src="/a.png" />\n<div>ok</div>\n';
+  fs.writeFileSync(path.join(root, 'index.html'), html);
+
+  const partial = await call(ctx, 'get_source', { source: 'index.html:1:5' });
+  expect(partial.error).toBe(false);
+  expect(partial.data.excerpt).toEqual({ fromLine: 1, toLine: 4 });
+  expect(partial.data.code).toContain('<ul><li>a<li>b</ul>');
+
+  const voidEl = await call(ctx, 'get_source', { source: 'index.html:2:1' });
+  expect(voidEl.error).toBe(false);
+  expect(voidEl.data.excerpt).toBeUndefined();
+  expect(voidEl.data.code).toBe('<img src="/a.png" />');
+
+  const wholeEl = await call(ctx, 'get_source', { source: 'index.html:3:1' });
+  expect(wholeEl.error).toBe(false);
+  expect(wholeEl.data.excerpt).toBeUndefined();
+  expect(wholeEl.data.code).toBe('<div>ok</div>');
+
+  const missing = await call(ctx, 'get_source', { source: 'index.html:1:2' });
+  expect(missing.error).toBe(true);
+  expect(missing.text).toMatch(/INVALID_TARGET/);
+});
+
+test('get_source reads Svelte SlotElement spans reported by get_tree', async () => {
+  const { root, ctx } = project();
+  fs.writeFileSync(path.join(root, 'SelfSlot.svelte'), '<script>let n=0;</script>\n<slot />\n');
+  const selfTree = await call(ctx, 'get_tree', { file: 'SelfSlot.svelte' });
+  expect(selfTree.error).toBe(false);
+  expect(selfTree.data.elements).toHaveLength(1);
+  expect(selfTree.data.elements[0].source.replace(/\\/g, '/')).toMatch(/SelfSlot\.svelte:2:1$/);
+  const selfRes = await call(ctx, 'get_source', { source: selfTree.data.elements[0].source });
+  expect(selfRes.error).toBe(false);
+  expect(selfRes.data.excerpt).toBeUndefined();
+  expect(selfRes.data.code).toBe('<slot />');
+
+  fs.writeFileSync(
+    path.join(root, 'App.svelte'),
+    '<script>let n=0;</script>\n<slot></slot>\n<slot name="footer"><span>Fallback</span></slot>\n',
+  );
+  const tree = await call(ctx, 'get_tree', { file: 'App.svelte' });
+  expect(tree.error).toBe(false);
+  expect(tree.data.elements.map((e: { source: string }) => e.source.replace(/\\/g, '/').split('/').pop())).toEqual([
+    'App.svelte:2:1',
+    'App.svelte:3:1',
+  ]);
+
+  const emptySlot = await call(ctx, 'get_source', { source: 'App.svelte:2:1' });
+  expect(emptySlot.error).toBe(false);
+  expect(emptySlot.data.excerpt).toBeUndefined();
+  expect(emptySlot.data.code).toBe('<slot></slot>');
+
+  const withFallback = await call(ctx, 'get_source', { source: 'App.svelte:3:1' });
+  expect(withFallback.error).toBe(false);
+  expect(withFallback.data.excerpt).toBeUndefined();
+  expect(withFallback.data.code).toBe('<slot name="footer"><span>Fallback</span></slot>');
 });

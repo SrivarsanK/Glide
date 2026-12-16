@@ -6,7 +6,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { entryStylesheets, projectStylesheets } from './tailwind-theme.js';
+import { CONVENTIONAL_STYLESHEETS, entryStylesheets, projectStylesheets } from './tailwind-theme.js';
 
 const RULE = '@view-transition {\n  navigation: auto;\n}\n';
 
@@ -50,8 +50,7 @@ export function findMainStylesheet(projectRoot: string): string | null {
   const files = projectStylesheets(root);
   const twEntry = files.find(isTailwindEntry);
   if (twEntry) return twEntry;
-  const preferred = ['src/index.css', 'src/styles.css', 'src/app.css', 'src/style.css', 'app/globals.css', 'styles/globals.css'];
-  const known = new Set(preferred.map(rel => path.resolve(root, rel)));
+  const known = new Set(CONVENTIONAL_STYLESHEETS.map(rel => path.resolve(root, rel)));
   return files.find(file => known.has(path.resolve(file))) ?? files[0] ?? null;
 }
 

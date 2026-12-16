@@ -7,7 +7,7 @@
 import * as t from '@babel/types';
 import { parse as recastParse } from 'recast';
 import { animationTokens, checkedThemeToken, colorVariableRef, parseAnimationShorthand, parseTSX, type AnimationSpec, type ThemeTokenWrite } from '@srivarsank/core';
-import { printEdited } from './writer.js';
+import { printEdited } from './jsx-print.js';
 
 const configParser = {
   parse(source: string) {
@@ -153,6 +153,7 @@ export function v3ColorVariable(source: string, name: string): { variable: strin
     const fromBase = baseColors ? readToken(baseColors, name) : null;
     return fromBase ? colorVariableRef(fromBase) : null;
   } catch {
+    // Unparseable or dynamic legacy v3 config falls back to no variable mapping.
     return null;
   }
 }
@@ -267,6 +268,7 @@ export function readV3Animation(source: string, tokenName: string, hasViewTimeli
     const fromBase = baseAnim ? literalString(findProp(baseAnim, tokenName)?.value) : null;
     return fromBase ? parseAnimationShorthand(fromBase, hasViewTimeline) : null;
   } catch {
+    // Unparseable or dynamic legacy v3 config falls back to no animation preset.
     return null;
   }
 }
