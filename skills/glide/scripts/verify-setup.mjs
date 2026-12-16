@@ -8,12 +8,16 @@ const REGISTRY_FILE = 'glide-components.json';
 const CONFIG_CANDIDATES = [
   'vite.config.ts',
   'vite.config.js',
+  'vite.config.cjs',
   'vite.config.mjs',
   'vite.config.mts',
   'vite.config.cts',
   'astro.config.mjs',
+  'astro.config.js',
+  'astro.config.cjs',
   'astro.config.ts',
   'astro.config.mts',
+  'astro.config.cts',
 ];
 
 export function isSupportedNodeVersion(version) {
@@ -211,87 +215,114 @@ export function isGlideRegistryIgnored(gitignoreContent) {
   return ignored;
 }
 
-export function verifySetup({ cwd = process.cwd(), nodeVersion = process.versions.node, io = console } = {}) {
+export function verifySetup({ cwd = process.cwd(), nodeVersion = process.versions.node, io = console, json = false } = {}) {
+  const nodeSupported = isSupportedNodeVersion(nodeVersion);
+  const result = {
+    cwd, nodeVersion, nodeSupported,
+    framework: null, glideInstalled: false, configFiles: [], pluginRegistered: null,
+    registryIgnored: false, skillsInstalled: [], ok: false,
+  };
+  const output = json ? { log() {}, warn() {}, error() {} } : io;
+  const finish = (error) => {
+    result.ok = !error;
+    if (json) io.log(JSON.stringify(error ? { ...result, error } : result));
+    else if (error) output.error('[ERROR] ' + error);
+    return error ? 1 : 0;
+  };
   const pkgJsonPath = path.join(cwd, 'package.json');
 
-  io.log(`[Glide Setup Verifier] Checking project at: ${cwd}`);
+  output.log(`[Glide Setup Verifier] Checking project at: ${cwd}`);
 
   if (!fs.existsSync(pkgJsonPath)) {
-    io.error('[ERROR] No package.json found. Run inside a frontend project root.');
-    return 1;
+    return finish('No package.json found. Run inside a frontend project root.');
   }
 
-  if (isSupportedNodeVersion(nodeVersion)) {
-    io.log(`[OK] Node.js ${nodeVersion} meets >= 22.22.0`);
+  if (nodeSupported) {
+    output.log(`[OK] Node.js ${nodeVersion} meets >= 22.22.0`);
   } else {
-    io.warn(`[WARN] Node.js ${nodeVersion} detected. Glide requires Node.js >= 22.22.0.`);
+    output.warn(`[WARN] Node.js ${nodeVersion} detected. Glide requires Node.js >= 22.22.0.`);
   }
 
-  const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8'));
+  let pkg;
+  try {
+    pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8'));
+    if (json && (!pkg || typeof pkg !== 'object' || Array.isArray(pkg))) {
+      return finish('Could not read package.json: expected an object.');
+    }
+  } catch (error) {
+    if (!json) throw error;
+    return finish('Could not read package.json: ensure it contains a valid JSON object.');
+  }
   const deps = Object.assign(Object.create(null), pkg.dependencies || {}, pkg.devDependencies || {});
 
   const isNext = Boolean(deps['next']);
   const isAstro = Boolean(deps['astro']);
+  result.framework = isNext ? 'next' : isAstro ? 'astro' : deps['vite'] ? 'vite' : null;
+  result.glideInstalled = Boolean(deps['@srivarsank/glide']);
 
   if (isNext) {
-    io.log('[OK] Next.js detected:', deps['next']);
-    io.log('[INFO] Next.js uses plugin-free attach mode: run npx @srivarsank/glide 3000');
+    output.log('[OK] Next.js detected:', deps['next']);
+    output.log('[INFO] Next.js uses plugin-free attach mode: run npx @srivarsank/glide 3000');
   } else if (isAstro) {
-    io.log('[OK] Astro detected:', deps['astro']);
+    output.log('[OK] Astro detected:', deps['astro']);
   } else if (deps['vite']) {
-    io.log('[OK] Vite detected:', deps['vite']);
+    output.log('[OK] Vite detected:', deps['vite']);
   } else {
-    io.warn('[WARN] Vite not found in package.json. Glide is optimized for Vite projects.');
+    output.warn('[WARN] Vite not found in package.json. Glide is optimized for Vite projects.');
   }
 
-  if (deps['@srivarsank/glide']) {
-    io.log('[OK] @srivarsank/glide detected:', deps['@srivarsank/glide']);
+  if (result.glideInstalled) {
+    output.log('[OK] @srivarsank/glide detected:', deps['@srivarsank/glide']);
   } else {
-    io.log('[INFO] @srivarsank/glide not yet in package.json. (Can also run via npx @srivarsank/glide)');
+    output.log('[INFO] @srivarsank/glide not yet in package.json. (Can also run via npx @srivarsank/glide)');
   }
 
   if (!isNext) {
     const foundConfigs = CONFIG_CANDIDATES.filter(cand => fs.existsSync(path.join(cwd, cand)));
+    result.configFiles = foundConfigs;
     let pluginFound = false;
     for (const cand of foundConfigs) {
       const content = fs.readFileSync(path.join(cwd, cand), 'utf-8');
       if (hasGlidePluginRegistration(content, cand.startsWith('astro.config.'))) {
-        io.log(`[OK] glideSourceStamping plugin configured in ${cand}`);
+        output.log(`[OK] glideSourceStamping plugin configured in ${cand}`);
         pluginFound = true;
       } else {
-        io.warn(`[WARN] ${cand} found, but glideSourceStamping plugin is not yet registered.`);
+        output.warn(`[WARN] ${cand} found, but glideSourceStamping plugin is not yet registered.`);
       }
     }
 
+    result.pluginRegistered = pluginFound;
     if (!pluginFound) {
       const astroConfig = foundConfigs.find(cand => cand.startsWith('astro.config.'));
       const useAstroHint = isAstro || Boolean(astroConfig);
       const targetConfig = useAstroHint
         ? (astroConfig || 'astro.config.mjs')
         : (foundConfigs[0] || 'vite.config.ts');
-      io.log(`[TIP] To configure, add to your ${targetConfig}:`);
-      io.log("   import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';");
-      io.log(useAstroHint ? '   vite: { plugins: [glideSourceStamping()] }' : '   plugins: [..., glideSourceStamping()]');
+      output.log(`[TIP] To configure, add to your ${targetConfig}:`);
+      output.log("   import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';");
+      output.log(useAstroHint ? '   vite: { plugins: [glideSourceStamping()] }' : '   plugins: [..., glideSourceStamping()]');
     }
   }
 
   const gitignorePath = path.join(cwd, '.gitignore');
   const gitignore = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, 'utf-8') : '';
-  if (isGlideRegistryIgnored(gitignore)) {
-    io.log('[OK] glide-components.json is ignored in .gitignore');
+  result.registryIgnored = isGlideRegistryIgnored(gitignore);
+  if (result.registryIgnored) {
+    output.log('[OK] glide-components.json is ignored in .gitignore');
   } else {
-    io.log('[TIP] add glide-components.json to .gitignore to avoid committing generated component metadata.');
+    output.log('[TIP] add glide-components.json to .gitignore to avoid committing generated component metadata.');
   }
 
   const skillFolders = ['.agents', '.claude'].filter(dir => fs.existsSync(path.join(cwd, dir, 'skills', 'glide', 'SKILL.md')));
+  result.skillsInstalled = skillFolders;
   if (skillFolders.length) {
-    io.log('[OK] Glide skills installed in: ' + skillFolders.map(dir => dir + '/skills/').join(', '));
+    output.log('[OK] Glide skills installed in: ' + skillFolders.map(dir => dir + '/skills/').join(', '));
   } else {
-    io.log('[TIP] AI skills not installed. Run: npx @srivarsank/glide install-skills');
+    output.log('[TIP] AI skills not installed. Run: npx @srivarsank/glide install-skills');
   }
 
-  io.log('[Glide Setup Verifier] Check complete.');
-  return 0;
+  output.log('[Glide Setup Verifier] Check complete.');
+  return finish();
 }
 
 function isDirectExecution() {
@@ -308,6 +339,40 @@ function isDirectExecution() {
   return process.platform === 'win32' ? entry.toLowerCase() === self.toLowerCase() : entry === self;
 }
 
+function main(args) {
+  const options = { cwd: process.cwd(), json: false };
+  let help = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+    } else if (arg === '--json') {
+      options.json = true;
+    } else if (arg === '--cwd') {
+      const value = args[index + 1];
+      if (!value || value.startsWith('-')) {
+        console.error('[Glide] Missing value for --cwd. Run with --help for usage.');
+        return 1;
+      }
+      options.cwd = path.resolve(value);
+      index += 1;
+    } else {
+      console.error('[Glide] Unknown option "' + arg + '". Run with --help for usage.');
+      return 1;
+    }
+  }
+  if (help) {
+    console.log([
+      'Usage: node verify-setup.mjs [options]',
+      '  --cwd <dir>   Check this project instead of the current directory',
+      '  --json        Print one JSON object (ok means the check ran, not that every tip passed)',
+      '  -h, --help    Show this help',
+    ].join('\n'));
+    return 0;
+  }
+  return verifySetup(options);
+}
+
 if (isDirectExecution()) {
-  process.exit(verifySetup());
+  process.exitCode = main(process.argv.slice(2));
 }
