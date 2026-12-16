@@ -162,24 +162,24 @@ export function parseChangelogMarkdown(markdown: string): ChangelogRelease[] {
 
 /** Read the currently installed @srivarsank/glide version from nearby package manifests. */
 export function readInstalledGlideVersion(): string {
-  const candidates = [
-    path.resolve(moduleDir, 'package.json'),
-    path.resolve(moduleDir, '../package.json'),
-    path.resolve(moduleDir, '../../package.json'),
-    path.resolve(moduleDir, '../../../package.json'),
-  ];
-  for (const candidate of candidates) {
+  let serverFallback: string | null = null;
+  let dir = moduleDir;
+  for (let depth = 0; depth < 6; depth++, dir = path.dirname(dir)) {
+    const candidate = path.join(dir, 'package.json');
     try {
-      if (!fs.existsSync(candidate)) continue;
-      const pkg = JSON.parse(fs.readFileSync(candidate, 'utf8')) as { name?: string; version?: string };
-      if (pkg?.name === GLIDE_PKG_NAME && typeof pkg.version === 'string' && pkg.version.trim()) {
-        return pkg.version.trim();
+      if (fs.existsSync(candidate)) {
+        const pkg = JSON.parse(fs.readFileSync(candidate, 'utf8')) as { name?: string; version?: string };
+        const ver = typeof pkg?.version === 'string' ? pkg.version.trim() : '';
+        if (ver && pkg?.name === GLIDE_PKG_NAME) return ver;
+        if (ver && pkg?.name === '@srivarsank/server' && !serverFallback) serverFallback = ver;
       }
     } catch {
       // Try next parent candidate.
     }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
   }
-  return '0.0.0';
+  return serverFallback ?? '0.0.0';
 }
 
 /** Read structured release history from the bundled CHANGELOG.md. */

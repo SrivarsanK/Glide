@@ -1,6 +1,6 @@
 /**
  * @srivarsank/core — Centralized Glide configuration.
- * Single source of truth for every value that used to be hardcoded.
+ * Default runtime configuration for Glide.
  */
 
 export interface GlideEditorTheme {

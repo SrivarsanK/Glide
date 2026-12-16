@@ -2,7 +2,7 @@ import { Plugin } from 'vite';
 import * as babel from '@babel/core';
 import * as path from 'path';
 import { isSkippedJSXOpeningElement } from '@srivarsank/babel-plugin';
-import { loadConfigFromDisk, detectProjectMeta, DEFAULT_CONFIG, buildBridgeScript, buildBridgeScriptTag, extractCspNonce, findAstroFrontmatterEnd, parseTSX, relaxDevCspHeader, stampHTMLTemplate as stampTemplate, type GlideConfig } from '@srivarsank/core';
+import { loadConfigFromDisk, detectProjectMeta, DEFAULT_CONFIG, buildBridgeScript, buildBridgeScriptTag, extractCspNonce, findAstroFrontmatterEnd, parseTSX, relaxCspHeaderValue, stampHTMLTemplate as stampTemplate, type GlideConfig } from '@srivarsank/core';
 import { GlideServer } from '@srivarsank/server';
 
 export { buildBridgeScript };
@@ -96,16 +96,6 @@ function spliceWithSourceMap(
 function normalizePath(filePath: string, rootDir: string): string {
   const relativePath = path.relative(rootDir, filePath);
   return relativePath.replace(/\\/g, '/');
-}
-
-function relaxCspHeaderValue(value: any): string | string[] | null {
-  if (typeof value !== 'string' && !Array.isArray(value)) return value ?? null;
-  if (Array.isArray(value)) {
-    const relaxed = value.map(item => relaxDevCspHeader(String(item))).filter(Boolean);
-    return relaxed.length > 0 ? relaxed : null;
-  }
-  const relaxed = relaxDevCspHeader(value);
-  return relaxed.length > 0 ? relaxed : null;
 }
 
 function findOpeningTagOutsideComments(html: string, pattern: RegExp): { end: number } | null {
@@ -224,7 +214,9 @@ export function glideSourceStamping(options: { editor?: boolean } = {}): Plugin 
             cfg.maxGapDetection,
             cfg.maxDistanceIndicator
           );
-        }).catch(() => { /* use defaults */ }).finally(() => {
+        }).catch((err: unknown) => {
+          console.warn('[Glide] Failed to load glide.config; using defaults:', err);
+        }).finally(() => {
           configPending = false;
         });
       } catch {
@@ -356,10 +348,6 @@ export function glideSourceStamping(options: { editor?: boolean } = {}): Plugin 
     },
 
 
-    /**
-     * Inject the development bridge. Layout is persisted in authored source.
-     * This runs entirely in the browser with no Node.js imports.
-     */
     /** Vite runs this when the dev server closes; stop the editor's watchers with it. */
     async closeBundle() {
       const stop = stopEditor;

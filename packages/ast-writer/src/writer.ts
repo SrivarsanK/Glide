@@ -9,7 +9,7 @@ import { layoutStyles } from './layout.js';
 import { readClassExpression, type BindingScope, type ClassPiece, type VariantOption } from './class-expression.js';
 import { spliceChanges } from './splice.js';
 import { assertTransitionResult, checkTransitionName, clearNullTransitionName, transitionNameOf, mutationVariants, splitClassVariants, defaultTailwindTheme, isColorValue, isFontSizeValue, colorToken,
-  spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, isValidAnimationClassList, parseTSX, VIEW_TIMELINE_CLASS, type JsAnimationDetection, type MutationScope, type TailwindTheme } from '@srivarsank/core';
+  spacingToken, spacingTokenPx, fontSizeToken, lengthToPx, formattingWhitespace, isValidAnimationClassList, parseSourceRef, parseTSX, VIEW_TIMELINE_CLASS, type JsAnimationDetection, type MutationScope, type TailwindTheme } from '@srivarsank/core';
 
 const tsxParser = {
   parse(source: string) {
@@ -1181,14 +1181,12 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
     throw new Error('UNSUPPORTED_OPERATION: A structural action must have its own transaction.');
   }
   const resolve = (id: string): t.JSXElement => {
-    const local = typeof id === 'string' && id.match(/^line:(\d+):col:(\d+)(?::([a-fA-F0-9]+))?$/);
-    const full = typeof id === 'string' && id.match(/^.*?:(\d+):(\d+)(?::([a-fA-F0-9]+))?$/);
-    const match = local || full;
-    if (!match) throw new Error('INVALID_TARGET: An exact source reference is required.');
-    const line = Number(match[1]), column = Number(match[2]) + (local ? 1 : 0);
+    const parsed = parseSourceRef(id, { allowHash: true, allowLocal: true, minCoord: 0 });
+    if (!parsed) throw new Error('INVALID_TARGET: An exact source reference is required.');
+    const line = parsed.line, column = parsed.column + (parsed.local ? 1 : 0);
     const index = originalNodes.findIndex(node => node.loc?.start.line === line && node.loc.start.column + 1 === column);
     if (index < 0) throw new Error('INVALID_TARGET: The referenced node does not exist.');
-    if (match[3] && computeNodeHash(source.slice(originalNodes[index].start!, originalNodes[index].end!)) !== match[3]) throw new Error('STALE_NODE: The referenced node changed.');
+    if (parsed.hash && computeNodeHash(source.slice(originalNodes[index].start!, originalNodes[index].end!)) !== parsed.hash) throw new Error('STALE_NODE: The referenced node changed.');
     return nodes[index];
   };
   const located = operations.map(op => {

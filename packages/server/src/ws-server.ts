@@ -5,7 +5,7 @@ import { Server as TlsServer } from 'node:tls';
 import * as fs from 'fs';
 import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { getEditorHTML } from '@srivarsank/overlay';
-import { buildComponentTree, buildBridgeScript, buildBridgeScriptTag, extractCspNonce, relaxDevCspHeader, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findThemeStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel, SVG_INLINE_LIMIT_BYTES, plainTextToJsx, sanitizeClipboardMarkup, CODE_PANEL_MAX_BYTES, detectCodeLanguage, offsetToLineColumn, projectStylesheets, animationTokens, checkedAnimationSpec, extractAnimationClasses, readPlainCssAnimation, readV4Animation, type AnimationFormat, type InspectedAnimation } from '@srivarsank/core';
+import { buildComponentTree, buildBridgeScript, buildBridgeScriptTag, extractCspNonce, parseSourceRef, relaxCspHeaderValue, GlideConfig, DEFAULT_CONFIG, resolveComponentDefinition, findThemeStylesheet, loadTailwindTheme, listRoutes, isIgnoredWatchPath, themeConfigFile, themePanel, SVG_INLINE_LIMIT_BYTES, plainTextToJsx, sanitizeClipboardMarkup, CODE_PANEL_MAX_BYTES, detectCodeLanguage, offsetToLineColumn, projectStylesheets, animationTokens, checkedAnimationSpec, extractAnimationClasses, readPlainCssAnimation, readV4Animation, type AnimationFormat, type InspectedAnimation } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import { parseJSXElements, inspectJSXProps, inspectJSXAnimation, listWorkspaceObjects, forwardsClassName, activeVariants, jsxElementRange, computeNodeHash, readV3Animation } from '@srivarsank/ast-writer';
@@ -72,8 +72,7 @@ function findProjectEntryFile(projectDir: string): string | null {
 }
 
 // ── Glide Bridge Script (injected into proxied HTML) ──────────────────────
-// Self-contained IIFE with full CST detection. Injected into user's app HTML
-// by the proxy route so no Vite plugin install is required.
+// Injected into the user's app HTML by the proxy route when the Vite plugin is absent.
 export function buildGlideBridgeInlineScript(cfg: GlideConfig): string {
   const sourceAttr = cfg.sourceAttribute || 'data-gl-source';
   const hoverAttr = cfg.hoverAttribute || 'data-glide-hover';
@@ -354,12 +353,8 @@ function proxyToDevServer(
       const lk = k.toLowerCase();
       if (lk === 'x-frame-options') continue;
       if (lk === 'content-security-policy' || lk === 'content-security-policy-report-only') {
-        const relaxed = Array.isArray(v)
-          ? v.map(item => relaxDevCspHeader(String(item))).filter(Boolean)
-          : relaxDevCspHeader(String(v));
-        if ((Array.isArray(relaxed) && relaxed.length > 0) || (typeof relaxed === 'string' && relaxed.length > 0)) {
-          outHeaders[k] = relaxed;
-        }
+        const relaxed = relaxCspHeaderValue(v);
+        if (relaxed !== null) outHeaders[k] = relaxed;
         continue;
       }
       if (lk === 'content-length' && isHTML) continue; // we'll change length
@@ -725,7 +720,7 @@ export class GlideServer {
     if (!editor) return Promise.reject(new Error('NO_EDITOR: Open the Glide editor so the agent can see the live page.'));
     const id = ++this.agentQuerySequence;
     return new Promise((resolve, reject) => {
-      // Up to 1.5 s for the page to show a save, 3 s for a cross-origin frame query, then drawing a capture.
+      // Wait up to 10 s for the connected editor to respond to a live page query.
       const timer = setTimeout(() => { this.agentQueries.delete(id); reject(new Error('NO_EDITOR: The Glide editor did not answer.')); }, 10000);
       this.agentQueries.set(id, result => { clearTimeout(timer); resolve(result); });
       editor.send(JSON.stringify({ type: 'agent-query', id, query, ...(payload === undefined ? {} : { payload }) }));
@@ -2400,10 +2395,9 @@ export class GlideServer {
       const target = message.type === 'insert' ? message.parentId
         : message.type === 'group' ? message.selectedIds?.[0]
         : message.sourceId || message.targetId || message.groupId;
-      const local = typeof target === 'string' && target.match(/^line:(\d+):col:(\d+)(?::([a-fA-F0-9]+))?$/);
-      const match = local || (typeof target === 'string' && target.match(/^.*?:(\d+):(\d+)(?::([a-fA-F0-9]+))?$/));
-      edits = [{ ...message, line: match ? Number(match[1]) : 0, column: match ? Number(match[2]) + (local ? 1 : 0) : 0,
-        hash: match ? match[3] : undefined, change: { ...message, source: target, parentId: message.newParentId || message.parentId, sources: message.selectedIds } }];
+      const parsed = parseSourceRef(target, { allowHash: true, allowLocal: true, minCoord: 0 });
+      edits = [{ ...message, line: parsed ? parsed.line : 0, column: parsed ? parsed.column + (parsed.local ? 1 : 0) : 0,
+        hash: parsed?.hash, change: { ...message, source: target, parentId: message.newParentId || message.parentId, sources: message.selectedIds } }];
     }
     const operations: MutationOperation[] = edits.map((item, index) => ({
       operationId: item?.operationId || `${transactionId}:${index}`, filePath: item?.file,

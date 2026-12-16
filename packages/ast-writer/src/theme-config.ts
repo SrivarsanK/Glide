@@ -153,6 +153,7 @@ export function v3ColorVariable(source: string, name: string): { variable: strin
     const fromBase = baseColors ? readToken(baseColors, name) : null;
     return fromBase ? colorVariableRef(fromBase) : null;
   } catch {
+    // Unparseable or dynamic legacy v3 config falls back to no variable mapping.
     return null;
   }
 }
@@ -267,6 +268,7 @@ export function readV3Animation(source: string, tokenName: string, hasViewTimeli
     const fromBase = baseAnim ? literalString(findProp(baseAnim, tokenName)?.value) : null;
     return fromBase ? parseAnimationShorthand(fromBase, hasViewTimeline) : null;
   } catch {
+    // Unparseable or dynamic legacy v3 config falls back to no animation preset.
     return null;
   }
 }

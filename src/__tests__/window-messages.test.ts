@@ -3,7 +3,7 @@ import { artboardMessageAction, trustedArtboard, trustedWindowMessage } from '..
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { buildBridgeScript } from '../../packages/vite-plugin/src/index.js';
 import { buildGlideBridgeInlineScript } from '../../packages/server/src/ws-server.js';
-import { DEFAULT_CONFIG } from '../../packages/core/src/index.js';
+import { DEFAULT_CONFIG, relaxCspHeaderValue } from '../../packages/core/src/index.js';
 
 test('requires the exact frame and origin and a well-formed Glide message', () => {
   const frame = {}, data = { type: 'glide:inline-text-edit' };
@@ -125,4 +125,14 @@ test('the served shell embeds the artboard rule next to the page rule', () => {
   const html = getEditorHTML();
   expect(html).toContain('originOf(frame) !== originOf(frames[0])');
   expect(html).toContain("data.type === 'glide:marquee-start'");
+});
+
+test('relaxCspHeaderValue strips frame-ancestors and preserves valid CSP headers across strings and arrays', () => {
+  expect(relaxCspHeaderValue("default-src 'self'; frame-ancestors 'none'; script-src 'self'"))
+    .toBe("default-src 'self'; script-src 'self'");
+  expect(relaxCspHeaderValue(["frame-ancestors 'none'", "default-src 'none'"]))
+    .toEqual(["default-src 'none'; script-src 'self'"]);
+  expect(relaxCspHeaderValue("frame-ancestors 'none'")).toBeNull();
+  expect(relaxCspHeaderValue(undefined)).toBeNull();
+  expect(relaxCspHeaderValue(42)).toBeNull();
 });

@@ -1,10 +1,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import * as t from '@babel/types';
-import { buildComponentTree, detectProjectMeta, listRoutes, loadTailwindTheme, MCP_TOOLS, MCP_INSTRUCTIONS, MCP_PROTOCOLS, MCP_GUIDE, parseTSX } from '@srivarsank/core';
+import { buildComponentTree, detectProjectMeta, listRoutes, loadTailwindTheme, MCP_TOOLS, MCP_INSTRUCTIONS, MCP_PROTOCOLS, MCP_GUIDE, parseSourceRef, parseTSX } from '@srivarsank/core';
 import type { ComponentTreeNode } from '@srivarsank/core';
 import { contentDigest, type MutationService } from './mutation-service.js';
+import { readInstalledGlideVersion } from './package-updates.js';
 import type { ProjectPaths } from './project-paths.js';
 import { findTemplateElementRange, isTemplateFile } from './template-mutations.js';
 
@@ -24,17 +24,6 @@ export interface McpContext {
 }
 
 
-/** The installed Glide version, from the nearest Glide package.json (the layout differs between the workspace and npm). */
-function glideVersion(): string {
-  let dir = path.dirname(fileURLToPath(import.meta.url));
-  for (let depth = 0; depth < 6; depth++, dir = path.dirname(dir)) {
-    try {
-      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-      if (pkg.name === '@srivarsank/glide' || pkg.name === '@srivarsank/server') return String(pkg.version);
-    } catch {}
-  }
-  return '0.0.0';
-}
 type Rpc = { jsonrpc?: string; id?: string | number | null; method?: string; params?: any };
 
 /** One JSON-RPC message or batch in, the response out (null when only notifications came in). */
@@ -55,7 +44,7 @@ async function answer(message: unknown, ctx: McpContext): Promise<unknown> {
     case 'initialize': {
       const asked = rpc.params?.protocolVersion;
       return reply({ protocolVersion: MCP_PROTOCOLS.includes(asked) ? asked : MCP_PROTOCOLS[0], capabilities: { tools: {} },
-        serverInfo: { name: 'glide', version: glideVersion() }, instructions: MCP_INSTRUCTIONS });
+        serverInfo: { name: 'glide', version: readInstalledGlideVersion() }, instructions: MCP_INSTRUCTIONS });
     }
     case 'ping': return reply({});
     case 'tools/list': return reply({ tools: MCP_TOOLS });
@@ -78,11 +67,9 @@ async function answer(message: unknown, ctx: McpContext): Promise<unknown> {
 
 /** `file:line:column` (columns from one) or the editor's `line:L:col:C` form. */
 export function parseReference(reference: unknown): { file: string; line: number; column: number } {
-  const match = typeof reference === 'string' && reference.match(/^(.*?):(\d+):(\d+)(?::[a-fA-F0-9]+)?$/);
-  const line = match ? Number(match[2]) : 0;
-  const column = match ? Number(match[3]) : 0;
-  if (!match || !match[1] || line < 1 || column < 1) throw new Error('INVALID_TARGET: Pass a source reference such as src/App.tsx:12:5.');
-  return { file: match[1], line, column };
+  const parsed = parseSourceRef(reference, { allowHash: true, requireFile: true, minCoord: 1 });
+  if (!parsed) throw new Error('INVALID_TARGET: Pass a source reference such as src/App.tsx:12:5.');
+  return { file: parsed.file, line: parsed.line, column: parsed.column };
 }
 
 async function callTool(name: string, args: any, ctx: McpContext): Promise<unknown> {

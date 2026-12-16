@@ -69,6 +69,16 @@ export function relaxDevCspHeader(cspValue: string): string {
   return directives.map(tokens => tokens.join(' ')).join('; ');
 }
 
+/** Relax a string or string-array CSP header value, returning `null` when nothing remains to send. */
+export function relaxCspHeaderValue(value: unknown): string | string[] | null {
+  if (typeof value === 'string') return relaxDevCspHeader(value) || null;
+  if (Array.isArray(value)) {
+    const relaxed = value.map(item => relaxDevCspHeader(String(item))).filter(Boolean);
+    return relaxed.length > 0 ? relaxed : null;
+  }
+  return null;
+}
+
 function readOpeningTagAttrs(
   html: string,
   tagNameEnd: number,

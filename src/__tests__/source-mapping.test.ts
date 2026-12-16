@@ -6,6 +6,7 @@ import * as vm from 'node:vm';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { computeNodeHash, updateClassName, updateJSXStyleProp, updateJSXText } from '../../packages/ast-writer/src/writer.js';
+import { parseSourceRef } from '../../packages/core/src/index.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 
 const roots: string[] = [];
@@ -114,4 +115,18 @@ test('a saved source maps back to the stamp the page still shows until it re-ren
   expect(unmap('App.tsx:5:3', remaps)).toBe('App.tsx:4:3');
   expect(unmap('App.tsx:9:1', remaps)).toBe('App.tsx:9:1');
   expect(unmap('Other.tsx:4:3', remaps)).toBe('Other.tsx:4:3');
+});
+
+test('parseSourceRef normalizes Unix, Windows, hex-hash, local, and constrained refs', () => {
+  expect(parseSourceRef('src/App.tsx:12:5')).toEqual({ file: 'src/App.tsx', line: 12, column: 5, local: false });
+  expect(parseSourceRef('C:\\app\\src\\App.tsx:12:5:01234567')).toEqual({
+    file: 'C:\\app\\src\\App.tsx', line: 12, column: 5, hash: '01234567', local: false,
+  });
+  expect(parseSourceRef('src/App.tsx:12:5:deadbeef', { allowHash: false })).toBeNull();
+  expect(parseSourceRef('line:10:col:4:abcd', { allowLocal: true })).toEqual({
+    file: '', line: 10, column: 4, hash: 'abcd', local: true,
+  });
+  expect(parseSourceRef(':10:4', { requireFile: true })).toBeNull();
+  expect(parseSourceRef('src/App.tsx:0:1')).toBeNull();
+  expect(parseSourceRef('src/App.tsx:0:1', { minCoord: 0 })).toEqual({ file: 'src/App.tsx', line: 0, column: 1, local: false });
 });
