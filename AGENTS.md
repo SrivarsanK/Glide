@@ -36,11 +36,11 @@ Run these from the repository root. Build before `npm run typecheck`: workspace 
 | --- | --- |
 | `npm test` | Every change. Vitest only loads `src/__tests__/**/*.test.ts`. |
 | `npm run typecheck` | Every change, after a build. |
-| `npm run build && npm run test:artifact` | After a change to `packages/overlay/src/editor-html.ts` (checks the built `getEditorHTML()` script and VM transport). Bridge script changes (`packages/core/src/bridge-script.ts`, `frame-queries.ts`, `static-freeze.ts`, `window-messages.ts`) are verified by `npm test` (`bridge.test.ts`, `window-messages.test.ts`). |
+| `npm run build && npm run test:artifact` | After a change to `packages/overlay/src/editor-html.ts`, `editor-base-styles.ts`, or `editor-markup.ts` (checks the built `getEditorHTML()` script and VM transport). Bridge script changes (`packages/core/src/bridge-script.ts`, `frame-queries.ts`, `static-freeze.ts`, `window-messages.ts`) are verified by `npm test` (`bridge.test.ts`, `window-messages.test.ts`). |
 | `npm run test:consumer` | Packaged CLI and editor, in Chromium. |
 | `npm run test:hosted` | Editor hosted by Vite, in Chromium. |
 | `npm run test:freeze` | Design mode holds a settled page still, in Chromium. |
-| `npm run verify:release` | Before a release. Build, typecheck, tests, artifact, consumer, hosted, and freeze. |
+| `npm run verify:release` | Before a release. Build, knip, typecheck, tests, artifact, consumer, hosted, freeze, and strict docs check. |
 | `npm run knip` | Unused files, exports, and dependencies. CI runs this after the build. |
 
 A hand check uses a local app that is not part of this repository. Rebuild Glide first. An installed `glide-test-apps` package can be an older build. The commands above are the checks that live here.

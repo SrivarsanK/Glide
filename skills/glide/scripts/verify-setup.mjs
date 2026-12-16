@@ -217,14 +217,14 @@ export function verifySetup({ cwd = process.cwd(), nodeVersion = process.version
   io.log(`[Glide Setup Verifier] Checking project at: ${cwd}`);
 
   if (!fs.existsSync(pkgJsonPath)) {
-    io.error('❌ No package.json found. Run inside a frontend project root.');
+    io.error('[ERROR] No package.json found. Run inside a frontend project root.');
     return 1;
   }
 
   if (isSupportedNodeVersion(nodeVersion)) {
-    io.log(`✅ Node.js ${nodeVersion} meets >= 22.22.0`);
+    io.log(`[OK] Node.js ${nodeVersion} meets >= 22.22.0`);
   } else {
-    io.warn(`⚠️ Node.js ${nodeVersion} detected. Glide requires Node.js >= 22.22.0.`);
+    io.warn(`[WARN] Node.js ${nodeVersion} detected. Glide requires Node.js >= 22.22.0.`);
   }
 
   const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8'));
@@ -234,20 +234,20 @@ export function verifySetup({ cwd = process.cwd(), nodeVersion = process.version
   const isAstro = Boolean(deps['astro']);
 
   if (isNext) {
-    io.log('✅ Next.js detected:', deps['next']);
-    io.log('ℹ️ Next.js uses plugin-free attach mode: run npx @srivarsank/glide 3000');
+    io.log('[OK] Next.js detected:', deps['next']);
+    io.log('[INFO] Next.js uses plugin-free attach mode: run npx @srivarsank/glide 3000');
   } else if (isAstro) {
-    io.log('✅ Astro detected:', deps['astro']);
+    io.log('[OK] Astro detected:', deps['astro']);
   } else if (deps['vite']) {
-    io.log('✅ Vite detected:', deps['vite']);
+    io.log('[OK] Vite detected:', deps['vite']);
   } else {
-    io.warn('⚠️ Vite not found in package.json. Glide is optimized for Vite projects.');
+    io.warn('[WARN] Vite not found in package.json. Glide is optimized for Vite projects.');
   }
 
   if (deps['@srivarsank/glide']) {
-    io.log('✅ @srivarsank/glide detected:', deps['@srivarsank/glide']);
+    io.log('[OK] @srivarsank/glide detected:', deps['@srivarsank/glide']);
   } else {
-    io.log('ℹ️ @srivarsank/glide not yet in package.json. (Can also run via npx @srivarsank/glide)');
+    io.log('[INFO] @srivarsank/glide not yet in package.json. (Can also run via npx @srivarsank/glide)');
   }
 
   if (!isNext) {
@@ -256,10 +256,10 @@ export function verifySetup({ cwd = process.cwd(), nodeVersion = process.version
     for (const cand of foundConfigs) {
       const content = fs.readFileSync(path.join(cwd, cand), 'utf-8');
       if (hasGlidePluginRegistration(content, cand.startsWith('astro.config.'))) {
-        io.log(`✅ glideSourceStamping plugin configured in ${cand}`);
+        io.log(`[OK] glideSourceStamping plugin configured in ${cand}`);
         pluginFound = true;
       } else {
-        io.warn(`⚠️ ${cand} found, but glideSourceStamping plugin is not yet registered.`);
+        io.warn(`[WARN] ${cand} found, but glideSourceStamping plugin is not yet registered.`);
       }
     }
 
@@ -269,7 +269,7 @@ export function verifySetup({ cwd = process.cwd(), nodeVersion = process.version
       const targetConfig = useAstroHint
         ? (astroConfig || 'astro.config.mjs')
         : (foundConfigs[0] || 'vite.config.ts');
-      io.log(`💡 To configure, add to your ${targetConfig}:`);
+      io.log(`[TIP] To configure, add to your ${targetConfig}:`);
       io.log("   import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';");
       io.log(useAstroHint ? '   vite: { plugins: [glideSourceStamping()] }' : '   plugins: [..., glideSourceStamping()]');
     }
@@ -278,16 +278,16 @@ export function verifySetup({ cwd = process.cwd(), nodeVersion = process.version
   const gitignorePath = path.join(cwd, '.gitignore');
   const gitignore = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, 'utf-8') : '';
   if (isGlideRegistryIgnored(gitignore)) {
-    io.log('✅ glide-components.json is ignored in .gitignore');
+    io.log('[OK] glide-components.json is ignored in .gitignore');
   } else {
-    io.log('💡 Tip: add glide-components.json to .gitignore to avoid committing generated component metadata.');
+    io.log('[TIP] add glide-components.json to .gitignore to avoid committing generated component metadata.');
   }
 
   const skillFolders = ['.agents', '.claude'].filter(dir => fs.existsSync(path.join(cwd, dir, 'skills', 'glide', 'SKILL.md')));
   if (skillFolders.length) {
-    io.log('✅ Glide skills installed in: ' + skillFolders.map(dir => dir + '/skills/').join(', '));
+    io.log('[OK] Glide skills installed in: ' + skillFolders.map(dir => dir + '/skills/').join(', '));
   } else {
-    io.log('💡 AI skills not installed. Run: npx @srivarsank/glide install-skills');
+    io.log('[TIP] AI skills not installed. Run: npx @srivarsank/glide install-skills');
   }
 
   io.log('[Glide Setup Verifier] Check complete.');

@@ -274,7 +274,7 @@ In development, Glide reads React's owner stack and traces it through the dev se
 2. **Edit.** The editor renders your running app. Each change is sent as one transaction to a local server with a SHA-256 digest of every touched file.
 3. **Write.** The server validates the transaction, splices only the affected text, and commits atomically. Vite HMR updates the canvas with no page reload.
 
-Edits you make in your code editor travel around the exact same loop—from files through Vite to the canvas—so code and canvas never drift.
+Edits you make in your code editor travel around the same loop (from files through Vite to the canvas), so code and canvas stay in sync.
 
 ### What Glide can save
 
@@ -284,7 +284,7 @@ Edits you make in your code editor travel around the exact same loop—from file
 | **Vue, Svelte, Astro** | Yes | Insert, delete, move |
 | **HTML** | Yes, in projects with no UI framework | Insert, delete, move |
 
-Glide refuses any edit it cannot make exactly—such as a dynamic `:class` binding or `{...spread}`—returns a clear reason, and leaves the file untouched. In Vue, Svelte, Astro and HTML, `group`, `ungroup`, `arrange`, `duplicate`, `paste`, `extract_component`, `insert_markup`, the pasteboard (`detach`/`attach`), Asset board new-image insertion, and system clipboard paste stay JSX-only, and moves into or out of a loop or slot are refused.
+Glide refuses any edit it cannot make safely (such as a dynamic `:class` binding or `{...spread}`), returns a clear reason, and leaves the file untouched. In Vue, Svelte, Astro and HTML, `group`, `ungroup`, `arrange`, `duplicate`, `paste`, `extract_component`, `insert_markup`, the pasteboard (`detach`/`attach`), Asset board new-image insertion, and system clipboard paste stay JSX-only, and moves into or out of a loop or slot are refused.
 
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
@@ -316,7 +316,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 
 - **Exact targeting.** Elements resolve by file, line and column. JSX elements also carry a content hash so stale targets are refused (`STALE_NODE`). In Next.js dev servers, React owner stacks are traced through dev source maps and verified against the opening `<` before writing (`UNMAPPED_SOURCE`).
 - **Stale-file checks.** Every transaction carries a SHA-256 digest of each file it touches; external changes refuse safely (`STALE_DIGEST`).
-- **All or nothing.** Multi-file transactions—such as writing CSS `@keyframes` alongside a component class—write through temp files and renames and undo together.
+- **All or nothing.** Multi-file transactions (such as writing CSS `@keyframes` alongside a component class) write through temp files and renames and undo together.
 - **Class expressions &amp; edit scopes.** In JSX, Glide edits classes inside `cn(...)`, `clsx(...)`, `cva(...)` and template literals, lets you choose component definition, single usage, or a `cva` variant, and refuses edits that a condition would override.
 - **Instant or staged.** Write immediately or batch edits in Staged mode, preview Before/After, and apply in one transaction.
 - **Layout-safe drag and resize.** Drag/resize changes write layout styles cleanly (normal-flow elements receive `position: relative` so flex and grid layouts stay intact).

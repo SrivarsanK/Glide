@@ -24,10 +24,12 @@ that Glide and the user can keep working with, and (3) explain Glide's behavior 
 
 ## Use Glide's tools when you have them
 
-If your tool list has Glide's MCP tools (`get_selection`, `get_source`, `update_styles`, …), use them: `get_selection`
-tells you what the user is pointing at on the canvas, and the edit tools write through Glide, so the change keeps the
-project's style format and joins the user's undo history. Set them up with `npx @srivarsank/glide mcp install --agent claude` (also `cursor`, `vscode`, `all`)
-or run `npx -y @srivarsank/glide mcp` as a stdio server. Call `get_guide` once for the conventions, and build new JSX sections with `insert_markup` (`insert_markup`, `duplicate_element`, and `extract_component` are JSX-only). After a visual edit, call `capture_screenshot` on the element and check the picture before you describe it. In Design mode, every artboard holds still once it settles: entrance animations show their end state, and loops, repeating timers and media are paused, so the screenshot shows the resting design, not a frame of motion. Running animations, scroll parallax and interactions play in the separate Live Preview panel or its pop-out window. The Hybrid Studio workspace organizes controls into a `40px` single-row topbar (including a `55`-preset Figma frame picker, `-`/`+`/`Fit` zoom, and Light/Dark theme toggle), a `42px` 8-bit icon rail (`Layers`, `Pages`, `Assets`, `History`, `MCP Hub`, `Code`), `Design`/`Code`/`Tokens` inspector tabs, a collapsible `WATCH AST` diff drawer (`D`), and a footer `Changelog` + npm Updater. Artboard positions, settings, and Layers panel lock/hide flags (plus global Live Preview panel width, writeback mode, and Carbon Obsidian Dark / Daylight Ash Light theme) are workspace state kept in editor `localStorage` and never written to source. `inspect_element` gives its tag, classes, box, computed styles and child count. For anything the tools don't cover, edit the files.
+If your tool list includes Glide's MCP tools (`get_selection`, `get_source`, `update_styles`, …), prefer them: `get_selection` shows what the user selected, and edit tools keep edits in the project's style format and undo history. For anything the tools do not cover, edit source files directly.
+
+- **Setup & discovery:** Configure MCP via `npx @srivarsank/glide mcp install --agent claude` (or `cursor`, `vscode`, `all`), or run `npx -y @srivarsank/glide mcp` over stdio. Call `get_guide` once for conventions, and `inspect_element` for an element's tag, classes, box, computed styles, and child count.
+- **Visual edits & screenshots:** Build new JSX sections with `insert_markup` (`insert_markup`, `duplicate_element`, and `extract_component` are JSX-only). After any visual edit, call `capture_screenshot` on the element and inspect the image before describing it.
+- **Design freeze vs. Live Preview:** Design-mode artboards hold still once settled (entrance animations rest at their end state while loops, repeating timers, and media pause); motion, scroll parallax, and interactions run in Live Preview.
+- **Workspace UI state:** Controls span the `40px` topbar (`55`-preset Figma frame picker, zoom, Light/Dark toggle), `42px` icon rail (`Layers`, `Pages`, `Assets`, `History`, `MCP Hub`, `Code`), `Design`/`Code`/`Tokens` inspector tabs, `WATCH AST` diff drawer (`D`), and footer updater. Artboard positions, Layers lock/hide flags, Live Preview width, writeback mode, and Carbon Obsidian Dark / Daylight Ash Light theme live only in editor `localStorage`.
 
 When the user says "do my Glide requests", call `get_requests`, make each change, then call `resolve_request` with its id and a one-line note on what you did. A `detached` request's element is gone: ask the user before you guess.
 
@@ -67,7 +69,7 @@ the editor adds and edits allowlisted HTML attributes (`href`, `target`, `rel`, 
 `popoverTargetAction`, `role`, `data-transition`, `data-sides`, `data-inner`, `d`, and `aria-*`)
 on HTML elements while they are static string literals or bare boolean attributes (`disabled`,
 `popover`). Interactions made in the editor are either plain links (`<a href="/page">`,
-`href="https://…"` with `target="_blank"` — which automatically adds `rel="noopener noreferrer"` —
+`href="https://…"` with `target="_blank"` (which automatically adds `rel="noopener noreferrer"`)
 or `href="#id"` to scroll) or native Popover buttons (`<button type="button" popoverTarget="id">` /
 `popoverTargetAction="hide"`), and the Interactions panel reads them back from that markup, so keep
 them static. A dissolving page link also needs `@view-transition { navigation: auto; }` once in the
@@ -82,7 +84,11 @@ are not names.
 `{false && <div data-gl-workspace-id="..." data-gl-workspace-x="..." ...>}` is an element the user
 moved off the page to keep for later. It never renders. Do not delete it as dead code.
 
-**Keep CSS animations readable by the Animation panel.** Animations added in the editor are written as CSS keyframes (Tailwind v4 `@theme` `--animate-*` + `@keyframes`, Tailwind v3 `theme.extend.animation` + `keyframes`, or plain CSS `.glide-anim-*`) with `motion-safe:` / `prefers-reduced-motion: no-preference` and `@supports (animation-timeline: view())` for `in-view` triggers. Elements animated with JavaScript libraries (Framer Motion, GSAP, AOS, React Spring `animated.*`, Svelte transitions, Vue `v-motion`) are detected and intentionally left read-only in the Animation panel. Effects (drop/inner shadows, layer/background blur, rotation, inside/outside strokes), inline `<svg>` shapes/pen paths, Asset board new-image inserts (JSX-only; templates only replace `src` on an existing `<img>`), theme token edits in the `Tokens` inspector tab, and system clipboard paste (JSX-only) all write plain source markup and classes through the same atomic writer.
+**Keep CSS animations readable by the Animation panel.**
+
+- Animations added in the editor write CSS keyframes (Tailwind v4 `@theme` `--animate-*` + `@keyframes`, Tailwind v3 `theme.extend.animation` + `keyframes`, or plain CSS `.glide-anim-*`) with `motion-safe:` / `prefers-reduced-motion: no-preference`, plus `@supports (animation-timeline: view())` for `in-view` triggers.
+- Elements animated with JavaScript libraries (Framer Motion, GSAP, AOS, React Spring `animated.*`, Svelte transitions, Vue `v-motion`) are detected and kept read-only in the Animation panel.
+- Effects (shadows, blurs, rotation, strokes), inline `<svg>` shapes and pen paths, Asset board new-image inserts (JSX-only; templates update `<img>` `src`), **Tokens** tab theme edits, and system clipboard paste (JSX-only) write source markup and classes through the same atomic writer.
 
 **Expect a conflict after you write.** Each canvas edit carries a digest of the file. If you change
 a file after the user selected an element in it, their next save is refused with `STALE_DIGEST` and
@@ -102,7 +108,7 @@ source code is worse than a refusal. The common causes:
 - The class or style is computed: `:class`, `class={...}`, `class:list`, a `{...spread}`.
 - The text has an expression (`{count}`, `{{ count }}`) or child elements.
 - A condition, or a `cva` definition that other code also uses, would override the new class.
-- Targeting a component (`<Card>`) in a template: capitalized component tags are not stamped on canvas in Vue, Svelte, or Astro. Direct API/MCP edits to component attributes or tags are refused (`UNSUPPORTED_OPERATION` in Vue/Astro; `NODE_NOT_FOUND` in Svelte because `listSvelteElements` excludes components), and Astro also refuses class/style/text edits on components. Deleting or moving a component still works; Vue and Svelte components cannot take an inserted child, while an Astro component with a closing tag can.
+- Targeting a component (`<Card>`) in a template: capitalized component tags are not stamped on canvas in Vue, Svelte, or Astro. Direct API/MCP edits to component attributes or tags are refused (`UNSUPPORTED_OPERATION` in Vue/Astro; `NODE_NOT_FOUND` in Svelte because `listSvelteSpans` marks non-HTML nodes `editable: false`), and Astro also refuses class/style/text edits on components. Deleting or moving a component still works; Vue and Svelte components cannot take an inserted child, while an Astro component with a closing tag can.
 - The element has no closing tag, or it sits inside an Astro `{...}` expression. A void or self-closing tag can be deleted. A `textarea` or `title` cannot take a child. A move into or out of a `v-for`, `v-slot`, `slot-scope`, `{#each}`, `{#await}`, `let:`, or snippet is also refused. The text of the binding stays as written.
 - The element was added by a script at runtime, so it has no source position.
 - `UNMAPPED_SOURCE`: React's owner stack found the element, but the position is not that element's `<`, the resolved source tag does not match the clicked tag, the tag is a component call site, or the source map has no matching copy of the file. Edit the component's own file, or select the element again.
