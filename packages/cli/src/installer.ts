@@ -191,12 +191,14 @@ export async function promptOrInstallSkills(projectRoot: string, argv: string[] 
 
   const explicitInstall = ['--install-skills', '-i', 'install-skills', 'init', '--init'].some(flag => args.includes(flag));
   if (explicitInstall) {
-    const agentIndex = args.findIndex(arg => arg === '--agent' || arg.startsWith('--agent='));
     let agent: string | undefined;
-    if (agentIndex >= 0) {
-      const option = args[agentIndex];
-      agent = option === '--agent' ? args[agentIndex + 1] : option.slice('--agent='.length);
-      if (!agent || agent.startsWith('-')) throw new Error('Missing agent name after --agent.');
+    for (let i = 0; i < args.length; i++) {
+      const option = args[i];
+      if (option !== '--agent' && !option.startsWith('--agent=')) continue;
+      const value = (option === '--agent' ? args[++i] : option.slice('--agent='.length))?.trim();
+      if (!value || value.startsWith('-')) throw new Error('Missing agent name after --agent.');
+      // Keep the first value, but validate that every occurrence has one.
+      agent ??= value;
     }
 
     const dryRun = args.includes('--dry-run');

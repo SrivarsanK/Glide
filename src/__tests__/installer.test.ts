@@ -250,6 +250,10 @@ describe('Glide AI Skill Installer', () => {
     { option: ['--agent='] },
     { option: ['--agent', ''] },
     { option: ['--agent', '--dry-run'] },
+    { option: ['--agent', '  '] },
+    { option: ['--agent=  '] },
+    { option: ['--agent=claude', '--agent'] },
+    { option: ['--agent', 'claude', '--agent=  '] },
   ])('reports the missing --agent value for $option without writing', async ({ option }) => {
     await expect(promptOrInstallSkills(tempDir, [
       'node', 'glide', 'install-skills', '--dry-run', ...option,
