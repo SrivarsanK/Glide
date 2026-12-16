@@ -71,6 +71,8 @@ export default defineConfig({
 });
 ```
 
+For a complete React setup with Tailwind v4 and a first visual edit, see the [React + Vite + Tailwind v4 starter guide](guides/react-vite-starter.md).
+
 <details>
 <summary><strong>Vue, Svelte, Astro, and plain HTML examples</strong></summary>
 
