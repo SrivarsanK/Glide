@@ -5,7 +5,7 @@
  * `packages/overlay/src/editor-html.ts` can embed it directly via `.toString()`.
  */
 
-export type CodeLanguage = 'tsx' | 'jsx' | 'ts' | 'js' | 'vue' | 'svelte' | 'astro' | 'html' | 'css' | 'text';
+export type CodeLanguage = 'tsx' | 'jsx' | 'ts' | 'js' | 'vue' | 'svelte' | 'astro' | 'html' | 'css' | 'json' | 'mdx' | 'text';
 
 type CodeTokenType = 'plain' | 'comment' | 'string' | 'keyword' | 'tag' | 'attr' | 'number' | 'punctuation';
 
@@ -28,6 +28,8 @@ export function detectCodeLanguage(filePath: string): CodeLanguage {
   if (lower.endsWith('.astro')) return 'astro';
   if (lower.endsWith('.html') || lower.endsWith('.htm') || lower.endsWith('.svg')) return 'html';
   if (lower.endsWith('.css') || lower.endsWith('.scss') || lower.endsWith('.less')) return 'css';
+  if (lower.endsWith('.json') || lower.endsWith('.jsonc')) return 'json';
+  if (lower.endsWith('.mdx')) return 'mdx';
   return 'text';
 }
 
@@ -58,6 +60,7 @@ export function createCodeHighlighter() {
     'readonly', 'void', 'in', 'of', 'instanceof', 'satisfies', 'enum', 'namespace',
   ]);
   const BACKTICK = String.fromCharCode(96);
+  const JSON_VALUE = /true\b|false\b|null\b|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?/y;
 
   function pushToken(list: CodeToken[], type: CodeTokenType, text: string) {
     if (!text) return;
@@ -69,25 +72,82 @@ export function createCodeHighlighter() {
     }
   }
 
+  // Index each maximal run once, grouped by Markdown paragraph and delimiter length.
+  // Each per-length cursor moves only forward as the tokenizer walks the source.
+  function mdxSpanIndex(lines: string[]) {
+    type Runs = { starts: number[]; cursor: number };
+    const rows: { offset: number; runs: Map<number, Runs> }[] = [];
+    const empty = new Map<number, Runs>();
+    let paragraph: Map<number, Runs> | null = null;
+    let offset = 0;
+    for (const line of lines) {
+      if (!line.trim() || /^ {0,3}(?:`{3,}[^`]*|~{3,}.*)$/.test(line)) {
+        paragraph = null;
+      } else {
+        for (const match of line.matchAll(/`+/g)) {
+          paragraph ??= new Map();
+          const length = match[0].length;
+          let bucket = paragraph.get(length);
+          if (!bucket) {
+            bucket = { starts: [], cursor: 0 };
+            paragraph.set(length, bucket);
+          }
+          bucket.starts.push(offset + match.index!);
+        }
+      }
+      rows.push({ offset, runs: paragraph ?? empty });
+      offset += line.length + 1;
+    }
+    return rows;
+  }
+
   function tokenizeLines(code: string, language?: string): CodeToken[][] {
     const lang = language || 'tsx';
     const isCss = lang === 'css';
-    const isMarkup = lang === 'tsx' || lang === 'jsx' || lang === 'html' || lang === 'vue' || lang === 'svelte' || lang === 'astro';
+    const isJson = lang === 'json';
+    const isMdx = lang === 'mdx';
+    const isMarkup = isMdx || lang === 'tsx' || lang === 'jsx' || lang === 'html' || lang === 'vue' || lang === 'svelte' || lang === 'astro';
     const hasJs = lang !== 'html' && lang !== 'css' && lang !== 'text';
     const rawLines = String(code || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     const result: CodeToken[][] = [];
+    const mdxSpans = isMdx ? mdxSpanIndex(rawLines) : [];
 
     let inBlockComment = false;
     let inHtmlComment = false;
     let inTemplateString = false;
     let inTag = false;
     let tagBraceDepth = 0;
+    const jsonContainers: string[] = [];
+    let jsonKey = false;
+    let mdxFence: string | null = null;
+    let mdxSpanEnd = -1;
+    let mdxJsContinuation = false;
+    let mdxJsDepth = 0;
 
     for (let li = 0; li < rawLines.length; li++) {
       const line = rawLines[li];
       const tokens: CodeToken[] = [];
       let i = 0;
       const n = line.length;
+      const mdxRow = mdxSpans[li];
+      const lineOffset = mdxRow?.offset ?? 0;
+      const inMdxSpan = mdxSpanEnd > lineOffset;
+      const mdxJsLine = isMdx && !inMdxSpan && !mdxFence &&
+        (mdxJsContinuation || (!inTag && !inHtmlComment && /^\s*(?:import|export)\b/.test(line)));
+      if (isMdx && !inMdxSpan && !mdxJsLine && !inTag && !inBlockComment && !inHtmlComment && !inTemplateString) {
+        const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+        if (mdxFence || (fence && (fence[1][0] !== '`' || !fence[2].includes('`')))) {
+          if (mdxFence && fence && fence[1][0] === mdxFence[0] &&
+              fence[1].length >= mdxFence.length && !fence[2].trim()) {
+            mdxFence = null;
+          } else if (!mdxFence && fence) {
+            mdxFence = fence[1];
+          }
+          pushToken(tokens, 'plain', line);
+          result.push(tokens);
+          continue;
+        }
+      }
 
       while (i < n) {
         if (inBlockComment) {
@@ -138,8 +198,42 @@ export function createCodeHighlighter() {
         const ch = line[i];
         const next = i + 1 < n ? line[i + 1] : '';
 
+        const mdxProse = isMdx && !mdxJsLine && !inTag;
+
+        // Markdown escapes are literal in prose, but inside a code span even a
+        // backslash followed by backticks can be the closing run.
+        if (mdxProse && lineOffset + i < mdxSpanEnd) {
+          const end = Math.min(n, mdxSpanEnd - lineOffset);
+          pushToken(tokens, 'plain', line.slice(i, end));
+          i = end;
+          continue;
+        }
+        if (mdxProse && ch === '\\' && /[!-/:-@\[-`{-~]/.test(next)) {
+          pushToken(tokens, 'plain', line.slice(i, i + 2));
+          i += 2;
+          continue;
+        }
+        if (mdxProse && ch === BACKTICK) {
+          let end = i + 1;
+          while (line[end] === BACKTICK) end++;
+          const length = end - i;
+          const bucket = mdxRow.runs.get(length);
+          if (bucket) {
+            while (bucket.cursor < bucket.starts.length && bucket.starts[bucket.cursor] < lineOffset + end) {
+              bucket.cursor++;
+            }
+            if (bucket.cursor < bucket.starts.length) {
+              mdxSpanEnd = bucket.starts[bucket.cursor] + length;
+              end = Math.min(n, mdxSpanEnd - lineOffset);
+            }
+          }
+          pushToken(tokens, 'plain', line.slice(i, end));
+          i = end;
+          continue;
+        }
+
         // Comments
-        if ((hasJs || isCss) && ch === '/' && next === '*') {
+        if ((hasJs || isCss) && !mdxProse && ch === '/' && next === '*') {
           inBlockComment = true;
           const end = line.indexOf('*/', i + 2);
           if (end === -1) {
@@ -152,7 +246,7 @@ export function createCodeHighlighter() {
           }
           continue;
         }
-        if (hasJs && ch === '/' && next === '/' && (!inTag || tagBraceDepth > 0)) {
+        if (hasJs && !mdxProse && ch === '/' && next === '/' && (!inTag || tagBraceDepth > 0)) {
           pushToken(tokens, 'comment', line.slice(i));
           i = n;
           continue;
@@ -172,7 +266,7 @@ export function createCodeHighlighter() {
         }
 
         // Quoted strings and single/multi-line template strings
-        if (ch === '"' || ch === "'" || (hasJs && ch === BACKTICK)) {
+        if (!mdxProse && (ch === '"' || (!isJson && (ch === "'" || (hasJs && ch === BACKTICK))))) {
           const quote = ch;
           let j = i + 1;
           let closed = false;
@@ -189,8 +283,26 @@ export function createCodeHighlighter() {
             j++;
           }
           if (quote === BACKTICK && !closed) inTemplateString = true;
-          pushToken(tokens, 'string', line.slice(i, j));
+          pushToken(tokens, isJson && jsonKey ? 'attr' : 'string', line.slice(i, j));
+          if (isJson) jsonKey = false;
           i = j;
+          continue;
+        }
+
+        if (isJson) {
+          JSON_VALUE.lastIndex = i;
+          const value = JSON_VALUE.exec(line);
+          if (value) {
+            pushToken(tokens, /[tfn]/.test(ch) ? 'keyword' : 'number', value[0]);
+            i = JSON_VALUE.lastIndex;
+            continue;
+          }
+          if (ch === '{' || ch === '[') jsonContainers.push(ch);
+          if (ch === '}' || ch === ']') jsonContainers.pop();
+          if (ch === '{' || ch === ',') jsonKey = jsonContainers[jsonContainers.length - 1] === '{';
+          if (ch === '[' || ch === ']' || ch === '}' || ch === ':') jsonKey = false;
+          pushToken(tokens, /[{}\[\]:,]/.test(ch) ? 'punctuation' : 'plain', ch);
+          i++;
           continue;
         }
 
@@ -255,7 +367,7 @@ export function createCodeHighlighter() {
           const nameStart = isClose ? i + 2 : i + 1;
           const prevChar = i > 0 ? line[i - 1] : '';
           const afterExpr = !isClose && /[A-Za-z0-9_)\]]/.test(prevChar);
-          if (!afterExpr && nameStart < n && /[A-Za-z_]/.test(line[nameStart])) {
+          if ((mdxProse || !afterExpr) && nameStart < n && /[A-Za-z_]/.test(line[nameStart])) {
             let j = nameStart + 1;
             while (j < n && /[A-Za-z0-9_.:-]/.test(line[j])) j++;
             pushToken(tokens, 'punctuation', isClose ? '</' : '<');
@@ -265,6 +377,12 @@ export function createCodeHighlighter() {
             i = j;
             continue;
           }
+        }
+
+        if (mdxProse) {
+          pushToken(tokens, 'plain', ch);
+          i++;
+          continue;
         }
 
         // CSS rules & custom properties
@@ -326,6 +444,10 @@ export function createCodeHighlighter() {
 
         // Punctuation
         if (/[{}()[\];,:?.=<>!+\-/*&|]/.test(ch)) {
+          if (mdxJsLine && !inTag) {
+            if (ch === '{' || ch === '(' || ch === '[') mdxJsDepth++;
+            if (ch === '}' || ch === ')' || ch === ']') mdxJsDepth = Math.max(0, mdxJsDepth - 1);
+          }
           pushToken(tokens, 'punctuation', ch);
           i++;
           continue;
@@ -333,6 +455,22 @@ export function createCodeHighlighter() {
 
         pushToken(tokens, 'plain', ch);
         i++;
+      }
+
+      if (mdxJsLine) {
+        let lastToken: CodeToken | undefined;
+        for (let ti = tokens.length - 1; ti >= 0; ti--) {
+          const token = tokens[ti];
+          if (token.type !== 'comment' && token.text.trim()) {
+            lastToken = token;
+            break;
+          }
+        }
+        const tail = lastToken?.text.trimEnd() ?? '';
+        mdxJsContinuation = mdxJsDepth > 0 || inBlockComment || inTemplateString || inTag ||
+          (lastToken?.type === 'punctuation' && /(?:[=,+?:]|=>)$/.test(tail)) ||
+          (lastToken?.type === 'keyword' && /^(?:import|export|from|default)$/.test(tail)) ||
+          (!tail.endsWith(';') && /^\s*from\s*['"]/.test(rawLines[li + 1] ?? ''));
       }
 
       result.push(tokens);
