@@ -173,29 +173,34 @@ export async function syncChannelNames({ token, targets, fetchImpl = fetch }) {
   return results;
 }
 
-export async function main() {
+export async function main({ env = process.env, fetchImpl = fetch } = {}) {
   const root = fileURLToPath(new URL('../', import.meta.url));
-  const repo = process.env.GITHUB_REPOSITORY || 'SrivarsanK/Glide';
-  const githubToken = process.env.GITHUB_TOKEN || '';
-  const sha = process.env.GITHUB_SHA || '';
-  const discordToken = process.env.DISCORD_BOT_TOKEN || '';
-  const guildId = process.env.DISCORD_GUILD_ID || '';
-  const extraPath = process.env.EXTRA_CONTRIBUTORS_PATH || path.resolve(root, '.github', 'contributors.json');
+  const repo = env.GITHUB_REPOSITORY || 'SrivarsanK/Glide';
+  const githubToken = env.GITHUB_TOKEN || '';
+  const sha = env.GITHUB_SHA || '';
+  const discordToken = env.DISCORD_BOT_TOKEN || '';
+  const guildId = env.DISCORD_GUILD_ID || '';
+  const extraPath = env.EXTRA_CONTRIBUTORS_PATH || path.resolve(root, '.github', 'contributors.json');
 
-  const membersChannelId = process.env.DISCORD_MEMBERS_CHANNEL_ID || '';
-  const starsChannelId = process.env.DISCORD_STARS_CHANNEL_ID || '';
-  const contributorsChannelId = process.env.DISCORD_CONTRIBUTORS_CHANNEL_ID || '';
-  const issuesChannelId = process.env.DISCORD_ISSUES_CHANNEL_ID || '';
+  const membersChannelId = env.DISCORD_MEMBERS_CHANNEL_ID || '';
+  const starsChannelId = env.DISCORD_STARS_CHANNEL_ID || '';
+  const contributorsChannelId = env.DISCORD_CONTRIBUTORS_CHANNEL_ID || '';
+  const issuesChannelId = env.DISCORD_ISSUES_CHANNEL_ID || '';
 
+  let membersError = null;
   const [stats, members] = await Promise.all([
     fetchRepoStats({
       repo,
       token: githubToken,
       sha,
       extraLogins: readExtraContributors(extraPath),
+      fetchImpl,
     }),
     guildId && membersChannelId
-      ? fetchGuildMemberCount({ guildId, token: discordToken })
+      ? fetchGuildMemberCount({ guildId, token: discordToken, fetchImpl }).catch(err => {
+          membersError = err instanceof Error ? err : new Error(String(err));
+          return undefined;
+        })
       : Promise.resolve(undefined),
   ]);
   const names = formatChannelNames({ ...stats, members });
@@ -210,10 +215,15 @@ export async function main() {
   const results = await syncChannelNames({
     token: discordToken,
     targets,
+    fetchImpl,
   });
 
   for (const item of results) {
     console.log(`${item.status}: ${item.channelId} -> ${item.name}`);
+  }
+
+  if (membersError) {
+    throw membersError;
   }
 }
 
