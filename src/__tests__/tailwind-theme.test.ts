@@ -157,6 +157,7 @@ describe('Tailwind class edits keep classes they cannot classify', () => {
 
     expect(() => updateClassString('flex-wrap', 'flexWrap', '+=1')).toThrow(/UNSUPPORTED_OPERATION/);
     expect(() => updateClassString('overflow-hidden', 'overflow', '-=1')).toThrow(/UNSUPPORTED_OPERATION/);
+    expect(() => updateClassString('relative z-20', 'zIndex', '+=10')).toThrow(/UNSUPPORTED_OPERATION/);
   });
 
   test('Tailwind important modifiers are matched and replaced across properties', () => {

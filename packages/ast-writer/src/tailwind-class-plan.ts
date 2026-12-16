@@ -773,7 +773,7 @@ export function planClassEdit(classes: string[], property: string, value: any, b
   const valStr = String(value).trim();
   const inScopeClasses = classes.filter(inScope);
   if (valStr.startsWith('+=') || valStr.startsWith('-=')) {
-    if (property === 'fontFamily' || property === 'fontWeight' || property === 'lineHeight' || property === 'letterSpacing' || property === 'flexWrap' || property === 'overflow') {
+    if (property === 'fontFamily' || property === 'fontWeight' || property === 'lineHeight' || property === 'letterSpacing' || property === 'flexWrap' || property === 'overflow' || property === 'zIndex') {
       throw new Error(`UNSUPPORTED_OPERATION: Relative ${property} edits are not supported in Tailwind.`);
     }
     const isNegative = valStr.startsWith('-=');
