@@ -27,7 +27,8 @@ test('fontFamily tokens compare exact stacks or primary names, preferring the ex
   theme.fontFamilies.set('heading', "'Geist Mono', monospace");
   theme.fontFamilies.set('editor', 'Geist Mono, serif');
   theme.projectFonts.add('display');
-  expect(fontFamilyToken('  "GEIST   mono"  ', theme)).toBe('display');
+  expect(fontFamilyToken('  "GEIST mono"  ', theme)).toBe('display');
+  expect(fontFamilyToken('  "GEIST   mono"  ', theme)).toBeNull();
   expect(fontFamilyToken('Geist Mono , monospace', theme, ['heading'])).toBe('heading');
   expect(fontFamilyToken('Geist Mono, serif', theme)).toBe('editor');
   expect(fontFamilyToken('Geist Mono, fantasy', theme)).toBeNull();

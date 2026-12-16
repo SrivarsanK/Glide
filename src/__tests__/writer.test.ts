@@ -445,6 +445,52 @@ describe('AST Write-back Engine', () => {
       .toBe('font-[family-name:"O\'Neil",serif]');
   });
 
+  test('fontFamily only writes complete variables with nonempty fallbacks', () => {
+    const theme = { ...defaultTailwindTheme(), version: 4 as const };
+    const edit = (value: string) => updateClassString('font-serif', 'fontFamily', value, undefined, undefined, theme);
+    expect(edit('var(--primary, var(--secondary, "A  B"), serif)'))
+      .toBe('font-[family-name:var(--primary,_var(--secondary,_"A__B"),_serif)]');
+    for (const value of ['var(--primary, )', 'var(--primary, serif) extra', 'var(--primary, calc(1))',
+      'var(--primary, var(--secondary, ))', 'var(--primary, "A B"']) {
+      expect(edit(value)).toBe('font-serif');
+    }
+  });
+
+  test('fontFamily keeps quoted whitespace and CSS-wide keywords literal', () => {
+    const theme = { ...defaultTailwindTheme(), version: 3 as const };
+    theme.fontFamilies.set('single-space', 'A B');
+    theme.fontFamilies.set('double-space', '"A  B"');
+    const edit = (value: string) => updateClassString('font-serif', 'fontFamily', value, undefined, undefined, theme);
+    expect(edit('"A  B"')).toBe('font-double-space');
+    expect(edit('"A B"')).toBe('font-single-space');
+    theme.fontFamilies.delete('double-space');
+    expect(edit('"A  B"')).toBe('font-[family-name:"A__B"]');
+    expect(edit('" A B "')).toBe('font-[family-name:"_A_B_"]');
+    for (const keyword of ['inherit', 'initial', 'unset', 'revert', 'revert-layer']) {
+      theme.fontFamilies.set('keyword', keyword);
+      expect(edit(keyword)).toBe('font-keyword');
+      expect(edit(`"${keyword}"`)).toBe(`font-[family-name:"${keyword}"]`);
+    }
+  });
+
+  test('both v3 typography edits refuse a custom dual-purpose token only in scope', () => {
+    const theme = { ...defaultTailwindTheme(), version: 3 as const, fontWeightTokens: new Set(['display']) };
+    theme.fontFamilies.set('display', 'Inter');
+    const source = `export function Title({ wide }: { wide: boolean }) {
+  return <h1 className={cn('underline', wide && 'font-display')}>Hi</h1>;
+}
+`;
+    for (const [property, value] of [['fontFamily', 'Oswald'], ['fontWeight', 650]] as const) {
+      expect(() => updateClassString('md:!font-display', property, value, 'md', undefined, theme))
+        .toThrow('sets both font-family and font-weight');
+      expect(updateClassString('md:!font-display', property, value, undefined, undefined, theme))
+        .toContain('md:!font-display');
+      expect(() => transformJSXBatch(source, [
+        { line: 2, column: 10, change: { type: 'class', property, value } },
+      ], { theme })).toThrow('UNSUPPORTED_OPERATION');
+    }
+  });
+
   test('fontFamily rewrites JSX class strings and refuses dynamic font templates', () => {
     const operation = { line: 2, column: 10, change: { type: 'class' as const, property: 'fontFamily', value: '"Open Sans", sans-serif' } };
     const source = 'export function Title() {\n  return <h1 className="font-serif font-bold">Hi</h1>;\n}\n';

@@ -254,10 +254,46 @@ const GENERIC_FONT_FAMILIES = new Set([
   'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif',
   'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'math', 'emoji', 'fangsong',
 ]);
+const CSS_WIDE_KEYWORDS = new Set(['inherit', 'initial', 'unset', 'revert', 'revert-layer']);
 // Escapes and ordinary characters are disjoint, as in the stack scanner.
 const QUOTED_FONT_NAME = /^(["'])(?:\\.|(?!\1)[^\\\r\n\u2028\u2029])+\1$/u;
 const FONT_IDENTIFIER = /^[\p{L}_-][\p{L}\p{N}\p{M}_-]*(?:\s+[\p{L}_-][\p{L}\p{N}\p{M}_-]*)*$/u;
-const FONT_VARIABLE = /^var\(\s*--[\w-]+\s*(?:,.*)?\)$/;
+// Walk nested calls with one cursor. Only var() is legal here; a fallback is
+// a non-empty font value or stack, not an arbitrary CSS function.
+function isFontVariable(value: string): boolean {
+  if (!value.startsWith('var(')) return false;
+  const opening = /var\(\s*--[\w-]+\s*/y;
+  const space = /\s*/y;
+  const literal = /(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[\p{L}\p{N}\p{M}_-]+(?:\s+[\p{L}\p{N}\p{M}_-]+)*)/uy;
+  let cursor = 0;
+  function skipSpace() {
+    space.lastIndex = cursor;
+    space.exec(value);
+    cursor = space.lastIndex;
+  }
+  function readVar(depth: number): boolean {
+    if (depth === 32) return false;
+    opening.lastIndex = cursor;
+    if (!opening.exec(value)) return false;
+    cursor = opening.lastIndex;
+    while (value[cursor] === ',') {
+      cursor++;
+      skipSpace();
+      if (value.startsWith('var(', cursor)) {
+        if (!readVar(depth + 1)) return false;
+      } else {
+        literal.lastIndex = cursor;
+        if (!literal.exec(value)) return false;
+        cursor = literal.lastIndex;
+      }
+      skipSpace();
+    }
+    if (value[cursor] !== ')') return false;
+    cursor++;
+    return true;
+  }
+  return readVar(0) && cursor === value.length;
+}
 
 function fontStackParts(value: string): string[] | null {
   const parts: string[] = [];
@@ -280,7 +316,7 @@ function fontStackParts(value: string): string[] | null {
   }
   if (quote || depth) return null;
   parts.push(value.slice(start).trim());
-  return parts.every(p => p && (QUOTED_FONT_NAME.test(p) || FONT_IDENTIFIER.test(p) || FONT_VARIABLE.test(p))) ? parts : null;
+  return parts.every(p => p && (QUOTED_FONT_NAME.test(p) || FONT_IDENTIFIER.test(p) || isFontVariable(p))) ? parts : null;
 }
 
 export function isV3FontFamilyWeightCollision(suffix: string, theme: TailwindTheme): boolean {
@@ -302,16 +338,16 @@ export function isFontFamilyValue(suffix: string, theme: TailwindTheme): boolean
   if (/^[a-z-]+:/i.test(body) || /^(?:var\(|--)/.test(body) || !Number.isNaN(Number(body))) return false;
   const parts = fontStackParts(body.replace(/(?<!\\)_/g, ' ').replace(/\\_/g, '_'));
   if (!parts) return false;
-  return parts.every(p => QUOTED_FONT_NAME.test(p) || FONT_VARIABLE.test(p) || GENERIC_FONT_FAMILIES.has(p)
+  return parts.every(p => QUOTED_FONT_NAME.test(p) || isFontVariable(p) || GENERIC_FONT_FAMILIES.has(p)
     || (FONT_IDENTIFIER.test(p) && Number.isNaN(Number(p)) && (theme.version === 4 || !/\s/.test(p))));
 }
 
 function normalizedFontStack(value: string): string[] | null {
   return fontStackParts(value)?.map(part => {
-    if (FONT_VARIABLE.test(part)) return part;
+    if (isFontVariable(part)) return part;
     const quoted = part.startsWith('"') || part.startsWith("'");
-    const name = (quoted ? part.slice(1, -1) : part).trim().replace(/\s+/g, ' ').toLowerCase();
-    return quoted && GENERIC_FONT_FAMILIES.has(name) ? `"${name}"` : name;
+    const name = (quoted ? part.slice(1, -1) : part.replace(/\s+/g, ' ')).toLowerCase();
+    return quoted && (GENERIC_FONT_FAMILIES.has(name) || CSS_WIDE_KEYWORDS.has(name)) ? `"${name}"` : name;
   }) ?? null;
 }
 
@@ -331,7 +367,7 @@ export function fontFamilyToken(value: string, theme: TailwindTheme, preferred: 
 /** Escape a CSS font stack for a hinted arbitrary utility, or decline unsupported syntax. */
 export function fontFamilyArbitrary(value: string): string | null {
   if (/[\r\n;{}<>\[\]`\\]/.test(value)) return null;
-  return fontStackParts(value)?.join(',').replace(/_/g, '\\_').replace(/\s+/g, '_') ?? null;
+  return fontStackParts(value)?.join(',').replace(/_/g, '\\_').replace(/\s/g, '_') ?? null;
 }
 
 /** Resolved px value of a spacing token, if the theme defines it. */
