@@ -53,20 +53,6 @@ export function getEditorBaseStyles(config: GlideConfig): string {
             vertical-align: middle;
           }
 
-          /* ── UTILITY RAIL & PAGES ── */
-          .utility-rail .rail-btn {
-            opacity: 0.6;
-            transition: opacity 0.15s, color 0.15s;
-          }
-          .utility-rail .rail-btn:hover {
-            opacity: 1;
-            color: var(--text-primary) !important;
-          }
-          .utility-rail .rail-btn.active {
-            opacity: 1;
-            color: var(--accent-color) !important;
-          }
-
           * { box-sizing: border-box; margin: 0; padding: 0; }
           body {
             font-family: 'Inter', sans-serif;
@@ -289,11 +275,6 @@ export function getEditorBaseStyles(config: GlideConfig): string {
             flex: 1;
             height: 1px;
             background: var(--border-color);
-          }
-          .layer-section-divider {
-            height: 1px;
-            background: var(--border-color);
-            margin: 6px 10px;
           }
 
           .layer-item {
@@ -769,27 +750,11 @@ export function getEditorBaseStyles(config: GlideConfig): string {
           .icon-btn.active { color: var(--accent-color); border-color: var(--accent-color); background: rgba(13, 153, 255, 0.12); }
 
           /* Box model diagram */
-          .box-model {
-            position: relative;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 4px;
-          }
           .box-outer {
             border: 1px dashed #4b5563;
             border-radius: 4px;
             padding: 18px;
             position: relative;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            width: 100%;
-          }
-          .box-inner {
-            border: 1px solid #4b5563;
-            border-radius: 2px;
-            padding: 12px;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -822,11 +787,8 @@ export function getEditorBaseStyles(config: GlideConfig): string {
           .mr-input { right: 2px; top: 50%; transform: translateY(-50%); }
           .pt-input { top: 2px; left: 50%; transform: translateX(-50%); }
           .pb-input { bottom: 2px; left: 50%; transform: translateX(-50%); }
-          .pl-input { left: 2px; top: 50%; transform: translateY(-50%); }
-          .pr-input { right: 2px; top: 50%; transform: translateY(-50%); }
 
           /* Color swatch */
-          .color-row { display: flex; align-items: center; gap: 8px; }
           .color-swatch {
             width: 28px;
             height: 28px;
@@ -853,7 +815,6 @@ export function getEditorBaseStyles(config: GlideConfig): string {
           input[type=number] {
             -moz-appearance: textfield;
           }
-          .opacity-row { display: flex; align-items: center; gap: 6px; }
           .opacity-slider {
             flex: 1;
             accent-color: var(--accent-color);
@@ -869,36 +830,6 @@ export function getEditorBaseStyles(config: GlideConfig): string {
             border-bottom: 1px solid var(--border-color);
           }
           .shadow-row:last-child { border-bottom: none; }
-          .add-btn {
-            display: flex;
-            align-items: center;
-            gap: 4px;
-            background: none;
-            border: 1px dashed var(--border-color);
-            color: var(--text-secondary);
-            padding: 5px 10px;
-            border-radius: 4px;
-            cursor: pointer;
-            font-size: 11px;
-            width: 100%;
-            justify-content: center;
-            transition: all 0.15s;
-          }
-          .add-btn:hover { color: var(--accent-color); border-color: var(--accent-color); }
-
-          .no-selection {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            gap: 8px;
-            color: var(--text-secondary);
-            padding: 20px;
-            text-align: center;
-          }
-          .no-selection-icon { font-size: 32px; opacity: 0.3; }
-          .no-selection-text { font-size: 12px; line-height: 1.5; }
 
           /* ── COMMENT PINS & NOTES ── */
           .comment-pin {

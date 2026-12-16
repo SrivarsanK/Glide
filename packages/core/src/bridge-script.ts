@@ -1,16 +1,7 @@
 // The bridge handles browser DOM/events and React fiber internals whose runtime shapes aren't stable enough to model.
 type BridgeAny = any;
 interface BridgeRect { left: number; top: number; right: number; bottom: number; width: number; height: number; }
-interface BridgeGap { type: string; a: BridgeRect; b: BridgeRect; size: number; }
-interface BridgeGapGuide { type: string; axis: string; gapSize: number; rects: BridgeRect[]; }
-interface BridgeSnapAnchor { anchor: number; isCenter: boolean; }
-interface BridgeSnapCand { pos: number; isCenter: boolean; rect: BridgeRect | null; }
 interface BridgeUserGuide { axis: string; position: number; }
-interface BridgeDomNode {
-  id: string; name: string; className: string;
-  text?: string; alt?: string; src?: string; imageLabel?: string; children: BridgeDomNode[];
-}
-interface BridgeSceneNode { id: string; tag: string; rect: BridgeRect; children: BridgeSceneNode[]; }
 interface BridgeDebugHint {
   type?: string; source?: string; tagName?: string;
   frames?: string[]; fileName?: string; lineNumber?: number; columnNumber?: number;
@@ -26,6 +17,9 @@ export function glideBridge(
   trustedWindowMessage: BridgeAny,
   createFrameQueries: BridgeAny,
   createStaticFreeze: BridgeAny,
+  createBridgeSnap: BridgeAny,
+  createBridgeDom: BridgeAny,
+  createBridgePreview: BridgeAny,
   maxGapDetection?: number,
   maxDistanceIndicator?: number,
 ) {
@@ -37,8 +31,6 @@ export function glideBridge(
 
   if (win.__glide_initialized__) return;
   win.__glide_initialized__ = true;
-  var gapDetectionLimit = (typeof maxGapDetection === 'number' && maxGapDetection > 0) ? maxGapDetection : 500;
-  var distanceIndicatorLimit = (typeof maxDistanceIndicator === 'number' && maxDistanceIndicator > 0) ? maxDistanceIndicator : 120;
 
   // shortcut: a published page does not load this bridge, so a "none" link still cross-fades there.
   var skipViewTransition = false;
@@ -150,6 +142,8 @@ export function glideBridge(
     }
     return false;
   }
+  var bridgeDom = createBridgeDom('__GLIDE_SOURCE_ATTR__', isWorkspaceBlocked);
+  var bridgePreview = createBridgePreview(nativeSetTimeout, nativeClearTimeout);
   function normLayerId(id: unknown): string {
     return typeof id === 'string' ? stripSourceHash(id).replace(/\\/g, '/').toLowerCase().trim() : '';
   }
@@ -237,149 +231,10 @@ export function glideBridge(
   // Generates a unique CSS selector path for ANY DOM element, even those
   // without the Vite-stamped source attribute. Used as a stable identifier
   // so the editor can track, highlight, and inspect any clicked element.
-  function getCSSPath(el: BridgeAny): string {
-    if (!el || el === document.documentElement) return 'html';
-    if (el === document.body) return 'body';
-    // Prefer id — guarantees uniqueness in one step
-    if (el.id && /^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(el.id)) {
-      return '#' + el.id;
-    }
-    var tag = el.tagName.toLowerCase();
-    var parent = el.parentNode;
-    if (!parent) return tag;
-    // Build a class-based selector and test uniqueness within parent
-    var classes: string[] = [];
-    for (var i = 0; i < el.classList.length; i++) {
-      var c = el.classList[i];
-      // skip glide-internal classes
-      if (c.indexOf('__glide') === 0) continue;
-      classes.push('.' + CSS.escape(c));
-    }
-    var classSel = tag + classes.join('');
-    // Only use class selector if it matches exactly one sibling
-    try {
-      if (classes.length > 0 && parent.querySelectorAll(classSel).length === 1) {
-        return getCSSPath(parent) + ' > ' + classSel;
-      }
-    } catch(e) { /* malformed class, fall through */ }
-    // Fall back to nth-child index — always unique
-    var siblings = parent.children;
-    var idx = 1;
-    for (var j = 0; j < siblings.length; j++) {
-      if (siblings[j] === el) break;
-      if (siblings[j].tagName === el.tagName) idx++;
-    }
-    return getCSSPath(parent) + ' > ' + tag + ':nth-of-type(' + idx + ')';
-  }
-
-  // Returns the element's stable identifier: sourceAttr value if present,
-  // otherwise a synthetic __glide_cst_<cssPath> key.
-  function getElId(el: BridgeAny): string {
-    var src = el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__');
-    if (src) return src;
-    return '__glide_cst_' + getCSSPath(el);
-  }
-
-  // Resolves the deepest meaningful target element at (x, y).
-  // Priority: sourceAttr ancestor → direct elementFromPoint → walk up to first
-  // non-glide element with a non-zero bounding rect.
-  function collectStackedElements(x: number, y: number): BridgeAny[] {
-    var raw = typeof document.elementsFromPoint === 'function' ? document.elementsFromPoint(x, y) : [];
-    var stamped: BridgeAny[] = [];
-    var fallback: BridgeAny[] = [];
-    for (var i = 0; i < raw.length; i++) {
-      var node = raw[i];
-      if (!node || node.nodeType !== 1 || node === document.body || node === document.documentElement) continue;
-      if (node.id === '__glide_styles__' || (node.hasAttribute && node.hasAttribute('data-glide-bridge'))) continue;
-      if (isWorkspaceBlocked(node)) continue;
-      if (node.hasAttribute && node.hasAttribute('__GLIDE_SOURCE_ATTR__')) {
-        if (stamped.indexOf(node) < 0) stamped.push(node);
-      } else {
-        var r = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
-        if (r && r.width > 0 && r.height > 0 && fallback.indexOf(node) < 0) fallback.push(node);
-      }
-    }
-    return stamped.length ? stamped : fallback;
-  }
-
-  function resolveSelectBehind(x: number, y: number, currentSelected: BridgeAny): BridgeAny {
-    var stack = collectStackedElements(x, y);
-    if (!stack.length) return null;
-    if (!currentSelected) return stack[0];
-    var idx = stack.indexOf(currentSelected);
-    if (idx < 0) return stack[0];
-    return stack[(idx + 1) % stack.length];
-  }
-
-  function resolveElementAtPoint(x: number, y: number, preferSrc?: boolean): BridgeAny {
-    var stacked = collectStackedElements(x, y);
-    if (stacked.length) {
-      if (preferSrc !== false) {
-        for (var si = 0; si < stacked.length; si++) {
-          if (stacked[si].hasAttribute && stacked[si].hasAttribute('__GLIDE_SOURCE_ATTR__')) return stacked[si];
-        }
-      }
-      return stacked[0];
-    }
-    var direct: BridgeAny = document.elementFromPoint(x, y);
-    if (!direct || direct === document.body || direct === document.documentElement || isWorkspaceBlocked(direct)) return null;
-    // Prefer source-attributed ancestor if any
-    if (preferSrc !== false) {
-      var src = direct.closest && direct.closest('[__GLIDE_SOURCE_ATTR__]');
-      if (src && !isWorkspaceBlocked(src)) return src;
-    }
-    // Walk up until we find an element with a non-trivial bounding rect
-    var cur: BridgeAny = direct;
-    while (cur && cur !== document.body) {
-      if (cur.nodeType === 1 && !isWorkspaceBlocked(cur)) {
-        var r = cur.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) return cur;
-      }
-      cur = cur.parentNode;
-    }
-    return isWorkspaceBlocked(direct) ? null : direct;
-  }
-
-  function getElementTextContent(el: BridgeAny): string | undefined {
-    if (!el || el.nodeType !== 1) return undefined;
-    var tag = el.tagName.toLowerCase();
-    if (tag === 'input' || tag === 'textarea') return el.value;
-    if (tag === 'svg' || tag === 'img' || tag === 'canvas' || tag === 'video') return undefined;
-
-    // Direct text node children
-    var directText = '';
-    el.childNodes.forEach(function(n: BridgeAny) {
-      if (n.nodeType === 3) directText += n.textContent;
-    });
-    directText = directText.trim();
-
-    if (!el.children || el.children.length === 0) {
-      return (directText || el.textContent || '').trim();
-    }
-
-    if (directText.length > 0) {
-      return directText;
-    }
-
-    var inlineTags: Record<string, number> = { span:1, b:1, strong:1, em:1, i:1, code:1, a:1, small:1, sub:1, sup:1, mark:1, u:1, s:1, abbr:1, label:1 };
-    var isInlineOnly = true;
-    for (var i = 0; i < el.children.length; i++) {
-      if (!inlineTags[el.children[i].tagName.toLowerCase()]) {
-        isInlineOnly = false;
-        break;
-      }
-    }
-    if (isInlineOnly) {
-      return (el.innerText || el.textContent || '').trim();
-    }
-
-    return undefined;
-  }
-
   // Like sendMsg() but works for ANY element — with or without sourceAttr.
   function sendMsgForAny(type: string, el: BridgeAny, isShift?: boolean, refresh?: boolean) {
     if (type === 'glide:element-selected') rememberSlot(el);
-    var src = getElId(el);
+    var src = bridgeDom.getElId(el);
     var r = el.getBoundingClientRect();
     var cs = window.getComputedStyle(el);
     var computedStyles = {
@@ -446,112 +301,26 @@ export function glideBridge(
         isHover: type === 'glide:element-hovered',
         owners: type === 'glide:element-hovered' ? [] : glideOwners(el),
         computedStyles: computedStyles,
-        textContent: getElementTextContent(el)
+        textContent: bridgeDom.getElementTextContent(el)
       }, '*');
     }
     postResolveSource(type, el, src);
-  }
-
-  // ── DOM tree serializer ─────────────────────────────────────────────────
-  // Builds a lightweight node tree from live DOM for the Layers panel.
-  // Skips script/style/noscript/template and Glide-injected nodes.
-  var SKIP_TAGS: Record<string, number> = { SCRIPT:1, STYLE:1, NOSCRIPT:1, TEMPLATE:1, META:1, LINK:1, TITLE:1 };
-  var MAX_DEPTH = 12;
-  function serializeDOMNode(el: BridgeAny, depth: number): BridgeDomNode | null {
-    if (!el || el.nodeType !== 1) return null;
-    if (SKIP_TAGS[el.tagName]) return null;
-    if (el.hasAttribute('data-glide-bridge')) return null;
-    if (el.id === '__glide_styles__') return null;
-    var id = getElId(el);
-    var tag = el.tagName.toLowerCase();
-    var cls = (typeof el.className === 'string' ? el.className : (el.getAttribute('class') || '')).trim();
-    // Gather direct text content
-    var text = '';
-    el.childNodes.forEach(function(n: BridgeAny) { if (n.nodeType === 3) text += n.textContent; });
-    text = text.trim().replace(/\s+/g, ' ');
-    if (!text && (!el.children || el.children.length === 0)) {
-      text = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
-    }
-    if (text) text = text.slice(0, 60);
-
-    var alt = '';
-    var src = '';
-    var imageLabel = '';
-    if (tag === 'img') {
-      alt = el.getAttribute('alt') || '';
-      src = el.getAttribute('src') || '';
-      var imgName = '';
-      if (src) {
-        try {
-          var cleanSrc = src.split('?')[0].split('#')[0];
-          var lastSlash = Math.max(cleanSrc.lastIndexOf('/'), cleanSrc.lastIndexOf(String.fromCharCode(92)));
-          imgName = (lastSlash >= 0) ? cleanSrc.substring(lastSlash + 1) : cleanSrc;
-        } catch(e) {}
-      }
-      imageLabel = alt || imgName || 'Image';
-    }
-
-    var children: BridgeDomNode[] = [];
-    if (depth < MAX_DEPTH && el.children) {
-      for (var i = 0; i < el.children.length; i++) {
-        var child = serializeDOMNode(el.children[i], depth + 1);
-        if (child) children.push(child);
-      }
-    }
-    return {
-      id: id,
-      name: tag,
-      className: cls,
-      text: text || undefined,
-      alt: alt || undefined,
-      src: src || undefined,
-      imageLabel: imageLabel || undefined,
-      children: children
-    };
-  }
-
-  // ── SceneGraph serializer (includes live bounding rects) ─────────────────
-  function serializeSceneNode(el: BridgeAny, depth: number): BridgeSceneNode | null {
-    if (!el || el.nodeType !== 1) return null;
-    if (SKIP_TAGS[el.tagName]) return null;
-    if (el.hasAttribute('data-glide-bridge')) return null;
-    if (el.id === '__glide_styles__') return null;
-    var id = getElId(el);
-    var tag = el.tagName.toLowerCase();
-    var r = el.getBoundingClientRect();
-    var sceneRect = {
-      left: Math.round(r.left),
-      top: Math.round(r.top),
-      right: Math.round(r.right),
-      bottom: Math.round(r.bottom),
-      width: Math.round(r.width),
-      height: Math.round(r.height)
-    };
-    if (sceneRect.width === 0 && sceneRect.height === 0) return null;
-    var children: BridgeSceneNode[] = [];
-    if (depth < MAX_DEPTH && el.children) {
-      for (var i = 0; i < el.children.length; i++) {
-        var child = serializeSceneNode(el.children[i], depth + 1);
-        if (child) children.push(child);
-      }
-    }
-    return { id: id, tag: tag, rect: sceneRect, children: children };
   }
 
   // `rendered`: the page was just rendered from source (loaded, or elements or stamps changed), so its stamps are current.
   function sendDOMTree(rendered?: boolean) {
     var body = document.body;
     if (!body) return;
-    var tree: BridgeDomNode[] = [];
+    var tree: BridgeAny[] = [];
     for (var i = 0; i < body.children.length; i++) {
-      var node = serializeDOMNode(body.children[i], 0);
+      var node = bridgeDom.serializeDOMNode(body.children[i], 0);
       if (node) tree.push(node);
     }
     window.parent.postMessage({ type: 'glide:dom-tree', tree: tree, rendered: !!rendered }, '*');
     // Also send scene nodes (with rects) for the SceneGraph hit-test
-    var sceneNodes: BridgeSceneNode[] = [];
+    var sceneNodes: BridgeAny[] = [];
     for (var j = 0; j < body.children.length; j++) {
-      var sn = serializeSceneNode(body.children[j], 0);
+      var sn = bridgeDom.serializeSceneNode(body.children[j], 0);
       if (sn) sceneNodes.push(sn);
     }
     window.parent.postMessage({ type: 'glide:scene-nodes', nodes: sceneNodes }, '*');
@@ -562,7 +331,7 @@ export function glideBridge(
     // Try sourceAttr element first; fall back to any visible element in body
     var el = document.querySelector('[__GLIDE_SOURCE_ATTR__]') || (document.body && (document.body.firstElementChild || (document.body.children && document.body.children[0])));
     if (el) {
-      var src = (el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__')) || getElId(el);
+      var src = (el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__')) || bridgeDom.getElId(el);
       window.parent.postMessage({ type: 'glide:ready', source: src, href: (window.location && window.location.href) || '' }, '*');
       sendDOMTree(true);
       applyEmptyFrameGuides();
@@ -756,8 +525,7 @@ export function glideBridge(
   var componentRoots = new Set<string>();
 
   // ── Snap state ─────────────────────────────────────────────────────────
-  // OUR threshold — not Figma's. Figma does not publish its capture radius.
-  var OUR_SNAP_THRESHOLD_PX = snapThresholdPx;
+  var bridgeSnap = createBridgeSnap(snapThresholdPx, maxGapDetection, maxDistanceIndicator);
   var snapObjectEnabled = true;   // toggled by editor (postMessage)
   var snapPixelEnabled  = true;   // toggled by editor (postMessage)
   var gridVisible       = false;  // toggled by editor (postMessage)
@@ -765,387 +533,6 @@ export function glideBridge(
   var dragStartRect: BridgeRect | null = null; // live rect captured fresh on drag start
   var siblingRects: BridgeRect[] = [];         // fresh rects of siblings, captured on drag start
   var userGuides: BridgeUserGuide[] = [];      // synchronized user-created ruler guides
-
-  // Compute six snap candidates (left/right/hCenter, top/bottom/vCenter) from a rect.
-  function xCandidates(r: BridgeRect): BridgeSnapCand[] {
-    return [
-      { pos: r.left,                isCenter: false, rect: r },
-      { pos: r.right,               isCenter: false, rect: r },
-      { pos: r.left + r.width / 2,  isCenter: true,  rect: r },
-    ];
-  }
-  function yCandidates(r: BridgeRect): BridgeSnapCand[] {
-    return [
-      { pos: r.top,                  isCenter: false, rect: r },
-      { pos: r.bottom,               isCenter: false, rect: r },
-      { pos: r.top + r.height / 2,   isCenter: true,  rect: r },
-    ];
-  }
-  // Drag element's own snap anchors at the current offset.
-  function dragXAnchors(r: BridgeRect, dx: number): BridgeSnapAnchor[] {
-    return [
-      { anchor: r.left  + dx,            isCenter: false },
-      { anchor: r.right + dx,            isCenter: false },
-      { anchor: r.left  + dx + r.width / 2, isCenter: true },
-    ];
-  }
-  function dragYAnchors(r: BridgeRect, dy: number): BridgeSnapAnchor[] {
-    return [
-      { anchor: r.top    + dy,             isCenter: false },
-      { anchor: r.bottom + dy,             isCenter: false },
-      { anchor: r.top    + dy + r.height / 2, isCenter: true },
-    ];
-  }
-
-  // Resolve snap on one axis. Returns { snappedOffset, guidePosition, rect }.
-  // No snap fires if no candidate is within threshold (constraint #6).
-  function resolveSnapAxis(rawOffset: number, dragAnchors: BridgeSnapAnchor[], sibCands: BridgeSnapCand[], threshold: number) {
-    var bestDelta = Infinity;
-    var bestGuide: number | null = null;
-    var bestIsCenter = true;
-    var bestAnchorOffset = 0;
-    var bestRect: BridgeRect | null = null;
-    for (var i = 0; i < dragAnchors.length; i++) {
-      var da = dragAnchors[i];
-      for (var j = 0; j < sibCands.length; j++) {
-        var cp = sibCands[j];
-        var delta = Math.abs(da.anchor - cp.pos);
-        if (delta > threshold) continue;
-        var currentIsCenter = cp.isCenter; // tie-break by candidate type
-        var currentIsEdge   = !currentIsCenter;
-        var isBetter = false;
-        if (delta < bestDelta) {
-          isBetter = true;
-        } else if (delta === bestDelta) {
-          isBetter = currentIsEdge && bestIsCenter; // edge upgrades center only
-        }
-        if (isBetter) {
-          bestDelta        = delta;
-          bestGuide        = cp.pos;
-          bestIsCenter     = currentIsCenter;
-          bestAnchorOffset = cp.pos - da.anchor;
-          bestRect         = cp.rect;
-        }
-      }
-    }
-    return { snappedOffset: bestGuide === null ? rawOffset : rawOffset + bestAnchorOffset, guidePosition: bestGuide, rect: bestRect };
-  }
-
-  function findHorizontalGaps(siblings: BridgeRect[]): BridgeGap[] {
-    var gaps: BridgeGap[] = [];
-    var sorted = siblings.slice().sort(function(a, b) { return a.left - b.left; });
-    for (var i = 0; i < sorted.length - 1; i++) {
-      var a = sorted[i];
-      var b = sorted[i+1];
-      var overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-      if (overlap > 0) {
-        var gap = b.left - a.right;
-        if (gap > 0 && gap < gapDetectionLimit) {
-          gaps.push({ type: 'h', a: a, b: b, size: gap });
-        }
-      }
-    }
-    return gaps;
-  }
-
-  function findVerticalGaps(siblings: BridgeRect[]): BridgeGap[] {
-    var gaps: BridgeGap[] = [];
-    var sorted = siblings.slice().sort(function(a, b) { return a.top - b.top; });
-    for (var i = 0; i < sorted.length - 1; i++) {
-      var a = sorted[i];
-      var b = sorted[i+1];
-      var overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-      if (overlap > 0) {
-        var gap = b.top - a.bottom;
-        if (gap > 0 && gap < gapDetectionLimit) {
-          gaps.push({ type: 'v', a: a, b: b, size: gap });
-        }
-      }
-    }
-    return gaps;
-  }
-
-  // Full object-snap: resolve X and Y independently, return guides.
-  function resolveObjectSnap(dragRect: BridgeRect, dx: number, dy: number, siblings: BridgeRect[]) {
-    if (!snapObjectEnabled || snapDisabledForDrag) {
-      return { dx: dx, dy: dy, guides: [] as BridgeAny[] };
-    }
-    var xCands: BridgeSnapCand[] = [];
-    var yCands: BridgeSnapCand[] = [];
-    for (var i = 0; i < siblings.length; i++) {
-      var s = siblings[i];
-      xCands = xCands.concat(xCandidates(s));
-      yCands = yCands.concat(yCandidates(s));
-    }
-    for (var i = 0; i < userGuides.length; i++) {
-      var ug = userGuides[i];
-      if (ug.axis === 'x') {
-        xCands.push({ pos: ug.position, isCenter: false, rect: null });
-      } else {
-        yCands.push({ pos: ug.position, isCenter: false, rect: null });
-      }
-    }
-    var xr = resolveSnapAxis(dx, dragXAnchors(dragRect, dx), xCands, OUR_SNAP_THRESHOLD_PX);
-    var yr = resolveSnapAxis(dy, dragYAnchors(dragRect, dy), yCands, OUR_SNAP_THRESHOLD_PX);
-
-    var guides: BridgeAny[] = [];
-    var snappedDx = xr.snappedOffset;
-    var snappedDy = yr.snappedOffset;
-
-    // Horizontal Gap Snapping
-    var hGaps = findHorizontalGaps(siblings);
-    var bestHGapDelta = OUR_SNAP_THRESHOLD_PX;
-    var snappedHGapDx: number | null = null;
-    var hGapGuide: BridgeGapGuide | null = null;
-
-    for (var i = 0; i < hGaps.length; i++) {
-      var hGap = hGaps[i];
-      if (dragRect.left + dx > hGap.b.right - 20) {
-        var targetLeft = hGap.b.right + hGap.size;
-        var delta = Math.abs((dragRect.left + dx) - targetLeft);
-        if (delta < bestHGapDelta) {
-          bestHGapDelta = delta;
-          snappedHGapDx = targetLeft - dragRect.left;
-          hGapGuide = {
-            type: 'gap-distribution',
-            axis: 'x',
-            gapSize: hGap.size,
-            rects: [hGap.a, hGap.b, { left: targetLeft, right: targetLeft + dragRect.width, top: dragRect.top + dy, bottom: dragRect.bottom + dy, width: dragRect.width, height: dragRect.height }]
-          };
-        }
-      }
-      if (hGap.a.left > dragRect.right + dx - 20) {
-        var targetRight = hGap.a.left - hGap.size;
-        var delta = Math.abs((dragRect.right + dx) - targetRight);
-        if (delta < bestHGapDelta) {
-          bestHGapDelta = delta;
-          snappedHGapDx = targetRight - dragRect.right;
-          hGapGuide = {
-            type: 'gap-distribution',
-            axis: 'x',
-            gapSize: hGap.size,
-            rects: [{ left: targetRight - dragRect.width, right: targetRight, top: dragRect.top + dy, bottom: dragRect.bottom + dy, width: dragRect.width, height: dragRect.height }, hGap.a, hGap.b]
-          };
-        }
-      }
-    }
-
-    // Vertical Gap Snapping
-    var vGaps = findVerticalGaps(siblings);
-    var bestVGapDelta = OUR_SNAP_THRESHOLD_PX;
-    var snappedVGapDy: number | null = null;
-    var vGapGuide: BridgeGapGuide | null = null;
-
-    for (var i = 0; i < vGaps.length; i++) {
-      var vGap = vGaps[i];
-      if (dragRect.top + dy > vGap.b.bottom - 20) {
-        var targetTop = vGap.b.bottom + vGap.size;
-        var delta = Math.abs((dragRect.top + dy) - targetTop);
-        if (delta < bestVGapDelta) {
-          bestVGapDelta = delta;
-          snappedVGapDy = targetTop - dragRect.top;
-          vGapGuide = {
-            type: 'gap-distribution',
-            axis: 'y',
-            gapSize: vGap.size,
-            rects: [vGap.a, vGap.b, { left: dragRect.left + dx, right: dragRect.right + dx, top: targetTop, bottom: targetTop + dragRect.height, width: dragRect.width, height: dragRect.height }]
-          };
-        }
-      }
-      if (vGap.a.top > dragRect.bottom + dy - 20) {
-        var targetBottom = vGap.a.top - vGap.size;
-        var delta = Math.abs((dragRect.bottom + dy) - targetBottom);
-        if (delta < bestVGapDelta) {
-          bestVGapDelta = delta;
-          snappedVGapDy = targetBottom - dragRect.bottom;
-          vGapGuide = {
-            type: 'gap-distribution',
-            axis: 'y',
-            gapSize: vGap.size,
-            rects: [{ left: dragRect.left + dx, right: dragRect.right + dx, top: targetBottom - dragRect.height, bottom: targetBottom, width: dragRect.width, height: dragRect.height }, vGap.a, vGap.b]
-          };
-        }
-      }
-    }
-
-    if (xr.guidePosition !== null) {
-      if (xr.rect) {
-        for (var i = 0; i < siblings.length; i++) {
-          var s = siblings[i];
-          var cands = xCandidates(s);
-          for (var j = 0; j < cands.length; j++) {
-            if (Math.abs(cands[j].pos - xr.guidePosition) < 0.1) {
-              var y1 = Math.min(dragRect.top + snappedDy, s.top);
-              var y2 = Math.max(dragRect.bottom + snappedDy, s.bottom);
-              guides.push({
-                type: 'snap-line',
-                x1: xr.guidePosition,
-                y1: y1,
-                x2: xr.guidePosition,
-                y2: y2
-              });
-            }
-          }
-        }
-      } else {
-        guides.push({
-          type: 'snap-line',
-          axis: 'x',
-          position: xr.guidePosition
-        });
-      }
-    } else if (snappedHGapDx !== null && hGapGuide) {
-      snappedDx = snappedHGapDx;
-      var hr0 = hGapGuide.rects[0];
-      var hr1 = hGapGuide.rects[1];
-      var hr2 = hGapGuide.rects[2];
-      var midY01 = (Math.max(hr0.top, hr1.top) + Math.min(hr0.bottom, hr1.bottom))/2;
-      var midY12 = (Math.max(hr1.top, hr2.top) + Math.min(hr1.bottom, hr2.bottom))/2;
-
-      guides.push({
-        type: 'distance-indicator',
-        x1: hr0.right,
-        y1: midY01,
-        x2: hr1.left,
-        y2: midY01,
-        text: Math.round(hGapGuide.gapSize) + 'px'
-      });
-      guides.push({
-        type: 'distance-indicator',
-        x1: hr1.right,
-        y1: midY12,
-        x2: hr2.left + snappedDx,
-        y2: midY12,
-        text: Math.round(hGapGuide.gapSize) + 'px'
-      });
-    }
-
-    if (yr.guidePosition !== null) {
-      if (yr.rect) {
-        for (var i = 0; i < siblings.length; i++) {
-          var s = siblings[i];
-          var cands = yCandidates(s);
-          for (var j = 0; j < cands.length; j++) {
-            if (Math.abs(cands[j].pos - yr.guidePosition) < 0.1) {
-              var x1 = Math.min(dragRect.left + snappedDx, s.left);
-              var x2 = Math.max(dragRect.right + snappedDx, s.right);
-              guides.push({
-                type: 'snap-line',
-                x1: x1,
-                y1: yr.guidePosition,
-                x2: x2,
-                y2: yr.guidePosition
-              });
-            }
-          }
-        }
-      } else {
-        guides.push({
-          type: 'snap-line',
-          axis: 'y',
-          position: yr.guidePosition
-        });
-      }
-    } else if (snappedVGapDy !== null && vGapGuide) {
-      snappedDy = snappedVGapDy;
-      var vr0 = vGapGuide.rects[0];
-      var vr1 = vGapGuide.rects[1];
-      var vr2 = vGapGuide.rects[2];
-      var midX01 = (Math.max(vr0.left, vr1.left) + Math.min(vr0.right, vr1.right))/2;
-      var midX12 = (Math.max(vr1.left, vr2.left) + Math.min(vr1.right, vr2.right))/2;
-
-      guides.push({
-        type: 'distance-indicator',
-        x1: midX01,
-        y1: vr0.bottom,
-        x2: midX01,
-        y2: vr1.top,
-        text: Math.round(vGapGuide.gapSize) + 'px'
-      });
-      guides.push({
-        type: 'distance-indicator',
-        x1: midX12,
-        y1: vr1.bottom,
-        x2: midX12,
-        y2: vr2.top + snappedDy,
-        text: Math.round(vGapGuide.gapSize) + 'px'
-      });
-    }
-
-    // Adjacent distance indicators (only if not snapped to gaps)
-    if (snappedHGapDx === null && snappedVGapDy === null) {
-      for (var i = 0; i < siblings.length; i++) {
-        var s = siblings[i];
-        // Check horizontal alignment
-        var dTop = Math.abs((dragRect.top + snappedDy) - s.top);
-        var dBottom = Math.abs((dragRect.bottom + snappedDy) - s.bottom);
-        if (dTop < 2 || dBottom < 2) {
-          if (dragRect.left + snappedDx > s.right) {
-            var distLeft = (dragRect.left + snappedDx) - s.right;
-            if (distLeft > 0 && distLeft < distanceIndicatorLimit) {
-              var midY = (dragRect.top + dragRect.bottom)/2 + snappedDy;
-              guides.push({
-                type: 'distance-indicator',
-                x1: s.right,
-                y1: midY,
-                x2: dragRect.left + snappedDx,
-                y2: midY,
-                text: Math.round(distLeft) + 'px'
-              });
-            }
-          } else if (s.left > dragRect.right + snappedDx) {
-            var distRight = s.left - (dragRect.right + snappedDx);
-            if (distRight > 0 && distRight < distanceIndicatorLimit) {
-              var midY = (dragRect.top + dragRect.bottom)/2 + snappedDy;
-              guides.push({
-                type: 'distance-indicator',
-                x1: dragRect.right + snappedDx,
-                y1: midY,
-                x2: s.left,
-                y2: midY,
-                text: Math.round(distRight) + 'px'
-              });
-            }
-          }
-        }
-
-        // Check vertical alignment
-        var dLeft = Math.abs((dragRect.left + snappedDx) - s.left);
-        var dRight = Math.abs((dragRect.right + snappedDx) - s.right);
-        if (dLeft < 2 || dRight < 2) {
-          if (dragRect.top + snappedDy > s.bottom) {
-            var distTop = (dragRect.top + snappedDy) - s.bottom;
-            if (distTop > 0 && distTop < distanceIndicatorLimit) {
-              var midX = (dragRect.left + dragRect.right)/2 + snappedDx;
-              guides.push({
-                type: 'distance-indicator',
-                x1: midX,
-                y1: s.bottom,
-                x2: midX,
-                y2: dragRect.top + snappedDy,
-                text: Math.round(distTop) + 'px'
-              });
-            }
-          } else if (s.top > dragRect.bottom + snappedDy) {
-            var distBottom = s.top - (dragRect.bottom + snappedDy);
-            if (distBottom > 0 && distBottom < distanceIndicatorLimit) {
-              var midX = (dragRect.left + dragRect.right)/2 + snappedDx;
-              guides.push({
-                type: 'distance-indicator',
-                x1: midX,
-                y1: dragRect.bottom + snappedDy,
-                x2: midX,
-                y2: s.top,
-                text: Math.round(distBottom) + 'px'
-              });
-            }
-          }
-        }
-      }
-    }
-
-    return { dx: snappedDx, dy: snappedDy, guides: guides };
-  }
 
   // Collect fresh sibling rects from the same parent. Called on drag start.
   function collectSiblingRects(el: BridgeAny): BridgeRect[] {
@@ -1200,7 +587,9 @@ export function glideBridge(
     if (!isDragging || !dragEl || !dragStartRect) { rafId = null; return; }
     // Compute snap every frame using FRESH rect from dragStartRect (captured on pointerdown).
     // siblingRects are also captured fresh on pointerdown — do not reuse across drags.
-    var snap = resolveObjectSnap(dragStartRect, currentDx, currentDy, siblingRects);
+    var snap = snapObjectEnabled && !snapDisabledForDrag
+      ? bridgeSnap.resolveObjectSnap(dragStartRect, currentDx, currentDy, siblingRects, userGuides)
+      : { dx: currentDx, dy: currentDy, guides: [] };
     var gridSnapped = snapGridOrPixel(snap.dx, snap.dy);
     var snappedDx = gridSnapped.dx;
     var snappedDy = gridSnapped.dy;
@@ -1225,12 +614,12 @@ export function glideBridge(
     var el: BridgeAny = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
     if (el && isWorkspaceBlocked(el)) el = null;
     if (isCmdClick && !isShift) {
-      var behind = resolveSelectBehind(e.clientX, e.clientY, selected);
+      var behind = bridgeDom.resolveSelectBehind(e.clientX, e.clientY, selected);
       if (behind) el = behind;
     }
     if (!el) {
       // No stamp (or hit a workspace-locked/hidden element) → resolve via elementsFromPoint/elementFromPoint
-      el = resolveElementAtPoint(e.clientX, e.clientY, true);
+      el = bridgeDom.resolveElementAtPoint(e.clientX, e.clientY, true);
       if (el && (el === document.body || el === document.documentElement)) el = null;
     }
 
@@ -1403,7 +792,7 @@ export function glideBridge(
       var el: BridgeAny = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
       if (el && isWorkspaceBlocked(el)) el = null;
       if (!el) {
-        el = resolveElementAtPoint(e.clientX, e.clientY, true);
+        el = bridgeDom.resolveElementAtPoint(e.clientX, e.clientY, true);
         if (el && (el === document.body || el === document.documentElement)) el = null;
       }
       if (el) {
@@ -1429,7 +818,9 @@ export function glideBridge(
     try { dragEl.releasePointerCapture(pointerId); } catch(err) {}
 
     // Apply snap to get the final snapped deltas.
-    var snapResult = dragStartRect ? resolveObjectSnap(dragStartRect, currentDx, currentDy, siblingRects) : { dx: currentDx, dy: currentDy, guides: [] };
+    var snapResult = dragStartRect && snapObjectEnabled && !snapDisabledForDrag
+      ? bridgeSnap.resolveObjectSnap(dragStartRect, currentDx, currentDy, siblingRects, userGuides)
+      : { dx: currentDx, dy: currentDy, guides: [] };
     // Pixel-grid snap: separate final pass after object-snap (spec constraint #5).
     var gridSnapped = snapGridOrPixel(snapResult.dx, snapResult.dy);
     var finalDx = gridSnapped.dx;
@@ -1544,7 +935,7 @@ export function glideBridge(
     if (srcEl && isWorkspaceBlocked(srcEl)) srcEl = null;
     if (!srcEl) {
       // CST fallback
-      srcEl = resolveElementAtPoint(e.clientX, e.clientY, true);
+      srcEl = bridgeDom.resolveElementAtPoint(e.clientX, e.clientY, true);
       if (srcEl && (srcEl === document.body || srcEl === document.documentElement)) srcEl = null;
     }
     if (srcEl) {
@@ -1562,7 +953,7 @@ export function glideBridge(
       }
       window.parent.postMessage({
         type: 'glide:contextmenu',
-        source: getElId(srcEl),
+        source: bridgeDom.getElId(srcEl),
         clientX: e.clientX,
         clientY: e.clientY,
         layerStack: layerStack
@@ -1576,7 +967,7 @@ export function glideBridge(
     if (target && target.nodeType === 3) target = target.parentNode;
     var el: BridgeAny = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
     if (el && isWorkspaceBlocked(el)) el = null;
-    if (!el) el = resolveElementAtPoint(e.clientX, e.clientY, true);
+    if (!el) el = bridgeDom.resolveElementAtPoint(e.clientX, e.clientY, true);
     if (el) {
       e.preventDefault();
       e.stopPropagation();
@@ -1598,7 +989,7 @@ export function glideBridge(
     if (target && target.nodeType === 3) target = target.parentNode;
     var el: BridgeAny = target && target.closest && target.closest('[__GLIDE_SOURCE_ATTR__]');
     if (el && isWorkspaceBlocked(el)) el = null;
-    if (!el) el = resolveElementAtPoint(e.clientX, e.clientY, true);
+    if (!el) el = bridgeDom.resolveElementAtPoint(e.clientX, e.clientY, true);
     if (el) {
       e.preventDefault();
       e.stopPropagation();
@@ -1610,7 +1001,7 @@ export function glideBridge(
       el.setAttribute('__GLIDE_SELECTED_ATTR__', '');
       sendMsg('glide:element-selected', el, false);
 
-      var textVal = getElementTextContent(el);
+      var textVal = bridgeDom.getElementTextContent(el);
       // Rich text/container edits need a source-aware operation; contentEditable
       // would flatten their nested markup before a source write can validate it.
       if (typeof textVal === 'string' && (!el.children || el.children.length === 0)) {
@@ -1649,7 +1040,7 @@ export function glideBridge(
           win.__glide_inline_editing__ = null;
 
           var newText = el.textContent ? el.textContent.trim() : '';
-          var src = (el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__')) || el.getAttribute('data-gl-source') || getElId(el);
+          var src = (el.getAttribute && el.getAttribute('__GLIDE_SOURCE_ATTR__')) || el.getAttribute('data-gl-source') || bridgeDom.getElId(el);
           if (newText !== (originalText ? originalText.trim() : '')) {
             // The edit is trimmed, but an edge space that separates the text from adjacent page text is a word break.
             var value = newText, before = el.previousSibling, after = el.nextSibling;
@@ -1751,64 +1142,6 @@ export function glideBridge(
     return null;
   }
 
-  // Instant-mode previews live in a stylesheet, not in the element's style attribute: the page owns that
-  // attribute, and once a save re-renders it, restoring an old inline value would overwrite the saved one.
-  var optimisticStyles = new Map<BridgeAny, { id: string; styles: Record<string, string>; seq: number }>();
-  var optimisticTexts = new Map<BridgeAny, { nodes: BridgeAny[]; node?: BridgeAny; value?: string; seq?: number }>();
-  var optimisticSeq = 0;
-  var optimisticSettle: { upTo: number; saved: boolean; timer: BridgeAny } | null = null;
-  function renderOptimisticStyles() {
-    var node: BridgeAny = document.getElementById('__glide_optimistic__');
-    if (!node) {
-      if (!optimisticStyles.size) return;
-      node = document.createElement('style');
-      node.id = '__glide_optimistic__';
-      (document.head || document.documentElement).appendChild(node);
-    }
-    var sheet = node.sheet;
-    if (!sheet) return;
-    while (sheet.cssRules.length) sheet.deleteRule(0);
-    optimisticStyles.forEach(function(entry) {
-      var rule = sheet.cssRules[sheet.insertRule('[data-glide-optimistic="' + entry.id + '"]{}', sheet.cssRules.length)];
-      for (var prop in entry.styles) {
-        var name = prop.indexOf('-') === -1 ? prop.replace(/[A-Z]/g, function(c) { return '-' + c.toLowerCase(); }) : prop;
-        rule.style.setProperty(name, entry.styles[prop], 'important');
-      }
-    });
-  }
-  /** The element still shows only the preview: the page has neither replaced its node nor written new text into it. */
-  function showsPreview(el: BridgeAny, entry: { node?: BridgeAny; value?: string }) {
-    var node = entry.node;
-    return node ? el.childNodes.length === 1 && el.firstChild === node && node.nodeValue === entry.value : el.childNodes.length === 0;
-  }
-  /** Drops the previews made up to `upTo`; a newer preview waits for its own save. */
-  function clearOptimistic(upTo: number, saved: boolean) {
-    optimisticStyles.forEach(function(entry, el) {
-      if (entry.seq > upTo) return;
-      optimisticStyles.delete(el);
-      el.removeAttribute('data-glide-optimistic');
-    });
-    optimisticTexts.forEach(function(entry, el) {
-      if ((entry.seq ?? 0) > upTo) return;
-      optimisticTexts.delete(el);
-      // Put the page's own text nodes back unless it already replaced or rewrote the preview. After a save, only several
-      // nodes need it: a framework keeps writing to those even while detached, but writes a lone text into
-      // whatever single text node is there, which already holds the saved text.
-      if (showsPreview(el, entry) && (!saved || entry.nodes.length > 1)) {
-        el.textContent = '';
-        entry.nodes.forEach(function(n) { el.appendChild(n); });
-      }
-    });
-    renderOptimisticStyles();
-  }
-  function settleOptimistic() {
-    if (!optimisticSettle) return;
-    nativeClearTimeout(optimisticSettle.timer);
-    var settled = optimisticSettle;
-    optimisticSettle = null;
-    clearOptimistic(settled.upTo, settled.saved);
-  }
-
   window.addEventListener('message', function(e: BridgeAny) {
     // The editor may have another origin than this page. The referrer names it only until
     // the page navigates; ancestorOrigins names the embedding page for the whole session.
@@ -1900,49 +1233,29 @@ export function glideBridge(
     if (e.data.type === 'glide:optimistic-text' || e.data.type === 'glide:preview-text') {
       var el: BridgeAny = resolveElementById(e.data.source || e.data.sourceId || e.data.id);
       if (el) {
-        if (e.data.type === 'glide:preview-text' && !('__glide_original_text__' in el)) {
-          el.__glide_original_text__ = (el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea')
-            ? el.value : el.textContent;
-        }
-        if (el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea') {
-          el.value = e.data.value;
-        } else if (!el.children || el.children.length === 0) {
-          var textEntry: { nodes: BridgeAny[]; node?: BridgeAny; value?: string; seq?: number } | null = null;
-          if (e.data.type === 'glide:optimistic-text') {
-            textEntry = optimisticTexts.get(el) || null;
-            if (!textEntry || !showsPreview(el, textEntry)) textEntry = { nodes: Array.prototype.slice.call(el.childNodes) };
+        if (e.data.type === 'glide:preview-text') {
+          if (!('__glide_original_text__' in el)) {
+            el.__glide_original_text__ = (el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea')
+              ? el.value : el.textContent;
           }
-          el.textContent = e.data.value;
-          if (textEntry) {
-            textEntry.node = el.firstChild;
-            textEntry.value = el.firstChild ? el.firstChild.nodeValue : '';
-            textEntry.seq = ++optimisticSeq;
-            optimisticTexts.set(el, textEntry);
+          if (el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea') {
+            el.value = e.data.value;
+          } else if (!el.children || el.children.length === 0) {
+            el.textContent = e.data.value;
           }
+        } else {
+          bridgePreview.applyText(el, e.data.value);
         }
       }
     }
     if (e.data.type === 'glide:optimistic-style') {
       var el: BridgeAny = resolveElementById(e.data.id || e.data.sourceId || e.data.source);
-      if (el) {
-        var entry = optimisticStyles.get(el) || { id: String(++optimisticSeq), styles: {}, seq: 0 };
-        var styles = e.data.styles || {};
-        for (var prop in styles) {
-          if (styles.hasOwnProperty(prop)) entry.styles[prop] = styles[prop];
-        }
-        entry.seq = ++optimisticSeq;
-        optimisticStyles.set(el, entry);
-        el.setAttribute('data-glide-optimistic', entry.id);
-        renderOptimisticStyles();
-      }
+      if (el) bridgePreview.applyStyle(el, e.data.styles);
     }
     // A failed save drops its previews now. A saved one waits for the page to re-render from source, which
     // can not be told apart from other page updates: the next one, or a second, whichever comes first.
     if (e.data.type === 'glide:clear-optimistic') {
-      if (optimisticSettle) nativeClearTimeout(optimisticSettle.timer);
-      optimisticSettle = { upTo: optimisticSeq, saved: !!e.data.settle, timer: null };
-      if (e.data.settle) optimisticSettle.timer = nativeSetTimeout(settleOptimistic, 1000);
-      else settleOptimistic();
+      bridgePreview.scheduleClear(!!e.data.settle);
     }
     if (e.data.type === 'glide:preview-style') {
       var pid = e.data.sourceId || e.data.source || e.data.id;
@@ -2248,7 +1561,7 @@ export function glideBridge(
         if (record.type !== 'attributes' || record.attributeName === '__GLIDE_SOURCE_ATTR__' || record.attributeName === 'class' || record.attributeName === 'data-gl-name') treeDirty = true;
         if (rendersSource(record)) stampsDirty = true;
       });
-      if (relevant && optimisticSettle) settleOptimistic();
+      if (relevant) bridgePreview.settleIfPending();
       if (relevant) staticFreeze.noteMutation(contentChanged);
       if (!relevant || mutationFrame !== null) return;
       mutationFrame = nativeRaf(function() {

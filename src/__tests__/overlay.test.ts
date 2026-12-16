@@ -164,30 +164,30 @@ test('surfaces all 8 Figma frame resolution categories directly in topbar viewpo
   expect(html).toContain('id="viewport-preset-list"');
 
   for (const category of [
-    "category: 'Phone'",
-    "category: 'Tablet'",
-    "category: 'Desktop'",
-    "category: 'Presentation'",
-    "category: 'Watch'",
-    "category: 'Paper'",
-    "category: 'Social Media'",
-    "category: 'Figma Community'",
+    'Phone',
+    'Tablet',
+    'Desktop',
+    'Presentation',
+    'Watch',
+    'Paper',
+    'Social Media',
+    'Figma Community',
   ]) {
-    expect(html).toContain(category);
+    expect(html).toMatch(new RegExp(`category:\\s*['"]${category.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`));
   }
 
-  for (const presetFragment of [
-    "name: 'iPhone 16 Pro', width: 402, height: 874",
-    "name: 'iPad Pro 12.9\"', width: 1024, height: 1366",
-    "name: 'MacBook Pro 14\"', width: 1512, height: 982",
-    "name: 'Slide 16:9', width: 1920, height: 1080",
-    "name: 'Apple Watch Ultra 2', width: 205, height: 251",
-    "name: 'A4', width: 595, height: 842",
-    "name: 'Instagram Story', width: 1080, height: 1920",
-    "name: 'Plugin File Cover', width: 1920, height: 960",
-    "name: '4K UHD', width: 3840, height: 2160",
-  ]) {
-    expect(html).toContain(presetFragment);
+  for (const [namePattern, width, height] of [
+    ['iPhone 16 Pro', 402, 874],
+    ['iPad Pro 12\\.9\\\\?"', 1024, 1366],
+    ['MacBook Pro 14\\\\?"', 1512, 982],
+    ['Slide 16:9', 1920, 1080],
+    ['Apple Watch Ultra 2', 205, 251],
+    ['A4', 595, 842],
+    ['Instagram Story', 1080, 1920],
+    ['Plugin File Cover', 1920, 960],
+    ['4K UHD', 3840, 2160],
+  ] as const) {
+    expect(html).toMatch(new RegExp(`name:\\s*['"]${namePattern}['"],\\s*width:\\s*${width},\\s*height:\\s*${height}`));
   }
 });
 
