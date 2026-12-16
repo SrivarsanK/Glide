@@ -426,6 +426,11 @@ describe('AST Write-back Engine', () => {
     const v4 = { ...defaultTailwindTheme(), version: 4 as const };
     expect(updateClassString('font-[var(--w),Inter] font-(--w)', 'fontFamily', 'Oswald', undefined, undefined, v4))
       .toBe('font-[var(--w),Inter] font-(--w) font-[family-name:Oswald]');
+    const v3 = { ...defaultTailwindTheme(), version: 3 as const };
+    expect(updateClassString('!font-[var(--w),Inter] font-[var(--w)]', 'fontFamily', 'Oswald', undefined, undefined, v3))
+      .toBe('font-[var(--w)] font-[family-name:Oswald]');
+    expect(() => updateClassString('font-sans', 'fontFamily', '+=2', undefined, undefined, v4))
+      .toThrow(/Relative fontFamily edits are not supported/);
   });
 
   test('fontFamily keeps literal generic spellings separate from CSS generics', () => {

@@ -335,9 +335,10 @@ export function isFontFamilyValue(suffix: string, theme: TailwindTheme): boolean
   }
   const body = suffix.slice(1, -1);
   if (/^(?:family-name|generic-name):\S/.test(body)) return true;
-  if (/^[a-z-]+:/i.test(body) || /^(?:var\(|--)/.test(body) || !Number.isNaN(Number(body))) return false;
+  if (/^[a-z-]+:/i.test(body) || /^--/.test(body) || !Number.isNaN(Number(body))) return false;
   const parts = fontStackParts(body.replace(/(?<!\\)_/g, ' ').replace(/\\_/g, '_'));
   if (!parts) return false;
+  if (/^var\(/i.test(body) && (theme.version !== 3 || parts.length === 1)) return false;
   return parts.every(p => QUOTED_FONT_NAME.test(p) || isFontVariable(p) || GENERIC_FONT_FAMILIES.has(p)
     || (FONT_IDENTIFIER.test(p) && Number.isNaN(Number(p)) && (theme.version === 4 || !/\s/.test(p))));
 }
