@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   fetchGuildMemberCount,
   fetchRepoStats,
@@ -11,11 +11,33 @@ import {
   syncChannelNames,
 } from '../../scripts/update-discord-stats.mjs';
 
-function makeResponse(body: unknown, status = 200): Response {
+function makeResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
   });
+}
+
+async function withExtraContributors(run: (filename: string) => Promise<void>) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-discord-test-'));
+  const filename = path.join(dir, 'contributors.json');
+  try {
+    fs.writeFileSync(filename, '[]', 'utf8');
+    await run(filename);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function mockedGithubStats(url: string): Response {
+  const pathname = new URL(url).pathname;
+  if (pathname === '/repos/test-owner/test-repo') return makeResponse({ stargazers_count: 21 });
+  if (pathname === '/search/issues') return makeResponse({ total_count: 3 });
+  if (pathname === '/repos/test-owner/test-repo/contributors') {
+    return makeResponse([{ login: 'contributor', type: 'User' }]);
+  }
+  if (pathname === '/repos/test-owner/test-repo/commits') return makeResponse([]);
+  throw new Error(`Unexpected GitHub URL: ${url}`);
 }
 
 describe('update-discord-stats', () => {
@@ -386,5 +408,183 @@ describe('update-discord-stats', () => {
     }
     expect(errMessage).toContain('HTTP 429');
     expect(errMessage).not.toContain('super-secret-bot-token');
+  });
+
+  it.each([false, true])('dry-run only reads GitHub stats with Discord configured: %s', async configured => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      expect(new URL(String(url)).hostname).toBe('api.github.com');
+      expect(init?.method ?? 'GET').toBe('GET');
+      return mockedGithubStats(String(url));
+    });
+
+    try {
+      await withExtraContributors(async extraPath => {
+        await expect(main({
+          argv: ['--dry-run'],
+          env: {
+            GITHUB_REPOSITORY: 'test-owner/test-repo',
+            EXTRA_CONTRIBUTORS_PATH: extraPath,
+            ...(configured ? {
+              DISCORD_GUILD_ID: '100000000000000001',
+              DISCORD_MEMBERS_CHANNEL_ID: '100000000000000002',
+              DISCORD_STARS_CHANNEL_ID: '100000000000000003',
+            } : {}),
+          },
+          fetchImpl,
+        })).resolves.toBeUndefined();
+      });
+
+      expect(fetchImpl).toHaveBeenCalledTimes(4);
+      expect(log).toHaveBeenCalledWith(`dry-run: ${configured ? '100000000000000003' : 'stars'} -> ⭐・Stars: 21`);
+      expect(log).toHaveBeenCalledWith('dry-run: contributors -> 🧩・Contributors: 1');
+      expect(log).toHaveBeenCalledWith('dry-run: openIssues -> 🐛・Open Issues: 3');
+      expect(log).toHaveBeenCalledWith('dry-run: Discord member count not fetched; no Discord requests made.');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('rejects an empty configuration before any network requests', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    await expect(main({
+      env: { DISCORD_STARS_CHANNEL_ID: ' ' },
+      fetchImpl,
+    })).rejects.toThrow('No Discord channel IDs configured.');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('skips missing IDs and updates the one configured channel', async () => {
+    const patches: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      const parsed = new URL(String(url));
+      if (parsed.hostname === 'api.github.com') return mockedGithubStats(String(url));
+      expect(parsed.pathname).toBe('/api/v10/channels/100000000000000003');
+      if (init?.method === 'PATCH') patches.push(String(init.body));
+      return makeResponse({ name: 'old name' });
+    });
+
+    await withExtraContributors(async extraPath => {
+      await main({
+        env: {
+          GITHUB_REPOSITORY: 'test-owner/test-repo',
+          EXTRA_CONTRIBUTORS_PATH: extraPath,
+          DISCORD_BOT_TOKEN: 'mock-only-token',
+          DISCORD_STARS_CHANNEL_ID: '100000000000000003',
+          DISCORD_CONTRIBUTORS_CHANNEL_ID: '',
+          DISCORD_ISSUES_CHANNEL_ID: ' ',
+        },
+        fetchImpl,
+      });
+    });
+    expect(patches).toEqual([JSON.stringify({ name: '⭐・Stars: 21' })]);
+  });
+
+  it('does not PATCH channels after a rate-limited member listing', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async url => {
+      const parsed = new URL(String(url));
+      if (parsed.hostname === 'api.github.com') return mockedGithubStats(String(url));
+      expect(parsed.pathname).toBe('/api/v10/guilds/100000000000000001/members');
+      return makeResponse({ retry_after: 600, global: true }, 429);
+    });
+
+    await withExtraContributors(async extraPath => {
+      await expect(main({
+        env: {
+          GITHUB_REPOSITORY: 'test-owner/test-repo',
+          EXTRA_CONTRIBUTORS_PATH: extraPath,
+          DISCORD_BOT_TOKEN: 'mock-only-token',
+          DISCORD_GUILD_ID: '100000000000000001',
+          DISCORD_MEMBERS_CHANNEL_ID: '100000000000000002',
+          DISCORD_STARS_CHANNEL_ID: '100000000000000003',
+        },
+        fetchImpl,
+      })).rejects.toThrow('members failed with HTTP 429');
+    });
+    expect(fetchImpl.mock.calls.filter(([url]) => new URL(String(url)).hostname === 'discord.com')).toHaveLength(1);
+  });
+
+  it.each([
+    [{ retry_after: 0.2501 }, {}, 251],
+    [{ retry_after: 0.25 }, { 'Retry-After': '0.5' }, 500],
+    [null, { 'Retry-After': '5' }, 5000],
+  ] satisfies [unknown, Record<string, string>, number][])(
+    'honors the short Discord delay and retries exactly once (%j, %j)',
+    async (body, headers, expectedWait) => {
+      const sequence: string[] = [];
+      let patchCount = 0;
+      const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+        sequence.push(String(init?.method));
+        if (init?.method === 'GET') return makeResponse({ name: 'old' });
+        return ++patchCount === 1 ? makeResponse(body, 429, headers) : makeResponse({ name: 'new' });
+      });
+      const sleep = vi.fn(async (milliseconds: number) => { sequence.push(`sleep:${milliseconds}`); });
+      const target = { channelId: '100000000000000003', name: 'new' };
+
+      await expect(syncChannelNames({
+        token: 'mock-only-token', targets: [target], fetchImpl, sleep,
+      })).resolves.toEqual([{ ...target, status: 'updated' }]);
+      expect(sequence).toEqual(['GET', 'PATCH', `sleep:${expectedWait}`, 'PATCH']);
+    },
+  );
+
+  it('defers a long local limit, skips a repeated ID and syncs another channel', async () => {
+    const first = { channelId: '100000000000000003', name: 'first' };
+    const second = { channelId: '100000000000000004', name: 'second' };
+    const sleep = vi.fn(async () => {});
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      if (init?.method === 'GET') return makeResponse({ name: 'old' });
+      return String(url).endsWith(first.channelId)
+        ? makeResponse({ retry_after: 3, message: 'mock-only-token' }, 429, { 'Retry-After': '600' })
+        : makeResponse({ name: 'second' });
+    });
+
+    const results = await syncChannelNames({
+      token: 'mock-only-token', targets: [first, first, second], fetchImpl, sleep,
+    });
+    expect(results).toEqual([
+      { ...first, status: 'rate-limited', retryAfter: 600 },
+      { ...first, status: 'rate-limited', retryAfter: 600 },
+      { ...second, status: 'updated' },
+    ]);
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(JSON.stringify(results)).not.toContain('mock-only-token');
+  });
+
+  it('does not retry twice and defers the entire batch on a global 429', async () => {
+    let patchCount = 0;
+    const first = { channelId: '100000000000000003', name: 'first' };
+    const second = { channelId: '100000000000000004', name: 'second' };
+    const sleep = vi.fn(async () => {});
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      if (init?.method === 'GET') return makeResponse({ name: 'old' });
+      return ++patchCount === 1
+        ? makeResponse({ retry_after: 1 }, 429)
+        : makeResponse({ retry_after: 2 }, 429, { 'X-RateLimit-Scope': 'global' });
+    });
+
+    await expect(syncChannelNames({
+      token: 'mock-only-token', targets: [first, second], fetchImpl, sleep,
+    })).resolves.toEqual([
+      { ...first, status: 'rate-limited', retryAfter: 2 },
+      { ...second, status: 'rate-limited', retryAfter: 2 },
+    ]);
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(1000);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not retry if the delay is missing or malformed', async () => {
+    const target = { channelId: '100000000000000003', name: 'new' };
+    const sleep = vi.fn(async () => {});
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => init?.method === 'GET'
+      ? makeResponse({ name: 'old' })
+      : new Response('mock-only-token, not JSON', { status: 429, headers: { 'Retry-After': '-3' } }));
+
+    await expect(syncChannelNames({
+      token: 'mock-only-token', targets: [target], fetchImpl, sleep,
+    })).resolves.toEqual([{ ...target, status: 'rate-limited', retryAfter: null }]);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(sleep).not.toHaveBeenCalled();
   });
 });
