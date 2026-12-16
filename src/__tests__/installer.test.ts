@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { runCli } from '../../packages/cli/src/index';
 import {
   detectAIEnvironments,
   getSkillsSourceDir,
@@ -140,6 +141,101 @@ describe('Glide AI Skill Installer', () => {
     fs.writeFileSync(stale, '// old version');
     installSkills(tempDir, { silent: true, force: true });
     expect(fs.existsSync(stale)).toBe(false);
+  });
+
+  it('previews a missing destination without creating the project or skills directories', () => {
+    const missingProject = path.join(tempDir, 'missing');
+    const preview = installSkills(missingProject, { dryRun: true, silent: true });
+    const skillsDir = path.join(missingProject, '.agents', 'skills');
+    expect(preview).toEqual({
+      success: true,
+      skillsDir,
+      skillsDirs: [skillsDir],
+      installed: ['glide', 'glide-component-segregator', 'glide-setup']
+        .map(skill => path.join(skillsDir, skill, 'SKILL.md')),
+      skipped: [],
+      harnesses: [],
+    });
+    expect(fs.readdirSync(tempDir)).toEqual([]);
+  });
+
+  it('previews skipped files and a forced update without touching existing skills or Cursor rules', () => {
+    const skillsDir = path.join(tempDir, '.agents', 'skills');
+    const installedSkill = path.join(skillsDir, 'glide', 'SKILL.md');
+    const stale = path.join(skillsDir, 'glide', 'stale.txt');
+    const cursorRule = path.join(tempDir, '.cursor', 'rules', 'glide.mdc');
+    fs.mkdirSync(path.dirname(stale), { recursive: true });
+    fs.mkdirSync(path.dirname(cursorRule), { recursive: true });
+    fs.writeFileSync(installedSkill, 'original skill');
+    fs.writeFileSync(stale, 'old file');
+    fs.writeFileSync(cursorRule, 'original rule');
+    const tree = fs.readdirSync(tempDir, { recursive: true }).sort();
+
+    const preview = installSkills(tempDir, { dryRun: true, silent: true });
+    expect(preview.skillsDirs).toEqual([skillsDir]);
+    expect(preview.harnesses).toContain('Cursor');
+    expect(preview.installed).toHaveLength(2);
+    expect(preview.skipped).toEqual([installedSkill, cursorRule]);
+
+    const forced = installSkills(tempDir, { dryRun: true, force: true, silent: true, agent: 'all' });
+    expect(forced.skillsDirs).toEqual([skillsDir, path.join(tempDir, '.claude', 'skills')]);
+    expect(forced.installed).toHaveLength(7);
+    expect(forced.installed).toEqual(expect.arrayContaining([installedSkill, cursorRule]));
+    expect(forced.skipped).toEqual([]);
+    expect(fs.readdirSync(tempDir, { recursive: true }).sort()).toEqual(tree);
+    expect(fs.readFileSync(installedSkill, 'utf8')).toBe('original skill');
+    expect(fs.readFileSync(stale, 'utf8')).toBe('old file');
+    expect(fs.readFileSync(cursorRule, 'utf8')).toBe('original rule');
+  });
+
+  it('prints a human preview when --dry-run is passed', async () => {
+    fs.writeFileSync(path.join(tempDir, '.cursorrules'), '# Cursor marker');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await promptOrInstallSkills(tempDir, ['node', 'glide', 'install-skills', '--dry-run']);
+      const text = log.mock.calls.flat().join('\n');
+      expect(text).toContain('No files were written');
+      expect(text).toContain(path.join(tempDir, '.cursor', 'rules', 'glide.mdc'));
+      expect(fs.readdirSync(tempDir)).toEqual(['.cursorrules']);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each([
+    { flags: [] }, { flags: ['--dry-run'] }, { flags: ['--dry-run', '--agent', 'claude'] },
+  ])(
+    'prints one parseable JSON object with installer arguments %j',
+    async ({ flags }) => {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        await promptOrInstallSkills(tempDir, ['node', 'glide', 'install-skills', '--json', ...flags]);
+        expect(log).toHaveBeenCalledTimes(1);
+        const output = JSON.parse(log.mock.calls[0][0]);
+        const dryRun = flags.includes('--dry-run');
+        const skillsDir = path.join(tempDir, flags.includes('claude') ? '.claude' : '.agents', 'skills');
+        expect(output).toEqual({
+          success: true, dryRun, skillsDir, skillsDirs: [skillsDir],
+          installed: ['glide', 'glide-component-segregator', 'glide-setup']
+            .map(skill => path.join(skillsDir, skill, 'SKILL.md')),
+          skipped: [], harnesses: [],
+        });
+        expect(fs.existsSync(skillsDir)).toBe(!dryRun);
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+
+  it('documents installer output and preview flags in CLI help', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await runCli(['--help']);
+      expect(log.mock.calls.flat().join('\n')).toMatch(/--dry-run/);
+      expect(log.mock.calls.flat().join('\n')).toMatch(/--json/);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('every skill has a name that matches its folder and a description that says when to use it', () => {

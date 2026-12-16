@@ -34,6 +34,8 @@ Options:
   -p, --port <port> Set the editor port (overrides PORT and glide.config.json)
   --agent <name>    With install-skills: agents (.agents/skills), claude (.claude/skills) or all.
                     Default: .agents/skills, and .claude/skills when the project uses Claude Code.
+  --dry-run         With install-skills: preview changes without writing files
+  --json            With install-skills: print the result as JSON
   --no-skills       Do not print the skills tip at start
 
 -p/--port or PORT sets the editor port. Project settings are read from glide.config.json.`);
