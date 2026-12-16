@@ -748,3 +748,15 @@ test('viewport width buttons scope .device-btn selectors to [data-width] without
   expect(html).toContain("document.querySelectorAll('.device-btn[data-width]').forEach");
   expect(html).not.toContain("querySelectorAll('.device-btn')");
 });
+
+test('topbar collapses lower-priority controls step by step without horizontal scroll fallback', () => {
+  const html = getEditorHTML();
+  const css = html.match(/<style>([\s\S]*?)<\/style>/)![1];
+  expect(css).not.toContain('overflow-x: auto; scrollbar-width: thin');
+  expect(css).toContain('grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto');
+  expect(css).toContain('.topbar [data-vp="768"]');
+  expect(css).toContain('.topbar [data-vp="390"]');
+  expect(css).toContain('#writeback-mode-pill .writeback-mode-btn:not(.active)');
+  expect(css).toContain('#btn-canvas-prefs > span');
+  expect(html).toContain('isWritebackToggleCompact');
+});

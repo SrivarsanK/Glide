@@ -124,7 +124,7 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
             </div>
 
             <div class="popover-anchor">
-              <button type="button" class="top-pill px-btn" id="btn-canvas-prefs" aria-expanded="false" title="Canvas Guides, Grid, Snap &amp; Branching">
+              <button type="button" class="top-pill px-btn" id="btn-canvas-prefs" aria-expanded="false" aria-label="Canvas Guides &amp; Preferences" title="Canvas Guides, Grid, Snap &amp; Branching">
                 <i data-px="rulers" data-size="14"></i>
                 <span>Guides</span>
                 <i data-px="chevron-down" style="width: 11px; height: 11px;"></i>

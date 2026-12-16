@@ -175,6 +175,7 @@ export const editorChromeCSS = `
   .topbar-center {
     display: flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
     min-width: 0;
   }
@@ -244,6 +245,7 @@ export const editorChromeCSS = `
     white-space: nowrap;
   }
   #active-branch-name { color: var(--sig-staged) !important; font-family: var(--font-mono); }
+  #header-route-label { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* Popovers */
   .popover-anchor { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
@@ -1657,6 +1659,7 @@ export const editorChromeCSS = `
     .sidebar-right { width: 256px; }
   }
   @media (max-width: 1360px) {
+    body > header.topbar { grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; }
     .update-prompt { width: 248px; }
     .pill-file-name { max-width: 82px; }
     .pill-branch { max-width: 58px; }
@@ -1672,8 +1675,26 @@ export const editorChromeCSS = `
     .sidebar-right { width: 240px; }
     .props-section { padding: 12px; }
   }
-  @media (max-width: 1080px) {
-    body > header.topbar { overflow-x: auto; scrollbar-width: thin; grid-template-columns: auto auto auto; }
+  @media (max-width: 1180px) {
+    .topbar [data-vp="768"],
+    .topbar [data-vp="390"] { display: none; }
+  }
+  @media (max-width: 1060px) {
+    #writeback-mode-pill .writeback-mode-btn:not(.active) { display: none; }
+    .top-pill { padding: 0 6px; gap: 4px; }
+    .pill-file-name { max-width: 66px; }
+    .pill-branch { max-width: 46px; }
+    #header-route-label { max-width: 56px; }
+  }
+  @media (max-width: 980px) {
+    body > header.topbar { padding: 0 6px; gap: 4px; }
+    .topbar-left, .topbar-center, .topbar-right { gap: 3px; }
+    .logo-wordmark { display: none; }
+    #viewport-trigger-text { max-width: 48px; }
+    #btn-canvas-prefs { width: 28px; padding: 0; justify-content: center; }
+    #btn-canvas-prefs > span,
+    #btn-canvas-prefs > [data-px="chevron-down"],
+    #btn-canvas-prefs > svg.lucide-chevron-down { display: none; }
   }
   @media (prefers-reduced-motion: reduce) {
     .tool-btn, .header-sidebar-btn, .connection-btn, .layer-item, .props-field,

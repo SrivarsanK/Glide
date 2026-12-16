@@ -8734,13 +8734,17 @@ ${getEditorBodyMarkup(config)}
 
 
           const btnModeLive = document.getElementById('mode-btn-live');
+          const btnModeStaged = document.getElementById('mode-btn-staged');
+          function isWritebackToggleCompact() {
+            if (!btnModeLive || !btnModeStaged || typeof getComputedStyle !== 'function') return false;
+            return getComputedStyle(btnModeLive).display === 'none' || getComputedStyle(btnModeStaged).display === 'none';
+          }
           if (btnModeLive) {
-            btnModeLive.addEventListener('click', () => setWritebackMode('live'));
+            btnModeLive.addEventListener('click', () => setWritebackMode(isWritebackToggleCompact() && !stagingModeActive ? 'staged' : 'live'));
           }
 
-          const btnModeStaged = document.getElementById('mode-btn-staged');
           if (btnModeStaged) {
-            btnModeStaged.addEventListener('click', () => setWritebackMode('staged'));
+            btnModeStaged.addEventListener('click', () => setWritebackMode(isWritebackToggleCompact() && stagingModeActive ? 'live' : 'staged'));
           }
 
           syncWritebackModeUI();
