@@ -577,7 +577,7 @@ describe('editor-assets, HTTP update routes, and Carbon Obsidian overlay invaria
       }
     }
 
-    const overlayFiles = ['editor-html.ts', 'studio-shell.ts', 'update-ui.ts'].map(f =>
+    const overlayFiles = ['editor-html.ts', 'editor-markup.ts', 'studio-shell.ts', 'update-ui.ts'].map(f =>
       fs.readFileSync(path.join(process.cwd(), 'packages/overlay/src', f), 'utf8'),
     );
     const combinedOverlay = overlayFiles.join('\n');
