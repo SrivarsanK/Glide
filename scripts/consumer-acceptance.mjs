@@ -22,6 +22,7 @@ const runNpm = (args, cwd) => execFileSync(process.execPath, [npmCli, ...args], 
   cwd, encoding: 'utf8', timeout: 180000, env: npmEnv,
 });
 let cli, browser, vite, production;
+let passed = false;
 const rootManifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const packageVersion = rootManifest.version;
 async function waitForSource(project, predicate) {
@@ -595,11 +596,22 @@ try {
   assert.deepEqual(outbound, []);
   assert.deepEqual(errors, []);
   console.log('PASS: pointer drag/resize, unmapped panel feedback, and production layout without Glide');
+  passed = true;
 } finally {
   await browser?.close();
   if (cli && cli.exitCode === null) { cli.kill(); await new Promise(resolve => cli.once('exit', resolve)); }
   await vite?.close();
   if (production) await new Promise(resolve => production.httpServer.close(resolve));
-  // Keep the isolated consumer for inspecting failures; it never uses workspace links.
-  console.log(`Consumer fixture: ${temp}`);
+  if (passed) {
+    try {
+      fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    } catch (err) {
+      // On Windows, native .node bindings loaded from temp/node_modules (e.g. rolldown) stay locked until this process exits.
+      if (process.platform !== 'win32' || !['EPERM', 'EBUSY'].includes(err?.code)) throw err;
+      console.log(`Consumer fixture left for OS temp cleanup (${err.code}): ${temp}`);
+    }
+  } else {
+    // Keep the isolated consumer for inspecting failures; it never uses workspace links.
+    console.log(`Consumer fixture kept for inspection: ${temp}`);
+  }
 }
