@@ -574,3 +574,15 @@ export function stampHTMLTemplate(code: string, filepath: string, sourceAttribut
   }
   return out + code.slice(last);
 }
+
+const ENTITY_AMP_RE = /&(?=(?:[A-Za-z][A-Za-z0-9]+(?![A-Za-z0-9=])|#\d+|#[xX][0-9A-Fa-f]+))/g;
+
+/**
+ * Escape a template `class` attribute value so literal HTML character references
+ * (`&copy;`, `&amp;`, `&#169;`, `&copy`) survive HTML parsing unchanged while
+ * ordinary Tailwind arbitrary variants (`[&>div]:p-4`, `[&_p]:mt-2`) stay readable.
+ */
+export function escapeTemplateClass(value: string, escapeBraces = false): string {
+  const escaped = value.replace(ENTITY_AMP_RE, '&amp;').replace(/"/g, '&quot;');
+  return escapeBraces ? escaped.replace(/{/g, '&#123;').replace(/}/g, '&#125;') : escaped;
+}

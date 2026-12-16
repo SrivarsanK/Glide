@@ -5,6 +5,7 @@
  */
 import {
   REGEX_PREFIX_KEYWORDS,
+  escapeTemplateClass,
   findAstroFrontmatterEnd,
   formattingWhitespace,
   mergeInlineStyle,
@@ -225,7 +226,7 @@ function checked(before: string, after: string, expressions = true): string {
 }
 
 function setAttribute(code: string, line: number, column: number, name: string, next: (current: string) => string,
-  escape = (value: string) => value.replace(/"/g, '&quot;'), expressions = true): string {
+  escape = (value: string) => escapeTemplateClass(value), expressions = true): string {
   const tag = target(code, line, column, expressions);
   if (!tag) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   const current = staticAttribute(tag, name);
@@ -676,7 +677,7 @@ export function readAstroClassAt(code: string, line: number, column: number, exp
 }
 
 export function setAstroClassAt(code: string, line: number, column: number, classes: string, expressions = true): string {
-  return setAttribute(code, line, column, 'class', () => classes, undefined, expressions);
+  return setAttribute(code, line, column, 'class', () => classes, value => escapeTemplateClass(value), expressions);
 }
 
 export function setAstroStyleAt(code: string, line: number, column: number, styles: Record<string, string>, expressions = true): string {

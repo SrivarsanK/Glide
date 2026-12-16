@@ -21,7 +21,7 @@ export {
   type ThemeTokenWrite,
 } from './theme-writer.js';
 export { ensureViewTransition, findMainStylesheet, checkTransitionName, transitionNameUses, nameSetters, transitionNameOf, clearNullTransitionName, assertTransitionResult } from './view-transition.js';
-export { computeNodeHash, findAstroFrontmatterEnd, stampHTMLTemplate, formattingWhitespace } from './utils.js';
+export { computeNodeHash, escapeTemplateClass, findAstroFrontmatterEnd, stampHTMLTemplate, formattingWhitespace } from './utils.js';
 export { parseSourceRef, type ParsedSourceRef, type ParseSourceRefOptions } from './source-ref.js';
 export { REGEX_PREFIX_KEYWORDS, scanRegexLiteral, skipTemplateString, skipBraceExpr, sameAstroTag } from './js-template-scan.js';
 export { parseTSX, parseTSXExpression } from './tsx-parser.js';
