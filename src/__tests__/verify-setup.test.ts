@@ -282,4 +282,28 @@ describe('verify-setup.mjs', () => {
       expect(res.stdout).not.toContain('glide-components.json is ignored in .gitignore');
     }
   });
+
+  it.each(['null', '[]', '"text"'])('rejects non-object package JSON in both modes: %s', (pkg) => {
+    fs.writeFileSync(path.join(tempDir, 'package.json'), pkg);
+
+    const json = runVerifier(tempDir, '--json');
+    expect(json.status).toBe(1);
+    expect(JSON.parse(json.stdout)).toMatchObject({
+      ok: false, error: 'Could not read package.json: expected an object.',
+    });
+
+    const text = runVerifier(tempDir);
+    expect(text.status).toBe(1);
+    expect(text.stderr).toBe('[ERROR] Could not read package.json: expected an object.\n');
+  });
+
+  it.each(['vite.config.cjs', '.gitignore'])('keeps JSON output when %s cannot be read', (name) => {
+    fs.writeFileSync(path.join(tempDir, 'package.json'), '{"devDependencies":{"vite":"latest"}}');
+    fs.mkdirSync(path.join(tempDir, name));
+
+    const res = runVerifier(tempDir, '--json');
+    expect(res.status).toBe(1);
+    expect(res.stderr).toBe('');
+    expect(JSON.parse(res.stdout)).toMatchObject({ ok: false, error: 'Could not read ' + name + '.' });
+  });
 });

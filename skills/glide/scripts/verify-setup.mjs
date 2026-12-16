@@ -246,18 +246,20 @@ export function verifySetup({ cwd = process.cwd(), nodeVersion = process.version
   let pkg;
   try {
     pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8'));
-    if (json && (!pkg || typeof pkg !== 'object' || Array.isArray(pkg))) {
-      return finish('Could not read package.json: expected an object.');
-    }
   } catch (error) {
     if (!json) throw error;
     return finish('Could not read package.json: ensure it contains a valid JSON object.');
+  }
+  if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) {
+    return finish('Could not read package.json: expected an object.');
   }
   const deps = Object.assign(Object.create(null), pkg.dependencies || {}, pkg.devDependencies || {});
 
   const isNext = Boolean(deps['next']);
   const isAstro = Boolean(deps['astro']);
-  result.framework = isNext ? 'next' : isAstro ? 'astro' : deps['vite'] ? 'vite' : null;
+  if (isNext) result.framework = 'next';
+  else if (isAstro) result.framework = 'astro';
+  else if (deps['vite']) result.framework = 'vite';
   result.glideInstalled = Boolean(deps['@srivarsank/glide']);
 
   if (isNext) {
@@ -282,7 +284,13 @@ export function verifySetup({ cwd = process.cwd(), nodeVersion = process.version
     result.configFiles = foundConfigs;
     let pluginFound = false;
     for (const cand of foundConfigs) {
-      const content = fs.readFileSync(path.join(cwd, cand), 'utf-8');
+      let content;
+      try {
+        content = fs.readFileSync(path.join(cwd, cand), 'utf-8');
+      } catch (error) {
+        if (!json) throw error;
+        return finish('Could not read ' + cand + '.');
+      }
       if (hasGlidePluginRegistration(content, cand.startsWith('astro.config.'))) {
         output.log(`[OK] glideSourceStamping plugin configured in ${cand}`);
         pluginFound = true;
@@ -305,7 +313,15 @@ export function verifySetup({ cwd = process.cwd(), nodeVersion = process.version
   }
 
   const gitignorePath = path.join(cwd, '.gitignore');
-  const gitignore = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, 'utf-8') : '';
+  let gitignore = '';
+  if (fs.existsSync(gitignorePath)) {
+    try {
+      gitignore = fs.readFileSync(gitignorePath, 'utf-8');
+    } catch (error) {
+      if (!json) throw error;
+      return finish('Could not read .gitignore.');
+    }
+  }
   result.registryIgnored = isGlideRegistryIgnored(gitignore);
   if (result.registryIgnored) {
     output.log('[OK] glide-components.json is ignored in .gitignore');
