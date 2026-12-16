@@ -540,6 +540,23 @@ export function Card() {
     const clearStyle = '<button style={{ color: "blue" }}>Go</button>';
     expect(updateJSXStyleProp(clearStyle, 1, 1, { color: '' })).toBe('<button>Go</button>');
   });
+
+  test('updateClassName and transformJSXBatch preserve HTML character entities via JSX expression containers', () => {
+    for (const token of ["content-['&amp;']", "content-['&copy;']", "content-['&#169;']"]) {
+      const viaLegacy = updateClassName('<div className="a" />', 1, 1, 'className', token);
+      expect(viaLegacy).toContain('className={');
+      expect(viaLegacy).toContain(token);
+      expect(findJSXElementAt(viaLegacy, 1, 1)).not.toBeNull();
+
+      const batch = transformJSXBatch('const C = () => (<div className="a" />);', [
+        { line: 1, column: 18, change: { type: 'class', property: 'className', value: token } },
+      ]);
+      expect(batch.code).toContain(token);
+    }
+
+    expect(updateClassName('<div className="a" />', 1, 1, 'className', "content-['hello']")).toBe('<div className="content-[\'hello\']" />');
+    expect(updateClassName('<div className="a" />', 1, 1, 'padding', '16px')).toBe('<div className="a p-4" />');
+  });
 });
 import { computeNodeHash } from '../../packages/ast-writer/src/writer.js';
 

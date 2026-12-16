@@ -1071,9 +1071,26 @@ function mutateVariant(pieces: ClassPiece[], property: string, value: any, break
   }
 }
 
+const JSX_CLASS_ENTITY_RE = /["\r\n]|&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]+);/i;
+
+function needsClassExpression(text: string, attr?: t.JSXAttribute): boolean {
+  if (JSX_CLASS_ENTITY_RE.test(text)) return true;
+  const raw = attr && t.isStringLiteral(attr.value) ? attr.value.extra?.raw : undefined;
+  return typeof raw === 'string' && raw.startsWith("'") && text.includes("'");
+}
+
+function staticClassValue(attr?: t.JSXAttribute): string | undefined {
+  if (!attr) return undefined;
+  if (t.isStringLiteral(attr.value)) return attr.value.value;
+  if (t.isJSXExpressionContainer(attr.value) && t.isStringLiteral(attr.value.expression)) {
+    return attr.value.expression.value;
+  }
+  return undefined;
+}
+
 /** With `scope`, className may be a cn/clsx/template/cva expression; without it, only a string. */
 function mutateClass(node: t.JSXElement, property: string, value: any, breakpoint?: string, pseudoState?: string,
-  theme: TailwindTheme = DEFAULT_THEME, scope?: BindingScope, variant?: VariantOption, preferred?: string): string {
+  theme: TailwindTheme = DEFAULT_THEME, scope?: BindingScope, variant?: VariantOption, preferred?: string): string | null {
   refuseCenterStroke(property, value);
   const showing = String(value).trim() === '';
   if (property !== 'className' && !showing && !getNewClass(property, value, theme)) {
@@ -1084,7 +1101,7 @@ function mutateClass(node: t.JSXElement, property: string, value: any, breakpoin
   const expression = t.isJSXExpressionContainer(classAttr?.value) ? classAttr.value.expression : null;
   if (scope && expression && !t.isStringLiteral(expression) && !t.isJSXEmptyExpression(expression)) {
     mutateClassExpression(expression, property, value, breakpoint, pseudoState, theme, scope, variant, preferred);
-    return '';
+    return null;
   }
   if (variant) throw new Error('UNSUPPORTED_OPERATION: Variant edits need a cva className.');
   const literal = classLiteral(classAttr);
@@ -1093,11 +1110,18 @@ function mutateClass(node: t.JSXElement, property: string, value: any, breakpoin
   const newVal = updateClassString(existingVal, property, value, breakpoint, pseudoState, theme, preferred);
 
   // Change only the node selected by its source location.
-  if (literal) {
-    literal.value = newVal;
+  if (classAttr && literal) {
+    if (t.isStringLiteral(classAttr.value) && needsClassExpression(newVal, classAttr)) {
+      classAttr.value = t.jsxExpressionContainer(t.stringLiteral(newVal));
+    } else {
+      literal.value = newVal;
+    }
   } else {
     openingEl.attributes.push(
-      t.jsxAttribute(t.jsxIdentifier('className'), t.stringLiteral(newVal))
+      t.jsxAttribute(
+        t.jsxIdentifier('className'),
+        needsClassExpression(newVal) ? t.jsxExpressionContainer(t.stringLiteral(newVal)) : t.stringLiteral(newVal),
+      )
     );
   }
   return newVal;
@@ -1208,6 +1232,7 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
     named.delete(located[index].node);
     named.set(located[index].node, name);
   });
+  const expectedStaticClasses = new Map<t.JSXElement, string>();
   operations.forEach((op, index) => {
     const scope = options.staticClassOnly ? undefined : scopes.get(located[index].node);
     const change = { ...clearNullTransitionName(op.change), breakpoint: op.breakpoint ?? op.change.breakpoint,
@@ -1220,18 +1245,23 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
     if (variants.length && change.type === 'style' && change.authoringRepresentation !== 'tailwind') {
       throw new Error('UNSUPPORTED_OPERATION: Scoped styles require Tailwind authoring.');
     }
+    let wroteStaticClass = false;
     switch (change.type) {
       case 'prop': mutateProp(ast, located[index].node, change.property, change.value, change.scope); break;
       case 'attribute': setAttribute(ast, located[index].node, change.property, change.value); break;
       case 'class':
         if (!change.property) throw new Error('INVALID_OPERATION: Class edits need a property.');
         if (change.authoringRepresentation === 'inline') mutateStyle(located[index].node, { [change.property]: change.value }, scope);
-        else mutateClass(located[index].node, change.property, change.value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[change.property] || change.token);
+        else wroteStaticClass = mutateClass(located[index].node, change.property, change.value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[change.property] || change.token) !== null;
         releaseTransition(located[index].node, change, theme);
         break;
       case 'style':
         if (change.authoringRepresentation === 'tailwind') {
-          for (const [property, value] of Object.entries(change.value || {})) mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[property] || change.token);
+          for (const [property, value] of Object.entries(change.value || {})) {
+            if (mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[property] || change.token) !== null) {
+              wroteStaticClass = true;
+            }
+          }
         } else mutateStyle(located[index].node, change.value, scope);
         releaseTransition(located[index].node, change, theme);
         break;
@@ -1239,7 +1269,11 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
         const styles = layoutStyles(change.value, change.layoutPosition);
         if (variants.length || change.authoringRepresentation === 'tailwind') {
           if (change.authoringRepresentation !== 'tailwind') throw new Error('UNSUPPORTED_SCOPE: Scoped layout needs Tailwind authoring.');
-          for (const [property, value] of Object.entries(styles)) mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[property] || change.token);
+          for (const [property, value] of Object.entries(styles)) {
+            if (mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[property] || change.token) !== null) {
+              wroteStaticClass = true;
+            }
+          }
         } else mutateStyle(located[index].node, styles, scope);
         break;
       }
@@ -1252,7 +1286,13 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
       case 'multi-class':
         if (!change.value || typeof change.value !== 'object' || Array.isArray(change.value)) throw new Error('INVALID_OPERATION: Expected class properties.');
         if (change.authoringRepresentation === 'inline') mutateStyle(located[index].node, change.value, scope);
-        else for (const [property, value] of Object.entries(change.value)) mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[property] || change.token);
+        else {
+          for (const [property, value] of Object.entries(change.value)) {
+            if (mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[property] || change.token) !== null) {
+              wroteStaticClass = true;
+            }
+          }
+        }
         releaseTransition(located[index].node, change, theme);
         break;
       case 'text':
@@ -1270,6 +1310,10 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
           mutateClass(node, 'className', classes.join(' '), undefined, undefined, theme);
         }, source);
     }
+    if (wroteStaticClass) {
+      const finalClass = staticClassValue(attributeNamed(located[index].node, 'className'));
+      if (finalClass !== undefined) expectedStaticClasses.set(located[index].node, finalClass);
+    }
   });
   const printed = printEditedResult(source, ast, { untouchedAst });
   const code = printed.code;
@@ -1277,12 +1321,20 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
     [...named].filter(([, name]) => name === '').map(([node]) => recastPrint(node.openingElement).code));
   const survivingNodes = jsxNodes(ast);
   const checked = printed.ast ?? parseTSX(code);
+  const checkedNodes: t.JSXElement[] = [];
   const locations: { line: number; column: number; hash: string }[] = [];
-  traverse(checked, { JSXElement(p: { node: t.JSXElement }) {
+  traverse(checked, { JSXElement(p: NodePath<t.JSXElement>) {
+    checkedNodes.push(p.node);
     locations.push({ line: p.node.loc!.start.line, column: p.node.loc!.start.column + 1,
       hash: computeNodeHash(code.slice(p.node.start!, p.node.end!)) });
   } });
   if (locations.length !== survivingNodes.length) throw new Error('INVALID_OUTPUT: The printed JSX structure changed unexpectedly.');
+  for (const [node, expected] of expectedStaticClasses) {
+    const idx = survivingNodes.indexOf(node);
+    if (idx >= 0 && staticClassValue(attributeNamed(checkedNodes[idx], 'className')) !== expected) {
+      throw new Error('INVALID_OUTPUT: The printed className did not match the requested value.');
+    }
+  }
   // Printing a changed node can move every following sibling and descendant.
   // Structure-preserving edits retain traversal order, so map every source node.
   return { code, removed: originalNodes.flatMap((node, index) => survivingNodes.includes(nodes[index]) ? [] : [{
