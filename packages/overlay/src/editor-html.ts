@@ -2028,7 +2028,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             <input class="device-custom-input" id="custom-width" type="number" placeholder="Custom" title="Custom width (px)">
             <button class="device-btn active" id="btn-snap-object" title="Snap to Sibling Objects">Snap Obj</button>
             <button class="device-btn active" id="btn-snap-pixel" title="Snap to Pixel Grid">Snap Pixel</button>
-            <button class="device-btn" id="btn-toggle-grid" title="Toggle 8px Grid Overlay (Ctrl+G)">Grid</button>
+            <button class="device-btn" id="btn-toggle-grid" title="Toggle 8px Grid Overlay (Shift+G)">Grid</button>
             <button class="device-btn active" id="btn-toggle-guides" title="Toggle Rulers & Guides (Ctrl+;)">Guides</button>
             <button class="device-btn" id="btn-branching" title="Git Branching Mode">Branch</button>
           </div>
@@ -3089,8 +3089,6 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                   <button class="device-btn" id="btn-export-element" style="background: #383838; color: #ffffff; border: 1px solid #444; padding: 4px 12px; border-radius: 4px; font-size: 11px; cursor: pointer; font-weight: 500;">Export</button>
                 </div>
               </div>
-                </div>
-              </div>
 
             </div><!-- end #props-content -->
             </div><!-- end #glide-design-panel -->
@@ -3384,22 +3382,12 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (!leftSidebar) return;
               const isCollapsed = leftSidebar.classList.toggle('collapsed');
               if (btnLeft) btnLeft.classList.toggle('active', !isCollapsed);
-              const icon = document.getElementById('icon-toggle-left');
-              if (icon) {
-                icon.setAttribute('data-lucide', 'panel-left');
-                if (typeof hydrateIcons === 'function') hydrateIcons(btnLeft || undefined);
-              }
             }
 
             function toggleRight() {
               if (!rightSidebar) return;
               const isCollapsed = rightSidebar.classList.toggle('collapsed');
               if (btnRight) btnRight.classList.toggle('active', !isCollapsed);
-              const icon = document.getElementById('icon-toggle-right');
-              if (icon) {
-                icon.setAttribute('data-lucide', 'panel-right');
-                if (typeof hydrateIcons === 'function') hydrateIcons(btnRight || undefined);
-              }
             }
 
            const iframeWidth = { current: 1440 };
@@ -5814,34 +5802,18 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             // Grid has its own shortcut; Ctrl+G is reserved for grouping.
             if (!ctrl && e.shiftKey && key.toLowerCase() === 'g') {
               e.preventDefault();
-              document.getElementById('btn-toggle-grid-nav').click();
+              const gridBtn = document.getElementById('btn-toggle-grid');
+              if (gridBtn) gridBtn.click();
+              if (typeof studioShell !== 'undefined' && studioShell && studioShell.syncPrefsMenuLabels) studioShell.syncPrefsMenuLabels();
               return;
             }
 
             // Toggle guides: Ctrl+;
             if (ctrl && key === ';') {
               e.preventDefault();
-              document.getElementById('btn-toggle-guides-nav').click();
-              return;
-            }
-
-            // Undo: Ctrl+Z
-            if (ctrl && (key === 'z' || key === 'Z') && !e.shiftKey) {
-              e.preventDefault();
-              if (socket && socket.readyState === WebSocket.OPEN) {
-                socket.send(JSON.stringify({ type: 'undo' }));
-                showToast('info', 'Undoing last change...');
-              }
-              return;
-            }
-
-            // Redo: Ctrl+Y
-            if (ctrl && (key === 'y' || key === 'Y')) {
-              e.preventDefault();
-              if (socket && socket.readyState === WebSocket.OPEN) {
-                socket.send(JSON.stringify({ type: 'redo' }));
-                showToast('info', 'Redoing last change...');
-              }
+              const guidesBtn = document.getElementById('btn-toggle-guides');
+              if (guidesBtn) guidesBtn.click();
+              if (typeof studioShell !== 'undefined' && studioShell && studioShell.syncPrefsMenuLabels) studioShell.syncPrefsMenuLabels();
               return;
             }
 
@@ -5954,19 +5926,14 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             // Toggle both sidebars \\\\
             if (key === '\\\\') {
               e.preventDefault();
+              if (!leftSidebar || !rightSidebar) return;
               const leftState = leftSidebar.classList.contains('collapsed');
               const rightState = rightSidebar.classList.contains('collapsed');
-              if (leftState && rightState) {
-                leftSidebar.classList.remove('collapsed');
-                rightSidebar.classList.remove('collapsed');
-                btnLeft.textContent = '◀';
-                btnRight.textContent = '▶';
-              } else {
-                leftSidebar.classList.add('collapsed');
-                rightSidebar.classList.add('collapsed');
-                btnLeft.textContent = '▶';
-                btnRight.textContent = '◀';
-              }
+              const expand = leftState && rightState;
+              leftSidebar.classList.toggle('collapsed', !expand);
+              rightSidebar.classList.toggle('collapsed', !expand);
+              if (btnLeft) btnLeft.classList.toggle('active', expand);
+              if (btnRight) btnRight.classList.toggle('active', expand);
               return;
             }
 
@@ -9238,10 +9205,9 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             if (elOpacitySlider) elOpacitySlider.value = opacity;
             // Visibility eye icon status update
             const iconVisibility = document.getElementById('icon-visibility');
-            if (iconVisibility) {
+            if (iconVisibility && typeof pixelIcons !== 'undefined' && pixelIcons && pixelIcons.setIcon) {
               const isHidden = styles.display === 'none';
-              iconVisibility.setAttribute('data-lucide', isHidden ? 'eye-off' : 'eye');
-              if (typeof hydrateIcons === 'function') hydrateIcons(iconVisibility.parentElement || undefined);
+              pixelIcons.setIcon(iconVisibility, isHidden ? 'eye-off' : 'eye');
             }
 
             const shapeSec = document.getElementById('section-shape');
@@ -10158,9 +10124,10 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
             const title = section.querySelector('.props-section-title');
             if (title) {
               // Add a chevron element if not present
-              if (!title.querySelector('i')) {
+              if (!title.querySelector('[data-section-chevron], i[data-lucide="chevron-down"], svg.lucide-chevron-down')) {
                 const chevron = document.createElement('i');
                 chevron.setAttribute('data-lucide', 'chevron-down');
+                chevron.setAttribute('data-section-chevron', '1');
                 chevron.style.cssText = 'width: 10px; height: 10px; transition: transform 0.15s; margin-left: auto;';
                 title.style.cssText = 'display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none;';
                 title.appendChild(chevron);
@@ -10172,7 +10139,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
                 if (e.target && e.target.closest && e.target.closest('button, select, input, [id^="btn-"]')) return;
                 // Find all children siblings except the title, toggle their display
                 const siblings = Array.from(section.children).filter(c => c !== title);
-                const chevron = title.querySelector('i[data-lucide="chevron-down"]');
+                const chevron = title.querySelector('[data-section-chevron], i[data-lucide="chevron-down"], svg.lucide-chevron-down');
                 const isCollapsed = siblings[0] && siblings[0].style.display === 'none';
 
                 siblings.forEach(sib => {
@@ -12512,9 +12479,8 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
               if (!selectedElement || !selectedComputedStyles) return;
               const isHidden = selectedComputedStyles.display === 'none';
               const icon = document.getElementById('icon-visibility');
-              if (icon) {
-                icon.setAttribute('data-lucide', isHidden ? 'eye' : 'eye-off');
-                hydrateIcons(icon.parentElement || undefined);
+              if (icon && typeof pixelIcons !== 'undefined' && pixelIcons && pixelIcons.setIcon) {
+                pixelIcons.setIcon(icon, isHidden ? 'eye' : 'eye-off');
               }
               // Showing removes the hiding, so the element keeps its own display (a flex frame stays flex).
               sendStylePropsChange(selectedElement.source, { display: isHidden ? '' : 'none' });

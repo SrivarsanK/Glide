@@ -1405,14 +1405,49 @@ export function createPixelIcons() {
       if (el.id) svg.setAttribute('id', el.id);
       const title = el.getAttribute('title');
       if (title) svg.setAttribute('title', title);
-      if (el.style && el.style.opacity) svg.style.opacity = el.style.opacity;
+      svg.setAttribute('data-px', name);
+      if (el.hasAttribute('data-section-chevron')) {
+        svg.setAttribute('data-section-chevron', el.getAttribute('data-section-chevron') || '1');
+      }
+      if (el.style && el.style.cssText) svg.style.cssText = el.style.cssText;
       if (el.parentNode) el.parentNode.replaceChild(svg, el);
     }
+  }
+
+  function setIcon(el: Element | null | undefined, name: string, sizeOverride?: number): Element | null {
+    if (!el || !has(name)) return el || null;
+    const htmlEl = el as HTMLElement;
+    const wAttr = parseInt(el.getAttribute('width') || '', 10);
+    const dSize = parseInt(el.getAttribute('data-size') || '', 10);
+    const sWidth = parseInt(htmlEl.style && htmlEl.style.width ? htmlEl.style.width : '', 10);
+    const size = (sizeOverride && sizeOverride > 0)
+      ? sizeOverride
+      : (wAttr > 0 ? wAttr : (dSize > 0 ? dSize : (sWidth > 0 ? sWidth : 14)));
+    const extraClass = (el.getAttribute('class') || '')
+      .split(/\s+/)
+      .filter(function (token) {
+        return token && token !== 'px-ico' && token !== 'lucide' && token.indexOf('lucide-') !== 0;
+      })
+      .join(' ');
+    const wrapper = document.createElement('span');
+    wrapper.innerHTML = render(name, size, extraClass);
+    const svg = wrapper.firstElementChild as SVGElement | null;
+    if (!svg) return el;
+    if (el.id) svg.setAttribute('id', el.id);
+    const title = el.getAttribute('title');
+    if (title) svg.setAttribute('title', title);
+    svg.setAttribute('data-px', name);
+    if (el.hasAttribute('data-section-chevron')) {
+      svg.setAttribute('data-section-chevron', el.getAttribute('data-section-chevron') || '1');
+    }
+    if (htmlEl.style && htmlEl.style.cssText) svg.style.cssText = htmlEl.style.cssText;
+    if (el.parentNode) el.parentNode.replaceChild(svg, el);
+    return svg;
   }
 
   function iconNames(): string[] {
     return Object.keys(ICONS);
   }
 
-  return { has, render, hydrate, iconNames };
+  return { has, render, hydrate, setIcon, iconNames };
 }
