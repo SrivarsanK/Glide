@@ -154,7 +154,12 @@ function hslToRgb(hue: number, s: number, l: number): [number, number, number] {
 }
 
 function trimCssWhitespace(value: string): string {
-  return value.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, '');
+  const whitespace = ' \t\n\r\f';
+  let start = 0;
+  let end = value.length;
+  while (start < end && whitespace.includes(value[start])) start++;
+  while (end > start && whitespace.includes(value[end - 1])) end--;
+  return value.slice(start, end);
 }
 
 function parseHwbOrSrgb(fn: 'hwb' | 'color', body: string): RGBA | null {
