@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { fetchContributors, readExtraContributors } from './update-contributors.mjs';
 
@@ -6,6 +7,7 @@ const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
 const DISCORD_MEMBERS_PAGE_LIMIT = 1000;
 const MAX_MEMBER_PAGES = 100;
+const MAX_CHANNEL_RETRY_SECONDS = 5;
 
 function githubHeaders(token) {
   const headers = {
@@ -92,15 +94,19 @@ export async function fetchGuildMemberCount({ guildId, token, fetchImpl = fetch 
     const res = await fetchImpl(`https://discord.com/api/v10/guilds/${guildId}/members?${query}`, {
       method: 'GET',
       headers,
+    }).catch(() => {
+      throw new Error(`Discord GET guild ${guildId} members request failed`);
     });
     if (!res.ok) {
       const hint =
         res.status === 403
           ? ' (ensure Server Members Intent is enabled for this bot in the Discord Developer Portal)'
           : '';
-      throw new Error(`Discord GET guild ${guildId} members failed with HTTP ${res.status}${hint}`);
+      const error = new Error(`Discord GET guild ${guildId} members failed with HTTP ${res.status}${hint}`);
+      error.status = res.status;
+      throw error;
     }
-    const page = await res.json();
+    const page = await res.json().catch(() => null);
     if (!Array.isArray(page)) {
       throw new Error(`Invalid members payload from Discord API for guild ${guildId}`);
     }
@@ -140,30 +146,85 @@ export function formatChannelNames({ members, stars, contributors, openIssues })
   return formatted;
 }
 
-export async function syncChannelNames({ token, targets, fetchImpl = fetch }) {
-  const headers = discordHeaders(token);
+function parseRetrySeconds(value) {
+  if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim())) {
+    value = Number(value);
+  }
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
 
+async function readRateLimit(response) {
+  // Discord uses seconds (sometimes fractional). Retry-After can also be an HTTP date.
+  const body = await response.json().catch(() => null);
+  const header = response.headers.get('Retry-After');
+  let headerDelay = parseRetrySeconds(header);
+  if (headerDelay === null && header && /^[A-Za-z]{3}, /.test(header)) {
+    const timestamp = Date.parse(header);
+    if (Number.isFinite(timestamp)) headerDelay = Math.max(0, (timestamp - Date.now()) / 1000);
+  }
+  const bodyDelay = parseRetrySeconds(body?.retry_after);
+  const delays = [headerDelay, bodyDelay].filter(value => value !== null);
+  return {
+    retryAfter: delays.length ? Math.max(...delays) : null,
+    global:
+      body?.global === true ||
+      response.headers.get('X-RateLimit-Global') === 'true' ||
+      response.headers.get('X-RateLimit-Scope') === 'global',
+  };
+}
+
+export async function syncChannelNames({ token, targets, fetchImpl = fetch, sleep = delay }) {
+  const headers = discordHeaders(token);
   const results = [];
+  const deferred = new Map();
+  let globalLimit = null;
+
   for (const { channelId, name } of targets) {
     if (typeof channelId !== 'string' || !SNOWFLAKE_PATTERN.test(channelId)) {
-      throw new Error(`Invalid Discord channel ID: ${String(channelId)}`);
+      throw new Error('Invalid Discord channel ID; expected a 17–20 digit snowflake.');
     }
+    const previousLimit = globalLimit ?? deferred.get(channelId);
+    if (previousLimit) {
+      results.push({ channelId, name, status: 'rate-limited', retryAfter: previousLimit.retryAfter });
+      continue;
+    }
+
     const url = `https://discord.com/api/v10/channels/${channelId}`;
-    const getRes = await fetchImpl(url, { method: 'GET', headers });
+    const request = async (method, body) => {
+      try {
+        return await fetchImpl(url, { method, headers, ...(body === undefined ? {} : { body }) });
+      } catch {
+        throw new Error(`Discord ${method} channel ${channelId} request failed`);
+      }
+    };
+    const getRes = await request('GET');
     if (!getRes.ok) {
       throw new Error(`Discord GET channel ${channelId} failed with HTTP ${getRes.status}`);
     }
-    const current = await getRes.json();
+    const current = await getRes.json().catch(() => {
+      throw new Error(`Invalid channel payload from Discord API for channel ${channelId}`);
+    });
     if (current?.name === name) {
       results.push({ channelId, name, status: 'unchanged' });
       continue;
     }
 
-    const patchRes = await fetchImpl(url, {
-      method: 'PATCH',
-      headers,
-      body: JSON.stringify({ name }),
-    });
+    const body = JSON.stringify({ name });
+    let patchRes = await request('PATCH', body);
+    if (patchRes.status === 429) {
+      let limit = await readRateLimit(patchRes);
+      if (limit.retryAfter !== null && limit.retryAfter <= MAX_CHANNEL_RETRY_SECONDS) {
+        await sleep(Math.ceil(limit.retryAfter * 1000));
+        patchRes = await request('PATCH', body);
+        limit = patchRes.status === 429 ? await readRateLimit(patchRes) : null;
+      }
+      if (limit) {
+        if (limit.global) globalLimit = limit;
+        deferred.set(channelId, limit);
+        results.push({ channelId, name, status: 'rate-limited', retryAfter: limit.retryAfter });
+        continue;
+      }
+    }
     if (!patchRes.ok) {
       throw new Error(`Discord PATCH channel ${channelId} failed with HTTP ${patchRes.status}`);
     }
@@ -173,7 +234,7 @@ export async function syncChannelNames({ token, targets, fetchImpl = fetch }) {
   return results;
 }
 
-export async function main({ env = process.env, fetchImpl = fetch } = {}) {
+export async function main({ env = process.env, fetchImpl = fetch, argv = [] } = {}) {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const repo = env.GITHUB_REPOSITORY || 'SrivarsanK/Glide';
   const githubToken = env.GITHUB_TOKEN || '';
@@ -182,12 +243,20 @@ export async function main({ env = process.env, fetchImpl = fetch } = {}) {
   const guildId = env.DISCORD_GUILD_ID || '';
   const extraPath = env.EXTRA_CONTRIBUTORS_PATH || path.resolve(root, '.github', 'contributors.json');
 
-  const membersChannelId = env.DISCORD_MEMBERS_CHANNEL_ID || '';
-  const starsChannelId = env.DISCORD_STARS_CHANNEL_ID || '';
-  const contributorsChannelId = env.DISCORD_CONTRIBUTORS_CHANNEL_ID || '';
-  const issuesChannelId = env.DISCORD_ISSUES_CHANNEL_ID || '';
+  const dryRun = argv.includes('--dry-run');
+  const channels = {
+    members: (env.DISCORD_MEMBERS_CHANNEL_ID || '').trim(),
+    stars: (env.DISCORD_STARS_CHANNEL_ID || '').trim(),
+    contributors: (env.DISCORD_CONTRIBUTORS_CHANNEL_ID || '').trim(),
+    openIssues: (env.DISCORD_ISSUES_CHANNEL_ID || '').trim(),
+  };
+  if (!dryRun && !Object.values(channels).some(Boolean)) {
+    throw new Error('No Discord channel IDs configured. Set a DISCORD_*_CHANNEL_ID or use --dry-run.');
+  }
 
-  let membersError = null;
+  let membersError = !dryRun && channels.members && !guildId
+    ? new Error('Missing DISCORD_GUILD_ID for the configured Discord members channel.')
+    : null;
   const [stats, members] = await Promise.all([
     fetchRepoStats({
       repo,
@@ -196,30 +265,36 @@ export async function main({ env = process.env, fetchImpl = fetch } = {}) {
       extraLogins: readExtraContributors(extraPath),
       fetchImpl,
     }),
-    guildId && membersChannelId
+    !dryRun && guildId && channels.members
       ? fetchGuildMemberCount({ guildId, token: discordToken, fetchImpl }).catch(err => {
-          membersError = err instanceof Error ? err : new Error(String(err));
+          membersError = err;
           return undefined;
         })
       : Promise.resolve(undefined),
   ]);
   const names = formatChannelNames({ ...stats, members });
 
-  const targets = [
-    ...(membersChannelId && names.members ? [{ channelId: membersChannelId, name: names.members }] : []),
-    { channelId: starsChannelId, name: names.stars },
-    { channelId: contributorsChannelId, name: names.contributors },
-    { channelId: issuesChannelId, name: names.openIssues },
-  ];
+  if (dryRun) {
+    for (const [key, name] of Object.entries(names)) {
+      console.log(`dry-run: ${SNOWFLAKE_PATTERN.test(channels[key]) ? channels[key] : key} -> ${name}`);
+    }
+    console.log('dry-run: Discord member count not fetched; no Discord requests made.');
+    return;
+  }
 
-  const results = await syncChannelNames({
-    token: discordToken,
-    targets,
-    fetchImpl,
-  });
+  // A throttle while listing members can be global. Leave writes for a future run.
+  if (membersError?.status === 429) throw membersError;
+
+  const targets = Object.entries(channels)
+    .filter(([key, channelId]) => channelId && names[key])
+    .map(([key, channelId]) => ({ channelId, name: names[key] }));
+  const results = targets.length
+    ? await syncChannelNames({ token: discordToken, targets, fetchImpl })
+    : [];
 
   for (const item of results) {
-    console.log(`${item.status}: ${item.channelId} -> ${item.name}`);
+    const retry = item.retryAfter == null ? '' : ` (retry after ${item.retryAfter}s)`;
+    console.log(`${item.status}: ${item.channelId} -> ${item.name}${retry}`);
   }
 
   if (membersError) {
@@ -228,5 +303,5 @@ export async function main({ env = process.env, fetchImpl = fetch } = {}) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  await main();
+  await main({ argv: process.argv.slice(2) });
 }
