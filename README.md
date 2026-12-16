@@ -601,6 +601,12 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
         </a>
       </td>
       <td align="center" valign="top" width="140">
+        <a href="https://github.com/luckey8031">
+          <img src="https://avatars.githubusercontent.com/u/362657962?v=4&amp;s=96" width="64" height="64" alt="@luckey8031"><br>
+          <sub><b>@luckey8031</b></sub>
+        </a>
+      </td>
+      <td align="center" valign="top" width="140">
         <a href="https://github.com/Javeriaf19">
           <img src="https://avatars.githubusercontent.com/u/194580362?v=4&amp;s=96" width="64" height="64" alt="@Javeriaf19"><br>
           <sub><b>@Javeriaf19</b></sub>
@@ -612,14 +618,14 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
           <sub><b>@jay23606</b></sub>
         </a>
       </td>
+    </tr>
+    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/kapilrc">
           <img src="https://avatars.githubusercontent.com/u/9781393?v=4&amp;s=96" width="64" height="64" alt="@kapilrc"><br>
           <sub><b>@kapilrc</b></sub>
         </a>
       </td>
-    </tr>
-    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/m-levi">
           <img src="https://avatars.githubusercontent.com/u/6935732?v=4&amp;s=96" width="64" height="64" alt="@m-levi"><br>
@@ -650,6 +656,8 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
           <sub><b>@Om-Murugan-o7</b></sub>
         </a>
       </td>
+    </tr>
+    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/ts-76">
           <img src="https://avatars.githubusercontent.com/u/108617014?v=4&amp;s=96" width="64" height="64" alt="@ts-76"><br>
