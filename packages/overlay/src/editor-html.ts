@@ -22,6 +22,7 @@ import { createStudioShell, computeLineDiff } from './studio-shell.js';
 import { createOverlaySvg } from './overlay-svg.js';
 import { createColorPopup } from './color-popup.js';
 import { createViewportPresets } from './viewport-presets.js';
+import { createToolDock } from './tool-dock.js';
 
 /**
  * The served editor. `hosted` means the dev server itself serves the editor at
@@ -45,6 +46,7 @@ export function getEditorHTML(config: GlideConfig = DEFAULT_CONFIG, sessionToken
         <style>
 ${getEditorBaseStyles(config)}
         </style>
+        <script src="/__glide_assets__/lucide.js"></script>
       </head>
       <body>
 ${getEditorBodyMarkup(config)}
@@ -259,6 +261,7 @@ ${getEditorBodyMarkup(config)}
             clearOverlay();
             showNoSelection();
             document.querySelectorAll('.layer-item').forEach(item => item.classList.remove('active'));
+            if (typeof workspaceCanvas !== 'undefined' && workspaceCanvas) workspaceCanvas.clearSelection();
           }
           function activateArtboard(frame) {
             const previous = primaryPreview();
@@ -1007,6 +1010,26 @@ ${getEditorBodyMarkup(config)}
                   currentFile = message.file;
                   currentGeneration = message.generation || 0;
                   workspaceCanvas.update(message.file, message.workspaceObjects || []);
+                  if (selectedElement && selectedElement.workspaceId) {
+                    const updatedWs = workspaceCanvas.getSelected();
+                    if (updatedWs) {
+                      selectedElement = { source: updatedWs.source, workspaceId: updatedWs.id };
+                      selectedSources = [updatedWs.source];
+                      selectedRect = { x: updatedWs.x, y: updatedWs.y, width: updatedWs.width, height: updatedWs.height };
+                      selectedRects = [selectedRect];
+                      const syncWsField = (id, val) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = val; };
+                      syncWsField('prop-x', Math.round(updatedWs.x || 0));
+                      syncWsField('prop-y', Math.round(updatedWs.y || 0));
+                      syncWsField('prop-w', Math.round(updatedWs.width || 0));
+                      syncWsField('prop-h', Math.round(updatedWs.height || 0));
+                      syncWsField('prop-text-content', updatedWs.text || '');
+                      const wsText = document.getElementById('prop-text-content');
+                      const wsCharCount = document.getElementById('prop-text-char-count');
+                      if (wsText && wsCharCount) wsCharCount.textContent = wsText.value.length + ' chars';
+                    } else if (sameSourceFile(message.file, (parseSource(selectedElement.source) || {}).file || message.file)) {
+                      clearEditorSelection();
+                    }
+                  }
                   const dormantSources = (message.workspaceObjects || []).map(object => object.source);
                   const visibleLayers = nodes => nodes.filter(node => !dormantSources.some(source => isSourceMatch(convertNodeIdToSource(node.id, message.file), source)))
                     .map(node => ({ ...node, children: visibleLayers(node.children || []) }));
@@ -2520,6 +2543,7 @@ ${getEditorBodyMarkup(config)}
           function setTool(name) {
             if (name === 'reaction') {
               toggleReactionSelector();
+              if (typeof toolDock !== 'undefined' && toolDock) toolDock.closeMenus();
               return;
             }
             currentTool = name;
@@ -2529,12 +2553,7 @@ ${getEditorBodyMarkup(config)}
               const penEl = document.getElementById('pen-overlay');
               if (penEl) { penEl.style.display = 'none'; penEl.innerHTML = ''; }
             }
-            document.querySelectorAll('.tool-btn').forEach(b => {
-              b.classList.remove('active');
-              b.setAttribute('aria-pressed', String(b.dataset.tool === name));
-            });
-            const btn = document.querySelector('[data-tool="' + name + '"]');
-            if (btn) btn.classList.add('active');
+            if (typeof toolDock !== 'undefined' && toolDock) toolDock.syncTool(name);
 
             const config = TOOL_CONFIGS[name] || TOOL_CONFIGS.select;
             const container = document.getElementById('canvas-container');
@@ -2555,18 +2574,28 @@ ${getEditorBodyMarkup(config)}
             }
           }
 
-          document.querySelectorAll('.tool-btn[data-tool]').forEach(btn => {
-            btn.setAttribute('aria-pressed', String(btn.dataset.tool === currentTool));
-            btn.addEventListener('click', () => setTool(btn.dataset.tool));
+          const toolDock = (${createToolDock.toString()})({
+            dock: document.getElementById('figma-toolbar'),
+            storage: (() => { try { return window.localStorage; } catch (_) { return null; } })(),
+            onSelectTool: setTool,
+            onClosePopovers: () => {
+              if (typeof studioShell !== 'undefined' && studioShell && studioShell.closePopovers) {
+                studioShell.closePopovers();
+              }
+            },
           });
+          toolDock.init();
+          toolDock.syncTool(currentTool);
 
           // ═══════════════════════════════════════════════════════════════
           // KEYBOARD SHORTCUTS
           // ═══════════════════════════════════════════════════════════════
           document.addEventListener('keydown', (e) => {
-            // Don't fire if typing in an input
-            if (e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog[open]')) return;
+            if (e.defaultPrevented) return;
+            // Don't fire if typing in an input or navigating a dock menu
+            if (e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog[open], #figma-toolbar .dock-menu')) return;
             if (document.querySelector('#editor-zoom-menu:popover-open')) return;
+            if (document.querySelector('#figma-toolbar .dock-menu:not([hidden])')) return;
 
             const key = e.key;
             const ctrl = e.ctrlKey || e.metaKey;
@@ -2930,6 +2959,7 @@ ${getEditorBodyMarkup(config)}
             const frame = primaryPreview();
             return x >= 0 && y >= 0 && x < frame.clientWidth && y < frame.clientHeight;
           }
+          // Outside-frame edits write immediately in both modes: staged previews only reach the page, and these objects are drawn from source.
           function mutateWorkspace(source, change) {
             const parsed = parseSource(source);
             if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
@@ -2938,12 +2968,53 @@ ${getEditorBodyMarkup(config)}
             if (!expectedDigest) { showToast('error', 'Source mapping is not ready. Select the element again.'); return; }
             socket.send(JSON.stringify({ type: 'edit', ...parsed, expectedDigest, change }));
           }
+          function selectWorkspaceObject(source, object) {
+            // A pending Inspector value belongs to the previous selection.
+            commitFocusedField();
+            selectedElement = { source: source, workspaceId: object ? object.id : undefined };
+            selectedSources = [source];
+            selectedRect = object ? { x: object.x, y: object.y, width: object.width, height: object.height } : null;
+            selectedRects = selectedRect ? [selectedRect] : [];
+            selectionSnapshots.clear();
+            selectedComputedStyles = null;
+            selectedComputedSource = null;
+            clearOverlay();
+            document.querySelectorAll('#layers-list .layer-item.active').forEach(el => el.classList.remove('active'));
+            const iframe = primaryPreview();
+            if (iframe && iframe.contentWindow) iframe.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
+            if (!object) { showNoSelection(); return; }
+            showPropsPanel(object.tagName || 'div');
+            document.getElementById('props-content').classList.add('is-workspace-object');
+            const setWsProp = (id, val) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = val; };
+            setWsProp('prop-x', Math.round(object.x || 0));
+            setWsProp('prop-y', Math.round(object.y || 0));
+            setWsProp('prop-w', Math.round(object.width || 0));
+            setWsProp('prop-h', Math.round(object.height || 0));
+            const wMode = document.getElementById('prop-w-mode');
+            const hMode = document.getElementById('prop-h-mode');
+            const wIn = document.getElementById('prop-w');
+            const hIn = document.getElementById('prop-h');
+            if (wMode) wMode.value = 'fixed';
+            if (hMode) hMode.value = 'fixed';
+            if (wIn) wIn.disabled = false;
+            if (hIn) hIn.disabled = false;
+            const contentSec = document.getElementById('section-content');
+            const contentInput = document.getElementById('prop-text-content');
+            if (contentSec) {
+              contentSec.style.display = 'block';
+              if (contentInput && document.activeElement !== contentInput) contentInput.value = object.text || '';
+              const charCount = document.getElementById('prop-text-char-count');
+              if (charCount) charCount.textContent = (object.text || '').length + ' chars';
+            }
+          }
           const workspaceCanvas = (${createWorkspaceCanvas.toString()})({
             host: document.getElementById('workspace-objects'), layers: document.getElementById('workspace-layers'),
             point: canvasPoint, inside: insideFrame, destination: resolveParentAtPoint, mutate: mutateWorkspace,
             error: message => showToast('error', message),
-            select: source => { selectedElement = { source }; selectedSources = [source]; selectionSnapshots.clear(); selectedComputedStyles = null; selectedComputedSource = null; clearOverlay(); showNoSelection(); },
-            sameFile: sameSourceFile
+            select: selectWorkspaceObject,
+            sameFile: sameSourceFile,
+            icon: tagName => getLayerIconSVG(tagName),
+            actionIcons: { restore: pixelIcons.render('undo', 11), remove: pixelIcons.render('trash-2', 11) }
           });
           function detachToCanvas(source, x, y) {
             mutateWorkspace(source, { type: 'detach', workspaceId: crypto.randomUUID(), x: Math.round(x), y: Math.round(y) });
@@ -3649,6 +3720,7 @@ ${getEditorBodyMarkup(config)}
               clearOverlay();
               showNoSelection();
               document.querySelectorAll('.layer-item').forEach(item => item.classList.remove('active'));
+              if (typeof workspaceCanvas !== 'undefined' && workspaceCanvas) workspaceCanvas.clearSelection();
 
               const iframe = primaryPreview();
               if (iframe && iframe.contentWindow) {
@@ -3782,6 +3854,7 @@ ${getEditorBodyMarkup(config)}
               textContent: data.textContent,
             });
             selectedElement = { source: source, owners: owners, tagName: tagName };
+            if (typeof workspaceCanvas !== 'undefined' && workspaceCanvas) workspaceCanvas.clearSelection();
             selectedRect = rect;
             selectedComputedStyles = data.computedStyles;
             selectedComputedSource = source;
@@ -4763,6 +4836,7 @@ ${getEditorBodyMarkup(config)}
                 if (group.frame && group.frame !== primaryPreview()) {
                   activateArtboard(group.frame);
                 }
+                if (typeof workspaceCanvas !== 'undefined' && workspaceCanvas) workspaceCanvas.clearSelection();
                 if (isComponent) {
                   selectedElement = { source: nodeSource };
                   selectedSources = [nodeSource];
@@ -5305,6 +5379,7 @@ ${getEditorBodyMarkup(config)}
             }
             document.getElementById('no-selection-msg').style.display = 'none';
             document.getElementById('props-content').style.display = 'block';
+            document.getElementById('props-content').classList.remove('is-workspace-object');
             document.getElementById('selected-tag').textContent = '<' + (tagName || '?') + '>';
             // HTML elements can switch to another tag; components render what they decide.
             const tagPicker = document.getElementById('selected-tag-picker');
@@ -5779,6 +5854,12 @@ ${getEditorBodyMarkup(config)}
                 if (!selectedElement || !selectedRect) return;
                 const val = parseFloat(e.target.value);
                 if (!Number.isFinite(val)) return;
+                if (selectedElement.workspaceId) {
+                  const nextCoord = Math.round(val);
+                  selectedRect[axis] = nextCoord;
+                  mutateWorkspace(selectedElement.source, { type: 'workspace-position', x: Math.round(selectedRect.x || 0), y: Math.round(selectedRect.y || 0) });
+                  return;
+                }
                 const curCoord = Math.round(selectedRect[axis] || 0);
                 const delta = Math.round(val - curCoord);
                 if (delta === 0) return;
@@ -5804,6 +5885,29 @@ ${getEditorBodyMarkup(config)}
               if (!selectedElement) return;
               const val = parseFloat(e.target.value);
               if (isNaN(val)) return;
+              if (selectedElement.workspaceId) {
+                if (!Number.isFinite(val) || val < 1 || val > 10000) {
+                  if (selectedRect && selectedRect[prop]) e.target.value = Math.round(selectedRect[prop]);
+                  return;
+                }
+                const rounded = Math.round(val);
+                e.target.value = rounded;
+                if (isAspectLocked && selectedRect && selectedRect.width && selectedRect.height) {
+                  const ratio = prop === 'width' ? (selectedRect.height / selectedRect.width) : (selectedRect.width / selectedRect.height);
+                  const pairedProp = prop === 'width' ? 'height' : 'width';
+                  const pairedId = prop === 'width' ? 'prop-h' : 'prop-w';
+                  const pairedVal = Math.max(1, Math.min(10000, Math.round(rounded * ratio)));
+                  const pairedEl = document.getElementById(pairedId);
+                  if (pairedEl) pairedEl.value = pairedVal;
+                  selectedRect[prop] = rounded;
+                  selectedRect[pairedProp] = pairedVal;
+                  workspaceCanvas.setSize(selectedElement.source, { [prop]: rounded, [pairedProp]: pairedVal });
+                } else {
+                  if (selectedRect) selectedRect[prop] = rounded;
+                  workspaceCanvas.setSize(selectedElement.source, { [prop]: rounded });
+                }
+                return;
+              }
               if (isAspectLocked && selectedRect && selectedRect.width && selectedRect.height) {
                 if (prop === 'width') {
                   const ratio = selectedRect.height / selectedRect.width;
@@ -5958,7 +6062,12 @@ ${getEditorBodyMarkup(config)}
               const text = e.target.value;
               const charCount = document.getElementById('prop-text-char-count');
               if (charCount) charCount.textContent = text.length + ' chars';
+              // An outside-frame object writes once, on change: it skips staging, and a write per keystroke would race the file digest.
+              if (selectedElement && selectedElement.workspaceId) return;
               sendEdit({ type: 'text', value: text });
+            });
+            elTextContent.addEventListener('change', (e) => {
+              if (selectedElement && selectedElement.workspaceId) mutateWorkspace(selectedElement.source, { type: 'text', value: e.target.value });
             });
             // Enter ends the edit, as in the other fields; it must not write a line break into the source.
             // Shift+Enter still adds one.
@@ -8641,13 +8750,22 @@ ${getEditorBodyMarkup(config)}
 
 
           const btnModeLive = document.getElementById('mode-btn-live');
+          const btnModeStaged = document.getElementById('mode-btn-staged');
+          function isWritebackToggleCompact() {
+            if (!btnModeLive || !btnModeStaged || typeof getComputedStyle !== 'function') return false;
+            return getComputedStyle(btnModeLive).display === 'none' || getComputedStyle(btnModeStaged).display === 'none';
+          }
           if (btnModeLive) {
-            btnModeLive.addEventListener('click', () => setWritebackMode('live'));
+            btnModeLive.addEventListener('click', () => setWritebackMode(isWritebackToggleCompact() && !stagingModeActive ? 'staged' : 'live'));
           }
 
-          const btnModeStaged = document.getElementById('mode-btn-staged');
           if (btnModeStaged) {
-            btnModeStaged.addEventListener('click', () => setWritebackMode('staged'));
+            btnModeStaged.addEventListener('click', () => {
+              if (!(isWritebackToggleCompact() && stagingModeActive)) { setWritebackMode('staged'); return; }
+              // The compact toggle shows only the active mode, so leaving Staged must not write the queue as a side effect.
+              if (getStagedCount() > 0) { showToast('info', 'Apply or discard the staged changes before switching to Instant.'); return; }
+              setWritebackMode('live');
+            });
           }
 
           syncWritebackModeUI();

@@ -124,7 +124,7 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
             </div>
 
             <div class="popover-anchor">
-              <button type="button" class="top-pill px-btn" id="btn-canvas-prefs" aria-expanded="false" title="Canvas Guides, Grid, Snap &amp; Branching">
+              <button type="button" class="top-pill px-btn" id="btn-canvas-prefs" aria-expanded="false" aria-label="Canvas Guides &amp; Preferences" title="Canvas Guides, Grid, Snap &amp; Branching">
                 <i data-px="rulers" data-size="14"></i>
                 <span>Guides</span>
                 <i data-px="chevron-down" style="width: 11px; height: 11px;"></i>
@@ -476,53 +476,77 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
             </div>
 
             <!-- Floating Bottom Toolbar -->
-            <div class="figma-toolbar" id="figma-toolbar" style="position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 100; box-shadow: 0 8px 32px rgba(0,0,0,0.5); display: flex; align-items: center; background: var(--bg-element); border: 1px solid var(--border-color); border-radius: 10px; padding: 4px; gap: 2px;">
-              <button class="tool-btn active" id="tool-select" data-tool="select" title="Select (V)">
-                <i data-lucide="mouse-pointer-2" style="width: 16px; height: 16px;"></i>
+            <div class="figma-toolbar" id="figma-toolbar">
+              <button type="button" class="tool-btn active" id="tool-select" data-tool="select" title="Select (V)" aria-label="Select (V)">
+                <i data-dock-icon="mouse-pointer-2"></i>
               </button>
-              <button class="tool-btn" id="tool-hand" data-tool="hand" title="Hand (H)">
-                <i data-lucide="hand" style="width: 16px; height: 16px;"></i>
+              <button type="button" class="tool-btn" id="tool-hand" data-tool="hand" title="Hand (H)" aria-label="Hand (H)">
+                <i data-dock-icon="hand"></i>
               </button>
 
-              <div class="tool-btn-sep" style="width: 1px; height: 20px; background: var(--border-color); margin: 0 4px;"></div>
+              <div class="tool-btn-sep"></div>
 
-              <button class="tool-btn" id="tool-frame" data-tool="frame" title="Frame (F)">
-                <i data-lucide="frame" style="width: 16px; height: 16px;"></i>
+              <button type="button" class="tool-btn" id="tool-frame" data-tool="frame" title="Frame (F)" aria-label="Frame (F)">
+                <i data-dock-icon="frame"></i>
               </button>
-              <button class="tool-btn" id="tool-rect" data-tool="rect" title="Rectangle (R)">
-                <i data-lucide="square" style="width: 16px; height: 16px;"></i>
+              <div class="dock-split" id="dock-shape-group">
+                <button type="button" class="tool-btn dock-group-btn" id="tool-shape-active" data-tool-group="shape" title="Rectangle (R)" aria-label="Rectangle (R)" aria-pressed="false">
+                  <i data-dock-icon="square"></i>
+                </button>
+                <button type="button" class="dock-caret-btn" id="btn-shape-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-shape-tools" aria-label="More shapes" title="Shapes">
+                  <i data-dock-caret="chevron-up"></i>
+                </button>
+                <div class="dock-menu" id="menu-shape-tools" role="menu" hidden>
+                  <button type="button" class="dock-menu-item" id="tool-rect" data-tool="rect" role="menuitem" title="Rectangle (R)">
+                    <i data-dock-icon="square"></i><span>Rectangle</span><kbd>R</kbd>
+                  </button>
+                  <button type="button" class="dock-menu-item" id="tool-ellipse" data-tool="ellipse" role="menuitem" title="Ellipse (O)">
+                    <i data-dock-icon="circle"></i><span>Ellipse</span><kbd>O</kbd>
+                  </button>
+                  <button type="button" class="dock-menu-item" id="tool-line" data-tool="line" role="menuitem" title="Line (L)">
+                    <i data-dock-icon="minus"></i><span>Line</span><kbd>L</kbd>
+                  </button>
+                  <button type="button" class="dock-menu-item" id="tool-arrow" data-tool="arrow" role="menuitem" title="Arrow (Shift+L)">
+                    <i data-dock-icon="arrow-up-right"></i><span>Arrow</span><kbd>Shift+L</kbd>
+                  </button>
+                  <button type="button" class="dock-menu-item" id="tool-polygon" data-tool="polygon" role="menuitem" title="Polygon">
+                    <i data-dock-icon="triangle"></i><span>Polygon</span>
+                  </button>
+                  <button type="button" class="dock-menu-item" id="tool-star" data-tool="star" role="menuitem" title="Star">
+                    <i data-dock-icon="star"></i><span>Star</span>
+                  </button>
+                </div>
+              </div>
+              <button type="button" class="tool-btn" id="tool-text" data-tool="text" title="Text (T)" aria-label="Text (T)">
+                <i data-dock-icon="type"></i>
               </button>
-              <button class="tool-btn" id="tool-text" data-tool="text" title="Text (T)">
-                <i data-lucide="type" style="width: 16px; height: 16px;"></i>
+              <button type="button" class="tool-btn" id="tool-pen" data-tool="pen" title="Pen (P)" aria-label="Pen (P)">
+                <i data-dock-icon="pen-tool"></i>
               </button>
-              <button class="tool-btn" id="tool-ellipse" data-tool="ellipse" title="Ellipse (O)">
-                <i data-lucide="circle" style="width: 16px; height: 16px;"></i>
-              </button>
-              <button class="tool-btn" id="tool-line" data-tool="line" title="Line (L)">
-                <i data-lucide="minus" style="width: 16px; height: 16px;"></i>
-              </button>
-              <button class="tool-btn" id="tool-arrow" data-tool="arrow" title="Arrow (Shift+L)">
-                <i data-lucide="arrow-up-right" style="width: 16px; height: 16px;"></i>
-              </button>
-              <button class="tool-btn" id="tool-polygon" data-tool="polygon" title="Polygon">
-                <i data-lucide="triangle" style="width: 16px; height: 16px;"></i>
-              </button>
-              <button class="tool-btn" id="tool-star" data-tool="star" title="Star">
-                <i data-lucide="star" style="width: 16px; height: 16px;"></i>
-              </button>
-              <button class="tool-btn" id="tool-pen" data-tool="pen" title="Pen (P)">
-                <i data-lucide="pen-tool" style="width: 16px; height: 16px;"></i>
-              </button>
-              <button class="tool-btn" id="tool-comment" data-tool="comment" title="Comment (C)">
-                <i data-lucide="message-square" style="width: 16px; height: 16px;"></i>
-              </button>
-              <button class="tool-btn" id="tool-reaction" data-tool="reaction" title="Reactions (E)">
-                <i data-lucide="smile" style="width: 16px; height: 16px;"></i>
-              </button>
-              <div class="tool-btn-sep" style="width: 1px; height: 20px; background: var(--border-color); margin: 0 4px;"></div>
-              <button type="button" class="dock-diff-btn is-active" id="btn-toggle-diff" title="Toggle Watch AST Diff (D)" aria-pressed="true">
-                <i data-px="code-diff" data-size="14"></i>
-                <span class="px-stamp">AST DIFF</span>
+
+              <div class="tool-btn-sep"></div>
+
+              <div class="dock-split" id="dock-comment-group">
+                <button type="button" class="tool-btn" id="tool-comment" data-tool="comment" title="Comment (C)" aria-label="Comment (C)">
+                  <i data-dock-icon="message-square"></i>
+                </button>
+                <button type="button" class="dock-caret-btn" id="btn-comment-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-comment-tools" aria-label="Comment and reactions" title="Comment &amp; Reactions">
+                  <i data-dock-caret="chevron-up"></i>
+                </button>
+                <div class="dock-menu" id="menu-comment-tools" role="menu" hidden>
+                  <button type="button" class="dock-menu-item" data-tool="comment" role="menuitem" title="Comment (C)">
+                    <i data-dock-icon="message-square"></i><span>Comment</span><kbd>C</kbd>
+                  </button>
+                  <button type="button" class="dock-menu-item" id="tool-reaction" data-tool="reaction" role="menuitem" title="Reactions (E)">
+                    <i data-dock-icon="smile"></i><span>Reactions</span><kbd>E</kbd>
+                  </button>
+                </div>
+              </div>
+
+              <div class="tool-btn-sep"></div>
+
+              <button type="button" class="dock-diff-btn is-active" id="btn-toggle-diff" title="Toggle Watch AST Diff (D)" aria-label="Toggle Watch AST Diff (D)" aria-pressed="true">
+                <i data-dock-icon="file-diff"></i>
                 <span class="diff-stat-plus" id="dock-diff-plus">+0</span>
                 <span class="diff-stat-minus" id="dock-diff-minus">-0</span>
               </button>
@@ -759,8 +783,8 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                   </div>
                 </div>
 
-                <div class="props-subheader">Rotation</div>
-                <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+                <div class="props-subheader page-only">Rotation</div>
+                <div class="page-only" style="display: flex; gap: 6px; margin-bottom: 6px;">
                   <div class="props-field" style="flex: 1;">
                     <span class="props-label" style="font-size: 11px; font-weight: 400;">∡</span>
                     <input class="props-input" id="prop-rotation" type="number" placeholder="0" value="0">
@@ -796,7 +820,7 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                   </div>
                 </div>
 
-                <div class="props-grid" style="margin-bottom: 4px;">
+                <div class="props-grid page-only" style="margin-bottom: 4px;">
                   <div class="props-field">
                     <span class="props-label" style="font-size: 9px; width: auto; padding-right: 2px;">W Mode</span>
                     <select class="props-select" id="prop-w-mode">

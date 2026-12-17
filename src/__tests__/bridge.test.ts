@@ -1005,4 +1005,129 @@ describe('Bridge Script Syntax & Integrity', () => {
     expect(overlayMsg?.isUnstamped).toBe(false);
     expect(overlayMsg?.computedStyles?.borderRadius).toBe('12px');
   });
+
+  test('workspace hide and lock flags match relative stamps from absolute home-artboard keys on path boundaries only', () => {
+    const scriptCode = buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 5);
+    const windowListeners: Record<string, Function[]> = {};
+    const makeNode = (source: string) => {
+      const attrs = new Map<string, string>([['data-gl-source', source]]);
+      return {
+        nodeType: 1,
+        tagName: 'DIV',
+        className: '',
+        style: {},
+        isConnected: true,
+        childNodes: [],
+        children: [],
+        parentNode: null,
+        getAttribute: (attr: string) => (attrs.has(attr) ? attrs.get(attr)! : null),
+        hasAttribute: (attr: string) => attrs.has(attr),
+        setAttribute: (attr: string, val: string) => attrs.set(attr, String(val)),
+        removeAttribute: (attr: string) => attrs.delete(attr),
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20 }),
+      };
+    };
+
+    const elApp = makeNode('src/App.tsx:29:9');
+    const elOther = makeNode('other/src/App.tsx:29:9');
+    const elPrefix = makeNode('my-src/App.tsx:29:9');
+    const elSibling = makeNode('src/App.tsx:10:5');
+    const all = [elApp, elOther, elPrefix, elSibling];
+
+    const parentWindow = { postMessage: () => {} };
+    // doc and win are minimal fakes of Document and Window for the vm sandbox, so they are typed any.
+    const doc: any = {
+      head: { appendChild: () => {} },
+      referrer: 'http://localhost:5173/',
+      createElement: () => ({ id: '', textContent: '', appendChild: () => {} }),
+      addEventListener: () => {},
+      readyState: 'complete',
+      body: { tagName: 'BODY', children: all },
+      documentElement: { tagName: 'HTML', setAttribute: () => {}, removeAttribute: () => {}, hasAttribute: () => true },
+      querySelectorAll: (sel: string) => {
+        if (sel === '[data-gl-source]') return all;
+        if (sel === '[data-glide-locked="1"]') return all.filter(n => n.getAttribute('data-glide-locked') === '1');
+        if (sel === '[data-glide-hidden="1"]') return all.filter(n => n.getAttribute('data-glide-hidden') === '1');
+        return [];
+      },
+      querySelector: () => null,
+    };
+    const win: any = {
+      __glide_initialized__: false,
+      get top() { return {}; },
+      parent: parentWindow,
+      location: { href: 'http://localhost:5173/', ancestorOrigins: ['http://localhost:5173'] },
+      addEventListener: (ev: string, fn: Function) => { (windowListeners[ev] ||= []).push(fn); },
+      removeEventListener: () => {},
+      getComputedStyle: () => ({ position: 'static', transform: 'none' }),
+    };
+    win.window = win;
+    win.document = doc;
+    const sandbox = {
+      window: win, document: doc, URL, Set, Map,
+      setTimeout: () => 1, clearTimeout: () => {},
+      setInterval: () => 1, clearInterval: () => {},
+      requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+      Math, String, Number, Boolean, Array, Object, parseInt, parseFloat, isFinite, console,
+    };
+    new vm.Script(scriptCode).runInContext(vm.createContext(sandbox));
+
+    const postFlags = (locked: string[], hidden: string[]) => {
+      (windowListeners.message || []).forEach(fn => fn({
+        source: parentWindow,
+        origin: 'http://localhost:5173',
+        data: { type: 'glide:set-layer-flags', locked, hidden },
+      }));
+    };
+
+    // Absolute stored key matches relative src/App.tsx:29:9, never other/src/App.tsx:29:9 or my-src/App.tsx:29:9.
+    postFlags([], ['C:/Users/dev/react-app/src/App.tsx:29:9']);
+    expect(elApp.getAttribute('data-glide-hidden')).toBe('1');
+    expect(elOther.getAttribute('data-glide-hidden')).toBeNull();
+    expect(elPrefix.getAttribute('data-glide-hidden')).toBeNull();
+    expect(elSibling.getAttribute('data-glide-hidden')).toBeNull();
+
+    // Windows backslashes + trailing hash also lock elApp only.
+    postFlags(['C:\\Users\\dev\\react-app\\src\\App.tsx:29:9:abcd1234'], []);
+    expect(elApp.getAttribute('data-glide-locked')).toBe('1');
+    expect(elApp.getAttribute('data-glide-hidden')).toBeNull();
+    expect(elOther.getAttribute('data-glide-locked')).toBeNull();
+    expect(elPrefix.getAttribute('data-glide-locked')).toBeNull();
+    expect(elSibling.getAttribute('data-glide-locked')).toBeNull();
+
+    // Relative key matches exact src/App.tsx:29:9 without matching other/src/App.tsx:29:9.
+    postFlags([], ['src/App.tsx:29:9']);
+    expect(elApp.getAttribute('data-glide-hidden')).toBe('1');
+    expect(elOther.getAttribute('data-glide-hidden')).toBeNull();
+    expect(elPrefix.getAttribute('data-glide-hidden')).toBeNull();
+
+    // Absolute key for other/src/App.tsx:29:9 matches elOther (longest match), leaving elApp visible.
+    postFlags([], ['C:/Users/dev/react-app/other/src/App.tsx:29:9']);
+    expect(elOther.getAttribute('data-glide-hidden')).toBe('1');
+    expect(elApp.getAttribute('data-glide-hidden')).toBeNull();
+
+    // When the longer match unmounts, the resent flag stays on it instead of moving to src/App.tsx:29:9.
+    all.splice(all.indexOf(elOther), 1);
+    postFlags([], ['C:/Users/dev/react-app/other/src/App.tsx:29:9']);
+    expect(elApp.getAttribute('data-glide-hidden')).toBeNull();
+    all.push(elOther);
+    postFlags([], ['C:/Users/dev/react-app/other/src/App.tsx:29:9']);
+    expect(elOther.getAttribute('data-glide-hidden')).toBe('1');
+    expect(elApp.getAttribute('data-glide-hidden')).toBeNull();
+
+    // A flag first resolved while only src/App.tsx:29:9 was mounted moves to other/src/App.tsx:29:9 once it mounts.
+    postFlags([], []);
+    all.splice(all.indexOf(elOther), 1);
+    postFlags([], ['C:/Users/dev/react-app/other/src/App.tsx:29:9']);
+    expect(elApp.getAttribute('data-glide-hidden')).toBe('1');
+    all.push(elOther);
+    postFlags([], ['C:/Users/dev/react-app/other/src/App.tsx:29:9']);
+    expect(elOther.getAttribute('data-glide-hidden')).toBe('1');
+    expect(elApp.getAttribute('data-glide-hidden')).toBeNull();
+
+    // Absolute key for my-src/App.tsx:29:9 matches elPrefix (path boundary), leaving elApp visible.
+    postFlags([], ['/Users/dev/react-app/my-src/App.tsx:29:9']);
+    expect(elPrefix.getAttribute('data-glide-hidden')).toBe('1');
+    expect(elApp.getAttribute('data-glide-hidden')).toBeNull();
+  });
 });

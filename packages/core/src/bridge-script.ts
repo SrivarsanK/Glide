@@ -134,6 +134,8 @@ export function glideBridge(
   var schemeAdded: string[] = [], schemeRemoved: string[] = [];
   var workspaceLocked: Record<string, boolean> = Object.create(null);
   var workspaceHidden: Record<string, boolean> = Object.create(null);
+  // A suffix-matched flag keeps its stamp while that stamp is unmounted, so it cannot move to a farther file meanwhile.
+  var layerFlagPins: Record<string, string> = Object.create(null);
   function isWorkspaceBlocked(el: BridgeAny): boolean {
     var cur = el;
     while (cur && cur.nodeType === 1) {
@@ -145,7 +147,22 @@ export function glideBridge(
   var bridgeDom = createBridgeDom('__GLIDE_SOURCE_ATTR__', isWorkspaceBlocked);
   var bridgePreview = createBridgePreview(nativeSetTimeout, nativeClearTimeout);
   function normLayerId(id: unknown): string {
-    return typeof id === 'string' ? stripSourceHash(id).replace(/\\/g, '/').toLowerCase().trim() : '';
+    if (typeof id !== 'string') return '';
+    return id.trim().replace(/^(.+?:\d+:\d+):[a-fA-F0-9]+$/, '$1').replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+  }
+  function isAbsLayerPath(id: string): boolean {
+    return id.charAt(0) === '/' || /^[a-z]:\//.test(id);
+  }
+  function layerIdMatches(stampKey: string, flagKey: string): boolean {
+    if (!stampKey || !flagKey) return false;
+    if (stampKey === flagKey) return true;
+    var stampAbs = isAbsLayerPath(stampKey);
+    var flagAbs = isAbsLayerPath(flagKey);
+    if (stampAbs === flagAbs) return false;
+    var abs = stampAbs ? stampKey : flagKey;
+    var rel = stampAbs ? flagKey : stampKey;
+    var suffix = '/' + rel;
+    return abs.length >= suffix.length && abs.slice(abs.length - suffix.length) === suffix;
   }
   function applyWorkspaceLayerFlags() {
     var prevLocked = document.querySelectorAll('[data-glide-locked="1"]');
@@ -153,13 +170,50 @@ export function glideBridge(
     var prevHidden = document.querySelectorAll('[data-glide-hidden="1"]');
     for (var ph = 0; ph < prevHidden.length; ph++) prevHidden[ph].removeAttribute('data-glide-hidden');
     var allStamped = document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]');
+    var stampedKeys: string[] = [];
     for (var i = 0; i < allStamped.length; i++) {
-      var node = allStamped[i];
-      var key = normLayerId(node.getAttribute('__GLIDE_SOURCE_ATTR__') || '');
-      if (!key) continue;
-      if (workspaceLocked[key]) node.setAttribute('data-glide-locked', '1');
-      if (workspaceHidden[key]) node.setAttribute('data-glide-hidden', '1');
+      stampedKeys.push(normLayerId(allStamped[i].getAttribute('__GLIDE_SOURCE_ATTR__') || ''));
     }
+    var applyFlagMap = function(map: Record<string, boolean>, attr: string) {
+      for (var fk in map) {
+        if (!fk || fk.indexOf('__glide_cst_') === 0) continue;
+        var exactFound = false;
+        for (var ei = 0; ei < stampedKeys.length; ei++) {
+          if (stampedKeys[ei] === fk) {
+            allStamped[ei].setAttribute(attr, '1');
+            exactFound = true;
+          }
+        }
+        if (exactFound) continue;
+        var fkAbs = isAbsLayerPath(fk);
+        var bestLen = fkAbs ? -1 : Number.MAX_SAFE_INTEGER;
+        var matchedIdx: number[] = [];
+        for (var si = 0; si < stampedKeys.length; si++) {
+          var sk = stampedKeys[si];
+          if (!layerIdMatches(sk, fk)) continue;
+          if (fkAbs ? (sk.length > bestLen) : (sk.length < bestLen)) {
+            bestLen = sk.length;
+            matchedIdx = [si];
+          } else if (sk.length === bestLen) {
+            matchedIdx.push(si);
+          }
+        }
+        // A pin moves only to a closer match once it mounts, never to a farther one when its stamp unmounts.
+        var pin = layerFlagPins[fk];
+        if (pin && !(matchedIdx.length && (fkAbs ? bestLen > pin.length : bestLen < pin.length))) {
+          for (var pi = 0; pi < stampedKeys.length; pi++) {
+            if (stampedKeys[pi] === pin) allStamped[pi].setAttribute(attr, '1');
+          }
+          continue;
+        }
+        if (matchedIdx.length) layerFlagPins[fk] = stampedKeys[matchedIdx[0]];
+        for (var mi = 0; mi < matchedIdx.length; mi++) {
+          allStamped[matchedIdx[mi]].setAttribute(attr, '1');
+        }
+      }
+    };
+    applyFlagMap(workspaceLocked, 'data-glide-locked');
+    applyFlagMap(workspaceHidden, 'data-glide-hidden');
     var cstApply = function(map: Record<string, boolean>, attr: string) {
       for (var k in map) {
         if (k.indexOf('__glide_cst_') !== 0) continue;
@@ -1169,6 +1223,10 @@ export function glideBridge(
       for (var hi = 0; hi < hideList.length; hi++) {
         var hk = normLayerId(hideList[hi]);
         if (hk) workspaceHidden[hk] = true;
+      }
+      // Resending a flag keeps its pin; a flag that was cleared drops it.
+      for (var pk in layerFlagPins) {
+        if (!workspaceLocked[pk] && !workspaceHidden[pk]) delete layerFlagPins[pk];
       }
       applyWorkspaceLayerFlags();
       return;

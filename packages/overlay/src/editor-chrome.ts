@@ -175,6 +175,7 @@ export const editorChromeCSS = `
   .topbar-center {
     display: flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
     min-width: 0;
   }
@@ -244,6 +245,7 @@ export const editorChromeCSS = `
     white-space: nowrap;
   }
   #active-branch-name { color: var(--sig-staged) !important; font-family: var(--font-mono); }
+  #header-route-label { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* Popovers */
   .popover-anchor { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
@@ -938,13 +940,70 @@ export const editorChromeCSS = `
     color: var(--ink-muted);
     opacity: 1;
   }
-  .layer-action-btn { min-width: 22px; min-height: 22px; border-radius: 3px; }
+  .layer-action-btn { min-width: 22px; min-height: 22px; border-radius: 3px; color: var(--ink-muted); justify-content: center; }
+  .layer-action-btn:hover { color: var(--ink-1); background: var(--bg-hover); }
   .layer-actions { display: flex; opacity: 0; width: 0; overflow: hidden; pointer-events: none; }
   .layer-item:hover .layer-actions,
   .layer-item:focus-within .layer-actions,
   .layer-item.locked-node .layer-actions,
   .layer-item.hidden-node .layer-actions { opacity: 1; width: auto; overflow: visible; pointer-events: auto; }
+  .layer-item.locked-node:not(:hover):not(:focus-within) .layer-action-btn:not(.locked-state):not(.hidden-state),
+  .layer-item.hidden-node:not(:hover):not(:focus-within) .layer-action-btn:not(.locked-state):not(.hidden-state) {
+    display: none;
+  }
   .layer-tag { flex-shrink: 3; min-width: 0; color: var(--ink-muted); font-size: 10.5px; }
+  .layer-inline-input {
+    background: var(--bg-field);
+    border: 1px solid var(--sig-select);
+    color: var(--ink-1);
+    box-shadow: 0 0 0 1px var(--sig-select-bg);
+  }
+  #workspace-layers:not(:empty) { border-top: 1px solid var(--rule); padding-bottom: 6px; }
+  .workspace-section-header { display: flex; align-items: center; gap: 6px; }
+  .workspace-section-header::after { order: 1; }
+  .workspace-section-count {
+    order: 2;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--ink-muted);
+    background: var(--bg-elevated);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    padding: 0 5px;
+    line-height: 15px;
+    flex-shrink: 0;
+  }
+  .workspace-layer-item { padding-left: 8px; }
+  .workspace-layer-size {
+    margin-left: auto;
+    flex-shrink: 0;
+    max-width: none;
+    color: var(--ink-muted);
+    background: transparent;
+    padding: 0;
+  }
+  .layer-item.active .workspace-layer-size {
+    color: var(--ink-2) !important;
+    background: transparent !important;
+  }
+  .workspace-layer-item:hover .workspace-layer-size,
+  .workspace-layer-item:focus-within .workspace-layer-size { display: none; }
+  .workspace-delete-btn:hover { color: var(--sig-fail); }
+  .workspace-preview {
+    position: absolute;
+    box-sizing: border-box;
+    pointer-events: auto;
+    cursor: move;
+    user-select: none;
+    overflow: hidden;
+    outline: 1px solid var(--rule-strong);
+    color: var(--ink-1);
+  }
+  .workspace-preview.is-empty-frame {
+    outline: 1.5px dashed var(--sig-select);
+    background-color: var(--sig-select-bg);
+  }
+  .workspace-preview.is-selected { outline: 2px solid var(--sig-select); }
 
   .props-section { padding: 14px; border-bottom: 1px solid var(--rule-subtle); }
   .props-section-title {
@@ -1060,35 +1119,105 @@ export const editorChromeCSS = `
   }
 
   #figma-toolbar {
-    bottom: 14px !important;
-    max-width: calc(100% - 32px);
-    overflow-x: auto;
-    border-radius: 6px !important;
-    border: 1px solid var(--rule-strong) !important;
-    padding: 4px !important;
-    gap: 3px !important;
-    background: var(--bg-panel) !important;
-    box-shadow: var(--shadow-pixel), var(--chrome-shadow) !important;
+    position: absolute;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    overflow: visible;
+    border-radius: 8px;
+    border: 1px solid var(--rule-strong);
+    padding: 4px;
+    gap: 2px;
+    background: var(--bg-panel);
+    box-shadow: var(--shadow-pixel), var(--chrome-shadow);
   }
   #figma-toolbar .tool-btn {
-    width: 32px;
-    height: 30px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
     flex-shrink: 0;
     border-radius: 4px;
+    border: 1px solid transparent;
+    background: transparent;
     color: var(--ink-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
   }
   #figma-toolbar .tool-btn:hover { background: var(--bg-hover); color: var(--ink-1); }
-  #figma-toolbar .tool-btn-sep { flex-shrink: 0; margin: 0 2px !important; background: var(--rule); }
+  #figma-toolbar .tool-btn-sep { width: 1px; height: 18px; flex-shrink: 0; margin: 0 2px; background: var(--rule); }
+  #figma-toolbar .dock-split { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
+  #figma-toolbar .dock-caret-btn {
+    width: 14px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--ink-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  #figma-toolbar .dock-caret-btn:hover,
+  #figma-toolbar .dock-caret-btn[aria-expanded="true"] { background: var(--bg-hover); color: var(--ink-1); }
+  #figma-toolbar .dock-menu {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 8px);
+    min-width: 168px;
+    padding: 4px;
+    border-radius: 6px;
+    border: 1px solid var(--rule-strong);
+    background: var(--bg-panel);
+    box-shadow: var(--chrome-shadow);
+    z-index: 140;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  #figma-toolbar .dock-menu[hidden] { display: none !important; }
+  #figma-toolbar .dock-menu-item {
+    width: 100%;
+    height: 28px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ink-2);
+    font-family: var(--font-ui);
+    font-size: 11.5px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    white-space: nowrap;
+    text-align: left;
+  }
+  #figma-toolbar .dock-menu-item:hover { background: var(--bg-hover); color: var(--ink-1); }
+  #figma-toolbar .dock-menu-item.active { background: var(--sig-select-bg); color: var(--ink-1); font-weight: 500; }
+  #figma-toolbar .dock-menu-item kbd {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--ink-muted);
+  }
   #figma-toolbar .dock-diff-btn {
-    height: 30px;
-    padding: 0 9px;
+    height: 28px;
+    padding: 0 7px;
     border: 1px solid var(--rule);
     border-radius: 4px;
     background: var(--bg-field);
     color: var(--ink-2);
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     cursor: pointer;
     white-space: nowrap;
     flex-shrink: 0;
@@ -1096,8 +1225,23 @@ export const editorChromeCSS = `
   #figma-toolbar .dock-diff-btn:hover { background: var(--bg-hover); border-color: var(--rule-strong); color: var(--ink-1); }
   #figma-toolbar .dock-diff-btn.active,
   #figma-toolbar .dock-diff-btn.is-active { background: var(--bg-elevated); border-color: var(--bg-active); color: var(--ink-1); }
-  .diff-stat-plus { color: var(--sig-pass); font-family: var(--font-mono); font-size: 10.5px; }
-  .diff-stat-minus { color: var(--sig-fail); font-family: var(--font-mono); font-size: 10.5px; }
+  #figma-toolbar svg.lucide { width: 16px; height: 16px; stroke-width: 1.5; }
+  #figma-toolbar .dock-caret-btn svg.lucide { width: 10px; height: 10px; stroke-width: 1.75; }
+  /* createToolDock sets .dock-vertical when the canvas column is narrower than the horizontal row. */
+  #figma-toolbar.dock-vertical { flex-direction: column; left: 8px; top: 50%; bottom: auto; transform: translateY(-50%); }
+  #figma-toolbar.dock-vertical .tool-btn-sep { width: 18px; height: 1px; margin: 2px 0; }
+  #figma-toolbar.dock-vertical .dock-split { flex-direction: column; }
+  #figma-toolbar.dock-vertical .dock-caret-btn { width: 28px; height: 14px; }
+  #figma-toolbar.dock-vertical .dock-caret-btn svg.lucide { transform: rotate(90deg); }
+  #figma-toolbar.dock-vertical .dock-menu { left: calc(100% + 8px); top: 0; bottom: auto; }
+  #figma-toolbar.dock-vertical .dock-diff-btn { flex-direction: column; width: 28px; height: auto; padding: 4px 0; gap: 2px; }
+  /* An outside-frame object edits position, size and text only; the other controls still hold the last page element's values. */
+  #props-content.is-workspace-object > :not(#section-geometry):not(#section-content),
+  #props-content.is-workspace-object .page-only,
+  #props-content.is-workspace-object #section-shape { display: none !important; }
+  .reaction-selector-bar { width: max-content; max-width: calc(100% - 16px); flex-wrap: wrap; justify-content: center; }
+  .diff-stat-plus { color: var(--sig-pass); font-family: var(--font-mono); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .diff-stat-minus { color: var(--sig-fail); font-family: var(--font-mono); font-size: 10.5px; font-variant-numeric: tabular-nums; }
 
   /* ── WATCH THE AST DIFF DRAWER ── */
   .ast-drawer {
@@ -1195,6 +1339,8 @@ export const editorChromeCSS = `
     padding: 0 12px;
     color: var(--ink-muted);
   }
+  .status-bar > * { white-space: nowrap; flex-shrink: 0; }
+  #status-source-ref, #shortcut-hint { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .status-dot { width: 6px; height: 6px; border-radius: 0; background: var(--sig-pass); }
   .status-dot.error { background: var(--sig-fail); }
   .status-sep { width: 1px; height: 12px; background: var(--rule); flex-shrink: 0; }
@@ -1528,6 +1674,7 @@ export const editorChromeCSS = `
     .sidebar-right { width: 256px; }
   }
   @media (max-width: 1360px) {
+    body > header.topbar { grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; }
     .update-prompt { width: 248px; }
     .pill-file-name { max-width: 82px; }
     .pill-branch { max-width: 58px; }
@@ -1543,8 +1690,38 @@ export const editorChromeCSS = `
     .sidebar-right { width: 240px; }
     .props-section { padding: 12px; }
   }
-  @media (max-width: 1080px) {
-    body > header.topbar { overflow-x: auto; scrollbar-width: thin; grid-template-columns: auto auto auto; }
+  @media (max-width: 1180px) {
+    .topbar [data-vp="768"],
+    .topbar [data-vp="390"] { display: none; }
+  }
+  @media (max-width: 1060px) {
+    #writeback-mode-pill .writeback-mode-btn:not(.active) { display: none; }
+    .top-pill { padding: 0 6px; gap: 4px; }
+    .pill-file-name { max-width: 66px; }
+    .pill-branch { max-width: 46px; }
+    #header-route-label { max-width: 56px; }
+  }
+  @media (max-width: 980px) {
+    body > header.topbar { padding: 0 6px; gap: 4px; }
+    .topbar-left, .topbar-center, .topbar-right { gap: 3px; }
+    .logo-wordmark { display: none; }
+    #viewport-trigger-text { max-width: 48px; }
+    #btn-canvas-prefs { width: 28px; padding: 0; justify-content: center; }
+    #btn-canvas-prefs > span,
+    #btn-canvas-prefs > [data-px="chevron-down"],
+    #btn-canvas-prefs > svg.lucide-chevron-down { display: none; }
+  }
+  @media (max-width: 899px) {
+    .topbar [data-vp="1440"],
+    .pill-branch,
+    #btn-live-preview > span,
+    #shortcut-hint { display: none; }
+    #btn-live-preview { width: 28px; padding: 0; justify-content: center; }
+  }
+  @media (max-width: 760px) {
+    /* The zoom % menu still offers presets and Fit frame. */
+    .zoom-group .zoom-step-btn,
+    #zoom-fit { display: none; }
   }
   @media (prefers-reduced-motion: reduce) {
     .tool-btn, .header-sidebar-btn, .connection-btn, .layer-item, .props-field,

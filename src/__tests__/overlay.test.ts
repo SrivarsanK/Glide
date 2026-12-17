@@ -3,6 +3,7 @@ import { parse } from '@babel/parser';
 import { describe, expect, test, vi, beforeEach } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createPixelIcons } from '../../packages/overlay/src/pixel-icons.js';
+import { createToolDock } from '../../packages/overlay/src/tool-dock.js';
 import { parsePixels, formatComputedLineHeight, formatCssLength } from '../../packages/overlay/src/css-length.js';
 import { createWorkspaceCanvas } from '../../packages/overlay/src/workspace-canvas.js';
 import postcss from 'postcss';
@@ -106,12 +107,15 @@ test('Frame tool guards toolbar clicks, falls back to first-container, auto-sele
   expect(html).toContain("['prop-x', 'prop-y'].forEach");
 
   const mkEl = (tag: string) => {
+    const attrs: Record<string, string> = {};
     const el: any = {
       tagName: tag,
+      className: '',
       style: {},
       dataset: {},
       children: [] as any[],
-      setAttribute: () => {},
+      setAttribute: (k: string, v: string) => { attrs[k] = String(v); },
+      getAttribute: (k: string) => attrs[k] ?? null,
       addEventListener: () => {},
       setPointerCapture: () => {},
       hasPointerCapture: () => false,
@@ -143,10 +147,189 @@ test('Frame tool guards toolbar clicks, falls back to first-container, auto-sele
       { id: 'filled', source: 'App.tsx:11:5', file: 'App.tsx', x: 300, y: 40, width: 100, height: 100, tagName: 'div', text: '', styles: { backgroundColor: '#38bdf8' } },
     ]);
     expect(host.children[0].dataset.emptyFrame).toBe('1');
-    expect(host.children[0].style.backgroundColor).toBe('rgba(56, 189, 248, 0.08)');
-    expect(host.children[0].style.outline).toContain('dashed');
+    expect(host.children[0].className).toContain('workspace-preview');
+    expect(host.children[0].className).toContain('is-empty-frame');
     expect(host.children[1].dataset.emptyFrame).toBe('');
-    expect(host.children[1].style.outline).toBe('1px solid #777');
+    expect(host.children[1].className).toBe('workspace-preview');
+    expect(html).toContain('.workspace-preview.is-empty-frame');
+    expect(html).toContain('var(--sig-select-bg)');
+    expect(html).toContain('var(--rule-strong)');
+  } finally {
+    (globalThis as any).document = prevDoc;
+  }
+});
+
+test('outside-frame workspace rows use theme variables, layer-item styling, inline double-click rename, and bounded setSize', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const wsSource = fs.readFileSync(path.join(process.cwd(), 'packages/overlay/src/workspace-canvas.ts'), 'utf8');
+  expect(wsSource).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+  expect(wsSource).not.toMatch(/rgba?\(/);
+  expect(wsSource).not.toContain('style.cssText');
+
+  // Minimal DOM fake: it implements only what createWorkspaceCanvas touches, so it and the nodes,
+  // events and records around it are typed any instead of HTMLElement and Event.
+  const mkEl = (tag: string) => {
+    const attrs: Record<string, string> = {};
+    const listeners = new Map<string, Array<(ev: any) => void>>();
+    const el: any = {
+      tagName: tag,
+      type: '',
+      value: '',
+      placeholder: '',
+      title: '',
+      tabIndex: 0,
+      className: '',
+      style: {},
+      dataset: {},
+      children: [] as any[],
+      setAttribute: (k: string, v: string) => { attrs[k] = String(v); },
+      getAttribute: (k: string) => attrs[k] ?? null,
+      addEventListener(type: string, fn: (ev: any) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      dispatch(type: string, ev: any = {}) {
+        for (const fn of [...(listeners.get(type) ?? [])]) fn({ preventDefault() {}, stopPropagation() {}, ...ev });
+      },
+      setPointerCapture: () => {},
+      hasPointerCapture: () => false,
+      releasePointerCapture: () => {},
+      append(...nodes: any[]) { el.children.push(...nodes); },
+      appendChild(node: any) { el.children.push(node); return node; },
+      replaceChildren(...nodes: any[]) { el.children = [...nodes]; },
+      querySelectorAll(sel: string) {
+        const out: any[] = [];
+        const walk = (n: any) => {
+          for (const c of n.children || []) {
+            if ((sel === '[data-workspace-id]' && c.dataset?.workspaceId) || (sel === '[data-workspace-layer]' && c.dataset?.workspaceLayer)) {
+              out.push(c);
+            }
+            walk(c);
+          }
+        };
+        walk(el);
+        return out;
+      },
+      focus: () => {},
+      select: () => {},
+    };
+    return el;
+  };
+  const collectTags = (root: any, tag: string): any[] => {
+    const out: any[] = [];
+    for (const c of root.children || []) {
+      if (String(c.tagName).toLowerCase() === tag) out.push(c);
+      out.push(...collectTags(c, tag));
+    }
+    return out;
+  };
+
+  const prevDoc = (globalThis as any).document;
+  (globalThis as any).document = { createElement: mkEl };
+  try {
+    const host = mkEl('div');
+    const layers = mkEl('div');
+    const mutated: any[] = [];
+    const selectedCalls: any[] = [];
+    const canvas = createWorkspaceCanvas({
+      host,
+      layers,
+      point: () => ({ x: 0, y: 0 }),
+      inside: () => false,
+      destination: () => null,
+      mutate: (source, change) => mutated.push({ source, change }),
+      error: () => {},
+      select: (source, object) => selectedCalls.push({ source, object }),
+    });
+    canvas.update('App.tsx', [
+      { id: 'ws-1', source: 'App.tsx:10:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Floating card', styles: {} },
+    ]);
+
+    const header = layers.children[0];
+    expect(header.className).toContain('layer-section-header');
+    expect(header.children[0].textContent).toBe('OUTSIDE FRAME');
+    expect(header.children[1].textContent).toBe('1');
+
+    const row = layers.children[1];
+    expect(row.className).toContain('layer-item');
+    expect(row.getAttribute('aria-label')).toBe('Select Floating card');
+    expect(collectTags(row, 'input')).toHaveLength(0);
+
+    const sizeTag = row.children[1].children[1];
+    expect(sizeTag.textContent).toBe('200 \u00d7 120');
+
+    const buttons = collectTags(row, 'button');
+    expect(buttons.map(b => b.getAttribute('aria-label'))).toEqual(['Restore', 'Delete']);
+    expect(buttons.every(b => b.className.includes('layer-action-btn'))).toBe(true);
+
+    // Double-click opens inline rename input; Escape cancels cleanly.
+    row.dispatch('dblclick', { target: row });
+    expect(selectedCalls).toHaveLength(1);
+    const inputs = collectTags(row, 'input');
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0].className).toBe('layer-inline-input');
+    expect(inputs[0].getAttribute('aria-label')).toBe('Canvas object text');
+    inputs[0].value = 'Cancelled edit';
+    inputs[0].dispatch('keydown', { key: 'Escape' });
+    expect(mutated).toHaveLength(0);
+
+    // Double-click again, type new name, Enter commits text mutation.
+    row.dispatch('dblclick', { target: row });
+    const editInput = collectTags(row, 'input')[0];
+    editInput.value = 'Renamed card';
+    // A source update during the rename waits, so the input and its typed text survive; it renders once the rename ends.
+    // The update moved the object to 12:5, so the rename writes there, not to whatever now sits at 10:5.
+    canvas.update('App.tsx', [
+      { id: 'ws-1', source: 'App.tsx:12:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Floating card', styles: {} },
+    ]);
+    expect(layers.children[1]).toBe(row);
+    expect(collectTags(row, 'input')[0]).toBe(editInput);
+    // Enter that confirms an IME candidate does not end the rename.
+    editInput.dispatch('keydown', { key: 'Enter', isComposing: true });
+    expect(collectTags(row, 'input')[0]).toBe(editInput);
+    editInput.dispatch('keydown', { key: 'Enter' });
+    expect(mutated).toContainEqual({ source: 'App.tsx:12:5', change: { type: 'text', value: 'Renamed card' } });
+    expect(mutated.some(m => m.change.type === 'text' && m.source === 'App.tsx:10:5')).toBe(false);
+    expect(layers.children[1]).not.toBe(row);
+
+    // An object removed during the rename drops it.
+    const movedRow = layers.children[1];
+    movedRow.dispatch('dblclick', { target: movedRow });
+    const goneInput = collectTags(movedRow, 'input')[0];
+    goneInput.value = 'Gone card';
+    canvas.update('App.tsx', []);
+    goneInput.dispatch('keydown', { key: 'Enter' });
+    expect(mutated.some(m => m.change.value === 'Gone card')).toBe(false);
+
+    // Restore and Delete button payloads.
+    buttons[0].dispatch('click');
+    buttons[1].dispatch('click');
+    expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'attach' } });
+    expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'delete' } });
+
+    // setSize bounds checks (1..10000).
+    expect(canvas.setSize('App.tsx:10:5', { width: 0 })).toBe(false);
+    expect(canvas.setSize('App.tsx:10:5', { height: 10001 })).toBe(false);
+    expect(canvas.setSize('App.tsx:10:5', { width: Number.NaN })).toBe(false);
+    expect(canvas.setSize('App.tsx:10:5', { width: 180 })).toBe(true);
+    expect(mutated[mutated.length - 1]).toEqual({
+      source: 'App.tsx:10:5',
+      change: { type: 'style', value: { width: '180px' }, authoringRepresentation: 'inline' },
+    });
+
+    // Workspace ids are unique per file only: selecting Other.tsx's ws-1 survives a refresh of App.tsx.
+    const appObject = { id: 'ws-1', source: 'App.tsx:10:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Floating card', styles: {} };
+    canvas.update('Other.tsx', [
+      { id: 'ws-1', source: 'Other.tsx:4:3', file: 'Other.tsx', x: 300, y: 40, width: 80, height: 40, tagName: 'div', text: 'Other card', styles: {} },
+    ]);
+    const rowLabelled = (label: string) => layers.children.find((c: any) => c.getAttribute && c.getAttribute('aria-label') === label);
+    rowLabelled('Select Other card').dispatch('click', { target: {} });
+    canvas.update('App.tsx', [appObject]);
+    expect(canvas.getSelected()?.source).toBe('Other.tsx:4:3');
+    expect(rowLabelled('Select Other card').className).toContain(' active');
+    expect(rowLabelled('Select Floating card').className).not.toContain(' active');
   } finally {
     (globalThis as any).document = prevDoc;
   }
@@ -452,10 +635,10 @@ test('createPixelIcons hydrate preserves styles/attributes and setIcon swaps hyd
   }
 });
 
-test('getEditorHTML omits dead Lucide fallback, uncalled pickers, _sg stub, and orphaned nav IDs', () => {
+test('getEditorHTML loads Lucide for the bottom dock while omitting uncalled pickers, _sg stub, and orphaned nav IDs', () => {
   const html = getEditorHTML();
+  expect(html).toContain('/__glide_assets__/lucide.js');
   for (const dead of [
-    '/__glide_assets__/lucide.js',
     'bindColorPicker',
     'bindGradientPicker',
     'const _sg =',
@@ -472,8 +655,314 @@ test('getEditorHTML omits dead Lucide fallback, uncalled pickers, _sg stub, and 
   }
 });
 
+test('bottom tool dock groups shapes and comments, preserves all tool IDs, keeps Lucide icons scoped to the dock, and remembers the last shape', () => {
+  const html = getEditorHTML();
+  for (const id of [
+    'tool-select', 'tool-hand', 'tool-frame', 'tool-shape-active', 'btn-shape-menu', 'menu-shape-tools',
+    'tool-rect', 'tool-ellipse', 'tool-line', 'tool-arrow', 'tool-polygon', 'tool-star',
+    'tool-text', 'tool-pen', 'tool-comment', 'btn-comment-menu', 'menu-comment-tools', 'tool-reaction',
+    'btn-toggle-diff',
+  ]) {
+    expect(html, `Missing dock element id="${id}"`).toContain(`id="${id}"`);
+  }
+  const dockStart = html.indexOf('id="figma-toolbar"');
+  const dockEnd = html.indexOf('id="reaction-selector-bar"');
+  const dockHtml = html.slice(dockStart, dockEnd);
+  expect(dockHtml).toContain('data-dock-icon=');
+  expect(dockHtml).not.toContain('data-px=');
+  expect(dockHtml).not.toContain('AST DIFF');
+  const railHtml = html.slice(html.indexOf('class="left-rail"'), html.indexOf('id="glide-layers"'));
+  expect(railHtml).toContain('data-px="layers"');
+
+  // Minimal DOM fake: it implements only what createToolDock touches, so the nodes, events, globals
+  // and recorded calls below are typed any instead of HTMLElement, Event and Window.
+  const mkNode = (opts: { id?: string; cls?: string; tool?: string; hidden?: boolean } = {}) => {
+    const attrs: Record<string, string> = {};
+    const listeners = new Map<string, Array<(ev: any) => void>>();
+    const classSet = new Set((opts.cls || '').split(/\s+/).filter(Boolean));
+    const node: any = {
+      id: opts.id || '',
+      title: '',
+      innerHTML: '',
+      hidden: !!opts.hidden,
+      dataset: opts.tool ? { tool: opts.tool } : {},
+      classList: {
+        toggle: (cls: string, force?: boolean) => {
+          const add = force === undefined ? !classSet.has(cls) : !!force;
+          if (add) classSet.add(cls); else classSet.delete(cls);
+        },
+        contains: (cls: string) => classSet.has(cls),
+      },
+      setAttribute: (k: string, v: string) => { attrs[k] = String(v); },
+      getAttribute: (k: string) => attrs[k] ?? null,
+      addEventListener(type: string, fn: (ev: any) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      dispatch(type: string, ev: any = {}) {
+        for (const fn of [...(listeners.get(type) ?? [])]) fn({ preventDefault() {}, stopPropagation() {}, ...ev });
+      },
+    };
+    return node;
+  };
+
+  const selectBtn = mkNode({ id: 'tool-select', cls: 'tool-btn', tool: 'select' });
+  const shapeBtn = mkNode({ id: 'tool-shape-active', cls: 'tool-btn dock-group-btn' });
+  const shapeMenuBtn = mkNode({ id: 'btn-shape-menu', cls: 'dock-caret-btn' });
+  const shapeMenu = mkNode({ id: 'menu-shape-tools', cls: 'dock-menu', hidden: true });
+  const commentMenuBtn = mkNode({ id: 'btn-comment-menu', cls: 'dock-caret-btn' });
+  const commentMenu = mkNode({ id: 'menu-comment-tools', cls: 'dock-menu', hidden: true });
+  const rectItem = mkNode({ id: 'tool-rect', cls: 'dock-menu-item', tool: 'rect' });
+  const ellipseItem = mkNode({ id: 'tool-ellipse', cls: 'dock-menu-item', tool: 'ellipse' });
+  const arrowItem = mkNode({ id: 'tool-arrow', cls: 'dock-menu-item', tool: 'arrow' });
+  const byId: Record<string, any> = {
+    '#tool-shape-active': shapeBtn,
+    '#btn-shape-menu': shapeMenuBtn,
+    '#menu-shape-tools': shapeMenu,
+    '#btn-comment-menu': commentMenuBtn,
+    '#menu-comment-tools': commentMenu,
+  };
+  const dockEl: any = {
+    querySelector: (sel: string) => byId[sel] || null,
+    querySelectorAll: (sel: string) => sel === '.tool-btn[data-tool]' ? [selectBtn] : [rectItem, ellipseItem, arrowItem],
+  };
+
+  const storeData = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => storeData.get(k) ?? null,
+    setItem: (k: string, v: string) => { storeData.set(k, v); },
+  };
+  const selectedTools: string[] = [];
+  const createIconsCalls: any[] = [];
+  const prevWin = (globalThis as any).window;
+  (globalThis as any).window = {
+    lucide: {
+      icons: { square: [] },
+      createIcons: (args: any) => createIconsCalls.push(args),
+    },
+  };
+  try {
+    const dock = createToolDock({
+      dock: dockEl,
+      storage,
+      onSelectTool: tool => { selectedTools.push(tool); dock.syncTool(tool); },
+    });
+    dock.init();
+    expect(createIconsCalls.some(c => c.nameAttr === 'data-dock-icon' && c.attrs.width === 16 && c.attrs['stroke-width'] === 1.5)).toBe(true);
+
+    shapeMenuBtn.dispatch('click');
+    expect(shapeMenu.hidden).toBe(false);
+    expect(shapeMenuBtn.getAttribute('aria-expanded')).toBe('true');
+
+    ellipseItem.dispatch('click');
+    expect(selectedTools).toEqual(['ellipse']);
+    expect(shapeMenu.hidden).toBe(true);
+    expect(shapeBtn.title).toBe('Ellipse (O)');
+    expect(shapeBtn.innerHTML).toContain('data-dock-icon="circle"');
+    expect(shapeBtn.classList.contains('active')).toBe(true);
+    expect(dock.getLastShape()).toBe('ellipse');
+
+    selectBtn.dispatch('click');
+    expect(shapeBtn.classList.contains('active')).toBe(false);
+    shapeBtn.dispatch('click');
+    expect(selectedTools[selectedTools.length - 1]).toBe('ellipse');
+
+    // Keyboard shortcut (Arrow via syncTool) updates the remembered shape in storage.
+    dock.syncTool('arrow');
+    expect(shapeBtn.title).toBe('Arrow (Shift+L)');
+    expect(shapeBtn.innerHTML).toContain('data-dock-icon="arrow-up-right"');
+
+    const restoredDock = createToolDock({ dock: dockEl, storage, onSelectTool: () => {} });
+    expect(restoredDock.getLastShape()).toBe('arrow');
+  } finally {
+    (globalThis as any).window = prevWin;
+  }
+});
+
 test('viewport width buttons scope .device-btn selectors to [data-width] without clearing feature toggles', () => {
   const html = getEditorHTML();
   expect(html).toContain("document.querySelectorAll('.device-btn[data-width]').forEach");
   expect(html).not.toContain("querySelectorAll('.device-btn')");
+});
+
+test('topbar collapses lower-priority controls step by step without horizontal scroll fallback', () => {
+  const html = getEditorHTML();
+  const css = html.match(/<style>([\s\S]*?)<\/style>/)![1];
+  expect(css).not.toContain('overflow-x: auto; scrollbar-width: thin');
+  expect(css).toContain('grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto');
+  expect(css).toContain('.topbar [data-vp="768"]');
+  expect(css).toContain('.topbar [data-vp="390"]');
+  expect(css).toContain('#writeback-mode-pill .writeback-mode-btn:not(.active)');
+  expect(css).toContain('#btn-canvas-prefs > span');
+  expect(html).toContain('isWritebackToggleCompact');
+  expect(css).toMatch(/@media \(max-width: 899px\) \{\s*\.topbar \[data-vp="1440"\],\s*\.pill-branch,\s*#btn-live-preview > span,/);
+  expect(css).toMatch(/@media \(max-width: 760px\) \{[^}]*\.zoom-group \.zoom-step-btn,\s*#zoom-fit \{ display: none; \}/);
+  expect(css).toContain('.status-bar > * { white-space: nowrap; flex-shrink: 0; }');
+  expect(css).toContain('#figma-toolbar.dock-vertical { flex-direction: column;');
+});
+
+test('tool dock stacks vertically when the canvas column is narrower than its horizontal row', () => {
+  // The observers and dock are minimal fakes of browser globals and HTMLElement, so they are typed any.
+  const g = globalThis as any;
+  const resized: Array<() => void> = [];
+  const mutated: Array<() => void> = [];
+  const observed: unknown[] = [];
+  const watched: Array<[unknown, unknown]> = [];
+  const prevRO = g.ResizeObserver;
+  const prevMO = g.MutationObserver;
+  g.ResizeObserver = class {
+    constructor(cb: () => void) { resized.push(cb); }
+    observe(el: unknown) { observed.push(el); }
+  };
+  g.MutationObserver = class {
+    constructor(cb: () => void) { mutated.push(cb); }
+    observe(el: unknown, opts: unknown) { watched.push([el, opts]); }
+  };
+  const classes = new Set<string>();
+  const canvas = { clientWidth: 900 };
+  const diffBtn = {};
+  let rowWidth = 336;
+  const dockEl: any = {
+    parentElement: canvas,
+    get offsetWidth() { return classes.has('dock-vertical') ? 38 : rowWidth; },
+    classList: {
+      contains: (c: string) => classes.has(c),
+      remove: (c: string) => { classes.delete(c); },
+      toggle: (c: string, on: boolean) => { if (on) classes.add(c); else classes.delete(c); },
+    },
+    querySelector: (sel: string) => (sel === '#btn-toggle-diff' ? diffBtn : null),
+    querySelectorAll: () => [],
+  };
+  try {
+    createToolDock({ dock: dockEl, onSelectTool: () => {} }).init();
+    // Only the canvas is resize-observed; the diff counts are watched for text changes.
+    expect(observed).toEqual([canvas]);
+    expect(watched).toEqual([[diffBtn, { childList: true, characterData: true, subtree: true }]]);
+    const resize = () => resized[0]();
+    resize();
+    expect(classes.has('dock-vertical')).toBe(false);
+    canvas.clientWidth = 233;
+    resize();
+    expect(classes.has('dock-vertical')).toBe(true);
+    resize();
+    expect(classes.has('dock-vertical')).toBe(true);
+    // Large diff counts stack the dock; once they shrink, the row fits again.
+    canvas.clientWidth = 360;
+    rowWidth = 380;
+    mutated[0]();
+    expect(classes.has('dock-vertical')).toBe(true);
+    rowWidth = 320;
+    mutated[0]();
+    expect(classes.has('dock-vertical')).toBe(false);
+  } finally {
+    g.ResizeObserver = prevRO;
+    g.MutationObserver = prevMO;
+  }
+});
+
+test('closing a dock menu returns keyboard focus to its trigger but leaves mouse and outside-click focus alone', () => {
+  // The dock, menus and document are minimal fakes of HTMLElement and Document, so they are typed any.
+  const g = globalThis as any;
+  const focused: string[] = [];
+  let keyboard = true;
+  const item: any = { matches: (sel: string) => sel === ':focus-visible' && keyboard };
+  const mk = (id: string, extra: object = {}): any => ({
+    id,
+    hidden: false,
+    setAttribute: () => {},
+    focus: () => focused.push(id),
+    addEventListener: () => {},
+    contains: (node: unknown) => node === item && id === 'menu-shape-tools',
+    ...extra,
+  });
+  const nodes: Record<string, any> = {
+    '#menu-shape-tools': mk('menu-shape-tools'),
+    '#btn-shape-menu': mk('btn-shape-menu'),
+    '#menu-comment-tools': mk('menu-comment-tools'),
+    '#btn-comment-menu': mk('btn-comment-menu'),
+  };
+  const dockEl: any = { querySelector: (sel: string) => nodes[sel] || null, querySelectorAll: () => [] };
+  const prevDoc = g.document;
+  g.document = { activeElement: item };
+  try {
+    const dock = createToolDock({ dock: dockEl, onSelectTool: () => {} });
+    dock.closeMenus();
+    expect(focused).toEqual(['btn-shape-menu']);
+    expect(nodes['#menu-shape-tools'].hidden).toBe(true);
+
+    keyboard = false;
+    nodes['#menu-shape-tools'].hidden = false;
+    dock.closeMenus();
+    expect(focused).toEqual(['btn-shape-menu']);
+
+    g.document = { activeElement: {} };
+    nodes['#menu-shape-tools'].hidden = false;
+    dock.closeMenus();
+    expect(focused).toEqual(['btn-shape-menu']);
+
+    // Clicking a ruler prevents its pointerdown, so keyboard focus is still in the menu when the click closes it.
+    const listeners: Record<string, (ev: unknown) => void> = {};
+    g.document = { activeElement: item, addEventListener: (type: string, fn: (ev: unknown) => void) => { listeners[type] = fn; } };
+    keyboard = true;
+    dock.init();
+    nodes['#menu-shape-tools'].hidden = false;
+    listeners.click({ target: { closest: () => null } });
+    expect(nodes['#menu-shape-tools'].hidden).toBe(true);
+    expect(focused).toEqual(['btn-shape-menu']);
+    nodes['#menu-shape-tools'].hidden = false;
+    let prevented = 0;
+    let stopped = 0;
+    listeners.keydown({
+      key: 'Escape',
+      preventDefault: () => { prevented++; },
+      stopImmediatePropagation: () => { stopped++; },
+    });
+    expect(focused).toEqual(['btn-shape-menu', 'btn-shape-menu']);
+    expect(prevented).toBe(1);
+    expect(stopped).toBe(1);
+
+    // Pressing Escape when all dock menus are already hidden lets canvas Escape run normally.
+    listeners.keydown({
+      key: 'Escape',
+      preventDefault: () => { prevented++; },
+      stopImmediatePropagation: () => { stopped++; },
+    });
+    expect(prevented).toBe(1);
+    expect(stopped).toBe(1);
+  } finally {
+    g.document = prevDoc;
+  }
+
+  const html = getEditorHTML();
+  const keydownSection = html.slice(html.indexOf('// KEYBOARD SHORTCUTS'), html.indexOf('// CANVAS INTERACTIONS & SHAPE DRAWING'));
+  expect(keydownSection).toContain('if (e.defaultPrevented) return;');
+  expect(keydownSection).toContain('#figma-toolbar .dock-menu');
+  expect(keydownSection).toContain("document.querySelector('#figma-toolbar .dock-menu:not([hidden])')");
+});
+
+test('selecting an outside-frame object commits the pending Inspector field and shows only position, size and text', () => {
+  const html = getEditorHTML();
+  const css = html.match(/<style>([\s\S]*?)<\/style>/)![1];
+  const fn = html.slice(html.indexOf('function selectWorkspaceObject('), html.indexOf('const workspaceCanvas ='));
+  expect(fn.indexOf('commitFocusedField();')).toBeGreaterThan(-1);
+  expect(fn.indexOf('commitFocusedField();')).toBeLessThan(fn.indexOf('selectedElement = {'));
+  expect(fn).toContain("classList.add('is-workspace-object')");
+  const panel = html.slice(html.indexOf('function showPropsPanel('), html.indexOf('function populatePropsFromComputed('));
+  expect(panel).toContain("classList.remove('is-workspace-object')");
+  expect(css).toMatch(/#props-content\.is-workspace-object > :not\(#section-geometry\):not\(#section-content\),\s*#props-content\.is-workspace-object \.page-only,\s*#props-content\.is-workspace-object #section-shape \{ display: none !important; \}/);
+  expect(html).toContain('<div class="props-subheader page-only">Rotation</div>');
+  // Hug and Fill cannot be drawn for an outside-frame object, so its W and H modes are hidden.
+  expect(html).toMatch(/<div class="props-grid page-only"[^>]*>\s*<div class="props-field">\s*<span[^>]*>W Mode<\/span>/);
+  // Its text writes once on change instead of staging per keystroke, and a source refresh updates an unfocused text field.
+  expect(html).toContain("if (selectedElement && selectedElement.workspaceId) mutateWorkspace(selectedElement.source, { type: 'text', value: e.target.value });");
+  expect(html).toContain("syncWsField('prop-text-content', updatedWs.text || '');");
+});
+
+test('the compact Staged toggle refuses to switch to Instant while staged edits wait', () => {
+  const html = getEditorHTML();
+  const handler = html.slice(html.indexOf("btnModeStaged.addEventListener('click'"), html.indexOf('syncWritebackModeUI();', html.indexOf("btnModeStaged.addEventListener('click'")));
+  expect(handler.indexOf('getStagedCount() > 0')).toBeGreaterThan(-1);
+  expect(handler.indexOf('getStagedCount() > 0')).toBeLessThan(handler.indexOf("setWritebackMode('live')"));
+  expect(handler).toContain('Apply or discard the staged changes before switching to Instant.');
 });

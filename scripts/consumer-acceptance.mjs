@@ -489,7 +489,9 @@ try {
   await page.reload();
   await page.locator('[data-workspace-id]').waitFor();
   assert.equal(await frame.locator('main > div').count(), 0);
-  await page.locator('#workspace-layers').getByRole('button', { name: 'Restore', exact: true }).click();
+  const wsRow = page.locator('#workspace-layers [data-workspace-layer]').first();
+  await wsRow.hover();
+  await wsRow.getByRole('button', { name: 'Restore', exact: true }).click();
   await waitForSource(project, code => !/data-gl-workspace-id/.test(code));
   await shape.waitFor();
   assert.deepEqual(await shape.evaluate(measure), shapeStyle);
@@ -507,6 +509,7 @@ try {
   const outside = page.locator('[data-workspace-id]');
   await outside.waitFor();
   assert.equal(await frame.getByText('New text', { exact: true }).count(), 0);
+  await page.locator('#workspace-layers [data-workspace-layer]').first().dblclick();
   const textInput = page.getByRole('textbox', { name: 'Canvas object text', exact: true });
   await textInput.fill('Canvas note');
   await textInput.press('Tab');

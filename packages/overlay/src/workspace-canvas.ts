@@ -23,16 +23,24 @@ export function createWorkspaceCanvas(options: {
   destination(x: number, y: number): Destination | null | Promise<Destination | null>;
   mutate(source: string, change: Record<string, unknown>): void;
   error(message: string): void;
-  select(source: string): void;
+  select(source: string, object?: WorkspaceObject): void;
   sameFile?(a: string, b: string): boolean;
+  icon?(tagName: string): string;
+  actionIcons?: { restore: string; remove: string };
 }) {
   const files = new Map<string, WorkspaceObject[]>();
-  let selected: string | null = null;
+  // Workspace ids are unique per file only, so the selection is keyed by file and id.
+  let selected: { file: string; id: string } | null = null;
   let moving = false;
+  let renaming = false;
   let deferredRender = false;
   const safeStyles = new Set(['color', 'backgroundColor', 'borderRadius', 'border', 'borderWidth',
     'borderStyle', 'borderColor', 'fontSize', 'fontFamily', 'fontWeight', 'lineHeight', 'textAlign',
     'padding', 'display', 'gap', 'flexDirection', 'alignItems', 'justifyContent', 'opacity', 'boxShadow']);
+  const fallbackBoxSvg = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>';
+  const fallbackRestoreSvg = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>';
+  const fallbackDeleteSvg = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>';
+
   function preview(object: WorkspaceObject): HTMLElement {
     const element = document.createElement('div');
     for (const [key, value] of Object.entries(object.styles || {})) {
@@ -44,11 +52,23 @@ export function createWorkspaceCanvas(options: {
     if (!element.textContent && /^[A-Z]/.test(object.tagName || '')) element.textContent = '<' + object.tagName + '>';
     return element;
   }
-  function button(label: string, action: () => void) {
+  function previewClassName(isEmpty: boolean, isSelected: boolean): string {
+    return 'workspace-preview' + (isEmpty ? ' is-empty-frame' : '') + (isSelected ? ' is-selected' : '');
+  }
+  function rowClassName(isSelected: boolean): string {
+    return 'layer-item workspace-layer-item' + (isSelected ? ' active' : '');
+  }
+  function actionButton(className: string, label: string, title: string, iconMarkup: string, action: () => void) {
     const el = document.createElement('button');
-    el.type = 'button'; el.textContent = label;
-    el.style.cssText = 'background:#333;color:#eee;border:1px solid #555;border-radius:4px;padding:4px 6px;cursor:pointer';
-    el.addEventListener('click', action);
+    el.type = 'button';
+    el.className = 'layer-action-btn ' + className;
+    el.setAttribute('aria-label', label);
+    el.title = title;
+    el.innerHTML = iconMarkup;
+    el.addEventListener('click', event => {
+      event.stopPropagation();
+      action();
+    });
     return el;
   }
   function isEmptyFrame(object: WorkspaceObject): boolean {
@@ -56,34 +76,73 @@ export function createWorkspaceCanvas(options: {
     const hasPaint = Boolean(s.backgroundColor || s.border || s.borderWidth || s.borderColor || s.boxShadow);
     return !object.text && !(object.children && object.children.length) && !hasPaint;
   }
-  function choose(object: WorkspaceObject) {
-    selected = object.id;
-    options.select(object.source);
+  function isSelected(file: string | undefined, id: string | undefined): boolean {
+    return !!selected && selected.file === file && selected.id === id;
+  }
+  function syncSelectionClasses() {
     options.host.querySelectorAll<HTMLElement>('[data-workspace-id]').forEach(el => {
-      el.style.outline = el.dataset.workspaceId === selected
-        ? '2px solid #0d99ff'
-        : (el.dataset.emptyFrame === '1' ? '1.5px dashed rgba(56, 189, 248, 0.78)' : '1px solid #777');
+      el.className = previewClassName(el.dataset.emptyFrame === '1', isSelected(el.dataset.workspaceFile, el.dataset.workspaceId));
+    });
+    options.layers.querySelectorAll<HTMLElement>('[data-workspace-layer]').forEach(el => {
+      el.className = rowClassName(isSelected(el.dataset.workspaceFile, el.dataset.workspaceLayer));
     });
   }
+  function choose(object: WorkspaceObject) {
+    selected = { file: object.file, id: object.id };
+    options.select(object.source, object);
+    syncSelectionClasses();
+  }
+  function allObjects(): WorkspaceObject[] {
+    return [...files.values()].flat();
+  }
+  function getSelected(): WorkspaceObject | null {
+    return allObjects().find(item => isSelected(item.file, item.id)) || null;
+  }
+  function setSize(source: string, dims: { width?: number; height?: number }): boolean {
+    if (!source || !dims) return false;
+    const value: Record<string, string> = {};
+    for (const property of ['width', 'height'] as const) {
+      if (dims[property] === undefined) continue;
+      const n = Number(dims[property]);
+      if (!Number.isFinite(n) || n < 1 || n > 10000) return false;
+      value[property] = Math.round(n) + 'px';
+    }
+    if (!Object.keys(value).length) return false;
+    options.mutate(source, { type: 'style', value, authoringRepresentation: 'inline' });
+    return true;
+  }
   function render() {
-    if (moving) { deferredRender = true; return; }
+    // A source update during a drag or an inline rename waits, so it cannot replace the row or preview in use.
+    if (moving || renaming) { deferredRender = true; return; }
     options.host.replaceChildren(); options.layers.replaceChildren();
-    const objects = [...files.values()].flat();
+    const objects = allObjects();
     if (!objects.length) return;
-    const title = document.createElement('div');
-    title.textContent = 'Outside frame';
-    title.style.cssText = 'padding:10px 8px;color:#aaa;font-size:11px';
-    options.layers.appendChild(title);
+    const header = document.createElement('div');
+    header.className = 'layer-section-header workspace-section-header';
+    const headingText = document.createElement('span');
+    headingText.textContent = 'OUTSIDE FRAME';
+    const count = document.createElement('span');
+    count.className = 'workspace-section-count';
+    count.textContent = String(objects.length);
+    header.append(headingText, count);
+    options.layers.appendChild(header);
+    const restoreIcon = (options.actionIcons && options.actionIcons.restore) || fallbackRestoreSvg;
+    const deleteIcon = (options.actionIcons && options.actionIcons.remove) || fallbackDeleteSvg;
     for (const object of objects) {
       const element = preview(object);
       const emptyFrame = isEmptyFrame(object);
+      const displayName = object.text || object.tagName;
+      element.className = previewClassName(emptyFrame, isSelected(object.file, object.id));
       element.dataset.workspaceId = object.id;
+      element.dataset.workspaceFile = object.file;
       element.dataset.emptyFrame = emptyFrame ? '1' : '';
-      Object.assign(element.style, { position: 'absolute', left: object.x + 'px', top: object.y + 'px',
-        width: Math.max(1, object.width || 120) + 'px', height: Math.max(1, object.height || 32) + 'px',
-        boxSizing: 'border-box', pointerEvents: 'auto', cursor: 'move', userSelect: 'none', overflow: 'hidden',
-        outline: object.id === selected ? '2px solid #0d99ff' : (emptyFrame ? '1.5px dashed rgba(56, 189, 248, 0.78)' : '1px solid #777') });
-      if (emptyFrame && !element.style.backgroundColor) element.style.backgroundColor = 'rgba(56, 189, 248, 0.08)';
+      element.setAttribute('aria-label', 'Canvas object ' + displayName);
+      Object.assign(element.style, {
+        left: object.x + 'px',
+        top: object.y + 'px',
+        width: Math.max(1, object.width || 120) + 'px',
+        height: Math.max(1, object.height || 32) + 'px',
+      });
       element.title = 'Drag into the frame to restore this source element';
       element.addEventListener('click', event => { event.stopPropagation(); choose(object); });
       element.addEventListener('pointerdown', event => {
@@ -135,38 +194,129 @@ export function createWorkspaceCanvas(options: {
         element.addEventListener('pointercancel', cancel);
       });
       options.host.appendChild(element);
+
       const row = document.createElement('div');
+      row.className = rowClassName(isSelected(object.file, object.id));
       row.dataset.workspaceLayer = object.id;
-      row.style.cssText = 'padding:6px 8px;display:flex;flex-wrap:wrap;gap:5px;border-bottom:1px solid #333';
-      const name = document.createElement('input');
-      name.value = object.text || object.tagName;
-      name.setAttribute('aria-label', 'Canvas object text');
-      name.title = 'Edit authored text';
-      name.style.cssText = 'width:100%;background:#222;border:1px solid #444;color:#eee;padding:4px';
-      name.addEventListener('focus', () => choose(object));
-      name.addEventListener('change', () => options.mutate(object.source, { type: 'text', value: name.value }));
-      row.append(name, button('Restore', () => options.mutate(object.source, { type: 'attach' })),
-        button('Delete', () => options.mutate(object.source, { type: 'delete' })));
-      for (const property of ['width', 'height'] as const) {
-        const input = document.createElement('input');
-        input.type = 'number'; input.min = '1'; input.max = '10000'; input.value = String(object[property]);
-        input.setAttribute('aria-label', 'Canvas object ' + property);
-        input.title = property;
-        input.style.cssText = 'width:65px;background:#222;border:1px solid #444;color:#eee;padding:4px';
-        input.addEventListener('change', () => {
-          const value = Number(input.value);
-          if (Number.isFinite(value) && value > 0 && value <= 10000) {
-            options.mutate(object.source, { type: 'style', value: { [property]: value + 'px' }, authoringRepresentation: 'inline' });
+      row.dataset.workspaceFile = object.file;
+      row.tabIndex = 0;
+      row.setAttribute('aria-label', 'Select ' + displayName);
+
+      const iconSpan = document.createElement('span');
+      iconSpan.className = 'layer-icon-svg';
+      iconSpan.innerHTML = options.icon ? options.icon(object.tagName) : fallbackBoxSvg;
+
+      const labelWrap = document.createElement('span');
+      labelWrap.className = 'layer-label';
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'layer-name layer-name-text';
+      nameSpan.textContent = displayName;
+      nameSpan.title = displayName;
+
+      const sizeSpan = document.createElement('span');
+      sizeSpan.className = 'layer-tag workspace-layer-size';
+      sizeSpan.textContent = Math.round(object.width) + ' \u00d7 ' + Math.round(object.height);
+      sizeSpan.title = 'Width \u00d7 Height (select to edit in Inspector)';
+
+      labelWrap.append(nameSpan, sizeSpan);
+
+      const actions = document.createElement('div');
+      actions.className = 'layer-actions';
+      actions.append(
+        actionButton('workspace-restore-btn', 'Restore', 'Restore into frame', restoreIcon, () => options.mutate(object.source, { type: 'attach' })),
+        actionButton('workspace-delete-btn', 'Delete', 'Delete object', deleteIcon, () => options.mutate(object.source, { type: 'delete' })),
+      );
+
+      row.append(iconSpan, labelWrap, actions);
+
+      function startInlineRename() {
+        if (renaming) return;
+        renaming = true;
+        const initialVal = object.text || '';
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'layer-inline-input';
+        inp.value = initialVal;
+        inp.placeholder = object.tagName;
+        inp.setAttribute('aria-label', 'Canvas object text');
+        inp.title = 'Edit authored text';
+        inp.setAttribute('spellcheck', 'false');
+        sizeSpan.style.display = 'none';
+        nameSpan.replaceChildren(inp);
+        if (typeof inp.focus === 'function') inp.focus();
+        if (typeof inp.select === 'function') inp.select();
+
+        let finished = false;
+        const finish = (commitChanges: boolean) => {
+          if (finished) return;
+          finished = true;
+          renaming = false;
+          sizeSpan.style.display = '';
+          if (commitChanges) {
+            const nextText = inp.value;
+            const nextDisplay = nextText || object.tagName;
+            nameSpan.textContent = nextDisplay;
+            nameSpan.title = nextDisplay;
+            // A source update during the rename may have moved this object: write to where it is now, or drop the rename if it is gone.
+            const current = allObjects().find(item => item.file === object.file && item.id === object.id);
+            if (current && nextText !== initialVal) options.mutate(current.source, { type: 'text', value: nextText });
+          } else {
+            nameSpan.textContent = displayName;
+            nameSpan.title = displayName;
+          }
+          if (deferredRender) { deferredRender = false; render(); }
+        };
+        const stopProp = (ev: Event) => ev.stopPropagation();
+        inp.addEventListener('click', stopProp);
+        inp.addEventListener('dblclick', stopProp);
+        inp.addEventListener('mousedown', stopProp);
+        inp.addEventListener('pointerdown', stopProp);
+        inp.addEventListener('keydown', ev => {
+          // Enter and Escape during IME composition confirm or cancel the candidate, not the rename.
+          if (ev.isComposing) return;
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            finish(true);
+          } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            finish(false);
           }
         });
-        row.appendChild(input);
+        inp.addEventListener('blur', () => finish(true));
       }
+
+      row.addEventListener('click', event => {
+        const target = event.target as HTMLElement | null;
+        if (target && typeof target.closest === 'function' && (target.closest('.layer-actions') || target.closest('.layer-inline-input'))) return;
+        choose(object);
+      });
+      row.addEventListener('keydown', event => {
+        if (event.target === row && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault();
+          event.stopPropagation();
+          choose(object);
+        }
+      });
+      row.addEventListener('dblclick', event => {
+        const target = event.target as HTMLElement | null;
+        if (target && typeof target.closest === 'function' && (target.closest('.layer-actions') || target.closest('.layer-inline-input'))) return;
+        event.preventDefault();
+        event.stopPropagation();
+        choose(object);
+        startInlineRename();
+      });
+
       options.layers.appendChild(row);
     }
   }
   return {
     update(file: string, objects: WorkspaceObject[]) { files.set(file, objects); render(); },
-    clearSelection() { selected = null; },
+    clearSelection() { selected = null; syncSelectionClasses(); },
+    getSelected,
+    setSize,
     refresh: render,
   };
 }
