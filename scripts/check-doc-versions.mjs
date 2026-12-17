@@ -88,7 +88,7 @@ export function listTrackedMarkdown(root, baseEnv = process.env) {
 
 const USAGE = `Usage: node scripts/check-doc-versions.mjs [--strict] [--json] [-h|--help]
 
-  --strict    Exit 1 when any doc is behind package.json, unstamped, or unreadable.
+  --strict    Exit 1 when any versioned doc is behind package.json, or a maintained doc is unstamped or unreadable.
   --json      Print results as a single JSON object to stdout.
   -h, --help  Show this help without checking files.`;
 
@@ -99,9 +99,8 @@ export function main(
   baseEnv = process.env,
 ) {
   let values;
-  let positionals;
   try {
-    ({ values, positionals } = parseArgs({
+    ({ values } = parseArgs({
       args: argv,
       options: {
         strict: { type: 'boolean' },
@@ -113,11 +112,6 @@ export function main(
     }));
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
-    return 1;
-  }
-
-  if (positionals.length > 0) {
-    console.error(`Unexpected argument: ${positionals[0]}`);
     return 1;
   }
 

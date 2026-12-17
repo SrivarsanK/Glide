@@ -140,6 +140,32 @@ test('CLI entrypoint passes matching stamps, reports stale docs cleanly, and exi
     expect(upToDate.status).toBe(0);
     expect(upToDate.stdout).toContain('Docs: every versioned doc is on Glide 3.2.0.');
 
+    const jsonCleanStrict = spawnSync(process.execPath, [tempScript, '--json', '--strict'], {
+      cwd: dir,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: pollutedEnv,
+    });
+    expect(jsonCleanStrict.status).toBe(0);
+    expect(jsonCleanStrict.stderr).toBe('');
+    expect(JSON.parse(jsonCleanStrict.stdout.trim())).toEqual({
+      currentVersion: '3.2.0',
+      strict: true,
+      ok: true,
+      checkedCount: MAINTAINED.length,
+      issues: [],
+    });
+
+    const positionalArg = spawnSync(process.execPath, [tempScript, 'extra'], {
+      cwd: dir,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: pollutedEnv,
+    });
+    expect(positionalArg.status).toBe(1);
+    expect(positionalArg.stdout).toBe('');
+    expect(positionalArg.stderr.trim().length).toBeGreaterThan(0);
+
     const stalePath = path.join(dir, 'docs/guide.md');
     mkdirSync(path.dirname(stalePath), { recursive: true });
     writeFileSync(stalePath, '> Doc version: Glide 3.1.0 · Checked 2026-12-06\n', 'utf8');
