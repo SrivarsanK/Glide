@@ -5,7 +5,7 @@
  * `packages/overlay/src/editor-html.ts` can embed it directly via `.toString()`.
  */
 
-export type CodeLanguage = 'tsx' | 'jsx' | 'ts' | 'js' | 'vue' | 'svelte' | 'astro' | 'html' | 'css' | 'json' | 'mdx' | 'text';
+export type CodeLanguage = 'tsx' | 'jsx' | 'ts' | 'js' | 'vue' | 'svelte' | 'astro' | 'html' | 'css' | 'json' | 'yaml' | 'mdx' | 'text';
 
 type CodeTokenType = 'plain' | 'comment' | 'string' | 'keyword' | 'tag' | 'attr' | 'number' | 'punctuation';
 
@@ -29,6 +29,7 @@ export function detectCodeLanguage(filePath: string): CodeLanguage {
   if (lower.endsWith('.html') || lower.endsWith('.htm') || lower.endsWith('.svg')) return 'html';
   if (lower.endsWith('.css') || lower.endsWith('.scss') || lower.endsWith('.less')) return 'css';
   if (lower.endsWith('.json') || lower.endsWith('.jsonc')) return 'json';
+  if (lower.endsWith('.yml') || lower.endsWith('.yaml')) return 'yaml';
   if (lower.endsWith('.mdx')) return 'mdx';
   return 'text';
 }
@@ -61,6 +62,9 @@ export function createCodeHighlighter() {
   ]);
   const BACKTICK = String.fromCharCode(96);
   const JSON_VALUE = /true\b|false\b|null\b|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?/y;
+  const YAML_BLOCK_SCALAR = /[|>](?:[+-][1-9]?|[1-9][+-]?)?/y;
+  const YAML_KEYWORD = /(?:true|True|TRUE|false|False|FALSE|null|Null|NULL|~)/y;
+  const YAML_NUMBER = /(?:0x[0-9a-fA-F]+|0o[0-7]+|[+-]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)|[+-]?(?:\.\d+|\d+(?:\.\d*)?)(?:[eE][+-]?\d+)?)/y;
 
   function pushToken(list: CodeToken[], type: CodeTokenType, text: string) {
     if (!text) return;
@@ -70,6 +74,324 @@ export function createCodeHighlighter() {
     } else {
       list.push({ type, text });
     }
+  }
+
+  function skipYamlSpaces(line: string, idx: number): number {
+    let j = idx;
+    const n = line.length;
+    while (j < n && (line[j] === ' ' || line[j] === '\t')) j++;
+    return j;
+  }
+
+  function isYamlSep(line: string, idx: number, inFlow: boolean): boolean {
+    if (idx >= line.length) return true;
+    const ch = line[idx];
+    return ch === ' ' || ch === '\t' || (inFlow && '[]{},'.includes(ch));
+  }
+
+  function isYamlScalarEnd(line: string, idx: number, inFlow: boolean): boolean {
+    const j = skipYamlSpaces(line, idx);
+    if (j === line.length) return true;
+    if (line[j] === '#' && j > idx) return true;
+    return inFlow && (line[j] === ',' || line[j] === ']' || line[j] === '}');
+  }
+
+  function matchYamlAtom(line: string, start: number, re: RegExp, inFlow: boolean): string | null {
+    re.lastIndex = start;
+    const match = re.exec(line);
+    if (match && isYamlScalarEnd(line, start + match[0].length, inFlow)) return match[0];
+    return null;
+  }
+
+  function emitYamlKey(tokens: CodeToken[], line: string, start: number, keyEnd: number, colonAt: number): void {
+    pushToken(tokens, 'attr', line.slice(start, keyEnd));
+    pushToken(tokens, 'plain', line.slice(keyEnd, colonAt));
+    pushToken(tokens, 'punctuation', ':');
+  }
+
+  function scanYamlQuote(line: string, start: number, quote: string): { end: number; closed: boolean } {
+    let j = start;
+    const n = line.length;
+    while (j < n) {
+      if (quote === '"' && line[j] === '\\' && j + 1 < n) {
+        j += 2;
+        continue;
+      }
+      if (quote === "'" && line[j] === "'" && j + 1 < n && line[j + 1] === "'") {
+        j += 2;
+        continue;
+      }
+      if (line[j] === quote) return { end: j + 1, closed: true };
+      j++;
+    }
+    return { end: n, closed: false };
+  }
+
+  // Linear key scan bounded to the current flow entry so pathological lines never go quadratic.
+  // Allows embedded # (without preceding whitespace) and : (without following separator).
+  function findYamlKeyEnd(line: string, start: number, inFlow: boolean): { keyEnd: number; colonAt: number } | null {
+    const n = line.length;
+    const first = line[start];
+    if (' \t#"\'[]{},|>&*!%@'.includes(first) || first === BACKTICK) return null;
+    if ((first === '?' || first === ':' || first === '-') && isYamlSep(line, start + 1, inFlow)) return null;
+
+    let keyEnd = start;
+    for (let j = start; j < n; j++) {
+      const ch = line[j];
+      if (ch === '#' && j > start && (line[j - 1] === ' ' || line[j - 1] === '\t')) return null;
+      if (ch === '[' || ch === ']' || ch === '{' || ch === '}' || (inFlow && ch === ',')) return null;
+      if (ch === ':' && isYamlSep(line, j + 1, inFlow)) {
+        return { keyEnd, colonAt: j };
+      }
+      if (ch !== ' ' && ch !== '\t') keyEnd = j + 1;
+    }
+    return null;
+  }
+
+  function tokenizeYamlLines(lines: string[]): CodeToken[][] {
+    const result: CodeToken[][] = [];
+    const containers: string[] = [];
+    let quote: string | null = null;
+    let blockScalar: { min: number; content: number | null } | null = null;
+    let plainScalarIndent: number | null = null;
+    let pendingBlockIndent: number | null = null;
+    let expect: 'key' | 'value' | null = null;
+
+    for (const line of lines) {
+      const tokens: CodeToken[] = [];
+      const n = line.length;
+      let i = 0;
+      let blockIndent = -1;
+      let lineIndent = 0;
+      while (lineIndent < n && line[lineIndent] === ' ') lineIndent++;
+      const isBlank = line.trim().length === 0;
+      const isDocEdge = lineIndent === 0 && /^(?:---|\.\.\.)(?=[ \t]|$)/.test(line);
+
+      if (blockScalar !== null) {
+        if (isBlank) {
+          pushToken(tokens, 'plain', line);
+          result.push(tokens);
+          continue;
+        }
+        const required = blockScalar.content ?? blockScalar.min;
+        if (!isDocEdge && lineIndent >= required) {
+          if (blockScalar.content === null) blockScalar.content = lineIndent;
+          pushToken(tokens, 'string', line);
+          result.push(tokens);
+          continue;
+        }
+        blockScalar = null;
+      }
+
+      if (plainScalarIndent !== null) {
+        if (isBlank) {
+          pushToken(tokens, 'plain', line);
+          result.push(tokens);
+          continue;
+        }
+        if (!isDocEdge && lineIndent > plainScalarIndent && line[lineIndent] !== '#') {
+          let j = lineIndent;
+          while (j < n) {
+            if (line[j] === '#' && (line[j - 1] === ' ' || line[j - 1] === '\t')) break;
+            j++;
+          }
+          pushToken(tokens, 'plain', line.slice(0, j));
+          if (j < n) {
+            pushToken(tokens, 'comment', line.slice(j));
+            plainScalarIndent = null;
+          }
+          result.push(tokens);
+          continue;
+        }
+        plainScalarIndent = null;
+      }
+
+      if (quote !== null) {
+        const span = scanYamlQuote(line, 0, quote);
+        pushToken(tokens, 'string', line.slice(0, span.end));
+        if (!span.closed) {
+          result.push(tokens);
+          continue;
+        }
+        quote = null;
+        expect = null;
+        i = span.end;
+      } else {
+        const docMarker = /^(---|\.\.\.)(?=[ \t]|$)/.exec(line);
+        if (docMarker) {
+          containers.length = 0;
+          pendingBlockIndent = null;
+          pushToken(tokens, 'punctuation', docMarker[1]);
+          i = docMarker[1].length;
+          expect = docMarker[1] === '---' ? 'key' : null;
+        } else if (containers.length === 0) {
+          expect = 'key';
+        }
+      }
+
+      const hasColon = line.indexOf(':', i) !== -1;
+      while (i < n) {
+        const ch = line[i];
+        const inFlow = containers.length > 0;
+
+        if (ch === ' ' || ch === '\t') {
+          const end = skipYamlSpaces(line, i + 1);
+          pushToken(tokens, 'plain', line.slice(i, end));
+          i = end;
+          continue;
+        }
+
+        if (ch === '#' && (i === 0 || line[i - 1] === ' ' || line[i - 1] === '\t')) {
+          pushToken(tokens, 'comment', line.slice(i));
+          break;
+        }
+
+        if (expect !== null && (ch === '&' || ch === '!')) {
+          let j = i + 1;
+          if (ch === '!' && line[j] === '<') {
+            const close = line.indexOf('>', j + 1);
+            j = close === -1 ? n : close + 1;
+          } else {
+            while (j < n && !isYamlSep(line, j, inFlow)) j++;
+          }
+          pushToken(tokens, 'plain', line.slice(i, j));
+          i = j;
+          continue;
+        }
+
+        if (expect !== null && (ch === '"' || ch === "'")) {
+          const span = scanYamlQuote(line, i + 1, ch);
+          const colonAt = skipYamlSpaces(line, span.end);
+          // YAML 1.2 flow mappings allow adjacent colon after quoted keys ({"a":1}).
+          const isKey = span.closed && expect === 'key' && colonAt < n && line[colonAt] === ':' &&
+            (inFlow || isYamlSep(line, colonAt + 1, false));
+          if (isKey) {
+            if (!inFlow) blockIndent = i;
+            emitYamlKey(tokens, line, i, span.end, colonAt);
+            expect = 'value';
+            i = colonAt + 1;
+            continue;
+          }
+          pushToken(tokens, 'string', line.slice(i, span.end));
+          if (!span.closed) quote = ch;
+          expect = null;
+          i = span.end;
+          continue;
+        }
+
+        if (!inFlow && expect === 'key' && ch === '-' && isYamlSep(line, i + 1, false)) {
+          blockIndent = i;
+          pushToken(tokens, 'punctuation', '-');
+          i++;
+          continue;
+        }
+
+        if (expect !== null && (ch === '{' || ch === '[')) {
+          pushToken(tokens, 'punctuation', ch);
+          containers.push(ch);
+          expect = 'key';
+          i++;
+          continue;
+        }
+
+        if (inFlow && (ch === '}' || ch === ']' || ch === ',')) {
+          pushToken(tokens, 'punctuation', ch);
+          if (ch === '}' || ch === ']') {
+            containers.pop();
+            expect = null;
+          } else {
+            expect = 'key';
+          }
+          i++;
+          continue;
+        }
+
+        if (!inFlow && expect !== null && (ch === '|' || ch === '>')) {
+          const header = matchYamlAtom(line, i, YAML_BLOCK_SCALAR, false);
+          if (header) {
+            pushToken(tokens, 'punctuation', header);
+            let baseIndent = -1;
+            if (blockIndent >= 0) baseIndent = blockIndent;
+            else if (pendingBlockIndent !== null && lineIndent > pendingBlockIndent) baseIndent = pendingBlockIndent;
+            else if (lineIndent > 0) baseIndent = lineIndent - 1;
+            const digitMatch = /[1-9]/.exec(header);
+            if (digitMatch) {
+              const explicit = (baseIndent >= 0 ? baseIndent : 0) + Number(digitMatch[0]);
+              blockScalar = { min: explicit, content: explicit };
+            } else {
+              blockScalar = { min: baseIndent + 1, content: null };
+            }
+            expect = null;
+            i += header.length;
+            continue;
+          }
+        }
+
+        if (expect === 'key' && hasColon) {
+          const key = findYamlKeyEnd(line, i, inFlow);
+          if (key) {
+            if (!inFlow) blockIndent = i;
+            emitYamlKey(tokens, line, i, key.keyEnd, key.colonAt);
+            expect = 'value';
+            i = key.colonAt + 1;
+            continue;
+          }
+        }
+
+        if (ch === ':' && isYamlSep(line, i + 1, inFlow)) {
+          if (!inFlow && blockIndent < 0) blockIndent = i;
+          pushToken(tokens, 'punctuation', ':');
+          expect = 'value';
+          i++;
+          continue;
+        }
+
+        if (expect !== null) {
+          const kw = matchYamlAtom(line, i, YAML_KEYWORD, inFlow);
+          if (kw) {
+            pushToken(tokens, 'keyword', kw);
+            expect = null;
+            i += kw.length;
+            continue;
+          }
+          const num = matchYamlAtom(line, i, YAML_NUMBER, inFlow);
+          if (num) {
+            pushToken(tokens, 'number', num);
+            expect = null;
+            i += num.length;
+            continue;
+          }
+        }
+
+        let j = i + 1;
+        while (j < n) {
+          const c = line[j];
+          if (c === '#' && (line[j - 1] === ' ' || line[j - 1] === '\t')) break;
+          if (inFlow && (c === ',' || c === ']' || c === '}')) break;
+          j++;
+        }
+        pushToken(tokens, 'plain', line.slice(i, j));
+        if (!inFlow && expect !== null && j === n) {
+          plainScalarIndent = blockIndent >= 0 ? blockIndent : lineIndent;
+        }
+        expect = null;
+        i = j;
+      }
+
+      if (containers.length === 0 && quote === null && blockScalar === null && plainScalarIndent === null) {
+        if (blockIndent >= 0 && expect !== null) {
+          pendingBlockIndent = blockIndent;
+        } else if (expect === null || (pendingBlockIndent !== null && !isBlank && line[lineIndent] !== '#' && lineIndent <= pendingBlockIndent)) {
+          pendingBlockIndent = null;
+        }
+      } else {
+        pendingBlockIndent = null;
+      }
+
+      result.push(tokens);
+    }
+
+    return result;
   }
 
   // Index each maximal run once, grouped by Markdown paragraph and delimiter length.
@@ -103,12 +425,13 @@ export function createCodeHighlighter() {
 
   function tokenizeLines(code: string, language?: string): CodeToken[][] {
     const lang = language || 'tsx';
+    const rawLines = String(code || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    if (lang === 'yaml') return tokenizeYamlLines(rawLines);
     const isCss = lang === 'css';
     const isJson = lang === 'json';
     const isMdx = lang === 'mdx';
     const isMarkup = isMdx || lang === 'tsx' || lang === 'jsx' || lang === 'html' || lang === 'vue' || lang === 'svelte' || lang === 'astro';
     const hasJs = lang !== 'html' && lang !== 'css' && lang !== 'text';
-    const rawLines = String(code || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     const result: CodeToken[][] = [];
     const mdxSpans = isMdx ? mdxSpanIndex(rawLines) : [];
 
