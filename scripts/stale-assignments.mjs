@@ -43,17 +43,38 @@ function eventAuthorLogin(event) {
   return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
 }
 
+function extractSourceRepoSlug(sourceIssue) {
+  const fullName = typeof sourceIssue?.repository?.full_name === 'string'
+    ? sourceIssue.repository.full_name.trim()
+    : '';
+  if (REPO_PATTERN.test(fullName)) return fullName.toLowerCase();
+
+  const repoUrl = typeof sourceIssue?.repository_url === 'string' ? sourceIssue.repository_url.trim() : '';
+  const apiMatch = repoUrl.match(/^https:\/\/api\.github\.com\/repos\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:\/|$)/i);
+  if (apiMatch) return apiMatch[1].toLowerCase();
+
+  const htmlUrl = typeof sourceIssue?.html_url === 'string' ? sourceIssue.html_url.trim() : '';
+  const htmlMatch = htmlUrl.match(/^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/(?:pull|issues)\/\d+/i);
+  if (htmlMatch) return htmlMatch[1].toLowerCase();
+
+  return '';
+}
+
 export function analyzeAssigneeTimeline({
   issue,
   timelineEvents = [],
   openPrsByIssue = new Map(),
   repoOwner = '',
+  repo = '',
+  botLogin = 'github-actions[bot]',
   now = Date.now(),
 }) {
   const assignees = Array.isArray(issue?.assignees) ? issue.assignees : [];
   if (assignees.length === 0) return [];
 
   const ownerLower = typeof repoOwner === 'string' ? repoOwner.trim().toLowerCase() : '';
+  const repoLower = typeof repo === 'string' && REPO_PATTERN.test(repo.trim()) ? repo.trim().toLowerCase() : '';
+  const botLoginLower = typeof botLogin === 'string' ? botLogin.trim().toLowerCase() : 'github-actions[bot]';
   const issueCreatedAt = parseTimestamp(issue?.created_at) ?? 0;
   const linkedPrs = openPrsByIssue instanceof Map ? (openPrsByIssue.get(issue.number) ?? []) : [];
 
@@ -86,6 +107,10 @@ export function analyzeAssigneeTimeline({
       const sourceIssue = event?.source?.issue;
       if (!sourceIssue?.pull_request) continue;
       if (String(sourceIssue.state || '').toLowerCase() !== 'open') continue;
+      if (repoLower) {
+        const sourceRepo = extractSourceRepoSlug(sourceIssue);
+        if (!sourceRepo || sourceRepo !== repoLower) continue;
+      }
       const sourceAuthor = typeof sourceIssue?.user?.login === 'string'
         ? sourceIssue.user.login.trim().toLowerCase()
         : '';
@@ -134,9 +159,10 @@ export function analyzeAssigneeTimeline({
 
     const alreadyReminded = (timelineEvents ?? []).some(event => {
       if (event?.event !== 'commented') return false;
+      if (eventAuthorLogin(event) !== botLoginLower) return false;
       const ts = parseTimestamp(event?.created_at);
       if (ts === null || ts <= lastActivityAt) return false;
-      return typeof event?.body === 'string' && event.body.includes(reminderMarker);
+      return typeof event?.body === 'string' && event.body.trimStart().startsWith(reminderMarker);
     });
 
     if (bot) {
@@ -319,6 +345,7 @@ export async function main({ env = process.env, fetchImpl = fetch, now = Date.no
       timelineEvents,
       openPrsByIssue,
       repoOwner,
+      repo,
       now: nowMs,
     });
 

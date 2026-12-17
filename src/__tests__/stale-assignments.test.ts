@@ -180,12 +180,19 @@ describe('stale-assignments timeline evaluation', () => {
           event: 'cross-referenced',
           source: {
             type: 'issue',
-            issue: { number: 199, state: 'open', pull_request: {}, user: { login: 'charlie' } },
+            issue: {
+              number: 199,
+              state: 'open',
+              pull_request: {},
+              repository: { full_name: 'SrivarsanK/Glide' },
+              user: { login: 'charlie' },
+            },
           },
         },
       ],
       openPrsByIssue: new Map(),
       repoOwner: 'SrivarsanK',
+      repo: 'SrivarsanK/Glide',
       now: BASE_TIME + 12 * MS_PER_DAY,
     });
     expect(crossRefOnly[0]).toEqual({
@@ -194,6 +201,42 @@ describe('stale-assignments timeline evaluation', () => {
       action: 'active-pr',
       prNumbers: [199],
     });
+
+    // Foreign-repo cross-referenced PR and non-bot reminder marker comment do NOT shield or suppress reminders
+    const spoofed = analyzeAssigneeTimeline({
+      issue: {
+        number: 121,
+        created_at: new Date(BASE_TIME).toISOString(),
+        assignees: [{ login: 'mallory', type: 'User' }],
+      },
+      timelineEvents: [
+        { event: 'assigned', assignee: { login: 'mallory' }, created_at: new Date(BASE_TIME).toISOString() },
+        {
+          event: 'cross-referenced',
+          source: {
+            type: 'issue',
+            issue: {
+              number: 5,
+              state: 'open',
+              pull_request: {},
+              repository_url: 'https://api.github.com/repos/mallory/Glide',
+              user: { login: 'mallory' },
+            },
+          },
+        },
+        {
+          event: 'commented',
+          user: { login: 'stranger' },
+          created_at: new Date(BASE_TIME + 5.1 * MS_PER_DAY).toISOString(),
+          body: buildReminderMarker('mallory'),
+        },
+      ],
+      openPrsByIssue: new Map(),
+      repoOwner: 'SrivarsanK',
+      repo: 'SrivarsanK/Glide',
+      now: BASE_TIME + 5.5 * MS_PER_DAY,
+    });
+    expect(spoofed[0]?.action).toBe('remind');
 
     // Comments stay em-dash-free
     const reminderText = renderReminderComment('alice');
