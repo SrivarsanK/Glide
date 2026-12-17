@@ -167,6 +167,8 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
   expect(wsSource).not.toMatch(/rgba?\(/);
   expect(wsSource).not.toContain('style.cssText');
 
+  // Minimal DOM fake: it implements only what createWorkspaceCanvas touches, so it and the nodes,
+  // events and records around it are typed any instead of HTMLElement and Event.
   const mkEl = (tag: string) => {
     const attrs: Record<string, string> = {};
     const listeners = new Map<string, Array<(ev: any) => void>>();
@@ -295,6 +297,18 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
       source: 'App.tsx:10:5',
       change: { type: 'style', value: { width: '180px' }, authoringRepresentation: 'inline' },
     });
+
+    // Workspace ids are unique per file only: selecting Other.tsx's ws-1 survives a refresh of App.tsx.
+    const appObject = { id: 'ws-1', source: 'App.tsx:10:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Floating card', styles: {} };
+    canvas.update('Other.tsx', [
+      { id: 'ws-1', source: 'Other.tsx:4:3', file: 'Other.tsx', x: 300, y: 40, width: 80, height: 40, tagName: 'div', text: 'Other card', styles: {} },
+    ]);
+    const rowLabelled = (label: string) => layers.children.find((c: any) => c.getAttribute && c.getAttribute('aria-label') === label);
+    rowLabelled('Select Other card').dispatch('click', { target: {} });
+    canvas.update('App.tsx', [appObject]);
+    expect(canvas.getSelected()?.source).toBe('Other.tsx:4:3');
+    expect(rowLabelled('Select Other card').className).toContain(' active');
+    expect(rowLabelled('Select Floating card').className).not.toContain(' active');
   } finally {
     (globalThis as any).document = prevDoc;
   }
@@ -639,6 +653,8 @@ test('bottom tool dock groups shapes and comments, preserves all tool IDs, keeps
   const railHtml = html.slice(html.indexOf('class="left-rail"'), html.indexOf('id="glide-layers"'));
   expect(railHtml).toContain('data-px="layers"');
 
+  // Minimal DOM fake: it implements only what createToolDock touches, so the nodes, events, globals
+  // and recorded calls below are typed any instead of HTMLElement, Event and Window.
   const mkNode = (opts: { id?: string; cls?: string; tool?: string; hidden?: boolean } = {}) => {
     const attrs: Record<string, string> = {};
     const listeners = new Map<string, Array<(ev: any) => void>>();
@@ -766,41 +782,116 @@ test('topbar collapses lower-priority controls step by step without horizontal s
 });
 
 test('tool dock stacks vertically when the canvas column is narrower than its horizontal row', () => {
-  const callbacks: Array<() => void> = [];
+  // The observers and dock are minimal fakes of browser globals and HTMLElement, so they are typed any.
+  const g = globalThis as any;
+  const resized: Array<() => void> = [];
+  const mutated: Array<() => void> = [];
   const observed: unknown[] = [];
-  const prevRO = (globalThis as any).ResizeObserver;
-  (globalThis as any).ResizeObserver = class {
-    constructor(cb: () => void) { callbacks.push(cb); }
+  const watched: Array<[unknown, unknown]> = [];
+  const prevRO = g.ResizeObserver;
+  const prevMO = g.MutationObserver;
+  g.ResizeObserver = class {
+    constructor(cb: () => void) { resized.push(cb); }
     observe(el: unknown) { observed.push(el); }
+  };
+  g.MutationObserver = class {
+    constructor(cb: () => void) { mutated.push(cb); }
+    observe(el: unknown, opts: unknown) { watched.push([el, opts]); }
   };
   const classes = new Set<string>();
   const canvas = { clientWidth: 900 };
+  const diffBtn = {};
+  let rowWidth = 336;
   const dockEl: any = {
     parentElement: canvas,
-    get offsetWidth() { return classes.has('dock-vertical') ? 38 : 336; },
+    get offsetWidth() { return classes.has('dock-vertical') ? 38 : rowWidth; },
     classList: {
       contains: (c: string) => classes.has(c),
+      remove: (c: string) => { classes.delete(c); },
       toggle: (c: string, on: boolean) => { if (on) classes.add(c); else classes.delete(c); },
     },
-    querySelector: () => null,
+    querySelector: (sel: string) => (sel === '#btn-toggle-diff' ? diffBtn : null),
     querySelectorAll: () => [],
   };
   try {
     createToolDock({ dock: dockEl, onSelectTool: () => {} }).init();
-    expect(observed).toEqual([canvas, dockEl]);
-    const fire = () => callbacks[0]();
-    fire();
+    // Only the canvas is resize-observed; the diff counts are watched for text changes.
+    expect(observed).toEqual([canvas]);
+    expect(watched).toEqual([[diffBtn, { childList: true, characterData: true, subtree: true }]]);
+    const resize = () => resized[0]();
+    resize();
     expect(classes.has('dock-vertical')).toBe(false);
     canvas.clientWidth = 233;
-    fire();
+    resize();
     expect(classes.has('dock-vertical')).toBe(true);
-    // The dock's own resize after stacking must not flip it back.
-    fire();
+    resize();
     expect(classes.has('dock-vertical')).toBe(true);
-    canvas.clientWidth = 409;
-    fire();
+    // Large diff counts stack the dock; once they shrink, the row fits again.
+    canvas.clientWidth = 360;
+    rowWidth = 380;
+    mutated[0]();
+    expect(classes.has('dock-vertical')).toBe(true);
+    rowWidth = 320;
+    mutated[0]();
     expect(classes.has('dock-vertical')).toBe(false);
   } finally {
-    (globalThis as any).ResizeObserver = prevRO;
+    g.ResizeObserver = prevRO;
+    g.MutationObserver = prevMO;
   }
+});
+
+test('closing a dock menu returns keyboard focus to its trigger but leaves mouse and outside-click focus alone', () => {
+  // The dock, menus and document are minimal fakes of HTMLElement and Document, so they are typed any.
+  const g = globalThis as any;
+  const focused: string[] = [];
+  let keyboard = true;
+  const item: any = { matches: (sel: string) => sel === ':focus-visible' && keyboard };
+  const mk = (id: string, extra: object = {}): any => ({
+    id,
+    hidden: false,
+    setAttribute: () => {},
+    focus: () => focused.push(id),
+    contains: (node: unknown) => node === item && id === 'menu-shape-tools',
+    ...extra,
+  });
+  const nodes: Record<string, any> = {
+    '#menu-shape-tools': mk('menu-shape-tools'),
+    '#btn-shape-menu': mk('btn-shape-menu'),
+    '#menu-comment-tools': mk('menu-comment-tools'),
+    '#btn-comment-menu': mk('btn-comment-menu'),
+  };
+  const dockEl: any = { querySelector: (sel: string) => nodes[sel] || null, querySelectorAll: () => [] };
+  const prevDoc = g.document;
+  g.document = { activeElement: item };
+  try {
+    const dock = createToolDock({ dock: dockEl, onSelectTool: () => {} });
+    dock.closeMenus();
+    expect(focused).toEqual(['btn-shape-menu']);
+    expect(nodes['#menu-shape-tools'].hidden).toBe(true);
+
+    keyboard = false;
+    nodes['#menu-shape-tools'].hidden = false;
+    dock.closeMenus();
+    expect(focused).toEqual(['btn-shape-menu']);
+
+    g.document = { activeElement: {} };
+    nodes['#menu-shape-tools'].hidden = false;
+    dock.closeMenus();
+    expect(focused).toEqual(['btn-shape-menu']);
+  } finally {
+    g.document = prevDoc;
+  }
+});
+
+test('selecting an outside-frame object commits the pending Inspector field and shows only position, size and text', () => {
+  const html = getEditorHTML();
+  const css = html.match(/<style>([\s\S]*?)<\/style>/)![1];
+  const fn = html.slice(html.indexOf('function selectWorkspaceObject('), html.indexOf('const workspaceCanvas ='));
+  expect(fn.indexOf('commitFocusedField();')).toBeGreaterThan(-1);
+  expect(fn.indexOf('commitFocusedField();')).toBeLessThan(fn.indexOf('selectedElement = {'));
+  expect(fn).toContain("classList.add('is-workspace-object')");
+  const panel = html.slice(html.indexOf('function showPropsPanel('), html.indexOf('function populatePropsFromComputed('));
+  expect(panel).toContain("classList.remove('is-workspace-object')");
+  expect(css).toMatch(/#props-content\.is-workspace-object > :not\(#section-geometry\):not\(#section-content\),\s*#props-content\.is-workspace-object \.page-only,\s*#props-content\.is-workspace-object #section-shape \{ display: none !important; \}/);
+  expect(html).toContain('<div class="props-subheader page-only">Rotation</div>');
 });

@@ -29,7 +29,8 @@ export function createWorkspaceCanvas(options: {
   actionIcons?: { restore: string; remove: string };
 }) {
   const files = new Map<string, WorkspaceObject[]>();
-  let selected: string | null = null;
+  // Workspace ids are unique per file only, so the selection is keyed by file and id.
+  let selected: { file: string; id: string } | null = null;
   let moving = false;
   let deferredRender = false;
   const safeStyles = new Set(['color', 'backgroundColor', 'borderRadius', 'border', 'borderWidth',
@@ -74,16 +75,19 @@ export function createWorkspaceCanvas(options: {
     const hasPaint = Boolean(s.backgroundColor || s.border || s.borderWidth || s.borderColor || s.boxShadow);
     return !object.text && !(object.children && object.children.length) && !hasPaint;
   }
+  function isSelected(file: string | undefined, id: string | undefined): boolean {
+    return !!selected && selected.file === file && selected.id === id;
+  }
   function syncSelectionClasses() {
     options.host.querySelectorAll<HTMLElement>('[data-workspace-id]').forEach(el => {
-      el.className = previewClassName(el.dataset.emptyFrame === '1', el.dataset.workspaceId === selected);
+      el.className = previewClassName(el.dataset.emptyFrame === '1', isSelected(el.dataset.workspaceFile, el.dataset.workspaceId));
     });
     options.layers.querySelectorAll<HTMLElement>('[data-workspace-layer]').forEach(el => {
-      el.className = rowClassName(el.dataset.workspaceLayer === selected);
+      el.className = rowClassName(isSelected(el.dataset.workspaceFile, el.dataset.workspaceLayer));
     });
   }
   function choose(object: WorkspaceObject) {
-    selected = object.id;
+    selected = { file: object.file, id: object.id };
     options.select(object.source, object);
     syncSelectionClasses();
   }
@@ -91,8 +95,7 @@ export function createWorkspaceCanvas(options: {
     return [...files.values()].flat();
   }
   function getSelected(): WorkspaceObject | null {
-    if (!selected) return null;
-    return allObjects().find(item => item.id === selected) || null;
+    return allObjects().find(item => isSelected(item.file, item.id)) || null;
   }
   function setSize(source: string, dims: { width?: number; height?: number }): boolean {
     if (!source || !dims) return false;
@@ -127,8 +130,9 @@ export function createWorkspaceCanvas(options: {
       const element = preview(object);
       const emptyFrame = isEmptyFrame(object);
       const displayName = object.text || object.tagName;
-      element.className = previewClassName(emptyFrame, object.id === selected);
+      element.className = previewClassName(emptyFrame, isSelected(object.file, object.id));
       element.dataset.workspaceId = object.id;
+      element.dataset.workspaceFile = object.file;
       element.dataset.emptyFrame = emptyFrame ? '1' : '';
       element.setAttribute('aria-label', 'Canvas object ' + displayName);
       Object.assign(element.style, {
@@ -190,8 +194,9 @@ export function createWorkspaceCanvas(options: {
       options.host.appendChild(element);
 
       const row = document.createElement('div');
-      row.className = rowClassName(object.id === selected);
+      row.className = rowClassName(isSelected(object.file, object.id));
       row.dataset.workspaceLayer = object.id;
+      row.dataset.workspaceFile = object.file;
       row.tabIndex = 0;
       row.setAttribute('aria-label', 'Select ' + displayName);
 

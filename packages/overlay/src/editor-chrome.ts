@@ -1235,6 +1235,10 @@ export const editorChromeCSS = `
   #figma-toolbar.dock-vertical .dock-caret-btn svg.lucide { transform: rotate(90deg); }
   #figma-toolbar.dock-vertical .dock-menu { left: calc(100% + 8px); top: 0; bottom: auto; }
   #figma-toolbar.dock-vertical .dock-diff-btn { flex-direction: column; width: 28px; height: auto; padding: 4px 0; gap: 2px; }
+  /* An outside-frame object edits position, size and text only; the other controls still hold the last page element's values. */
+  #props-content.is-workspace-object > :not(#section-geometry):not(#section-content),
+  #props-content.is-workspace-object .page-only,
+  #props-content.is-workspace-object #section-shape { display: none !important; }
   .reaction-selector-bar { width: max-content; max-width: calc(100% - 16px); flex-wrap: wrap; justify-content: center; }
   .diff-stat-plus { color: var(--sig-pass); font-family: var(--font-mono); font-size: 10.5px; font-variant-numeric: tabular-nums; }
   .diff-stat-minus { color: var(--sig-fail); font-family: var(--font-mono); font-size: 10.5px; font-variant-numeric: tabular-nums; }

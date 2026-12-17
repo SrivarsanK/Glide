@@ -73,6 +73,11 @@ export function createToolDock(options: {
       if (pairs[i].menuId === exceptId) continue;
       const menu = options.dock.querySelector('#' + pairs[i].menuId) as HTMLElement | null;
       const trigger = options.dock.querySelector('#' + pairs[i].triggerId) as HTMLElement | null;
+      if (menu && trigger && !menu.hidden && typeof document !== 'undefined') {
+        // Keyboard focus in a closing menu returns to its trigger; a mouse pick or an outside click leaves focus alone.
+        const active = document.activeElement as HTMLElement | null;
+        if (active && menu.contains(active) && active.matches(':focus-visible')) trigger.focus();
+      }
       if (menu) menu.hidden = true;
       if (trigger) trigger.setAttribute('aria-expanded', 'false');
     }
@@ -177,13 +182,17 @@ export function createToolDock(options: {
     const dock = options.dock;
     const canvas = dock.parentElement;
     if (canvas && typeof ResizeObserver === 'function') {
-      let rowWidth = 0;
-      const observer = new ResizeObserver(function () {
-        if (!dock.classList.contains('dock-vertical')) rowWidth = dock.offsetWidth;
-        dock.classList.toggle('dock-vertical', canvas.clientWidth < rowWidth + 32);
-      });
-      observer.observe(canvas);
-      observer.observe(dock);
+      const fit = function () {
+        // Measure the horizontal row each time: the diff counts change its width.
+        dock.classList.remove('dock-vertical');
+        dock.classList.toggle('dock-vertical', canvas.clientWidth < dock.offsetWidth + 32);
+      };
+      // Only the canvas is resize-observed, so resizing the dock here cannot start a ResizeObserver loop.
+      new ResizeObserver(fit).observe(canvas);
+      const diffBtn = dock.querySelector('#btn-toggle-diff');
+      if (diffBtn && typeof MutationObserver === 'function') {
+        new MutationObserver(fit).observe(diffBtn, { childList: true, characterData: true, subtree: true });
+      }
     }
 
     if (typeof document !== 'undefined') {

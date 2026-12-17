@@ -1035,6 +1035,7 @@ describe('Bridge Script Syntax & Integrity', () => {
     const all = [elApp, elOther, elPrefix, elSibling];
 
     const parentWindow = { postMessage: () => {} };
+    // doc and win are minimal fakes of Document and Window for the vm sandbox, so they are typed any.
     const doc: any = {
       head: { appendChild: () => {} },
       referrer: 'http://localhost:5173/',
@@ -1101,6 +1102,15 @@ describe('Bridge Script Syntax & Integrity', () => {
     expect(elPrefix.getAttribute('data-glide-hidden')).toBeNull();
 
     // Absolute key for other/src/App.tsx:29:9 matches elOther (longest match), leaving elApp visible.
+    postFlags([], ['C:/Users/dev/react-app/other/src/App.tsx:29:9']);
+    expect(elOther.getAttribute('data-glide-hidden')).toBe('1');
+    expect(elApp.getAttribute('data-glide-hidden')).toBeNull();
+
+    // When the longer match unmounts, the resent flag stays on it instead of moving to src/App.tsx:29:9.
+    all.splice(all.indexOf(elOther), 1);
+    postFlags([], ['C:/Users/dev/react-app/other/src/App.tsx:29:9']);
+    expect(elApp.getAttribute('data-glide-hidden')).toBeNull();
+    all.push(elOther);
     postFlags([], ['C:/Users/dev/react-app/other/src/App.tsx:29:9']);
     expect(elOther.getAttribute('data-glide-hidden')).toBe('1');
     expect(elApp.getAttribute('data-glide-hidden')).toBeNull();

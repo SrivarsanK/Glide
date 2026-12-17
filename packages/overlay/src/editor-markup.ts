@@ -783,8 +783,8 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                   </div>
                 </div>
 
-                <div class="props-subheader">Rotation</div>
-                <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+                <div class="props-subheader page-only">Rotation</div>
+                <div class="page-only" style="display: flex; gap: 6px; margin-bottom: 6px;">
                   <div class="props-field" style="flex: 1;">
                     <span class="props-label" style="font-size: 11px; font-weight: 400;">∡</span>
                     <input class="props-input" id="prop-rotation" type="number" placeholder="0" value="0">

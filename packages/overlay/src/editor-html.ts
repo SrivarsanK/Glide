@@ -2962,6 +2962,8 @@ ${getEditorBodyMarkup(config)}
             socket.send(JSON.stringify({ type: 'edit', ...parsed, expectedDigest, change }));
           }
           function selectWorkspaceObject(source, object) {
+            // A pending Inspector value belongs to the previous selection.
+            commitFocusedField();
             selectedElement = { source: source, workspaceId: object ? object.id : undefined };
             selectedSources = [source];
             selectedRect = object ? { x: object.x, y: object.y, width: object.width, height: object.height } : null;
@@ -2975,6 +2977,7 @@ ${getEditorBodyMarkup(config)}
             if (iframe && iframe.contentWindow) iframe.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
             if (!object) { showNoSelection(); return; }
             showPropsPanel(object.tagName || 'div');
+            document.getElementById('props-content').classList.add('is-workspace-object');
             const setWsProp = (id, val) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = val; };
             setWsProp('prop-x', Math.round(object.x || 0));
             setWsProp('prop-y', Math.round(object.y || 0));
@@ -5369,6 +5372,7 @@ ${getEditorBodyMarkup(config)}
             }
             document.getElementById('no-selection-msg').style.display = 'none';
             document.getElementById('props-content').style.display = 'block';
+            document.getElementById('props-content').classList.remove('is-workspace-object');
             document.getElementById('selected-tag').textContent = '<' + (tagName || '?') + '>';
             // HTML elements can switch to another tag; components render what they decide.
             const tagPicker = document.getElementById('selected-tag-picker');

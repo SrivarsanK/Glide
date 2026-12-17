@@ -134,6 +134,8 @@ export function glideBridge(
   var schemeAdded: string[] = [], schemeRemoved: string[] = [];
   var workspaceLocked: Record<string, boolean> = Object.create(null);
   var workspaceHidden: Record<string, boolean> = Object.create(null);
+  // A suffix-matched flag stays on the stamp it first resolved to, so an unmount cannot move it to another file.
+  var layerFlagPins: Record<string, string> = Object.create(null);
   function isWorkspaceBlocked(el: BridgeAny): boolean {
     var cur = el;
     while (cur && cur.nodeType === 1) {
@@ -183,6 +185,13 @@ export function glideBridge(
           }
         }
         if (exactFound) continue;
+        var pin = layerFlagPins[fk];
+        if (pin) {
+          for (var pi = 0; pi < stampedKeys.length; pi++) {
+            if (stampedKeys[pi] === pin) allStamped[pi].setAttribute(attr, '1');
+          }
+          continue;
+        }
         var fkAbs = isAbsLayerPath(fk);
         var bestLen = fkAbs ? -1 : Number.MAX_SAFE_INTEGER;
         var matchedIdx: number[] = [];
@@ -196,6 +205,7 @@ export function glideBridge(
             matchedIdx.push(si);
           }
         }
+        if (matchedIdx.length) layerFlagPins[fk] = stampedKeys[matchedIdx[0]];
         for (var mi = 0; mi < matchedIdx.length; mi++) {
           allStamped[matchedIdx[mi]].setAttribute(attr, '1');
         }
@@ -1212,6 +1222,10 @@ export function glideBridge(
       for (var hi = 0; hi < hideList.length; hi++) {
         var hk = normLayerId(hideList[hi]);
         if (hk) workspaceHidden[hk] = true;
+      }
+      // Resending a flag keeps its pin; a flag that was cleared drops it.
+      for (var pk in layerFlagPins) {
+        if (!workspaceLocked[pk] && !workspaceHidden[pk]) delete layerFlagPins[pk];
       }
       applyWorkspaceLayerFlags();
       return;
