@@ -377,15 +377,20 @@ test('Vite plugin leaves stdin untouched without bindCLIShortcuts, merges g safe
   mockServer.bindCLIShortcuts({ print: false, customShortcuts: [{ key: 'g', description: 'user g', action: customAction }] });
   expect(recordedShortcuts[1]).toHaveLength(1);
   expect(recordedShortcuts[1][0].action).toBe(customAction);
+
+  // A subsequent Vite CLI call with empty customShortcuts does not overwrite the earlier plugin's 'g' shortcut.
+  mockServer.bindCLIShortcuts({ print: true, customShortcuts: [] });
+  expect(recordedShortcuts[2]).toEqual([]);
   await plugin.closeBundle();
 
-  // Attach failure prints unavailable error instead of dead URL
+  // Attach failure prints unavailable error instead of dead URL, and g + enter logs unavailable instead of opening browser.
   const pluginFail = glideSourceStamping() as any;
   await pluginFail.configResolved({ command: 'serve', root });
   const failAttach = vi.spyOn(GlideServer.prototype, 'attach').mockRejectedValueOnce(new Error('boom attach'));
   cleanups.push(() => failAttach.mockRestore());
   const errors: string[] = [];
   const infos: string[] = [];
+  let failShortcuts: any[] = [];
   const failServer: any = {
     httpServer: http,
     middlewares: { use() {} },
@@ -398,10 +403,40 @@ test('Vite plugin leaves stdin untouched without bindCLIShortcuts, merges g safe
       },
     },
     printUrls() {},
+    bindCLIShortcuts(opts?: any) {
+      failShortcuts = opts?.customShortcuts ?? [];
+    },
   };
   pluginFail.configureServer(failServer);
   await new Promise(resolve => setTimeout(resolve, 20));
   failServer.printUrls();
   expect(infos.some(m => m.includes('Glide:'))).toBe(false);
   expect(errors.some(m => m.includes('Glide editor unavailable: boom attach'))).toBe(true);
+  errors.length = 0;
+  failServer.bindCLIShortcuts({ print: false, customShortcuts: [] });
+  const gShortcut = failShortcuts.find(s => s.key === 'g');
+  expect(gShortcut).toBeDefined();
+  gShortcut.action(failServer);
+  expect(errors.some(m => m.includes('Glide editor unavailable: boom attach'))).toBe(true);
+
+  // Programmatic hosts (e.g. Astro) that listen without calling printUrls still emit the Glide URL once.
+  const viteNoPrintUrls = await createViteServer({
+    root,
+    configFile: false,
+    logLevel: 'silent',
+    optimizeDeps: { noDiscovery: true },
+    plugins: [glideSourceStamping()],
+    server: { host: '127.0.0.1', port: 0 },
+  });
+  cleanups.push(() => viteNoPrintUrls.close());
+  const fallbackLogs: string[] = [];
+  const spyFallback = vi.spyOn(viteNoPrintUrls.config.logger, 'info').mockImplementation((msg: string) => {
+    fallbackLogs.push(stripAnsi(String(msg)));
+  });
+  cleanups.push(() => spyFallback.mockRestore());
+  await viteNoPrintUrls.listen();
+  await new Promise(resolve => setTimeout(resolve, 350));
+  const fallbackPort = (viteNoPrintUrls.httpServer!.address() as any).port as number;
+  expect(fallbackLogs.filter(m => m.includes('Glide:'))).toHaveLength(1);
+  expect(fallbackLogs.find(m => m.includes('Glide:'))).toContain(`http://127.0.0.1:${fallbackPort}/__glide/`);
 });
