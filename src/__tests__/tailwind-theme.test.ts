@@ -493,7 +493,6 @@ describe('Color parsing', () => {
     theme.projectColors.add('lin-green');
     expect(colorToken('#ff0000', theme)).toBe('p3-red');
     expect(colorToken('#00ff00', theme)).toBe('lin-green');
-
   });
 
   test('parses CSS Color 4 lab() and lch() colors and matches theme tokens', () => {
@@ -512,8 +511,10 @@ describe('Color parsing', () => {
 
     const lchColor = parseColor('lch(60 50 180deg)')!;
     expect(parseColor('lch(60% 50 0.5turn)')).toEqual(lchColor);
-    expect(parseColor('lch(60 33.333333333333336% 200grad)')?.r).toBe(lchColor.r);
+    expect(parseColor('lch(60 33.333333333333336% 200grad)')).toEqual(lchColor);
+    expect(parseColor('lch(60 50% 200grad)')).toEqual(parseColor('lch(60 75 200grad)'));
     expect(parseColor(`lch(60 50 ${Math.PI}rad)`)).toEqual(lchColor);
+    expect(parseColor('lch(60 50 90deg)')).toEqual({ r: 163, g: 143, b: 50, a: 1 });
     expect(parseColor('lch(60 -20 180)')).toEqual(parseColor('lch(60 0 180)'));
     expect(parseColor('lch(60 50 180 / 0.25)')?.a).toBe(0.25);
 
@@ -525,10 +526,13 @@ describe('Color parsing', () => {
       'lab(50 10px 10)',
       'lab(1e400 0 0)',
       'lab(50 1e200 0)',
+      'lab(50 -1e200 0)',
+      'lab(50 0 1e200)',
       'lch(50 10 30vw)',
       'lch(50, 10, 180)',
       'lch(50 10 1e308turn)',
       'lch(50 1e200 0)',
+      'lch(50 1e200 180)',
     ]) {
       expect(parseColor(bad)).toBeNull();
     }

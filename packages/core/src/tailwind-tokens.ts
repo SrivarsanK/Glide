@@ -138,9 +138,12 @@ function labToRgb(rawL: number, a: number, b: number): [number, number, number] 
   const f1 = (L + 16) / 116;
   const f0 = a / 500 + f1;
   const f2 = f1 - b / 200;
-  const x = f0 ** 3 > epsilon ? f0 ** 3 : (116 * f0 - 16) / kappa;
-  const y = L > kappa * epsilon ? ((L + 16) / 116) ** 3 : L / kappa;
-  const z = f2 ** 3 > epsilon ? f2 ** 3 : (116 * f2 - 16) / kappa;
+  const f0Cube = f0 ** 3;
+  const f2Cube = f2 ** 3;
+  if (!Number.isFinite(f0Cube) || !Number.isFinite(f2Cube)) return null;
+  const x = f0Cube > epsilon ? f0Cube : (116 * f0 - 16) / kappa;
+  const y = L > kappa * epsilon ? f1 ** 3 : L / kappa;
+  const z = f2Cube > epsilon ? f2Cube : (116 * f2 - 16) / kappa;
   const X50 = x * (0.3457 / 0.3585);
   const Y50 = y;
   const Z50 = z * ((1 - 0.3457 - 0.3585) / 0.3585);
