@@ -13,7 +13,14 @@
 
 ## Related Issues
 
-<!-- Link to any open issues this PR addresses, e.g. Fixes #123 -->
+<!-- Link to the open issue this PR addresses -->
+Closes #<!-- issue number -->
+
+## Pre-Submission Checklist
+
+- [ ] I searched open PRs and issues to confirm this is not a duplicate.
+- [ ] I commented on and was assigned the linked issue before starting work (or this is a minor doc/typo fix).
+- [ ] If AI tools or automated agents assisted with this PR, I personally reviewed, tested, and understand every changed line.
 
 ## Verification Checklist
 

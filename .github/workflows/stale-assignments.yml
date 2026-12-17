@@ -1,0 +1,51 @@
+name: Stale Issue Assignments
+
+on:
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+    inputs:
+      live:
+        description: 'Post reminders and unassign stale issues (otherwise dry run)'
+        type: boolean
+        default: false
+      issue:
+        description: 'Only consider this issue number (optional)'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  stale-assignments:
+    name: Remind and unassign stale issues
+    if: github.repository == 'SrivarsanK/Glide'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Process stale issue assignments
+        run: node scripts/stale-assignments.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          LIVE: ${{ (github.event_name == 'workflow_dispatch' && inputs.live) || (github.event_name != 'workflow_dispatch' && vars.STALE_ASSIGNMENTS_DRY_RUN != 'true') }}
+          ONLY_ISSUE: ${{ inputs.issue }}

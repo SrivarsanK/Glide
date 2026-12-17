@@ -1,0 +1,57 @@
+name: PR Collision Guard
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited, synchronize, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'PR number to inspect'
+        type: string
+        required: true
+      live:
+        description: 'Post comments, labels, and bot auto-close (otherwise dry run)'
+        type: boolean
+        default: false
+      auto_close_bots:
+        description: 'Auto-close confirmed external-bot duplicates when live'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || inputs.pr || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: Check PR collisions and issue claims
+    if: github.repository == 'SrivarsanK/Glide'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Run PR collision guard
+        run: node scripts/pr-collision-guard.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ (github.event_name == 'workflow_dispatch' && inputs.pr) || github.event.pull_request.number }}
+          LIVE: ${{ (github.event_name == 'workflow_dispatch' && inputs.live) || (github.event_name != 'workflow_dispatch' && vars.PR_GUARD_DRY_RUN != 'true') }}
+          AUTO_CLOSE_BOT_DUPLICATES: ${{ (github.event_name == 'workflow_dispatch' && inputs.auto_close_bots) || (github.event_name != 'workflow_dispatch' && vars.PR_GUARD_AUTO_CLOSE_BOTS == 'true') }}
