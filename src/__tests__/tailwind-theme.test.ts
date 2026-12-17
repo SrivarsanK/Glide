@@ -438,6 +438,10 @@ describe('Color parsing', () => {
     expect(parseColor('oklab(0.5 0.1 0 / -10%)')?.a).toBe(0);
     expect(parseColor('oklab(none 0.1 -0.1 / none)')?.a).toBe(0);
     expect(parseColor('oklch(0.6 -0.15 180)')).toEqual(parseColor('oklch(0.6 0 180)'));
+    expect(parseColor('oklch(0.6 0.15 180 / 150%)')?.a).toBe(1);
+    expect(parseColor('oklch(0.6 0.15 180 / -20%)')?.a).toBe(0);
+    expect(parseColor('oklch(0.6 0.15 180 / none)')?.a).toBe(0);
+    expect(parseColor('oklch(0.6 50% 90deg)')).toEqual(parseColor('oklch(0.6 0.2 90deg)'));
 
     const theme = defaultTailwindTheme();
     theme.colors.set('bright', 'oklch(120% 0.1 0)');
@@ -458,6 +462,16 @@ describe('Color parsing', () => {
       'oklab(1e400 0 0)',
       'oklab(0.5 1e200 0)',
       'oklab(100% 1e200 0)',
+      'oklch(0.6 0.15 180 / foo)',
+      'oklch(0.6 0.15 180 /)',
+      'oklch(0.6 0.15 180 / 0.5 / 0.2)',
+      'oklch(0.6 0.15 180 extra)',
+      'oklch(0.6, 0.15, 180)',
+      'oklch(0.6 0.15px 180)',
+      'oklch(0.6\u00a00.15 180)',
+      '\u00a0oklch(0.6 0.15 180)\u00a0',
+      'oklch(1e400 0 0)',
+      'oklch(0.5 1e200 0)',
     ]) {
       expect(parseColor(bad)).toBeNull();
     }
