@@ -3,13 +3,15 @@
   "name": "io.github.SrivarsanK/glide",
   "title": "Glide",
   "description": "Local visual editor & 18-tool MCP server for Vite and Next.js writing splice-only AST diffs.",
-  "version": "3.1.1",
+  "version": "3.1.2",
   "websiteUrl": "https://www.glidesrc.com/for/claude-code-mcp",
   "icons": [
     {
       "src": "https://raw.githubusercontent.com/SrivarsanK/Glide/main/.github/assets/logo.png",
       "mimeType": "image/png",
-      "sizes": ["512x512"]
+      "sizes": [
+        "512x512"
+      ]
     }
   ],
   "repository": {
@@ -21,7 +23,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@srivarsank/glide",
-      "version": "3.1.1",
+      "version": "3.1.2",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
