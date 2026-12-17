@@ -1022,6 +1022,10 @@ ${getEditorBodyMarkup(config)}
                       syncWsField('prop-y', Math.round(updatedWs.y || 0));
                       syncWsField('prop-w', Math.round(updatedWs.width || 0));
                       syncWsField('prop-h', Math.round(updatedWs.height || 0));
+                      syncWsField('prop-text-content', updatedWs.text || '');
+                      const wsText = document.getElementById('prop-text-content');
+                      const wsCharCount = document.getElementById('prop-text-char-count');
+                      if (wsText && wsCharCount) wsCharCount.textContent = wsText.value.length + ' chars';
                     } else if (sameSourceFile(message.file, (parseSource(selectedElement.source) || {}).file || message.file)) {
                       clearEditorSelection();
                     }
@@ -6056,7 +6060,12 @@ ${getEditorBodyMarkup(config)}
               const text = e.target.value;
               const charCount = document.getElementById('prop-text-char-count');
               if (charCount) charCount.textContent = text.length + ' chars';
+              // An outside-frame object writes once, on change: it skips staging, and a write per keystroke would race the file digest.
+              if (selectedElement && selectedElement.workspaceId) return;
               sendEdit({ type: 'text', value: text });
+            });
+            elTextContent.addEventListener('change', (e) => {
+              if (selectedElement && selectedElement.workspaceId) mutateWorkspace(selectedElement.source, { type: 'text', value: e.target.value });
             });
             // Enter ends the edit, as in the other fields; it must not write a line break into the source.
             // Shift+Enter still adds one.
@@ -8749,7 +8758,12 @@ ${getEditorBodyMarkup(config)}
           }
 
           if (btnModeStaged) {
-            btnModeStaged.addEventListener('click', () => setWritebackMode(isWritebackToggleCompact() && stagingModeActive ? 'live' : 'staged'));
+            btnModeStaged.addEventListener('click', () => {
+              if (!(isWritebackToggleCompact() && stagingModeActive)) { setWritebackMode('staged'); return; }
+              // The compact toggle shows only the active mode, so leaving Staged must not write the queue as a side effect.
+              if (getStagedCount() > 0) { showToast('info', 'Apply or discard the staged changes before switching to Instant.'); return; }
+              setWritebackMode('live');
+            });
           }
 
           syncWritebackModeUI();

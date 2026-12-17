@@ -929,4 +929,17 @@ test('selecting an outside-frame object commits the pending Inspector field and 
   expect(panel).toContain("classList.remove('is-workspace-object')");
   expect(css).toMatch(/#props-content\.is-workspace-object > :not\(#section-geometry\):not\(#section-content\),\s*#props-content\.is-workspace-object \.page-only,\s*#props-content\.is-workspace-object #section-shape \{ display: none !important; \}/);
   expect(html).toContain('<div class="props-subheader page-only">Rotation</div>');
+  // Hug and Fill cannot be drawn for an outside-frame object, so its W and H modes are hidden.
+  expect(html).toMatch(/<div class="props-grid page-only"[^>]*>\s*<div class="props-field">\s*<span[^>]*>W Mode<\/span>/);
+  // Its text writes once on change instead of staging per keystroke, and a source refresh updates an unfocused text field.
+  expect(html).toContain("if (selectedElement && selectedElement.workspaceId) mutateWorkspace(selectedElement.source, { type: 'text', value: e.target.value });");
+  expect(html).toContain("syncWsField('prop-text-content', updatedWs.text || '');");
+});
+
+test('the compact Staged toggle refuses to switch to Instant while staged edits wait', () => {
+  const html = getEditorHTML();
+  const handler = html.slice(html.indexOf("btnModeStaged.addEventListener('click'"), html.indexOf('syncWritebackModeUI();', html.indexOf("btnModeStaged.addEventListener('click'")));
+  expect(handler.indexOf('getStagedCount() > 0')).toBeGreaterThan(-1);
+  expect(handler.indexOf('getStagedCount() > 0')).toBeLessThan(handler.indexOf("setWritebackMode('live')"));
+  expect(handler).toContain('Apply or discard the staged changes before switching to Instant.');
 });

@@ -820,7 +820,7 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                   </div>
                 </div>
 
-                <div class="props-grid" style="margin-bottom: 4px;">
+                <div class="props-grid page-only" style="margin-bottom: 4px;">
                   <div class="props-field">
                     <span class="props-label" style="font-size: 9px; width: auto; padding-right: 2px;">W Mode</span>
                     <select class="props-select" id="prop-w-mode">
