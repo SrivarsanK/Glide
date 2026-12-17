@@ -3710,6 +3710,8 @@ ${getEditorBodyMarkup(config)}
             if (e.target.closest('#workspace-objects, #workspace-layers, #btn-move-to-canvas, #editor-zoom-menu, #editor-shortcut-dialog, #staging-bar')) return;
 
             if (!isSidebar && !isHeader && !isToolbar && !isIframe) {
+              // A prevented pointerdown (the rulers) keeps an Inspector field focused; save it to the selection being cleared.
+              commitFocusedField();
               selectedSources = [];
               selectedRects = [];
               selectionSnapshots.clear();

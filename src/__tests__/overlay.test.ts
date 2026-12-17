@@ -948,6 +948,10 @@ test('selecting an outside-frame object commits the pending Inspector field and 
   expect(fn.indexOf('commitFocusedField();')).toBeGreaterThan(-1);
   expect(fn.indexOf('commitFocusedField();')).toBeLessThan(fn.indexOf('selectedElement = {'));
   expect(fn).toContain("classList.add('is-workspace-object')");
+  // An outside click (a ruler keeps focus) saves the focused field before it clears the selection.
+  const outside = html.slice(html.indexOf('if (!isSidebar && !isHeader && !isToolbar && !isIframe) {'));
+  expect(outside.indexOf('commitFocusedField();')).toBeGreaterThan(-1);
+  expect(outside.indexOf('commitFocusedField();')).toBeLessThan(outside.indexOf('selectedElement = null;'));
   const panel = html.slice(html.indexOf('function showPropsPanel('), html.indexOf('function populatePropsFromComputed('));
   expect(panel).toContain("classList.remove('is-workspace-object')");
   expect(css).toMatch(/#props-content\.is-workspace-object > :not\(#section-geometry\):not\(#section-content\),\s*#props-content\.is-workspace-object \.page-only,\s*#props-content\.is-workspace-object #section-shape \{ display: none !important; \}/);
