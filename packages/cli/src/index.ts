@@ -37,7 +37,7 @@ Options:
   --agent <name>    With install-skills: agents (.agents/skills), claude (.claude/skills) or all.
                     Default: .agents/skills, and .claude/skills when the project uses Claude Code.
   --dry-run         With install-skills: preview changes without writing files
-  --json            With install-skills: print the result as JSON
+  --json            With install-skills or mcp status: print the result as JSON
   --no-skills       Do not print the skills tip at start
   --debug           Print verbose file-watcher and loopback diagnostics
 
