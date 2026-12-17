@@ -424,7 +424,9 @@ describe('coderabbit-queue main()', () => {
         return makeResponse([
           { number: 10, user: { login: 'alice', type: 'User' }, draft: false, locked: false, labels: [], body: '', head: { sha: 'sha10' } },
           { number: 11, user: { login: 'bob', type: 'User' }, draft: false, locked: false, labels: [], body: '', head: { sha: 'sha11' } },
-          { number: 12, user: { login: 'alice', type: 'User' }, draft: false, locked: false, labels: [{ name: PRIORITY_LABEL }], body: '', head: { sha: 'sha12' } },
+          { number: 12, user: { login: 'alice', type: 'User' }, draft: false, locked: false, labels: [{ name: 'CodeRabbit:Priority' }], body: '', head: { sha: 'sha12' } },
+          { number: 13, user: { login: 'eve', type: 'User' }, draft: false, locked: false, labels: [], body: '', head: { sha: 'sha13' } },
+          { number: 14, user: { login: 'frank', type: 'User' }, draft: false, locked: false, labels: [], body: '', head: { sha: 'sha14' } },
         ]);
       }
       if (String(url).includes('/commits/sha10/statuses')) {
@@ -436,12 +438,27 @@ describe('coderabbit-queue main()', () => {
       if (String(url).includes('/commits/sha12/statuses')) {
         return makeResponse([{ context: CODERABBIT_CONTEXT, description: STATUS_RATE_LIMITED, created_at: new Date(BASE_TIME + MIN_MS).toISOString() }]);
       }
+      if (String(url).includes('/commits/sha13/statuses')) {
+        return makeResponse([{ context: CODERABBIT_CONTEXT, description: STATUS_RATE_LIMITED, created_at: new Date(BASE_TIME).toISOString() }]);
+      }
+      if (String(url).includes('/commits/sha14/statuses')) {
+        return makeResponse([{ context: CODERABBIT_CONTEXT, description: 'Queued by vendor', created_at: new Date(BASE_TIME).toISOString() }]);
+      }
       if (String(url).includes('/issues/10/comments') || String(url).includes('/issues/12/comments')) {
         return makeResponse([
           {
             user: { login: CODERABBIT_BOT_LOGIN },
             created_at: new Date(BASE_TIME).toISOString(),
             body: makeSummaryBody({ waitLine: '> **Next included review available in 10 minutes.**' }),
+          },
+        ]);
+      }
+      if (String(url).includes('/issues/13/comments')) {
+        return makeResponse([
+          {
+            user: { login: CODERABBIT_BOT_LOGIN },
+            created_at: new Date(BASE_TIME).toISOString(),
+            body: makeSummaryBody({ waitLine: 'Next included review available soon.' }),
           },
         ]);
       }
@@ -456,10 +473,17 @@ describe('coderabbit-queue main()', () => {
     });
 
     expect(writes).toEqual([]);
+    expect(PRIORITY_LABEL).toBe('coderabbit:priority');
     const summaryText = fs.readFileSync(summaryFile, 'utf8');
     expect(summaryText).toContain('| #10 | @alice | queued |');
     expect(summaryText).toContain('| #11 | @bob | completed |');
     expect(summaryText).toContain('| #12 | @alice | ready (dry-run) |');
+    expect(summaryText).toContain('| #13 | @eve | ready (dry-run) |');
+    expect(summaryText).toContain('| #14 | @frank | unknown |');
+    expect(summaryText).toContain('### Unparsed Wait Lines');
+    expect(summaryText).toContain('- PR #13: `Next included review available soon.`');
+    expect(summaryText).toContain('### Unrecognized CodeRabbit Statuses');
+    expect(summaryText).toContain('- `Queued by vendor`');
   });
 
   it('live run posts @coderabbitai review up to MAX_TRIGGERS_PER_RUN, manages stuck labels, paginates, and hides tokens', async () => {
@@ -491,7 +515,7 @@ describe('coderabbit-queue main()', () => {
         user: { login: 'cleandev', type: 'User' },
         draft: false,
         locked: false,
-        labels: [{ name: STUCK_LABEL }],
+        labels: [{ name: 'CodeRabbit:Stuck' }],
         body: '',
         head: { sha: 'sha201' },
       },
@@ -615,6 +639,10 @@ describe('coderabbit-queue main()', () => {
 
   it('scopes execution with ONLY_PR, rejects invalid ONLY_PR without fetching, and warns at 100 open PRs', async () => {
     const fetchSpy = vi.fn<typeof fetch>();
+
+    expect(parseOnlyPr('')).toBeNull();
+    expect(parseOnlyPr('   ')).toBeNull();
+    expect(parseOnlyPr(undefined)).toBeNull();
 
     for (const bad of ['abc', '#186', '186; rm -rf /', '0', '-5']) {
       expect(() => parseOnlyPr(bad)).toThrow(/Invalid ONLY_PR/);
