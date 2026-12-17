@@ -434,12 +434,14 @@ export function createCodeHighlighter() {
     const containers: string[] = [];
     let multiline = '';
     let expectKey = false;
+    let sawEquals = false;
 
     return lines.map(line => {
       const tokens: CodeToken[] = [];
       let i = 0;
       if (!multiline && containers.length === 0) {
         expectKey = true;
+        sawEquals = false;
         const start = skipSpaces(line, 0);
         header.lastIndex = start;
         const heading = line[start] === '[' ? header.exec(line) : null;
@@ -491,10 +493,20 @@ export function createCodeHighlighter() {
         }
 
         if ('[]{},='.includes(ch)) {
-          if (ch === '[' || ch === '{') containers.push(ch);
-          const container = containers[containers.length - 1];
-          if ((ch === ']' && container === '[') || (ch === '}' && container === '{')) containers.pop();
-          expectKey = container === '{' && (ch === '{' || ch === ',');
+          if (ch === '=') {
+            if (containers.length === 0) sawEquals = true;
+            expectKey = false;
+          } else if (ch === '[' || ch === '{') {
+            if (containers.length > 0 || sawEquals) containers.push(ch);
+            expectKey = containers[containers.length - 1] === '{';
+          } else if (ch === ']' || ch === '}') {
+            const open = ch === ']' ? '[' : '{';
+            const match = containers.lastIndexOf(open);
+            if (match !== -1) containers.length = match;
+            expectKey = false;
+          } else if (ch === ',') {
+            expectKey = containers[containers.length - 1] === '{';
+          }
           pushToken(tokens, 'punctuation', ch);
           i++;
           continue;
