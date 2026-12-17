@@ -33,6 +33,9 @@ Glide's surgical rewriter:
 | Margin | `m-`, `mt-`, `mr-`, `mb-`, `ml-`, `mx-`, `my-` (and `-m-*`) | `mb-2` | `mb-4` |
 | Gap | `gap-*`, `gap-x-*`, `gap-y-*` | `gap-2`, `gap-x-2`, `gap-y-2` | `gap-4`, `gap-x-4`, `gap-y-4` |
 | Display & Flex | `block`/`flex`/`grid`/`hidden`, `flex-row`/`col`, `justify-*`, `items-*` | `flex-row` | `flex-col` |
+| Flex Wrap | `flex-wrap`, `flex-nowrap`, `flex-wrap-reverse` | `flex-nowrap` | `flex-wrap` |
+| Overflow | `overflow-auto`/`hidden`/`clip`/`visible`/`scroll` | `overflow-visible` | `overflow-hidden` |
+| Z-Index | `z-auto`, `z-0`..`z-50`, `-z-*`, `z-[...]` | `z-10` | `z-30` or `z-[999]` |
 | Position & Inset | `static`/`relative`/`absolute`/`fixed`/`sticky`, `top-`, `right-`, `bottom-`, `left-` | `top-0` | `top-[12px]` |
 | Border Radius | `rounded-` (and `rounded-tl-*`, `tr-`, `br-`, `bl-`) | `rounded-md` | `rounded-[12px]` (emits arbitrary values) |
 | Inside Stroke (Border) | `border-` (color, width, style) | `border-gray-200` | `border-indigo-500` |

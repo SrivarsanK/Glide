@@ -49,6 +49,7 @@ const COLOR_PREFIXES: Record<string, string> = { color: 'text-', backgroundColor
 const OTHER_PREFIXES: Record<string, string> = {
   opacity: 'opacity-', borderRadius: 'rounded-', borderTopLeftRadius: 'rounded-tl-', borderTopRightRadius: 'rounded-tr-',
   borderBottomRightRadius: 'rounded-br-', borderBottomLeftRadius: 'rounded-bl-', borderWidth: 'border-',
+  flexWrap: 'flex-', overflow: 'overflow-', zIndex: 'z-',
 };
 const TYPOGRAPHY_PREFIXES: Record<string, string> = {
   fontSize: 'text-', fontFamily: 'font-', fontWeight: 'font-', lineHeight: 'leading-', letterSpacing: 'tracking-',
@@ -59,6 +60,9 @@ const FONT_WEIGHT_KEYWORDS = new Map<string, number>([['normal', 400], ['bold', 
 const FONT_WEIGHT_ARBITRARY = /^font-(?:\[\d*\.?\d+\]|\[(?:number|weight):[^\]]+\]|\((?:number|weight):--[^)]+\))$/;
 const FONT_WEIGHT_V4_VAR = /^font-(?:\[var\(--[^\]]+\)\]|\(--[^)]+\))$/;
 const ROTATE_STEPS = new Set([0, 1, 2, 3, 6, 12, 45, 90, 180]);
+const Z_INDEX_STEPS = new Set([0, 10, 20, 30, 40, 50]);
+const OVERFLOW_KEYWORDS = new Set(['auto', 'hidden', 'clip', 'visible', 'scroll']);
+const FLEX_WRAP_KEYWORDS = new Set(['wrap', 'nowrap', 'wrap-reverse']);
 // v4 inserted an `xs` step and shifted the old names up. Bare `blur` is the v3 8px step only.
 const BLUR_V3: Record<number, string> = { 0: 'none', 4: 'sm', 8: '', 12: 'md', 16: 'lg', 24: 'xl', 40: '2xl', 64: '3xl' };
 const BLUR_V4: Record<number, string> = { 0: 'none', 4: 'xs', 8: 'sm', 12: 'md', 16: 'lg', 24: 'xl', 40: '2xl', 64: '3xl' };
@@ -144,6 +148,9 @@ function matchesProperty(c: string, property: string, theme: TailwindTheme = DEF
     case 'borderBottomRightRadius': return name.startsWith('rounded-br');
     case 'borderBottomLeftRadius': return name.startsWith('rounded-bl');
     case 'flexDirection': return name === 'flex-row' || name === 'flex-col';
+    case 'flexWrap': return name === 'flex-wrap' || name === 'flex-nowrap' || name === 'flex-wrap-reverse';
+    case 'overflow': return name.startsWith('overflow-') && OVERFLOW_KEYWORDS.has(name.slice(9));
+    case 'zIndex': return name === 'z-auto' || /^z-\d+$/.test(unsigned) || /^z-\[.+\]$/.test(unsigned);
     case 'justifyContent': return name.startsWith('justify-') && !name.startsWith('justify-items-') && !name.startsWith('justify-self-');
     case 'alignItems': return name.startsWith('items-');
     case 'borderStyle': return ['border-solid', 'border-dashed', 'border-dotted', 'border-none'].includes(name);
@@ -236,6 +243,19 @@ export function getNewClass(property: string, value: any, theme: TailwindTheme =
     }
     case 'flexDirection':
       return clean === 'column' ? 'flex-col' : 'flex-row';
+    case 'flexWrap':
+      return FLEX_WRAP_KEYWORDS.has(clean) ? `flex-${clean}` : '';
+    case 'overflow':
+      return OVERFLOW_KEYWORDS.has(clean) ? `overflow-${clean}` : '';
+    case 'zIndex': {
+      if (clean === 'auto') return 'z-auto';
+      if (isNumber) {
+        const n = Number(clean);
+        const abs = Math.abs(n);
+        if (Z_INDEX_STEPS.has(abs)) return n < 0 ? `-z-${abs}` : `z-${abs}`;
+      }
+      return `z-[${arbitraryValue}]`;
+    }
     case 'justifyContent':
       return `justify-${JUSTIFY_CONTENT[clean] ?? clean}`;
     case 'alignItems':
@@ -754,7 +774,7 @@ export function planClassEdit(classes: string[], property: string, value: any, b
   const valStr = String(value).trim();
   const inScopeClasses = classes.filter(inScope);
   if (valStr.startsWith('+=') || valStr.startsWith('-=')) {
-    if (property === 'fontFamily' || property === 'fontWeight' || property === 'lineHeight' || property === 'letterSpacing') {
+    if (property === 'fontFamily' || property === 'fontWeight' || property === 'lineHeight' || property === 'letterSpacing' || property === 'flexWrap' || property === 'overflow' || property === 'zIndex') {
       throw new Error(`UNSUPPORTED_OPERATION: Relative ${property} edits are not supported in Tailwind.`);
     }
     const isNegative = valStr.startsWith('-=');
