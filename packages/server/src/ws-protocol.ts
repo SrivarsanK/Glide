@@ -11,6 +11,8 @@ import {
   CODE_PANEL_MAX_BYTES,
   detectCodeLanguage,
   findThemeStylesheet,
+  formatErrorMessage,
+  formatGlideLog,
   listRoutes,
   loadTailwindTheme,
   offsetToLineColumn,
@@ -30,6 +32,7 @@ import { contentDigest, type MutationService } from './mutation-service.js';
 import type { ProjectPaths } from './project-paths.js';
 import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js';
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
+import { formatRelativeProjectPath } from './mutation-log.js';
 import { listProjectAssets, saveUploadedAssetBuffer } from './assets.js';
 import { findTemplateElementRange, isTemplateFile } from './template-mutations.js';
 
@@ -701,7 +704,7 @@ async function handleGitBranchMessage(ws: WebSocket, message: any, ctx: GlideWsC
         ? ctx.projectPaths.resolve(projectDir)
         : ctx.projectPaths.root;
       const cwd = findGitRoot(startDir);
-      console.log(`[Glide] Creating and checking out git branch: ${branchName} in ${cwd}`);
+      console.log(formatGlideLog('git', `create branch ${branchName}`, { detail: cwd }));
       await execFileAsync('git', ['checkout', '-b', branchName], { cwd });
       ws.send(JSON.stringify({
         type: 'git-status',
@@ -710,7 +713,7 @@ async function handleGitBranchMessage(ws: WebSocket, message: any, ctx: GlideWsC
         action: 'create',
       }));
     } catch (err: any) {
-      console.error(`[Glide] Failed to create git branch ${branchName}:`, err.message);
+      console.error(formatGlideLog('error', `Failed to create git branch ${branchName}: ${formatErrorMessage(err)}`));
       ws.send(JSON.stringify({
         type: 'git-status',
         success: false,
@@ -732,7 +735,7 @@ async function handleGitBranchMessage(ws: WebSocket, message: any, ctx: GlideWsC
       }));
       return;
     }
-    console.log(`[Glide] Finalizing git branch with commit: "${commitMessage}" in ${ctx.projectPaths.root}`);
+    console.log(formatGlideLog('git', `commit "${commitMessage}"`, { detail: ctx.projectPaths.root }));
     try {
       const state = ctx.history.getState();
       finalizeEditorChanges(ctx.projectPaths.root,
@@ -753,7 +756,7 @@ async function handleGitBranchMessage(ws: WebSocket, message: any, ctx: GlideWsC
         ...(branch ? { branch } : {}),
       }));
     } catch (err: any) {
-      console.error('[Glide] Failed to finalize git branch:', err.message);
+      console.error(formatGlideLog('error', `Failed to finalize git branch: ${formatErrorMessage(err)}`));
       ws.send(JSON.stringify({
         type: 'git-status',
         success: false,
@@ -779,7 +782,7 @@ async function handleGitBranchMessage(ws: WebSocket, message: any, ctx: GlideWsC
       ...(published.warning ? { warning: published.warning } : {}),
     }));
   } catch (err: any) {
-    console.error('[Glide] Failed to publish the branch:', err.message);
+    console.error(formatGlideLog('error', `Failed to publish the branch: ${formatErrorMessage(err)}`));
     ws.send(JSON.stringify({ type: 'git-status', success: false, action: 'publish', error: err.message }));
   } finally {
     ctx.setPublishInFlight(false);
@@ -802,6 +805,10 @@ async function handleHistoryMessage(ws: WebSocket, message: any, ctx: GlideWsCon
   try {
     const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action);
     if (result.success) {
+      if (result.changedFiles.length > 0) {
+        const firstRelFile = formatRelativeProjectPath(ctx.projectPaths.root, result.changedFiles[0].path);
+        console.log(formatGlideLog(action === 'redo' ? 'redo' : 'undo', firstRelFile));
+      }
       ws.send(JSON.stringify({ type: 'HISTORY_UPDATE', ...ctx.history.getState() }));
       if (result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path))) {
         ctx.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(ctx.projectPaths.root)) });
@@ -856,7 +863,7 @@ export async function dispatchGlideWsMessage(ws: WebSocket, message: any, ctx: G
     if (valid) {
       ctx.setTargetPort(port);
       ctx.setConfig({ ...ctx.getConfig(), targetPort: port });
-      console.log(`[Glide] Preview now shows the dev server on port ${port}`);
+      console.log(formatGlideLog('target', `http://localhost:${port}/`));
     }
     ws.send(JSON.stringify({
       type: 'target-port',

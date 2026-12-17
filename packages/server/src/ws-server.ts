@@ -4,12 +4,13 @@ import type { Duplex } from 'stream';
 import { Server as TlsServer } from 'node:tls';
 import * as fs from 'fs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { buildComponentTree, parseSourceRef, GlideConfig, DEFAULT_CONFIG, loadTailwindTheme, isIgnoredWatchPath, themeConfigFile, themePanel, sanitizeClipboardMarkup, projectStylesheets, animationTokens, extractAnimationClasses, readPlainCssAnimation, readV4Animation, type InspectedAnimation } from '@srivarsank/core';
+import { buildComponentTree, parseSourceRef, GlideConfig, DEFAULT_CONFIG, loadTailwindTheme, isIgnoredWatchPath, themeConfigFile, themePanel, sanitizeClipboardMarkup, projectStylesheets, animationTokens, extractAnimationClasses, readPlainCssAnimation, readV4Animation, formatErrorMessage, formatGlideLog, isGlideDebug, type InspectedAnimation } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import { parseJSXElements, inspectJSXAnimation, listWorkspaceObjects, readV3Animation } from '@srivarsank/ast-writer';
 import { HistoryStore } from './history-manager.js';
 import { MutationService, contentDigest, type MutationOperation } from './mutation-service.js';
+import { summarizeMutationForLog } from './mutation-log.js';
 import { handleMcp } from './mcp.js';
 import { ProjectPaths } from './project-paths.js';
 import { trustedRequest, validateMessage } from './session-security.js';
@@ -212,7 +213,7 @@ export class GlideServer {
       const scheme = this.hosted?.httpServer instanceof TlsServer ? 'https' : 'http';
       fs.writeFileSync(file, JSON.stringify({ url: `${scheme}://${host}:${this.servedPort()}/__glide/mcp`, token: this.mcpToken, pid: process.pid }), { mode: 0o600 });
     } catch (error) {
-      console.warn('[Glide] Could not write the MCP run file:', error);
+      console.warn(formatGlideLog('warn', `Could not write the MCP run file: ${formatErrorMessage(error)}`));
     }
   }
 
@@ -253,7 +254,9 @@ export class GlideServer {
     // Presence: open editors show which tool the agent runs, and on which element.
     for (const item of (Array.isArray(body) ? body : [body]) as any[]) {
       if (item?.method === 'tools/call' && typeof item.params?.name === 'string') {
-        this.broadcast({ type: 'agent-activity', tool: item.params.name, source: typeof item.params.arguments?.source === 'string' ? item.params.arguments.source : null });
+        const sourceArg = typeof item.params.arguments?.source === 'string' ? item.params.arguments.source : undefined;
+        this.broadcast({ type: 'agent-activity', tool: item.params.name, source: sourceArg ?? null });
+        console.log(formatGlideLog('mcp', item.params.name, { detail: sourceArg }));
       }
     }
     const reply = await handleMcp(body, { paths: this.projectPaths, mutations: this.mutations,
@@ -332,7 +335,9 @@ export class GlideServer {
       }
     } catch { /* ignore outside paths */ }
     this.fileGenerations.set(normPath, (this.fileGenerations.get(normPath) || 0) + 1);
-    console.log(`[Glide] File drift detected on ${normPath}, bumping generation counter to ${this.fileGenerations.get(normPath)}`);
+    if (isGlideDebug()) {
+      console.log(formatGlideLog('debug', `File drift detected on ${normPath}, bumping generation counter to ${this.fileGenerations.get(normPath)}`));
+    }
 
     // Bidirectional sync: update stale history flags and parse JSX elements on drift
     try {
@@ -372,7 +377,7 @@ export class GlideServer {
         }
       }
     } catch (err) {
-      console.warn('[Glide] Failed to parse JSX elements on external drift:', err);
+      console.warn(formatGlideLog('warn', `Failed to parse JSX elements on external drift: ${formatErrorMessage(err)}`));
     }
   }
 
@@ -418,7 +423,9 @@ export class GlideServer {
           if (lastWrite) {
             try {
               if (fs.existsSync(filePath) && contentDigest(fs.readFileSync(filePath, 'utf8')) === lastWrite) {
-                console.log(`[Glide] Ignoring self-write change event on ${normPath}`);
+                if (isGlideDebug()) {
+                  console.log(formatGlideLog('debug', `Ignoring self-write change event on ${normPath}`));
+                }
                 return;
               }
             } catch {
@@ -429,7 +436,7 @@ export class GlideServer {
           this.announceDrift(filePath);
         });
         this.watcher.on('error', (err: any) => {
-          console.error('[Glide Watcher] Watcher error:', err);
+          console.error(formatGlideLog('error', `Watcher error: ${formatErrorMessage(err)}`));
         });
 
         let handleStandaloneUpgrade: ((req: IncomingMessage, socket: Duplex, head: Buffer) => void) | null = null;
@@ -482,7 +489,7 @@ export class GlideServer {
 
         this.wss.on('connection', (ws: WebSocket) => {
           ws.on('error', (err) => {
-            console.error('[Glide WS] Client connection error:', err);
+            console.error(formatGlideLog('error', `WS client error: ${formatErrorMessage(err)}`));
           });
           const timer = setTimeout(() => { if (!this.authenticated.has(ws)) ws.close(1008, 'Session handshake required.'); }, 5000);
           timer.unref();
@@ -519,7 +526,7 @@ export class GlideServer {
 
               await dispatchGlideWsMessage(ws, message, this.wsProtocolContext());
             } catch (err: any) {
-              console.error('[Glide] WebSocket handler error:', err);
+              console.error(formatGlideLog('error', `WebSocket handler error: ${formatErrorMessage(err)}`));
               ws.send(
                 JSON.stringify({
                   type: 'status',
@@ -561,7 +568,7 @@ export class GlideServer {
           return;
         }
         this.server!.on('error', (err) => {
-          console.error('[Glide HTTP] Server error:', err);
+          console.error(formatGlideLog('error', `HTTP server error: ${formatErrorMessage(err)}`));
           // A listen failure such as EADDRINUSE; close watcher and WS server before rejecting.
           void cleanupFailedStart(err);
         });
@@ -585,7 +592,7 @@ export class GlideServer {
           ipv6.once('error', onBindError);
           ipv6.listen({ port: this.servedPort(), host: '::1', ipv6Only: true }, () => {
             ipv6.off('error', onBindError);
-            ipv6.on('error', (err) => { console.error('[Glide HTTP IPv6] Server error:', err); });
+            ipv6.on('error', (err) => { console.error(formatGlideLog('error', `HTTP IPv6 server error: ${formatErrorMessage(err)}`)); });
             this.ipv6Server = ipv6;
             finish();
           });
@@ -608,14 +615,14 @@ export class GlideServer {
     if (this.hosted?.onListening) this.hosted.httpServer.off('listening', this.hosted.onListening);
     this.hosted = null;
     if (this.stopRegistry) {
-      try { await this.stopRegistry(); } catch (err) { console.error('[Glide] Error closing registry watcher:', err); }
+      try { await this.stopRegistry(); } catch (err) { console.error(formatGlideLog('error', `Error closing registry watcher: ${formatErrorMessage(err)}`)); }
       this.stopRegistry = null;
     }
     if (this.watcher) {
       try {
         await this.watcher.close();
       } catch (err) {
-        console.error('[Glide Watcher] Error closing watcher:', err);
+        console.error(formatGlideLog('error', `Error closing watcher: ${formatErrorMessage(err)}`));
       }
       this.watcher = null;
     }
@@ -839,14 +846,19 @@ export class GlideServer {
       const proof = this.ownerProofFor(op.filePath, op.line, op.column);
       if (proof) { op.expectedDigest = proof.digest; op.hash = proof.hash; }
     }
+    const startedAt = Date.now();
     const result = await this.mutations.execute(transactionId, operations);
     if (result.success && !this.notifiedTransactions.has(transactionId)) {
       this.notifiedTransactions.add(transactionId);
       if (this.notifiedTransactions.size > 200) this.notifiedTransactions.delete(this.notifiedTransactions.values().next().value!);
+      if (result.changedFiles.length > 0) {
+        const { target, detail } = summarizeMutationForLog(operations, result.changedFiles, this.projectPaths.root);
+        console.log(formatGlideLog('edit', target, { detail, durationMs: Date.now() - startedAt }));
+      }
       for (const op of operations) for (const callback of this.editCallbacks) {
         // Observers run after persistence and cannot turn a committed result into a failure.
         try { await callback(op.filePath, op.line, op.column, op.change as EditChange, op.hash); }
-        catch (error) { console.warn('[Glide] Post-commit observer failed:', error); }
+        catch (error) { console.warn(formatGlideLog('warn', `Post-commit observer failed: ${formatErrorMessage(error)}`)); }
       }
     }
     ws.send(JSON.stringify({ type: 'status', action: message.type, ...result,

@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { createHash } from 'node:crypto';
 import { getEditorHTML } from '@srivarsank/overlay';
-import { buildBridgeScript, DEFAULT_CONFIG, type GlideConfig } from '@srivarsank/core';
+import { buildBridgeScript, DEFAULT_CONFIG, formatErrorMessage, formatGlideLog, type GlideConfig } from '@srivarsank/core';
 import { trustedRequest } from './session-security.js';
 import { getEditorAsset } from './editor-assets.js';
 import { fetchNpmUpdateStatus, readBundledChangelog, readInstalledGlideVersion, runPackageUpdate } from './package-updates.js';
@@ -83,7 +83,7 @@ export function createGlideRequestHandler(
       ctx.handleMcpRequest(req, res).catch(error => {
         // An aborted upload leaves nothing to answer; anything else gets a 500 instead of a crash.
         if (!res.headersSent && !res.destroyed) { res.writeHead(500); res.end(); }
-        if (!req.destroyed) console.warn('[Glide] MCP request failed:', error);
+        if (!req.destroyed) console.warn(formatGlideLog('warn', `MCP request failed: ${formatErrorMessage(error)}`));
       });
       return;
     }

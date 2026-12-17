@@ -5,6 +5,8 @@ import {
   buildBridgeScriptTag,
   DEFAULT_CONFIG,
   extractCspNonce,
+  formatGlideLog,
+  isGlideDebug,
   relaxCspHeaderValue,
   type GlideConfig,
 } from '@srivarsank/core';
@@ -333,7 +335,9 @@ export function proxyToDevServer(
     }
     const bodyless = !req.method || ['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase());
     if (!useFallback && bodyless && (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND')) {
-      console.log(`[Glide Proxy] Retrying connection to dev server via 127.0.0.1:${targetPort}...`);
+      if (isGlideDebug()) {
+        console.log(formatGlideLog('debug', `Retrying connection to dev server via 127.0.0.1:${targetPort}...`));
+      }
       return proxyToDevServer(targetPort, proxyPath, req, res, injectBridge, true);
     }
     res.writeHead(502, { 'Content-Type': 'text/plain' });
