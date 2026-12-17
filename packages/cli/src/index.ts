@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { formatCliHeader } from '@srivarsank/core';
 import packageInfo from '../../../package.json' with { type: 'json' };
 const VERSION = packageInfo.version;
 
@@ -20,7 +21,7 @@ export function isDirectExecution(metaUrl: string, argv1 = process.argv[1]): boo
 
 export async function runCli(args: string[] = process.argv.slice(2)): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
-    console.log(`Glide ${VERSION} — Code-native visual editor
+    console.log(`${formatCliHeader(VERSION, 'Code-native visual editor')}
 
 Usage: glide [target-port]            Start the editor for the dev server on that port.
                                       With no port, Glide looks for the dev server.
@@ -37,6 +38,7 @@ Options:
   --dry-run         With install-skills: preview changes without writing files
   --json            With install-skills: print the result as JSON
   --no-skills       Do not print the skills tip at start
+  --debug           Print verbose file-watcher and loopback diagnostics
 
 -p/--port or PORT sets the editor port. Project settings are read from glide.config.json.`);
   } else if (args.includes('--version') || args.includes('-v')) {

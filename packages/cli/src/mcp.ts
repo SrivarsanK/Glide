@@ -6,7 +6,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
-import { offlineMcpReply } from '@srivarsank/core';
+import { formatCliStatus, offlineMcpReply } from '@srivarsank/core';
 import packageInfo from '../../../package.json' with { type: 'json' };
 
 const TLS_ERROR_CODES = new Set([
@@ -109,16 +109,16 @@ export function installMcpConfig(project: string, agent: string): boolean {
   let config: any = {};
   if (fs.existsSync(file)) {
     try { config = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {
-      console.error(`${file} is not valid JSON (comments are not supported here), so it was left unchanged. Add Glide by hand: npx -y @srivarsank/glide mcp`);
+      console.error(formatCliStatus('error', `${file} is not valid JSON (comments are not supported here), so it was left unchanged. Add Glide by hand: npx -y @srivarsank/glide mcp`));
       return false;
     }
     // `[]` or `null` parse, but the servers would be dropped when written back.
     if (!config || typeof config !== 'object' || Array.isArray(config)) {
-      console.error(`${file} does not hold a JSON object, so it was left unchanged. Fix it and run this again.`);
+      console.error(formatCliStatus('error', `${file} does not hold a JSON object, so it was left unchanged. Fix it and run this again.`));
       return false;
     }
     if (config[key] !== undefined && (typeof config[key] !== 'object' || config[key] === null || Array.isArray(config[key]))) {
-      console.error(`${file} has a non-object "${key}" field, so it was left unchanged. Fix it and run this again.`);
+      console.error(formatCliStatus('error', `${file} has a non-object "${key}" field, so it was left unchanged. Fix it and run this again.`));
       return false;
     }
   }
@@ -127,7 +127,7 @@ export function installMcpConfig(project: string, agent: string): boolean {
   config[key] = { ...config[key], glide: entry(command, rest) };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
-  console.log(`Added Glide to ${file}.`);
+  console.log(formatCliStatus('ok', `Added Glide to ${file}.`));
   return true;
 }
 
@@ -165,7 +165,7 @@ export function serveMcpStdio(
 export async function runMcpCli(args: string[] = process.argv.slice(2), cwd = process.cwd()): Promise<void> {
   const parsed = parseMcpArgs(args, cwd);
   if (parsed.error) {
-    console.error(parsed.error);
+    console.error(formatCliStatus('error', parsed.error));
     process.exit(1);
     return;
   }
@@ -173,12 +173,12 @@ export async function runMcpCli(args: string[] = process.argv.slice(2), cwd = pr
     const agents = parsed.agent === 'all' ? Object.keys(CONFIGS) : [parsed.agent];
     if (!agents.every(agent => agent in CONFIGS)) {
       // Codex keeps its servers in a user-level config, so it is added with its own command.
-      console.error(`Unknown agent "${parsed.agent}". Use claude, cursor, vscode or all. For Codex, run \`codex mcp add glide -- npx -y @srivarsank/glide mcp\`. Other agents can run \`npx -y @srivarsank/glide mcp\` as a stdio server.`);
+      console.error(formatCliStatus('error', `Unknown agent "${parsed.agent}". Use claude, cursor, vscode or all. For Codex, run \`codex mcp add glide -- npx -y @srivarsank/glide mcp\`. Other agents can run \`npx -y @srivarsank/glide mcp\` as a stdio server.`));
       process.exit(1);
       return;
     }
     const ok = agents.map(agent => installMcpConfig(parsed.project, agent)).every(Boolean);
-    console.log('Restart the agent in this project so it picks up the Glide MCP server.');
+    console.log(formatCliStatus('info', 'Restart the agent in this project so it picks up the Glide MCP server.'));
     if (!ok) process.exit(1);
     return;
   }
