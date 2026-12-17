@@ -158,69 +158,51 @@ function labToRgb(rawL: number, a: number, b: number): [number, number, number] 
   return [linearToSrgb(lr), linearToSrgb(lg), linearToSrgb(lb)];
 }
 
-function parseLabOrLch(fn: 'lab' | 'lch', body: string): RGBA | null {
+const LAB_SPACES = {
+  lab: { lScale: 100, c1Scale: 125, polar: false, toRgb: labToRgb },
+  lch: { lScale: 100, c1Scale: 150, polar: true, toRgb: labToRgb },
+  oklab: { lScale: 1, c1Scale: 0.4, polar: false, toRgb: oklabToRgb },
+} as const;
+
+function parseCss4Body(body: string): { channels: string[]; a: number } | null {
   if (body.includes(',')) return null;
   const parts = body.split('/');
   if (parts.length > 2) return null;
   const channels = trimCssWhitespace(parts[0]).split(/[ \t\n\r\f]+/);
-  if (channels.length !== 3) return null;
-
   let a = 1;
   if (parts.length === 2) {
-    const alphaText = trimCssWhitespace(parts[1]);
-    if (!alphaText || /[ \t\n\r\f]/.test(alphaText)) return null;
-    const parsed = parseNumericComponent(alphaText, 1);
+    const parsed = parseNumericComponent(trimCssWhitespace(parts[1]), 1);
     if (parsed === null) return null;
     a = Math.min(1, Math.max(0, parsed));
   }
-
-  const L = parseNumericComponent(channels[0], 100);
-  if (L === null) return null;
-
-  let labA: number | null;
-  let labB: number | null;
-  if (fn === 'lab') {
-    labA = parseNumericComponent(channels[1], 125);
-    labB = parseNumericComponent(channels[2], 125);
-    if (labA === null || labB === null) return null;
-  } else {
-    const rawC = parseNumericComponent(channels[1], 150);
-    const hue = angle(channels[2]);
-    if (rawC === null || hue === null) return null;
-    const C = Math.max(0, rawC);
-    const rad = normalizeHue(hue) * Math.PI / 180;
-    labA = C * Math.cos(rad);
-    labB = C * Math.sin(rad);
-  }
-
-  const rgb = labToRgb(L, labA, labB);
-  if (!rgb) return null;
-  const [r, g, b] = rgb;
-  return { r, g, b, a };
+  return { channels, a };
 }
 
-function parseOklab(body: string): RGBA | null {
-  if (body.includes(',')) return null;
-  const slashParts = body.split('/');
-  if (slashParts.length > 2) return null;
-  const channels = slashParts[0].trim().split(/\s+/).filter(Boolean);
-  if (channels.length !== 3) return null;
-  const L = parseNumericComponent(channels[0], 1);
-  const A = parseNumericComponent(channels[1], 0.4);
-  const B = parseNumericComponent(channels[2], 0.4);
-  if (L === null || A === null || B === null) return null;
-  let a = 1;
-  if (slashParts.length === 2) {
-    const alphaTokens = slashParts[1].trim().split(/\s+/).filter(Boolean);
-    if (alphaTokens.length !== 1) return null;
-    const parsed = parseNumericComponent(alphaTokens[0], 1);
-    if (parsed === null) return null;
-    a = Math.min(1, Math.max(0, parsed));
+function parseLabSpace(fn: keyof typeof LAB_SPACES, body: string): RGBA | null {
+  const parsed = parseCss4Body(body);
+  if (!parsed || parsed.channels.length !== 3) return null;
+  const space = LAB_SPACES[fn];
+  const L = parseNumericComponent(parsed.channels[0], space.lScale);
+  const c1 = parseNumericComponent(parsed.channels[1], space.c1Scale);
+  if (L === null || c1 === null) return null;
+  let cA = c1;
+  let cB: number;
+  if (space.polar) {
+    const hue = angle(parsed.channels[2]);
+    if (hue === null) return null;
+    const C = Math.max(0, c1);
+    const rad = normalizeHue(hue) * Math.PI / 180;
+    cA = C * Math.cos(rad);
+    cB = C * Math.sin(rad);
+  } else {
+    const parsedB = parseNumericComponent(parsed.channels[2], space.c1Scale);
+    if (parsedB === null) return null;
+    cB = parsedB;
   }
-  const rgb = oklabToRgb(L, A, B);
+  const rgb = space.toRgb(L, cA, cB);
   if (!rgb) return null;
   const [r, g, b] = rgb;
-  return { r, g, b, a };
+  return { r, g, b, a: parsed.a };
 }
 
 function hslToRgb(hue: number, s: number, l: number): [number, number, number] {
@@ -240,19 +222,14 @@ function trimCssWhitespace(value: string): string {
 }
 
 function parseHwbOrColor(fn: 'hwb' | 'color', body: string): RGBA | null {
-  if (body.includes(',')) return null;
-  const parts = body.split('/');
-  if (parts.length > 2) return null;
-  const channels = trimCssWhitespace(parts[0]).split(/[ \t\n\r\f]+/);
+  const parsed = parseCss4Body(body);
+  if (!parsed) return null;
+  const { channels, a } = parsed;
   const colorSpace = fn === 'color' ? channels.shift() : undefined;
   if (fn === 'color' && colorSpace !== 'srgb' && colorSpace !== 'srgb-linear' && colorSpace !== 'display-p3') {
     return null;
   }
   if (channels.length !== 3) return null;
-
-  const alphaText = parts[1] === undefined ? undefined : trimCssWhitespace(parts[1]);
-  const a = alphaText === undefined ? 1 : parseNumericComponent(alphaText, 1);
-  if (a === null) return null;
 
   const clamp = (n: number) => Math.min(1, Math.max(0, n));
   if (fn === 'hwb') {
@@ -267,7 +244,7 @@ function parseHwbOrColor(fn: 'hwb' | 'color', body: string): RGBA | null {
       ? [white / sum, white / sum, white / sum]
       : hslToRgb(hue, 1, 0.5).map(v => v * (1 - black) + (1 - v) * white);
     const [r, g, bOut] = rgb.map(v => Math.round(clamp(v) * 255));
-    return { r, g, b: bOut, a: clamp(a) };
+    return { r, g, b: bOut, a };
   }
 
   const c0 = parseNumericComponent(channels[0], 1);
@@ -276,7 +253,7 @@ function parseHwbOrColor(fn: 'hwb' | 'color', body: string): RGBA | null {
   if (c0 === null || c1 === null || c2 === null) return null;
 
   if (colorSpace === 'srgb-linear') {
-    return { r: linearToSrgb(c0), g: linearToSrgb(c1), b: linearToSrgb(c2), a: clamp(a) };
+    return { r: linearToSrgb(c0), g: linearToSrgb(c1), b: linearToSrgb(c2), a };
   }
   if (colorSpace === 'display-p3') {
     const lr = srgbToLinear(c0);
@@ -287,12 +264,12 @@ function parseHwbOrColor(fn: 'hwb' | 'color', body: string): RGBA | null {
       r: linearToSrgb(1.2249401762805586 * lr - 0.2249401762805586 * lg),
       g: linearToSrgb(-0.04205695470968816 * lr + 1.0420569547096882 * lg),
       b: linearToSrgb(-0.01963755459033443 * lr - 0.07863604555079434 * lg + 1.0982736001411288 * lb),
-      a: clamp(a),
+      a,
     };
   }
 
   const [r, g, b] = [c0, c1, c2].map(v => Math.round(clamp(v) * 255));
-  return { r, g, b, a: clamp(a) };
+  return { r, g, b, a };
 }
 
 /** Parse the CSS color forms Tailwind themes use, including HWB and CSS Color 4 color(). */
@@ -309,8 +286,7 @@ export function parseColor(input: string): RGBA | null {
   }
   const fn = value.match(/^(rgba?|hsla?|oklch|oklab|lch|lab|hwb|color)\(([^()]*)\)$/);
   if (!fn) return null;
-  if (fn[1] === 'oklab') return parseOklab(fn[2]);
-  if (fn[1] === 'lab' || fn[1] === 'lch') return parseLabOrLch(fn[1], fn[2]);
+  if (fn[1] === 'oklab' || fn[1] === 'lab' || fn[1] === 'lch') return parseLabSpace(fn[1], fn[2]);
   if (fn[1] === 'hwb' || fn[1] === 'color') return parseHwbOrColor(fn[1], fn[2]);
   const parts = fn[2].replace(/,/g, ' ').replace(/\//g, ' / ').split(/\s+/).filter(Boolean);
   const slash = parts.indexOf('/');
