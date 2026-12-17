@@ -65,15 +65,14 @@ glide-components.json
 
 ### 4. Start and open the editor
 
-Start the dev server as usual (`npm run dev`). The terminal prints a line like:
+Start the dev server as usual (`npm run dev`). Vite prints the Glide URL directly under `Local:`:
 
-```
-[Glide] Editor: http://127.0.0.1:5173/__glide/
+```text
+  ➜  Local:   http://localhost:5173/
+  ➜  Glide:   http://localhost:5173/__glide/  (React · Tailwind v4 · MCP)
 ```
 
-Tell the user to open that address. Use the address as printed: the editor runs on `127.0.0.1` and
-the app stays on `localhost`. The two are different origins for the browser, which keeps scripts in
-the app away from the editor. `http://localhost:5173/__glide/` redirects there.
+Tell the user to open `http://localhost:5173/__glide/` (or press `g + enter` in Vite's terminal). Opening `http://localhost:5173/__glide/` automatically redirects to the isolated loopback IP origin (`127.0.0.1` or `[::1]`) while the app stays on `localhost`, keeping app scripts origin-isolated from the editor.
 
 ### 5. Check that it works
 
@@ -113,7 +112,7 @@ active properties panel, and a change in the panel changes the source file.
 
 | The user sees | Cause | Fix |
 |:---|:---|:---|
-| No `[Glide] Editor:` line in the terminal | The plugin is not in the config that the dev server uses | Check the import and the plugin list; restart the dev server |
+| No `Glide:` line in the terminal | The plugin is not in the config that the dev server uses | Check the import and the plugin list; restart the dev server |
 | Elements select, but the properties panel is inactive | No source stamps | Same as above. A dev server that was already running must be restarted |
 | "Could not reach dev server" at port 7777 | The separate command points at the wrong port | Type the app's address in the editor's URL field and press Enter, or restart with the port as argument |
 | The editor says "Disconnected" | It was opened from a host that is not allowed | Open the printed address. Other hosts need `remoteAccess` in `glide.config.json` |

@@ -133,13 +133,14 @@ import Card from './components/Card.vue';
 npm run dev
 ```
 
-Vite prints the loopback editor URL in your terminal, for example:
+Vite prints the Glide editor URL below `Local:` in your terminal, for example:
 
 ```text
-[Glide] Editor: http://127.0.0.1:5173/__glide/
+  ➜  Local:   http://localhost:5173/
+  ➜  Glide:   http://localhost:5173/__glide/  (Vue · Tailwind v4 · MCP)
 ```
 
-Open the loopback editor URL that Vite prints (whether `127.0.0.1` or `[::1]`). Glide serves the editor on the loopback address Vite binds while loading your app on `localhost`, keeping app scripts origin-isolated from the editor session. Opening `http://localhost:5173/__glide/` redirects automatically.
+Open `http://localhost:5173/__glide/` (or press `g + enter` in Vite's terminal). Opening `http://localhost:5173/__glide/` automatically redirects to the isolated loopback IP origin (`127.0.0.1` or `[::1]`) while your app loads on `localhost`, keeping app scripts origin-isolated from the editor session.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">

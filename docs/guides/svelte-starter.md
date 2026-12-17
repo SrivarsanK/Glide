@@ -95,13 +95,14 @@ glide-components.json
 npm run dev
 ```
 
-Vite prints the loopback editor URL in your terminal:
+Vite prints the Glide editor URL below `Local:` in your terminal:
 
 ```text
-[Glide] Editor: http://127.0.0.1:5173/__glide/
+  ➜  Local:   http://localhost:5173/
+  ➜  Glide:   http://localhost:5173/__glide/  (SvelteKit · Tailwind v4 · MCP)
 ```
 
-Open the editor URL that Vite prints. Glide serves the editor on the loopback address that Vite binds, while your app loads on `localhost`, so app scripts stay origin-isolated from the editor session. Opening `http://localhost:5173/__glide/` redirects automatically.
+Open `http://localhost:5173/__glide/` (or press `g + enter` in Vite's terminal). Glide automatically redirects the editor to the isolated loopback IP origin (`127.0.0.1` or `[::1]`) while your app loads on `localhost`, keeping app scripts origin-isolated from the editor session.
 
 > [!NOTE]
 > If you prefer the editor on its own port instead of `/__glide/`, run `npx @srivarsank/glide 5173` in a second terminal and keep `glideSourceStamping()` in the Vite config.
@@ -248,7 +249,7 @@ To make a refused change, edit the `.svelte` file directly. Glide's source watch
 | Symptom | Cause & Solution |
 | --- | --- |
 | `{ glide } is not exported` | Import `{ glideSourceStamping }` from `@srivarsank/glide/vite-plugin`. |
-| No `[Glide] Editor:` line on startup | Add `glideSourceStamping()` to the active Vite config and restart `npm run dev`. |
+| No `Glide:` line on startup | Add `glideSourceStamping()` to the active Vite config and restart `npm run dev`. |
 | Elements select, but properties are disabled | The dev server was not restarted after adding the plugin. Restart it. |
 | `NODE_NOT_FOUND` when clicking a component | Components are not directly editable. Open the component's own `.svelte` file and edit the element inside it. |
 | `UNSUPPORTED_OPERATION` | The target uses a dynamic binding, a directive, `{...spread}`, or an unsupported template operation. Edit the file in source. |

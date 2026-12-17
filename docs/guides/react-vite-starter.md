@@ -122,7 +122,7 @@ export default function App() {
 
 ### 3. Open Glide
 
-Run `npm run dev` and open the loopback URL Vite prints for Glide, typically `http://127.0.0.1:5173/__glide/` or `http://[::1]:5173/__glide/`. Use the exact URL printed by Glide. Select actual elements on the Glide canvas rather than editing the `<Card />` call site in `App.tsx`.
+Run `npm run dev` and open the `Glide:` URL Vite prints (typically `http://localhost:5173/__glide/`, or press `g + enter` in Vite's terminal). Opening `http://localhost:5173/__glide/` automatically redirects to the isolated loopback IP origin while your app loads on `localhost`. Select actual elements on the Glide canvas rather than editing the `<Card />` call site in `App.tsx`.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">

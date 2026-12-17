@@ -140,14 +140,15 @@ glide-components.json
 npm run dev
 ```
 
-Vite prints the loopback editor URL in your terminal:
+Vite prints the Glide editor URL directly below `Local:` in your terminal:
 
 ```text
-[Glide] Editor: http://127.0.0.1:5173/__glide/
+  ➜  Local:   http://localhost:5173/
+  ➜  Glide:   http://localhost:5173/__glide/  (React · Tailwind v4 · MCP)
 ```
 
 > [!NOTE]
-> Open that `127.0.0.1` URL. Glide serves the editor on `127.0.0.1` while loading your app on `localhost` so app scripts stay origin-isolated from the editor session. Opening `http://localhost:5173/__glide/` redirects automatically.
+> Open `http://localhost:5173/__glide/` (or press `g + enter` in Vite's terminal). Glide automatically redirects the editor to an isolated loopback IP origin (`127.0.0.1` or `[::1]`) while loading your app on `localhost`, keeping app scripts origin-isolated from the editor session.
 
 Once loaded, the **Hybrid Studio** workspace gives you a `40px` single-row topbar (branch/file menu, `Dev Target` port/URL popover, route switcher, `55`-preset Figma frame picker, Guides popover, `Instant | Staged`, `Live` preview, `-`/`+`/`Fit` zoom, and **Carbon Obsidian Dark** / **Daylight Ash Light** theme toggle), a `42px` 8-bit icon rail (`24×24` pixel-stepped SVGs for Layers, Pages, Assets, History, MCP Hub, and Code), `Design` / `Code` / `Tokens` inspector tabs, a collapsible `WATCH AST` diff drawer (`D`), and footer `Changelog` + multi-release npm `Updater` controls. See the [17-callout workspace map](../.github/assets/docs/editor-guide.png).
 
@@ -289,10 +290,10 @@ Glide writes drag and resize changes directly into your source files. There is n
 | Problem | Cause & Solution |
 |---|---|
 | `{ glide } is not exported` | Import `{ glideSourceStamping }` from `@srivarsank/glide/vite-plugin`. |
-| No `[Glide] Editor:` line on startup | Add `glideSourceStamping()` to the active Vite/Astro config and restart `npm run dev`. |
+| No `Glide:` line on startup | Add `glideSourceStamping()` to the active Vite/Astro config and restart `npm run dev`. |
 | Elements select, properties disabled | The dev server was not restarted after adding the plugin, or a Next.js page is running a production build. Restart `npm run dev`. |
 | `UNMAPPED_SOURCE` (Next.js) | The owner-stack position is a component call site or the source map is stale. Re-select the element or edit the component file directly. |
 | `STALE_DIGEST` / `STALE_NODE` | The file changed on disk after selection. Re-select the element on the canvas. |
 | `UNSUPPORTED_OPERATION` | Target uses a dynamic binding (`:class`, `class:list`, `{...spread}`) or an unsupported template operation. Edit directly in source. |
-| Editor says `Disconnected` | Open the exact `http://127.0.0.1:<port>/__glide/` URL printed in your terminal (or check the **Dev Target** port popover in the topbar), or allow the host via `remoteAccess` in `glide.config.json`. |
+| Editor says `Disconnected` | Open the `Glide:` (or standalone `Editor:`) URL printed in your terminal (or check the **Dev Target** port popover in the topbar), or allow the host via `remoteAccess` in `glide.config.json`. |
 | Port conflict on `7777` | Run `npx @srivarsank/glide -p 8888`, set `PORT=8888`, or set `"port"` in `glide.config.json`. |
