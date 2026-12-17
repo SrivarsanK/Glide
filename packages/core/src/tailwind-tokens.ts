@@ -162,6 +162,7 @@ const LAB_SPACES = {
   lab: { lScale: 100, c1Scale: 125, polar: false, toRgb: labToRgb },
   lch: { lScale: 100, c1Scale: 150, polar: true, toRgb: labToRgb },
   oklab: { lScale: 1, c1Scale: 0.4, polar: false, toRgb: oklabToRgb },
+  oklch: { lScale: 1, c1Scale: 0.4, polar: true, toRgb: oklabToRgb },
 } as const;
 
 function parseCss4Body(body: string): { channels: string[]; a: number } | null {
@@ -286,7 +287,7 @@ export function parseColor(input: string): RGBA | null {
   }
   const fn = value.match(/^(rgba?|hsla?|oklch|oklab|lch|lab|hwb|color)\(([^()]*)\)$/);
   if (!fn) return null;
-  if (fn[1] === 'oklab' || fn[1] === 'lab' || fn[1] === 'lch') return parseLabSpace(fn[1], fn[2]);
+  if (fn[1] === 'oklab' || fn[1] === 'oklch' || fn[1] === 'lab' || fn[1] === 'lch') return parseLabSpace(fn[1], fn[2]);
   if (fn[1] === 'hwb' || fn[1] === 'color') return parseHwbOrColor(fn[1], fn[2]);
   const parts = fn[2].replace(/,/g, ' ').replace(/\//g, ' / ').split(/\s+/).filter(Boolean);
   const slash = parts.indexOf('/');
@@ -298,20 +299,9 @@ export function parseColor(input: string): RGBA | null {
     const [r, g, b] = [c1, c2, c3].map(part => Math.round(channel(part, 255)));
     return { r, g, b, a };
   }
-  if (fn[1].startsWith('hsl')) {
-    const hue = angle(c1);
-    if (hue === null) return null;
-    const [r, g, b] = hslToRgb(hue, num(c2) / 100, num(c3) / 100).map(v => Math.round(v * 255));
-    return { r, g, b, a };
-  }
-  const L = c1.endsWith('%') ? num(c1) / 100 : num(c1);
-  const C = Math.max(0, c2.endsWith('%') ? num(c2) / 100 * 0.4 : num(c2));
-  const hue = angle(c3);
+  const hue = angle(c1);
   if (hue === null) return null;
-  const h = normalizeHue(hue) * Math.PI / 180;
-  const rgb = oklabToRgb(L, C * Math.cos(h), C * Math.sin(h));
-  if (!rgb) return null;
-  const [r, g, b] = rgb;
+  const [r, g, b] = hslToRgb(hue, num(c2) / 100, num(c3) / 100).map(v => Math.round(v * 255));
   return { r, g, b, a };
 }
 
