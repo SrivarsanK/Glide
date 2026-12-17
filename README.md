@@ -615,19 +615,25 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
         </a>
       </td>
       <td align="center" valign="top" width="140">
+        <a href="https://github.com/anhnt256">
+          <img src="https://avatars.githubusercontent.com/u/19179293?v=4&amp;s=96" width="64" height="64" alt="@anhnt256"><br>
+          <sub><b>@anhnt256</b></sub>
+        </a>
+      </td>
+      <td align="center" valign="top" width="140">
         <a href="https://github.com/kumarayush08740-rgb">
           <img src="https://avatars.githubusercontent.com/u/338123823?v=4&amp;s=96" width="64" height="64" alt="@kumarayush08740-rgb"><br>
           <sub><b>@kumarayush08740-rgb</b></sub>
         </a>
       </td>
+    </tr>
+    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/Javeriaf19">
           <img src="https://avatars.githubusercontent.com/u/194580362?v=4&amp;s=96" width="64" height="64" alt="@Javeriaf19"><br>
           <sub><b>@Javeriaf19</b></sub>
         </a>
       </td>
-    </tr>
-    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/jay23606">
           <img src="https://avatars.githubusercontent.com/u/4602056?v=4&amp;s=96" width="64" height="64" alt="@jay23606"><br>
@@ -658,14 +664,14 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
           <sub><b>@Yuzu482</b></sub>
         </a>
       </td>
+    </tr>
+    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/Cat441">
           <img src="https://avatars.githubusercontent.com/u/173510439?v=4&amp;s=96" width="64" height="64" alt="@Cat441"><br>
           <sub><b>@Cat441</b></sub>
         </a>
       </td>
-    </tr>
-    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/Om-Murugan-o7">
           <img src="https://avatars.githubusercontent.com/u/222051853?v=4&amp;s=96" width="64" height="64" alt="@Om-Murugan-o7"><br>
