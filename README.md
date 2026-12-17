@@ -611,29 +611,29 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
         </a>
       </td>
       <td align="center" valign="top" width="140">
+        <a href="https://github.com/kumarayush08740-rgb">
+          <img src="https://avatars.githubusercontent.com/u/338123823?v=4&amp;s=96" width="64" height="64" alt="@kumarayush08740-rgb"><br>
+          <sub><b>@kumarayush08740-rgb</b></sub>
+        </a>
+      </td>
+      <td align="center" valign="top" width="140">
         <a href="https://github.com/Javeriaf19">
           <img src="https://avatars.githubusercontent.com/u/194580362?v=4&amp;s=96" width="64" height="64" alt="@Javeriaf19"><br>
           <sub><b>@Javeriaf19</b></sub>
         </a>
       </td>
+    </tr>
+    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/jay23606">
           <img src="https://avatars.githubusercontent.com/u/4602056?v=4&amp;s=96" width="64" height="64" alt="@jay23606"><br>
           <sub><b>@jay23606</b></sub>
         </a>
       </td>
-    </tr>
-    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/kapilrc">
           <img src="https://avatars.githubusercontent.com/u/9781393?v=4&amp;s=96" width="64" height="64" alt="@kapilrc"><br>
           <sub><b>@kapilrc</b></sub>
-        </a>
-      </td>
-      <td align="center" valign="top" width="140">
-        <a href="https://github.com/kumarayush08740-rgb">
-          <img src="https://avatars.githubusercontent.com/u/338123823?v=4&amp;s=96" width="64" height="64" alt="@kumarayush08740-rgb"><br>
-          <sub><b>@kumarayush08740-rgb</b></sub>
         </a>
       </td>
       <td align="center" valign="top" width="140">
