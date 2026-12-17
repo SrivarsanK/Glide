@@ -468,6 +468,10 @@ codex mcp add glide -- npx -y @srivarsank/glide mcp
 
 While Glide is not running, the stdio bridge still answers `initialize` and `tools/list` so agents boot cleanly.
 
+[![Glide MCP server](https://glama.ai/mcp/servers/SrivarsanK/Glide/badges/score.svg)](https://glama.ai/mcp/servers/SrivarsanK/Glide)
+
+Browse all 18 tools, check the quality score, or test Glide online with [MCP Inspector](https://glama.ai/mcp/inspector) on the [Glama MCP server listing](https://glama.ai/mcp/servers/SrivarsanK/Glide).
+
 <details>
 <summary><b>All 18 MCP tools</b></summary>
 
