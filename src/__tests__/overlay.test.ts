@@ -851,6 +851,7 @@ test('closing a dock menu returns keyboard focus to its trigger but leaves mouse
     hidden: false,
     setAttribute: () => {},
     focus: () => focused.push(id),
+    addEventListener: () => {},
     contains: (node: unknown) => node === item && id === 'menu-shape-tools',
     ...extra,
   });
@@ -878,6 +879,19 @@ test('closing a dock menu returns keyboard focus to its trigger but leaves mouse
     nodes['#menu-shape-tools'].hidden = false;
     dock.closeMenus();
     expect(focused).toEqual(['btn-shape-menu']);
+
+    // Clicking a ruler prevents its pointerdown, so keyboard focus is still in the menu when the click closes it.
+    const listeners: Record<string, (ev: unknown) => void> = {};
+    g.document = { activeElement: item, addEventListener: (type: string, fn: (ev: unknown) => void) => { listeners[type] = fn; } };
+    keyboard = true;
+    dock.init();
+    nodes['#menu-shape-tools'].hidden = false;
+    listeners.click({ target: { closest: () => null } });
+    expect(nodes['#menu-shape-tools'].hidden).toBe(true);
+    expect(focused).toEqual(['btn-shape-menu']);
+    nodes['#menu-shape-tools'].hidden = false;
+    listeners.keydown({ key: 'Escape' });
+    expect(focused).toEqual(['btn-shape-menu', 'btn-shape-menu']);
   } finally {
     g.document = prevDoc;
   }

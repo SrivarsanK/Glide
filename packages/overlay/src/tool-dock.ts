@@ -63,7 +63,7 @@ export function createToolDock(options: {
     hydrateDockIcons(shapeBtn);
   }
 
-  function closeMenus(exceptId?: string): void {
+  function closeMenus(exceptId?: string, restoreFocus = true): void {
     if (!options.dock) return;
     const pairs = [
       { menuId: 'menu-shape-tools', triggerId: 'btn-shape-menu' },
@@ -73,8 +73,8 @@ export function createToolDock(options: {
       if (pairs[i].menuId === exceptId) continue;
       const menu = options.dock.querySelector('#' + pairs[i].menuId) as HTMLElement | null;
       const trigger = options.dock.querySelector('#' + pairs[i].triggerId) as HTMLElement | null;
-      if (menu && trigger && !menu.hidden && typeof document !== 'undefined') {
-        // Keyboard focus in a closing menu returns to its trigger; a mouse pick or an outside click leaves focus alone.
+      if (restoreFocus && menu && trigger && !menu.hidden && typeof document !== 'undefined') {
+        // Keyboard focus in a closing menu returns to its trigger; a mouse pick leaves it alone, since mouse focus is not :focus-visible.
         const active = document.activeElement as HTMLElement | null;
         if (active && menu.contains(active) && active.matches(':focus-visible')) trigger.focus();
       }
@@ -199,7 +199,8 @@ export function createToolDock(options: {
       document.addEventListener('click', function (ev) {
         const target = ev.target as HTMLElement | null;
         if (target && typeof target.closest === 'function' && target.closest('#figma-toolbar')) return;
-        closeMenus();
+        // A prevented pointerdown (the rulers) leaves keyboard focus in the menu, so an outside click never moves focus.
+        closeMenus(undefined, false);
       });
       document.addEventListener('keydown', function (ev) {
         if (ev.key === 'Escape') closeMenus();
