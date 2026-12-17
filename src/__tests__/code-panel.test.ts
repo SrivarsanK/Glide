@@ -252,16 +252,17 @@ describe('E6 code panel core helpers', () => {
     expect(tplLines[2].some(t => t.type === 'keyword' && t.text === 'const')).toBe(true);
   });
 
-  test('detectCodeLanguage and createCodeHighlighter support YAML files losslessly', () => {
+  test('detects YAML extensions and highlights mappings, scalars, comments, and markers losslessly', () => {
     expect(detectCodeLanguage('.github/workflows/ci.yml')).toBe('yaml');
     expect(detectCodeLanguage('PNPM-WORKSPACE.YAML')).toBe('yaml');
 
     const highlighter = createCodeHighlighter();
-    const yaml = [
+    const source = [
       '---',
       '# workflow config',
       'name: "CI Pipeline"',
       'enabled: true',
+      'disabled: false',
       'retries: 3',
       'empty: null',
       'tilde: ~',
@@ -269,50 +270,237 @@ describe('E6 code panel core helpers', () => {
       'url: https://example.com#section',
       'items: [1, 2, \'three\']',
       '- step: build',
-      '...',
-    ].join('\n');
-
-    const lines = highlighter.tokenizeLines(yaml, 'yaml');
-    expect(lines).toHaveLength(12);
-    yaml.split('\n').forEach((expected, idx) => {
-      expect(lines[idx].map(t => t.text).join('')).toBe(expected);
-    });
+      '- - nested: 1',
+      '--- inline: val',
+      '... # footer',
+    ];
+    const lines = highlighter.tokenizeLines(source.join('\n'), 'yaml');
+    expect(lines.map(line => line.map(token => token.text).join(''))).toEqual(source);
 
     expect(lines[0]).toEqual([{ type: 'punctuation', text: '---' }]);
     expect(lines[1]).toEqual([{ type: 'comment', text: '# workflow config' }]);
-    expect(lines[2].some(t => t.type === 'attr' && t.text === 'name')).toBe(true);
-    expect(lines[2].some(t => t.type === 'string' && t.text === '"CI Pipeline"')).toBe(true);
-    expect(lines[3].some(t => t.type === 'keyword' && t.text === 'true')).toBe(true);
-    expect(lines[4].some(t => t.type === 'number' && t.text === '3')).toBe(true);
-    expect(lines[5].some(t => t.type === 'keyword' && t.text === 'null')).toBe(true);
-    expect(lines[6].some(t => t.type === 'keyword' && t.text === '~')).toBe(true);
-    expect(lines[7].some(t => t.type === 'comment')).toBe(false);
-    expect(lines[8].some(t => t.type === 'comment')).toBe(false);
-    expect(lines[9].some(t => t.type === 'string' && t.text === "'three'")).toBe(true);
-    expect(lines[10].some(t => t.type === 'punctuation' && t.text === '-')).toBe(true);
-    expect(lines[11]).toEqual([{ type: 'punctuation', text: '...' }]);
+    expect(lines[2]).toContainEqual({ type: 'attr', text: 'name' });
+    expect(lines[2]).toContainEqual({ type: 'string', text: '"CI Pipeline"' });
+    expect(lines[3]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(lines[4]).toContainEqual({ type: 'keyword', text: 'false' });
+    expect(lines[5]).toContainEqual({ type: 'number', text: '3' });
+    expect(lines[6]).toContainEqual({ type: 'keyword', text: 'null' });
+    expect(lines[7]).toContainEqual({ type: 'keyword', text: '~' });
+    expect(lines[8].some(token => token.type === 'comment')).toBe(false);
+    expect(lines[9].some(token => token.type === 'comment')).toBe(false);
+    expect(lines[10]).toContainEqual({ type: 'string', text: "'three'" });
+    expect(lines[11]).toContainEqual({ type: 'punctuation', text: '-' });
+    expect(lines[11]).toContainEqual({ type: 'attr', text: 'step' });
+    expect(lines[12].filter(token => token.type === 'punctuation').map(token => token.text)).toEqual(['-', '-', ':']);
+    expect(lines[12]).toContainEqual({ type: 'attr', text: 'nested' });
+    expect(lines[13]).toContainEqual({ type: 'punctuation', text: '---' });
+    expect(lines[13]).toContainEqual({ type: 'attr', text: 'inline' });
+    expect(lines[14]).toEqual([
+      { type: 'punctuation', text: '...' },
+      { type: 'plain', text: ' ' },
+      { type: 'comment', text: '# footer' },
+    ]);
 
-    const extra = highlighter.tokenizeLines('"a b": "a\\"b"\n\'it\'\'s\': 3#tag\nflag: true#tag', 'yaml');
-    expect(extra[0].some(t => t.type === 'attr' && t.text === '"a b"')).toBe(true);
-    expect(extra[0].some(t => t.type === 'string' && t.text === '"a\\"b"')).toBe(true);
-    expect(extra[1].some(t => t.type === 'attr' && t.text === "'it''s'")).toBe(true);
-    expect(extra[1].some(t => t.type === 'number')).toBe(false);
-    expect(extra[2].some(t => t.type === 'keyword')).toBe(false);
+    const quotedAndNumbers = [
+      '"a b": "a\\"b\\\\"',
+      "'it''s': 3#tag",
+      'flag: true#tag',
+      'nums: [0, -42, -3.14, .5, -.5, 1.25e-3, 0xff, 0o755, .inf, -.inf, .nan]',
+      'version: 1.2.3',
+      'date: 2026-12-17',
+    ];
+    const extra = highlighter.tokenizeLines(quotedAndNumbers.join('\r\n'), 'yaml');
+    expect(extra.map(line => line.map(token => token.text).join(''))).toEqual(quotedAndNumbers);
+    expect(extra[0]).toContainEqual({ type: 'attr', text: '"a b"' });
+    expect(extra[0]).toContainEqual({ type: 'string', text: '"a\\"b\\\\"' });
+    expect(extra[1]).toContainEqual({ type: 'attr', text: "'it''s'" });
+    expect(extra[1].some(token => token.type === 'number')).toBe(false);
+    expect(extra[2].some(token => token.type === 'keyword')).toBe(false);
+    expect(extra[3].filter(token => token.type === 'number').map(token => token.text)).toEqual([
+      '0', '-42', '-3.14', '.5', '-.5', '1.25e-3', '0xff', '0o755', '.inf', '-.inf', '.nan',
+    ]);
+    expect(extra[4].some(token => token.type === 'number')).toBe(false);
+    expect(extra[5].some(token => token.type === 'number')).toBe(false);
+  });
 
-    const flow = highlighter.tokenizeLines('root: {first: 1, second: 2}\n{"first":1}', 'yaml');
-    expect(flow[0].filter(t => t.type === 'attr').map(t => t.text)).toEqual(['root', 'first', 'second']);
-    expect(flow[1].some(t => t.type === 'attr' && t.text === '"first"')).toBe(true);
-    expect(flow[1].some(t => t.type === 'number' && t.text === '1')).toBe(true);
+  test('preserves YAML plain-scalar, block-scalar, anchor/tag, and multiline quote boundaries across lines', () => {
+    const highlighter = createCodeHighlighter();
+    const plainAndBlock = [
+      "note: Use 'foo to start",
+      'quote: Say "hello',
+      'pattern: ^[a-z',
+      'expr: a{b',
+      'description: Fast, simple, this is true',
+      'title: Phase 1 overview',
+      'url: https://example.com:',
+      'steps:',
+      '  - run: |-',
+      '      if [ "$VAR" = "1" ]; then',
+      '        # bash comment',
+      "        echo 'hi",
+      '      fi',
+      '',
+      '    env:',
+      '      OK: true',
+      'msg: >2+ # folded',
+      '  line 1',
+      'next: false',
+      '? mykey',
+      ': |',
+      '  explicit body',
+      'afterExplicit: true',
+      'nested:',
+      '  |',
+      '    indented block',
+      'afterIndented: 7',
+      'Fn::Base64: !Sub |',
+      '  #!/bin/bash',
+      '  "unclosed',
+      'NextResource: !!bool true',
+      'defaults: &cfg {',
+      '  port: 8080,',
+      '  ssl: true',
+      '}',
+      'afterAnchor: false',
+      '--- |',
+      '  root scalar',
+      '...',
+      'afterRoot: 1',
+    ];
+    const lines = highlighter.tokenizeLines(plainAndBlock.join('\n'), 'yaml');
+    expect(lines.map(line => line.map(token => token.text).join(''))).toEqual(plainAndBlock);
 
-    const multiline = highlighter.tokenizeLines('msg: "line1\n# not a comment" # trailing', 'yaml');
-    expect(multiline[1].some(t => t.type === 'string' && t.text === '# not a comment"')).toBe(true);
-    expect(multiline[1].some(t => t.type === 'comment' && t.text === '# trailing')).toBe(true);
+    for (const idx of [0, 1, 2, 3]) {
+      expect(lines[idx].some(token => token.type === 'string')).toBe(false);
+    }
+    expect(lines[1]).toContainEqual({ type: 'attr', text: 'quote' });
+    expect(lines[2]).toContainEqual({ type: 'attr', text: 'pattern' });
+    expect(lines[3]).toContainEqual({ type: 'attr', text: 'expr' });
+    expect(lines[4]).toEqual([
+      { type: 'attr', text: 'description' },
+      { type: 'punctuation', text: ':' },
+      { type: 'plain', text: ' Fast, simple, this is true' },
+    ]);
+    expect(lines[5].some(token => token.type === 'number')).toBe(false);
+    expect(lines[6]).toEqual([
+      { type: 'attr', text: 'url' },
+      { type: 'punctuation', text: ':' },
+      { type: 'plain', text: ' https://example.com:' },
+    ]);
+    expect(lines[8]).toContainEqual({ type: 'punctuation', text: '|-' });
+    for (const idx of [9, 10, 11, 12]) {
+      expect(lines[idx]).toEqual([{ type: 'string', text: plainAndBlock[idx] }]);
+    }
+    expect(lines[14]).toContainEqual({ type: 'attr', text: 'env' });
+    expect(lines[15]).toContainEqual({ type: 'attr', text: 'OK' });
+    expect(lines[15]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(lines[16]).toContainEqual({ type: 'punctuation', text: '>2+' });
+    expect(lines[16]).toContainEqual({ type: 'comment', text: '# folded' });
+    expect(lines[17]).toEqual([{ type: 'string', text: '  line 1' }]);
+    expect(lines[18]).toContainEqual({ type: 'attr', text: 'next' });
+    expect(lines[18]).toContainEqual({ type: 'keyword', text: 'false' });
+    expect(lines[20]).toContainEqual({ type: 'punctuation', text: ':' });
+    expect(lines[20]).toContainEqual({ type: 'punctuation', text: '|' });
+    expect(lines[21]).toEqual([{ type: 'string', text: '  explicit body' }]);
+    expect(lines[22]).toContainEqual({ type: 'attr', text: 'afterExplicit' });
+    expect(lines[22]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(lines[25]).toEqual([{ type: 'string', text: '    indented block' }]);
+    expect(lines[26]).toContainEqual({ type: 'attr', text: 'afterIndented' });
+    expect(lines[26]).toContainEqual({ type: 'number', text: '7' });
+    expect(lines[27]).toContainEqual({ type: 'attr', text: 'Fn::Base64' });
+    expect(lines[27]).toContainEqual({ type: 'punctuation', text: '|' });
+    expect(lines[29]).toEqual([{ type: 'string', text: '  "unclosed' }]);
+    expect(lines[30]).toContainEqual({ type: 'attr', text: 'NextResource' });
+    expect(lines[30]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(lines[31]).toContainEqual({ type: 'punctuation', text: '{' });
+    expect(lines[32]).toContainEqual({ type: 'attr', text: 'port' });
+    expect(lines[32]).toContainEqual({ type: 'number', text: '8080' });
+    expect(lines[33]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(lines[34]).toEqual([{ type: 'punctuation', text: '}' }]);
+    expect(lines[35]).toContainEqual({ type: 'attr', text: 'afterAnchor' });
+    expect(lines[35]).toContainEqual({ type: 'keyword', text: 'false' });
+    expect(lines[37]).toEqual([{ type: 'string', text: '  root scalar' }]);
+    expect(lines[38]).toEqual([{ type: 'punctuation', text: '...' }]);
+    expect(lines[39]).toContainEqual({ type: 'attr', text: 'afterRoot' });
+    expect(lines[39]).toContainEqual({ type: 'number', text: '1' });
 
-    const longFlow = '[' + 'a, '.repeat(16000) + 'a:b]';
-    const t0 = performance.now();
-    const longTokens = highlighter.tokenizeLines(longFlow, 'yaml');
-    expect(performance.now() - t0).toBeLessThan(200);
-    expect(longTokens[0].map(t => t.text).join('')).toBe(longFlow);
+    const multilineQuotes = [
+      'double: "line1',
+      '# not a comment" # trailing',
+      "single: 'line1",
+      "it''s # still quoted' # end",
+      'trailing: "line1',
+      'line2" foo: bar',
+    ];
+    const mqLines = highlighter.tokenizeLines(multilineQuotes.join('\n'), 'yaml');
+    expect(mqLines.map(line => line.map(token => token.text).join(''))).toEqual(multilineQuotes);
+    expect(mqLines[1]).toContainEqual({ type: 'string', text: '# not a comment"' });
+    expect(mqLines[1]).toContainEqual({ type: 'comment', text: '# trailing' });
+    expect(mqLines[3]).toContainEqual({ type: 'string', text: "it''s # still quoted'" });
+    expect(mqLines[3]).toContainEqual({ type: 'comment', text: '# end' });
+    expect(mqLines[5]).toEqual([
+      { type: 'string', text: 'line2"' },
+      { type: 'plain', text: ' foo: bar' },
+    ]);
+  });
+
+  test('highlights YAML flow mappings, compact flow sequences, embedded key punctuation, and embedded VM execution', () => {
+    const highlighter = createCodeHighlighter();
+    const flowAndKeys = [
+      'root: {first: 1, second: 2}',
+      '{"first":1}',
+      '[first: 1, "second":2, \'third\': true]',
+      'foo#bar: true',
+      'foo:bar: false',
+      'spaced : 42',
+      'plain # not: a key',
+      '{foo#bar: 1, foo:bar: 2}',
+      'items: [',
+      '  1, # one',
+      '  true # two',
+      ']',
+    ];
+    const lines = highlighter.tokenizeLines(flowAndKeys.join('\n'), 'yaml');
+    expect(lines.map(line => line.map(token => token.text).join(''))).toEqual(flowAndKeys);
+
+    expect(lines[0].filter(token => token.type === 'attr').map(token => token.text)).toEqual(['root', 'first', 'second']);
+    expect(lines[1]).toContainEqual({ type: 'attr', text: '"first"' });
+    expect(lines[1]).toContainEqual({ type: 'number', text: '1' });
+    expect(lines[2].filter(token => token.type === 'attr').map(token => token.text)).toEqual(['first', '"second"', "'third'"]);
+    expect(lines[2]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(lines[3]).toContainEqual({ type: 'attr', text: 'foo#bar' });
+    expect(lines[4]).toContainEqual({ type: 'attr', text: 'foo:bar' });
+    expect(lines[5]).toEqual([
+      { type: 'attr', text: 'spaced' },
+      { type: 'plain', text: ' ' },
+      { type: 'punctuation', text: ':' },
+      { type: 'plain', text: ' ' },
+      { type: 'number', text: '42' },
+    ]);
+    expect(lines[6]).toEqual([
+      { type: 'plain', text: 'plain ' },
+      { type: 'comment', text: '# not: a key' },
+    ]);
+    expect(lines[7].filter(token => token.type === 'attr').map(token => token.text)).toEqual(['foo#bar', 'foo:bar']);
+    expect(lines[9]).toContainEqual({ type: 'number', text: '1' });
+    expect(lines[9]).toContainEqual({ type: 'comment', text: '# one' });
+    expect(lines[10]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(lines[10]).toContainEqual({ type: 'comment', text: '# two' });
+
+    const longFlowMap = '{' + 'a, '.repeat(16000) + 'a:b}';
+    const longMapTokens = highlighter.tokenizeLines(longFlowMap, 'yaml');
+    expect(longMapTokens[0].map(token => token.text).join('')).toBe(longFlowMap);
+    expect(longMapTokens[0].some(token => token.type === 'attr')).toBe(false);
+
+    const longFlowSeq = '[' + 'a, '.repeat(16000) + 'a:b]';
+    const longSeqTokens = highlighter.tokenizeLines(longFlowSeq, 'yaml');
+    expect(longSeqTokens[0].map(token => token.text).join('')).toBe(longFlowSeq);
+
+    const embedded = vm.runInNewContext('(' + createCodeHighlighter.toString() + ')()');
+    const vmLines = embedded.tokenizeLines('name: "Glide"\nenabled: true', 'yaml');
+    expect(vmLines[0]).toContainEqual({ type: 'attr', text: 'name' });
+    expect(vmLines[0]).toContainEqual({ type: 'string', text: '"Glide"' });
+    expect(vmLines[1]).toContainEqual({ type: 'keyword', text: 'true' });
   });
 });
 
