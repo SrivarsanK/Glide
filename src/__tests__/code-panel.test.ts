@@ -305,9 +305,10 @@ describe('E6 code panel core helpers', () => {
       '"a b": "a\\"b\\\\"',
       "'it''s': 3#tag",
       'flag: true#tag',
-      'nums: [0, -42, -3.14, .5, -.5, 1.25e-3, 0xff, 0o755, .inf, -.inf, .nan]',
+      'nums: [0, 012, 1., -42, -3.14, .5, -.5, 1.25e-3, 0xff, 0o755, .inf, -.inf, .nan]',
       'version: 1.2.3',
       'date: 2026-12-17',
+      'bools: [True, TRUE, False, FALSE, Null, NULL, tRuE]',
     ];
     const extra = highlighter.tokenizeLines(quotedAndNumbers.join('\r\n'), 'yaml');
     expect(extra.map(line => line.map(token => token.text).join(''))).toEqual(quotedAndNumbers);
@@ -317,10 +318,13 @@ describe('E6 code panel core helpers', () => {
     expect(extra[1].some(token => token.type === 'number')).toBe(false);
     expect(extra[2].some(token => token.type === 'keyword')).toBe(false);
     expect(extra[3].filter(token => token.type === 'number').map(token => token.text)).toEqual([
-      '0', '-42', '-3.14', '.5', '-.5', '1.25e-3', '0xff', '0o755', '.inf', '-.inf', '.nan',
+      '0', '012', '1.', '-42', '-3.14', '.5', '-.5', '1.25e-3', '0xff', '0o755', '.inf', '-.inf', '.nan',
     ]);
     expect(extra[4].some(token => token.type === 'number')).toBe(false);
     expect(extra[5].some(token => token.type === 'number')).toBe(false);
+    expect(extra[6].filter(token => token.type === 'keyword').map(token => token.text)).toEqual([
+      'True', 'TRUE', 'False', 'FALSE', 'Null', 'NULL',
+    ]);
   });
 
   test('preserves YAML plain-scalar, block-scalar, anchor/tag, and multiline quote boundaries across lines', () => {
@@ -366,6 +370,16 @@ describe('E6 code panel core helpers', () => {
       '  root scalar',
       '...',
       'afterRoot: 1',
+      'dedentComment: |',
+      '    text',
+      '  # outside inferred indent',
+      'explicitDedent: |2',
+      '  text',
+      ' # outside explicit indent',
+      'multilinePlain: hello',
+      '  "world',
+      'afterPlain: true',
+      'last: 1',
     ];
     const lines = highlighter.tokenizeLines(plainAndBlock.join('\n'), 'yaml');
     expect(lines.map(line => line.map(token => token.text).join(''))).toEqual(plainAndBlock);
@@ -423,6 +437,21 @@ describe('E6 code panel core helpers', () => {
     expect(lines[38]).toEqual([{ type: 'punctuation', text: '...' }]);
     expect(lines[39]).toContainEqual({ type: 'attr', text: 'afterRoot' });
     expect(lines[39]).toContainEqual({ type: 'number', text: '1' });
+    expect(lines[41]).toEqual([{ type: 'string', text: '    text' }]);
+    expect(lines[42]).toEqual([
+      { type: 'plain', text: '  ' },
+      { type: 'comment', text: '# outside inferred indent' },
+    ]);
+    expect(lines[44]).toEqual([{ type: 'string', text: '  text' }]);
+    expect(lines[45]).toEqual([
+      { type: 'plain', text: ' ' },
+      { type: 'comment', text: '# outside explicit indent' },
+    ]);
+    expect(lines[47]).toEqual([{ type: 'plain', text: '  "world' }]);
+    expect(lines[48]).toContainEqual({ type: 'attr', text: 'afterPlain' });
+    expect(lines[48]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(lines[49]).toContainEqual({ type: 'attr', text: 'last' });
+    expect(lines[49]).toContainEqual({ type: 'number', text: '1' });
 
     const multilineQuotes = [
       'double: "line1',
@@ -459,6 +488,7 @@ describe('E6 code panel core helpers', () => {
       '  1, # one',
       '  true # two',
       ']',
+      'values: [!<tag:yaml.org,2002:bool> true, false]',
     ];
     const lines = highlighter.tokenizeLines(flowAndKeys.join('\n'), 'yaml');
     expect(lines.map(line => line.map(token => token.text).join(''))).toEqual(flowAndKeys);
@@ -486,6 +516,7 @@ describe('E6 code panel core helpers', () => {
     expect(lines[9]).toContainEqual({ type: 'comment', text: '# one' });
     expect(lines[10]).toContainEqual({ type: 'keyword', text: 'true' });
     expect(lines[10]).toContainEqual({ type: 'comment', text: '# two' });
+    expect(lines[12].filter(token => token.type === 'keyword').map(token => token.text)).toEqual(['true', 'false']);
 
     const longFlowMap = '{' + 'a, '.repeat(16000) + 'a:b}';
     const longMapTokens = highlighter.tokenizeLines(longFlowMap, 'yaml');
