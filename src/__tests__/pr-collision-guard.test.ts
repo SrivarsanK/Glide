@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DUPLICATE_LABEL,
   GUARD_MARKER,
+  MAX_LINKED_ISSUES,
   NEEDS_TRIAGE_LABEL,
   POTENTIAL_DUPLICATE_LABEL,
   classifyActor,
@@ -63,6 +64,15 @@ describe('pr-collision-guard parsers and classifiers', () => {
 
     expect(extractLinkedIssues('Closes #10', '', 'SrivarsanK/Glide')).toEqual([10]);
     expect(extractLinkedIssues('prefixed #20', '', 'SrivarsanK/Glide')).toEqual([]);
+    expect(extractLinkedIssues('## Related Issues\nhttps://example.com#123\nfoo#789\n- #190', '', 'SrivarsanK/Glide')).toEqual([190]);
+
+    // Polynomial ReDoS inputs stay linear (< 250ms even on 65KB adversarial bodies)
+    const startMs = Date.now();
+    expect(extractLinkedIssues(`Fixes #1${' '.repeat(65_000)}`, '', 'SrivarsanK/Glide')).toEqual([1]);
+    expect(extractLinkedIssues(`## Related Issues\n${'a'.repeat(65_000)}`, '', 'SrivarsanK/Glide')).toEqual([]);
+    expect(extractLinkedIssues(`## Related Issues\n${'a'.repeat(32_000)}/${'a'.repeat(32_000)}`, '', 'SrivarsanK/Glide')).toEqual([]);
+    expect(extractLinkedIssues(`## related issues${' '.repeat(65_000)}x\n- #5`, '', 'SrivarsanK/Glide')).toEqual([]);
+    expect(Date.now() - startMs).toBeLessThan(250);
   });
 
   it('classifies trusted bots, external bots, maintainers, and humans accurately', () => {
@@ -374,6 +384,37 @@ describe('pr-collision-guard parsers and classifiers', () => {
       repo: 'SrivarsanK/Glide',
     });
     expect(selfDupComment).toContain('You already have an earlier open PR #205');
+
+    // 7. Crafted filenames with backticks and newlines stay safely fenced inside CommonMark code spans
+    const craftedOverlap = evaluatePrCollisions({
+      currentPr: {
+        number: 260,
+        body: '',
+        draft: false,
+        user: { login: 'mallory', type: 'User' },
+        author_association: 'NONE',
+        labels: [],
+      },
+      currentFiles: [{ filename: 'src/a`b\n<img src=x> @evil.ts', additions: 5, deletions: 1 }],
+      otherOpenPrs: [
+        {
+          number: 259,
+          body: '',
+          draft: false,
+          user: { login: 'mallory', type: 'User' },
+          author_association: 'NONE',
+          files: [{ filename: 'src/a`b\n<img src=x> @evil.ts' }],
+        },
+      ],
+      repoOwner: 'SrivarsanK',
+    });
+    const craftedComment = renderGuardComment({
+      currentPr: { user: { login: 'mallory' } },
+      evaluation: craftedOverlap,
+      repo: 'SrivarsanK/Glide',
+    });
+    expect(craftedComment).toContain('``src/a`b <img src=x> @evil.ts``');
+    expect(craftedComment).not.toContain('`src/a`b\n');
   });
 });
 
@@ -446,7 +487,7 @@ describe('pr-collision-guard main()', () => {
 
   it('live run creates comment idempotently, resolves cleanly later, and auto-closes confirmed bot duplicates', async () => {
     const writes: Array<{ method: string; url: string; body?: string }> = [];
-    let existingComments: Array<{ id: number; body: string }> = [];
+    let existingComments: Array<{ id: number; user?: { login: string; type: string }; body: string }> = [];
     let prLabels: Array<{ name: string }> = [];
     let issueState = 'open';
     let issueAssignees = [{ login: 'alice' }];
@@ -517,7 +558,11 @@ describe('pr-collision-guard main()', () => {
 
     // Run 2: identical state makes zero writes (no duplicate comment, no PATCH)
     writes.length = 0;
-    existingComments = [{ id: 900, body: first.desiredCommentBody! }];
+    existingComments = [
+      { id: 900, user: { login: 'github-actions[bot]', type: 'Bot' }, body: first.desiredCommentBody! },
+      // Unauthenticated user posting GUARD_MARKER must be ignored (no 403 hijack)
+      { id: 901, user: { login: 'spoof-user', type: 'User' }, body: `${GUARD_MARKER}\nspoofed` },
+    ];
     prLabels = [{ name: POTENTIAL_DUPLICATE_LABEL }];
     await main({
       env: { GITHUB_REPOSITORY: 'example/glide', PR_NUMBER: '300', LIVE: 'true', GITHUB_TOKEN: 'tok' },
@@ -591,5 +636,80 @@ describe('pr-collision-guard main()', () => {
         log,
       }),
     ).rejects.toSatisfy((err: Error) => err.message.includes('HTTP 500') && !err.message.includes(secret));
+  });
+
+  it('ignores non-bot GUARD_MARKER comments, preserves manual labels, caps linked issue fetches, and skips HTTP 410 / transferred issues', async () => {
+    const writes: Array<{ method: string; url: string; body?: string }> = [];
+    let issueGets = 0;
+    const manyRefs = Array.from({ length: 60 }, (_, i) => `- #${i + 1}`).join('\n');
+
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      const method = init?.method ?? 'GET';
+      const u = String(url);
+      if (method !== 'GET') {
+        writes.push({ method, url: u, body: typeof init?.body === 'string' ? init.body : undefined });
+        return makeResponse({}, { status: 201 });
+      }
+      if (u.endsWith('/pulls/400')) {
+        return makeResponse({
+          number: 400,
+          state: 'open',
+          draft: false,
+          title: 'clean pr with manual label and many refs',
+          body: `## Related Issues\n${manyRefs}`,
+          user: { login: 'alice', type: 'User' },
+          author_association: 'NONE',
+          // Maintainer manually applied potential-duplicate without any bot guard comment
+          labels: [{ name: POTENTIAL_DUPLICATE_LABEL }],
+        });
+      }
+      if (u.endsWith('/pulls/400/files?per_page=100')) {
+        return makeResponse([{ filename: 'packages/core/src/a.ts', additions: 5, deletions: 1 }]);
+      }
+      if (/\/issues\/\d+$/.test(u)) {
+        issueGets += 1;
+        const num = Number(u.match(/\/issues\/(\d+)$/)?.[1]);
+        // Deleted issue returns HTTP 410 Gone
+        if (num === 1) return makeResponse({}, { status: 410 });
+        // Transferred issue points to another repo
+        if (num === 2) {
+          return makeResponse({
+            number: 2,
+            state: 'closed',
+            repository_url: 'https://api.github.com/repos/other/repo',
+            assignees: [],
+          });
+        }
+        return makeResponse({
+          number: num,
+          state: 'open',
+          repository_url: 'https://api.github.com/repos/example/glide',
+          assignees: [{ login: 'alice' }],
+        });
+      }
+      if (u.endsWith('/pulls?state=open&per_page=100')) {
+        return makeResponse([]);
+      }
+      if (u.endsWith('/issues/400/comments?per_page=100')) {
+        // Attacker posted GUARD_MARKER; must NOT be treated as bot guard comment
+        return makeResponse([
+          { id: 777, user: { login: 'alice', type: 'User' }, body: `${GUARD_MARKER}\n<!-- glide-pr-guard-labels: potential-duplicate -->` },
+        ]);
+      }
+      throw new Error(`Unexpected request: ${method} ${u}`);
+    });
+
+    const result = await main({
+      env: { GITHUB_REPOSITORY: 'example/glide', PR_NUMBER: '400', LIVE: 'true', GITHUB_TOKEN: 'tok' },
+      fetchImpl,
+      log,
+    });
+
+    expect(issueGets).toBe(MAX_LINKED_ISSUES);
+    expect(result.truncatedLinkedIssues).toBe(true);
+    expect(result.summary).toContain(`more than ${MAX_LINKED_ISSUES} issues`);
+    // Manual maintainer label was NOT stripped and spoofed comment was NOT patched
+    expect(result.evaluation.labelsToRemove).toEqual([]);
+    expect(writes).toEqual([]);
   });
 });

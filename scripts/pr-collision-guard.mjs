@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { parseNextLink } from './update-contributors.mjs';
 
 export const GUARD_MARKER = '<!-- glide-pr-guard -->';
+const GUARD_LABELS_PREFIX = '<!-- glide-pr-guard-labels:';
+const GUARD_LABELS_RE = /<!--\s*glide-pr-guard-labels:\s*([a-z0-9,_-]*)\s*-->/i;
+const DEFAULT_GUARD_BOT_LOGIN = 'github-actions[bot]';
 export const DUPLICATE_LABEL = 'duplicate';
 export const POTENTIAL_DUPLICATE_LABEL = 'potential-duplicate';
 export const NEEDS_TRIAGE_LABEL = 'needs-triage';
@@ -11,7 +14,10 @@ export const KEEP_ASSIGNED_LABEL = 'keep-assigned';
 
 export const MAX_OPEN_UNCLAIMED_PRS = 3;
 export const MAX_OTHER_PRS_TO_COMPARE = 50;
+export const MAX_LINKED_ISSUES = 20;
 export const MINOR_DOC_MAX_LINES = 30;
+const MAX_COMMENT_BULLETS = 20;
+const MAX_COMMENT_LENGTH = 60_000;
 
 export const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const API_ORIGIN = 'https://api.github.com/';
@@ -51,7 +57,7 @@ const IGNORED_OVERLAP_PATHS = new Set([
 const CLOSING_KEYWORDS = '(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)';
 const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_RE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/;
-const RELATED_HEADING_RE = /^#{1,6}\s+related\s+issues?\s*:?\s*$/i;
+const RELATED_HEADING_RE = /^#{1,6}\s+related\s+issues?(?:\s*:)?\s*$/i;
 const ANY_HEADING_RE = /^#{1,6}\s+/;
 const PR_PREFIX_RE = /\b(?:pr|pull\s+request)\s*$/i;
 
@@ -297,7 +303,7 @@ function scanKeywordRefs(text, targetRepoLower, issuesSet) {
   if (!text) return;
   const refCore = '(?:https?:\\/\\/github\\.com\\/([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)\\/issues\\/(\\d+)(?:[/?#][^\\s)\\]>,;]*)?|([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)?#(\\d+)\\b)';
   const headRe = new RegExp(`(?:^|[^A-Za-z0-9_])${CLOSING_KEYWORDS}:?\\s+${refCore}`, 'ig');
-  const chainRe = new RegExp(`\\s*(?:,\\s*(?:and\\s+)?|\\s*&\\s*|\\s+and\\s+)${refCore}`, 'iy');
+  const chainRe = new RegExp(`(?:\\s*,\\s*(?:and\\s+)?|\\s*&\\s*|\\s+and\\s+)${refCore}`, 'iy');
 
   let match;
   while ((match = headRe.exec(text)) !== null) {
@@ -353,7 +359,7 @@ function scanRelatedIssuesSection(strippedBody, targetRepoLower, issuesSet) {
 
   if (sectionLines.length === 0) return;
   const sectionText = sectionLines.join('\n');
-  const refRe = /(?:https?:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/(\d+)(?:[/?#][^\s)\]>.,;:]*)?|([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#(\d+)\b)/ig;
+  const refRe = /(?:https?:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/(\d+)(?:[/?#][^\s)\]>.,;:]*)?|(?<![A-Za-z0-9_./-])(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)\b)/ig;
   let match;
   while ((match = refRe.exec(sectionText)) !== null) {
     const urlRepo = match[1];
@@ -434,6 +440,7 @@ export function evaluatePrCollisions({
   repoOwner = '',
   repo = '',
   autoCloseBots = false,
+  guardManagedLabels = null,
 }) {
   const actorClass = classifyActor(currentPr, repoOwner);
   if (actorClass === 'trusted-bot') {
@@ -623,9 +630,20 @@ export function evaluatePrCollisions({
   }
 
   const labelsToAdd = [...desiredLabels].filter(label => !hasLabel(currentPr, label));
-  const labelsToRemove = applicableManagedLabels.filter(
+  const removableScope = Array.isArray(guardManagedLabels)
+    ? applicableManagedLabels.filter(label => guardManagedLabels.includes(label))
+    : applicableManagedLabels;
+  const labelsToRemove = removableScope.filter(
     label => hasLabel(currentPr, label) && !desiredLabels.has(label),
   );
+  const nextManagedLabels = [
+    ...new Set([
+      ...(Array.isArray(guardManagedLabels) ? guardManagedLabels : []),
+      ...labelsToAdd,
+    ]),
+  ]
+    .filter(label => desiredLabels.has(label))
+    .sort();
 
   return {
     actorClass,
@@ -633,14 +651,26 @@ export function evaluatePrCollisions({
     findings,
     labelsToAdd,
     labelsToRemove,
+    guardManagedLabels: nextManagedLabels,
     shouldAutoClose,
     shouldComment: findings.length > 0,
     resolvedExistingComment: false,
   };
 }
 
+function formatInlineCodeSpan(text) {
+  const clean = String(text ?? '').replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ');
+  let maxTicks = 0;
+  for (const match of clean.matchAll(/`+/g)) {
+    if (match[0].length > maxTicks) maxTicks = match[0].length;
+  }
+  const fence = '`'.repeat(maxTicks + 1);
+  const pad = clean.startsWith('`') || clean.endsWith('`') || clean.startsWith(' ') || clean.endsWith(' ') ? ' ' : '';
+  return `${fence}${pad}${clean}${pad}${fence}`;
+}
+
 function formatFileList(files, maxShown = 10) {
-  const shown = files.slice(0, maxShown).map(file => `\`${file}\``);
+  const shown = files.slice(0, maxShown).map(file => formatInlineCodeSpan(file));
   if (files.length > maxShown) {
     shown.push(`and ${files.length - maxShown} more`);
   }
@@ -675,7 +705,40 @@ function formatFindingBullets(findings) {
       lines.push(`- ${finding.count} concurrent open non-draft PRs from your account without an assigned issue (also open: ${others}).`);
     }
   }
+  if (lines.length > MAX_COMMENT_BULLETS) {
+    const extra = lines.length - MAX_COMMENT_BULLETS;
+    return [...lines.slice(0, MAX_COMMENT_BULLETS), `- ...and ${extra} additional finding(s) omitted for brevity.`];
+  }
   return lines;
+}
+
+function buildGuardHeader(managedLabels = []) {
+  const normalized = [...new Set(managedLabels.map(label => String(label).trim().toLowerCase()).filter(Boolean))].sort();
+  return [GUARD_MARKER, `${GUARD_LABELS_PREFIX} ${normalized.join(',')} -->`];
+}
+
+function parseGuardManagedLabels(commentBody) {
+  if (typeof commentBody !== 'string') return null;
+  const match = commentBody.match(GUARD_LABELS_RE);
+  if (!match) return null;
+  return match[1]
+    .split(',')
+    .map(label => label.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function isAutomationGuardComment(comment, botLogin = DEFAULT_GUARD_BOT_LOGIN) {
+  const login = typeof comment?.user?.login === 'string' ? comment.user.login.trim().toLowerCase() : '';
+  const type = typeof comment?.user?.type === 'string' ? comment.user.type : '';
+  if (type !== 'Bot' || login !== botLogin.toLowerCase()) return false;
+  const body = typeof comment?.body === 'string' ? comment.body.trimStart() : '';
+  return body.startsWith(GUARD_MARKER);
+}
+
+function clampCommentBody(body) {
+  if (body.length <= MAX_COMMENT_LENGTH) return body;
+  const suffix = '\n\n...(truncated)';
+  return body.slice(0, MAX_COMMENT_LENGTH - suffix.length) + suffix;
 }
 
 export function renderGuardComment({ currentPr, evaluation, repo = 'SrivarsanK/Glide' }) {
@@ -683,24 +746,25 @@ export function renderGuardComment({ currentPr, evaluation, repo = 'SrivarsanK/G
     ? currentPr.user.login.trim()
     : 'contributor';
   const bullets = formatFindingBullets(evaluation.findings);
+  const header = buildGuardHeader(evaluation.guardManagedLabels ?? evaluation.labelsToAdd ?? []);
   const goodFirstUrl = `https://github.com/${repo}/issues?q=is%3Aopen+is%3Aissue+label%3A%22good+first+issue%22`;
   const helpWantedUrl = `https://github.com/${repo}/issues?q=is%3Aopen+is%3Aissue+label%3A%22help+wanted%22`;
 
   if (evaluation.actorClass === 'maintainer') {
-    return [
-      GUARD_MARKER,
+    return clampCommentBody([
+      ...header,
       '',
       `Heads up @${login}: this PR overlaps an active community contribution:`,
       '',
       ...bullets,
       '',
       'Please coordinate on the linked PR or issue before merging.',
-    ].join('\n');
+    ].join('\n'));
   }
 
   if (evaluation.actorClass === 'external-bot') {
     const lines = [
-      GUARD_MARKER,
+      ...header,
       '',
       `Automated PR notice for @${login}:`,
       '',
@@ -713,11 +777,11 @@ export function renderGuardComment({ currentPr, evaluation, repo = 'SrivarsanK/G
     } else if (evaluation.findings.some(f => f.type === 'unclaimed-bot-pr')) {
       lines.push('', 'Labeled `needs-triage` for maintainer review.');
     }
-    return lines.join('\n');
+    return clampCommentBody(lines.join('\n'));
   }
 
   const lines = [
-    GUARD_MARKER,
+    ...header,
     '',
     `Hi @${login}, thank you so much for taking the time to put this PR together!`,
     '',
@@ -741,7 +805,7 @@ export function renderGuardComment({ currentPr, evaluation, repo = 'SrivarsanK/G
     );
   }
 
-  return lines.join('\n');
+  return clampCommentBody(lines.join('\n'));
 }
 
 export function renderResolvedComment() {
@@ -762,6 +826,7 @@ export function formatGuardStepSummary({
   actorClass,
   evaluation,
   truncatedOtherPrs = false,
+  truncatedLinkedIssues = false,
 }) {
   const lines = [
     `## PR Collision Guard (${mode}) - \`${repo}\` (#${prNumber})`,
@@ -770,6 +835,9 @@ export function formatGuardStepSummary({
 
   if (truncatedOtherPrs) {
     lines.push(`> Warning: More than ${MAX_OTHER_PRS_TO_COMPARE} earlier open PRs exist; file-overlap checks compared the newest ${MAX_OTHER_PRS_TO_COMPARE}.`, '');
+  }
+  if (truncatedLinkedIssues) {
+    lines.push(`> Warning: PR referenced more than ${MAX_LINKED_ISSUES} issues; inspected the first ${MAX_LINKED_ISSUES}.`, '');
   }
 
   const findingsSummary = evaluation.skipReason
@@ -851,16 +919,25 @@ export async function main({ env = process.env, fetchImpl = fetch, log = console
     fetchImpl,
   );
 
-  const linkedIssueNumbers = extractLinkedIssues(currentPr.body || '', currentPr.title || '', repo);
+  const allLinkedIssueNumbers = extractLinkedIssues(currentPr.body || '', currentPr.title || '', repo);
+  const truncatedLinkedIssues = allLinkedIssueNumbers.length > MAX_LINKED_ISSUES;
+  const linkedIssueNumbers = allLinkedIssueNumbers.slice(0, MAX_LINKED_ISSUES);
+  const expectedRepoApiUrl = `https://api.github.com/repos/${repo.toLowerCase()}`;
   const linkedIssues = [];
   for (const issueNumber of linkedIssueNumbers) {
     const issueUrl = `https://api.github.com/repos/${repo}/issues/${issueNumber}`;
     const issueRes = await fetchImpl(issueUrl, { headers });
-    if (issueRes.status === 404) continue;
+    if (issueRes.status === 404 || issueRes.status === 410) continue;
     if (!issueRes.ok) {
       throw new Error(`GitHub API GET ${safeApiPath(issueUrl)} failed with HTTP ${issueRes.status}`);
     }
     const issueData = await issueRes.json();
+    if (
+      typeof issueData?.repository_url === 'string' &&
+      issueData.repository_url.trim().toLowerCase() !== expectedRepoApiUrl
+    ) {
+      continue;
+    }
     linkedIssues.push(issueData);
   }
 
@@ -909,6 +986,24 @@ export async function main({ env = process.env, fetchImpl = fetch, log = console
     );
   }
 
+  const existingComments = await fetchAllPages(
+    `https://api.github.com/repos/${repo}/issues/${prNumber}/comments?per_page=100`,
+    headers,
+    fetchImpl,
+  );
+  const guardBotLogin = typeof env.GUARD_BOT_LOGIN === 'string' && env.GUARD_BOT_LOGIN.trim()
+    ? env.GUARD_BOT_LOGIN.trim()
+    : DEFAULT_GUARD_BOT_LOGIN;
+  const existingGuardComment = [...existingComments]
+    .reverse()
+    .find(c => isAutomationGuardComment(c, guardBotLogin)) || null;
+
+  // Only remove labels that were previously applied by a verified guard comment so
+  // untrusted PR authors cannot strip manually added maintainer labels on edited/synchronize.
+  const previouslyManagedLabels = existingGuardComment
+    ? parseGuardManagedLabels(existingGuardComment.body)
+    : [];
+
   const evaluation = evaluatePrCollisions({
     currentPr,
     currentFiles,
@@ -917,16 +1012,8 @@ export async function main({ env = process.env, fetchImpl = fetch, log = console
     repoOwner,
     repo,
     autoCloseBots,
+    guardManagedLabels: previouslyManagedLabels,
   });
-
-  const existingComments = await fetchAllPages(
-    `https://api.github.com/repos/${repo}/issues/${prNumber}/comments?per_page=100`,
-    headers,
-    fetchImpl,
-  );
-  const existingGuardComment = [...existingComments]
-    .reverse()
-    .find(c => typeof c?.body === 'string' && c.body.includes(GUARD_MARKER)) || null;
 
   let desiredCommentBody = null;
   if (evaluation.shouldComment) {
@@ -1029,6 +1116,7 @@ export async function main({ env = process.env, fetchImpl = fetch, log = console
     actorClass: evaluation.actorClass,
     evaluation,
     truncatedOtherPrs,
+    truncatedLinkedIssues,
   });
   log(summary);
 
@@ -1042,6 +1130,7 @@ export async function main({ env = process.env, fetchImpl = fetch, log = console
     evaluation,
     desiredCommentBody,
     truncatedOtherPrs,
+    truncatedLinkedIssues,
     summary,
   };
 }
