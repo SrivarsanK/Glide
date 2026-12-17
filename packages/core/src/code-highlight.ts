@@ -154,6 +154,7 @@ export function createCodeHighlighter() {
     let quote: string | null = null;
     let blockScalar: { min: number; content: number | null } | null = null;
     let plainScalarIndent: number | null = null;
+    let pendingBlockIndent: number | null = null;
     let expect: 'key' | 'value' | null = null;
 
     for (const line of lines) {
@@ -219,6 +220,7 @@ export function createCodeHighlighter() {
         const docMarker = /^(---|\.\.\.)(?=[ \t]|$)/.exec(line);
         if (docMarker) {
           containers.length = 0;
+          pendingBlockIndent = null;
           pushToken(tokens, 'punctuation', docMarker[1]);
           i = docMarker[1].length;
           expect = docMarker[1] === '---' ? 'key' : null;
@@ -310,6 +312,7 @@ export function createCodeHighlighter() {
             pushToken(tokens, 'punctuation', header);
             let baseIndent = -1;
             if (blockIndent >= 0) baseIndent = blockIndent;
+            else if (pendingBlockIndent !== null && lineIndent > pendingBlockIndent) baseIndent = pendingBlockIndent;
             else if (lineIndent > 0) baseIndent = lineIndent - 1;
             const digitMatch = /[1-9]/.exec(header);
             if (digitMatch) {
@@ -373,6 +376,13 @@ export function createCodeHighlighter() {
         }
         expect = null;
         i = j;
+      }
+
+      if (containers.length === 0 && quote === null && blockScalar === null && plainScalarIndent === null) {
+        if (blockIndent >= 0 && expect !== null) pendingBlockIndent = blockIndent;
+        else if (!isBlank && line[lineIndent] !== '#') pendingBlockIndent = null;
+      } else {
+        pendingBlockIndent = null;
       }
 
       result.push(tokens);
