@@ -385,6 +385,15 @@ describe('E6 code panel core helpers', () => {
       '  text',
       ' # outside separate explicit indent',
       'afterSeparate: true',
+      'anchoredBlock:',
+      '  &body',
+      '  |2',
+      '  "unclosed',
+      'taggedBlock:',
+      '  !!str',
+      '  |2',
+      '  "also unclosed',
+      'afterProps: true',
     ];
     const lines = highlighter.tokenizeLines(plainAndBlock.join('\n'), 'yaml');
     expect(lines.map(line => line.map(token => token.text).join(''))).toEqual(plainAndBlock);
@@ -465,6 +474,11 @@ describe('E6 code panel core helpers', () => {
     ]);
     expect(lines[54]).toContainEqual({ type: 'attr', text: 'afterSeparate' });
     expect(lines[54]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(lines[58]).toEqual([{ type: 'string', text: '  "unclosed' }]);
+    expect(lines[59]).toContainEqual({ type: 'attr', text: 'taggedBlock' });
+    expect(lines[62]).toEqual([{ type: 'string', text: '  "also unclosed' }]);
+    expect(lines[63]).toContainEqual({ type: 'attr', text: 'afterProps' });
+    expect(lines[63]).toContainEqual({ type: 'keyword', text: 'true' });
 
     const multilineQuotes = [
       'double: "line1',
