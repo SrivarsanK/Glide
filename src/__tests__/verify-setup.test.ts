@@ -12,8 +12,8 @@ import {
 
 const SCRIPT_PATH = fileURLToPath(new URL('../../skills/glide/scripts/verify-setup.mjs', import.meta.url));
 
-function runVerifier(cwd: string) {
-  return spawnSync(process.execPath, [SCRIPT_PATH], {
+function runVerifier(cwd: string, ...args: string[]) {
+  return spawnSync(process.execPath, [SCRIPT_PATH, ...args], {
     cwd,
     encoding: 'utf-8',
   });
@@ -39,7 +39,7 @@ describe('verify-setup.mjs', () => {
   let tempDir: string;
 
   beforeEach(() => {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-verify-setup-'));
+    tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-verify-setup-')));
   });
 
   afterEach(() => {
@@ -204,6 +204,66 @@ describe('verify-setup.mjs', () => {
     expect(res.stderr).not.toContain('Vite not found');
   });
 
+  it.each(['vite.config.cjs', 'astro.config.js', 'astro.config.cjs', 'astro.config.cts'])(
+    'reports %s from a selected project as machine-readable JSON',
+    (config) => {
+      const cwd = path.join(tempDir, 'nested project');
+      fs.mkdirSync(cwd);
+      const astro = config.startsWith('astro.');
+      fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({
+        devDependencies: { [astro ? 'astro' : 'vite']: 'latest', '@srivarsank/glide': 'latest' },
+      }));
+      fs.writeFileSync(
+        path.join(cwd, config),
+        "const { glideSourceStamping } = require('@srivarsank/glide/vite-plugin');\n"
+        + (astro
+          ? 'module.exports = { vite: { plugins: [glideSourceStamping()] } };'
+          : 'module.exports = { plugins: [glideSourceStamping()] };'),
+      );
+      fs.writeFileSync(path.join(cwd, '.gitignore'), 'glide-components.json\n');
+      fs.mkdirSync(path.join(cwd, '.agents', 'skills', 'glide'), { recursive: true });
+      fs.writeFileSync(path.join(cwd, '.agents', 'skills', 'glide', 'SKILL.md'), '');
+
+      const res = runVerifier(tempDir, '--json', '--cwd', 'nested project');
+      expect(res.status).toBe(0);
+      expect(res.stderr).toBe('');
+      expect(JSON.parse(res.stdout)).toEqual({
+        cwd, nodeVersion: process.versions.node, nodeSupported: true,
+        framework: astro ? 'astro' : 'vite', glideInstalled: true, configFiles: [config],
+        pluginRegistered: true, registryIgnored: true, skillsInstalled: ['.agents'], ok: true,
+      });
+    },
+  );
+
+  it.each(['-h', '--help'])('prints usage for %s without inspecting a project', (flag) => {
+    const res = runVerifier(tempDir, flag);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('Usage:');
+    expect(res.stdout).toContain('--cwd <dir>');
+    expect(res.stderr).toBe('');
+  });
+
+  it.each([
+    [['--cwd'], 'Missing value for --cwd'],
+    [['--cwd', '--json'], 'Missing value for --cwd'],
+    [['--unknown'], 'Unknown option "--unknown"'],
+  ] as const)('rejects invalid arguments %j', (args, message) => {
+    const res = runVerifier(tempDir, ...args);
+    expect(res.status).toBe(1);
+    expect(res.stdout).toBe('');
+    expect(res.stderr).toContain(message);
+  });
+
+  it('keeps JSON parseable when the project is missing or malformed', () => {
+    let res = runVerifier(tempDir, '--json');
+    expect(res.status).toBe(1);
+    expect(JSON.parse(res.stdout)).toMatchObject({ cwd: tempDir, ok: false, error: expect.stringContaining('No package.json') });
+    fs.writeFileSync(path.join(tempDir, 'package.json'), '{');
+    res = runVerifier(tempDir, '--json');
+    expect(res.status).toBe(1);
+    expect(JSON.parse(res.stdout)).toMatchObject({ ok: false, error: expect.stringContaining('Could not read package.json') });
+  });
+
   it('still shows .gitignore tip for commented, negated, or .bak entries', () => {
     fs.writeFileSync(
       path.join(tempDir, 'package.json'),
@@ -221,5 +281,29 @@ describe('verify-setup.mjs', () => {
       expect(res.stdout).toContain('add glide-components.json to .gitignore');
       expect(res.stdout).not.toContain('glide-components.json is ignored in .gitignore');
     }
+  });
+
+  it.each(['null', '[]', '"text"'])('rejects non-object package JSON in both modes: %s', (pkg) => {
+    fs.writeFileSync(path.join(tempDir, 'package.json'), pkg);
+
+    const json = runVerifier(tempDir, '--json');
+    expect(json.status).toBe(1);
+    expect(JSON.parse(json.stdout)).toMatchObject({
+      ok: false, error: 'Could not read package.json: expected an object.',
+    });
+
+    const text = runVerifier(tempDir);
+    expect(text.status).toBe(1);
+    expect(text.stderr).toBe('[ERROR] Could not read package.json: expected an object.\n');
+  });
+
+  it.each(['vite.config.cjs', '.gitignore'])('keeps JSON output when %s cannot be read', (name) => {
+    fs.writeFileSync(path.join(tempDir, 'package.json'), '{"devDependencies":{"vite":"latest"}}');
+    fs.mkdirSync(path.join(tempDir, name));
+
+    const res = runVerifier(tempDir, '--json');
+    expect(res.status).toBe(1);
+    expect(res.stderr).toBe('');
+    expect(JSON.parse(res.stdout)).toMatchObject({ ok: false, error: 'Could not read ' + name + '.' });
   });
 });
