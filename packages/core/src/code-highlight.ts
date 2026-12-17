@@ -77,7 +77,7 @@ export function createCodeHighlighter() {
     }
   }
 
-  function skipYamlSpaces(line: string, idx: number): number {
+  function skipSpaces(line: string, idx: number): number {
     let j = idx;
     const n = line.length;
     while (j < n && (line[j] === ' ' || line[j] === '\t')) j++;
@@ -91,7 +91,7 @@ export function createCodeHighlighter() {
   }
 
   function isYamlScalarEnd(line: string, idx: number, inFlow: boolean): boolean {
-    const j = skipYamlSpaces(line, idx);
+    const j = skipSpaces(line, idx);
     if (j === line.length) return true;
     if (line[j] === '#' && j > idx) return true;
     return inFlow && (line[j] === ',' || line[j] === ']' || line[j] === '}');
@@ -236,7 +236,7 @@ export function createCodeHighlighter() {
         const inFlow = containers.length > 0;
 
         if (ch === ' ' || ch === '\t') {
-          const end = skipYamlSpaces(line, i + 1);
+          const end = skipSpaces(line, i + 1);
           pushToken(tokens, 'plain', line.slice(i, end));
           i = end;
           continue;
@@ -262,7 +262,7 @@ export function createCodeHighlighter() {
 
         if (expect !== null && (ch === '"' || ch === "'")) {
           const span = scanYamlQuote(line, i + 1, ch);
-          const colonAt = skipYamlSpaces(line, span.end);
+          const colonAt = skipSpaces(line, span.end);
           // YAML 1.2 flow mappings allow adjacent colon after quoted keys ({"a":1}).
           const isKey = span.closed && expect === 'key' && colonAt < n && line[colonAt] === ':' &&
             (inFlow || isYamlSep(line, colonAt + 1, false));
@@ -413,16 +413,23 @@ export function createCodeHighlighter() {
 
   function tokenizeTomlLines(lines: string[]): CodeToken[][] {
     const keyPart = /(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')/.source;
-    const keyPath = keyPart + '(?:[ \t]*\\.[ \t]*' + keyPart + ')*';
-    const key = new RegExp(keyPath + '(?=[ \t]*=)', 'y');
-    const header = new RegExp(/^(\[\[?)([ \t]*)/.source + '(' + keyPath + ')' + /([ \t]*)(\]\]?)(?=[ \t]*(?:#|$))/.source);
+    const keyPath = keyPart + '(?:' + /[ \t]*\.[ \t]*/.source + keyPart + ')*';
+    const key = new RegExp(keyPath + /(?=[ \t]*=)/.source, 'y');
+    const header = new RegExp(
+      /(\[\[?)([ \t]*)/.source + '(' + keyPath + ')' + /([ \t]*)(\]\]?)(?=[ \t]*(?:#|$))/.source,
+      'y',
+    );
     const digits = /\d(?:_?\d)*/.source;
-    const decimal = '[+-]?(?:0|[1-9](?:_?\\d)*)(?:\\.' + digits + ')?(?:[eE][+-]?' + digits + ')?';
+    const decimal = /[+-]?(?:0|[1-9](?:_?\d)*)/.source + '(?:\\.' + digits + ')?(?:[eE][+-]?' + digits + ')?';
     const time = /\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?/.source;
-    const dateTime = /\d{4}-\d{2}-\d{2}/.source + '(?:[Tt ]' + time + '(?:[Zz]|[+-]\\d{2}:\\d{2})?)?';
-    const atom = new RegExp('(?:' + dateTime + '|' + time + '|' + decimal + '|' +
-      /0x[\da-fA-F](?:_?[\da-fA-F])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*|[+-]?(?:inf|nan)|true|false/.source +
-      ')(?=[ \t,#\\]\\}]|$)', 'y');
+    const dateTime = /\d{4}-\d{2}-\d{2}/.source + '(?:[Tt ]' + time + /(?:[Zz]|[+-]\d{2}:\d{2})?/.source + ')?';
+    const atom = new RegExp(
+      '(?:' + dateTime + '|' + time + '|' +
+      /0x[\da-fA-F](?:_?[\da-fA-F])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*/.source + '|' +
+      decimal + '|' + /[+-]?(?:inf|nan)|true|false/.source +
+      ')' + /(?=[ \t,#\]}]|$)/.source,
+      'y',
+    );
     const plain = /[^ \t"'#\[\]{},=]+/y;
     const containers: string[] = [];
     let multiline = '';
@@ -433,8 +440,9 @@ export function createCodeHighlighter() {
       let i = 0;
       if (!multiline && containers.length === 0) {
         expectKey = true;
-        const start = /^[ \t]*/.exec(line)![0].length;
-        const heading = line[start] === '[' ? header.exec(line.slice(start)) : null;
+        const start = skipSpaces(line, 0);
+        header.lastIndex = start;
+        const heading = line[start] === '[' ? header.exec(line) : null;
         if (heading && heading[1].length === heading[5].length) {
           pushToken(tokens, 'plain', line.slice(0, start));
           pushToken(tokens, 'punctuation', heading[1]);
@@ -442,7 +450,7 @@ export function createCodeHighlighter() {
           pushToken(tokens, 'attr', heading[3]);
           pushToken(tokens, 'plain', heading[4]);
           pushToken(tokens, 'punctuation', heading[5]);
-          i = start + heading[0].length;
+          i = header.lastIndex;
           expectKey = false;
         }
       }
@@ -451,8 +459,7 @@ export function createCodeHighlighter() {
         const ch = line[i];
         if (!multiline) {
           if (ch === ' ' || ch === '\t') {
-            let end = i + 1;
-            while (line[end] === ' ' || line[end] === '\t') end++;
+            const end = skipSpaces(line, i + 1);
             pushToken(tokens, 'plain', line.slice(i, end));
             i = end;
             continue;
@@ -474,8 +481,7 @@ export function createCodeHighlighter() {
         }
 
         if (multiline || ch === '"' || ch === "'") {
-          const triple = ch.repeat(3);
-          const delimiter = multiline || (line.startsWith(triple, i) ? triple : ch);
+          const delimiter = multiline || (line[i + 1] === ch && line[i + 2] === ch ? ch + ch + ch : ch);
           const end = scanTomlString(line, multiline ? i : i + delimiter.length, delimiter);
           multiline = end === -1 && delimiter.length === 3 ? delimiter : '';
           const next = end === -1 ? line.length : end;
