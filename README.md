@@ -356,7 +356,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - Frame, rectangle, ellipse, line, arrow, polygon, star, pen and text tools plus `AST DIFF` dock toggle
 - Collapsible `WATCH AST` live diff drawer (`D`) with `Undo` and `Copy`
 - Asset board (`Ctrl Alt A`) to browse, upload, insert and drop project media
-- `Design`, read-only `Code` (`Ctrl Alt C`, with TSX, Vue, Svelte, Astro, HTML, CSS, JSON/JSONC, YAML, and MDX highlighting), and `Tokens` inspector tabs
+- `Design`, read-only `Code` (`Ctrl Alt C`, with TSX, Vue, Svelte, Astro, HTML, CSS, JSON/JSONC, YAML, TOML, and MDX highlighting), and `Tokens` inspector tabs
 - Pasteboard: drag an element off-page to keep it in JSX source without rendering
 
 </td>

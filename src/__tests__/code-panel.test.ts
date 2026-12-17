@@ -562,6 +562,152 @@ describe('E6 code panel core helpers', () => {
   });
 });
 
+describe('TOML Code panel highlighting', () => {
+  const highlighter = createCodeHighlighter();
+
+  test('detects TOML extensions regardless of case', () => {
+    expect(detectCodeLanguage('config/Cargo.toml')).toBe('toml');
+    expect(detectCodeLanguage('config/PYPROJECT.TOML')).toBe('toml');
+    expect(detectCodeLanguage('config/Cargo.toml.bak')).toBe('text');
+  });
+
+  test('highlights table headers, dotted and quoted keys, and nested inline tables', () => {
+    const source = [
+      '  [ owner . "details]" ] # header',
+      "[[array.of.'tables']]# array header",
+      '"a\\"=#" . \'b.c\' . 123 = { true = [false, { "nested#key".leaf = "value=1" }] }',
+      'empty = { "" = \'\' }',
+      'items = [',
+      '  [1, 2], # nested array',
+      '  {inner = {leaf = true}, sibling = 3},',
+      ']',
+      '[next]',
+    ];
+    const rows = highlighter.tokenizeLines(source.join('\n'), 'toml');
+    expect(rows.map(row => row.map(token => token.text).join(''))).toEqual(source);
+    expect(rows[0]).toEqual([
+      { type: 'plain', text: '  ' },
+      { type: 'punctuation', text: '[' },
+      { type: 'plain', text: ' ' },
+      { type: 'attr', text: 'owner . "details]"' },
+      { type: 'plain', text: ' ' },
+      { type: 'punctuation', text: ']' },
+      { type: 'plain', text: ' ' },
+      { type: 'comment', text: '# header' },
+    ]);
+    expect(rows[1]).toEqual([
+      { type: 'punctuation', text: '[[' },
+      { type: 'attr', text: "array.of.'tables'" },
+      { type: 'punctuation', text: ']]' },
+      { type: 'comment', text: '# array header' },
+    ]);
+    expect(rows[2].filter(token => token.type === 'attr').map(token => token.text)).toEqual([
+      '"a\\"=#" . \'b.c\' . 123', 'true', '"nested#key".leaf',
+    ]);
+    expect(rows[2]).toContainEqual({ type: 'keyword', text: 'false' });
+    expect(rows[2]).toContainEqual({ type: 'string', text: '"value=1"' });
+    expect(rows[3]).toContainEqual({ type: 'attr', text: '""' });
+    expect(rows[3]).toContainEqual({ type: 'string', text: "''" });
+    expect(rows[5].filter(token => token.type === 'attr')).toEqual([]);
+    expect(rows[5].filter(token => token.type === 'number').map(token => token.text)).toEqual(['1', '2']);
+    expect(rows[6].filter(token => token.type === 'attr').map(token => token.text)).toEqual(['inner', 'leaf', 'sibling']);
+    expect(rows[8]).toContainEqual({ type: 'attr', text: 'next' });
+  });
+
+  test.each(['\n', '\r\n'])('preserves every line with %j endings across multiline strings', newline => {
+    const source = [
+      '# comment "without a closing quote',
+      'basic = "escaped \\"# and \\\\"# trailing',
+      "literal = 'C:\\new\\path\\'# trailing",
+      'multi = ["""first\\',
+      '   # still a string',
+      '',
+      '   \\""" escaped delimiter, end"""", true]',
+      "literal_multi = '''",
+      '  [header.lookalike] # inside',
+      "  literal \\'''''# outside",
+      'one_line = """a # hash""" # outside',
+      'broken = "unterminated',
+      'recovered = false',
+      '',
+    ];
+    const rows = highlighter.tokenizeLines(source.join(newline), 'toml');
+    expect(rows.map(row => row.map(token => token.text).join(''))).toEqual(source);
+    expect(rows[0]).toEqual([{ type: 'comment', text: source[0] }]);
+    expect(rows[1]).toContainEqual({ type: 'string', text: '"escaped \\"# and \\\\"' });
+    expect(rows[2]).toContainEqual({ type: 'string', text: "'C:\\new\\path\\'" });
+    for (const i of [1, 2]) expect(rows[i]).toContainEqual({ type: 'comment', text: '# trailing' });
+    expect(rows[4]).toEqual([{ type: 'string', text: source[4] }]);
+    expect(rows[5]).toEqual([]);
+    expect(rows[6]).toContainEqual({ type: 'string', text: '   \\""" escaped delimiter, end""""' });
+    expect(rows[6]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(rows[8]).toEqual([{ type: 'string', text: source[8] }]);
+    expect(rows[9]).toContainEqual({ type: 'string', text: "  literal \\'''''" });
+    for (const i of [9, 10]) expect(rows[i]).toContainEqual({ type: 'comment', text: '# outside' });
+    expect(rows[10]).toContainEqual({ type: 'string', text: '"""a # hash"""' });
+    expect(rows[12]).toContainEqual({ type: 'keyword', text: 'false' });
+  });
+
+  test('recognizes whole numeric, boolean, and temporal values', () => {
+    const numbers = ['0', '+1_000', '-42', '0xDEAD_BEEF', '0o7_55', '0b1101_0010', '+0.0', '3.141_592', '-2E-0_5', '1e6', 'inf', '+inf', '-inf', 'nan', '+nan', '-nan'];
+    const times = ['1979-05-27', '07:32:00.123', '1979-05-27T07:32:00Z', '1979-05-27 07:32:00.999-07:00', '1979-05-27t07:32:00z', '1979-05-27T07:32:00', '1979-05-27T07:32:00+02:30'];
+    const source = [
+      'numbers = [' + numbers.join(', ') + ']',
+      'times = [' + times.join(', ') + ']',
+      'booleans = [true, false, trueish, False, null]',
+      'invalid = [01, 1__0, 0xG1, 1.2.3, nanosecond, 42oops]',
+      'flag=true# adjacent comment',
+    ];
+    const rows = highlighter.tokenizeLines(source.join('\n'), 'toml');
+    expect(rows.map(row => row.map(token => token.text).join(''))).toEqual(source);
+    expect(rows[0].filter(token => token.type === 'number').map(token => token.text)).toEqual(numbers);
+    expect(rows[1].filter(token => token.type === 'number').map(token => token.text)).toEqual(times);
+    expect(rows[2].filter(token => token.type === 'keyword').map(token => token.text)).toEqual(['true', 'false']);
+    expect(rows[3].some(token => token.type === 'number' || token.type === 'keyword')).toBe(false);
+    expect(rows[4]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(rows[4]).toContainEqual({ type: 'comment', text: '# adjacent comment' });
+  });
+
+  test('recovers after malformed headers or mismatched brackets and highlights Unicode keys and compact inline tables', () => {
+    const source = [
+      '[[jobs.run]',
+      'name = "a"',
+      '[ "unclosed ]',
+      '"café" = 1',
+      'a = [{ x = [1, 2 }]',
+      '[recovered]',
+      't={a=1,b=true}',
+      'five = """end""""" # trailing',
+    ];
+    const rows = highlighter.tokenizeLines(source.join('\n'), 'toml');
+    expect(rows.map(row => row.map(token => token.text).join(''))).toEqual(source);
+    expect(rows[1]).toContainEqual({ type: 'attr', text: 'name' });
+    expect(rows[1]).toContainEqual({ type: 'string', text: '"a"' });
+    expect(rows[3]).toContainEqual({ type: 'attr', text: '"café"' });
+    expect(rows[3]).toContainEqual({ type: 'number', text: '1' });
+    expect(rows[5]).toContainEqual({ type: 'attr', text: 'recovered' });
+    expect(rows[6].filter(token => token.type === 'attr').map(token => token.text)).toEqual(['t', 'a', 'b']);
+    expect(rows[6]).toContainEqual({ type: 'number', text: '1' });
+    expect(rows[6]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(rows[7]).toContainEqual({ type: 'string', text: '"""end"""""' });
+    expect(rows[7]).toContainEqual({ type: 'comment', text: '# trailing' });
+  });
+
+  test('runs the embedded editor highlighter in an isolated VM', () => {
+    const editor = getEditorHTML();
+    const initializer = /const codeHighlighter = ([\s\S]*?);\s*let elementSourceSeq/.exec(editor)?.[1];
+    expect(initializer).toBeDefined();
+    const embedded: ReturnType<typeof createCodeHighlighter> = vm.runInNewContext(initializer!);
+    const source = ['[[jobs.run]]', 'steps = [{ command = "echo # ok", enabled = true }] # comment'];
+    const rows = embedded.tokenizeLines(source.join('\r\n'), 'toml');
+    expect(rows.map(row => row.map(token => token.text).join(''))).toEqual(source);
+    expect(rows[0]).toContainEqual({ type: 'attr', text: 'jobs.run' });
+    expect(rows[1]).toContainEqual({ type: 'string', text: '"echo # ok"' });
+    expect(rows[1]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(rows[1]).toContainEqual({ type: 'comment', text: '# comment' });
+  });
+});
+
 describe('E6 server get-element-source full file and exact spans', () => {
   test('returns exact spans, language, and full file for TSX, Vue, Svelte, Astro, and HTML; caps huge files and refuses traversal', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-e6-srv-'));
