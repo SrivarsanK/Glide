@@ -62,6 +62,12 @@ export function createCodeHighlighter() {
   ]);
   const BACKTICK = String.fromCharCode(96);
   const JSON_VALUE = /true\b|false\b|null\b|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?/y;
+  const YAML_BLOCK_KEY = /([^\s:#\[\]{},"'](?:[^:#\[\]{}]*?[^\s:#\[\]{}])?)(?=[ \t]*:(?:\s|$))/y;
+  const YAML_FLOW_KEY = /([^\s:#\[\]{},"',](?:[^:#\[\]{},]*?[^\s:#\[\]{},])?)(?=[ \t]*:(?:\s|$))/y;
+  const YAML_KEYWORD = /(true|false|null|~)(?=$|[\s,\]\}])/y;
+  const YAML_NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?=$|[\s,\]\}])/y;
+  const YAML_AFTER_KEY_COLON = /[ \t]*:(?=\s|$)/y;
+  const YAML_AFTER_QUOTED_FLOW_KEY = /[ \t]*:/y;
 
   function pushToken(list: CodeToken[], type: CodeTokenType, text: string) {
     if (!text) return;
@@ -125,6 +131,10 @@ export function createCodeHighlighter() {
     let mdxSpanEnd = -1;
     let mdxJsContinuation = false;
     let mdxJsDepth = 0;
+    const yamlContainers: string[] = [];
+    let yamlFlowExpectKey = false;
+    let yamlQuote: string | null = null;
+    let yamlAllowAdjacentColon = false;
 
     for (let li = 0; li < rawLines.length; li++) {
       const line = rawLines[li];
@@ -132,14 +142,43 @@ export function createCodeHighlighter() {
       let i = 0;
       const n = line.length;
       if (isYaml) {
-        const docMarker = /^(---|\.\.\.)(?=\s|$)/.exec(line);
-        if (docMarker) {
-          pushToken(tokens, 'punctuation', docMarker[1]);
-          i = docMarker[1].length;
+        if (yamlQuote !== null) {
+          let j = 0;
+          let closed = false;
+          while (j < n) {
+            if (yamlQuote === '"' && line[j] === '\\' && j + 1 < n) {
+              j += 2;
+              continue;
+            }
+            if (yamlQuote === "'" && line[j] === "'" && j + 1 < n && line[j + 1] === "'") {
+              j += 2;
+              continue;
+            }
+            if (line[j] === yamlQuote) {
+              j++;
+              closed = true;
+              break;
+            }
+            j++;
+          }
+          pushToken(tokens, 'string', line.slice(0, j));
+          i = j;
+          if (closed) {
+            yamlQuote = null;
+          } else {
+            result.push(tokens);
+            continue;
+          }
         }
-        let sawColonOnLine = false;
-        const hasColonOnLine = line.indexOf(':') !== -1;
-        let canStartKey = true;
+        if (i === 0 && yamlContainers.length === 0) {
+          const docMarker = /^(---|\.\.\.)(?=\s|$)/.exec(line);
+          if (docMarker) {
+            pushToken(tokens, 'punctuation', docMarker[1]);
+            i = docMarker[1].length;
+          }
+        }
+        const hasColonOnLine = line.indexOf(':', i) !== -1;
+        let canStartBlockKey = yamlContainers.length === 0;
         while (i < n) {
           const ch = line[i];
           if (ch === ' ' || ch === '\t') {
@@ -155,6 +194,7 @@ export function createCodeHighlighter() {
           }
           if (ch === '"' || ch === "'") {
             let j = i + 1;
+            let closed = false;
             while (j < n) {
               if (ch === '"' && line[j] === '\\' && j + 1 < n) {
                 j += 2;
@@ -166,64 +206,89 @@ export function createCodeHighlighter() {
               }
               if (line[j] === ch) {
                 j++;
+                closed = true;
                 break;
               }
               j++;
             }
-            const isKey = !sawColonOnLine && hasColonOnLine && canStartKey && /^[ \t]*:(?:\s|$)/.test(line.slice(j));
+            const inFlowMap = yamlContainers.length > 0 && yamlContainers[yamlContainers.length - 1] === '{';
+            const canKey = (yamlContainers.length === 0 && canStartBlockKey) || (inFlowMap && yamlFlowExpectKey);
+            let isKey = false;
+            if (closed && hasColonOnLine && canKey) {
+              const colonRe = inFlowMap ? YAML_AFTER_QUOTED_FLOW_KEY : YAML_AFTER_KEY_COLON;
+              colonRe.lastIndex = j;
+              isKey = colonRe.test(line);
+            }
             pushToken(tokens, isKey ? 'attr' : 'string', line.slice(i, j));
-            canStartKey = false;
+            if (!closed) {
+              yamlQuote = ch;
+            }
+            canStartBlockKey = false;
+            yamlFlowExpectKey = false;
+            yamlAllowAdjacentColon = isKey && inFlowMap;
             i = j;
             continue;
           }
-          if (ch === ':' && (i + 1 === n || /\s/.test(line[i + 1]))) {
-            sawColonOnLine = true;
+          if (ch === ':' && (i + 1 === n || /\s/.test(line[i + 1]) || yamlAllowAdjacentColon)) {
             pushToken(tokens, 'punctuation', ':');
+            yamlAllowAdjacentColon = false;
             i++;
             continue;
           }
-          if (ch === '-' && (i + 1 === n || /\s/.test(line[i + 1]))) {
+          yamlAllowAdjacentColon = false;
+          if (yamlContainers.length === 0 && canStartBlockKey && ch === '-' && (i + 1 === n || /\s/.test(line[i + 1]))) {
             pushToken(tokens, 'punctuation', '-');
-            canStartKey = true;
             i++;
             continue;
           }
           if ('[]{},'.includes(ch)) {
             pushToken(tokens, 'punctuation', ch);
-            canStartKey = ch === '{' || ch === ',';
+            canStartBlockKey = false;
+            if (ch === '{' || ch === '[') {
+              yamlContainers.push(ch);
+              yamlFlowExpectKey = ch === '{';
+            } else if (ch === '}' || ch === ']') {
+              if (yamlContainers.length > 0) yamlContainers.pop();
+              yamlFlowExpectKey = false;
+            } else {
+              yamlFlowExpectKey = yamlContainers.length > 0 && yamlContainers[yamlContainers.length - 1] === '{';
+            }
             i++;
             continue;
           }
-          if (!sawColonOnLine && hasColonOnLine && canStartKey) {
-            const keyRe = /([^\s:#\[\]{},"'](?:[^:#\[\]{}]*?[^\s:#\[\]{}])?)(?=[ \t]*:(?:\s|$))/y;
+          const inFlowMap = yamlContainers.length > 0 && yamlContainers[yamlContainers.length - 1] === '{';
+          if (hasColonOnLine && ((yamlContainers.length === 0 && canStartBlockKey) || (inFlowMap && yamlFlowExpectKey))) {
+            const keyRe = inFlowMap ? YAML_FLOW_KEY : YAML_BLOCK_KEY;
             keyRe.lastIndex = i;
             const keyMatch = keyRe.exec(line);
             if (keyMatch) {
               pushToken(tokens, 'attr', keyMatch[1]);
-              canStartKey = false;
+              canStartBlockKey = false;
+              yamlFlowExpectKey = false;
               i += keyMatch[1].length;
               continue;
             }
           }
-          const kwRe = /(true|false|null|~)(?=$|[\s,\]\}])/y;
-          kwRe.lastIndex = i;
-          const kwMatch = kwRe.exec(line);
+          YAML_KEYWORD.lastIndex = i;
+          const kwMatch = YAML_KEYWORD.exec(line);
           if (kwMatch) {
             pushToken(tokens, 'keyword', kwMatch[1]);
-            canStartKey = false;
+            canStartBlockKey = false;
+            yamlFlowExpectKey = false;
             i += kwMatch[1].length;
             continue;
           }
-          const numRe = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?=$|[\s,\]\}])/y;
-          numRe.lastIndex = i;
-          const numMatch = numRe.exec(line);
+          YAML_NUMBER.lastIndex = i;
+          const numMatch = YAML_NUMBER.exec(line);
           if (numMatch) {
             pushToken(tokens, 'number', numMatch[0]);
-            canStartKey = false;
+            canStartBlockKey = false;
+            yamlFlowExpectKey = false;
             i += numMatch[0].length;
             continue;
           }
-          canStartKey = false;
+          canStartBlockKey = false;
+          yamlFlowExpectKey = false;
           let j = i + 1;
           while (j < n && !' \t[]{},'.includes(line[j]) && !(line[j] === ':' && (j + 1 === n || /\s/.test(line[j + 1])))) {
             j++;
