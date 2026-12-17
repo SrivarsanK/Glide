@@ -3,13 +3,17 @@ import type { MutationOperation } from './mutation-service.js';
 
 export function formatRelativeProjectPath(projectRoot: string, filePath: string): string {
   if (!filePath) return 'source';
-  const rel = path.relative(projectRoot, filePath).replace(/\\/g, '/');
-  return !rel || rel.startsWith('..') ? path.basename(filePath) || 'source' : rel;
+  const resolved = path.resolve(projectRoot, filePath);
+  const rel = path.relative(projectRoot, resolved);
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    return path.basename(filePath) || 'source';
+  }
+  return rel.replace(/\\/g, '/');
 }
 
 function describeChange(change: MutationOperation['change'] | undefined): string {
   if (!change || typeof change !== 'object') return '';
-  if ('kind' in change) return `${change.kind} ${change.name}`;
+  if (change.type === 'theme' && 'kind' in change) return `${change.kind} ${change.name}`;
   if ((change.type === 'class' || change.type === 'prop' || change.type === 'attribute') && change.property) {
     if (change.property === 'className' && typeof change.value === 'string' && change.value.trim()) {
       return change.value.trim();

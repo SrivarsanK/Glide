@@ -20,7 +20,7 @@ import {
   stripAnsi,
 } from '../../packages/core/src/index.js';
 import { maintainRegistryFile } from '../../packages/server/src/index.js';
-import { summarizeMutationForLog } from '../../packages/server/src/mutation-log.js';
+import { formatRelativeProjectPath, summarizeMutationForLog } from '../../packages/server/src/mutation-log.js';
 import { GlideServer } from '../../packages/server/src/ws-server.js';
 
 const cleanups: Array<() => void> = [];
@@ -375,5 +375,22 @@ describe('terminal UI formatting, safety, and debug gating', () => {
     expect(multiFile.target).toBe('src/Hero.tsx:12 (+2 files)');
     expect(multiFile.detail.length).toBeLessThanOrEqual(48);
     expect(multiFile.detail.endsWith('...')).toBe(true);
+  });
+
+  test('formatRelativeProjectPath resolves relative paths against projectRoot, keeps ..dir names, and strips escapes', () => {
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-rel-path-'));
+    cleanups.push(() => fs.rmSync(projectRoot, { recursive: true, force: true }));
+
+    // Project-relative paths resolve against projectRoot even when projectRoot !== process.cwd().
+    expect(formatRelativeProjectPath(projectRoot, 'src/components/Card.tsx')).toBe('src/components/Card.tsx');
+    expect(formatRelativeProjectPath(projectRoot, '..assets/Card.tsx')).toBe('..assets/Card.tsx');
+    expect(formatRelativeProjectPath(projectRoot, path.join(projectRoot, 'src', 'Hero.tsx'))).toBe('src/Hero.tsx');
+
+    // Escaping outside projectRoot falls back to basename instead of leaking parent or cross-drive paths.
+    expect(formatRelativeProjectPath(projectRoot, '../outside/Secret.tsx')).toBe('Secret.tsx');
+    if (process.platform === 'win32') {
+      const otherDrive = projectRoot.toUpperCase().startsWith('Z:') ? 'Y:\\elsewhere\\Card.tsx' : 'Z:\\elsewhere\\Card.tsx';
+      expect(formatRelativeProjectPath(projectRoot, otherDrive)).toBe('Card.tsx');
+    }
   });
 });
