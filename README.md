@@ -370,7 +370,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - Insert, delete, move, group and reparent in JSX
 - System clipboard copy/paste for JSX, images, SVG, sanitized HTML and plain text (JSX only)
 - CSS keyframe animations in Tailwind v4 (`@theme`), Tailwind v3 (`tailwind.config`) and plain CSS with `prefers-reduced-motion`
-- Theme tokens &amp; fonts editor for Tailwind v3/v4 (including `oklch`, `oklab`, `hwb`, and `color(srgb)`) and CSS variables in the `Tokens` tab
+- Theme tokens &amp; fonts editor for Tailwind v3/v4 (including `oklch`, `oklab`, `lab`, `lch`, `hwb`, and `color()`) and CSS variables in the `Tokens` tab
 - Jump from component usage to its definition
 
 </td>
