@@ -319,7 +319,7 @@ describe('Color parsing', () => {
     'hwb(120 foo% 0%)', 'hwb(120\u00a00% 0%)', 'hwb(120 0% 0% /\u00a050%)',
     'color(srgb\u00a00 1 0)', 'color(srgb 0 1 0 / 50%\u00a0)',
     'color(srgb 0, 1, 0)', 'color(srgb 0 1)', 'color(srgb 0 1 0 extra)',
-    'color(srgb 0 1 0 / nope)', 'color(srgb 0 1e999 0)', 'color(display-p3 0 1 0)', 'color(xyz 0 1 0)',
+    'color(srgb 0 1 0 / nope)', 'color(srgb 0 1e999 0)', 'color(xyz 0 1 0)',
   ])('rejects malformed or unsupported CSS color: %s', value => {
     expect(parseColor(value)).toBeNull();
   });
@@ -438,6 +438,33 @@ describe('Color parsing', () => {
   test('default theme names classify but never match a value', () => {
     expect(colorToken('#ef4444', defaultTailwindTheme())).toBeNull();
     expect(colorToken('#ffffff', defaultTailwindTheme())).toBe('white');
+  });
+
+  test('parses color(srgb-linear ...) and color(display-p3 ...) and matches theme tokens', () => {
+    expect(parseColor('color(srgb-linear 1 0.5 0 / 50%)')).toEqual({ r: 255, g: 188, b: 0, a: 0.5 });
+    expect(parseColor('color(srgb-linear 100% none 0% / none)')).toEqual({ r: 255, g: 0, b: 0, a: 0 });
+    expect(parseColor('color(display-p3 1 0 0)')).toEqual({ r: 255, g: 0, b: 0, a: 1 });
+    expect(parseColor('color(display-p3 0.9175 0.2003 0.1386 / 150%)')).toEqual({ r: 255, g: 0, b: 0, a: 1 });
+    expect(parseColor('color(display-p3 50% 50% 50% / 0.25)')).toEqual({ r: 128, g: 128, b: 128, a: 0.25 });
+
+    for (const bad of [
+      'color(a98-rgb 1 0 0)',
+      'color(display-p3 1, 0, 0)',
+      'color(display-p3 1 0)',
+      'color(srgb-linear 1 0 0 / 0.5 / 0.2)',
+      'color(display-p3 1 0 foo)',
+      'color(display-p3 1e200 1e200 0)',
+    ]) {
+      expect(parseColor(bad)).toBeNull();
+    }
+
+    const theme = defaultTailwindTheme();
+    theme.colors.set('p3-red', 'color(display-p3 0.9175 0.2003 0.1386)');
+    theme.colors.set('lin-green', 'color(srgb-linear 0 1 0)');
+    theme.projectColors.add('p3-red');
+    theme.projectColors.add('lin-green');
+    expect(colorToken('#ff0000', theme)).toBe('p3-red');
+    expect(colorToken('#00ff00', theme)).toBe('lin-green');
   });
 });
 
