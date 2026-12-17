@@ -28,6 +28,7 @@ If the transaction fails (for example `STALE_DIGEST`), no file is changed.
 
 - During the gesture, the page shows a live preview. No file is written.
 - **Canvas drag (`fromPage = true`):** Because drags originate from the app iframe, releasing a drag **always stages** the `layout` edit (even in Instant mode) so the user explicitly confirms via **Apply Changes**. Dragging an element off the viewport stages a JSX-only `detach` pasteboard edit instead.
+- **Outside-frame objects:** once an element is on the pasteboard, moving, resizing, renaming, restoring, or deleting it writes immediately in both modes, whether from the canvas, its Layers row, or the Inspector. Staged previews only reach the page, and these objects are drawn from source, so there is nothing to preview or discard.
 - **Handle resize:** In **Staged** mode, releasing a resize buffers a `layout` edit; in **Instant** mode, it writes on release.
 - A `layout` edit writes:
   - `left` / `top` / `width` / `height` in pixels.

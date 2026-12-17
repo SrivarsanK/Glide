@@ -2953,6 +2953,7 @@ ${getEditorBodyMarkup(config)}
             const frame = primaryPreview();
             return x >= 0 && y >= 0 && x < frame.clientWidth && y < frame.clientHeight;
           }
+          // Outside-frame edits write immediately in both modes: staged previews only reach the page, and these objects are drawn from source.
           function mutateWorkspace(source, change) {
             const parsed = parseSource(source);
             if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
