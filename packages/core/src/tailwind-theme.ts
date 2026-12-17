@@ -487,6 +487,7 @@ function tryParseStaticV3Config(source: string): Record<string, any> | null {
 interface ExtractedV3ConfigData {
   colors: any;
   fontFamily: any;
+  fontWeightTokens: string[];
   fontSize: any;
   spacing: any;
   screens: any;
@@ -549,6 +550,7 @@ function loadDynamicV3InSubprocess(pkgDir: string, configPath: string, projectRo
     "process.stdout.write(JSON.stringify({",
     "  colors: sanitizeColors(resolved.colors) || {},",
     "  fontFamily: sanitizeFonts(resolved.fontFamily) || {},",
+    "  fontWeightTokens: Object.keys(resolved.fontWeight || {}),",
     "  fontSize, spacing, screens,",
     "  ownColors: sanitizeColors(config && config.theme && config.theme.colors) || {},",
     "  ownExtendColors: sanitizeColors(config && config.theme && config.theme.extend && config.theme.extend.colors) || {},",
@@ -586,6 +588,7 @@ function populateV3Theme(data: ExtractedV3ConfigData, cssFiles: string[]): Tailw
     fontSizes: new Map(),
     fontFamilies: new Map(),
     projectFonts: new Set(),
+    fontWeightTokens: new Set(data.fontWeightTokens),
     spacing: new Map(),
     breakpoints: new Map(),
   };
@@ -630,6 +633,7 @@ function loadV3(
       theme: populateV3Theme({
         colors: resolved.colors,
         fontFamily: resolved.fontFamily,
+        fontWeightTokens: Object.keys(resolved.fontWeight || {}),
         fontSize: resolved.fontSize,
         spacing: resolved.spacing,
         screens: resolved.screens,

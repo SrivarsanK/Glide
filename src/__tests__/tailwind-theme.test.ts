@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { transformJSXBatch, updateClassString } from '../../packages/ast-writer/src/writer.js';
 import { loadTailwindTheme, themePanel } from '../../packages/core/src/tailwind-theme.js';
-import { colorToken, defaultTailwindTheme, parseColor, type TailwindTheme } from '../../packages/core/src/tailwind-tokens.js';
+import { colorToken, defaultTailwindTheme, fontFamilyToken, isFontFamilyValue, parseColor, type TailwindTheme } from '../../packages/core/src/tailwind-tokens.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 
@@ -20,6 +20,27 @@ function project(files: Record<string, string>): string {
   }
   return root;
 }
+
+test('fontFamily tokens compare exact stacks or primary names, preferring the existing or project token', () => {
+  const theme = defaultTailwindTheme();
+  theme.fontFamilies.set('display', '"Geist Mono", monospace');
+  theme.fontFamilies.set('heading', "'Geist Mono', monospace");
+  theme.fontFamilies.set('editor', 'Geist Mono, serif');
+  theme.projectFonts.add('display');
+  expect(fontFamilyToken('  "GEIST mono"  ', theme)).toBe('display');
+  expect(fontFamilyToken('  "GEIST   mono"  ', theme)).toBeNull();
+  expect(fontFamilyToken('Geist Mono , monospace', theme, ['heading'])).toBe('heading');
+  expect(fontFamilyToken('Geist Mono, serif', theme)).toBe('editor');
+  expect(fontFamilyToken('Geist Mono, fantasy', theme)).toBeNull();
+  expect(isFontFamilyValue('display', theme)).toBe(true);
+  for (const suffix of ['sans', 'mono', '[family-name:var(--brand)]', '(family-name:--brand)', "['Inter']", '["Geist_Mono"]', '[serif]', '[ui-rounded]', '[Inter]']) {
+    expect(isFontFamilyValue(suffix, theme)).toBe(true);
+  }
+  for (const suffix of ['thin', 'extralight', 'light', 'normal', 'medium', 'semibold', 'bold', 'extrabold', 'black',
+    '[550]', '[-550]', '[-1e3]', '[--font-sans]', '[number:550]', '[weight:var(--w)]', '(weight:--w)', '[var(--font-sans)]', '(--font-sans)']) {
+    expect(isFontFamilyValue(suffix, theme)).toBe(false);
+  }
+});
 
 const V4_DEFAULTS = `@theme default {
   --color-gray-700: oklch(37.3% 0.034 259.733);
@@ -189,11 +210,13 @@ describe('Tailwind theme', () => {
         fontSize: { sm: ['0.875rem', { lineHeight: '1.25rem' }], ...config.theme.extend.fontSize },
         spacing: { 0: '0px', 4: '1rem', 18: '4.5rem' },
         fontFamily: { sans: ['ui-sans-serif', 'system-ui'], ...(config.theme.extend.fontFamily || {}) },
+        fontWeight: config.theme.extend.fontWeight,
         screens: { sm: '640px', tablet: { min: '900px' } },
       } });`,
       'tailwind.config.cjs': `module.exports = { theme: { extend: {
         colors: { brand: { DEFAULT: 'hsl(var(--brand) / <alpha-value>)', foreground: '#fff' } },
         fontSize: { body: ['1rem', { lineHeight: '1.5rem' }] },
+        fontWeight: { display: '650' },
         fontFamily: { display: ['Oswald', { fontFeatureSettings: '"liga"' }, 'sans-serif'], quote: 'Newsreader' },
       } } };`,
       'src/app.css': ':root { --brand: 262 83% 58%; }',
@@ -205,6 +228,10 @@ describe('Tailwind theme', () => {
     expect(theme.fontFamilies.get('sans')).toBe('ui-sans-serif, system-ui');
     expect(theme.fontFamilies.get('display')).toBe('Oswald, sans-serif');
     expect(theme.fontFamilies.get('quote')).toBe('Newsreader');
+    expect(() => updateClassString('font-display font-serif', 'fontFamily', 'Newsreader', undefined, undefined, theme))
+      .toThrow('sets both font-family and font-weight');
+    expect(updateClassString('font-sans font-[var(--font-sans)] font-[Open_Sans]', 'fontFamily', 'Oswald', undefined, undefined, theme))
+      .toBe('font-[var(--font-sans)] font-[Open_Sans] font-[family-name:Oswald]');
     expect([...theme.projectFonts]).toEqual(['display', 'quote']);
     expect(theme.fontSizes.get('body')).toBe('1rem');
     expect([...theme.breakpoints.keys()]).toEqual(['sm', 'tablet']);
