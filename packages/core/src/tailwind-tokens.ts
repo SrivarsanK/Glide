@@ -274,7 +274,7 @@ function parseHwbOrColor(fn: 'hwb' | 'color', body: string): RGBA | null {
 
 /** Parse the CSS color forms Tailwind themes use, including lab(), lch(), oklab(), oklch(), hwb(), and color(). */
 export function parseColor(input: string): RGBA | null {
-  const value = input.trim().toLowerCase();
+  const value = trimCssWhitespace(input).toLowerCase();
   if (Object.hasOwn(NAMED_COLORS, value)) return parseColor(NAMED_COLORS[value]);
   const hex = value.match(/^#([0-9a-f]{3,8})$/);
   if (hex) {
