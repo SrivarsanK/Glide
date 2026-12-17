@@ -298,6 +298,21 @@ describe('E6 code panel core helpers', () => {
     expect(extra[1].some(t => t.type === 'attr' && t.text === "'it''s'")).toBe(true);
     expect(extra[1].some(t => t.type === 'number')).toBe(false);
     expect(extra[2].some(t => t.type === 'keyword')).toBe(false);
+
+    const flow = highlighter.tokenizeLines('root: {first: 1, second: 2}\n{"first":1}', 'yaml');
+    expect(flow[0].filter(t => t.type === 'attr').map(t => t.text)).toEqual(['root', 'first', 'second']);
+    expect(flow[1].some(t => t.type === 'attr' && t.text === '"first"')).toBe(true);
+    expect(flow[1].some(t => t.type === 'number' && t.text === '1')).toBe(true);
+
+    const multiline = highlighter.tokenizeLines('msg: "line1\n# not a comment" # trailing', 'yaml');
+    expect(multiline[1].some(t => t.type === 'string' && t.text === '# not a comment"')).toBe(true);
+    expect(multiline[1].some(t => t.type === 'comment' && t.text === '# trailing')).toBe(true);
+
+    const longFlow = '[' + 'a, '.repeat(16000) + 'a:b]';
+    const t0 = performance.now();
+    const longTokens = highlighter.tokenizeLines(longFlow, 'yaml');
+    expect(performance.now() - t0).toBeLessThan(200);
+    expect(longTokens[0].map(t => t.text).join('')).toBe(longFlow);
   });
 });
 
