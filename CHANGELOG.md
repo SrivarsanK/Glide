@@ -14,6 +14,8 @@
   &nbsp;·&nbsp;
   <a href="docs/README.md"><b>Docs</b></a>
   &nbsp;·&nbsp;
+  <a href="#312--2026-12-17"><b>v3.1.2</b></a>
+  &nbsp;·&nbsp;
   <a href="#311--2026-12-10"><b>v3.1.1</b></a>
   &nbsp;·&nbsp;
   <a href="#310--2026-12-07"><b>v3.1.0</b></a>
@@ -32,6 +34,17 @@
 All notable changes to **Glide** (`@srivarsank/glide`) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [3.1.2] — 2026-12-17
+
+### Added
+- **Official MCP Registry manifest & automated OIDC publish**: Added root `server.json`, `package.json` `mcpName` (`io.github.SrivarsanK/glide`), manifest validation tests, and a Cosign-verified `publish-mcp-registry` GitHub Actions OIDC job in `.github/workflows/publish.yml`.
+- **Vite-native terminal UI & CLI options**: Integrated the Vite-native Glide terminal UI (`#190`), added `-p`/`--port` in `resolveCliPorts()` (`#157`), `.cjs`/`.mts`/`.cts` config loading (`#107`), `packageManager` detection (`#104`), and skill verifier/query CLI options (`#109`, `#134`, `#182`).
+- **Tailwind CSS, Color 4, Code panel & framework discovery**: Added Tailwind `flexWrap`, `overflow`, `zIndex` (`#185`), `fontFamily` (`#167`), `columnGap`/`marginInline`/`marginBlock` (`#105`), and `fontWeight`/`lineHeight`/`letterSpacing` (`#132`) rules; added CSS Color 4 `oklab()` and angle units (`#135`), HWB/sRGB (`#162`), and `color(display-p3)`/`color(srgb-linear)` (`#184`) parsing; added SvelteKit detection (`#155`), named SvelteKit/Astro HTML routes (`#164`), Nuxt route discovery (`#108`), Code panel JSON/MDX (`#163`) and YAML (`#193`) highlighting, and ICO/AVIF dimension parsing (`#106`).
+- **Framework starter & MCP guides**: Added starter and workflow guides for Next.js + Tailwind v4, Vue 3, Svelte 5/SvelteKit, Astro, Tailwind v3, HTML, MCP agents, and community showcases.
+
+### Fixed
+- **Security, overlay & CLI fixes**: Hardened standalone origin isolation and blocked preview undo/redo (`#127`), fixed overlay layer flags and compact dock behavior (`#187`), preserved line-height units (`#136`), and validated `--agent` values in `install-skills` (`#180`).
 
 ## [3.1.1] — 2026-12-10
 
