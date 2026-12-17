@@ -1,0 +1,51 @@
+name: CodeRabbit Queue
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      live:
+        description: 'Post comments and labels (otherwise dry run)'
+        type: boolean
+        default: false
+      pr:
+        description: 'Only consider this PR number (optional)'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  queue:
+    name: Re-request rate-limited CodeRabbit reviews
+    if: github.repository == 'SrivarsanK/Glide'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Process CodeRabbit review queue
+        run: node scripts/coderabbit-queue.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.CODERABBIT_QUEUE_TOKEN || secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          LIVE: ${{ (github.event_name == 'workflow_dispatch' && inputs.live) || (github.event_name == 'schedule' && vars.CODERABBIT_QUEUE_LIVE == 'true') }}
+          ONLY_PR: ${{ inputs.pr }}
