@@ -258,7 +258,9 @@ export function createWorkspaceCanvas(options: {
             const nextDisplay = nextText || object.tagName;
             nameSpan.textContent = nextDisplay;
             nameSpan.title = nextDisplay;
-            if (nextText !== initialVal) options.mutate(object.source, { type: 'text', value: nextText });
+            // A source update during the rename may have moved this object: write to where it is now, or drop the rename if it is gone.
+            const current = allObjects().find(item => item.file === object.file && item.id === object.id);
+            if (current && nextText !== initialVal) options.mutate(current.source, { type: 'text', value: nextText });
           } else {
             nameSpan.textContent = displayName;
             nameSpan.title = displayName;
@@ -271,6 +273,8 @@ export function createWorkspaceCanvas(options: {
         inp.addEventListener('mousedown', stopProp);
         inp.addEventListener('pointerdown', stopProp);
         inp.addEventListener('keydown', ev => {
+          // Enter and Escape during IME composition confirm or cancel the candidate, not the rename.
+          if (ev.isComposing) return;
           if (ev.key === 'Enter') {
             ev.preventDefault();
             ev.stopPropagation();

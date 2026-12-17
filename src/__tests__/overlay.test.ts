@@ -280,14 +280,28 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
     const editInput = collectTags(row, 'input')[0];
     editInput.value = 'Renamed card';
     // A source update during the rename waits, so the input and its typed text survive; it renders once the rename ends.
+    // The update moved the object to 12:5, so the rename writes there, not to whatever now sits at 10:5.
     canvas.update('App.tsx', [
-      { id: 'ws-1', source: 'App.tsx:10:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Floating card', styles: {} },
+      { id: 'ws-1', source: 'App.tsx:12:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Floating card', styles: {} },
     ]);
     expect(layers.children[1]).toBe(row);
     expect(collectTags(row, 'input')[0]).toBe(editInput);
+    // Enter that confirms an IME candidate does not end the rename.
+    editInput.dispatch('keydown', { key: 'Enter', isComposing: true });
+    expect(collectTags(row, 'input')[0]).toBe(editInput);
     editInput.dispatch('keydown', { key: 'Enter' });
-    expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'text', value: 'Renamed card' } });
+    expect(mutated).toContainEqual({ source: 'App.tsx:12:5', change: { type: 'text', value: 'Renamed card' } });
+    expect(mutated.some(m => m.change.type === 'text' && m.source === 'App.tsx:10:5')).toBe(false);
     expect(layers.children[1]).not.toBe(row);
+
+    // An object removed during the rename drops it.
+    const movedRow = layers.children[1];
+    movedRow.dispatch('dblclick', { target: movedRow });
+    const goneInput = collectTags(movedRow, 'input')[0];
+    goneInput.value = 'Gone card';
+    canvas.update('App.tsx', []);
+    goneInput.dispatch('keydown', { key: 'Enter' });
+    expect(mutated.some(m => m.change.value === 'Gone card')).toBe(false);
 
     // Restore and Delete button payloads.
     buttons[0].dispatch('click');
