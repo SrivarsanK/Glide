@@ -129,6 +129,8 @@ Keep collaboration respectful. For a substantial change in behavior, open an iss
 
 Write atomic commits as `type(scope): imperative summary`, for example `fix(ast-writer): preserve comments during class edits`. Keep formatting changes apart from behavior changes. Do not commit generated `dist/`, `node_modules/`, local agent output, credentials or unrelated files.
 
+If CodeRabbit rate-limits your pull request, a scheduled workflow automatically re-requests `@coderabbitai review` once your review allowance refills. Posting `@coderabbitai review` early only re-triggers the rate limit and counts toward the retry cap for that commit.
+
 > [!IMPORTANT]
 > Report security problems privately as [SECURITY.md](SECURITY.md) describes — never in a public issue.
 
