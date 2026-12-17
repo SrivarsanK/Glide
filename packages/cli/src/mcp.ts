@@ -9,7 +9,7 @@ import * as net from 'node:net';
 import os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
-import { formatCliStatus, offlineMcpReply, sanitizeTerminalText } from '@srivarsank/core';
+import { formatCliStatus, offlineMcpReply, parseJsonc, sanitizeTerminalText } from '@srivarsank/core';
 import packageInfo from '../../../package.json' with { type: 'json' };
 
 const TLS_ERROR_CODES = new Set([
@@ -222,13 +222,13 @@ export async function forwardMcp(
 }
 
 /** Project-level MCP configs: each agent reads its own file and key. */
-const CONFIGS: Record<string, { file: string; key: string; entry: (command: string, args: string[]) => object }> = {
+const CONFIGS: Record<string, { file: string; key: string; jsonc?: boolean; entry: (command: string, args: string[]) => object }> = {
   claude: { file: '.mcp.json', key: 'mcpServers', entry: (command, args) => ({ command, args }) },
   cursor: { file: '.cursor/mcp.json', key: 'mcpServers', entry: (command, args) => ({ command, args }) },
-  vscode: { file: '.vscode/mcp.json', key: 'servers', entry: (command, args) => ({ type: 'stdio', command, args }) },
+  vscode: { file: '.vscode/mcp.json', key: 'servers', jsonc: true, entry: (command, args) => ({ type: 'stdio', command, args }) },
 };
 
-function inspectAgentConfig(project: string, relative: string, key: string): McpConfigStatus {
+function inspectAgentConfig(project: string, relative: string, key: string, jsonc = false): McpConfigStatus {
   let raw: string;
   try {
     raw = fs.readFileSync(path.join(project, relative), 'utf8');
@@ -237,7 +237,7 @@ function inspectAgentConfig(project: string, relative: string, key: string): Mcp
   }
   let config: unknown;
   try {
-    config = JSON.parse(raw);
+    config = jsonc ? parseJsonc(raw) : JSON.parse(raw);
   } catch {
     return 'invalid-json';
   }
@@ -285,10 +285,10 @@ async function probeMcpServer(project: string, fetchImpl: typeof fetch): Promise
  * probe but never included in the result. Nothing is written.
  */
 export async function inspectMcpStatus(project: string, fetchImpl: typeof fetch = fetch): Promise<McpStatus> {
-  const configs = Object.entries(CONFIGS).map(([agent, { file, key }]) => ({
+  const configs = Object.entries(CONFIGS).map(([agent, { file, key, jsonc }]) => ({
     agent,
     file,
-    status: inspectAgentConfig(project, file, key),
+    status: inspectAgentConfig(project, file, key, jsonc),
   }));
   const server = await probeMcpServer(project, fetchImpl);
   return { project, configs, server };
