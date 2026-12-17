@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
+import os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { DEFAULT_CONFIG, stripAnsi } from '../../packages/core/src/index.js';
@@ -157,6 +157,70 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
     ]);
     expect(status3.server).toEqual({ state: 'stopped', runFileExists: false });
     expect(fs.existsSync(path.join(project3, '.vscode'))).toBe(false);
+
+    // Top-level non-object JSON arrays report invalid-json.
+    const project4 = tempProject();
+    fs.writeFileSync(path.join(project4, '.mcp.json'), '[]');
+    const status4 = await inspectMcpStatus(project4, mustNotProbe);
+    expect(status4.configs[0]).toEqual({ agent: 'claude', file: '.mcp.json', status: 'invalid-json' });
+  });
+
+  test('inspectMcpStatus parses JSONC in .vscode/mcp.json while rejecting malformed JSONC and keeping strict JSON elsewhere', async () => {
+    const project = tempProject();
+    const commentedConfig = [
+      '\uFEFF// VS Code workspace MCP servers',
+      '{',
+      '  /* Block comment above servers */',
+      '  "servers": {',
+      '    "glide": {',
+      '      "type": "stdio",',
+      '      "command": "npx",',
+      '      "args": ["-y", "@srivarsank/glide", "mcp",], // trailing array comma',
+      '      "note": "http://example.com // keep /* keep */ \\"quote\\" \\\\ ,}",',
+      '    },',
+      '  },',
+      '} // trailing line comment',
+    ].join('\n');
+    fs.writeFileSync(path.join(project, '.mcp.json'), commentedConfig);
+    fs.mkdirSync(path.join(project, '.cursor'), { recursive: true });
+    fs.writeFileSync(path.join(project, '.cursor', 'mcp.json'), commentedConfig);
+    fs.mkdirSync(path.join(project, '.vscode'), { recursive: true });
+    const vscodeFile = path.join(project, '.vscode', 'mcp.json');
+    fs.writeFileSync(vscodeFile, commentedConfig);
+
+    const mustNotProbe: typeof fetch = async () => {
+      throw new Error('must not probe without a run file');
+    };
+    const status = await inspectMcpStatus(project, mustNotProbe);
+    expect(status.configs).toEqual([
+      { agent: 'claude', file: '.mcp.json', status: 'invalid-json' },
+      { agent: 'cursor', file: '.cursor/mcp.json', status: 'invalid-json' },
+      { agent: 'vscode', file: '.vscode/mcp.json', status: 'configured' },
+    ]);
+
+    // installMcpConfig still refuses to overwrite commented .vscode/mcp.json files.
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(installMcpConfig(project, 'vscode')).toBe(false);
+      expect(fs.readFileSync(vscodeFile, 'utf8')).toBe(commentedConfig);
+    } finally {
+      errSpy.mockRestore();
+    }
+
+    const malformedJsonc = [
+      '{"servers": {"glide": {}}} /* unclosed comment',
+      '{"servers": {"glide": {}}} /*/',
+      '{"servers": 1/*split*/2}',
+      '{,}',
+      '{"servers": [,]}',
+      '{"servers": {"glide": {},,}}',
+      '{"servers": {"glide": {"args": ["a", /* comment */ ,]}}}',
+    ];
+    for (const bad of malformedJsonc) {
+      fs.writeFileSync(vscodeFile, bad);
+      const invalid = await inspectMcpStatus(project, mustNotProbe);
+      expect(invalid.configs.find(entry => entry.agent === 'vscode')?.status).toBe('invalid-json');
+    }
   });
 
   test('inspectMcpStatus validates ping JSON-RPC replies, blocks SSRF/credential URLs, handles TLS hints, and never leaks tokens', async () => {
@@ -250,6 +314,65 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
     const unreadable = await inspectMcpStatus(project, mustNotProbe);
     expect(unreadable.server).toEqual({ state: 'stale', runFileExists: true, error: 'Run file could not be read.' });
     expect(formatMcpStatus(unreadable, false)).toContain('Run file could not be read.');
+  });
+
+  test('inspectMcpStatus and forwardMcp accept concrete local interface bind addresses while blocking unassigned LAN, wildcard, and external hosts', async () => {
+    const project = tempProject();
+    const runFile = path.join(project, 'node_modules', '.cache', 'glide', 'mcp.json');
+    fs.mkdirSync(path.dirname(runFile), { recursive: true });
+
+    const ifaceSpy = vi.spyOn(os, 'networkInterfaces').mockReturnValue({
+      lo: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }],
+      eth0: [
+        { address: '192.168.1.20', netmask: '255.255.255.0', family: 'IPv4', mac: '00:11:22:33:44:55', internal: false, cidr: '192.168.1.20/24' },
+        { address: 'fd00::20', netmask: 'ffff:ffff:ffff:ffff::', family: 'IPv6', mac: '00:11:22:33:44:55', internal: false, scopeid: 0, cidr: 'fd00::20/64' },
+        { address: '0.0.0.0', netmask: '0.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '0.0.0.0/0' },
+      ],
+    });
+    try {
+      const okPing: typeof fetch = async (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as { id: number };
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} }), { status: 200 });
+      };
+      for (const localUrl of [
+        'http://192.168.1.20:7777/__glide/mcp',
+        'http://[::ffff:192.168.1.20]:7777/__glide/mcp',
+        'http://[fd00::20]:7777/__glide/mcp',
+      ]) {
+        fs.writeFileSync(runFile, JSON.stringify({ url: localUrl, token: 'lan-secret' }));
+        const status = await inspectMcpStatus(project, okPing);
+        expect(status.server.state).toBe('running');
+        expect(status.server.runFileExists).toBe(true);
+        const forwarded = await forwardMcp({ jsonrpc: '2.0', id: 9, method: 'ping' }, project, okPing);
+        expect(forwarded).toEqual({ jsonrpc: '2.0', id: 9, result: {} });
+      }
+
+      const mustNotProbe: typeof fetch = async () => {
+        throw new Error('must not probe unassigned, wildcard, or external host');
+      };
+      for (const remoteUrl of [
+        'http://192.168.1.99:7777/__glide/mcp',
+        'http://93.184.216.34:7777/__glide/mcp',
+        'http://0.0.0.0:7777/__glide/mcp',
+        'http://[::]:7777/__glide/mcp',
+        'http://[::ffff:0.0.0.0]:7777/__glide/mcp',
+      ]) {
+        fs.writeFileSync(runFile, JSON.stringify({ url: remoteUrl, token: 'lan-secret' }));
+        const status = await inspectMcpStatus(project, mustNotProbe);
+        expect(status.server).toEqual({ state: 'stale', runFileExists: true, error: 'Run file is invalid.' });
+        const offline = await forwardMcp({ jsonrpc: '2.0', id: 10, method: 'tools/list' }, project, mustNotProbe) as { result?: { tools?: unknown[] } };
+        expect(offline.result?.tools?.length).toBeGreaterThan(0);
+      }
+
+      // External domain names fast-reject without enumerating host network interfaces.
+      ifaceSpy.mockClear();
+      fs.writeFileSync(runFile, JSON.stringify({ url: 'https://attacker.example/__glide/mcp', token: 'lan-secret' }));
+      const domainStatus = await inspectMcpStatus(project, mustNotProbe);
+      expect(domainStatus.server).toEqual({ state: 'stale', runFileExists: true, error: 'Run file is invalid.' });
+      expect(ifaceSpy).not.toHaveBeenCalled();
+    } finally {
+      ifaceSpy.mockRestore();
+    }
   });
 
   test('inspectMcpStatus probes a live GlideServer over loopback HTTP and reports stale after stop', async () => {
