@@ -379,8 +379,11 @@ export function createCodeHighlighter() {
       }
 
       if (containers.length === 0 && quote === null && blockScalar === null && plainScalarIndent === null) {
-        if (blockIndent >= 0 && expect !== null) pendingBlockIndent = blockIndent;
-        else if (!isBlank && line[lineIndent] !== '#') pendingBlockIndent = null;
+        if (blockIndent >= 0 && expect !== null) {
+          pendingBlockIndent = blockIndent;
+        } else if (expect === null || (pendingBlockIndent !== null && !isBlank && line[lineIndent] !== '#' && lineIndent <= pendingBlockIndent)) {
+          pendingBlockIndent = null;
+        }
       } else {
         pendingBlockIndent = null;
       }
