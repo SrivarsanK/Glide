@@ -524,9 +524,11 @@ describe('Color parsing', () => {
       'lab(50 10 10 / )',
       'lab(50 10px 10)',
       'lab(1e400 0 0)',
+      'lab(50 1e200 0)',
       'lch(50 10 30vw)',
       'lch(50, 10, 180)',
       'lch(50 10 1e308turn)',
+      'lch(50 1e200 0)',
     ]) {
       expect(parseColor(bad)).toBeNull();
     }
