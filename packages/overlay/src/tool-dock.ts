@@ -63,8 +63,9 @@ export function createToolDock(options: {
     hydrateDockIcons(shapeBtn);
   }
 
-  function closeMenus(exceptId?: string, restoreFocus = true): void {
-    if (!options.dock) return;
+  function closeMenus(exceptId?: string, restoreFocus = true): boolean {
+    if (!options.dock) return false;
+    let closed = false;
     const pairs = [
       { menuId: 'menu-shape-tools', triggerId: 'btn-shape-menu' },
       { menuId: 'menu-comment-tools', triggerId: 'btn-comment-menu' },
@@ -73,14 +74,17 @@ export function createToolDock(options: {
       if (pairs[i].menuId === exceptId) continue;
       const menu = options.dock.querySelector('#' + pairs[i].menuId) as HTMLElement | null;
       const trigger = options.dock.querySelector('#' + pairs[i].triggerId) as HTMLElement | null;
-      if (restoreFocus && menu && trigger && !menu.hidden && typeof document !== 'undefined') {
+      const wasOpen = !!(menu && !menu.hidden);
+      if (restoreFocus && wasOpen && menu && trigger && typeof document !== 'undefined') {
         // Keyboard focus in a closing menu returns to its trigger; a mouse pick leaves it alone, since mouse focus is not :focus-visible.
         const active = document.activeElement as HTMLElement | null;
         if (active && menu.contains(active) && active.matches(':focus-visible')) trigger.focus();
       }
+      if (wasOpen) closed = true;
       if (menu) menu.hidden = true;
       if (trigger) trigger.setAttribute('aria-expanded', 'false');
     }
+    return closed;
   }
 
   function toggleMenu(menuId: string, triggerId: string): void {
@@ -203,7 +207,10 @@ export function createToolDock(options: {
         closeMenus(undefined, false);
       });
       document.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Escape') closeMenus();
+        if (ev.key === 'Escape' && closeMenus()) {
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+        }
       });
     }
   }

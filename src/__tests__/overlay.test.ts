@@ -911,11 +911,34 @@ test('closing a dock menu returns keyboard focus to its trigger but leaves mouse
     expect(nodes['#menu-shape-tools'].hidden).toBe(true);
     expect(focused).toEqual(['btn-shape-menu']);
     nodes['#menu-shape-tools'].hidden = false;
-    listeners.keydown({ key: 'Escape' });
+    let prevented = 0;
+    let stopped = 0;
+    listeners.keydown({
+      key: 'Escape',
+      preventDefault: () => { prevented++; },
+      stopImmediatePropagation: () => { stopped++; },
+    });
     expect(focused).toEqual(['btn-shape-menu', 'btn-shape-menu']);
+    expect(prevented).toBe(1);
+    expect(stopped).toBe(1);
+
+    // Pressing Escape when all dock menus are already hidden lets canvas Escape run normally.
+    listeners.keydown({
+      key: 'Escape',
+      preventDefault: () => { prevented++; },
+      stopImmediatePropagation: () => { stopped++; },
+    });
+    expect(prevented).toBe(1);
+    expect(stopped).toBe(1);
   } finally {
     g.document = prevDoc;
   }
+
+  const html = getEditorHTML();
+  const keydownSection = html.slice(html.indexOf('// KEYBOARD SHORTCUTS'), html.indexOf('// CANVAS INTERACTIONS & SHAPE DRAWING'));
+  expect(keydownSection).toContain('if (e.defaultPrevented) return;');
+  expect(keydownSection).toContain('#figma-toolbar .dock-menu');
+  expect(keydownSection).toContain("document.querySelector('#figma-toolbar .dock-menu:not([hidden])')");
 });
 
 test('selecting an outside-frame object commits the pending Inspector field and shows only position, size and text', () => {

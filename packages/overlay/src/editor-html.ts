@@ -2591,9 +2591,11 @@ ${getEditorBodyMarkup(config)}
           // KEYBOARD SHORTCUTS
           // ═══════════════════════════════════════════════════════════════
           document.addEventListener('keydown', (e) => {
-            // Don't fire if typing in an input
-            if (e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog[open]')) return;
+            if (e.defaultPrevented) return;
+            // Don't fire if typing in an input or navigating a dock menu
+            if (e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog[open], #figma-toolbar .dock-menu')) return;
             if (document.querySelector('#editor-zoom-menu:popover-open')) return;
+            if (document.querySelector('#figma-toolbar .dock-menu:not([hidden])')) return;
 
             const key = e.key;
             const ctrl = e.ctrlKey || e.metaKey;
