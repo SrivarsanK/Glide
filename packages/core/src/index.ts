@@ -82,3 +82,21 @@ export {
 } from './animations.js';
 export { glideBridge } from './bridge-script.js';
 export { buildBridgeScript, buildBridgeScriptTag, extractCspNonce, relaxDevCspHeader, relaxCspHeaderValue } from './bridge.js';
+export {
+  isColorEnabled,
+  isGlideDebug,
+  stripAnsi,
+  sanitizeTerminalText,
+  formatErrorMessage,
+  formatDisplayHost,
+  detectStackInfo,
+  formatTerminalUrl,
+  formatViteGlideLine,
+  formatStandaloneBanner,
+  formatGlideLog,
+  formatCliHeader,
+  formatCliStatus,
+  openUrlInBrowser,
+  type GlideStackInfo,
+  type GlideLogTag,
+} from './terminal.js';
