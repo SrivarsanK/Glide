@@ -138,6 +138,8 @@ export function createCodeHighlighter() {
           i = docMarker[1].length;
         }
         let sawColonOnLine = false;
+        const hasColonOnLine = line.indexOf(':') !== -1;
+        let canStartKey = true;
         while (i < n) {
           const ch = line[i];
           if (ch === ' ' || ch === '\t') {
@@ -168,8 +170,9 @@ export function createCodeHighlighter() {
               }
               j++;
             }
-            const isKey = !sawColonOnLine && /^[ \t]*:(?:\s|$)/.test(line.slice(j));
+            const isKey = !sawColonOnLine && hasColonOnLine && canStartKey && /^[ \t]*:(?:\s|$)/.test(line.slice(j));
             pushToken(tokens, isKey ? 'attr' : 'string', line.slice(i, j));
+            canStartKey = false;
             i = j;
             continue;
           }
@@ -181,34 +184,46 @@ export function createCodeHighlighter() {
           }
           if (ch === '-' && (i + 1 === n || /\s/.test(line[i + 1]))) {
             pushToken(tokens, 'punctuation', '-');
+            canStartKey = true;
             i++;
             continue;
           }
           if ('[]{},'.includes(ch)) {
             pushToken(tokens, 'punctuation', ch);
+            canStartKey = ch === '{' || ch === ',';
             i++;
             continue;
           }
-          if (!sawColonOnLine) {
-            const keyMatch = /^([^\s:#\[\]{},"'](?:[^:#\[\]{}]*?[^\s:#\[\]{}])?)(?=[ \t]*:(?:\s|$))/.exec(line.slice(i));
+          if (!sawColonOnLine && hasColonOnLine && canStartKey) {
+            const keyRe = /([^\s:#\[\]{},"'](?:[^:#\[\]{}]*?[^\s:#\[\]{}])?)(?=[ \t]*:(?:\s|$))/y;
+            keyRe.lastIndex = i;
+            const keyMatch = keyRe.exec(line);
             if (keyMatch) {
               pushToken(tokens, 'attr', keyMatch[1]);
+              canStartKey = false;
               i += keyMatch[1].length;
               continue;
             }
           }
-          const kwMatch = /^(true|false|null|~)(?=$|[\s,\]\}#])/.exec(line.slice(i));
+          const kwRe = /(true|false|null|~)(?=$|[\s,\]\}])/y;
+          kwRe.lastIndex = i;
+          const kwMatch = kwRe.exec(line);
           if (kwMatch) {
             pushToken(tokens, 'keyword', kwMatch[1]);
+            canStartKey = false;
             i += kwMatch[1].length;
             continue;
           }
-          const numMatch = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?=$|[\s,\]\}#])/.exec(line.slice(i));
+          const numRe = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?=$|[\s,\]\}])/y;
+          numRe.lastIndex = i;
+          const numMatch = numRe.exec(line);
           if (numMatch) {
             pushToken(tokens, 'number', numMatch[0]);
+            canStartKey = false;
             i += numMatch[0].length;
             continue;
           }
+          canStartKey = false;
           let j = i + 1;
           while (j < n && !' \t[]{},'.includes(line[j]) && !(line[j] === ':' && (j + 1 === n || /\s/.test(line[j + 1])))) {
             j++;

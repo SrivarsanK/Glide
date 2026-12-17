@@ -291,6 +291,13 @@ describe('E6 code panel core helpers', () => {
     expect(lines[9].some(t => t.type === 'string' && t.text === "'three'")).toBe(true);
     expect(lines[10].some(t => t.type === 'punctuation' && t.text === '-')).toBe(true);
     expect(lines[11]).toEqual([{ type: 'punctuation', text: '...' }]);
+
+    const extra = highlighter.tokenizeLines('"a b": "a\\"b"\n\'it\'\'s\': 3#tag\nflag: true#tag', 'yaml');
+    expect(extra[0].some(t => t.type === 'attr' && t.text === '"a b"')).toBe(true);
+    expect(extra[0].some(t => t.type === 'string' && t.text === '"a\\"b"')).toBe(true);
+    expect(extra[1].some(t => t.type === 'attr' && t.text === "'it''s'")).toBe(true);
+    expect(extra[1].some(t => t.type === 'number')).toBe(false);
+    expect(extra[2].some(t => t.type === 'keyword')).toBe(false);
   });
 });
 
