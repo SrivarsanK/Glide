@@ -759,4 +759,48 @@ test('topbar collapses lower-priority controls step by step without horizontal s
   expect(css).toContain('#writeback-mode-pill .writeback-mode-btn:not(.active)');
   expect(css).toContain('#btn-canvas-prefs > span');
   expect(html).toContain('isWritebackToggleCompact');
+  expect(css).toMatch(/@media \(max-width: 899px\) \{\s*\.topbar \[data-vp="1440"\],\s*\.pill-branch,\s*#btn-live-preview > span,/);
+  expect(css).toMatch(/@media \(max-width: 760px\) \{[^}]*\.zoom-group \.zoom-step-btn,\s*#zoom-fit \{ display: none; \}/);
+  expect(css).toContain('.status-bar > * { white-space: nowrap; flex-shrink: 0; }');
+  expect(css).toContain('#figma-toolbar.dock-vertical { flex-direction: column;');
+});
+
+test('tool dock stacks vertically when the canvas column is narrower than its horizontal row', () => {
+  const callbacks: Array<() => void> = [];
+  const observed: unknown[] = [];
+  const prevRO = (globalThis as any).ResizeObserver;
+  (globalThis as any).ResizeObserver = class {
+    constructor(cb: () => void) { callbacks.push(cb); }
+    observe(el: unknown) { observed.push(el); }
+  };
+  const classes = new Set<string>();
+  const canvas = { clientWidth: 900 };
+  const dockEl: any = {
+    parentElement: canvas,
+    get offsetWidth() { return classes.has('dock-vertical') ? 38 : 336; },
+    classList: {
+      contains: (c: string) => classes.has(c),
+      toggle: (c: string, on: boolean) => { if (on) classes.add(c); else classes.delete(c); },
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  try {
+    createToolDock({ dock: dockEl, onSelectTool: () => {} }).init();
+    expect(observed).toEqual([canvas, dockEl]);
+    const fire = () => callbacks[0]();
+    fire();
+    expect(classes.has('dock-vertical')).toBe(false);
+    canvas.clientWidth = 233;
+    fire();
+    expect(classes.has('dock-vertical')).toBe(true);
+    // The dock's own resize after stacking must not flip it back.
+    fire();
+    expect(classes.has('dock-vertical')).toBe(true);
+    canvas.clientWidth = 409;
+    fire();
+    expect(classes.has('dock-vertical')).toBe(false);
+  } finally {
+    (globalThis as any).ResizeObserver = prevRO;
+  }
 });

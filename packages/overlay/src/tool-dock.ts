@@ -173,6 +173,19 @@ export function createToolDock(options: {
       });
     }
 
+    // Stack the dock vertically when the canvas column cannot fit the horizontal row with 16px clear on each side.
+    const dock = options.dock;
+    const canvas = dock.parentElement;
+    if (canvas && typeof ResizeObserver === 'function') {
+      let rowWidth = 0;
+      const observer = new ResizeObserver(function () {
+        if (!dock.classList.contains('dock-vertical')) rowWidth = dock.offsetWidth;
+        dock.classList.toggle('dock-vertical', canvas.clientWidth < rowWidth + 32);
+      });
+      observer.observe(canvas);
+      observer.observe(dock);
+    }
+
     if (typeof document !== 'undefined') {
       document.addEventListener('click', function (ev) {
         const target = ev.target as HTMLElement | null;

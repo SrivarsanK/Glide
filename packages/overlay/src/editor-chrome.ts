@@ -1227,6 +1227,15 @@ export const editorChromeCSS = `
   #figma-toolbar .dock-diff-btn.is-active { background: var(--bg-elevated); border-color: var(--bg-active); color: var(--ink-1); }
   #figma-toolbar svg.lucide { width: 16px; height: 16px; stroke-width: 1.5; }
   #figma-toolbar .dock-caret-btn svg.lucide { width: 10px; height: 10px; stroke-width: 1.75; }
+  /* createToolDock sets .dock-vertical when the canvas column is narrower than the horizontal row. */
+  #figma-toolbar.dock-vertical { flex-direction: column; left: 8px; top: 50%; bottom: auto; transform: translateY(-50%); }
+  #figma-toolbar.dock-vertical .tool-btn-sep { width: 18px; height: 1px; margin: 2px 0; }
+  #figma-toolbar.dock-vertical .dock-split { flex-direction: column; }
+  #figma-toolbar.dock-vertical .dock-caret-btn { width: 28px; height: 14px; }
+  #figma-toolbar.dock-vertical .dock-caret-btn svg.lucide { transform: rotate(90deg); }
+  #figma-toolbar.dock-vertical .dock-menu { left: calc(100% + 8px); top: 0; bottom: auto; }
+  #figma-toolbar.dock-vertical .dock-diff-btn { flex-direction: column; width: 28px; height: auto; padding: 4px 0; gap: 2px; }
+  .reaction-selector-bar { width: max-content; max-width: calc(100% - 16px); flex-wrap: wrap; justify-content: center; }
   .diff-stat-plus { color: var(--sig-pass); font-family: var(--font-mono); font-size: 10.5px; font-variant-numeric: tabular-nums; }
   .diff-stat-minus { color: var(--sig-fail); font-family: var(--font-mono); font-size: 10.5px; font-variant-numeric: tabular-nums; }
 
@@ -1326,6 +1335,8 @@ export const editorChromeCSS = `
     padding: 0 12px;
     color: var(--ink-muted);
   }
+  .status-bar > * { white-space: nowrap; flex-shrink: 0; }
+  #status-source-ref, #shortcut-hint { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .status-dot { width: 6px; height: 6px; border-radius: 0; background: var(--sig-pass); }
   .status-dot.error { background: var(--sig-fail); }
   .status-sep { width: 1px; height: 12px; background: var(--rule); flex-shrink: 0; }
@@ -1695,6 +1706,18 @@ export const editorChromeCSS = `
     #btn-canvas-prefs > span,
     #btn-canvas-prefs > [data-px="chevron-down"],
     #btn-canvas-prefs > svg.lucide-chevron-down { display: none; }
+  }
+  @media (max-width: 899px) {
+    .topbar [data-vp="1440"],
+    .pill-branch,
+    #btn-live-preview > span,
+    #shortcut-hint { display: none; }
+    #btn-live-preview { width: 28px; padding: 0; justify-content: center; }
+  }
+  @media (max-width: 760px) {
+    /* The zoom % menu still offers presets and Fit frame. */
+    .zoom-group .zoom-step-btn,
+    #zoom-fit { display: none; }
   }
   @media (prefers-reduced-motion: reduce) {
     .tool-btn, .header-sidebar-btn, .connection-btn, .layer-item, .props-field,
