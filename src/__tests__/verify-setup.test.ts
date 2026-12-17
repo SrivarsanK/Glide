@@ -39,7 +39,7 @@ describe('verify-setup.mjs', () => {
   let tempDir: string;
 
   beforeEach(() => {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-verify-setup-'));
+    tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-verify-setup-')));
   });
 
   afterEach(() => {
