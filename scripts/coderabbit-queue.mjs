@@ -34,9 +34,57 @@ const KNOWN_STATUSES = new Set([
   STATUS_COMPLETED,
 ]);
 
-const REQUEST_COMMAND_RE = /^@coderabbit(?:ai)?\s+(?:full\s+)?review$/i;
-const PAUSE_COMMAND_RE = /^@coderabbit(?:ai)?\s+(pause|resume)\b/gim;
+const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+const AUTOMATION_BOT_LOGINS = new Set(['github-actions[bot]']);
+
+const REQUEST_COMMAND_RE = /^[ \t]*@coderabbit(?:ai)?\s+(?:full\s+)?review[ \t]*$/im;
+const PAUSE_COMMAND_RE = /^[ \t]*@coderabbit(?:ai)?\s+(pause|resume)[ \t]*$/gim;
 const BODY_IGNORE_RE = /@coderabbit(?:ai)?\s+ignore\b/i;
+
+function stripMarkdownQuotesAndFences(body) {
+  if (typeof body !== 'string' || !body) return '';
+  const kept = [];
+  let fenceChar = null;
+  let fenceLen = 0;
+
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trimStart();
+    if (fenceChar) {
+      const closeMatch = trimmed.match(/^(`{3,}|~{3,})[ \t]*$/);
+      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    const openMatch = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (openMatch) {
+      fenceChar = openMatch[1][0];
+      fenceLen = openMatch[1].length;
+      continue;
+    }
+
+    if (/^\s*>/.test(line)) {
+      continue;
+    }
+
+    kept.push(line);
+  }
+
+  return kept.join('\n');
+}
+
+function isAuthorizedCommandActor(comment, normalizedPrAuthor) {
+  const login = typeof comment?.user?.login === 'string' ? comment.user.login.trim().toLowerCase() : '';
+  if (!login || login === CODERABBIT_BOT_LOGIN) return false;
+  if (normalizedPrAuthor && login === normalizedPrAuthor) return true;
+  if (AUTOMATION_BOT_LOGINS.has(login)) return true;
+  const association = typeof comment?.author_association === 'string'
+    ? comment.author_association.trim().toUpperCase()
+    : '';
+  return MAINTAINER_ASSOCIATIONS.has(association);
+}
 
 export function parseOnlyPr(raw) {
   if (raw === undefined || raw === null) return null;
@@ -191,7 +239,8 @@ export function analyzeStatuses(statuses) {
   };
 }
 
-export function analyzeComments(comments, shaFirstSeen) {
+export function analyzeComments(comments, shaFirstSeen, options = {}) {
+  const normalizedPrAuthor = typeof options?.prAuthor === 'string' ? options.prAuthor.trim().toLowerCase() : '';
   const ordered = (Array.isArray(comments) ? comments : [])
     .map((comment, index) => ({
       comment,
@@ -221,11 +270,18 @@ export function analyzeComments(comments, shaFirstSeen) {
       summaryComment = comment;
     }
 
+    if (!body || !isAuthorizedCommandActor(comment, normalizedPrAuthor)) {
+      continue;
+    }
+
+    const commandText = stripMarkdownQuotesAndFences(body);
+    if (!commandText) continue;
+
     if (
       createdAt !== null &&
       shaFirstSeen !== null &&
       createdAt > shaFirstSeen &&
-      REQUEST_COMMAND_RE.test(body.trim())
+      REQUEST_COMMAND_RE.test(commandText)
     ) {
       attempts += 1;
       if (lastRequestAt === null || createdAt > lastRequestAt) {
@@ -233,12 +289,10 @@ export function analyzeComments(comments, shaFirstSeen) {
       }
     }
 
-    if (!isCodeRabbitBot && body) {
-      PAUSE_COMMAND_RE.lastIndex = 0;
-      let match;
-      while ((match = PAUSE_COMMAND_RE.exec(body)) !== null) {
-        lastPauseAction = match[1].toLowerCase();
-      }
+    PAUSE_COMMAND_RE.lastIndex = 0;
+    let match;
+    while ((match = PAUSE_COMMAND_RE.exec(commandText)) !== null) {
+      lastPauseAction = match[1].toLowerCase();
     }
   }
 
@@ -394,12 +448,24 @@ function escapeCell(value) {
     .trim() || '-';
 }
 
+function formatInlineCode(value) {
+  const clean = escapeCell(value);
+  let maxTicks = 0;
+  for (const match of clean.matchAll(/`+/g)) {
+    if (match[0].length > maxTicks) maxTicks = match[0].length;
+  }
+  const fence = '`'.repeat(maxTicks + 1);
+  const pad = clean.startsWith('`') || clean.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${clean}${pad}${fence}`;
+}
+
 export function formatStepSummary({
   mode,
   repo,
   rows = [],
   unparsedWaits = [],
   unknownStatusDescriptions = [],
+  errors = [],
   truncatedPrList = false,
   onlyPr = null,
 }) {
@@ -436,14 +502,22 @@ export function formatStepSummary({
   if (unparsedWaits.length > 0) {
     lines.push('', '### Unparsed Wait Lines', '');
     for (const item of unparsedWaits) {
-      lines.push(`- PR #${item.number}: \`${escapeCell(item.text)}\``);
+      lines.push(`- PR #${item.number}: ${formatInlineCode(item.text)}`);
     }
   }
 
   if (unknownStatusDescriptions.length > 0) {
     lines.push('', '### Unrecognized CodeRabbit Statuses', '');
     for (const desc of unknownStatusDescriptions) {
-      lines.push(`- \`${escapeCell(desc)}\``);
+      lines.push(`- ${formatInlineCode(desc)}`);
+    }
+  }
+
+  if (errors.length > 0) {
+    lines.push('', '### Errors', '');
+    for (const err of errors) {
+      const prefix = err.number != null ? `PR #${err.number}: ` : '';
+      lines.push(`- ${prefix}${formatInlineCode(err.message)}`);
     }
   }
 
@@ -470,6 +544,18 @@ function safeApiPath(rawUrl) {
   }
 }
 
+function createGithubApiError(method, url, res) {
+  const err = new Error(`GitHub API ${method} ${safeApiPath(url)} failed with HTTP ${res.status}`);
+  err.status = res.status;
+  const remaining = res.headers?.get?.('x-ratelimit-remaining');
+  const retryAfter = res.headers?.get?.('retry-after');
+  err.isGlobal =
+    res.status === 401 ||
+    res.status === 429 ||
+    (res.status === 403 && (remaining === '0' || Boolean(retryAfter)));
+  return err;
+}
+
 async function fetchAllPages(initialUrl, headers, fetchImpl) {
   const items = [];
   let nextUrl = initialUrl;
@@ -483,7 +569,7 @@ async function fetchAllPages(initialUrl, headers, fetchImpl) {
       break;
     }
     if (!res.ok) {
-      throw new Error(`GitHub API GET ${safeApiPath(nextUrl)} failed with HTTP ${res.status}`);
+      throw createGithubApiError('GET', nextUrl, res);
     }
     const page = await res.json();
     if (Array.isArray(page)) {
@@ -518,70 +604,137 @@ export async function main({ env = process.env, fetchImpl = fetch, now = Date.no
   const pullsUrl = `https://api.github.com/repos/${repo}/pulls?state=open&per_page=100`;
   const pullsRes = await fetchImpl(pullsUrl, { headers });
   if (!pullsRes.ok) {
-    throw new Error(`GitHub API GET ${safeApiPath(pullsUrl)} failed with HTTP ${pullsRes.status}`);
+    throw createGithubApiError('GET', pullsUrl, pullsRes);
   }
   const pulls = await pullsRes.json();
   const allPulls = Array.isArray(pulls) ? pulls : [];
   const truncatedPrList = allPulls.length >= 100 || Boolean(parseNextLink(pullsRes.headers?.get('link')));
-  const targetPulls = onlyPr !== null ? allPulls.filter(pr => pr?.number === onlyPr) : allPulls;
+
+  let targetPulls = allPulls;
+  if (onlyPr !== null) {
+    let targetPr = allPulls.find(pr => pr?.number === onlyPr) ?? null;
+    if (!targetPr) {
+      const singlePrUrl = `https://api.github.com/repos/${repo}/pulls/${onlyPr}`;
+      const singleRes = await fetchImpl(singlePrUrl, { headers });
+      if (singleRes.ok) {
+        const fetchedPr = await singleRes.json();
+        if (fetchedPr && fetchedPr.state === 'open') {
+          targetPr = fetchedPr;
+        }
+      } else if (singleRes.status !== 404) {
+        throw createGithubApiError('GET', singlePrUrl, singleRes);
+      }
+    }
+    if (!targetPr) {
+      targetPulls = [];
+    } else if (skipReasonForPr(targetPr) || isPrBodyIgnored(targetPr.body)) {
+      targetPulls = [targetPr];
+    } else {
+      const targetAuthor = typeof targetPr?.user?.login === 'string' ? targetPr.user.login.trim().toLowerCase() : '';
+      const sameAuthorSiblings = targetAuthor
+        ? allPulls.filter(
+            pr =>
+              pr?.number !== targetPr.number &&
+              typeof pr?.user?.login === 'string' &&
+              pr.user.login.trim().toLowerCase() === targetAuthor,
+          )
+        : [];
+      targetPulls = [targetPr, ...sameAuthorSiblings];
+    }
+  }
 
   const busyAuthors = new Set();
   const queuedPrs = [];
-  const toRemoveStuckLabel = [];
+  const toRemoveStuckLabelSet = new Set();
   const rowsByPr = new Map();
   const orderedPrNumbers = [];
   const unparsedWaits = [];
   const unknownStatusSet = new Set();
   const unknownStatusDescriptions = [];
+  const errors = [];
+  let globalError = null;
 
   for (const pr of targetPulls) {
-    orderedPrNumbers.push(pr.number);
+    const isScopedDisplay = onlyPr === null || pr.number === onlyPr;
+    if (isScopedDisplay) {
+      orderedPrNumbers.push(pr.number);
+    }
     const authorLogin = typeof pr?.user?.login === 'string' && pr.user.login.trim() ? pr.user.login.trim() : '-';
     const hasStuckLabel = prHasLabel(pr, STUCK_LABEL);
 
     const skipReason = skipReasonForPr(pr);
     if (skipReason) {
-      rowsByPr.set(pr.number, {
-        number: pr.number,
-        author: authorLogin,
-        state: `skipped (${skipReason})`,
-        freeAt: null,
-        attempts: '-',
-      });
+      if (skipReason === 'draft' && hasStuckLabel && isScopedDisplay) {
+        toRemoveStuckLabelSet.add(pr.number);
+      }
+      if (isScopedDisplay) {
+        rowsByPr.set(pr.number, {
+          number: pr.number,
+          author: authorLogin,
+          state: `skipped (${skipReason})`,
+          freeAt: null,
+          attempts: '-',
+        });
+      }
       continue;
     }
 
     if (isPrBodyIgnored(pr.body)) {
-      if (hasStuckLabel) {
-        toRemoveStuckLabel.push(pr.number);
+      if (hasStuckLabel && isScopedDisplay) {
+        toRemoveStuckLabelSet.add(pr.number);
       }
-      rowsByPr.set(pr.number, {
-        number: pr.number,
-        author: authorLogin,
-        state: 'skipped (ignored)',
-        freeAt: null,
-        attempts: '-',
-      });
+      if (isScopedDisplay) {
+        rowsByPr.set(pr.number, {
+          number: pr.number,
+          author: authorLogin,
+          state: 'skipped (ignored)',
+          freeAt: null,
+          attempts: '-',
+        });
+      }
       continue;
     }
 
     const sha = typeof pr?.head?.sha === 'string' ? pr.head.sha.trim() : '';
     if (!sha) {
-      rowsByPr.set(pr.number, {
-        number: pr.number,
-        author: authorLogin,
-        state: 'skipped (missing-sha)',
-        freeAt: null,
-        attempts: '-',
-      });
+      if (isScopedDisplay) {
+        rowsByPr.set(pr.number, {
+          number: pr.number,
+          author: authorLogin,
+          state: 'skipped (missing-sha)',
+          freeAt: null,
+          attempts: '-',
+        });
+      }
       continue;
     }
 
-    const statuses = await fetchAllPages(
-      `https://api.github.com/repos/${repo}/commits/${encodeURIComponent(sha)}/statuses?per_page=100`,
-      headers,
-      fetchImpl,
-    );
+    let statuses;
+    try {
+      statuses = await fetchAllPages(
+        `https://api.github.com/repos/${repo}/commits/${encodeURIComponent(sha)}/statuses?per_page=100`,
+        headers,
+        fetchImpl,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      errors.push({ number: pr.number, message });
+      if (isScopedDisplay) {
+        rowsByPr.set(pr.number, {
+          number: pr.number,
+          author: authorLogin,
+          state: 'error',
+          freeAt: null,
+          attempts: '-',
+        });
+      }
+      if (error?.isGlobal) {
+        globalError = error;
+        break;
+      }
+      continue;
+    }
+
     const statusInfo = analyzeStatuses(statuses);
 
     for (const desc of statusInfo.unknownDescriptions) {
@@ -596,27 +749,50 @@ export async function main({ env = process.env, fetchImpl = fetch, now = Date.no
     }
 
     if (statusInfo.state !== 'rate-limited' || statusInfo.limitedAt === null) {
-      if (hasStuckLabel) {
-        toRemoveStuckLabel.push(pr.number);
+      if (hasStuckLabel && isScopedDisplay) {
+        toRemoveStuckLabelSet.add(pr.number);
       }
-      rowsByPr.set(pr.number, {
-        number: pr.number,
-        author: authorLogin,
-        state: statusInfo.state,
-        freeAt: null,
-        attempts: '-',
-      });
+      if (isScopedDisplay) {
+        rowsByPr.set(pr.number, {
+          number: pr.number,
+          author: authorLogin,
+          state: statusInfo.state,
+          freeAt: null,
+          attempts: '-',
+        });
+      }
       continue;
     }
 
-    const comments = await fetchAllPages(
-      `https://api.github.com/repos/${repo}/issues/${pr.number}/comments?per_page=100`,
-      headers,
-      fetchImpl,
-    );
-    const commentInfo = analyzeComments(comments, statusInfo.shaFirstSeen);
+    let comments;
+    try {
+      comments = await fetchAllPages(
+        `https://api.github.com/repos/${repo}/issues/${pr.number}/comments?per_page=100`,
+        headers,
+        fetchImpl,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      errors.push({ number: pr.number, message });
+      if (isScopedDisplay) {
+        rowsByPr.set(pr.number, {
+          number: pr.number,
+          author: authorLogin,
+          state: 'error',
+          freeAt: null,
+          attempts: '-',
+        });
+      }
+      if (error?.isGlobal) {
+        globalError = error;
+        break;
+      }
+      continue;
+    }
 
-    if (commentInfo.unparsedWait && !commentInfo.paused) {
+    const commentInfo = analyzeComments(comments, statusInfo.shaFirstSeen, { prAuthor: authorLogin });
+
+    if (commentInfo.unparsedWait && !commentInfo.paused && isScopedDisplay) {
       unparsedWaits.push({ number: pr.number, text: commentInfo.unparsedWait });
     }
 
@@ -634,59 +810,105 @@ export async function main({ env = process.env, fetchImpl = fetch, now = Date.no
   }
 
   const plan = planQueueActions({ prs: queuedPrs, busyAuthors, now: nowMs });
-  for (const decision of plan.decisions) {
-    rowsByPr.set(decision.number, {
-      number: decision.number,
-      author: decision.author,
-      state: decision.state,
-      freeAt: decision.freeAt,
-      attempts: decision.paused ? '-' : decision.attempts,
-    });
+  if (onlyPr !== null) {
+    plan.toTrigger = plan.toTrigger.filter(pick => pick.number === onlyPr);
+    plan.toLabelStuck = plan.toLabelStuck.filter(item => item.number === onlyPr);
   }
 
-  if (live) {
+  for (const decision of plan.decisions) {
+    const isScopedDisplay = onlyPr === null || decision.number === onlyPr;
+    if (isScopedDisplay && decision.hasStuckLabel && (decision.paused || decision.attempts < MAX_ATTEMPTS_PER_SHA)) {
+      toRemoveStuckLabelSet.add(decision.number);
+    }
+    if (isScopedDisplay) {
+      rowsByPr.set(decision.number, {
+        number: decision.number,
+        author: decision.author,
+        state: decision.state,
+        freeAt: decision.freeAt,
+        attempts: decision.paused ? '-' : decision.attempts,
+      });
+    }
+  }
+
+  const toRemoveStuckLabel = Array.from(toRemoveStuckLabelSet);
+
+  if (live && !globalError) {
     for (const pick of plan.toTrigger) {
       const commentUrl = `https://api.github.com/repos/${repo}/issues/${pick.number}/comments`;
-      const commentRes = await fetchImpl(commentUrl, {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ body: REVIEW_COMMAND_BODY }),
-      });
-      if (!commentRes.ok) {
-        throw new Error(`GitHub API POST ${safeApiPath(commentUrl)} failed with HTTP ${commentRes.status}`);
+      try {
+        const commentRes = await fetchImpl(commentUrl, {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ body: REVIEW_COMMAND_BODY }),
+        });
+        if (!commentRes.ok) {
+          throw createGithubApiError('POST', commentUrl, commentRes);
+        }
+        const row = rowsByPr.get(pick.number);
+        if (row) row.state = 'triggered';
+        log(`Triggered CodeRabbit review on PR #${pick.number} (@${pick.author}).`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        errors.push({ number: pick.number, message });
+        const row = rowsByPr.get(pick.number);
+        if (row) row.state = 'error';
+        if (error?.isGlobal) {
+          globalError = error;
+          break;
+        }
       }
-      const row = rowsByPr.get(pick.number);
-      if (row) row.state = 'triggered';
-      log(`Triggered CodeRabbit review on PR #${pick.number} (@${pick.author}).`);
     }
 
-    for (const stuckPr of plan.toLabelStuck) {
-      const labelUrl = `https://api.github.com/repos/${repo}/issues/${stuckPr.number}/labels`;
-      const labelRes = await fetchImpl(labelUrl, {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ labels: [STUCK_LABEL] }),
-      });
-      if (!labelRes.ok) {
-        throw new Error(`GitHub API POST ${safeApiPath(labelUrl)} failed with HTTP ${labelRes.status}`);
+    if (!globalError) {
+      for (const stuckPr of plan.toLabelStuck) {
+        const labelUrl = `https://api.github.com/repos/${repo}/issues/${stuckPr.number}/labels`;
+        try {
+          const labelRes = await fetchImpl(labelUrl, {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ labels: [STUCK_LABEL] }),
+          });
+          if (!labelRes.ok) {
+            throw createGithubApiError('POST', labelUrl, labelRes);
+          }
+          log(`Added ${STUCK_LABEL} label to PR #${stuckPr.number}.`);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          errors.push({ number: stuckPr.number, message });
+          if (error?.isGlobal) {
+            globalError = error;
+            break;
+          }
+        }
       }
-      log(`Added ${STUCK_LABEL} label to PR #${stuckPr.number}.`);
     }
 
-    for (const prNumber of toRemoveStuckLabel) {
-      const deleteUrl = `https://api.github.com/repos/${repo}/issues/${prNumber}/labels/${encodeURIComponent(STUCK_LABEL)}`;
-      const deleteRes = await fetchImpl(deleteUrl, {
-        method: 'DELETE',
-        headers,
-      });
-      if (deleteRes.status !== 404 && !deleteRes.ok) {
-        throw new Error(`GitHub API DELETE ${safeApiPath(deleteUrl)} failed with HTTP ${deleteRes.status}`);
-      }
-      if (deleteRes.ok) {
-        log(`Removed ${STUCK_LABEL} label from PR #${prNumber}.`);
+    if (!globalError) {
+      for (const prNumber of toRemoveStuckLabel) {
+        const deleteUrl = `https://api.github.com/repos/${repo}/issues/${prNumber}/labels/${encodeURIComponent(STUCK_LABEL)}`;
+        try {
+          const deleteRes = await fetchImpl(deleteUrl, {
+            method: 'DELETE',
+            headers,
+          });
+          if (deleteRes.status !== 404 && !deleteRes.ok) {
+            throw createGithubApiError('DELETE', deleteUrl, deleteRes);
+          }
+          if (deleteRes.ok) {
+            log(`Removed ${STUCK_LABEL} label from PR #${prNumber}.`);
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          errors.push({ number: prNumber, message });
+          if (error?.isGlobal) {
+            globalError = error;
+            break;
+          }
+        }
       }
     }
-  } else {
+  } else if (!live) {
     for (const pick of plan.toTrigger) {
       const row = rowsByPr.get(pick.number);
       if (row) row.state = 'ready (dry-run)';
@@ -707,6 +929,7 @@ export async function main({ env = process.env, fetchImpl = fetch, now = Date.no
     rows,
     unparsedWaits,
     unknownStatusDescriptions,
+    errors,
     truncatedPrList,
     onlyPr,
   });
@@ -716,6 +939,10 @@ export async function main({ env = process.env, fetchImpl = fetch, now = Date.no
   const summaryPath = typeof env.GITHUB_STEP_SUMMARY === 'string' ? env.GITHUB_STEP_SUMMARY.trim() : '';
   if (summaryPath) {
     fs.appendFileSync(summaryPath, `${summary}\n`, 'utf8');
+  }
+
+  if (errors.length > 0) {
+    throw new Error(`CodeRabbit queue encountered ${errors.length} error(s): ${errors.map(e => e.message).join('; ')}`);
   }
 
   return {

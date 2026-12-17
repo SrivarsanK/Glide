@@ -286,7 +286,7 @@ describe('coderabbit-queue parsers and classifiers', () => {
       { user: { login: 'alice' }, created_at: after3, body: '@coderabbitai full review' },
     ];
 
-    const counted = analyzeComments(comments, sha1FirstSeen);
+    const counted = analyzeComments(comments, sha1FirstSeen, { prAuthor: 'alice' });
     expect(counted.attempts).toBe(3);
     expect(counted.lastRequestAt).toBe(Date.parse(after3));
 
@@ -379,6 +379,7 @@ describe('coderabbit-queue parsers and classifiers', () => {
         { user: { login: 'alice' }, created_at: '2026-12-16T20:06:00Z', body: '@coderabbitai pause' },
       ],
       BASE_TIME,
+      { prAuthor: 'alice' },
     );
     expect(pausedByHuman.paused).toBe(true);
 
@@ -389,8 +390,51 @@ describe('coderabbit-queue parsers and classifiers', () => {
         { user: { login: 'alice' }, created_at: '2026-12-16T20:08:00Z', body: '@coderabbitai resume' },
       ],
       BASE_TIME,
+      { prAuthor: 'alice' },
     );
     expect(resumedByHuman.paused).toBe(false);
+  });
+
+  it('rejects untrusted commenters, ignores fenced/quoted/prose commands, and counts multiline review requests', () => {
+    const after1 = new Date(BASE_TIME + 5 * MIN_MS).toISOString();
+    const after2 = new Date(BASE_TIME + 10 * MIN_MS).toISOString();
+    const after3 = new Date(BASE_TIME + 15 * MIN_MS).toISOString();
+    const after4 = new Date(BASE_TIME + 20 * MIN_MS).toISOString();
+
+    const result = analyzeComments(
+      [
+        // Untrusted drive-by user cannot pause or inflate attempt counts
+        { user: { login: 'stranger' }, author_association: 'NONE', created_at: after1, body: '@coderabbitai pause' },
+        { user: { login: 'stranger' }, author_association: 'NONE', created_at: after1, body: '@coderabbitai review' },
+        // CodeRabbit itself is ignored for command counting even if it echoes the review command
+        { user: { login: CODERABBIT_BOT_LOGIN }, created_at: after1, body: '@coderabbitai review' },
+        // Fenced code blocks, blockquotes, and pause prose from authorized actors do not pause
+        {
+          user: { login: 'alice' },
+          created_at: after2,
+          body: '```md\n@coderabbitai pause\n```\n> @coderabbitai pause\n@coderabbitai pause is mentioned in prose',
+        },
+        // Multiline human review request from PR author counts
+        {
+          user: { login: 'alice' },
+          created_at: after3,
+          body: 'Addressed review feedback.\n@coderabbitai review',
+        },
+        // Maintainer (COLLABORATOR) review request counts
+        {
+          user: { login: 'maintainer' },
+          author_association: 'COLLABORATOR',
+          created_at: after4,
+          body: '@coderabbitai full review',
+        },
+      ],
+      BASE_TIME,
+      { prAuthor: 'alice' },
+    );
+
+    expect(result.paused).toBe(false);
+    expect(result.attempts).toBe(2);
+    expect(result.lastRequestAt).toBe(Date.parse(after4));
   });
 });
 
@@ -680,5 +724,141 @@ describe('coderabbit-queue main()', () => {
     expect(scopedCalls).toHaveLength(2);
     expect(res.summary).toContain('PR #42 only');
     expect(res.summary).toContain('PRs past 100 were not scanned');
+  });
+
+  it('removes stale stuck labels on new rate-limited SHAs, paused PRs, and drafts', async () => {
+    const now = BASE_TIME + 80 * MIN_MS;
+    const deleted: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      const method = init?.method ?? 'GET';
+      const u = String(url);
+      if (method === 'GET' && u.endsWith('/pulls?state=open&per_page=100')) {
+        return makeResponse([
+          { number: 301, user: { login: 'a', type: 'User' }, draft: true, locked: false, labels: [{ name: STUCK_LABEL }], body: '', head: { sha: 's301' } },
+          { number: 302, user: { login: 'b', type: 'User' }, draft: false, locked: false, labels: [{ name: STUCK_LABEL }], body: '', head: { sha: 's302' } },
+          { number: 303, user: { login: 'c', type: 'User' }, draft: false, locked: false, labels: [{ name: STUCK_LABEL }], body: '', head: { sha: 's303' } },
+        ]);
+      }
+      if (method === 'GET' && (u.includes('/commits/s302/statuses') || u.includes('/commits/s303/statuses'))) {
+        return makeResponse([{ context: CODERABBIT_CONTEXT, description: STATUS_RATE_LIMITED, created_at: new Date(BASE_TIME).toISOString() }]);
+      }
+      if (method === 'GET' && u.includes('/issues/302/comments')) {
+        return makeResponse([
+          { user: { login: CODERABBIT_BOT_LOGIN }, created_at: new Date(BASE_TIME).toISOString(), body: makeSummaryBody({ waitLine: '> **Next included review available in 5 minutes.**' }) },
+          { user: { login: 'b' }, created_at: new Date(BASE_TIME + MIN_MS).toISOString(), body: '@coderabbitai pause' },
+        ]);
+      }
+      if (method === 'GET' && u.includes('/issues/303/comments')) {
+        return makeResponse([
+          { user: { login: CODERABBIT_BOT_LOGIN }, created_at: new Date(BASE_TIME).toISOString(), body: makeSummaryBody({ waitLine: '> **Next included review available in 5 minutes.**' }) },
+        ]);
+      }
+      if (method === 'POST') return makeResponse({}, { status: 201 });
+      if (method === 'DELETE') {
+        deleted.push(u);
+        return makeResponse({}, { status: 200 });
+      }
+      throw new Error(`Unexpected: ${method} ${u}`);
+    });
+
+    const res = await main({ env: { GITHUB_REPOSITORY: 'example/glide', LIVE: 'true' }, fetchImpl, now, log });
+    expect(res.toRemoveStuckLabel).toEqual([301, 302, 303]);
+    expect(deleted).toHaveLength(3);
+  });
+
+  it('isolates per-PR API errors so other authors still trigger and GITHUB_STEP_SUMMARY still writes', async () => {
+    const summaryFile = path.join(tmpDir, 'error-summary.md');
+    const now = BASE_TIME + 80 * MIN_MS;
+    const triggered: string[] = [];
+
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      const method = init?.method ?? 'GET';
+      const u = String(url);
+      if (method === 'GET' && u.endsWith('/pulls?state=open&per_page=100')) {
+        return makeResponse([
+          { number: 401, user: { login: 'broken', type: 'User' }, draft: false, locked: false, labels: [], body: '', head: { sha: 's401' } },
+          { number: 402, user: { login: 'healthy', type: 'User' }, draft: false, locked: false, labels: [], body: '', head: { sha: 's402' } },
+        ]);
+      }
+      if (method === 'GET' && u.includes('/commits/s401/statuses')) {
+        return makeResponse({}, { status: 500 });
+      }
+      if (method === 'GET' && u.includes('/commits/s402/statuses')) {
+        return makeResponse([{ context: CODERABBIT_CONTEXT, description: STATUS_RATE_LIMITED, created_at: new Date(BASE_TIME).toISOString() }]);
+      }
+      if (method === 'GET' && u.includes('/issues/402/comments')) {
+        return makeResponse([
+          { user: { login: CODERABBIT_BOT_LOGIN }, created_at: new Date(BASE_TIME).toISOString(), body: makeSummaryBody({ waitLine: '> **Next included review available in 5 minutes.**' }) },
+        ]);
+      }
+      if (method === 'POST' && u.includes('/issues/402/comments')) {
+        triggered.push(u);
+        return makeResponse({}, { status: 201 });
+      }
+      throw new Error(`Unexpected: ${method} ${u}`);
+    });
+
+    await expect(
+      main({ env: { GITHUB_REPOSITORY: 'example/glide', LIVE: 'true', GITHUB_STEP_SUMMARY: summaryFile }, fetchImpl, now, log }),
+    ).rejects.toThrow(/HTTP 500/);
+
+    expect(triggered).toHaveLength(1);
+    const written = fs.readFileSync(summaryFile, 'utf8');
+    expect(written).toContain('| #401 | @broken | error |');
+    expect(written).toContain('| #402 | @healthy | triggered |');
+    expect(written).toContain('### Errors');
+  });
+
+  it('ONLY_PR checks same-author siblings for newer rate limits and falls back to GET /pulls/{n} past page 1', async () => {
+    const now = BASE_TIME + 20 * MIN_MS;
+    const writes: string[] = [];
+
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      const method = init?.method ?? 'GET';
+      const u = String(url);
+      if (method !== 'GET') writes.push(`${method} ${u}`);
+      if (u.endsWith('/pulls?state=open&per_page=100')) {
+        return makeResponse([
+          // Newer sibling PR by same author still in cooldown until BASE_TIME + 52m
+          { number: 502, user: { login: 'alice', type: 'User' }, draft: false, locked: false, labels: [], body: '', head: { sha: 's502' } },
+        ]);
+      }
+      // Target PR #501 is absent from page 1 and fetched via single-PR fallback
+      if (u.endsWith('/pulls/501')) {
+        return makeResponse({
+          number: 501,
+          state: 'open',
+          user: { login: 'alice', type: 'User' },
+          draft: false,
+          locked: false,
+          labels: [],
+          body: '',
+          head: { sha: 's501' },
+        });
+      }
+      if (u.includes('/commits/s501/statuses')) {
+        return makeResponse([{ context: CODERABBIT_CONTEXT, description: STATUS_RATE_LIMITED, created_at: new Date(BASE_TIME).toISOString() }]);
+      }
+      if (u.includes('/commits/s502/statuses')) {
+        return makeResponse([{ context: CODERABBIT_CONTEXT, description: STATUS_RATE_LIMITED, created_at: new Date(BASE_TIME + 15 * MIN_MS).toISOString() }]);
+      }
+      if (u.includes('/issues/501/comments')) {
+        return makeResponse([
+          { user: { login: CODERABBIT_BOT_LOGIN }, created_at: new Date(BASE_TIME).toISOString(), body: makeSummaryBody({ waitLine: '> **Next included review available in 5 minutes.**' }) },
+        ]);
+      }
+      if (u.includes('/issues/502/comments')) {
+        return makeResponse([
+          { user: { login: CODERABBIT_BOT_LOGIN }, created_at: new Date(BASE_TIME + 15 * MIN_MS).toISOString(), body: makeSummaryBody({ waitLine: '> **Next included review available in 35 minutes.**' }) },
+        ]);
+      }
+      throw new Error(`Unexpected: ${method} ${u}`);
+    });
+
+    const res = await main({ env: { GITHUB_REPOSITORY: 'example/glide', LIVE: 'true', ONLY_PR: '501' }, fetchImpl, now, log });
+    expect(writes).toEqual([]);
+    expect(res.plan.toTrigger).toEqual([]);
+    expect(res.summary).toContain('| #501 | @alice | waiting |');
+    expect(res.summary).not.toContain('#502');
   });
 });
