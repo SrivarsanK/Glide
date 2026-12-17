@@ -668,6 +668,31 @@ describe('TOML Code panel highlighting', () => {
     expect(rows[4]).toContainEqual({ type: 'comment', text: '# adjacent comment' });
   });
 
+  test('recovers after malformed headers or mismatched brackets and highlights Unicode keys and compact inline tables', () => {
+    const source = [
+      '[[jobs.run]',
+      'name = "a"',
+      '[ "unclosed ]',
+      '"café" = 1',
+      'a = [{ x = [1, 2 }]',
+      '[recovered]',
+      't={a=1,b=true}',
+      'five = """end""""" # trailing',
+    ];
+    const rows = highlighter.tokenizeLines(source.join('\n'), 'toml');
+    expect(rows.map(row => row.map(token => token.text).join(''))).toEqual(source);
+    expect(rows[1]).toContainEqual({ type: 'attr', text: 'name' });
+    expect(rows[1]).toContainEqual({ type: 'string', text: '"a"' });
+    expect(rows[3]).toContainEqual({ type: 'attr', text: '"café"' });
+    expect(rows[3]).toContainEqual({ type: 'number', text: '1' });
+    expect(rows[5]).toContainEqual({ type: 'attr', text: 'recovered' });
+    expect(rows[6].filter(token => token.type === 'attr').map(token => token.text)).toEqual(['t', 'a', 'b']);
+    expect(rows[6]).toContainEqual({ type: 'number', text: '1' });
+    expect(rows[6]).toContainEqual({ type: 'keyword', text: 'true' });
+    expect(rows[7]).toContainEqual({ type: 'string', text: '"""end"""""' });
+    expect(rows[7]).toContainEqual({ type: 'comment', text: '# trailing' });
+  });
+
   test('runs the embedded editor highlighter in an isolated VM', () => {
     const editor = getEditorHTML();
     const initializer = /const codeHighlighter = ([\s\S]*?);\s*let elementSourceSeq/.exec(editor)?.[1];
