@@ -279,8 +279,15 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
     row.dispatch('dblclick', { target: row });
     const editInput = collectTags(row, 'input')[0];
     editInput.value = 'Renamed card';
+    // A source update during the rename waits, so the input and its typed text survive; it renders once the rename ends.
+    canvas.update('App.tsx', [
+      { id: 'ws-1', source: 'App.tsx:10:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Floating card', styles: {} },
+    ]);
+    expect(layers.children[1]).toBe(row);
+    expect(collectTags(row, 'input')[0]).toBe(editInput);
     editInput.dispatch('keydown', { key: 'Enter' });
     expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'text', value: 'Renamed card' } });
+    expect(layers.children[1]).not.toBe(row);
 
     // Restore and Delete button payloads.
     buttons[0].dispatch('click');

@@ -32,6 +32,7 @@ export function createWorkspaceCanvas(options: {
   // Workspace ids are unique per file only, so the selection is keyed by file and id.
   let selected: { file: string; id: string } | null = null;
   let moving = false;
+  let renaming = false;
   let deferredRender = false;
   const safeStyles = new Set(['color', 'backgroundColor', 'borderRadius', 'border', 'borderWidth',
     'borderStyle', 'borderColor', 'fontSize', 'fontFamily', 'fontWeight', 'lineHeight', 'textAlign',
@@ -111,7 +112,8 @@ export function createWorkspaceCanvas(options: {
     return true;
   }
   function render() {
-    if (moving) { deferredRender = true; return; }
+    // A source update during a drag or an inline rename waits, so it cannot replace the row or preview in use.
+    if (moving || renaming) { deferredRender = true; return; }
     options.host.replaceChildren(); options.layers.replaceChildren();
     const objects = allObjects();
     if (!objects.length) return;
@@ -228,10 +230,9 @@ export function createWorkspaceCanvas(options: {
 
       row.append(iconSpan, labelWrap, actions);
 
-      let editing = false;
       function startInlineRename() {
-        if (editing) return;
-        editing = true;
+        if (renaming) return;
+        renaming = true;
         const initialVal = object.text || '';
         const inp = document.createElement('input');
         inp.type = 'text';
@@ -250,7 +251,7 @@ export function createWorkspaceCanvas(options: {
         const finish = (commitChanges: boolean) => {
           if (finished) return;
           finished = true;
-          editing = false;
+          renaming = false;
           sizeSpan.style.display = '';
           if (commitChanges) {
             const nextText = inp.value;
@@ -262,6 +263,7 @@ export function createWorkspaceCanvas(options: {
             nameSpan.textContent = displayName;
             nameSpan.title = displayName;
           }
+          if (deferredRender) { deferredRender = false; render(); }
         };
         const stopProp = (ev: Event) => ev.stopPropagation();
         inp.addEventListener('click', stopProp);
