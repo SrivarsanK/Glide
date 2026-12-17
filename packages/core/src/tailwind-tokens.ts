@@ -131,6 +131,71 @@ function parseNumericComponent(raw: string, percentScale: number): number | null
   return Number.isFinite(scaled) ? scaled : null;
 }
 
+function labToRgb(rawL: number, a: number, b: number): [number, number, number] | null {
+  const L = Math.min(100, Math.max(0, rawL));
+  const kappa = 24389 / 27;
+  const epsilon = 216 / 24389;
+  const f1 = (L + 16) / 116;
+  const f0 = a / 500 + f1;
+  const f2 = f1 - b / 200;
+  const x = f0 ** 3 > epsilon ? f0 ** 3 : (116 * f0 - 16) / kappa;
+  const y = L > kappa * epsilon ? ((L + 16) / 116) ** 3 : L / kappa;
+  const z = f2 ** 3 > epsilon ? f2 ** 3 : (116 * f2 - 16) / kappa;
+  const X50 = x * (0.3457 / 0.3585);
+  const Y50 = y;
+  const Z50 = z * ((1 - 0.3457 - 0.3585) / 0.3585);
+  // Bradford chromatic adaptation: D50 -> D65
+  const X65 = 0.9554734527042182 * X50 - 0.023098536874261423 * Y50 + 0.0632593086610217 * Z50;
+  const Y65 = -0.028369706963208136 * X50 + 1.0099954580058226 * Y50 + 0.021041398966943008 * Z50;
+  const Z65 = 0.012314001688319899 * X50 - 0.020507696433477912 * Y50 + 1.3303659366080753 * Z50;
+  const lr = 3.2409699419045213 * X65 - 1.5373831775700935 * Y65 - 0.4986107602930033 * Z65;
+  const lg = -0.9692436362808798 * X65 + 1.8759675015077206 * Y65 + 0.0415550574071756 * Z65;
+  const lb = 0.0556300796969936 * X65 - 0.2039769588889766 * Y65 + 1.0569715142428786 * Z65;
+  if (!Number.isFinite(lr) || !Number.isFinite(lg) || !Number.isFinite(lb)) return null;
+  return [linearToSrgb(lr), linearToSrgb(lg), linearToSrgb(lb)];
+}
+
+function parseLabOrLch(fn: 'lab' | 'lch', body: string): RGBA | null {
+  if (body.includes(',')) return null;
+  const parts = body.split('/');
+  if (parts.length > 2) return null;
+  const channels = trimCssWhitespace(parts[0]).split(/[ \t\n\r\f]+/);
+  if (channels.length !== 3) return null;
+
+  let a = 1;
+  if (parts.length === 2) {
+    const alphaText = trimCssWhitespace(parts[1]);
+    if (!alphaText || /[ \t\n\r\f]/.test(alphaText)) return null;
+    const parsed = parseNumericComponent(alphaText, 1);
+    if (parsed === null) return null;
+    a = Math.min(1, Math.max(0, parsed));
+  }
+
+  const L = parseNumericComponent(channels[0], 100);
+  if (L === null) return null;
+
+  let labA: number | null;
+  let labB: number | null;
+  if (fn === 'lab') {
+    labA = parseNumericComponent(channels[1], 125);
+    labB = parseNumericComponent(channels[2], 125);
+    if (labA === null || labB === null) return null;
+  } else {
+    const rawC = parseNumericComponent(channels[1], 150);
+    const hue = angle(channels[2]);
+    if (rawC === null || hue === null) return null;
+    const C = Math.max(0, rawC);
+    const rad = normalizeHue(hue) * Math.PI / 180;
+    labA = C * Math.cos(rad);
+    labB = C * Math.sin(rad);
+  }
+
+  const rgb = labToRgb(L, labA, labB);
+  if (!rgb) return null;
+  const [r, g, b] = rgb;
+  return { r, g, b, a };
+}
+
 function parseOklab(body: string): RGBA | null {
   if (body.includes(',')) return null;
   const slashParts = body.split('/');
@@ -239,9 +304,10 @@ export function parseColor(input: string): RGBA | null {
     const n = (i: number) => parseInt(digits.slice(i, i + 2), 16);
     return { r: n(0), g: n(2), b: n(4), a: digits.length === 8 ? Math.round(n(6) / 255 * 100) / 100 : 1 };
   }
-  const fn = value.match(/^(rgba?|hsla?|oklch|oklab|hwb|color)\(([^()]*)\)$/);
+  const fn = value.match(/^(rgba?|hsla?|oklch|oklab|lch|lab|hwb|color)\(([^()]*)\)$/);
   if (!fn) return null;
   if (fn[1] === 'oklab') return parseOklab(fn[2]);
+  if (fn[1] === 'lab' || fn[1] === 'lch') return parseLabOrLch(fn[1], fn[2]);
   if (fn[1] === 'hwb' || fn[1] === 'color') return parseHwbOrColor(fn[1], fn[2]);
   const parts = fn[2].replace(/,/g, ' ').replace(/\//g, ' / ').split(/\s+/).filter(Boolean);
   const slash = parts.indexOf('/');

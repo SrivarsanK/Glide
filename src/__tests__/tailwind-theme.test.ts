@@ -493,6 +493,51 @@ describe('Color parsing', () => {
     theme.projectColors.add('lin-green');
     expect(colorToken('#ff0000', theme)).toBe('p3-red');
     expect(colorToken('#00ff00', theme)).toBe('lin-green');
+
+  });
+
+  test('parses CSS Color 4 lab() and lch() colors and matches theme tokens', () => {
+    expect(parseColor('lab(100 0 0)')).toEqual({ r: 255, g: 255, b: 255, a: 1 });
+    expect(parseColor('lab(0 0 0)')).toEqual({ r: 0, g: 0, b: 0, a: 1 });
+    expect(parseColor('LAB(54.29% 64.68% 55.85%)')).toEqual(parseColor('lab(54.29 80.85 69.8125)'));
+
+    const labRed = parseColor('lab(54.29 80.81 69.89)')!;
+    expect(Math.abs(labRed.r - 255)).toBeLessThanOrEqual(1);
+    expect(labRed.g).toBeLessThanOrEqual(1);
+    expect(labRed.b).toBeLessThanOrEqual(1);
+    expect(parseColor('lab(54.29 80.81 69.89 / 50%)')).toEqual({ ...labRed, a: 0.5 });
+    expect(parseColor('lab(none none none / none)')).toEqual({ r: 0, g: 0, b: 0, a: 0 });
+    expect(parseColor('lab(120% 0 0)')).toEqual({ r: 255, g: 255, b: 255, a: 1 });
+    expect(parseColor('lab(-10 0 0)')).toEqual({ r: 0, g: 0, b: 0, a: 1 });
+
+    const lchColor = parseColor('lch(60 50 180deg)')!;
+    expect(parseColor('lch(60% 50 0.5turn)')).toEqual(lchColor);
+    expect(parseColor('lch(60 33.333333333333336% 200grad)')?.r).toBe(lchColor.r);
+    expect(parseColor(`lch(60 50 ${Math.PI}rad)`)).toEqual(lchColor);
+    expect(parseColor('lch(60 -20 180)')).toEqual(parseColor('lch(60 0 180)'));
+    expect(parseColor('lch(60 50 180 / 0.25)')?.a).toBe(0.25);
+
+    for (const bad of [
+      'lab(50, 10, 10)',
+      'lab(50 10)',
+      'lab(50 10 10 / 0.5 / 0.2)',
+      'lab(50 10 10 / )',
+      'lab(50 10px 10)',
+      'lab(1e400 0 0)',
+      'lch(50 10 30vw)',
+      'lch(50, 10, 180)',
+      'lch(50 10 1e308turn)',
+    ]) {
+      expect(parseColor(bad)).toBeNull();
+    }
+
+    const theme = defaultTailwindTheme();
+    theme.colors.set('lab-red', 'lab(54.29 80.81 69.89)');
+    theme.colors.set('lch-teal', 'lch(60 50 180)');
+    theme.projectColors.add('lab-red');
+    theme.projectColors.add('lch-teal');
+    expect(colorToken('#ff0000', theme)).toBe('lab-red');
+    expect(colorToken(`rgb(${lchColor.r} ${lchColor.g} ${lchColor.b})`, theme)).toBe('lch-teal');
   });
 });
 
