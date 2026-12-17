@@ -260,7 +260,11 @@ export function createWorkspaceCanvas(options: {
             nameSpan.title = nextDisplay;
             // A source update during the rename may have moved this object: write to where it is now, or drop the rename if it is gone.
             const current = allObjects().find(item => item.file === object.file && item.id === object.id);
-            if (current && nextText !== initialVal) options.mutate(current.source, { type: 'text', value: nextText });
+            if (current && nextText !== initialVal) {
+              // Text that changed in source during the rename is newer than this draft, so the draft must not overwrite it.
+              if ((current.text || '') !== initialVal) options.error('The text changed in source during the rename, so the rename was not saved.');
+              else options.mutate(current.source, { type: 'text', value: nextText });
+            }
           } else {
             nameSpan.textContent = displayName;
             nameSpan.title = displayName;

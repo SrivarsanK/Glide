@@ -232,6 +232,7 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
     const host = mkEl('div');
     const layers = mkEl('div');
     const mutated: any[] = [];
+    const errors: string[] = [];
     const selectedCalls: any[] = [];
     const canvas = createWorkspaceCanvas({
       host,
@@ -240,7 +241,7 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
       inside: () => false,
       destination: () => null,
       mutate: (source, change) => mutated.push({ source, change }),
-      error: () => {},
+      error: message => errors.push(message),
       select: (source, object) => selectedCalls.push({ source, object }),
     });
     canvas.update('App.tsx', [
@@ -293,6 +294,18 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
     expect(mutated).toContainEqual({ source: 'App.tsx:12:5', change: { type: 'text', value: 'Renamed card' } });
     expect(mutated.some(m => m.change.type === 'text' && m.source === 'App.tsx:10:5')).toBe(false);
     expect(layers.children[1]).not.toBe(row);
+
+    // Text changed in source during the rename is newer than the draft, so the draft is not saved.
+    const editedRow = layers.children[1];
+    editedRow.dispatch('dblclick', { target: editedRow });
+    const staleInput = collectTags(editedRow, 'input')[0];
+    staleInput.value = 'Stale draft';
+    canvas.update('App.tsx', [
+      { id: 'ws-1', source: 'App.tsx:12:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Agent text', styles: {} },
+    ]);
+    staleInput.dispatch('keydown', { key: 'Enter' });
+    expect(mutated.some(m => m.change.value === 'Stale draft')).toBe(false);
+    expect(errors).toEqual(['The text changed in source during the rename, so the rename was not saved.']);
 
     // An object removed during the rename drops it.
     const movedRow = layers.children[1];
