@@ -1115,6 +1115,16 @@ describe('Bridge Script Syntax & Integrity', () => {
     expect(elOther.getAttribute('data-glide-hidden')).toBe('1');
     expect(elApp.getAttribute('data-glide-hidden')).toBeNull();
 
+    // A flag first resolved while only src/App.tsx:29:9 was mounted moves to other/src/App.tsx:29:9 once it mounts.
+    postFlags([], []);
+    all.splice(all.indexOf(elOther), 1);
+    postFlags([], ['C:/Users/dev/react-app/other/src/App.tsx:29:9']);
+    expect(elApp.getAttribute('data-glide-hidden')).toBe('1');
+    all.push(elOther);
+    postFlags([], ['C:/Users/dev/react-app/other/src/App.tsx:29:9']);
+    expect(elOther.getAttribute('data-glide-hidden')).toBe('1');
+    expect(elApp.getAttribute('data-glide-hidden')).toBeNull();
+
     // Absolute key for my-src/App.tsx:29:9 matches elPrefix (path boundary), leaving elApp visible.
     postFlags([], ['/Users/dev/react-app/my-src/App.tsx:29:9']);
     expect(elPrefix.getAttribute('data-glide-hidden')).toBe('1');

@@ -134,7 +134,7 @@ export function glideBridge(
   var schemeAdded: string[] = [], schemeRemoved: string[] = [];
   var workspaceLocked: Record<string, boolean> = Object.create(null);
   var workspaceHidden: Record<string, boolean> = Object.create(null);
-  // A suffix-matched flag stays on the stamp it first resolved to, so an unmount cannot move it to another file.
+  // A suffix-matched flag keeps its stamp while that stamp is unmounted, so it cannot move to a farther file meanwhile.
   var layerFlagPins: Record<string, string> = Object.create(null);
   function isWorkspaceBlocked(el: BridgeAny): boolean {
     var cur = el;
@@ -185,13 +185,6 @@ export function glideBridge(
           }
         }
         if (exactFound) continue;
-        var pin = layerFlagPins[fk];
-        if (pin) {
-          for (var pi = 0; pi < stampedKeys.length; pi++) {
-            if (stampedKeys[pi] === pin) allStamped[pi].setAttribute(attr, '1');
-          }
-          continue;
-        }
         var fkAbs = isAbsLayerPath(fk);
         var bestLen = fkAbs ? -1 : Number.MAX_SAFE_INTEGER;
         var matchedIdx: number[] = [];
@@ -204,6 +197,14 @@ export function glideBridge(
           } else if (sk.length === bestLen) {
             matchedIdx.push(si);
           }
+        }
+        // A pin moves only to a closer match once it mounts, never to a farther one when its stamp unmounts.
+        var pin = layerFlagPins[fk];
+        if (pin && !(matchedIdx.length && (fkAbs ? bestLen > pin.length : bestLen < pin.length))) {
+          for (var pi = 0; pi < stampedKeys.length; pi++) {
+            if (stampedKeys[pi] === pin) allStamped[pi].setAttribute(attr, '1');
+          }
+          continue;
         }
         if (matchedIdx.length) layerFlagPins[fk] = stampedKeys[matchedIdx[0]];
         for (var mi = 0; mi < matchedIdx.length; mi++) {
