@@ -63,8 +63,8 @@ export function createCodeHighlighter() {
   const BACKTICK = String.fromCharCode(96);
   const JSON_VALUE = /true\b|false\b|null\b|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?/y;
   const YAML_BLOCK_SCALAR = /[|>](?:[+-][1-9]?|[1-9][+-]?)?/y;
-  const YAML_KEYWORD = /(?:true|false|null|~)/y;
-  const YAML_NUMBER = /(?:0x[0-9a-fA-F]+|0o[0-7]+|[+-]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)|[+-]?(?:(?:0|[1-9]\d*)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)/y;
+  const YAML_KEYWORD = /(?:true|True|TRUE|false|False|FALSE|null|Null|NULL|~)/y;
+  const YAML_NUMBER = /(?:0x[0-9a-fA-F]+|0o[0-7]+|[+-]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)|[+-]?(?:\.\d+|\d+(?:\.\d*)?)(?:[eE][+-]?\d+)?)/y;
 
   function pushToken(list: CodeToken[], type: CodeTokenType, text: string) {
     if (!text) return;
@@ -152,7 +152,8 @@ export function createCodeHighlighter() {
     const result: CodeToken[][] = [];
     const containers: string[] = [];
     let quote: string | null = null;
-    let blockScalarIndent: number | null = null;
+    let blockScalar: { min: number; content: number | null } | null = null;
+    let plainScalarIndent: number | null = null;
     let expect: 'key' | 'value' | null = null;
 
     for (const line of lines) {
@@ -162,20 +163,46 @@ export function createCodeHighlighter() {
       let blockIndent = -1;
       let lineIndent = 0;
       while (lineIndent < n && line[lineIndent] === ' ') lineIndent++;
+      const isBlank = line.trim().length === 0;
+      const isDocEdge = lineIndent === 0 && /^(?:---|\.\.\.)(?=[ \t]|$)/.test(line);
 
-      if (blockScalarIndent !== null) {
-        if (line.trim().length === 0) {
+      if (blockScalar !== null) {
+        if (isBlank) {
           pushToken(tokens, 'plain', line);
           result.push(tokens);
           continue;
         }
-        const isDocEdge = lineIndent === 0 && /^(?:---|\.\.\.)(?=[ \t]|$)/.test(line);
-        if (!isDocEdge && lineIndent > blockScalarIndent) {
+        const required = blockScalar.content ?? blockScalar.min;
+        if (!isDocEdge && lineIndent >= required) {
+          if (blockScalar.content === null) blockScalar.content = lineIndent;
           pushToken(tokens, 'string', line);
           result.push(tokens);
           continue;
         }
-        blockScalarIndent = null;
+        blockScalar = null;
+      }
+
+      if (plainScalarIndent !== null) {
+        if (isBlank) {
+          pushToken(tokens, 'plain', line);
+          result.push(tokens);
+          continue;
+        }
+        if (!isDocEdge && lineIndent > plainScalarIndent && line[lineIndent] !== '#') {
+          let j = lineIndent;
+          while (j < n) {
+            if (line[j] === '#' && (line[j - 1] === ' ' || line[j - 1] === '\t')) break;
+            j++;
+          }
+          pushToken(tokens, 'plain', line.slice(0, j));
+          if (j < n) {
+            pushToken(tokens, 'comment', line.slice(j));
+            plainScalarIndent = null;
+          }
+          result.push(tokens);
+          continue;
+        }
+        plainScalarIndent = null;
       }
 
       if (quote !== null) {
@@ -219,7 +246,12 @@ export function createCodeHighlighter() {
 
         if (expect !== null && (ch === '&' || ch === '!')) {
           let j = i + 1;
-          while (j < n && !isYamlSep(line, j, inFlow)) j++;
+          if (ch === '!' && line[j] === '<') {
+            const close = line.indexOf('>', j + 1);
+            j = close === -1 ? n : close + 1;
+          } else {
+            while (j < n && !isYamlSep(line, j, inFlow)) j++;
+          }
           pushToken(tokens, 'plain', line.slice(i, j));
           i = j;
           continue;
@@ -276,9 +308,16 @@ export function createCodeHighlighter() {
           const header = matchYamlAtom(line, i, YAML_BLOCK_SCALAR, false);
           if (header) {
             pushToken(tokens, 'punctuation', header);
-            if (blockIndent >= 0) blockScalarIndent = blockIndent;
-            else if (lineIndent > 0) blockScalarIndent = lineIndent - 1;
-            else blockScalarIndent = -1;
+            let baseIndent = -1;
+            if (blockIndent >= 0) baseIndent = blockIndent;
+            else if (lineIndent > 0) baseIndent = lineIndent - 1;
+            const digitMatch = /[1-9]/.exec(header);
+            if (digitMatch) {
+              const explicit = (baseIndent >= 0 ? baseIndent : 0) + Number(digitMatch[0]);
+              blockScalar = { min: explicit, content: explicit };
+            } else {
+              blockScalar = { min: baseIndent + 1, content: null };
+            }
             expect = null;
             i += header.length;
             continue;
@@ -329,6 +368,9 @@ export function createCodeHighlighter() {
           j++;
         }
         pushToken(tokens, 'plain', line.slice(i, j));
+        if (!inFlow && expect !== null && j === n) {
+          plainScalarIndent = blockIndent >= 0 ? blockIndent : lineIndent;
+        }
         expect = null;
         i = j;
       }
