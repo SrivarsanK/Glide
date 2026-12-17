@@ -140,6 +140,32 @@ test('CLI entrypoint passes matching stamps, reports stale docs cleanly, and exi
     expect(upToDate.status).toBe(0);
     expect(upToDate.stdout).toContain('Docs: every versioned doc is on Glide 3.2.0.');
 
+    const jsonCleanStrict = spawnSync(process.execPath, [tempScript, '--json', '--strict'], {
+      cwd: dir,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: pollutedEnv,
+    });
+    expect(jsonCleanStrict.status).toBe(0);
+    expect(jsonCleanStrict.stderr).toBe('');
+    expect(JSON.parse(jsonCleanStrict.stdout.trim())).toEqual({
+      currentVersion: '3.2.0',
+      strict: true,
+      ok: true,
+      checkedCount: MAINTAINED.length,
+      issues: [],
+    });
+
+    const positionalArg = spawnSync(process.execPath, [tempScript, 'extra'], {
+      cwd: dir,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: pollutedEnv,
+    });
+    expect(positionalArg.status).toBe(1);
+    expect(positionalArg.stdout).toBe('');
+    expect(positionalArg.stderr.trim().length).toBeGreaterThan(0);
+
     const stalePath = path.join(dir, 'docs/guide.md');
     mkdirSync(path.dirname(stalePath), { recursive: true });
     writeFileSync(stalePath, '> Doc version: Glide 3.1.0 · Checked 2026-12-06\n', 'utf8');
@@ -162,7 +188,72 @@ test('CLI entrypoint passes matching stamps, reports stale docs cleanly, and exi
     });
     expect(strict.status).toBe(1);
     expect(strict.stdout).toContain('docs/guide.md: Glide 3.1.0');
+
+    const jsonReport = spawnSync(process.execPath, [tempScript, '--json'], {
+      cwd: dir,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: pollutedEnv,
+    });
+    expect(jsonReport.status).toBe(0);
+    const parsedReport = JSON.parse(jsonReport.stdout.trim());
+    expect(parsedReport).toEqual({
+      currentVersion: '3.2.0',
+      strict: false,
+      ok: false,
+      checkedCount: MAINTAINED.length + 1,
+      issues: [{ file: 'docs/guide.md', stamp: '3.1.0' }],
+    });
+
+    const jsonStrict = spawnSync(process.execPath, [tempScript, '--json', '--strict'], {
+      cwd: dir,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: pollutedEnv,
+    });
+    expect(jsonStrict.status).toBe(1);
+    const parsedStrict = JSON.parse(jsonStrict.stdout.trim());
+    expect(parsedStrict.strict).toBe(true);
+    expect(parsedStrict.ok).toBe(false);
+    expect(parsedStrict.issues).toEqual([{ file: 'docs/guide.md', stamp: '3.1.0' }]);
+
+    for (const helpFlag of ['-h', '--help']) {
+      const helpRun = spawnSync(process.execPath, [tempScript, helpFlag], {
+        cwd: dir,
+        encoding: 'utf8',
+        windowsHide: true,
+        env: pollutedEnv,
+      });
+      expect(helpRun.status).toBe(0);
+      expect(helpRun.stdout).toContain('Usage: node scripts/check-doc-versions.mjs');
+    }
+
+    const unknownFlag = spawnSync(process.execPath, [tempScript, '--stict'], {
+      cwd: dir,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: pollutedEnv,
+    });
+    expect(unknownFlag.status).toBe(1);
+    expect(unknownFlag.stderr).toContain('--stict');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('main() handles --help and unknown flags without touching git or files', () => {
+  const logs: string[] = [];
+  const errors: string[] = [];
+  const logSpy = vi.spyOn(console, 'log').mockImplementation((...args) => logs.push(args.join(' ')));
+  const errSpy = vi.spyOn(console, 'error').mockImplementation((...args) => errors.push(args.join(' ')));
+  try {
+    expect(main('/nonexistent-dir', ['--help'])).toBe(0);
+    expect(logs[0]).toContain('Usage: node scripts/check-doc-versions.mjs');
+
+    expect(main('/nonexistent-dir', ['--bogus'])).toBe(1);
+    expect(errors[0]).toContain('--bogus');
+  } finally {
+    logSpy.mockRestore();
+    errSpy.mockRestore();
   }
 });
