@@ -89,7 +89,8 @@ try {
   const origin = await new Promise((resolve, reject) => {
     const deadline = Date.now() + 20000;
     const poll = setInterval(() => {
-      const match = logs.match(/ws:\/\/(?:localhost|127\.0\.0\.1):(\d+)/);
+      const cleanLogs = logs.replace(/\x1b\[[0-9;]*m/g, '');
+      const match = cleanLogs.match(/Editor:\s+https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):(\d+)/);
       if (match && Number(match[1]) > 0) { clearInterval(poll); resolve(`http://127.0.0.1:${match[1]}`); }
       else if (Date.now() > deadline || cli.exitCode !== null) { clearInterval(poll); reject(new Error(logs)); }
     }, 100);

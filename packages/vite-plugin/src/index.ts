@@ -2,10 +2,59 @@ import { Plugin } from 'vite';
 import * as babel from '@babel/core';
 import * as path from 'path';
 import { isSkippedJSXOpeningElement } from '@srivarsank/babel-plugin';
-import { loadConfigFromDisk, detectProjectMeta, DEFAULT_CONFIG, buildBridgeScript, buildBridgeScriptTag, extractCspNonce, findAstroFrontmatterEnd, parseTSX, relaxCspHeaderValue, stampHTMLTemplate as stampTemplate, type GlideConfig } from '@srivarsank/core';
-import { GlideServer } from '@srivarsank/server';
+import { loadConfigFromDisk, detectProjectMeta, detectStackInfo, DEFAULT_CONFIG, buildBridgeScript, buildBridgeScriptTag, extractCspNonce, findAstroFrontmatterEnd, parseTSX, relaxCspHeaderValue, stampHTMLTemplate as stampTemplate, formatDisplayHost, formatErrorMessage, formatViteGlideLine, formatGlideLog, formatCliStatus, isGlideDebug, openUrlInBrowser, type GlideConfig, type ProjectMeta } from '@srivarsank/core';
+import { GlideServer, readInstalledGlideVersion } from '@srivarsank/server';
 
 export { buildBridgeScript };
+
+const wrappedServers = new WeakSet<object>();
+const serverEditorErrors = new WeakMap<object, string>();
+
+function hostedEndpoint(
+  httpServer: { address: () => string | { address: string; port: number } | null },
+  server: { config: { server: { port?: number; https?: unknown } } },
+): { address: string | { address: string; port: number } | null; port: number; scheme: 'http' | 'https' } {
+  const address = httpServer.address();
+  const port = address && typeof address === 'object' ? address.port : (Number(server.config.server.port) || 5173);
+  const scheme = server.config.server.https ? 'https' : 'http';
+  return { address, port, scheme };
+}
+
+function resolveHostedEditorUrl(
+  server: { resolvedUrls?: { local?: string[]; network?: string[] } | null; config: { server: { port?: number; https?: unknown; host?: string | boolean } } },
+  httpServer: { address: () => string | { address: string; port: number } | null },
+  glideConfig: GlideConfig,
+): string {
+  const tryBase = (candidate: string | undefined): string | null => {
+    if (!candidate) return null;
+    try {
+      const parsed = new URL('/__glide/', candidate);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+    } catch { /* ignore invalid URL */ }
+    return null;
+  };
+  const fromLocal = tryBase(server.resolvedUrls?.local?.[0]);
+  if (fromLocal) return fromLocal;
+  if (glideConfig.remoteAccess) {
+    const fromNetwork = tryBase(server.resolvedUrls?.network?.[0]);
+    if (fromNetwork) return fromNetwork;
+  }
+  const { address, port, scheme } = hostedEndpoint(httpServer, server);
+  const rawHost = address && typeof address === 'object' && address.address
+    ? address.address
+    : (typeof server.config.server.host === 'string' ? server.config.server.host : undefined);
+  return `${scheme}://${formatDisplayHost(rawHost)}:${port}/__glide/`;
+}
+
+function resolveHostedLoopbackUrl(
+  httpServer: { address: () => string | { address: string; port: number } | null },
+  server: { config: { server: { port?: number; https?: unknown } } },
+  glideConfig: GlideConfig,
+): string {
+  const { address, port, scheme } = hostedEndpoint(httpServer, server);
+  const host = glideConfig.remoteAccess ? 'localhost' : address && typeof address === 'object' && address.address === '::1' ? '[::1]' : '127.0.0.1';
+  return `${scheme}://${host}:${port}/__glide/`;
+}
 
 const traverse = (babel as any).default?.traverse ?? babel.traverse;
 const VLQ_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -149,6 +198,7 @@ export function glideSourceStamping(options: { editor?: boolean } = {}): Plugin 
   let stampPages = false;
   /** Stops the attached editor once; set while one is running. */
   let stopEditor: (() => Promise<void>) | null = null;
+  let projectMeta: ProjectMeta = { framework: 'unknown', metaFramework: 'none', srcDir: '' };
   let glideConfig: GlideConfig = DEFAULT_CONFIG;
   let bridgeScript: string = buildBridgeScript(
     DEFAULT_CONFIG.sourceAttribute,
@@ -200,7 +250,13 @@ export function glideSourceStamping(options: { editor?: boolean } = {}): Plugin 
       baseUrl = typeof config.base === 'string' && config.base.startsWith('/') ? config.base : '/';
       // In a project with no UI framework the HTML pages are the source, so their elements get stamps.
       // With a framework, index.html is only a mount point and stays unmapped.
-      try { stampPages = detectProjectMeta(rootDir).framework === 'unknown'; } catch { stampPages = false; }
+      try {
+        projectMeta = detectProjectMeta(rootDir);
+        stampPages = projectMeta.framework === 'unknown';
+      } catch {
+        projectMeta = { framework: 'unknown', metaFramework: 'none', srcDir: rootDir };
+        stampPages = false;
+      }
       // Return the promise so Vite awaits glide.config before running configureServer/transform hooks.
       configPending = true;
       try {
@@ -215,7 +271,7 @@ export function glideSourceStamping(options: { editor?: boolean } = {}): Plugin 
             cfg.maxDistanceIndicator
           );
         }).catch((err: unknown) => {
-          console.warn('[Glide] Failed to load glide.config; using defaults:', err);
+          console.warn(formatGlideLog('warn', `Failed to load glide.config; using defaults: ${formatErrorMessage(err)}`));
         }).finally(() => {
           configPending = false;
         });
@@ -246,26 +302,114 @@ export function glideSourceStamping(options: { editor?: boolean } = {}): Plugin 
       if (options.editor !== false && server.httpServer) {
         const httpServer = server.httpServer as import('http').Server;
         let handle: ((req: any, res: any, next: () => void) => void) | null = null;
+        let editorError: string | null = null;
+        let printedUrls = false;
+        let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+        const clearFallbackTimer = () => {
+          if (fallbackTimer) {
+            clearTimeout(fallbackTimer);
+            fallbackTimer = null;
+          }
+        };
+        const printGlideStartupUrl = (targetServer: typeof server, targetHttpServer: import('http').Server) => {
+          const currentError = serverEditorErrors.get(targetServer) ?? editorError;
+          if (currentError) {
+            targetServer.config.logger.error(formatCliStatus('error', `Glide editor unavailable: ${currentError}`));
+            return;
+          }
+          const url = resolveHostedEditorUrl(targetServer, targetHttpServer, glideConfig);
+          targetServer.config.logger.info(formatViteGlideLine({
+            url,
+            stack: detectStackInfo(rootDir, {
+              version: readInstalledGlideVersion(),
+              mcpReady: true,
+              projectMeta,
+            }),
+          }));
+          if (isGlideDebug()) {
+            targetServer.config.logger.info(formatGlideLog('debug', `loopback origin ${resolveHostedLoopbackUrl(targetHttpServer, targetServer, glideConfig)}`));
+          }
+        };
         const glide = configReady.then(() => {
           const port = Number(server.config.server.port) || 5173;
           return new GlideServer(port, port, glideConfig, rootDir);
         });
-        glide.then(instance => instance.attach(httpServer)).then(middleware => { handle = middleware; })
-          .catch(error => server.config.logger.error(`[Glide] Editor failed to start: ${error?.message ?? error}`));
+        const attached = glide
+          .then(instance => instance.attach(httpServer).then(middleware => { handle = middleware; return instance; }))
+          .catch(error => {
+            editorError = formatErrorMessage(error);
+            serverEditorErrors.set(server, editorError);
+            server.config.logger.error(formatGlideLog('error', `Editor failed to start: ${editorError}`, { includeTimestamp: false }));
+            return null;
+          });
         server.middlewares.use((req, res, next) => handle ? handle(req, res, next) : next());
-        httpServer.once('listening', () => {
-          const address = httpServer.address();
-          const port = address && typeof address === 'object' ? address.port : server.config.server.port;
-          // The editor answers on the loopback IP, a different origin than the app on "localhost".
-          const host = glideConfig.remoteAccess ? 'localhost' : address && typeof address === 'object' && address.address === '::1' ? '[::1]' : '127.0.0.1';
-          const scheme = server.config.server.https ? 'https' : 'http';
-          server.config.logger.info(`  [Glide] Editor: ${scheme}://${host}:${port}/__glide/`);
-        });
         // Vite's server.close() does not always emit 'close' on the HTTP server (for example
         // when it never listened), so closeBundle below stops the editor as well.
         let stopped: Promise<void> | null = null;
-        stopEditor = () => stopped ??= glide.then(instance => instance.stop()).catch(() => {});
+        stopEditor = () => {
+          clearFallbackTimer();
+          return stopped ??= attached
+            .then(instance => instance ? instance.stop() : glide.then(i => i.stop()))
+            .catch(() => {});
+        };
         httpServer.once('close', () => { stopEditor?.(); });
+        if (!wrappedServers.has(server)) {
+          wrappedServers.add(server);
+          if (typeof server.printUrls === 'function') {
+            const originalPrintUrls = server.printUrls.bind(server);
+            server.printUrls = () => {
+              printedUrls = true;
+              clearFallbackTimer();
+              originalPrintUrls();
+              printGlideStartupUrl(server, httpServer);
+            };
+          }
+          // Framework hosts such as Astro call server.listen() without invoking server.printUrls().
+          // Fall back shortly after listening so those hosts still print the Glide URL once.
+          httpServer.once('listening', () => {
+            if (printedUrls || stopped) return;
+            fallbackTimer = setTimeout(() => {
+              fallbackTimer = null;
+              if (printedUrls || stopped || !httpServer.listening) return;
+              printedUrls = true;
+              printGlideStartupUrl(server, httpServer);
+            }, 250);
+            fallbackTimer.unref?.();
+          });
+          if (typeof server.bindCLIShortcuts === 'function') {
+            const originalBind = server.bindCLIShortcuts.bind(server);
+            let externalGlideShortcutSeen = false;
+            const glideShortcut = {
+              key: 'g',
+              description: 'open Glide editor',
+              action: (activeServer?: typeof server) => {
+                const targetServer = activeServer ?? server;
+                const targetHttpServer = (targetServer.httpServer as import('http').Server | null) ?? httpServer;
+                const logger = targetServer.config?.logger ?? server.config?.logger;
+                const currentError = serverEditorErrors.get(targetServer);
+                if (currentError) {
+                  logger?.error?.(formatCliStatus('error', `Glide editor unavailable: ${currentError}`));
+                  return;
+                }
+                const targetUrl = resolveHostedEditorUrl(targetServer, targetHttpServer, glideConfig);
+                if (!openUrlInBrowser(targetUrl)) {
+                  logger?.warn?.(formatGlideLog('warn', `Could not open browser for ${targetUrl}`));
+                }
+              },
+            };
+            server.bindCLIShortcuts = (opts) => {
+              const existing = opts?.customShortcuts ?? [];
+              const stateShortcuts = ((server as any)._shortcutsState?.options?.customShortcuts ?? []) as Array<{ key?: string }>;
+              if (existing.some(shortcut => shortcut.key === 'g' && shortcut !== glideShortcut)) {
+                externalGlideShortcutSeen = true;
+              }
+              const hasExternalGlideKey = externalGlideShortcutSeen
+                || stateShortcuts.some(shortcut => shortcut.key === 'g' && shortcut !== glideShortcut);
+              const customShortcuts = hasExternalGlideKey ? existing : [glideShortcut, ...existing];
+              originalBind({ ...opts, customShortcuts });
+            };
+          }
+        }
       }
 
       // Serve the runtime bridge as a first-party external script so pages with

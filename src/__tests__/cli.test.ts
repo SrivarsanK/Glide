@@ -3,7 +3,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { isDirectExecution, getSkillsSourceDir } from '../../packages/cli/src/index.js';
+import { stripAnsi } from '../../packages/core/src/index.js';
+import { isDirectExecution, getSkillsSourceDir, runCli } from '../../packages/cli/src/index.js';
 import { forwardMcp, installMcpConfig, isTlsCertificateError, parseMcpArgs, serveMcpStdio } from '../../packages/cli/src/mcp.js';
 import { isStandaloneSkillCommand, parseValidPort, resolveCliPorts, startCli } from '../../packages/cli/src/start.js';
 
@@ -26,7 +27,8 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
     try {
       await startCli(['node', 'glide', 'install-skills', '--agent'], {}, root);
-      expect(error).toHaveBeenCalledExactlyOnceWith('[Glide] Missing agent name after --agent.');
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(stripAnsi(String(error.mock.calls[0][0]))).toBe('  ✗  Missing agent name after --agent.');
       expect(exit).toHaveBeenCalledExactlyOnceWith(1);
       expect(fs.readdirSync(root)).toEqual([]);
     } finally {
@@ -214,5 +216,37 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
     expect(() => resolveCliPorts(['node', 'glide', '-p', '70000'], {}, defaults)).toThrow(/between 1 and 65535/);
     expect(() => resolveCliPorts(['node', 'glide', '--port=abc'], {}, defaults)).toThrow(/integer/);
     expect(() => resolveCliPorts(['node', 'glide', '-p', '-5'], {}, defaults)).toThrow(/integer/);
+  });
+
+  test('CLI --version stays bare, --help shows formatted header & --debug, and --json stays pure under FORCE_COLOR', async () => {
+    const root = tempProject();
+    const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'));
+    const prevForce = process.env.FORCE_COLOR;
+    process.env.FORCE_COLOR = '1';
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await runCli(['--version']);
+      expect(log).toHaveBeenCalledExactlyOnceWith(pkg.version);
+
+      log.mockClear();
+      await runCli(['--help']);
+      const helpText = stripAnsi(String(log.mock.calls[0][0]));
+      expect(helpText).toContain(`GLIDE v${pkg.version}`);
+      expect(helpText).toContain('Usage: glide');
+      expect(helpText).toContain('--dry-run');
+      expect(helpText).toContain('--json');
+      expect(helpText).toContain('--debug');
+
+      log.mockClear();
+      await startCli(['node', 'glide', 'install-skills', '--dry-run', '--json'], {}, root);
+      expect(log).toHaveBeenCalledTimes(1);
+      const rawJson = String(log.mock.calls[0][0]);
+      expect(rawJson).not.toContain('\x1b');
+      expect(JSON.parse(rawJson)).toMatchObject({ success: true, dryRun: true });
+    } finally {
+      if (prevForce === undefined) delete process.env.FORCE_COLOR;
+      else process.env.FORCE_COLOR = prevForce;
+      log.mockRestore();
+    }
   });
 });

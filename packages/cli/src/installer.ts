@@ -1,6 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'node:url';
+import { formatCliHeader, formatCliStatus } from '@srivarsank/core';
+import packageInfo from '../../../package.json' with { type: 'json' };
 
 export interface AIEnvironmentInfo {
   antigravity: boolean;
@@ -161,19 +163,21 @@ alwaysApply: false
 
   if (!options.silent) {
     if (options.dryRun) {
-      console.log('[Glide] Dry run. No files were written.');
+      console.log(formatCliHeader(packageInfo.version));
+      console.log(formatCliStatus('info', 'Dry run. No files were written.'));
       for (const file of installed) {
         // Reinstalling a skill replaces its whole folder, not just SKILL.md.
         const existing = path.basename(file) === 'SKILL.md' ? path.dirname(file) : file;
-        console.log(`        Would ${fs.existsSync(existing) ? 'replace' : 'create'} ${file}`);
+        console.log(`     Would ${fs.existsSync(existing) ? 'replace' : 'create'} ${file}`);
       }
-      for (const file of skipped) console.log(`        Would skip ${file}`);
+      for (const file of skipped) console.log(`     Would skip ${file}`);
     } else if (installed.length > 0) {
-      console.log(`[Glide] Installed the Glide skills (${SKILL_NAMES.join(', ')}):`);
-      for (const target of targets) console.log(`        ${SKILL_FOLDERS[target].folder}${path.sep}  for ${SKILL_FOLDERS[target].label}`);
-      if (!targets.includes('claude')) console.log('[Glide] For Claude Code, run: npx @srivarsank/glide install-skills --agent claude');
+      console.log(formatCliHeader(packageInfo.version));
+      console.log(formatCliStatus('ok', `Installed skills (${SKILL_NAMES.join(', ')})`));
+      for (const target of targets) console.log(`     ${SKILL_FOLDERS[target].folder}${path.sep}  ${SKILL_FOLDERS[target].label}`);
+      if (!targets.includes('claude')) console.log(formatCliStatus('info', 'For Claude Code, run: npx @srivarsank/glide install-skills --agent claude'));
     } else if (skipped.length > 0) {
-      console.log('[Glide] The Glide skills are already installed. Use --force to replace them with this version.');
+      console.log(formatCliStatus('info', 'The Glide skills are already installed. Use --force to replace them with this version.'));
     }
   }
 
@@ -185,7 +189,11 @@ alwaysApply: false
  * Install the skills when the command asks for it; otherwise only say how.
  * Starting the editor never writes skill files into the project by itself.
  */
-export async function promptOrInstallSkills(projectRoot: string, argv: string[] = process.argv): Promise<boolean> {
+export async function promptOrInstallSkills(
+  projectRoot: string,
+  argv: string[] = process.argv,
+  options: { deferTip?: boolean } = {},
+): Promise<boolean> {
   const args = argv.slice(2);
   if (args.includes('--no-skills') || args.includes('--skip-skills')) return false;
 
@@ -215,6 +223,8 @@ export async function promptOrInstallSkills(projectRoot: string, argv: string[] 
   }
 
   if (skillsInstalled(projectRoot)) return true;
-  console.log('[Glide] Tip: to teach your AI coding agent about Glide, run: npx @srivarsank/glide install-skills');
+  if (!options.deferTip) {
+    console.log(formatCliStatus('info', 'Tip: to teach your AI coding agent about Glide, run: npx @srivarsank/glide install-skills'));
+  }
   return false;
 }

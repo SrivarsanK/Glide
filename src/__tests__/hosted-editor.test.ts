@@ -2,10 +2,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createServer, request, type Server } from 'node:http';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
+import { createServer as createViteServer } from 'vite';
 import WebSocket, { WebSocketServer } from 'ws';
 import { GlideServer } from '../../packages/server/src/ws-server.js';
-import { DEFAULT_CONFIG } from '../../packages/core/src/index.js';
+import { DEFAULT_CONFIG, stripAnsi } from '../../packages/core/src/index.js';
+import { glideSourceStamping } from '../../packages/vite-plugin/src/index.js';
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -247,4 +249,194 @@ test('standalone Glide isolates the editor shell on loopback IP from proxied app
   // Editor WebSocket on localhost (app origin) is refused even with valid origin.
   await expect(open(app.replace('http', 'ws') + '/', app)).rejects.toThrow();
   await expect(open(origin.replace('http', 'ws') + '/', app)).rejects.toThrow();
+});
+
+test('real Vite server prints Glide URL after Vite Local line on localhost, respects base and host, and repeats on printUrls', async () => {
+  const makeProject = (deps: Record<string, string>) => {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-vite-print-')));
+    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'test-app', dependencies: deps }));
+    fs.writeFileSync(path.join(root, 'index.html'), '<html><head></head><body><script type="module" src="/App.tsx"></script></body></html>');
+    fs.writeFileSync(path.join(root, 'App.tsx'), 'export const App = () => <main>A</main>;\n');
+    return root;
+  };
+
+  // Default host (localhost) + non-root base
+  const root1 = makeProject({ react: '^19.0.0' });
+  const vite1 = await createViteServer({
+    root: root1,
+    base: '/sub/',
+    configFile: false,
+    logLevel: 'silent',
+    optimizeDeps: { noDiscovery: true },
+    plugins: [glideSourceStamping()],
+    server: { port: 0 },
+  });
+  cleanups.push(() => vite1.close());
+  const logs1: string[] = [];
+  const infoSpy1 = vi.spyOn(vite1.config.logger, 'info').mockImplementation((msg: string) => {
+    logs1.push(stripAnsi(String(msg)));
+  });
+  cleanups.push(() => infoSpy1.mockRestore());
+
+  await vite1.listen();
+  const port1 = (vite1.httpServer!.address() as any).port as number;
+  vite1.printUrls();
+
+  const localIdx = logs1.findIndex(line => line.includes('Local:'));
+  const glideIdx = logs1.findIndex(line => line.includes('Glide:'));
+  expect(localIdx).toBeGreaterThanOrEqual(0);
+  expect(glideIdx).toBeGreaterThan(localIdx);
+  expect(logs1[localIdx]).toContain(`http://localhost:${port1}/sub/`);
+  expect(logs1[glideIdx]).toContain(`http://localhost:${port1}/__glide/`);
+  expect(logs1[glideIdx]).not.toContain('/sub/__glide/');
+  expect(logs1[glideIdx]).not.toContain('[::1]');
+  expect(logs1[glideIdx]).toContain('React');
+
+  // Re-calling printUrls (e.g. u + enter) prints Glide once more after Local
+  logs1.length = 0;
+  vite1.printUrls();
+  expect(logs1.findIndex(line => line.includes('Glide:'))).toBeGreaterThan(
+    logs1.findIndex(line => line.includes('Local:')),
+  );
+
+  // Explicit host 127.0.0.1 is matched by Glide
+  const root2 = makeProject({});
+  const vite2 = await createViteServer({
+    root: root2,
+    configFile: false,
+    logLevel: 'silent',
+    optimizeDeps: { noDiscovery: true },
+    plugins: [glideSourceStamping()],
+    server: { host: '127.0.0.1', port: 0 },
+  });
+  cleanups.push(() => vite2.close());
+  const logs2: string[] = [];
+  const infoSpy2 = vi.spyOn(vite2.config.logger, 'info').mockImplementation((msg: string) => {
+    logs2.push(stripAnsi(String(msg)));
+  });
+  cleanups.push(() => infoSpy2.mockRestore());
+
+  await vite2.listen();
+  const port2 = (vite2.httpServer!.address() as any).port as number;
+  vite2.printUrls();
+  const glideLine2 = logs2.find(line => line.includes('Glide:'))!;
+  expect(glideLine2).toContain(`http://127.0.0.1:${port2}/__glide/`);
+});
+
+test('Vite plugin leaves stdin untouched without bindCLIShortcuts, merges g safely, and respects editor: false & attach errors', async () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-vite-shortcuts-')));
+  cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'index.html'), '<html><head></head><body></body></html>');
+
+  const listenersBefore = process.stdin.listenerCount('data') + process.stdin.listenerCount('keypress');
+  const viteDisabled = await createViteServer({
+    root,
+    configFile: false,
+    logLevel: 'silent',
+    optimizeDeps: { noDiscovery: true },
+    plugins: [glideSourceStamping({ editor: false })],
+    server: { host: '127.0.0.1', port: 0 },
+  });
+  cleanups.push(() => viteDisabled.close());
+  const disabledLogs: string[] = [];
+  const spyDisabled = vi.spyOn(viteDisabled.config.logger, 'info').mockImplementation((msg: string) => {
+    disabledLogs.push(stripAnsi(String(msg)));
+  });
+  cleanups.push(() => spyDisabled.mockRestore());
+  await viteDisabled.listen();
+  viteDisabled.printUrls();
+  expect(disabledLogs.some(line => line.includes('Glide:'))).toBe(false);
+  expect(process.stdin.listenerCount('data') + process.stdin.listenerCount('keypress')).toBe(listenersBefore);
+
+  // Mock bindCLIShortcuts wrapping: merges g without dropping existing shortcuts, respects user-provided g
+  const plugin = glideSourceStamping() as any;
+  await plugin.configResolved({ command: 'serve', root });
+  const http = createServer();
+  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+  cleanups.push(() => new Promise<void>(resolve => { http.closeAllConnections(); http.close(() => resolve()); }));
+
+  const recordedShortcuts: any[] = [];
+  const customAction = vi.fn();
+  const mockServer: any = {
+    httpServer: http,
+    middlewares: { use() {} },
+    config: { server: { port: 0 }, logger: { info() {}, warn() {}, error() {} } },
+    printUrls() {},
+    bindCLIShortcuts(opts?: any) {
+      recordedShortcuts.push(opts?.customShortcuts ?? []);
+    },
+  };
+  const stopSpy = vi.spyOn(GlideServer.prototype, 'attach').mockResolvedValueOnce(() => {});
+  cleanups.push(() => stopSpy.mockRestore());
+  plugin.configureServer(mockServer);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  mockServer.bindCLIShortcuts({ print: false, customShortcuts: [{ key: 'x', description: 'extra', action() {} }] });
+  expect(recordedShortcuts[0].map((s: any) => s.key)).toEqual(['g', 'x']);
+
+  mockServer.bindCLIShortcuts({ print: false, customShortcuts: [{ key: 'g', description: 'user g', action: customAction }] });
+  expect(recordedShortcuts[1]).toHaveLength(1);
+  expect(recordedShortcuts[1][0].action).toBe(customAction);
+
+  // A subsequent Vite CLI call with empty customShortcuts does not overwrite the earlier plugin's 'g' shortcut.
+  mockServer.bindCLIShortcuts({ print: true, customShortcuts: [] });
+  expect(recordedShortcuts[2]).toEqual([]);
+  await plugin.closeBundle();
+
+  // Attach failure prints unavailable error instead of dead URL, and g + enter logs unavailable instead of opening browser.
+  const pluginFail = glideSourceStamping() as any;
+  await pluginFail.configResolved({ command: 'serve', root });
+  const failAttach = vi.spyOn(GlideServer.prototype, 'attach').mockRejectedValueOnce(new Error('boom attach'));
+  cleanups.push(() => failAttach.mockRestore());
+  const errors: string[] = [];
+  const infos: string[] = [];
+  let failShortcuts: any[] = [];
+  const failServer: any = {
+    httpServer: http,
+    middlewares: { use() {} },
+    config: {
+      server: { port: 0 },
+      logger: {
+        info(m: string) { infos.push(stripAnsi(String(m))); },
+        warn() {},
+        error(m: string) { errors.push(stripAnsi(String(m))); },
+      },
+    },
+    printUrls() {},
+    bindCLIShortcuts(opts?: any) {
+      failShortcuts = opts?.customShortcuts ?? [];
+    },
+  };
+  pluginFail.configureServer(failServer);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  failServer.printUrls();
+  expect(infos.some(m => m.includes('Glide:'))).toBe(false);
+  expect(errors.some(m => m.includes('Glide editor unavailable: boom attach'))).toBe(true);
+  errors.length = 0;
+  failServer.bindCLIShortcuts({ print: false, customShortcuts: [] });
+  const gShortcut = failShortcuts.find(s => s.key === 'g');
+  expect(gShortcut).toBeDefined();
+  gShortcut.action(failServer);
+  expect(errors.some(m => m.includes('Glide editor unavailable: boom attach'))).toBe(true);
+
+  // Programmatic hosts (e.g. Astro) that listen without calling printUrls still emit the Glide URL once.
+  const viteNoPrintUrls = await createViteServer({
+    root,
+    configFile: false,
+    logLevel: 'silent',
+    optimizeDeps: { noDiscovery: true },
+    plugins: [glideSourceStamping()],
+    server: { host: '127.0.0.1', port: 0 },
+  });
+  cleanups.push(() => viteNoPrintUrls.close());
+  const fallbackLogs: string[] = [];
+  const spyFallback = vi.spyOn(viteNoPrintUrls.config.logger, 'info').mockImplementation((msg: string) => {
+    fallbackLogs.push(stripAnsi(String(msg)));
+  });
+  cleanups.push(() => spyFallback.mockRestore());
+  await viteNoPrintUrls.listen();
+  await new Promise(resolve => setTimeout(resolve, 350));
+  const fallbackPort = (viteNoPrintUrls.httpServer!.address() as any).port as number;
+  expect(fallbackLogs.filter(m => m.includes('Glide:'))).toHaveLength(1);
+  expect(fallbackLogs.find(m => m.includes('Glide:'))).toContain(`http://127.0.0.1:${fallbackPort}/__glide/`);
 });

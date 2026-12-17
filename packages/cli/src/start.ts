@@ -1,7 +1,56 @@
 import { GlideServer, maintainRegistryFile } from '@srivarsank/server';
 import { connect } from 'node:net';
-import { loadConfigFromDisk } from '@srivarsank/core';
+import * as readline from 'node:readline';
+import {
+  detectStackInfo,
+  formatCliStatus,
+  formatDisplayHost,
+  formatErrorMessage,
+  formatGlideLog,
+  formatStandaloneBanner,
+  isColorEnabled,
+  isGlideDebug,
+  loadConfigFromDisk,
+  openUrlInBrowser,
+} from '@srivarsank/core';
 import { promptOrInstallSkills } from './installer.js';
+import packageInfo from '../../../package.json' with { type: 'json' };
+
+const VERSION = packageInfo.version;
+
+function bindStandaloneShortcuts(
+  editorUrl: string,
+  printBanner: () => void,
+  shutdown: (signal: string) => void,
+  warnColor: boolean,
+): readline.Interface {
+  const rl = readline.createInterface({ input: process.stdin });
+  rl.on('line', (line) => {
+    const key = line.trim().toLowerCase();
+    if (key === 'o' || key === 'g') {
+      if (!openUrlInBrowser(editorUrl)) {
+        console.warn(formatGlideLog('warn', `Could not open browser for ${editorUrl}`, { color: warnColor }));
+      }
+    } else if (key === 'u') {
+      printBanner();
+    } else if (key === 'c') {
+      process.stdout.write('\x1bc');
+    } else if (key === 'h') {
+      console.log([
+        '',
+        '  Shortcuts',
+        '    o / g + enter  open Glide editor in browser',
+        '    u + enter      show server URLs',
+        '    c + enter      clear console',
+        '    q + enter      quit',
+        '',
+      ].join('\n'));
+    } else if (key === 'q') {
+      shutdown('QUIT');
+    }
+  });
+  return rl;
+}
 
 const STANDALONE_SKILL_FLAGS = ['--install-skills', '-i', 'install-skills', 'init', '--init'] as const;
 
@@ -89,11 +138,18 @@ export async function startCli(
   env: NodeJS.ProcessEnv = process.env,
   cwd: string = process.cwd()
 ): Promise<void> {
+  const startedAt = Date.now();
+  const args = argv.slice(2);
+  const debug = args.includes('--debug') || isGlideDebug(env);
+  const errColor = isColorEnabled({ stream: process.stderr, env });
+  const outColor = isColorEnabled({ env });
+
   // Handle standalone skill installs and check for skills on server startup.
+  let hasSkills = false;
   try {
-    await promptOrInstallSkills(cwd, argv);
+    hasSkills = await promptOrInstallSkills(cwd, argv, { deferTip: true });
   } catch (err) {
-    console.error(`[Glide] ${err instanceof Error ? err.message : err}`);
+    console.error(formatCliStatus('error', formatErrorMessage(err), { color: errColor }));
     process.exit(1);
     return;
   }
@@ -104,7 +160,7 @@ export async function startCli(
   try {
     resolved = resolveCliPorts(argv, env, config);
   } catch (err: any) {
-    console.error(`[Glide] ${err?.message ?? err}`);
+    console.error(formatCliStatus('error', formatErrorMessage(err), { color: errColor }));
     process.exit(1);
     return;
   }
@@ -113,18 +169,25 @@ export async function startCli(
   let { targetPort } = resolved;
 
   // No port given: use the configured port if a server answers there (and isn't our own port), else probe common ports.
-  if (!explicitTargetPort && (targetPort === port || !(await listening(targetPort)))) {
-    for (const candidate of [5173, 4321, 3000, 5174, 4173, 8080, 3001, 8000]) {
-      if (candidate !== port && candidate !== targetPort && await listening(candidate)) {
-        console.log(`[Glide] No dev server on port ${targetPort}; using the one on port ${candidate}.`);
-        targetPort = candidate;
-        break;
+  let targetNote: string | undefined;
+  const initialAlive = targetPort !== port && await listening(targetPort);
+  if (!initialAlive) {
+    let found = false;
+    if (!explicitTargetPort) {
+      for (const candidate of [5173, 4321, 3000, 5174, 4173, 8080, 3001, 8000]) {
+        if (candidate !== port && candidate !== targetPort && await listening(candidate)) {
+          targetPort = candidate;
+          targetNote = 'auto-detected';
+          found = true;
+          break;
+        }
       }
     }
+    if (!found) targetNote = 'waiting for dev server';
   }
 
   if (targetPort === port) {
-    console.error(`[Glide] Target dev-server port (${targetPort}) cannot equal editor port (${port}). Pass a different target port, pass -p/--port, or set PORT.`);
+    console.error(formatCliStatus('error', `Target dev-server port (${targetPort}) cannot equal editor port (${port}). Pass a different target port, pass -p/--port, or set PORT.`, { color: errColor }));
     process.exit(1);
     return;
   }
@@ -133,14 +196,20 @@ export async function startCli(
   config.port = port;
   config.targetPort = targetPort;
 
+  if (args.includes('--debug') && !process.env.GLIDE_DEBUG) {
+    process.env.GLIDE_DEBUG = '1';
+  }
   const server = new GlideServer(port, targetPort, config, cwd);
   let stopRegistry: (() => Promise<void>) | null = null;
+  let rl: readline.Interface | null = null;
   let shuttingDown = false;
 
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`\n[Glide] Received ${signal}; shutting down...`);
+    rl?.close();
+    rl = null;
+    console.log('\n' + formatGlideLog('info', `Shutting down (${signal})...`, { includeTimestamp: false, color: outColor }));
     void (async () => {
       try { await stopRegistry?.(); } catch {}
       try { await server.stop(); } catch {}
@@ -154,12 +223,42 @@ export async function startCli(
   try {
     await server.start();
     // Write glide-components.json and watch source files only after server startup succeeds.
-    stopRegistry = maintainRegistryFile(cwd);
-    const host = config.remoteAccess ? 'localhost' : '127.0.0.1';
-    console.log(`[Glide] Visual design workspace server listening on ws://${host}:${port}`);
-    console.log(`[Glide] Editor: http://${host}:${port}  (preview of the dev server on port ${targetPort})`);
+    let componentCount: number | undefined;
+    stopRegistry = maintainRegistryFile(cwd, undefined, registry => {
+      componentCount = registry.buckets.length;
+    });
+
+    const editorUrl = `http://${formatDisplayHost(config.remoteAccess?.bindAddress)}:${port}/`;
+    const targetUrl = `http://localhost:${targetPort}/`;
+    const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && !env.CI);
+    const noSkillsFlag = args.includes('--no-skills') || args.includes('--skip-skills');
+    const stack = detectStackInfo(cwd, { mcpReady: true, componentCount });
+
+    const printBanner = () => {
+      console.log(formatStandaloneBanner({
+        version: VERSION,
+        readyMs: Date.now() - startedAt,
+        editorUrl,
+        targetUrl,
+        targetNote,
+        stack,
+        showShortcutsHint: interactive,
+        skillsTip: !hasSkills && !noSkillsFlag,
+        color: outColor,
+      }));
+    };
+
+    printBanner();
+    if (debug) {
+      const wsHost = config.remoteAccess?.bindAddress ?? (config.remoteAccess ? 'localhost' : '127.0.0.1');
+      console.log(formatGlideLog('debug', `ws://${wsHost}:${port}  loopback http://127.0.0.1:${port}/`, { color: outColor }));
+    }
+
+    if (interactive) {
+      rl = bindStandaloneShortcuts(editorUrl, printBanner, shutdown, errColor);
+    }
   } catch (err: any) {
-    console.error(`[Glide] Server failed to start:`, err);
+    console.error(formatCliStatus('error', `Server failed to start: ${formatErrorMessage(err)}`, { color: errColor }));
     process.exit(1);
   }
 }

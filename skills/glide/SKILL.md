@@ -130,7 +130,7 @@ source edit that does what they wanted. The limits for each file type are in
 | `INVALID_PROP`, `INVALID_TARGET`, `INVALID_OPERATION`, `INVALID_PATH` | Disallowed attribute/URL (e.g. `javascript:` or event handler), invalid target, or path outside project root | Fix arguments or edit in source |
 | `NO_EDITOR` or `UNAUTHORIZED` | No live editor tab open for MCP canvas queries, or missing/expired session/bearer token | Open the editor at the printed URL or restart Glide |
 | `TRANSACTION_CONFLICT` | Same `transactionId` reused with different operations | Generate a fresh transaction id |
-| Editor says "Disconnected" | Opened from a host that is not allowed | Use the address in the `[Glide] Editor:` line of the terminal |
+| Editor says "Disconnected" | Opened from a host that is not allowed | Open the `Glide:` (or standalone `Editor:`) URL printed in the terminal |
 
 ## Reference files
 
