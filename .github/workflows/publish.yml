@@ -91,3 +91,100 @@ jobs:
         run: npm publish --@srivarsank:registry=https://npm.pkg.github.com
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-mcp-registry:
+    name: Publish to Official MCP Registry
+    needs: publish-npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.34
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          archive="mcp-publisher_${os}_${arch}.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Validate server.json manifest
+        run: |
+          ./mcp-publisher validate server.json
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+          const server = JSON.parse(readFileSync('server.json', 'utf8'));
+          if (!pkg.mcpName || server.name !== pkg.mcpName) {
+            throw new Error(`Manifest name mismatch: server.name=${server.name} pkg.mcpName=${pkg.mcpName}`);
+          }
+          if (server.version !== pkg.version) {
+            throw new Error(`Manifest version mismatch: server.version=${server.version} pkg.version=${pkg.version}`);
+          }
+          if (server.packages?.[0]?.version !== pkg.version) {
+            throw new Error(`Package version mismatch: packages[0].version=${server.packages?.[0]?.version} pkg.version=${pkg.version}`);
+          }
+          JS
+
+      - name: Wait for npm package version
+        timeout-minutes: 10
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { setTimeout as sleep } from 'node:timers/promises';
+
+          const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+          const { packages = [] } = JSON.parse(readFileSync('server.json', 'utf8'));
+          const npm = 'https://registry.npmjs.org';
+          for (const { registryType, identifier, version, registryBaseUrl } of packages) {
+            if (registryType !== 'npm') continue;
+            if (registryBaseUrl && registryBaseUrl !== npm) throw new Error('Expected public npm');
+            if (!identifier || !version) throw new Error('Missing npm package name or version');
+            const url = `${npm}/${encodeURIComponent(identifier)}/${encodeURIComponent(version)}`;
+            console.log('Checking', url);
+            while (true) {
+              const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(10000) });
+              if (res.status === 404) {
+                await res.body?.cancel();
+                await sleep(15000);
+                continue;
+              }
+              if (!res.ok) throw new Error(`npm returned HTTP ${res.status}`);
+              const meta = await res.json();
+              if (meta.name !== identifier || meta.version !== version || meta.mcpName !== pkg.mcpName) {
+                throw new Error(`Unexpected npm metadata for ${identifier}@${version}`);
+              }
+              break;
+            }
+          }
+          JS
+
+      - name: Authenticate to MCP Registry
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish server to MCP Registry
+        run: ./mcp-publisher publish --skip-existing
