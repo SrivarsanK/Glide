@@ -28,6 +28,7 @@ Usage: glide [target-port]            Start the editor for the dev server on tha
        glide install-skills [options] Copy the Glide skills for AI coding agents into this project.
        glide mcp                      Run Glide's MCP server over stdio, for coding agents.
        glide mcp install [--agent a]  Add Glide to this project's agent config (claude, cursor, vscode, all).
+       glide mcp status [--json]      Show agent MCP configs and whether a Glide server is answering.
 
 Options:
   -h, --help        Show this help and exit
@@ -36,7 +37,7 @@ Options:
   --agent <name>    With install-skills: agents (.agents/skills), claude (.claude/skills) or all.
                     Default: .agents/skills, and .claude/skills when the project uses Claude Code.
   --dry-run         With install-skills: preview changes without writing files
-  --json            With install-skills: print the result as JSON
+  --json            With install-skills or mcp status: print the result as JSON
   --no-skills       Do not print the skills tip at start
   --debug           Print verbose file-watcher and loopback diagnostics
 

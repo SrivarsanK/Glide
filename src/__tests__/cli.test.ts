@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
+import os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { stripAnsi } from '../../packages/core/src/index.js';
+import { DEFAULT_CONFIG, stripAnsi } from '../../packages/core/src/index.js';
+import { GlideServer } from '@srivarsank/server';
 import { isDirectExecution, getSkillsSourceDir, runCli } from '../../packages/cli/src/index.js';
-import { forwardMcp, installMcpConfig, isTlsCertificateError, parseMcpArgs, serveMcpStdio } from '../../packages/cli/src/mcp.js';
+import { formatMcpStatus, forwardMcp, inspectMcpStatus, installMcpConfig, isTlsCertificateError, parseMcpArgs, runMcpCli, serveMcpStdio } from '../../packages/cli/src/mcp.js';
 import { isStandaloneSkillCommand, parseValidPort, resolveCliPorts, startCli } from '../../packages/cli/src/start.js';
 
 const roots: string[] = [];
@@ -46,9 +47,13 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
   test('parseMcpArgs handles --project before or after install and validates missing flag values', () => {
     const base = tempProject();
     const before = parseMcpArgs(['mcp', '--project', 'sub', 'install', '--agent', 'cursor'], base);
-    expect(before).toEqual({ project: path.resolve(base, 'sub'), subcommand: 'install', agent: 'cursor' });
+    expect(before).toEqual({ project: path.resolve(base, 'sub'), subcommand: 'install', agent: 'cursor', json: false });
     const after = parseMcpArgs(['mcp', 'install', '--project', 'sub'], base);
-    expect(after).toEqual({ project: path.resolve(base, 'sub'), subcommand: 'install', agent: 'claude' });
+    expect(after).toEqual({ project: path.resolve(base, 'sub'), subcommand: 'install', agent: 'claude', json: false });
+    expect(parseMcpArgs(['mcp', 'status', '--json', '--project', 'sub'], base))
+      .toEqual({ project: path.resolve(base, 'sub'), subcommand: 'status', agent: 'claude', json: true });
+    expect(parseMcpArgs(['mcp', '--project', 'sub', '--json', 'status'], base))
+      .toEqual({ project: path.resolve(base, 'sub'), subcommand: 'status', agent: 'claude', json: true });
     expect(parseMcpArgs(['mcp', '--project'], base).error).toMatch(/Missing path/);
     expect(parseMcpArgs(['mcp', 'install', '--agent'], base).error).toMatch(/Missing agent/);
   });
@@ -80,6 +85,15 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
       (async () => { throw tlsErr; }) as any
     );
     expect(tlsReply.error?.message).toMatch(/NODE_EXTRA_CA_CERTS/);
+
+    // Invalid run file shape falls back cleanly to offline mode instead of throwing.
+    fs.writeFileSync(runFile, '{}');
+    const invalidRunReply = await forwardMcp(
+      { jsonrpc: '2.0', id: 3, method: 'tools/list' },
+      project,
+      async () => { throw new Error('must not probe invalid run file'); }
+    ) as { result?: { tools?: unknown[] } };
+    expect(invalidRunReply.result?.tools?.length).toBeGreaterThan(0);
   });
 
   test('installMcpConfig refuses non-object mcpServers/servers fields without overwriting the file', () => {
@@ -95,6 +109,349 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
     const parsed = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
     expect(parsed.mcpServers.other).toEqual({ command: 'x' });
     expect(parsed.mcpServers.glide).toBeDefined();
+  });
+
+  test('inspectMcpStatus reports configured, missing, invalid-json, and unreadable configs without writing', async () => {
+    const project = tempProject();
+    fs.writeFileSync(path.join(project, '.mcp.json'), JSON.stringify({ mcpServers: { glide: { command: 'npx', args: [] } } }));
+    fs.mkdirSync(path.join(project, '.cursor'), { recursive: true });
+    fs.writeFileSync(path.join(project, '.cursor', 'mcp.json'), '{ not json');
+    // A directory at .vscode/mcp.json triggers EISDIR across POSIX and Windows.
+    fs.mkdirSync(path.join(project, '.vscode', 'mcp.json'), { recursive: true });
+
+    const mustNotProbe: typeof fetch = async () => {
+      throw new Error('must not probe without a run file');
+    };
+    const status = await inspectMcpStatus(project, mustNotProbe);
+    expect(status.configs).toEqual([
+      { agent: 'claude', file: '.mcp.json', status: 'configured' },
+      { agent: 'cursor', file: '.cursor/mcp.json', status: 'invalid-json' },
+      { agent: 'vscode', file: '.vscode/mcp.json', status: 'unreadable' },
+    ]);
+    expect(status.server).toEqual({ state: 'stopped', runFileExists: false });
+    expect(formatMcpStatus(status, false)).toMatch(/server: stopped \(no run file\)/);
+
+    // Non-object mcpServers, invalid glide entry, top-level non-object, configured cursor/vscode, and ENOTDIR.
+    const project2 = tempProject();
+    fs.writeFileSync(path.join(project2, '.mcp.json'), JSON.stringify({ mcpServers: ['bad'] }));
+    fs.mkdirSync(path.join(project2, '.cursor'), { recursive: true });
+    fs.writeFileSync(path.join(project2, '.cursor', 'mcp.json'), JSON.stringify({ mcpServers: { glide: { command: 'npx', args: [] } } }));
+    fs.mkdirSync(path.join(project2, '.vscode'), { recursive: true });
+    fs.writeFileSync(path.join(project2, '.vscode', 'mcp.json'), JSON.stringify({ servers: { glide: { type: 'stdio', command: 'npx', args: [] } } }));
+    const status2 = await inspectMcpStatus(project2, mustNotProbe);
+    expect(status2.configs).toEqual([
+      { agent: 'claude', file: '.mcp.json', status: 'invalid-json' },
+      { agent: 'cursor', file: '.cursor/mcp.json', status: 'configured' },
+      { agent: 'vscode', file: '.vscode/mcp.json', status: 'configured' },
+    ]);
+
+    const project3 = tempProject();
+    fs.writeFileSync(path.join(project3, '.mcp.json'), JSON.stringify({ mcpServers: { glide: 'bad' } }));
+    fs.writeFileSync(path.join(project3, '.cursor'), 'blocking file');
+    fs.writeFileSync(path.join(project3, 'node_modules'), 'blocking file');
+    const status3 = await inspectMcpStatus(project3, mustNotProbe);
+    expect(status3.configs).toEqual([
+      { agent: 'claude', file: '.mcp.json', status: 'invalid-json' },
+      { agent: 'cursor', file: '.cursor/mcp.json', status: 'missing' },
+      { agent: 'vscode', file: '.vscode/mcp.json', status: 'missing' },
+    ]);
+    expect(status3.server).toEqual({ state: 'stopped', runFileExists: false });
+    expect(fs.existsSync(path.join(project3, '.vscode'))).toBe(false);
+
+    // Top-level non-object JSON arrays report invalid-json.
+    const project4 = tempProject();
+    fs.writeFileSync(path.join(project4, '.mcp.json'), '[]');
+    const status4 = await inspectMcpStatus(project4, mustNotProbe);
+    expect(status4.configs[0]).toEqual({ agent: 'claude', file: '.mcp.json', status: 'invalid-json' });
+  });
+
+  test('inspectMcpStatus parses JSONC in .vscode/mcp.json while rejecting malformed JSONC and keeping strict JSON elsewhere', async () => {
+    const project = tempProject();
+    const commentedConfig = [
+      '\uFEFF// VS Code workspace MCP servers',
+      '{',
+      '  /* Block comment above servers */',
+      '  "servers": {',
+      '    "glide": {',
+      '      "type": "stdio",',
+      '      "command": "npx",',
+      '      "args": ["-y", "@srivarsank/glide", "mcp",], // trailing array comma',
+      '      "note": "http://example.com // keep /* keep */ \\"quote\\" \\\\ ,}",',
+      '    },',
+      '  },',
+      '} // trailing line comment',
+    ].join('\n');
+    fs.writeFileSync(path.join(project, '.mcp.json'), commentedConfig);
+    fs.mkdirSync(path.join(project, '.cursor'), { recursive: true });
+    fs.writeFileSync(path.join(project, '.cursor', 'mcp.json'), commentedConfig);
+    fs.mkdirSync(path.join(project, '.vscode'), { recursive: true });
+    const vscodeFile = path.join(project, '.vscode', 'mcp.json');
+    fs.writeFileSync(vscodeFile, commentedConfig);
+
+    const mustNotProbe: typeof fetch = async () => {
+      throw new Error('must not probe without a run file');
+    };
+    const status = await inspectMcpStatus(project, mustNotProbe);
+    expect(status.configs).toEqual([
+      { agent: 'claude', file: '.mcp.json', status: 'invalid-json' },
+      { agent: 'cursor', file: '.cursor/mcp.json', status: 'invalid-json' },
+      { agent: 'vscode', file: '.vscode/mcp.json', status: 'configured' },
+    ]);
+
+    // installMcpConfig still refuses to overwrite commented .vscode/mcp.json files.
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(installMcpConfig(project, 'vscode')).toBe(false);
+      expect(fs.readFileSync(vscodeFile, 'utf8')).toBe(commentedConfig);
+    } finally {
+      errSpy.mockRestore();
+    }
+
+    const malformedJsonc = [
+      '{"servers": {"glide": {}}} /* unclosed comment',
+      '{"servers": {"glide": {}}} /*/',
+      '{"servers": 1/*split*/2}',
+      '{,}',
+      '{"servers": [,]}',
+      '{"servers": {"glide": {},,}}',
+      '{"servers": {"glide": {"args": ["a", /* comment */ ,]}}}',
+    ];
+    for (const bad of malformedJsonc) {
+      fs.writeFileSync(vscodeFile, bad);
+      const invalid = await inspectMcpStatus(project, mustNotProbe);
+      expect(invalid.configs.find(entry => entry.agent === 'vscode')?.status).toBe('invalid-json');
+    }
+  });
+
+  test('inspectMcpStatus validates ping JSON-RPC replies, blocks SSRF/credential URLs, handles TLS hints, and never leaks tokens', async () => {
+    const project = tempProject();
+    const runFile = path.join(project, 'node_modules', '.cache', 'glide', 'mcp.json');
+    fs.mkdirSync(path.dirname(runFile), { recursive: true });
+    fs.writeFileSync(runFile, JSON.stringify({ url: 'http://127.0.0.1:7777/__glide/mcp', token: 'secret-token' }));
+
+    const okPing: typeof fetch = async (_input, init) => {
+      expect(init?.redirect).toBe('manual');
+      expect(JSON.parse(String(init?.body))).toEqual({ jsonrpc: '2.0', id: 1, method: 'ping' });
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer secret-token');
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), { status: 200 });
+    };
+    const running = await inspectMcpStatus(project, okPing);
+    expect(running.server).toEqual({ state: 'running', runFileExists: true, url: 'http://127.0.0.1:7777/__glide/mcp' });
+
+    const refused: typeof fetch = async () => { throw new Error('ECONNREFUSED'); };
+    const staleRefused = await inspectMcpStatus(project, refused);
+    expect(staleRefused.server).toEqual({ state: 'stale', runFileExists: true, url: 'http://127.0.0.1:7777/__glide/mcp' });
+
+    // Non-2xx, 3xx redirect, spoofed 200 HTML, wrong id, non-object result, array, and error envelopes must report stale.
+    const badResponses: Response[] = [
+      new Response('Unauthorized', { status: 401 }),
+      new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:8888/__glide/mcp' } }),
+      new Response('<!doctype html><html></html>', { status: 200, headers: { 'content-type': 'text/html' } }),
+      new Response(JSON.stringify({ jsonrpc: '2.0', id: 2, result: {} }), { status: 200 }),
+      new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: null }), { status: 200 }),
+      new Response(JSON.stringify([{ jsonrpc: '2.0', id: 1, result: {} }]), { status: 200 }),
+      new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {}, error: { code: -32600, message: 'bad' } }), { status: 200 }),
+    ];
+    for (const res of badResponses) {
+      const replyFetch: typeof fetch = async () => res;
+      const stale = await inspectMcpStatus(project, replyFetch);
+      expect(stale.server.state).toBe('stale');
+    }
+
+    // Uppercase HTTPS scheme still triggers NODE_EXTRA_CA_CERTS TLS hint without leaking the bearer token.
+    fs.writeFileSync(runFile, JSON.stringify({ url: 'HTTPS://127.0.0.1:7777/__glide/mcp', token: 'secret-token' }));
+    const tlsErr = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('self signed cert'), { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' }),
+    });
+    const tlsFetch: typeof fetch = async () => { throw tlsErr; };
+    const staleTls = await inspectMcpStatus(project, tlsFetch);
+    expect(staleTls.server.state).toBe('stale');
+    expect(staleTls.server.url).toBe('https://127.0.0.1:7777/__glide/mcp');
+    expect(staleTls.server.error).toMatch(/NODE_EXTRA_CA_CERTS/);
+
+    for (const status of [running, staleRefused, staleTls]) {
+      expect(formatMcpStatus(status, false)).not.toContain('secret-token');
+      expect(formatMcpStatus(status, true)).not.toContain('secret-token');
+    }
+    expect(JSON.parse(formatMcpStatus(running, true))).toEqual(running);
+    expect(formatMcpStatus(running, false)).toMatch(/server: running at http:\/\/127\.0\.0\.1:7777/);
+    expect(formatMcpStatus(staleRefused, false)).toMatch(/server: stale run file \(http:\/\/127\.0\.0\.1:7777\/__glide\/mcp did not answer\)/);
+    expect(formatMcpStatus(staleTls, false)).toMatch(/NODE_EXTRA_CA_CERTS/);
+
+    // Human-mode formatting strips ANSI/control characters from project, URL, and error strings.
+    const dirtySummary = formatMcpStatus({
+      project: '/tmp/\x1b[31mproj\x1b[0m',
+      configs: [],
+      server: { state: 'stale', runFileExists: true, url: 'http://127.0.0.1:7777/__glide/mcp\x1b[2J', error: 'bad\x1b[31merr\x1b[0m' },
+    }, false);
+    expect(dirtySummary).not.toContain('\x1b');
+    expect(dirtySummary).toContain('/tmp/proj');
+    expect(dirtySummary).toContain('baderr');
+
+    // Malformed, empty-field, non-loopback, credentialed, query/hash, non-MCP path, and unreadable run files stay stale without probing.
+    const mustNotProbe: typeof fetch = async () => {
+      throw new Error('must not probe invalid or unreadable run file');
+    };
+    const invalidRunBodies = [
+      '{ bad json',
+      JSON.stringify({ url: '', token: 'x' }),
+      JSON.stringify({ url: 'http://127.0.0.1:7777/__glide/mcp', token: '   ' }),
+      JSON.stringify({ url: 'file:///etc/passwd', token: 'x' }),
+      JSON.stringify({ url: 'https://attacker.example/__glide/mcp', token: 'secret-token' }),
+      JSON.stringify({ url: 'http://user:leakpass@127.0.0.1:7777/__glide/mcp', token: 'secret-token' }),
+      JSON.stringify({ url: 'http://127.0.0.1:7777/__glide/mcp?secret=1', token: 'secret-token' }),
+      JSON.stringify({ url: 'http://127.0.0.1:7777/other', token: 'secret-token' }),
+    ];
+    for (const badBody of invalidRunBodies) {
+      fs.writeFileSync(runFile, badBody);
+      const invalid = await inspectMcpStatus(project, mustNotProbe);
+      expect(invalid.server).toEqual({ state: 'stale', runFileExists: true, error: 'Run file is invalid.' });
+      expect(formatMcpStatus(invalid, false)).not.toContain('leakpass');
+      expect(formatMcpStatus(invalid, true)).not.toContain('leakpass');
+    }
+    fs.rmSync(runFile);
+    fs.mkdirSync(runFile);
+    const unreadable = await inspectMcpStatus(project, mustNotProbe);
+    expect(unreadable.server).toEqual({ state: 'stale', runFileExists: true, error: 'Run file could not be read.' });
+    expect(formatMcpStatus(unreadable, false)).toContain('Run file could not be read.');
+  });
+
+  test('inspectMcpStatus and forwardMcp accept concrete local interface bind addresses while blocking unassigned LAN, wildcard, and external hosts', async () => {
+    const project = tempProject();
+    const runFile = path.join(project, 'node_modules', '.cache', 'glide', 'mcp.json');
+    fs.mkdirSync(path.dirname(runFile), { recursive: true });
+
+    const ifaceSpy = vi.spyOn(os, 'networkInterfaces').mockReturnValue({
+      lo: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }],
+      eth0: [
+        { address: '192.168.1.20', netmask: '255.255.255.0', family: 'IPv4', mac: '00:11:22:33:44:55', internal: false, cidr: '192.168.1.20/24' },
+        { address: 'fd00::20', netmask: 'ffff:ffff:ffff:ffff::', family: 'IPv6', mac: '00:11:22:33:44:55', internal: false, scopeid: 0, cidr: 'fd00::20/64' },
+        { address: '0.0.0.0', netmask: '0.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '0.0.0.0/0' },
+      ],
+    });
+    try {
+      const okPing: typeof fetch = async (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as { id: number };
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} }), { status: 200 });
+      };
+      for (const localUrl of [
+        'http://192.168.1.20:7777/__glide/mcp',
+        'http://[::ffff:192.168.1.20]:7777/__glide/mcp',
+        'http://[fd00::20]:7777/__glide/mcp',
+      ]) {
+        fs.writeFileSync(runFile, JSON.stringify({ url: localUrl, token: 'lan-secret' }));
+        const status = await inspectMcpStatus(project, okPing);
+        expect(status.server.state).toBe('running');
+        expect(status.server.runFileExists).toBe(true);
+        const forwarded = await forwardMcp({ jsonrpc: '2.0', id: 9, method: 'ping' }, project, okPing);
+        expect(forwarded).toEqual({ jsonrpc: '2.0', id: 9, result: {} });
+      }
+
+      const mustNotProbe: typeof fetch = async () => {
+        throw new Error('must not probe unassigned, wildcard, or external host');
+      };
+      for (const remoteUrl of [
+        'http://192.168.1.99:7777/__glide/mcp',
+        'http://93.184.216.34:7777/__glide/mcp',
+        'http://0.0.0.0:7777/__glide/mcp',
+        'http://[::]:7777/__glide/mcp',
+        'http://[::ffff:0.0.0.0]:7777/__glide/mcp',
+      ]) {
+        fs.writeFileSync(runFile, JSON.stringify({ url: remoteUrl, token: 'lan-secret' }));
+        const status = await inspectMcpStatus(project, mustNotProbe);
+        expect(status.server).toEqual({ state: 'stale', runFileExists: true, error: 'Run file is invalid.' });
+        const offline = await forwardMcp({ jsonrpc: '2.0', id: 10, method: 'tools/list' }, project, mustNotProbe) as { result?: { tools?: unknown[] } };
+        expect(offline.result?.tools?.length).toBeGreaterThan(0);
+      }
+
+      // External domain names fast-reject without enumerating host network interfaces.
+      ifaceSpy.mockClear();
+      fs.writeFileSync(runFile, JSON.stringify({ url: 'https://attacker.example/__glide/mcp', token: 'lan-secret' }));
+      const domainStatus = await inspectMcpStatus(project, mustNotProbe);
+      expect(domainStatus.server).toEqual({ state: 'stale', runFileExists: true, error: 'Run file is invalid.' });
+      expect(ifaceSpy).not.toHaveBeenCalled();
+    } finally {
+      ifaceSpy.mockRestore();
+    }
+  });
+
+  test('inspectMcpStatus probes a live GlideServer over loopback HTTP and reports stale after stop', async () => {
+    const project = tempProject();
+    const server = new GlideServer(0, 5173, DEFAULT_CONFIG, project);
+    await server.start();
+    const runFile = path.join(project, 'node_modules', '.cache', 'glide', 'mcp.json');
+    let savedRunFile = '';
+    try {
+      savedRunFile = fs.readFileSync(runFile, 'utf8');
+      const live = await inspectMcpStatus(project);
+      expect(live.server.state).toBe('running');
+      expect(live.server.runFileExists).toBe(true);
+      expect(live.server.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/__glide\/mcp$/);
+    } finally {
+      await server.stop();
+    }
+    fs.mkdirSync(path.dirname(runFile), { recursive: true });
+    fs.writeFileSync(runFile, savedRunFile);
+    const afterStop = await inspectMcpStatus(project);
+    expect(afterStop.server.state).toBe('stale');
+    expect(afterStop.server.runFileExists).toBe(true);
+  });
+
+  test('runMcpCli and runCli dispatch status cleanly in text/JSON modes and handle missing --project', async () => {
+    const project = tempProject();
+    const runFile = path.join(project, 'node_modules', '.cache', 'glide', 'mcp.json');
+    fs.mkdirSync(path.dirname(runFile), { recursive: true });
+    fs.writeFileSync(runFile, JSON.stringify({ url: 'http://127.0.0.1:7777/__glide/mcp', token: 'secret-token' }));
+
+    const okPing: typeof fetch = async () => new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), { status: 200 });
+    const prevForce = process.env.FORCE_COLOR;
+    process.env.FORCE_COLOR = '1';
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    try {
+      await runMcpCli(['mcp', 'status', '--project', project], project, okPing);
+      expect(exit).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(String(log.mock.calls[0][0])).toContain('server: running at http://127.0.0.1:7777/__glide/mcp');
+      expect(String(log.mock.calls[0][0])).not.toContain('secret-token');
+
+      log.mockClear();
+      await runMcpCli(['mcp', 'status', '--json', '--project', project], project, okPing);
+      expect(exit).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledTimes(1);
+      const rawJson = String(log.mock.calls[0][0]);
+      expect(rawJson).not.toContain('\x1b');
+      expect(rawJson).not.toContain('secret-token');
+      expect(JSON.parse(rawJson)).toMatchObject({
+        project,
+        server: { state: 'running', runFileExists: true, url: 'http://127.0.0.1:7777/__glide/mcp' },
+      });
+      expect(fs.existsSync(path.join(project, '.mcp.json'))).toBe(false);
+
+      // Missing --project path prints an error diagnostic and exits 1.
+      error.mockClear();
+      await runMcpCli(['mcp', 'status', '--project'], project, okPing);
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(exit).toHaveBeenCalledWith(1);
+
+      // Top-level runCli dispatches `mcp status` without writing files.
+      log.mockClear();
+      exit.mockClear();
+      const emptyProject = tempProject();
+      await runCli(['mcp', 'status', '--project', emptyProject, '--json']);
+      expect(exit).not.toHaveBeenCalled();
+      expect(JSON.parse(String(log.mock.calls[0][0]))).toMatchObject({
+        project: emptyProject,
+        server: { state: 'stopped', runFileExists: false },
+      });
+    } finally {
+      if (prevForce === undefined) delete process.env.FORCE_COLOR;
+      else process.env.FORCE_COLOR = prevForce;
+      log.mockRestore();
+      error.mockRestore();
+      exit.mockRestore();
+    }
   });
 
   test('serveMcpStdio serializes concurrent piped JSON-RPC lines in request order', async () => {
@@ -233,6 +590,7 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
       const helpText = stripAnsi(String(log.mock.calls[0][0]));
       expect(helpText).toContain(`GLIDE v${pkg.version}`);
       expect(helpText).toContain('Usage: glide');
+      expect(helpText).toContain('glide mcp status [--json]');
       expect(helpText).toContain('--dry-run');
       expect(helpText).toContain('--json');
       expect(helpText).toContain('--debug');

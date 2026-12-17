@@ -466,7 +466,7 @@ For Codex CLI:
 codex mcp add glide -- npx -y @srivarsank/glide mcp
 ```
 
-While Glide is not running, the stdio bridge still answers `initialize` and `tools/list` so agents boot cleanly.
+While Glide is not running, the stdio bridge still answers `initialize` and `tools/list` so agents boot cleanly. Run `npx @srivarsank/glide mcp status` (or `--json`) from your project root to inspect agent configs and live server reachability without writing files.
 
 [![Glide MCP server](https://glama.ai/mcp/servers/SrivarsanK/Glide/badges/score.svg)](https://glama.ai/mcp/servers/SrivarsanK/Glide)
 

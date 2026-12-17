@@ -2,11 +2,14 @@
  * `glide mcp`: an MCP server over stdio for coding agents. Each JSON-RPC line is forwarded to the running
  * Glide server (found through its run file); without one, the tools are still listed so agents can start.
  * `glide mcp install [--agent claude|cursor|vscode|all]` adds Glide to this project's agent config.
+ * `glide mcp status [--json]` reports agent configs and whether a Glide server is answering, without writing anything.
  */
 import * as fs from 'node:fs';
+import * as net from 'node:net';
+import os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
-import { formatCliStatus, offlineMcpReply } from '@srivarsank/core';
+import { formatCliStatus, offlineMcpReply, parseJsonc, sanitizeTerminalText } from '@srivarsank/core';
 import packageInfo from '../../../package.json' with { type: 'json' };
 
 const TLS_ERROR_CODES = new Set([
@@ -34,31 +37,151 @@ export function parseMcpArgs(args: string[], cwd = process.cwd()): {
   project: string;
   subcommand: string | undefined;
   agent: string;
+  json: boolean;
   error?: string;
 } {
   let projectArg: string | undefined;
   let agent = 'claude';
+  let json = false;
   const positionals: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--project') {
       const next = args[i + 1];
-      if (!next || next.startsWith('-')) return { project: path.resolve(cwd), subcommand: undefined, agent, error: 'Missing path after --project.' };
+      if (!next || next.startsWith('-')) return { project: path.resolve(cwd), subcommand: undefined, agent, json, error: 'Missing path after --project.' };
       projectArg = next;
       i++;
       continue;
     }
     if (arg === '--agent') {
       const next = args[i + 1];
-      if (!next || next.startsWith('-')) return { project: path.resolve(cwd), subcommand: undefined, agent, error: 'Missing agent name after --agent.' };
+      if (!next || next.startsWith('-')) return { project: path.resolve(cwd), subcommand: undefined, agent, json, error: 'Missing agent name after --agent.' };
       agent = next;
       i++;
       continue;
     }
+    if (arg === '--json') { json = true; continue; }
     if (!arg.startsWith('-')) positionals.push(arg);
   }
   const subcommand = positionals[0] === 'mcp' ? positionals[1] : positionals[0];
-  return { project: path.resolve(cwd, projectArg ?? '.'), subcommand, agent };
+  return { project: path.resolve(cwd, projectArg ?? '.'), subcommand, agent, json };
+}
+
+const STATUS_PING_TIMEOUT_MS = 2000;
+const TLS_CERT_HINT = 'Glide runs over HTTPS with a certificate Node does not trust. Start the agent with NODE_EXTRA_CA_CERTS set to the dev certificate.';
+
+type McpConfigStatus = 'configured' | 'missing' | 'invalid-json' | 'unreadable';
+
+type McpServerStatus = {
+  state: 'running' | 'stale' | 'stopped';
+  runFileExists: boolean;
+  url?: string;
+  error?: string;
+};
+
+type McpStatus = {
+  project: string;
+  configs: { agent: string; file: string; status: McpConfigStatus }[];
+  server: McpServerStatus;
+};
+
+type McpRunFile =
+  | { status: 'missing' }
+  | { status: 'unreadable' }
+  | { status: 'invalid' }
+  | { status: 'ok'; url: string; token: string; isHttps: boolean };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isMissingFileError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+function canonicalIpHostname(bareIp: string): string | null {
+  try {
+    return new URL(`http://${bareIp.includes(':') ? `[${bareIp}]` : bareIp}`).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function localInterfaceHostnames(): Set<string> {
+  const hosts = new Set<string>();
+  let interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]>;
+  try {
+    interfaces = os.networkInterfaces();
+  } catch {
+    return hosts;
+  }
+  for (const entries of Object.values(interfaces)) {
+    if (!entries) continue;
+    for (const entry of entries) {
+      const bare = entry.address.split('%')[0];
+      if (!bare || bare === '0.0.0.0' || bare === '::') continue;
+      const family = net.isIP(bare);
+      if (family === 0) continue;
+      const canonical = canonicalIpHostname(bare);
+      if (canonical && canonical !== '0.0.0.0' && canonical !== '[::]' && canonical !== '[::ffff:0:0]') {
+        hosts.add(canonical);
+      }
+      if (family === 4) {
+        const mapped = canonicalIpHostname(`::ffff:${bare}`);
+        if (mapped && mapped !== '[::ffff:0:0]') hosts.add(mapped);
+      }
+    }
+  }
+  return hosts;
+}
+
+function isLocalHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (lower === 'localhost' || lower === '[::1]' || lower === '[::ffff:7f00:1]') return true;
+  if (/^127(?:\.\d{1,3}){3}$/.test(lower)) return true;
+  const unbracketed = lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
+  if (net.isIP(unbracketed) === 0) return false;
+  return localInterfaceHostnames().has(lower);
+}
+
+function parseRunUrl(value: string): { url: string; isHttps: boolean } | null {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+    if (!isLocalHost(parsed.hostname) || parsed.pathname !== '/__glide/mcp') return null;
+    return { url: parsed.href, isHttps: parsed.protocol === 'https:' };
+  } catch {
+    return null;
+  }
+}
+
+function readMcpRunFile(project: string): McpRunFile {
+  const runFile = path.join(project, 'node_modules', '.cache', 'glide', 'mcp.json');
+  let raw: string;
+  try {
+    raw = fs.readFileSync(runFile, 'utf8');
+  } catch (err) {
+    return { status: isMissingFileError(err) ? 'missing' : 'unreadable' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { status: 'invalid' };
+  }
+  if (!isRecord(parsed) || typeof parsed.url !== 'string' || typeof parsed.token !== 'string') {
+    return { status: 'invalid' };
+  }
+  const urlInfo = parseRunUrl(parsed.url.trim());
+  const token = parsed.token.trim();
+  if (!urlInfo || !token) return { status: 'invalid' };
+  return { status: 'ok', url: urlInfo.url, token, isHttps: urlInfo.isHttps };
+}
+
+function isHealthyPingReply(reply: unknown): boolean {
+  return isRecord(reply) && reply.jsonrpc === '2.0' && reply.id === 1 && isRecord(reply.result) && !('error' in reply);
 }
 
 /** A JSON-RPC error for each request in `message`; notifications get no reply. */
@@ -72,18 +195,20 @@ export async function forwardMcp(
   project: string,
   fetchImpl: typeof fetch = fetch
 ): Promise<unknown> {
-  const runFile = path.join(project, 'node_modules', '.cache', 'glide', 'mcp.json');
-  let run: { url: string; token: string } | null = null;
-  try { run = JSON.parse(fs.readFileSync(runFile, 'utf8')); } catch {}
-  if (run) {
+  const run = readMcpRunFile(project);
+  if (run.status === 'ok') {
     let response: Response | undefined;
     try {
-      response = await fetchImpl(run.url, { method: 'POST', body: JSON.stringify(message),
-        headers: { 'content-type': 'application/json', accept: 'application/json', authorization: `Bearer ${run.token}` } });
+      response = await fetchImpl(run.url, {
+        method: 'POST',
+        body: JSON.stringify(message),
+        headers: { 'content-type': 'application/json', accept: 'application/json', authorization: `Bearer ${run.token}` },
+        redirect: 'manual',
+      });
     } catch (err) {
       // Only report an untrusted HTTPS certificate when TLS verification failed; stale ECONNREFUSED falls through to offline mode.
-      if (run.url.startsWith('https:') && isTlsCertificateError(err)) {
-        return refusal(message, 'Glide runs over HTTPS with a certificate Node does not trust. Start the agent with NODE_EXTRA_CA_CERTS set to the dev certificate.');
+      if (run.isHttps && isTlsCertificateError(err)) {
+        return refusal(message, TLS_CERT_HINT);
       }
     }
     if (response?.status === 202) return null;
@@ -97,11 +222,98 @@ export async function forwardMcp(
 }
 
 /** Project-level MCP configs: each agent reads its own file and key. */
-const CONFIGS: Record<string, { file: string; key: string; entry: (command: string, args: string[]) => object }> = {
+const CONFIGS: Record<string, { file: string; key: string; jsonc?: boolean; entry: (command: string, args: string[]) => object }> = {
   claude: { file: '.mcp.json', key: 'mcpServers', entry: (command, args) => ({ command, args }) },
   cursor: { file: '.cursor/mcp.json', key: 'mcpServers', entry: (command, args) => ({ command, args }) },
-  vscode: { file: '.vscode/mcp.json', key: 'servers', entry: (command, args) => ({ type: 'stdio', command, args }) },
+  vscode: { file: '.vscode/mcp.json', key: 'servers', jsonc: true, entry: (command, args) => ({ type: 'stdio', command, args }) },
 };
+
+function inspectAgentConfig(project: string, relative: string, key: string, jsonc = false): McpConfigStatus {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(path.join(project, relative), 'utf8');
+  } catch (err) {
+    return isMissingFileError(err) ? 'missing' : 'unreadable';
+  }
+  let config: unknown;
+  try {
+    config = jsonc ? parseJsonc(raw) : JSON.parse(raw);
+  } catch {
+    return 'invalid-json';
+  }
+  if (!isRecord(config)) return 'invalid-json';
+  const section = config[key];
+  if (section === undefined) return 'missing';
+  if (!isRecord(section)) return 'invalid-json';
+  const glideEntry = section.glide;
+  if (glideEntry === undefined) return 'missing';
+  return isRecord(glideEntry) ? 'configured' : 'invalid-json';
+}
+
+async function probeMcpServer(project: string, fetchImpl: typeof fetch): Promise<McpServerStatus> {
+  const run = readMcpRunFile(project);
+  if (run.status === 'missing') return { state: 'stopped', runFileExists: false };
+  if (run.status === 'unreadable') return { state: 'stale', runFileExists: true, error: 'Run file could not be read.' };
+  if (run.status === 'invalid') return { state: 'stale', runFileExists: true, error: 'Run file is invalid.' };
+
+  const server: McpServerStatus = { state: 'stale', runFileExists: true, url: run.url };
+  try {
+    const response = await fetchImpl(run.url, {
+      method: 'POST',
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      headers: { 'content-type': 'application/json', accept: 'application/json', authorization: `Bearer ${run.token}` },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(STATUS_PING_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      return server;
+    }
+    const reply: unknown = await response.json();
+    if (isHealthyPingReply(reply)) server.state = 'running';
+  } catch (err) {
+    if (run.isHttps && isTlsCertificateError(err)) {
+      server.error = TLS_CERT_HINT;
+    }
+  }
+  return server;
+}
+
+/**
+ * Read-only diagnostic for `glide mcp status`: which agent configs contain a `glide` entry, and whether
+ * the server named by the run file answers an MCP `ping`. The run file's bearer token is used for the
+ * probe but never included in the result. Nothing is written.
+ */
+export async function inspectMcpStatus(project: string, fetchImpl: typeof fetch = fetch): Promise<McpStatus> {
+  const configs = Object.entries(CONFIGS).map(([agent, { file, key, jsonc }]) => ({
+    agent,
+    file,
+    status: inspectAgentConfig(project, file, key, jsonc),
+  }));
+  const server = await probeMcpServer(project, fetchImpl);
+  return { project, configs, server };
+}
+
+export function formatMcpStatus(status: McpStatus, json: boolean): string {
+  if (json) return JSON.stringify(status, null, 2);
+  const lines = [`Glide MCP status for ${sanitizeTerminalText(status.project)}`];
+  for (const config of status.configs) lines.push(`  ${config.agent} (${config.file}): ${config.status}`);
+  const { server } = status;
+  if (server.state === 'running') {
+    lines.push(`  server: running at ${sanitizeTerminalText(server.url ?? '')}`);
+  } else if (server.state === 'stale') {
+    const safeUrl = server.url ? sanitizeTerminalText(server.url) : '';
+    const safeError = server.error ? sanitizeTerminalText(server.error) : '';
+    let detail = '';
+    if (safeUrl && safeError) detail = ` (${safeUrl}: ${safeError})`;
+    else if (safeError) detail = ` (${safeError})`;
+    else if (safeUrl) detail = ` (${safeUrl} did not answer)`;
+    lines.push(`  server: stale run file${detail} - restart Glide`);
+  } else {
+    lines.push('  server: stopped (no run file) - start the dev server with Glide enabled');
+  }
+  return lines.join('\n');
+}
 
 export function installMcpConfig(project: string, agent: string): boolean {
   const { file: relative, key, entry } = CONFIGS[agent];
@@ -162,11 +374,19 @@ export function serveMcpStdio(
   });
 }
 
-export async function runMcpCli(args: string[] = process.argv.slice(2), cwd = process.cwd()): Promise<void> {
+export async function runMcpCli(
+  args: string[] = process.argv.slice(2),
+  cwd = process.cwd(),
+  fetchImpl: typeof fetch = fetch
+): Promise<void> {
   const parsed = parseMcpArgs(args, cwd);
   if (parsed.error) {
     console.error(formatCliStatus('error', parsed.error));
     process.exit(1);
+    return;
+  }
+  if (parsed.subcommand === 'status') {
+    console.log(formatMcpStatus(await inspectMcpStatus(parsed.project, fetchImpl), parsed.json));
     return;
   }
   if (parsed.subcommand === 'install') {
@@ -182,5 +402,5 @@ export async function runMcpCli(args: string[] = process.argv.slice(2), cwd = pr
     if (!ok) process.exit(1);
     return;
   }
-  await serveMcpStdio(parsed.project);
+  await serveMcpStdio(parsed.project, process.stdin, process.stdout, fetchImpl);
 }

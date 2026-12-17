@@ -17,6 +17,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import _traverse from '@babel/traverse';
+import { parseJsonc } from './jsonc.js';
 import { parseTSX } from './tsx-parser.js';
 import type { ComponentDefinition } from './types.js';
 
@@ -147,77 +148,11 @@ interface ResolvedExportLocation {
 
 const MAX_BARREL_DEPTH = 16;
 
-function stripJsonCommentsAndTrailingCommas(raw: string): string {
-  const src = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
-  let out = '';
-  let i = 0;
-
-  while (i < src.length) {
-    const ch = src[i];
-    if (ch === '"') {
-      const start = i++;
-      while (i < src.length) {
-        if (src[i] === '\\') {
-          i += 2;
-          continue;
-        }
-        if (src[i] === '"') {
-          i++;
-          break;
-        }
-        i++;
-      }
-      out += src.slice(start, i);
-      continue;
-    }
-    if (ch === '/' && src[i + 1] === '/') {
-      i += 2;
-      while (i < src.length && src[i] !== '\n' && src[i] !== '\r') i++;
-      continue;
-    }
-    if (ch === '/' && src[i + 1] === '*') {
-      i += 2;
-      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
-        if (src[i] === '\n') out += '\n';
-        i++;
-      }
-      if (i < src.length) i += 2;
-      continue;
-    }
-    if (ch === ',') {
-      let k = i + 1;
-      while (k < src.length) {
-        if (/\s/.test(src[k])) { k++; continue; }
-        if (src[k] === '/' && src[k + 1] === '/') {
-          k += 2;
-          while (k < src.length && src[k] !== '\n' && src[k] !== '\r') k++;
-          continue;
-        }
-        if (src[k] === '/' && src[k + 1] === '*') {
-          k += 2;
-          while (k < src.length && !(src[k] === '*' && src[k + 1] === '/')) k++;
-          k += 2;
-          continue;
-        }
-        break;
-      }
-      if (src[k] === '}' || src[k] === ']') {
-        i++;
-        continue;
-      }
-    }
-    out += ch;
-    i++;
-  }
-
-  return out;
-}
-
 function readJsoncFile(filePath: string): any | null {
   try {
     if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return null;
     const raw = fs.readFileSync(filePath, 'utf-8');
-    return JSON.parse(stripJsonCommentsAndTrailingCommas(raw));
+    return parseJsonc(raw);
   } catch {
     return null;
   }
