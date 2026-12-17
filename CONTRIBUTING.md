@@ -19,6 +19,8 @@
   &nbsp;·&nbsp;
   <a href="#develop-and-check"><b>Checks</b></a>
   &nbsp;·&nbsp;
+  <a href="#before-opening-a-pull-request"><b>Claiming</b></a>
+  &nbsp;·&nbsp;
   <a href="#open-a-pull-request"><b>Pull requests</b></a>
   &nbsp;·&nbsp;
   <a href="#releases-maintainers"><b>Releases</b></a>
@@ -28,7 +30,7 @@
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-> Doc version: Glide 3.1.1 · Checked 2026-12-15 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+> Doc version: Glide 3.1.1 · Checked 2026-12-17 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
 Glide is an npm workspace that publishes one package, `@srivarsank/glide`. The packages under `packages/` are private modules that the build bundles into it.
 
@@ -114,6 +116,16 @@ Rebuild after a change when you test the bundled editor or CLI. A build clears t
 <p align="center">
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
+
+## Before opening a pull request
+
+To avoid duplicate effort across human contributors and automated agents:
+
+1. **Check existing PRs and issues:** Search open PRs and issues before starting work.
+2. **Claim an issue first:** For anything beyond a minor typo or doc fix, comment on the issue (for example, *"I'd like to work on this"* with a brief plan) and wait for a maintainer to assign it to you.
+3. **Stay active (7-day timeout):** Assigned issues without a linked open PR (draft or ready) or a status update receive a check-in reminder at **5 days** and are automatically unassigned at **7 days** so others can pick them up. Maintainers add the `keep-assigned` label to exempt large, multi-week features.
+4. **One issue, one PR:** Do not open a PR for an issue already assigned to someone else or already addressed by an open PR unless you coordinated with the assignee in the comments.
+5. **Automated agents and bot PRs:** The same claim and collision rules apply to AI-assisted submissions and bot accounts (repo-configured maintenance bots such as Dependabot are exempt). Every PR is checked automatically for duplicate linked issues, closed issues, assigned-to-other conflicts, and meaningful source-file overlaps (shared boilerplate such as `package-lock.json` and `CHANGELOG.md` is ignored). Unsolicited bot PRs without an assigned issue are labeled `needs-triage`, stalled bot assignments time out after **2 days**, and confirmed duplicate bot PRs may be closed automatically.
 
 ## Open a pull request
 

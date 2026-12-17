@@ -129,7 +129,9 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `index.test.ts`: Root package exports, versions, and public library contract.
 - `installer.test.ts`: Bundled AI agent skill installation (`--agent`, Cursor rule generation, idempotent updates).
 - `plugin.test.ts`: Vite plugin source stamping, bridge injection, Astro/Svelte/HTML guards, and Babel plugin Fragment/production guards.
+- `pr-collision-guard.test.ts`: PR collision detection, actor classification, file-overlap filtering, and idempotent guard workflow (`scripts/pr-collision-guard.mjs`).
 - `query-components.test.ts`: Skill helper CLI `query-components.mjs` lookup flags, JSON formatting, and error exit codes.
+- `stale-assignments.test.ts`: Stale issue assignment reminders, draft-PR protection, bot timeouts, and cleanup workflow (`scripts/stale-assignments.mjs`).
 - `test-app-regressions.test.ts`: Cross-framework regression cases reproduced from real React, Vue, Svelte, Astro, and HTML apps.
 - `update-contributors.test.ts`: Contributor block generation and markdown synchronization script (`scripts/update-contributors.mjs`).
 - `update-discord-stats.test.ts`: Discord member-count badge synchronization script (`scripts/update-discord-stats.mjs`).
