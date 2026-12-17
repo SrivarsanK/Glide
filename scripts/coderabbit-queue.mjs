@@ -65,7 +65,7 @@ export function extractRateLimitBlock(body) {
 export function extractWaitLine(block) {
   if (typeof block !== 'string') return null;
   for (const line of block.split(/\r?\n/)) {
-    if (/next\s+(?:included\s+)?review\s+available\s+in\b/i.test(line)) {
+    if (/next\s+(?:included\s+)?review\s+available\b/i.test(line)) {
       return line.trim();
     }
   }
@@ -497,7 +497,8 @@ async function fetchAllPages(initialUrl, headers, fetchImpl) {
 
 function prHasLabel(pr, targetLabel) {
   if (!Array.isArray(pr?.labels)) return false;
-  return pr.labels.some(label => label?.name === targetLabel);
+  const expected = targetLabel.toLowerCase();
+  return pr.labels.some(label => typeof label?.name === 'string' && label.name.toLowerCase() === expected);
 }
 
 export async function main({ env = process.env, fetchImpl = fetch, now = Date.now, log = console.log } = {}) {
