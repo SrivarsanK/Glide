@@ -518,7 +518,12 @@ describe('Color parsing', () => {
     expect(parseColor('lch(60 -20 180)')).toEqual(parseColor('lch(60 0 180)'));
     expect(parseColor('lch(60 50 180 / 0.25)')?.a).toBe(0.25);
 
+    expect(parseColor(' \t\n\f\r lab(100 0 0) \r\n\t ')).toEqual({ r: 255, g: 255, b: 255, a: 1 });
+    expect(parseColor(' \t lch(60 50 180deg) \n ')).toEqual(lchColor);
+
     for (const bad of [
+      '\u00a0lab(54.29 80.81 69.89)\u00a0',
+      '\u00a0lch(60 50 180)\u00a0',
       'lab(50, 10, 10)',
       'lab(50 10)',
       'lab(50 10 10 / 0.5 / 0.2)',
@@ -548,6 +553,8 @@ describe('Color parsing', () => {
     theme.projectColors.add('lch-teal');
     expect(colorToken('#ff0000', theme)).toBe('lab-red');
     expect(colorToken(`rgb(${lchColor.r} ${lchColor.g} ${lchColor.b})`, theme)).toBe('lch-teal');
+    expect(colorToken('\u00a0lab(54.29 80.81 69.89)\u00a0', theme)).toBeNull();
+    expect(colorToken('\u00a0lch(60 50 180)\u00a0', theme)).toBeNull();
   });
 });
 
