@@ -5,6 +5,8 @@
  * `glide mcp status [--json]` reports agent configs and whether a Glide server is answering, without writing anything.
  */
 import * as fs from 'node:fs';
+import * as net from 'node:net';
+import os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { formatCliStatus, offlineMcpReply, sanitizeTerminalText } from '@srivarsank/core';
@@ -98,11 +100,49 @@ function isMissingFileError(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
-function isLoopbackHost(hostname: string): boolean {
+function canonicalIpHostname(bareIp: string): string | null {
+  try {
+    return new URL(`http://${bareIp.includes(':') ? `[${bareIp}]` : bareIp}`).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function localInterfaceHostnames(): Set<string> {
+  const hosts = new Set<string>();
+  let interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]>;
+  try {
+    interfaces = os.networkInterfaces();
+  } catch {
+    return hosts;
+  }
+  for (const entries of Object.values(interfaces)) {
+    if (!entries) continue;
+    for (const entry of entries) {
+      const bare = entry.address.split('%')[0];
+      if (!bare || bare === '0.0.0.0' || bare === '::') continue;
+      const family = net.isIP(bare);
+      if (family === 0) continue;
+      const canonical = canonicalIpHostname(bare);
+      if (canonical && canonical !== '0.0.0.0' && canonical !== '[::]' && canonical !== '[::ffff:0:0]') {
+        hosts.add(canonical);
+      }
+      if (family === 4) {
+        const mapped = canonicalIpHostname(`::ffff:${bare}`);
+        if (mapped && mapped !== '[::ffff:0:0]') hosts.add(mapped);
+      }
+    }
+  }
+  return hosts;
+}
+
+function isLocalHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
-  if (lower === 'localhost' || lower === '[::1]' || lower === '::1') return true;
+  if (lower === 'localhost' || lower === '[::1]' || lower === '[::ffff:7f00:1]') return true;
   if (/^127(?:\.\d{1,3}){3}$/.test(lower)) return true;
-  return lower === '[::ffff:127.0.0.1]' || lower === '[::ffff:7f00:1]';
+  const unbracketed = lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
+  if (net.isIP(unbracketed) === 0) return false;
+  return localInterfaceHostnames().has(lower);
 }
 
 function parseRunUrl(value: string): { url: string; isHttps: boolean } | null {
@@ -110,7 +150,7 @@ function parseRunUrl(value: string): { url: string; isHttps: boolean } | null {
     const parsed = new URL(value);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
     if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
-    if (!isLoopbackHost(parsed.hostname) || parsed.pathname !== '/__glide/mcp') return null;
+    if (!isLocalHost(parsed.hostname) || parsed.pathname !== '/__glide/mcp') return null;
     return { url: parsed.href, isHttps: parsed.protocol === 'https:' };
   } catch {
     return null;
