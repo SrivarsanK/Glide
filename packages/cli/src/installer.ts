@@ -186,17 +186,27 @@ alwaysApply: false
  * Starting the editor never writes skill files into the project by itself.
  */
 export async function promptOrInstallSkills(projectRoot: string, argv: string[] = process.argv): Promise<boolean> {
-  if (argv.includes('--no-skills') || argv.includes('--skip-skills')) return false;
+  const args = argv.slice(2);
+  if (args.includes('--no-skills') || args.includes('--skip-skills')) return false;
 
-  const explicitInstall = ['--install-skills', '-i', 'install-skills', 'init', '--init'].some(flag => argv.includes(flag));
+  const explicitInstall = ['--install-skills', '-i', 'install-skills', 'init', '--init'].some(flag => args.includes(flag));
   if (explicitInstall) {
-    const agentIndex = argv.indexOf('--agent');
-    const dryRun = argv.includes('--dry-run');
-    const json = argv.includes('--json');
+    let agent: string | undefined;
+    for (let i = 0; i < args.length; i++) {
+      const option = args[i];
+      if (option !== '--agent' && !option.startsWith('--agent=')) continue;
+      const value = (option === '--agent' ? args[++i] : option.slice('--agent='.length))?.trim();
+      if (!value || value.startsWith('-')) throw new Error('Missing agent name after --agent.');
+      // Keep the first value, but validate that every occurrence has one.
+      agent ??= value;
+    }
+
+    const dryRun = args.includes('--dry-run');
+    const json = args.includes('--json');
     const result = installSkills(projectRoot, {
       // An explicit install brings the project to this version, unless only missing skills are wanted.
       force: true,
-      agent: agentIndex >= 0 ? argv[agentIndex + 1] : undefined,
+      agent,
       dryRun,
       silent: json,
     });

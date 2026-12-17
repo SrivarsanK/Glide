@@ -1,11 +1,11 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { isDirectExecution, getSkillsSourceDir } from '../../packages/cli/src/index.js';
 import { forwardMcp, installMcpConfig, isTlsCertificateError, parseMcpArgs, serveMcpStdio } from '../../packages/cli/src/mcp.js';
-import { isStandaloneSkillCommand, parseValidPort, resolveCliPorts } from '../../packages/cli/src/start.js';
+import { isStandaloneSkillCommand, parseValidPort, resolveCliPorts, startCli } from '../../packages/cli/src/start.js';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -19,6 +19,21 @@ function tempProject(): string {
 }
 
 describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
+
+  test('reports standalone installer errors as one CLI diagnostic before exiting', async () => {
+    const root = tempProject();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    try {
+      await startCli(['node', 'glide', 'install-skills', '--agent'], {}, root);
+      expect(error).toHaveBeenCalledExactlyOnceWith('[Glide] Missing agent name after --agent.');
+      expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+      expect(fs.readdirSync(root)).toEqual([]);
+    } finally {
+      error.mockRestore();
+      exit.mockRestore();
+    }
+  });
   test('importing cli/src/index does not execute server startup and installer avoids __dirname', () => {
     expect(isDirectExecution(import.meta.url, undefined)).toBe(false);
     expect(fs.existsSync(path.join(getSkillsSourceDir(), 'glide', 'SKILL.md'))).toBe(true);
@@ -128,6 +143,11 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
     expect(() => resolveCliPorts(['node', 'glide', '7777'], {}, defaults)).toThrow(/cannot equal editor port/);
     expect(() => resolveCliPorts(['node', 'glide', '0'], {}, defaults)).toThrow(/between 1 and 65535/);
     expect(() => resolveCliPorts(['node', 'glide'], { PORT: '99999' }, defaults)).toThrow(/between 1 and 65535/);
+  });
+
+  test('standalone install ignores the executable and script argv slots', () => {
+    expect(isStandaloneSkillCommand(['init', 'glide', '5173'])).toBe(false);
+    expect(isStandaloneSkillCommand(['node', 'init', '5173'])).toBe(false);
   });
 
   test('resolveCliPorts supports -p, --port, and --port= with precedence and validation', () => {

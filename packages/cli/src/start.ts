@@ -6,7 +6,8 @@ import { promptOrInstallSkills } from './installer.js';
 const STANDALONE_SKILL_FLAGS = ['--install-skills', '-i', 'install-skills', 'init', '--init'] as const;
 
 export function isStandaloneSkillCommand(argv: string[]): boolean {
-  return STANDALONE_SKILL_FLAGS.some(flag => argv.includes(flag));
+  const args = argv.slice(2);
+  return STANDALONE_SKILL_FLAGS.some(flag => args.includes(flag));
 }
 
 export function parseValidPort(raw: string | number, label: string): number {
@@ -88,14 +89,15 @@ export async function startCli(
   env: NodeJS.ProcessEnv = process.env,
   cwd: string = process.cwd()
 ): Promise<void> {
-  // Handle standalone skill install command (including -i and --init)
-  if (isStandaloneSkillCommand(argv)) {
+  // Handle standalone skill installs and check for skills on server startup.
+  try {
     await promptOrInstallSkills(cwd, argv);
+  } catch (err) {
+    console.error(`[Glide] ${err instanceof Error ? err.message : err}`);
+    process.exit(1);
     return;
   }
-
-  // Check or install skills on server startup
-  await promptOrInstallSkills(cwd, argv);
+  if (isStandaloneSkillCommand(argv)) return;
 
   const config = await loadConfigFromDisk(cwd);
   let resolved: { port: number; targetPort: number; explicitTargetPort: boolean };
