@@ -380,6 +380,11 @@ describe('E6 code panel core helpers', () => {
       '  "world',
       'afterPlain: true',
       'last: 1',
+      'separateExplicit:',
+      '  |2',
+      '  text',
+      ' # outside separate explicit indent',
+      'afterSeparate: true',
     ];
     const lines = highlighter.tokenizeLines(plainAndBlock.join('\n'), 'yaml');
     expect(lines.map(line => line.map(token => token.text).join(''))).toEqual(plainAndBlock);
@@ -452,6 +457,14 @@ describe('E6 code panel core helpers', () => {
     expect(lines[48]).toContainEqual({ type: 'keyword', text: 'true' });
     expect(lines[49]).toContainEqual({ type: 'attr', text: 'last' });
     expect(lines[49]).toContainEqual({ type: 'number', text: '1' });
+    expect(lines[51]).toContainEqual({ type: 'punctuation', text: '|2' });
+    expect(lines[52]).toEqual([{ type: 'string', text: '  text' }]);
+    expect(lines[53]).toEqual([
+      { type: 'plain', text: ' ' },
+      { type: 'comment', text: '# outside separate explicit indent' },
+    ]);
+    expect(lines[54]).toContainEqual({ type: 'attr', text: 'afterSeparate' });
+    expect(lines[54]).toContainEqual({ type: 'keyword', text: 'true' });
 
     const multilineQuotes = [
       'double: "line1',
