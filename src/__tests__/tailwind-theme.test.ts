@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { transformJSXBatch, updateClassString } from '../../packages/ast-writer/src/writer.js';
+import { planClassEdit } from '../../packages/ast-writer/src/tailwind-class-plan.js';
 import { loadTailwindTheme, themePanel } from '../../packages/core/src/tailwind-theme.js';
 import { colorToken, defaultTailwindTheme, fontFamilyToken, isFontFamilyValue, parseColor, type TailwindTheme } from '../../packages/core/src/tailwind-tokens.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
@@ -158,6 +159,11 @@ describe('Tailwind class edits keep classes they cannot classify', () => {
     expect(() => updateClassString('flex-wrap', 'flexWrap', '+=1')).toThrow(/UNSUPPORTED_OPERATION/);
     expect(() => updateClassString('overflow-hidden', 'overflow', '-=1')).toThrow(/UNSUPPORTED_OPERATION/);
     expect(() => updateClassString('relative z-20', 'zIndex', '+=10')).toThrow(/UNSUPPORTED_OPERATION/);
+
+    expect(planClassEdit(['flex-wrap'], 'flexWrap', 'nowrap')?.overlapsPartial('flex-')).toBe(true);
+    expect(planClassEdit(['overflow-hidden'], 'overflow', 'auto')?.overlapsPartial('overflow-')).toBe(true);
+    expect(planClassEdit(['z-10'], 'zIndex', 20)?.overlapsPartial('z-')).toBe(true);
+    expect(updateClassString('relative -z-auto', 'zIndex', 10)).toBe('relative -z-auto z-10');
   });
 
   test('Tailwind important modifiers are matched and replaced across properties', () => {

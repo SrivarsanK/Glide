@@ -49,6 +49,7 @@ const COLOR_PREFIXES: Record<string, string> = { color: 'text-', backgroundColor
 const OTHER_PREFIXES: Record<string, string> = {
   opacity: 'opacity-', borderRadius: 'rounded-', borderTopLeftRadius: 'rounded-tl-', borderTopRightRadius: 'rounded-tr-',
   borderBottomRightRadius: 'rounded-br-', borderBottomLeftRadius: 'rounded-bl-', borderWidth: 'border-',
+  flexWrap: 'flex-', overflow: 'overflow-', zIndex: 'z-',
 };
 const TYPOGRAPHY_PREFIXES: Record<string, string> = {
   fontSize: 'text-', fontFamily: 'font-', fontWeight: 'font-', lineHeight: 'leading-', letterSpacing: 'tracking-',
@@ -149,7 +150,7 @@ function matchesProperty(c: string, property: string, theme: TailwindTheme = DEF
     case 'flexDirection': return name === 'flex-row' || name === 'flex-col';
     case 'flexWrap': return name === 'flex-wrap' || name === 'flex-nowrap' || name === 'flex-wrap-reverse';
     case 'overflow': return name.startsWith('overflow-') && OVERFLOW_KEYWORDS.has(name.slice(9));
-    case 'zIndex': return unsigned === 'z-auto' || /^z-\d+$/.test(unsigned) || /^z-\[.+\]$/.test(unsigned);
+    case 'zIndex': return name === 'z-auto' || /^z-\d+$/.test(unsigned) || /^z-\[.+\]$/.test(unsigned);
     case 'justifyContent': return name.startsWith('justify-') && !name.startsWith('justify-items-') && !name.startsWith('justify-self-');
     case 'alignItems': return name.startsWith('items-');
     case 'borderStyle': return ['border-solid', 'border-dashed', 'border-dotted', 'border-none'].includes(name);
