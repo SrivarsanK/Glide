@@ -5,7 +5,7 @@
  * `packages/overlay/src/editor-html.ts` can embed it directly via `.toString()`.
  */
 
-export type CodeLanguage = 'tsx' | 'jsx' | 'ts' | 'js' | 'vue' | 'svelte' | 'astro' | 'html' | 'css' | 'json' | 'yaml' | 'mdx' | 'text';
+export type CodeLanguage = 'tsx' | 'jsx' | 'ts' | 'js' | 'vue' | 'svelte' | 'astro' | 'html' | 'css' | 'json' | 'yaml' | 'toml' | 'mdx' | 'text';
 
 type CodeTokenType = 'plain' | 'comment' | 'string' | 'keyword' | 'tag' | 'attr' | 'number' | 'punctuation';
 
@@ -30,6 +30,7 @@ export function detectCodeLanguage(filePath: string): CodeLanguage {
   if (lower.endsWith('.css') || lower.endsWith('.scss') || lower.endsWith('.less')) return 'css';
   if (lower.endsWith('.json') || lower.endsWith('.jsonc')) return 'json';
   if (lower.endsWith('.yml') || lower.endsWith('.yaml')) return 'yaml';
+  if (lower.endsWith('.toml')) return 'toml';
   if (lower.endsWith('.mdx')) return 'mdx';
   return 'text';
 }
@@ -394,6 +395,122 @@ export function createCodeHighlighter() {
     return result;
   }
 
+  function scanTomlString(line: string, start: number, delimiter: string): number {
+    for (let i = start; i < line.length; i++) {
+      if (delimiter[0] === '"' && line[i] === '\\') {
+        i++;
+      } else if (line.startsWith(delimiter, i)) {
+        let end = i + delimiter.length;
+        // Multiline strings may end with one or two quotes before the closing delimiter.
+        if (delimiter.length === 3) {
+          while (end < i + 5 && line[end] === delimiter[0]) end++;
+        }
+        return end;
+      }
+    }
+    return -1;
+  }
+
+  function tokenizeTomlLines(lines: string[]): CodeToken[][] {
+    const keyPart = /(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')/.source;
+    const keyPath = keyPart + '(?:[ \t]*\\.[ \t]*' + keyPart + ')*';
+    const key = new RegExp(keyPath + '(?=[ \t]*=)', 'y');
+    const header = new RegExp(/^(\[\[?)([ \t]*)/.source + '(' + keyPath + ')' + /([ \t]*)(\]\]?)(?=[ \t]*(?:#|$))/.source);
+    const digits = /\d(?:_?\d)*/.source;
+    const decimal = '[+-]?(?:0|[1-9](?:_?\\d)*)(?:\\.' + digits + ')?(?:[eE][+-]?' + digits + ')?';
+    const time = /\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?/.source;
+    const dateTime = /\d{4}-\d{2}-\d{2}/.source + '(?:[Tt ]' + time + '(?:[Zz]|[+-]\\d{2}:\\d{2})?)?';
+    const atom = new RegExp('(?:' + dateTime + '|' + time + '|' + decimal + '|' +
+      /0x[\da-fA-F](?:_?[\da-fA-F])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*|[+-]?(?:inf|nan)|true|false/.source +
+      ')(?=[ \t,#\\]\\}]|$)', 'y');
+    const plain = /[^ \t"'#\[\]{},=]+/y;
+    const containers: string[] = [];
+    let multiline = '';
+    let expectKey = false;
+
+    return lines.map(line => {
+      const tokens: CodeToken[] = [];
+      let i = 0;
+      if (!multiline && containers.length === 0) {
+        expectKey = true;
+        const start = /^[ \t]*/.exec(line)![0].length;
+        const heading = line[start] === '[' ? header.exec(line.slice(start)) : null;
+        if (heading && heading[1].length === heading[5].length) {
+          pushToken(tokens, 'plain', line.slice(0, start));
+          pushToken(tokens, 'punctuation', heading[1]);
+          pushToken(tokens, 'plain', heading[2]);
+          pushToken(tokens, 'attr', heading[3]);
+          pushToken(tokens, 'plain', heading[4]);
+          pushToken(tokens, 'punctuation', heading[5]);
+          i = start + heading[0].length;
+          expectKey = false;
+        }
+      }
+
+      while (i < line.length) {
+        const ch = line[i];
+        if (!multiline) {
+          if (ch === ' ' || ch === '\t') {
+            let end = i + 1;
+            while (line[end] === ' ' || line[end] === '\t') end++;
+            pushToken(tokens, 'plain', line.slice(i, end));
+            i = end;
+            continue;
+          }
+          if (ch === '#') {
+            pushToken(tokens, 'comment', line.slice(i));
+            break;
+          }
+          if (expectKey) {
+            expectKey = false;
+            key.lastIndex = i;
+            const match = key.exec(line);
+            if (match) {
+              pushToken(tokens, 'attr', match[0]);
+              i = key.lastIndex;
+              continue;
+            }
+          }
+        }
+
+        if (multiline || ch === '"' || ch === "'") {
+          const triple = ch.repeat(3);
+          const delimiter = multiline || (line.startsWith(triple, i) ? triple : ch);
+          const end = scanTomlString(line, multiline ? i : i + delimiter.length, delimiter);
+          multiline = end === -1 && delimiter.length === 3 ? delimiter : '';
+          const next = end === -1 ? line.length : end;
+          pushToken(tokens, 'string', line.slice(i, next));
+          i = next;
+          continue;
+        }
+
+        if ('[]{},='.includes(ch)) {
+          if (ch === '[' || ch === '{') containers.push(ch);
+          const container = containers[containers.length - 1];
+          if ((ch === ']' && container === '[') || (ch === '}' && container === '{')) containers.pop();
+          expectKey = container === '{' && (ch === '{' || ch === ',');
+          pushToken(tokens, 'punctuation', ch);
+          i++;
+          continue;
+        }
+
+        atom.lastIndex = i;
+        const value = atom.exec(line)?.[0];
+        if (value) {
+          pushToken(tokens, value === 'true' || value === 'false' ? 'keyword' : 'number', value);
+          i = atom.lastIndex;
+        } else {
+          plain.lastIndex = i;
+          const text = plain.exec(line)?.[0] ?? ch;
+          pushToken(tokens, 'plain', text);
+          i += text.length;
+        }
+      }
+
+      return tokens;
+    });
+  }
+
   // Index each maximal run once, grouped by Markdown paragraph and delimiter length.
   // Each per-length cursor moves only forward as the tokenizer walks the source.
   function mdxSpanIndex(lines: string[]) {
@@ -427,6 +544,7 @@ export function createCodeHighlighter() {
     const lang = language || 'tsx';
     const rawLines = String(code || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     if (lang === 'yaml') return tokenizeYamlLines(rawLines);
+    if (lang === 'toml') return tokenizeTomlLines(rawLines);
     const isCss = lang === 'css';
     const isJson = lang === 'json';
     const isMdx = lang === 'mdx';
