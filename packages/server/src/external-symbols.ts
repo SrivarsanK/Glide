@@ -6,6 +6,7 @@ interface ResolvedExternalSymbolInfo {
   exportName: string;
   source: string;
   chainFiles: string[];
+  fromFile: string;
 }
 
 export interface FileSymbolResolverOptions {
@@ -24,8 +25,9 @@ export function createFileSymbolResolver(
   fromFile: string,
   options: FileSymbolResolverOptions = {},
 ): ExternalSymbolResolver {
-  return (specifier, importedName) => {
-    const status = resolver.resolveExport(specifier, importedName, fromFile, {
+  return (specifier, importedName, fromFileOverride) => {
+    const anchorFile = fromFileOverride ?? fromFile;
+    const status = resolver.resolveExport(specifier, importedName, anchorFile, {
       strictExports: true,
       readFile: options.readFile,
     });
@@ -35,7 +37,7 @@ export function createFileSymbolResolver(
     if (status.kind === 'not-found') {
       return null;
     }
-    if (status.file === fromFile) {
+    if (status.file === anchorFile) {
       return { kind: 'blocked', reason: 'Circular import back to this file (read-only)' };
     }
     const kind = sourceKind(status.file);
@@ -55,6 +57,7 @@ export function createFileSymbolResolver(
       exportName: status.exportName,
       source,
       chainFiles: status.chainFiles,
+      fromFile: anchorFile,
     });
     return {
       kind: 'resolved',

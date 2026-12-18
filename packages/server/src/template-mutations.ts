@@ -151,6 +151,14 @@ function writeAttribute(writer: TemplateWriter, code: string, line: number, colu
 export function transformTemplateBatch(file: string, source: string, edits: Edit[], theme: TailwindTheme): { code: string; removed: Point[]; created: Point[]; remaps: Remap[] } {
   const writer = writerFor(file);
   if (!writer) throw new Error('UNSUPPORTED_OPERATION: Glide cannot save edits to this file type yet. Edit it in source.');
+  for (const edit of edits) {
+    const target = edit.change?.classTarget;
+    if (edit.change?.variant || (target && target.kind !== 'element')) {
+      throw new Error(target?.kind === 'cva-base'
+        ? 'UNSUPPORTED_OPERATION: Base edits need a JSX cva className.'
+        : 'UNSUPPORTED_OPERATION: Variant edits need a JSX cva className.');
+    }
+  }
   const structural = new Set(['delete', 'insert', 'reorder', 'reparent']);
   if (edits.some(edit => structural.has(edit.change.type))) {
     if (edits.length !== 1) throw new Error('UNSUPPORTED_OPERATION: A structural action must have its own transaction.');
@@ -249,7 +257,6 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
       if (classes !== current) code = writer.setClass(code, line, column, classes);
     };
     const values = change.value && typeof change.value === 'object' && !Array.isArray(change.value) ? change.value : null;
-    if (change.variant) throw new Error('UNSUPPORTED_OPERATION: Variant edits need a JSX cva className.');
     switch (change.type) {
       case 'class':
         if (!change.property) throw new Error('INVALID_OPERATION: Class edits need a property.');

@@ -1,8 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { transformJSXBatch, v3ColorVariable, writeV3Animation, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
-import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseTSX, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type AnimationFormat, type AnimationSpec, type HistoryRemap, type ModuleResolver, type TailwindTheme } from '@srivarsank/core';
+import { transformJSXTransaction, v3ColorVariable, writeV3Animation, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
+import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseTSX, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type AnimationFormat, type AnimationSpec, type ExternalSymbolResolver, type HistoryRemap, type ModuleResolver, type TailwindTheme } from '@srivarsank/core';
 import { createFileSymbolResolver } from './external-symbols.js';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
@@ -273,15 +273,53 @@ export class MutationService {
       };
       const readBuffer = (canonical: string): string | null => {
         const existing = buffers.get(canonical);
-        if (existing) return existing.after;
+        if (existing) return existing.before;
         try {
           return fs.readFileSync(canonical, 'utf8');
         } catch {
           return null;
         }
       };
+      const recordFileResult = (
+        buffer: BufferState,
+        edits: MutationOperation[],
+        transformed: {
+          code: string;
+          created: Array<{ line: number; column: number }>;
+          removed: Array<{ line: number; column: number }>;
+          remaps: Array<{ oldLine: number; oldColumn: number; oldHash: string; newHash: string; newCoordinates: { line: number; column: number } }>;
+        },
+      ) => {
+        const newDigest = contentDigest(buffer.after);
+        createdSourceIds.push(...transformed.created.map(node => `${edits[0].filePath.replace(/\\/g, '/')}:${node.line}:${node.column}`));
+        const canonical = buffer.file.replace(/\\/g, '/');
+        for (const edit of edits) {
+          const alias = edit.filePath.replace(/\\/g, '/');
+          if (alias && alias !== canonical) {
+            (buffer.aliases ??= new Set()).add(alias);
+          }
+        }
+        const aliases = new Set([canonical, ...(buffer.aliases ?? [])]);
+        for (const file of aliases) {
+          deletedSourceIds.push(...transformed.removed.map(node => `${file}:${node.line}:${node.column}`));
+          selectionRemaps.push(...transformed.remaps.map(remap => ({
+            oldSourceId: `${file}:${remap.oldLine}:${remap.oldColumn}`,
+            oldHash: remap.oldHash, newHash: remap.newHash,
+            newDigest,
+            newCoordinates: remap.newCoordinates,
+          })));
+        }
+      };
       let moduleResolver: ModuleResolver | null = null;
       const getModuleResolver = () => (moduleResolver ??= createModuleResolver(this.projectRoot, this.paths));
+      let cachedTheme: TailwindTheme | undefined;
+      const getTheme = () => (cachedTheme ??= this.options.theme?.() ?? loadTailwindTheme(this.projectRoot));
+      const jsxBatches: Array<{
+        buffer: BufferState;
+        edits: MutationOperation[];
+        resolvedChains: Map<string, Set<string>>;
+        resolveExternalSymbol: ExternalSymbolResolver;
+      }> = [];
       const primaryBuffers = [...buffers.values()];
       for (const buffer of primaryBuffers) {
         if (restoration) {
@@ -331,65 +369,74 @@ export class MutationService {
             if (path.relative(this.resolveFile(match[1]), buffer.file) !== '') throw new Error('INVALID_TARGET: Structural references must belong to the same file.');
           }
         }
-        const theme = this.options.theme?.() ?? loadTailwindTheme(this.projectRoot);
-        const template = isTemplateFile(buffer.file);
+        if (isTemplateFile(buffer.file)) {
+          const transformed = transformTemplateBatch(buffer.file, buffer.before, edits, getTheme());
+          buffer.after = transformed.code;
+          recordFileResult(buffer, edits, transformed);
+          continue;
+        }
         const resolvedChains = new Map<string, Set<string>>();
-        const resolveExternalSymbol = template
-          ? undefined
-          : createFileSymbolResolver(getModuleResolver(), buffer.file, {
-              readFile: readBuffer,
-              onResolve: ({ file, chainFiles }) => {
-                if (!chainFiles.length) return;
-                let set = resolvedChains.get(file);
-                if (!set) {
-                  set = new Set<string>();
-                  resolvedChains.set(file, set);
-                }
-                for (const cf of chainFiles) set.add(cf);
-              },
-            });
-        const transformed = template
-          ? transformTemplateBatch(buffer.file, buffer.before, edits, theme)
-          : transformJSXBatch(buffer.after, edits, { theme, filePath: buffer.file, resolveExternalSymbol });
-        buffer.after = transformed.code;
-        if (!template && 'externalEdits' in transformed && Array.isArray(transformed.externalEdits)) {
-          for (const extEdit of transformed.externalEdits) {
-            const extKind = sourceKind(extEdit.file);
-            if (extKind !== 'jsx' && extKind !== 'ts') {
-              throw new Error('UNSUPPORTED_OPERATION: Cross-file edits only support JSX and TypeScript files.');
+        const recordChain = (target: string, files: Iterable<string>) => {
+          let set = resolvedChains.get(target);
+          if (!set) {
+            set = new Set<string>();
+            resolvedChains.set(target, set);
+          }
+          for (const cf of files) set.add(cf);
+        };
+        const resolveExternalSymbol = createFileSymbolResolver(getModuleResolver(), buffer.file, {
+          readFile: readBuffer,
+          onResolve: ({ file, chainFiles, fromFile }) => {
+            recordChain(file, chainFiles);
+            if (fromFile && fromFile !== buffer.file) {
+              recordChain(file, [fromFile, ...(resolvedChains.get(fromFile) ?? [])]);
             }
-            const extBuffer = openSideEffectBuffer(extEdit.file, { requireDigest: true, ops: edits });
-            extBuffer.after = extEdit.code;
-            const extRel = this.paths.relative(extBuffer.file);
-            const extCanonical = extBuffer.file.replace(/\\/g, '/');
-            if (extRel && extRel !== extCanonical) {
-              (extBuffer.aliases ??= new Set()).add(extRel);
-            }
-            for (const chainFile of resolvedChains.get(extEdit.file) ?? []) {
-              // Lock intermediate barrel files in the buffer map so pre-persist check() catches TOCTOU.
-              openSideEffectBuffer(chainFile, { requireDigest: true, ops: edits });
-            }
+          },
+        });
+        jsxBatches.push({ buffer, edits, resolvedChains, resolveExternalSymbol });
+      }
+      if (jsxBatches.length > 0) {
+        const tx = transformJSXTransaction(
+          jsxBatches.map(item => ({
+            filePath: item.buffer.file,
+            source: item.buffer.before,
+            operations: item.edits as JSXMutation[],
+            resolveExternalSymbol: item.resolveExternalSymbol,
+          })),
+          { theme: getTheme() },
+        );
+        const batchByFile = new Map(jsxBatches.map(item => [item.buffer.file, item]));
+        for (const sideEffect of tx.sideEffects) {
+          const extKind = sourceKind(sideEffect.targetFile);
+          if (extKind !== 'jsx' && extKind !== 'ts') {
+            throw new Error('UNSUPPORTED_OPERATION: Cross-file edits only support JSX and TypeScript files.');
+          }
+          const sourceBatch = sideEffect.sourceFile ? batchByFile.get(sideEffect.sourceFile) : undefined;
+          const sourceOps = sourceBatch?.edits ?? operations;
+          const extBuffer = openSideEffectBuffer(sideEffect.targetFile, { requireDigest: true, ops: sourceOps });
+          const extRel = this.paths.relative(extBuffer.file);
+          const extCanonical = extBuffer.file.replace(/\\/g, '/');
+          if (extRel && extRel !== extCanonical) {
+            (extBuffer.aliases ??= new Set()).add(extRel);
+          }
+          for (const chainFile of sourceBatch?.resolvedChains.get(sideEffect.targetFile) ?? []) {
+            // Lock intermediate barrel files in the buffer map so pre-persist check() catches TOCTOU.
+            openSideEffectBuffer(chainFile, { requireDigest: true, ops: sourceOps });
           }
         }
-        const newDigest = contentDigest(buffer.after);
-        createdSourceIds.push(...transformed.created.map(node => `${edits[0].filePath.replace(/\\/g, '/')}:${node.line}:${node.column}`));
-        const canonical = buffer.file.replace(/\\/g, '/');
-        for (const edit of edits) {
-          const alias = edit.filePath.replace(/\\/g, '/');
-          if (alias && alias !== canonical) {
-            (buffer.aliases ??= new Set()).add(alias);
+        for (const extEdit of tx.externalEdits) {
+          const extKind = sourceKind(extEdit.file);
+          if (extKind !== 'jsx' && extKind !== 'ts') {
+            throw new Error('UNSUPPORTED_OPERATION: Cross-file edits only support JSX and TypeScript files.');
           }
+          const extBuffer = openSideEffectBuffer(extEdit.file);
+          extBuffer.after = extEdit.code;
         }
-        const aliases = new Set([canonical, ...(buffer.aliases ?? [])]);
-        for (const file of aliases) {
-          deletedSourceIds.push(...transformed.removed.map(node => `${file}:${node.line}:${node.column}`));
-          selectionRemaps.push(...transformed.remaps.map(remap => ({
-            oldSourceId: `${file}:${remap.oldLine}:${remap.oldColumn}`,
-            oldHash: remap.oldHash, newHash: remap.newHash,
-            newDigest,
-            newCoordinates: remap.newCoordinates,
-          })));
-        }
+        tx.files.forEach((transformed, index) => {
+          const { buffer, edits } = jsxBatches[index];
+          buffer.after = transformed.code;
+          recordFileResult(buffer, edits, transformed);
+        });
       }
       for (const edit of variableWrites) {
         const css = openSideEffectBuffer(edit.file);
