@@ -267,3 +267,276 @@ try {
   await vite?.close();
   fs.rmSync(project, { recursive: true, force: true });
 }
+
+async function runCrossFileCvaHostedCheck() {
+  const cvaProject = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-hosted-cva-')));
+  const writeCvaFile = (relPath, content) => {
+    const target = path.join(cvaProject, relPath);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, content);
+  };
+  writeCvaFile('index.html', '<html><head></head><body><script type="module" src="/App.tsx"></script></body></html>');
+  writeCvaFile('glide.config.json', JSON.stringify({ defaultViewport: { width: 800, height: 600 } }));
+  writeCvaFile('node_modules/tailwindcss/package.json', JSON.stringify({ name: 'tailwindcss', version: '4.0.0', style: 'index.css' }));
+  writeCvaFile('node_modules/tailwindcss/index.css', '/* stub */\n');
+  writeCvaFile('node_modules/class-variance-authority/package.json', JSON.stringify({ name: 'class-variance-authority', type: 'module', main: 'index.js' }));
+  writeCvaFile('node_modules/class-variance-authority/index.js', `export function cva(base, config = {}) {
+  return (props = {}) => {
+    const classes = [base];
+    const variants = config.variants || {};
+    const defaults = config.defaultVariants || {};
+    for (const [group, options] of Object.entries(variants)) {
+      const key = props[group] !== undefined ? props[group] : defaults[group];
+      if (key !== undefined && options[key]) classes.push(options[key]);
+    }
+    if (props.className) classes.push(props.className);
+    if (props.class) classes.push(props.class);
+    return classes.filter(Boolean).join(' ');
+  };
+}
+`);
+  writeCvaFile('node_modules/fake-ui-kit/package.json', JSON.stringify({ name: 'fake-ui-kit', type: 'module', main: 'index.js' }));
+  writeCvaFile('node_modules/fake-ui-kit/index.js', `import { cva } from 'class-variance-authority';
+export const pkgVariants = cva('rounded px-3', {
+  variants: { tone: { info: 'bg-blue-500' } },
+  defaultVariants: { tone: 'info' },
+});
+`);
+  writeCvaFile('styles.css', '@import "tailwindcss";\n');
+  writeCvaFile('src/button-variants.ts', `import { cva } from 'class-variance-authority';
+
+export const buttonVariants = cva('rounded px-4', {
+  variants: { size: { sm: 'h-8', lg: 'h-10' } },
+  defaultVariants: { size: 'sm' },
+});
+`);
+  writeCvaFile('src/Button.tsx', `import { buttonVariants } from './button-variants';
+import { pkgVariants } from 'fake-ui-kit';
+
+const cn = (...xs) => xs.filter(Boolean).join(' ');
+
+export function Button({ size, className, children }) {
+  return <button className={cn(buttonVariants({ size }), 'mt-2', className)}>{children}</button>;
+}
+
+export function OverrideButton({ size, active, children }) {
+  return <button className={cn(buttonVariants({ size }), active && 'px-8')}>{children}</button>;
+}
+
+export function PkgButton({ children }) {
+  return <button className={pkgVariants({ tone: 'info' })}>{children}</button>;
+}
+`);
+  writeCvaFile('App.tsx', `import './styles.css';
+import { Button, OverrideButton, PkgButton } from './src/Button';
+
+function h(tag, attrs, ...children) {
+  if (typeof tag === 'function') {
+    const merged = { ...(attrs || {}), children: children.length <= 1 ? children[0] : children };
+    const out = tag(merged);
+    const hostFiber = out && out.__reactFiber$test;
+    if (hostFiber) {
+      let top = hostFiber;
+      while (top.return) top = top.return;
+      top.return = { type: tag, memoizedProps: merged, child: hostFiber, return: null };
+    }
+    return out;
+  }
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (key === 'style') Object.assign(el.style, value);
+    else if (value !== undefined && value !== false && value !== null) el.setAttribute(key === 'className' ? 'class' : key, String(value));
+  }
+  el.append(...children.flat().filter(child => child !== false && child !== null && child !== undefined));
+  el.__reactFiber$test = { type: tag, stateNode: el, memoizedProps: attrs || {}, return: null };
+  return el;
+}
+globalThis.h = h;
+
+document.body.append(
+  <main style={{ padding: '24px' }}>
+    <Button size="lg">Split Button</Button>
+    <OverrideButton size="sm" active>Override Button</OverrideButton>
+    <PkgButton>Pkg Button</PkgButton>
+  </main>
+);
+`);
+
+  const readCva = rel => fs.readFileSync(path.join(cvaProject, rel), 'utf8');
+  async function waitForFile(page, rel, predicate, what) {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      if (predicate(readCva(rel))) {
+        await page.waitForFunction(() => typeof sourceTransport === 'object' && sourceTransport.pending() === 0, { timeout: 5000 });
+        return;
+      }
+      await new Promise(r => setTimeout(r, 100));
+    }
+    throw new Error(`Timed out waiting for ${rel}: ${what}\nActual:\n${readCva(rel)}`);
+  }
+
+  let cvaVite, cvaBrowser;
+  try {
+    cvaVite = await createServer({
+      root: cvaProject,
+      configFile: false,
+      logLevel: 'silent',
+      optimizeDeps: { noDiscovery: true },
+      oxc: { jsx: { runtime: 'classic', pragma: 'h' } },
+      plugins: [glideSourceStamping()],
+      server: { host: '127.0.0.1', port: 0, watch: { usePolling: true } },
+    });
+    await cvaVite.listen();
+    const port = cvaVite.httpServer.address().port;
+    cvaBrowser = await chromium.launch({ headless: true });
+    const page = await cvaBrowser.newPage({ viewport: { width: 1600, height: 1000 } });
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await page.goto(`http://localhost:${port}/__glide/`);
+      if (page.url().includes('/__glide/') && await page.locator('#app-iframe').count()) break;
+      await new Promise(r => setTimeout(r, 250));
+    }
+    await page.locator('#mode-btn-live').click();
+    const frame = page.frameLocator('#app-iframe');
+    await frame.getByRole('button', { name: 'Split Button' }).waitFor();
+
+    const clickFrameButton = async label => {
+      const expectedText = label === 'Split Button'
+        ? 'Every <Button>'
+        : label === 'Override Button'
+          ? 'Every <OverrideButton>'
+          : 'pkgVariants';
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const btn = frame.getByRole('button', { name: label });
+          await btn.waitFor({ state: 'visible', timeout: 3000 });
+          await btn.click({ timeout: 3000 });
+          await page.waitForFunction(text => {
+            const row = document.getElementById('edit-scope-row');
+            if (!row || getComputedStyle(row).display === 'none') return false;
+            const opts = Array.from(document.querySelectorAll('#edit-scope option'));
+            return opts.some(o => (o.textContent || '').includes(text));
+          }, expectedText, { timeout: 3000 });
+          return;
+        } catch (err) {
+          if (attempt === 5) throw err;
+          await new Promise(r => setTimeout(r, 250));
+        }
+      }
+    };
+
+    const setInputChange = async (id, val) => {
+      const input = page.locator(id);
+      await input.fill(val);
+      await input.press('Tab');
+    };
+
+    const variantInitial = readCva('src/button-variants.ts');
+    const buttonTsxInitial = readCva('src/Button.tsx');
+
+    // 1. Selecting <Button> lists imported variant & explicit shared base, excluding cva-base from auto-select.
+    await clickFrameButton('Split Button');
+    const scopeInfo = await page.evaluate(() => {
+      const sel = document.getElementById('edit-scope');
+      return {
+        value: sel.value,
+        selectedText: sel.options[sel.selectedIndex]?.textContent,
+        options: Array.from(sel.options).map(o => ({ text: o.textContent, disabled: o.disabled })),
+      };
+    });
+    assert.ok(scopeInfo.options.some(o => o.text === 'Every <Button size="lg"> · all buttonVariants users'), `missing variant scope: ${JSON.stringify(scopeInfo)}`);
+    assert.ok(scopeInfo.options.some(o => o.text === 'buttonVariants base · all users'), `missing cva-base scope: ${JSON.stringify(scopeInfo)}`);
+    assert.equal(scopeInfo.selectedText?.startsWith('This <Button>'), true, `cva-base must not be auto-selected: ${JSON.stringify(scopeInfo)}`);
+    console.log('PASS: hosted cross-file cva lists variant & opt-in base scopes without auto-selecting base');
+
+    // 2. Two consecutive Instant edits to button-variants.ts succeed without STALE_DIGEST and keep Layers intact.
+    await page.locator('#edit-scope').selectOption({ label: 'buttonVariants base · all users' });
+    await setInputChange('#prop-pt', '12');
+    await waitForFile(page, 'src/button-variants.ts', code => code.includes('pt-3'), 'first cva-base edit (pt-3)');
+    assert.equal(readCva('src/Button.tsx'), buttonTsxInitial, 'cva-base edit must leave Button.tsx unchanged');
+
+    await setInputChange('#prop-pb', '16');
+    await waitForFile(page, 'src/button-variants.ts', code => code.includes('pb-4') && code.includes('pt-3'), 'second consecutive cva-base edit (pb-4)');
+    const toastTextAfterEdits = await page.locator('#toast-container').textContent();
+    assert.doesNotMatch(toastTextAfterEdits || '', /STALE_DIGEST/);
+    const editorState = await page.evaluate(() => ({ currentFile, layersCount: Array.isArray(layerTree) ? layerTree.length : 0 }));
+    assert.doesNotMatch(editorState.currentFile || '', /button-variants\.ts$/);
+    assert.match(editorState.currentFile || '', /(?:Button\.tsx|App\.tsx)$/);
+    assert.ok(editorState.layersCount > 0, 'Layers panel tree stays populated across .ts cva edits');
+    console.log('PASS: two consecutive Instant edits to button-variants.ts keep currentFile and Layers intact');
+
+    // 3. Undo and Redo restore button-variants.ts without corrupting selection on Button.tsx.
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press('Control+z');
+    await waitForFile(page, 'src/button-variants.ts', code => code.includes('pt-3') && !code.includes('pb-4'), 'undo second cva-base edit');
+    const selectedAfterUndo = await page.evaluate(() => selectedElement && selectedElement.source);
+    assert.match(selectedAfterUndo || '', /Button\.tsx:\d+:\d+/);
+
+    await page.keyboard.press('Control+Shift+z');
+    await waitForFile(page, 'src/button-variants.ts', code => code.includes('pb-4') && code.includes('pt-3'), 'redo second cva-base edit');
+    const selectedAfterRedo = await page.evaluate(() => selectedElement && selectedElement.source);
+    assert.match(selectedAfterRedo || '', /Button\.tsx:\d+:\d+/);
+
+    await page.keyboard.press('Control+z');
+    await waitForFile(page, 'src/button-variants.ts', code => code.includes('pt-3') && !code.includes('pb-4'), 'undo back to first edit');
+    await page.keyboard.press('Control+z');
+    await waitForFile(page, 'src/button-variants.ts', code => code === variantInitial, 'undo back to initial button-variants.ts');
+    console.log('PASS: Undo and Redo restore button-variants.ts while preserving Button.tsx selection');
+
+    // 4. Runtime conditional override (active && 'px-8') refuses paddingLeft edit cleanly.
+    await clickFrameButton('Override Button');
+    await page.locator('#edit-scope').selectOption({ label: 'buttonVariants base · all users' });
+    await page.evaluate(() => { const tc = document.getElementById('toast-container'); if (tc) tc.textContent = ''; });
+    await setInputChange('#prop-pl', '16');
+    await page.waitForFunction(() => /px-8|Edit that case in source/i.test(document.getElementById('toast-container')?.textContent || ''), { timeout: 5000 });
+    await page.waitForFunction(() => typeof sourceTransport === 'object' && sourceTransport.pending() === 0, { timeout: 5000 });
+    assert.equal(readCva('src/button-variants.ts'), variantInitial, 'runtime override refusal leaves button-variants.ts untouched');
+    console.log('PASS: runtime conditional override refuses cva-base edit cleanly');
+
+    // 5. External node_modules cva appears as a disabled read-only scope with reason.
+    await clickFrameButton('Pkg Button');
+    const pkgOption = await page.evaluate(() => {
+      const opts = Array.from(document.querySelectorAll('#edit-scope option'));
+      return opts.map(o => ({ text: o.textContent, disabled: o.disabled, title: o.title }))
+        .find(o => (o.text || '').includes('pkgVariants'));
+    });
+    assert.ok(pkgOption, 'pkgVariants option missing');
+    assert.equal(pkgOption.disabled, true, 'node_modules cva scope must be disabled');
+    assert.match(pkgOption.text || '', /fake-ui-kit|read-only/);
+    assert.match(pkgOption.title || '', /fake-ui-kit/);
+    console.log('PASS: external package cva renders as disabled read-only scope with reason');
+
+    // 6. Staged batch touching <Button> own classes + button-variants.ts commits atomically and reverts on single Undo.
+    await clickFrameButton('Split Button');
+    await page.locator('#mode-btn-staged').click();
+    await page.locator('#edit-scope').selectOption('0');
+    await setInputChange('#prop-mt', '16');
+    await page.locator('#edit-scope').selectOption({ label: 'buttonVariants base · all users' });
+    await setInputChange('#prop-pb', '16');
+    const stagedCount = await page.evaluate(() => getStagedCount());
+    assert.equal(stagedCount, 2, 'element own class and cva-base edits must stage as 2 separate entries');
+    assert.equal(readCva('src/Button.tsx'), buttonTsxInitial);
+    assert.equal(readCva('src/button-variants.ts'), variantInitial);
+
+    await page.locator('#staging-apply-btn').click();
+    await waitForFile(page, 'src/Button.tsx', code => code.includes('mt-4'), 'staged atomic Button.tsx mt-4');
+    await waitForFile(page, 'src/button-variants.ts', code => code.includes('pb-4'), 'staged atomic button-variants.ts pb-4');
+    await page.waitForFunction(() => getStagedCount() === 0, { timeout: 5000 });
+
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press('Control+z');
+    await waitForFile(page, 'src/Button.tsx', code => code === buttonTsxInitial, 'single undo restores Button.tsx');
+    await waitForFile(page, 'src/button-variants.ts', code => code === variantInitial, 'single undo restores button-variants.ts');
+    console.log('PASS: Staged batch commits Button.tsx + button-variants.ts atomically and reverts in one Undo');
+
+    assert.deepEqual(pageErrors, [], 'no browser errors in cross-file cva hosted check');
+  } finally {
+    await cvaBrowser?.close();
+    await cvaVite?.close();
+    fs.rmSync(cvaProject, { recursive: true, force: true });
+  }
+}
+
+await runCrossFileCvaHostedCheck();
