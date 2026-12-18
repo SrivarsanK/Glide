@@ -390,7 +390,7 @@ function resolveExportInFile(
 
   let ast: ReturnType<typeof parseTSX>;
   try {
-    ast = parseTSX(code);
+    ast = parseTSX(code, { filePath: resolvedTarget });
   } catch {
     return null;
   }
@@ -572,7 +572,7 @@ export function resolveComponentDefinition(
   // 1. Try resolving local definitions in the current file
   if (code) {
     try {
-      const ast = parseTSX(code);
+      const ast = parseTSX(code, { filePath: resolvedFilepath });
       let localLoc: { line: number; column: number } | null = null;
 
       traverse(ast, {

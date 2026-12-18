@@ -4,7 +4,7 @@ import type { Duplex } from 'stream';
 import { Server as TlsServer } from 'node:tls';
 import * as fs from 'fs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { buildComponentTree, parseSourceRef, GlideConfig, DEFAULT_CONFIG, loadTailwindTheme, isIgnoredWatchPath, themeConfigFile, themePanel, sanitizeClipboardMarkup, projectStylesheets, animationTokens, extractAnimationClasses, readPlainCssAnimation, readV4Animation, formatErrorMessage, formatGlideLog, isGlideDebug, type InspectedAnimation } from '@srivarsank/core';
+import { buildComponentTree, parseSourceRef, GlideConfig, DEFAULT_CONFIG, loadTailwindTheme, isIgnoredWatchPath, themeConfigFile, themePanel, sanitizeClipboardMarkup, projectStylesheets, animationTokens, extractAnimationClasses, readPlainCssAnimation, readV4Animation, formatErrorMessage, formatGlideLog, isGlideDebug, sourceKind, type InspectedAnimation } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import { parseJSXElements, inspectJSXAnimation, listWorkspaceObjects, readV3Animation } from '@srivarsank/ast-writer';
@@ -328,7 +328,7 @@ export class GlideServer {
     try {
       const canonical = fs.existsSync(filePath) ? fs.realpathSync.native(filePath) : filePath;
       const full = this.projectPaths.resolve(canonical, false);
-      const relative = path.relative(this.projectPaths.root, full).split(path.sep).join('/');
+      const relative = this.projectPaths.relative(full);
       const prefix = `${relative}:`;
       for (const key of this.ownerReadonly.keys()) {
         if (key.startsWith(prefix)) this.ownerReadonly.delete(key);
@@ -351,7 +351,16 @@ export class GlideServer {
         if (ext === '.css' || /tailwind\.config\./i.test(filePath)) {
           this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
         }
-        if (['.tsx', '.jsx', '.js', '.ts'].includes(ext)) {
+        const kind = sourceKind(filePath);
+        if (kind === 'ts') {
+          this.broadcast({
+            type: 'file-digest',
+            file: filePath,
+            relativeFile: this.projectPaths.relative(filePath),
+            digest: contentDigest(diskContent),
+            generation: this.fileGenerations.get(normPath) || 0,
+          });
+        } else if (kind === 'jsx') {
           const code = diskContent;
           const elements = parseJSXElements(code, filePath);
           this.broadcast({
@@ -367,7 +376,7 @@ export class GlideServer {
             this.broadcast({
               type: 'tree',
               file: filePath,
-              relativeFile: path.relative(this.projectPaths.root, filePath).replace(/\\/g, '/'),
+              relativeFile: this.projectPaths.relative(filePath),
               tree,
               workspaceObjects: listWorkspaceObjects(code, filePath),
               digest: contentDigest(code),
@@ -734,7 +743,7 @@ export class GlideServer {
     const code = fs.readFileSync(file, 'utf8');
     const info = isTemplateFile(file)
       ? inspectTemplateAnimation(file, code, line, column)
-      : inspectJSXAnimation(code, line, column);
+      : inspectJSXAnimation(code, line, column, file);
     if (info.jsAnimation) {
       return {
         animation: null,
@@ -833,6 +842,8 @@ export class GlideServer {
       expectedDigest: item?.expectedDigest, line: item?.line, column: item?.column,
       hash: item?.hash, breakpoint: item?.breakpoint, pseudoState: item?.pseudoState,
       authoringRepresentation: item?.authoringRepresentation,
+      ...(item?.sideEffectDigests && typeof item.sideEffectDigests === 'object' && !Array.isArray(item.sideEffectDigests)
+        ? { sideEffectDigests: item.sideEffectDigests } : {}),
       change: { ...item?.change, breakpoint: item?.breakpoint ?? item?.change?.breakpoint,
         pseudoState: item?.pseudoState ?? item?.change?.pseudoState,
         authoringRepresentation: item?.authoringRepresentation ?? item?.change?.authoringRepresentation },

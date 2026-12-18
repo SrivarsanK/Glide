@@ -19,6 +19,7 @@ import {
   plainTextToJsx,
   resolveComponentDefinition,
   sanitizeClipboardMarkup,
+  sourceKind,
   SVG_INLINE_LIMIT_BYTES,
   themeConfigFile,
   themePanel,
@@ -26,9 +27,10 @@ import {
   type GlideConfig,
   type InspectedAnimation,
 } from '@srivarsank/core';
-import { activeVariants, forwardsClassName, inspectJSXProps, jsxElementRange, listWorkspaceObjects } from '@srivarsank/ast-writer';
+import { inspectJSXProps, jsxElementRange, listWorkspaceObjects } from '@srivarsank/ast-writer';
 import type { HistoryStore } from './history-manager.js';
 import { contentDigest, type MutationService } from './mutation-service.js';
+import { handleInspectScopes } from './edit-scopes.js';
 import type { ProjectPaths } from './project-paths.js';
 import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js';
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
@@ -186,7 +188,7 @@ async function handleThemeMessage(ws: WebSocket, message: any, ctx: GlideWsConte
     type: 'edit',
     transactionId: message.transactionId || randomUUID(),
     operationId: 'theme',
-    file: path.relative(root, absolute),
+    file: ctx.projectPaths.relative(absolute),
     line: 1,
     column: 1,
     expectedDigest: digest,
@@ -206,10 +208,10 @@ function handleGetTree(ws: WebSocket, message: any, ctx: GlideWsContext): void {
     ws.send(JSON.stringify({
       type: 'tree',
       file,
-      relativeFile: path.relative(ctx.projectPaths.root, file).replace(/\\/g, '/'),
+      relativeFile: ctx.projectPaths.relative(file),
       requestedFile,
       tree,
-      workspaceObjects: /\.[jt]sx?$/.test(file) ? listWorkspaceObjects(code, file) : [],
+      workspaceObjects: sourceKind(file) === 'jsx' ? listWorkspaceObjects(code, file) : [],
       digest: contentDigest(code),
       generation: ctx.fileGenerations.get(normPath) || 0,
     }));
@@ -218,7 +220,7 @@ function handleGetTree(ws: WebSocket, message: any, ctx: GlideWsContext): void {
       type: 'tree',
       file: requestedFile || null,
       tree: null,
-      error: `Invalid or unaccessible file: ${requestedFile}`,
+      error: `Invalid or inaccessible file: ${requestedFile}`,
     }));
   }
 }
@@ -226,15 +228,15 @@ function handleGetTree(ws: WebSocket, message: any, ctx: GlideWsContext): void {
 function handleElementSource(ws: WebSocket, message: any, ctx: GlideWsContext): void {
   try {
     const file = ctx.projectPaths.sourceFile(message.file);
-    const relFile = path.relative(ctx.projectPaths.root, file).split(path.sep).join('/');
+    const relFile = ctx.projectPaths.relative(file);
     const code = fs.readFileSync(file, 'utf8');
     const line = Number(message.line), column = Number(message.column);
     const lines = code.split(/\r?\n/);
     const totalLines = lines.length;
     let snippet = '';
     let span: { start: number; end: number; startLine: number; startColumn: number; endLine: number; endColumn: number };
-    if (/\.[jt]sx?$/.test(file)) {
-      const range = jsxElementRange(code, line, column);
+    if (sourceKind(file) === 'jsx') {
+      const range = jsxElementRange(code, line, column, file);
       if (!range) throw new Error('INVALID_TARGET: No JSX element starts at that position.');
       snippet = code.slice(range.start, range.end);
       span = {
@@ -425,7 +427,7 @@ function handleInspectAnimation(ws: WebSocket, message: any, ctx: GlideWsContext
       type: 'element-animation',
       requestId: message.requestId,
       success: true,
-      source: message.source || `${path.relative(ctx.projectPaths.root, file).split(path.sep).join('/')}:${line}:${column}`,
+      source: message.source || `${ctx.projectPaths.relative(file)}:${line}:${column}`,
       projectFormat,
       ...inspected,
     }));
@@ -498,7 +500,7 @@ async function handleApplyAnimation(ws: WebSocket, message: any, ctx: GlideWsCon
 function handleInspectProps(ws: WebSocket, message: any, ctx: GlideWsContext): void {
   try {
     const file = ctx.projectPaths.sourceFile(message.file);
-    if (!/\.[jt]sx?$/.test(file)) throw new Error('UNSUPPORTED_ADAPTER: Property editing currently requires JSX or TSX.');
+    if (sourceKind(file) !== 'jsx') throw new Error('UNSUPPORTED_ADAPTER: Property editing currently requires JSX or TSX.');
     const code = fs.readFileSync(file, 'utf8');
     if (!message.expectedDigest || contentDigest(code) !== message.expectedDigest) {
       throw new Error('STALE_DIGEST: Reload the source tree and select the authored layer again.');
@@ -511,44 +513,10 @@ function handleInspectProps(ws: WebSocket, message: any, ctx: GlideWsContext): v
       column: message.column,
       digest: contentDigest(code),
       success: true,
-      ...inspectJSXProps(code, message.line, message.column),
+      ...inspectJSXProps(code, message.line, message.column, file),
     }));
   } catch (error: any) {
     ws.send(JSON.stringify({ type: 'source-props', requestId: message.requestId, success: false, error: error.message }));
-  }
-}
-
-function handleInspectScopes(ws: WebSocket, message: any, ctx: GlideWsContext): void {
-  try {
-    const levels: any[] = Array.isArray(message.levels) ? message.levels.slice(0, 8) : [];
-    if (levels.length < 2 || levels.some(level => typeof level?.file !== 'string'
-      || !Number.isInteger(level.line) || !Number.isInteger(level.column))) {
-      throw new Error('INVALID_MESSAGE: Edit scopes need the element and at least one component usage.');
-    }
-    const codes = new Map<string, string>();
-    const read = (requested: string) => {
-      if (!codes.has(requested)) {
-        const file = ctx.projectPaths.sourceFile(requested);
-        if (!/\.[jt]sx?$/.test(file)) throw new Error('UNSUPPORTED_ADAPTER: Edit scopes currently require JSX or TSX.');
-        codes.set(requested, fs.readFileSync(file, 'utf8'));
-      }
-      return codes.get(requested)!;
-    };
-    // A usage edit reaches the element only if every level below it passes className on.
-    const forwards = levels.slice(0, -1).map(level => forwardsClassName(read(level.file), level.line, level.column));
-    const props = levels[1].props && typeof levels[1].props === 'object' ? levels[1].props : {};
-    const variants = activeVariants(read(levels[0].file), levels[0].line, levels[0].column, props);
-    levels.forEach(level => read(level.file));
-    ws.send(JSON.stringify({
-      type: 'edit-scopes',
-      requestId: message.requestId,
-      success: true,
-      forwards,
-      variants,
-      files: [...codes].map(([file, code]) => ({ file, digest: contentDigest(code) })),
-    }));
-  } catch (error: any) {
-    ws.send(JSON.stringify({ type: 'edit-scopes', requestId: message.requestId, success: false, error: error.message }));
   }
 }
 

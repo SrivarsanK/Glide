@@ -53,23 +53,19 @@ function findMatchingDiff(file: string, diffs: FileDiff[]): FileDiff | undefined
   return diffs.find(d => pathsMatch(d.file, file));
 }
 
-function findDiffForFile(file: string, diffs: FileDiff[]): FileDiff | undefined {
-  return findMatchingDiff(file, diffs) ?? (diffs.length === 1 ? diffs[0] : undefined);
-}
-
 function expandIdAliases(ids: string[], remaps: HistoryRemap[], diffs: FileDiff[]): string[] {
   const out = new Set<string>();
   for (const id of ids) {
     out.add(id);
     const parsed = parseSourceId(id);
     if (!parsed) continue;
-    const diff = findDiffForFile(parsed.file, diffs);
+    const diff = findMatchingDiff(parsed.file, diffs);
     const aliases = new Set<string>([parsed.file]);
     if (diff) aliases.add(normalizePath(diff.file));
     for (const remap of remaps) {
       const rp = parseSourceId(remap.oldSourceId);
       if (!rp) continue;
-      if ((diff && findDiffForFile(rp.file, diffs) === diff) || pathsMatch(rp.file, parsed.file)) {
+      if ((diff && findMatchingDiff(rp.file, diffs) === diff) || pathsMatch(rp.file, parsed.file)) {
         aliases.add(rp.file);
       }
     }
@@ -105,7 +101,7 @@ function invertEntry(entry: HistoryEntry): HistoryTransition {
   for (const remap of entry.selectionRemaps ?? []) {
     const parsed = parseSourceId(remap.oldSourceId);
     if (!parsed) continue;
-    const diff = findDiffForFile(parsed.file, entry.diffs);
+    const diff = findMatchingDiff(parsed.file, entry.diffs);
     selectionRemaps.push({
       oldSourceId: `${parsed.file}:${remap.newCoordinates.line}:${remap.newCoordinates.column}`,
       oldHash: remap.newHash,

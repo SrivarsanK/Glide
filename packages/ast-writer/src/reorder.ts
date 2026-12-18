@@ -23,7 +23,7 @@ export function parseJSXElements(
   let ast: any;
   try {
     // Parse with @babel/parser directly so tab columns stay 1:1 with babel-plugin and writer.ts.
-    ast = parseTSX(source);
+    ast = parseTSX(source, { filePath });
   } catch {
     // Not a valid JSX/TSX file — return empty (caller handles gracefully)
     return results;

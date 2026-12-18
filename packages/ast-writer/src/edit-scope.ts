@@ -8,13 +8,13 @@ import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import { parseTSX } from '@srivarsank/core';
 import { cvaDefinition, propertyName, readClassExpression, type BindingScope, type VariantOption } from './class-expression.js';
-import { restWithout } from './writer.js';
+import { restWithout } from './element-mutate.js';
 
 type TraverseFn = typeof traverseModule.default;
 const traverse = ((traverseModule as unknown as { default?: TraverseFn }).default ?? traverseModule) as unknown as TraverseFn;
 
-function elementAt(source: string, line: number, column: number): NodePath<t.JSXElement> {
-  const ast = parseTSX(source);
+function elementAt(source: string, line: number, column: number, filePath?: string): NodePath<t.JSXElement> {
+  const ast = parseTSX(source, { filePath });
   let found: NodePath<t.JSXElement> | null = null;
   traverse(ast, { JSXElement(path: NodePath<t.JSXElement>) {
     const start = path.node.loc?.start;
@@ -38,8 +38,8 @@ function fromProps(scope: BindingScope, name: string): boolean {
  * as `cn(base, className)`, `props.className` or a `{...props}` spread do. A class
  * added where the component is used only reaches the element when this holds.
  */
-export function forwardsClassName(source: string, line: number, column: number): boolean {
-  const element = elementAt(source, line, column);
+export function forwardsClassName(source: string, line: number, column: number, filePath?: string): boolean {
+  const element = elementAt(source, line, column, filePath);
   const attributes = element.get('openingElement').get('attributes');
   const index = attributes.findIndex(attr => attr.isJSXAttribute() && t.isJSXIdentifier(attr.node.name, { name: 'className' }));
   let uses = false;
@@ -73,8 +73,8 @@ export interface ActiveVariant extends VariantOption {
  * The cva variant options the element at line:column renders with, from the props
  * its component received and the definition's defaultVariants.
  */
-export function activeVariants(source: string, line: number, column: number, props: Record<string, unknown>): ActiveVariant[] {
-  const element = elementAt(source, line, column);
+export function activeVariants(source: string, line: number, column: number, props: Record<string, unknown>, filePath?: string): ActiveVariant[] {
+  const element = elementAt(source, line, column, filePath);
   const attribute = element.node.openingElement.attributes.find((attr): attr is t.JSXAttribute =>
     t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name, { name: 'className' }));
   if (!t.isJSXExpressionContainer(attribute?.value) || t.isJSXEmptyExpression(attribute.value.expression)) return [];

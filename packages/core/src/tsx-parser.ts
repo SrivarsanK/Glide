@@ -1,4 +1,5 @@
 import { parse as babelParse, parseExpression as babelParseExpression, type ParserPlugin } from '@babel/parser';
+import { sourceKind } from './project-paths.js';
 
 const TS_PARSER_PLUGINS: ParserPlugin[] = [
   'typescript',
@@ -28,13 +29,14 @@ const TS_PARSER_PLUGINS: ParserPlugin[] = [
 const TSX_PARSER_PLUGINS: ParserPlugin[] = ['jsx', ...TS_PARSER_PLUGINS];
 
 /** Parse TypeScript/TSX source with the single canonical Babel dialect used across Glide. */
-export function parseTSX(code: string, options: { tokens?: boolean; jsx?: boolean } = {}) {
+export function parseTSX(code: string, options: { tokens?: boolean; jsx?: boolean; filePath?: string } = {}) {
+  const jsx = options.jsx ?? (options.filePath ? sourceKind(options.filePath) !== 'ts' : true);
   return babelParse(code, {
     sourceType: 'module',
     allowImportExportEverywhere: true,
     allowReturnOutsideFunction: true,
     ...(options.tokens ? { tokens: true } : {}),
-    plugins: options.jsx === false ? TS_PARSER_PLUGINS : TSX_PARSER_PLUGINS,
+    plugins: jsx ? TSX_PARSER_PLUGINS : TS_PARSER_PLUGINS,
   });
 }
 

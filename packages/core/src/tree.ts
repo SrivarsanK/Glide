@@ -121,7 +121,7 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
 
   let ast: t.File;
   try {
-    ast = parseTSX(code);
+    ast = parseTSX(code, { filePath: filepath });
   } catch (e) {
     console.warn(`[Glide] AST parse warning for ${filepath || 'file'}:`, e instanceof Error ? e.message : String(e));
     return [];

@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { MutationService, contentDigest, type MutationOperation } from '../../packages/server/src/mutation-service.js';
+import { MutationService, contentDigest, matchesSideEffectDigestKey, type MutationOperation } from '../../packages/server/src/mutation-service.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
+import { listWorkspaceObjects, transformJSXBatch } from '../../packages/ast-writer/src/index.js';
+import { buildComponentTree, parseTSX, resolveComponentDefinition, sourceKind } from '../../packages/core/src/index.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -325,5 +327,92 @@ describe('Mutation transactions', () => {
     const pruned = store.getState();
     expect(pruned.stack.map(e => e.description)).toEqual(['Edit B1']);
     expect(pruned.currentIndex).toBe(0);
+  });
+
+  test('sourceKind classifies every supported extension and matches ProjectPaths writable boundary', () => {
+    for (const ext of ['.tsx', '.jsx', '.js', '.mjs', '.cjs']) expect(sourceKind(`file${ext}`)).toBe('jsx');
+    for (const ext of ['.ts', '.mts', '.cts']) expect(sourceKind(`file${ext}`)).toBe('ts');
+    for (const ext of ['.vue', '.svelte', '.astro', '.html']) expect(sourceKind(`file${ext}`)).toBe('template');
+    expect(sourceKind('styles.css')).toBe('css');
+    for (const ext of ['.png', '.json', '.md', '']) expect(sourceKind(ext ? `file${ext}` : '')).toBe('other');
+  });
+
+  test('matchesSideEffectDigestKey handles Windows case sensitivity and changedFiles includes relativePath', async () => {
+    expect(matchesSideEffectDigestKey('C:\\proj\\src\\app.css', 'src/app.css', 'Src\\App.css', true)).toBe(true);
+    expect(matchesSideEffectDigestKey('C:\\proj\\src\\app.css', 'src/app.css', 'c:/PROJ/src/app.css', true)).toBe(true);
+    expect(matchesSideEffectDigestKey('/proj/src/app.css', 'src/app.css', 'Src/App.css', false)).toBe(false);
+
+    const f = fixture();
+    const cssPath = path.join(f.root, 'src', 'app.css');
+    fs.mkdirSync(path.dirname(cssPath), { recursive: true });
+    const initialCss = '@import "tailwindcss";\nbody { color: black; }\n';
+    fs.writeFileSync(cssPath, initialCss);
+    fs.writeFileSync(path.join(f.root, 'src', 'main.tsx'), "import './app.css';\n");
+
+    const jsx = 'export const App = () => <a href="/next">Go</a>;\n';
+    fs.writeFileSync(path.join(f.root, 'A.tsx'), jsx);
+
+    const ok = await f.service.execute('se-relpath', [{
+      operationId: 'op-1',
+      filePath: 'A.tsx',
+      expectedDigest: contentDigest(jsx),
+      sideEffectDigests: { 'src/app.css': contentDigest(initialCss) },
+      line: 1,
+      column: jsx.indexOf('<a') + 1,
+      change: { type: 'attribute', property: 'href', value: '/go', pageTransition: 'dissolve' },
+    }]);
+    expect(ok.success, ok.error).toBe(true);
+    expect(ok.changedFiles.map(item => item.relativePath)).toEqual(expect.arrayContaining(['A.tsx', 'src/app.css']));
+  });
+
+  test('parseTSX and read/write paths use non-JSX TypeScript parsing for .ts/.mts/.cts generic syntax', async () => {
+    const genericTs = 'export const id = <T>(value: T): T => <T>value;\nexport function Helper() { return null; }\n';
+    expect(() => parseTSX(genericTs)).toThrow();
+    expect(() => transformJSXBatch(genericTs, [])).toThrow();
+
+    expect(() => parseTSX(genericTs, { filePath: 'src/variants.ts' })).not.toThrow();
+    expect(() => transformJSXBatch(genericTs, [], { filePath: 'src/variants.ts' })).not.toThrow();
+    expect(listWorkspaceObjects(genericTs, 'src/variants.mts')).toEqual([]);
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(buildComponentTree(genericTs, 'src/variants.ts')).toEqual([]);
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    const f = fixture();
+    fs.mkdirSync(path.join(f.root, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(f.root, 'src', 'helpers.ts'), genericTs);
+    fs.writeFileSync(path.join(f.root, 'src', 'Button.tsx'), 'import { Helper } from "./helpers";\nexport const Button = () => <Helper />;\n');
+    const resolved = resolveComponentDefinition({
+      filepath: path.join(f.root, 'src', 'Button.tsx'),
+      componentName: 'Helper',
+      projectRoot: f.root,
+    });
+    expect(resolved).toMatchObject({ file: path.resolve(f.root, 'src', 'helpers.ts'), line: 2 });
+
+    const mjsBefore = 'export const App = () => <button className="p-2">A</button>;\n';
+    fs.writeFileSync(path.join(f.root, 'src', 'Widget.mjs'), mjsBefore);
+    const mjsEdit = await f.service.execute('edit-mjs', [{
+      operationId: 'op-mjs',
+      filePath: 'src/Widget.mjs',
+      expectedDigest: contentDigest(mjsBefore),
+      line: 1,
+      column: mjsBefore.indexOf('<button') + 1,
+      change: { type: 'text', value: 'B' },
+    }]);
+    expect(mjsEdit.success, mjsEdit.error).toBe(true);
+    expect(fs.readFileSync(path.join(f.root, 'src', 'Widget.mjs'), 'utf8')).toContain('>B</button>');
+
+    const mtsAfter = 'export const id = <T>(value: T): T => <T>value;\nexport const flag = false;\n';
+    const mtsPath = path.join(f.root, 'src', 'variants.mts');
+    fs.writeFileSync(mtsPath, mtsAfter);
+    const store = new HistoryStore();
+    store.push({ description: 'Edit MTS', diffs: [{ file: 'src/variants.mts', before: genericTs, after: mtsAfter }] });
+    const restoreMts = await f.service.restoreHistory('undo-mts', store, 'undo');
+    expect(restoreMts.success, restoreMts.error).toBe(true);
+    expect(fs.readFileSync(mtsPath, 'utf8')).toBe(genericTs);
   });
 });

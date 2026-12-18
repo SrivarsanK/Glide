@@ -6,6 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { buildBridgeScript, glideSourceStamping } from '../../packages/vite-plugin/src/index.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
+import { createEditScope } from '../../packages/overlay/src/edit-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { DEFAULT_CONFIG } from '../../packages/core/src/index.js';
@@ -128,12 +129,212 @@ test('the page gets the external bridge script tag and the served endpoint deliv
   expect(html.split('<title>').length).toBe(2);
 });
 
-function editor(owners: any[]) {
+function createScopeHarness(owners: any[]) {
+  const sourceMapping = createSourceMapping();
+  const fileDigests = new Map<string, string>();
+  const aliases: Array<{ canonical: string; alias: string }> = [];
+  let currentFile = 'src/main.tsx';
+  let selectedElement: any = { source: 'src/Button.tsx:3:10', owners };
+  let representation = '';
+  let socketOpen = true;
+  const sent: any[] = [];
+  const toasts: string[] = [];
+  const elements: Record<string, any> = {
+    'source-mapping-error': { hidden: false },
+    'edit-scope-row': { style: { display: '' } },
+    'edit-scope': {
+      value: '',
+      options: [] as any[],
+      onchange: null as null | (() => void),
+      replaceChildren(...options: any[]) { this.options = options; },
+    },
+  };
+  const controller = createEditScope({
+    dom: {
+      row: elements['edit-scope-row'],
+      select: elements['edit-scope'],
+      mappingError: elements['source-mapping-error'],
+      createOption: () => ({ value: '', textContent: '', disabled: false }),
+    },
+    getSelected: () => selectedElement,
+    parseSource: source => sourceMapping.parse(source, currentFile),
+    send: msg => {
+      if (!socketOpen) return false;
+      sent.push(msg);
+      return true;
+    },
+    setDigest: (file, digest) => fileDigests.set(file.replace(/\\/g, '/'), digest),
+    registerAlias: (canonical, alias) => aliases.push({ canonical, alias }),
+    captureStyleFormat: () => createMutationScope(() => ({ authoringRepresentation: representation || undefined })).capture({ type: 'style' }).authoringRepresentation,
+    showToast: (_kind, message) => toasts.push(message),
+  });
+  return {
+    controller,
+    fileDigests,
+    aliases,
+    sent,
+    toasts,
+    elements,
+    setSelected: (next: any) => { selectedElement = next; },
+    setRepresentation: (next: string) => { representation = next; },
+    setSocketOpen: (next: boolean) => { socketOpen = next; },
+    setCurrentFile: (next: string) => { currentFile = next; },
+  };
+}
+
+const OWNERS = [
+  { name: 'Button', source: 'src/Button.tsx:6:10', props: { size: 'lg' } },
+  { name: 'IconButton', source: 'src/main.tsx:8:7', props: {} },
+];
+
+test('the editor asks for scopes and defaults to the outermost usage that reaches the element', () => {
+  const h = createScopeHarness(OWNERS);
+  h.controller.request();
+  expect(h.sent).toEqual([{ type: 'inspect-scopes', requestId: 1, levels: [
+    { file: 'src/Button.tsx', line: 3, column: 10 },
+    { file: 'src/Button.tsx', line: 6, column: 10, name: 'Button', props: { size: 'lg' } },
+    { file: 'src/main.tsx', line: 8, column: 7, name: 'IconButton', props: {} },
+  ] }]);
+  h.controller.accept({
+    type: 'edit-scopes', requestId: 1, success: true, forwards: [true, true],
+    variants: [{ group: 'size', option: 'lg', definition: 'buttonVariants', shared: true }],
+    files: [{ file: 'src/main.tsx', canonicalFile: '/repo/src/main.tsx', relativeFile: 'src/main.tsx', digest: 'd1' }],
+  });
+  const options = h.elements['edit-scope'].options.map((option: any) => option.textContent);
+  expect(options).toEqual([
+    'Every <Button> · Button.tsx:3',
+    'Every <IconButton> · Button.tsx:6',
+    'This <IconButton> · main.tsx:8',
+    'Every <Button size="lg"> · all buttonVariants users',
+  ]);
+  expect(h.elements['edit-scope'].value).toBe('2');
+  expect(h.fileDigests.get('src/main.tsx')).toBe('d1');
+  expect(h.aliases).toContainEqual({ canonical: '/repo/src/main.tsx', alias: 'src/main.tsx' });
+  // Class edits follow the scope; text edits and inline styles do not.
+  expect(h.controller.route('src/Button.tsx:3:10', { type: 'class', property: 'padding', value: 16 }))
+    .toEqual({ source: 'src/main.tsx:8:7', change: { type: 'class', property: 'padding', value: 16 } });
+  expect(h.controller.route('src/Button.tsx:3:10', { type: 'style', value: { color: 'red' } })!.change)
+    .toEqual({ type: 'style', value: { color: 'red' }, authoringRepresentation: 'tailwind' });
+  expect(h.controller.route('src/Button.tsx:3:10', { type: 'text', value: 'Go' })!.source).toBe('src/Button.tsx:3:10');
+  expect(h.controller.route('src/Button.tsx:3:10', { type: 'class', property: 'width', value: 4, authoringRepresentation: 'inline' })).toBeNull();
+  expect(h.toasts[0]).toContain('Inline styles cannot target this scope');
+  h.elements['edit-scope'].value = '3';
+  h.elements['edit-scope'].onchange();
+  expect(h.controller.route('src/Button.tsx:3:10', { type: 'class', property: 'padding', value: 16 }))
+    .toEqual({ source: 'src/Button.tsx:3:10', change: { type: 'class', property: 'padding', value: 16, variant: { group: 'size', option: 'lg' } } });
+});
+
+test('a usage the className does not reach is shown but cannot be chosen', () => {
+  const h = createScopeHarness(OWNERS);
+  h.controller.request();
+  h.controller.accept({ type: 'edit-scopes', requestId: 1, success: true, forwards: [true, false], variants: [], files: [] });
+  const options = h.elements['edit-scope'].options;
+  expect(options[2]).toMatchObject({ disabled: true, textContent: 'This <IconButton> · main.tsx:8 (not passed down)',
+    title: '<IconButton> does not pass className to the element inside it' });
+  expect(h.elements['edit-scope'].value).toBe('1');
+  // A stale reply for an earlier selection is ignored.
+  h.controller.accept({ type: 'edit-scopes', requestId: 0, success: true, forwards: [], variants: [], files: [] });
+  expect(h.elements['edit-scope'].value).toBe('1');
+});
+
+test('an inner element gets the picker only when a usage or a variant can reach it', () => {
+  const h = createScopeHarness([{ name: 'Field', source: 'src/main.tsx:8:7', props: {}, root: false }]);
+  h.controller.request();
+  h.controller.accept({ type: 'edit-scopes', requestId: 1, success: true, forwards: [false], variants: [], files: [] });
+  expect(h.controller.current()).toBeNull();
+  expect(h.elements['edit-scope-row'].style.display).toBe('none');
+  h.controller.accept({ type: 'edit-scopes', requestId: 1, success: true, forwards: [true], variants: [], files: [] });
+  expect(h.elements['edit-scope'].options.map((option: any) => option.textContent))
+    .toEqual(['Every <Field> · Button.tsx:3', 'This <Field> · main.tsx:8']);
+  expect(h.controller.route('src/Button.tsx:3:10', { type: 'class', property: 'padding', value: 16 })!.source).toBe('src/main.tsx:8:7');
+});
+
+test('a re-reported selection keeps its chosen scope; another selection never uses it', () => {
+  const h = createScopeHarness(OWNERS);
+  const accept = (id: number) => h.controller.accept({ type: 'edit-scopes', requestId: id, success: true, forwards: [true, true], variants: [], files: [] });
+  const target = (source: string) => h.controller.route(source, { type: 'class', property: 'padding', value: 16 })!.source;
+  h.controller.request();
+  accept(1);
+  h.elements['edit-scope'].value = '1';
+  h.elements['edit-scope'].onchange();
+  // Scroll and resize re-report the same element with the same owners.
+  h.setSelected({ source: 'src/Button.tsx:3:10', owners: OWNERS });
+  h.controller.request();
+  expect(h.sent.length).toBe(1);
+  expect(target('src/Button.tsx:3:10')).toBe('src/Button.tsx:6:10');
+  // Shift-deselecting leaves another element selected without a new report.
+  h.setSelected({ source: 'src/Card.tsx:2:3' });
+  expect(target('src/Card.tsx:2:3')).toBe('src/Card.tsx:2:3');
+  // A reply for a selection that has since been reset is ignored.
+  h.setSelected({ source: 'src/Button.tsx:3:10', owners: OWNERS.slice(0, 1) });
+  h.controller.request();
+  h.controller.reset();
+  expect(h.sent[1].requestId).toBe(2);
+  accept(2);
+  expect(h.controller.current()).toBeNull();
+  expect(h.elements['edit-scope-row'].style.display).toBe('none');
+});
+
+test('remap updates active editScope element, target source, and editScopeKey after coordinates shift', () => {
+  const h = createScopeHarness(OWNERS);
+  h.controller.request();
+  h.controller.accept({ type: 'edit-scopes', requestId: 1, success: true, forwards: [true, true], variants: [], files: [] });
+  const shift = (src: string) => src === 'src/Button.tsx:3:10' ? 'src/Button.tsx:5:12'
+    : src === 'src/main.tsx:8:7' ? 'src/main.tsx:10:9' : src;
+  h.setSelected({
+    source: shift('src/Button.tsx:3:10'),
+    owners: OWNERS.map(owner => ({ ...owner, source: shift(owner.source) })),
+  });
+  h.controller.remap(shift);
+  expect(h.controller.route('src/Button.tsx:5:12', { type: 'class', property: 'padding', value: 16 }))
+    .toEqual({ source: 'src/main.tsx:10:9', change: { type: 'class', property: 'padding', value: 16 } });
+  // Re-reporting at shifted coordinates keeps the existing scope without a redundant inspect-scopes request.
+  h.controller.request();
+  expect(h.sent).toHaveLength(1);
+});
+
+test('scoped edits still route to usage after save hash remap and unhashed re-render', () => {
+  const h = createScopeHarness(OWNERS);
+  const mapping = createSourceMapping();
+  h.controller.request();
+  h.controller.accept({ type: 'edit-scopes', requestId: 1, success: true, forwards: [true, true], variants: [], files: [] });
+  expect(h.elements['edit-scope'].options[2].textContent).toBe('This <IconButton> · main.tsx:8');
+  h.elements['edit-scope'].value = '2';
+  h.elements['edit-scope'].onchange();
+
+  const remaps = [{ oldSourceId: 'src/Button.tsx:3:10', oldHash: '', newHash: 'beef0001', newCoordinates: { line: 3, column: 10 } }];
+  const remap = (src: string) => mapping.remap(src, remaps, 'src/main.tsx');
+  const remappedSource = remap('src/Button.tsx:3:10');
+  expect(remappedSource).toBe('src/Button.tsx:3:10:beef0001');
+  h.setSelected({
+    source: remappedSource,
+    owners: OWNERS.map(owner => ({ ...owner, source: remap(owner.source) })),
+  });
+  h.controller.remap(remap);
+  expect(h.controller.route(remappedSource, { type: 'class', property: 'padding', value: 16 }))
+    .toEqual({ source: 'src/main.tsx:8:7', change: { type: 'class', property: 'padding', value: 16 } });
+
+  // Simulate re-render reporting the plain unhashed stamp with original owners.
+  h.setSelected({ source: 'src/Button.tsx:3:10', owners: OWNERS });
+  h.controller.request();
+  expect(h.sent).toHaveLength(1);
+  expect(h.controller.route('src/Button.tsx:3:10', { type: 'class', property: 'padding', value: 16 }))
+    .toEqual({ source: 'src/main.tsx:8:7', change: { type: 'class', property: 'padding', value: 16 } });
+
+  // Same-element scope ("Every <Button>") with a hashed editScope.source still matches unhashed source on inline edits.
+  h.elements['edit-scope'].value = '0';
+  h.elements['edit-scope'].onchange();
+  expect(h.controller.route('src/Button.tsx:3:10', { type: 'class', property: 'width', value: 4, authoringRepresentation: 'inline' }))
+    .toEqual({ source: 'src/Button.tsx:3:10', change: { type: 'class', property: 'width', value: 4, authoringRepresentation: 'inline' } });
+  expect(h.toasts).toHaveLength(0);
+});
+
+test('quick style changes carry the format, so Inline is refused for a usage scope', () => {
   const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
-  const context = vm.createContext({ createSourceMapping, createMutationScope, owners });
+  const context = vm.createContext({ createSourceMapping, createMutationScope, createEditScope, owners: OWNERS });
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
-    let currentFile = 'src/main.tsx', editScope = null, editScopeKey = '', editScopeRequest = 0;
+    let currentFile = 'src/main.tsx';
     let representation = '', stagingModeActive = false;
     const iframeWidth = { current: 800 };
     const mutationScope = createMutationScope(() => ({ authoringRepresentation: representation || undefined }));
@@ -144,100 +345,28 @@ function editor(owners: any[]) {
       replaceChildren(...options) { this.options = options; } } };
     const document = { getElementById: id => elements[id], createElement: () => ({}) };
     function showToast(kind, message) { toasts.push(message); }
-    ${functions(script, ['normalizePathSlash', 'sameSourceFile', 'parseSource', 'requestEditScopes', 'resetEditScope',
-      'acceptEditScopes', 'scopedEdit', 'sendStyleChange'])}
+    ${functions(script, ['normalizePathSlash', 'sameSourceFile', 'parseSource'])}
+    const editScopeController = createEditScope({
+      dom: {
+        row: elements['edit-scope-row'],
+        select: elements['edit-scope'],
+        mappingError: elements['source-mapping-error'],
+        createOption: () => ({ value: '', textContent: '', disabled: false }),
+      },
+      getSelected: () => selectedElement,
+      parseSource: source => parseSource(source),
+      send: msg => {
+        if (socket.readyState !== WebSocket.OPEN) return false;
+        socket.send(JSON.stringify(msg));
+        return true;
+      },
+      setDigest: (file, digest) => fileDigests.set(normalizePathSlash(file), digest),
+      registerAlias: () => {},
+      captureStyleFormat: () => mutationScope.capture({ type: 'style' }).authoringRepresentation,
+      showToast: (kind, message) => showToast(kind, message),
+    });
+    ${functions(script, ['requestEditScopes', 'resetEditScope', 'acceptEditScopes', 'scopedEdit', 'sendStyleChange'])}
   `, context);
-  return context;
-}
-
-const OWNERS = [
-  { name: 'Button', source: 'src/Button.tsx:6:10', props: { size: 'lg' } },
-  { name: 'IconButton', source: 'src/main.tsx:8:7', props: {} },
-];
-
-test('the editor asks for scopes and defaults to the outermost usage that reaches the element', () => {
-  const context = editor(OWNERS);
-  vm.runInContext('requestEditScopes()', context);
-  expect(vm.runInContext('sent', context)).toEqual([{ type: 'inspect-scopes', requestId: 1, levels: [
-    { file: 'src/Button.tsx', line: 3, column: 10 },
-    { file: 'src/Button.tsx', line: 6, column: 10, name: 'Button', props: { size: 'lg' } },
-    { file: 'src/main.tsx', line: 8, column: 7, name: 'IconButton', props: {} },
-  ] }]);
-  vm.runInContext(`acceptEditScopes({ type: 'edit-scopes', requestId: 1, success: true, forwards: [true, true],
-    variants: [{ group: 'size', option: 'lg', definition: 'buttonVariants', shared: true }],
-    files: [{ file: 'src/main.tsx', digest: 'd1' }] })`, context);
-  const options = vm.runInContext('elements["edit-scope"].options', context).map((option: any) => option.textContent);
-  expect(options).toEqual([
-    'Every <Button> · Button.tsx:3',
-    'Every <IconButton> · Button.tsx:6',
-    'This <IconButton> · main.tsx:8',
-    'Every <Button size="lg"> · all buttonVariants users',
-  ]);
-  expect(vm.runInContext('elements["edit-scope"].value', context)).toBe('2');
-  expect(vm.runInContext('fileDigests.get("src/main.tsx")', context)).toBe('d1');
-  // Class edits follow the scope; text edits and inline styles do not.
-  expect(vm.runInContext(`scopedEdit('src/Button.tsx:3:10', { type: 'class', property: 'padding', value: 16 })`, context))
-    .toEqual({ source: 'src/main.tsx:8:7', change: { type: 'class', property: 'padding', value: 16 } });
-  expect(vm.runInContext(`scopedEdit('src/Button.tsx:3:10', { type: 'style', value: { color: 'red' } })`, context).change)
-    .toEqual({ type: 'style', value: { color: 'red' }, authoringRepresentation: 'tailwind' });
-  expect(vm.runInContext(`scopedEdit('src/Button.tsx:3:10', { type: 'text', value: 'Go' })`, context).source).toBe('src/Button.tsx:3:10');
-  expect(vm.runInContext(`scopedEdit('src/Button.tsx:3:10', { type: 'class', property: 'width', value: 4, authoringRepresentation: 'inline' })`, context)).toBeNull();
-  expect(vm.runInContext('toasts[0]', context)).toContain('Inline styles cannot target this scope');
-  vm.runInContext('elements["edit-scope"].value = "3"; elements["edit-scope"].onchange()', context);
-  expect(vm.runInContext(`scopedEdit('src/Button.tsx:3:10', { type: 'class', property: 'padding', value: 16 })`, context))
-    .toEqual({ source: 'src/Button.tsx:3:10', change: { type: 'class', property: 'padding', value: 16, variant: { group: 'size', option: 'lg' } } });
-});
-
-test('a usage the className does not reach is shown but cannot be chosen', () => {
-  const context = editor(OWNERS);
-  vm.runInContext('requestEditScopes()', context);
-  vm.runInContext(`acceptEditScopes({ type: 'edit-scopes', requestId: 1, success: true, forwards: [true, false], variants: [], files: [] })`, context);
-  const options = vm.runInContext('elements["edit-scope"].options', context);
-  expect(options[2]).toMatchObject({ disabled: true, textContent: 'This <IconButton> · main.tsx:8 (not passed down)',
-    title: '<IconButton> does not pass className to the element inside it' });
-  expect(vm.runInContext('elements["edit-scope"].value', context)).toBe('1');
-  // A stale reply for an earlier selection is ignored.
-  vm.runInContext(`acceptEditScopes({ type: 'edit-scopes', requestId: 0, success: true, forwards: [], variants: [], files: [] })`, context);
-  expect(vm.runInContext('elements["edit-scope"].value', context)).toBe('1');
-});
-
-test('an inner element gets the picker only when a usage or a variant can reach it', () => {
-  const context = editor([{ name: 'Field', source: 'src/main.tsx:8:7', props: {}, root: false }]);
-  vm.runInContext('requestEditScopes()', context);
-  vm.runInContext(`acceptEditScopes({ type: 'edit-scopes', requestId: 1, success: true, forwards: [false], variants: [], files: [] })`, context);
-  expect(vm.runInContext('editScope', context)).toBeNull();
-  expect(vm.runInContext('elements["edit-scope-row"].style.display', context)).toBe('none');
-  vm.runInContext(`acceptEditScopes({ type: 'edit-scopes', requestId: 1, success: true, forwards: [true], variants: [], files: [] })`, context);
-  expect(vm.runInContext('elements["edit-scope"].options', context).map((option: any) => option.textContent))
-    .toEqual(['Every <Field> · Button.tsx:3', 'This <Field> · main.tsx:8']);
-  expect(vm.runInContext(`scopedEdit('src/Button.tsx:3:10', { type: 'class', property: 'padding', value: 16 })`, context).source).toBe('src/main.tsx:8:7');
-});
-
-test('a re-reported selection keeps its chosen scope; another selection never uses it', () => {
-  const context = editor(OWNERS);
-  const accept = (id: number) => vm.runInContext(`acceptEditScopes({ type: 'edit-scopes', requestId: ${id}, success: true,
-    forwards: [true, true], variants: [], files: [] })`, context);
-  const target = (source: string) => vm.runInContext(`scopedEdit('${source}', { type: 'class', property: 'padding', value: 16 })`, context).source;
-  vm.runInContext('requestEditScopes()', context);
-  accept(1);
-  vm.runInContext('elements["edit-scope"].value = "1"; elements["edit-scope"].onchange()', context);
-  // Scroll and resize re-report the same element with the same owners.
-  vm.runInContext('selectedElement = { source: "src/Button.tsx:3:10", owners }; requestEditScopes()', context);
-  expect(vm.runInContext('sent.length', context)).toBe(1);
-  expect(target('src/Button.tsx:3:10')).toBe('src/Button.tsx:6:10');
-  // Shift-deselecting leaves another element selected without a new report.
-  vm.runInContext('selectedElement = { source: "src/Card.tsx:2:3" }', context);
-  expect(target('src/Card.tsx:2:3')).toBe('src/Card.tsx:2:3');
-  // A reply for a selection that has since been reset is ignored.
-  vm.runInContext('selectedElement = { source: "src/Button.tsx:3:10", owners: owners.slice(0, 1) }; requestEditScopes(); resetEditScope()', context);
-  expect(vm.runInContext('sent[1].requestId', context)).toBe(2);
-  accept(2);
-  expect(vm.runInContext('editScope', context)).toBeNull();
-  expect(vm.runInContext('elements["edit-scope-row"].style.display', context)).toBe('none');
-});
-
-test('quick style changes carry the format, so Inline is refused for a usage scope', () => {
-  const context = editor(OWNERS);
   vm.runInContext('requestEditScopes()', context);
   vm.runInContext(`acceptEditScopes({ type: 'edit-scopes', requestId: 1, success: true, forwards: [true, true], variants: [], files: [] })`, context);
   vm.runInContext('representation = "inline"; sendStyleChange("src/Button.tsx:3:10", "padding", "16px")', context);
@@ -249,14 +378,15 @@ test('quick style changes carry the format, so Inline is refused for a usage sco
 });
 
 test('with Inline styles the picker defaults to every instance, and it replaces the shared-source warning', () => {
-  const context = editor(OWNERS);
-  vm.runInContext('representation = "inline"; requestEditScopes()', context);
-  vm.runInContext(`acceptEditScopes({ type: 'edit-scopes', requestId: 1, success: true, forwards: [true, true], variants: [], files: [] })`, context);
-  expect(vm.runInContext('elements["edit-scope"].value', context)).toBe('0');
-  expect(vm.runInContext(`scopedEdit('src/Button.tsx:3:10', { type: 'class', property: 'padding', value: 16, authoringRepresentation: 'inline' })`, context))
+  const h = createScopeHarness(OWNERS);
+  h.setRepresentation('inline');
+  h.controller.request();
+  h.controller.accept({ type: 'edit-scopes', requestId: 1, success: true, forwards: [true, true], variants: [], files: [] });
+  expect(h.elements['edit-scope'].value).toBe('0');
+  expect(h.controller.route('src/Button.tsx:3:10', { type: 'class', property: 'padding', value: 16, authoringRepresentation: 'inline' }))
     .toEqual({ source: 'src/Button.tsx:3:10', change: { type: 'class', property: 'padding', value: 16, authoringRepresentation: 'inline' } });
-  expect(vm.runInContext('toasts.length', context)).toBe(0);
-  expect(vm.runInContext('elements["source-mapping-error"].hidden', context)).toBe(true);
+  expect(h.toasts.length).toBe(0);
+  expect(h.elements['source-mapping-error'].hidden).toBe(true);
 });
 
 test('JSX is stamped with the configured source attribute, which the served bridge reads', async () => {
@@ -306,11 +436,160 @@ export function Hero() {
     level('Button.tsx', '<button'), level('App.tsx', '<Button', { name: 'Button', props: { size: 'lg' } })] }, 'edit-scopes');
   expect(reply).toMatchObject({ requestId: 7, success: true, forwards: [true],
     variants: [{ group: 'size', option: 'lg', definition: 'buttonVariants', shared: false }] });
-  expect(reply.files.map((file: any) => file.file)).toEqual(['Button.tsx', 'App.tsx']);
+  expect(reply.files).toEqual([
+    expect.objectContaining({ file: 'Button.tsx', relativeFile: 'Button.tsx', canonicalFile: expect.stringContaining('Button.tsx') }),
+    expect.objectContaining({ file: 'App.tsx', relativeFile: 'App.tsx', canonicalFile: expect.stringContaining('App.tsx') }),
+  ]);
+  const dedup = await request(client, { type: 'inspect-scopes', requestId: 10, levels: [
+    level('Button.tsx', '<button'), { ...level('./Button.tsx', '<Button', { name: 'Button', props: { size: 'lg' } }), file: './Button.tsx' }] }, 'edit-scopes');
+  expect(dedup.files).toHaveLength(1);
   const hero = await request(client, { type: 'inspect-scopes', requestId: 8, levels: [
     level('Button.tsx', '<section'), level('App.tsx', '<Hero', { name: 'Hero', props: {} })] }, 'edit-scopes');
   expect(hero).toMatchObject({ success: true, forwards: [false], variants: [] });
   const outside = await request(client, { type: 'inspect-scopes', requestId: 9, levels: [
     { file: '../outside.tsx', line: 1, column: 1 }, level('App.tsx', '<Hero', { name: 'Hero' })] }, 'edit-scopes');
   expect(outside.success).toBe(false);
+});
+
+test('WebSocket mutations forward sideEffectDigests, .mts get-tree succeeds, and .ts drift emits file-digest', async () => {
+  const f = await startTestProject('export const App = () => <a href="/next">Go</a>;\n');
+  fs.mkdirSync(path.join(f.root, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(f.root, 'src', 'app.css'), '@import "tailwindcss";\nbody { color: black; }\n');
+  fs.writeFileSync(path.join(f.root, 'src', 'main.tsx'), "import './app.css';\n");
+  fs.writeFileSync(path.join(f.root, 'src', 'variants.ts'), 'export const identity = <T>(x: T): T => <T>x;\n');
+  fs.writeFileSync(path.join(f.root, 'src', 'helpers.mts'), 'export const identity = <T>(x: T): T => <T>x;\n');
+
+  const client = await f.connect();
+  const mtsTree = await request(client, { type: 'get-tree', file: 'src/helpers.mts' }, 'tree');
+  expect(mtsTree.tree).toEqual([]);
+  expect(mtsTree.workspaceObjects).toEqual([]);
+
+  const edit = f.edit({ type: 'attribute', property: 'href', value: '/next', pageTransition: 'dissolve' }, '<a');
+  const stale = await request(client, { ...edit, sideEffectDigests: { 'src/app.css': 'wrong-digest' } });
+  expect(stale.success).toBe(false);
+  expect(stale.error).toContain('STALE_DIGEST');
+
+  const driftMsg = new Promise<any>(resolve => {
+    const onMsg = (raw: Buffer) => {
+      const msg = JSON.parse(raw.toString('utf8'));
+      if (msg.type === 'file-digest' && String(msg.relativeFile) === 'src/variants.ts') {
+        client.off('message', onMsg);
+        resolve(msg);
+      }
+    };
+    client.on('message', onMsg);
+  });
+  const tsPath = fs.realpathSync.native(path.join(f.root, 'src', 'variants.ts'));
+  (f.server as any).announceDrift(tsPath);
+  const drift = await driftMsg;
+  expect(drift.digest).toMatch(/^[a-f0-9]{64}$/);
+  expect(drift.tree).toBeUndefined();
+});
+
+test('applyTransactionMappings updates editScopeController and overlay guards preserve currentFile/Layers on auxiliary drift while reconnecting cleanly', () => {
+  const html = getEditorHTML();
+  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)![1];
+
+  // 1. Live applyTransactionMappings must remap editScopeController so scopedEdit keeps working after save.
+  const remapCtx = vm.createContext({ createSourceMapping, createMutationScope, createEditScope, owners: OWNERS });
+  vm.runInContext(`
+    const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), selectionSnapshots = new Map();
+    const stagedEdits = new Map(), _styleTimers = new Map(), _pendingEdits = [];
+    let currentFile = 'src/main.tsx', selectedElement = { source: 'src/Button.tsx:3:10', owners };
+    let selectedSources = ['src/Button.tsx:3:10'], selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
+    function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} function updateStagingBarUI() {}
+    const elements = { 'source-mapping-error': { hidden: false }, 'edit-scope-row': { style: {} }, 'edit-scope': { value: '', options: [],
+      replaceChildren(...options) { this.options = options; } } };
+    const document = { getElementById: id => elements[id], createElement: () => ({ value: '', textContent: '', disabled: false }) };
+    const socket = { readyState: 1, send() {} };
+    ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource'])}
+    const editScopeController = createEditScope({
+      dom: { row: elements['edit-scope-row'], select: elements['edit-scope'], mappingError: elements['source-mapping-error'], createOption: () => document.createElement() },
+      getSelected: () => selectedElement,
+      parseSource: source => parseSource(source),
+      send: () => true,
+      setDigest: (file, digest) => setFileDigest(file, digest),
+      registerAlias: (canonical, alias) => registerSourceAlias(canonical, alias),
+      captureStyleFormat: () => undefined,
+      showToast: () => {},
+    });
+    ${functions(script, ['requestEditScopes', 'acceptEditScopes', 'scopedEdit', 'applyTransactionMappings'])}
+    requestEditScopes();
+    acceptEditScopes({ type: 'edit-scopes', requestId: 1, success: true, forwards: [true, true], variants: [], files: [] });
+    applyTransactionMappings({
+      success: true,
+      changedFiles: [{ path: 'C:/repo/src/main.tsx', relativePath: 'src/main.tsx', newDigest: 'd-main-2' }],
+      selectionRemaps: [
+        { oldSourceId: 'src/Button.tsx:3:10', oldHash: '', newHash: 'aaaa1111', newDigest: 'd-btn-2', newCoordinates: { line: 5, column: 12 } },
+        { oldSourceId: 'src/main.tsx:8:7', oldHash: '', newHash: 'bbbb2222', newDigest: 'd-main-2', newCoordinates: { line: 10, column: 9 } },
+      ],
+    });
+  `, remapCtx);
+  expect(vm.runInContext(`scopedEdit(selectedElement.source, { type: 'class', property: 'padding', value: 16 })`, remapCtx))
+    .toEqual({ source: 'src/main.tsx:10:9:bbbb2222', change: { type: 'class', property: 'padding', value: 16 } });
+  expect(vm.runInContext('selectedElement.owners[1].source', remapCtx)).toBe('src/main.tsx:10:9:bbbb2222');
+  expect(vm.runInContext('getFileDigest("src/main.tsx")', remapCtx)).toBe('d-main-2');
+
+  // 2. Overlay guards: unsolicited non-current tree keeps currentFile/stagedEdits intact while syncing digests;
+  // requested current-file tree re-stamps staged edits; file-digest syncs metadata only.
+  const guardCtx = vm.createContext({ createSourceMapping });
+  vm.runInContext(`
+    const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
+    const stagedEdits = new Map([
+      ['src/Other.tsx:1:1', new Map([['k', { parsed: { file: 'src/Other.tsx', expectedDigest: 'd-other-orig' } }]])],
+      ['src/About.tsx:1:1', new Map([['k', { parsed: { file: 'src/About.tsx', expectedDigest: 'd-about-orig' } }]])],
+    ]);
+    let currentFile = 'C:/repo/src/About.tsx', selectedElement = null, lastRequestedTreeFile = 'src/About.tsx';
+    const sourceProps = { request() {} };
+    const warnings = [];
+    const console = { warn(...args) { warnings.push(args); } };
+    ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest',
+      'syncFileMetadata', 'shouldApplyTree', 'acceptTreeMessage'])}
+    function dispatchTree(msg) {
+      const ok = acceptTreeMessage(msg);
+      if (ok) currentFile = msg.file;
+      return ok;
+    }
+  `, guardCtx);
+  expect(vm.runInContext(
+    `dispatchTree({ type: 'tree', file: 'C:/repo/src/Other.tsx', relativeFile: 'src/Other.tsx', digest: 'd-other-2', tree: [] })`,
+    guardCtx,
+  )).toBe(false);
+  expect(vm.runInContext('currentFile', guardCtx)).toBe('C:/repo/src/About.tsx');
+  expect(vm.runInContext('stagedEdits.get("src/Other.tsx:1:1").get("k").parsed.expectedDigest', guardCtx)).toBe('d-other-orig');
+  expect(vm.runInContext('getFileDigest("src/Other.tsx")', guardCtx)).toBe('d-other-2');
+  expect(vm.runInContext('sameSourceFile("src/Other.tsx", "C:/repo/src/Other.tsx")', guardCtx)).toBe(true);
+
+  expect(vm.runInContext(
+    `dispatchTree({ type: 'tree', file: 'C:/repo/src/About.tsx', requestedFile: 'src/About.tsx', relativeFile: 'src/About.tsx', digest: 'd-about-2', tree: [] })`,
+    guardCtx,
+  )).toBe(true);
+  expect(vm.runInContext('getFileDigest("src/About.tsx")', guardCtx)).toBe('d-about-2');
+  expect(vm.runInContext('stagedEdits.get("src/About.tsx:1:1").get("k").parsed.expectedDigest', guardCtx)).toBe('d-about-2');
+
+  expect(vm.runInContext(
+    `acceptTreeMessage({ type: 'tree', file: 'C:/repo/src/About.tsx', requestedFile: 'src/About.tsx', tree: null, error: 'missing' })`,
+    guardCtx,
+  )).toBe(false);
+  expect(vm.runInContext('warnings.length', guardCtx)).toBe(1);
+  expect(vm.runInContext(
+    `currentFile = null; dispatchTree({ type: 'tree', file: 'C:/repo/src/App.tsx', digest: 'd-app-1', tree: [] })`,
+    guardCtx,
+  )).toBe(true);
+  expect(vm.runInContext('currentFile', guardCtx)).toBe('C:/repo/src/App.tsx');
+
+  vm.runInContext(
+    `syncFileMetadata({ type: 'file-digest', file: 'C:/repo/src/variants.ts', relativeFile: 'src/variants.ts', digest: 'd-var-1' })`,
+    guardCtx,
+  );
+  expect(vm.runInContext('getFileDigest("src/variants.ts")', guardCtx)).toBe('d-var-1');
+  expect(vm.runInContext('getFileDigest("C:/repo/src/variants.ts")', guardCtx)).toBe('d-var-1');
+  expect(vm.runInContext('sameSourceFile("src/variants.ts", "C:/repo/src/variants.ts")', guardCtx)).toBe(true);
+
+  // 3. Handler wiring, authenticated reconnect currentFile, and removal of digestOnly / handleFileDigestMessage.
+  expect(script).toMatch(/if \(message\.type === 'file-digest'\) \{\s*syncFileMetadata\(message\);\s*return;\s*\}/);
+  expect(script).toContain('if (!acceptTreeMessage(message)) return;');
+  expect(script).toContain("{ type: 'get-tree', ...(currentFile ? { file: currentFile } : {}) }");
+  expect(script).not.toContain('digestOnly');
+  expect(script).not.toContain('handleFileDigestMessage');
 });

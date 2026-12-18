@@ -4,6 +4,7 @@ import { createComments } from './comments.js';
 import { createMutationTransport } from './mutation-transport.js';
 import { createSourceProps } from './source-props.js';
 import { createMutationScope } from './mutation-scope.js';
+import { createEditScope } from './edit-scope.js';
 import { parsePixels, formatComputedLineHeight, formatCssLength } from './css-length.js';
 import { createInteractions } from './interactions.js';
 import { createSelectionFeedback } from './selection-feedback.js';
@@ -74,9 +75,25 @@ ${getEditorBodyMarkup(config)}
           let currentFile = null;
           let selectedElement = null;
           // Where class edits for the selection are written: its definition, a usage, or a cva variant.
-          let editScope = null;
-          let editScopeKey = '';
-          let editScopeRequest = 0;
+          const editScopeController = (${createEditScope.toString()})({
+            dom: {
+              row: document.getElementById('edit-scope-row'),
+              select: document.getElementById('edit-scope'),
+              mappingError: document.getElementById('source-mapping-error'),
+              createOption: () => document.createElement('option'),
+            },
+            getSelected: () => selectedElement,
+            parseSource: source => parseSource(source),
+            send: msg => {
+              if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+              socket.send(JSON.stringify(msg));
+              return true;
+            },
+            setDigest: (file, digest) => setFileDigest(file, digest),
+            registerAlias: (canonical, alias) => registerSourceAlias(canonical, alias),
+            captureStyleFormat: () => mutationScope.capture({ type: 'style' }).authoringRepresentation,
+            showToast: (kind, message) => showToast(kind, message),
+          });
           const sourceProps = (${createSourceProps.toString()})({
             container: document.getElementById('source-props'),
             selected: () => selectedElement?.source || null,
@@ -928,7 +945,7 @@ ${getEditorBodyMarkup(config)}
                   if (message.theme) renderThemePanel(message.theme);
                   if (breakpointsOn) renderBreakpointMirrors();
                   sourceTransport.connected();
-                  socket.send(JSON.stringify({ type: 'get-tree' }));
+                  socket.send(JSON.stringify({ type: 'get-tree', ...(currentFile ? { file: currentFile } : {}) }));
                   socket.send(JSON.stringify({ type: 'list-routes' }));
                   return;
                 }
@@ -969,44 +986,16 @@ ${getEditorBodyMarkup(config)}
                   } : null }));
                   return;
                 }
-                const firstDigest = message.type === 'tree' && message.digest && message.requestedFile && !getFileDigest(message.requestedFile);
-                const digestChanged = message.type === 'tree' && message.digest && (
-                  (message.file && getFileDigest(message.file) !== message.digest)
-                  || (message.requestedFile && getFileDigest(message.requestedFile) !== message.digest)
-                );
-                if (message.file && message.digest) setFileDigest(message.file, message.digest);
-                if (message.type === 'tree' && message.file) {
-                  sourceFileAliases.set(normalizePathSlash(message.file), normalizePathSlash(message.file));
-                  if (message.requestedFile) sourceFileAliases.set(normalizePathSlash(message.requestedFile), normalizePathSlash(message.file));
-                  if (message.relativeFile) sourceFileAliases.set(normalizePathSlash(message.relativeFile), normalizePathSlash(message.file));
+                if (message.type === 'file-digest') {
+                  syncFileMetadata(message);
+                  return;
                 }
-                if (message.requestedFile && message.digest) setFileDigest(message.requestedFile, message.digest);
-                if (message.type === 'tree' && message.digest && (message.file || message.requestedFile) && stagedEdits.size) {
-                  const treeFile = message.file || message.requestedFile;
-                  stagedEdits.forEach(propMap => {
-                    propMap.forEach(item => {
-                      if (item.parsed && sameSourceFile(item.parsed.file, treeFile)) {
-                        item.parsed = { ...item.parsed, expectedDigest: message.digest };
-                      }
-                    });
-                  });
-                }
-                // The first selection in a file asks for its props before the file's digest arrives; ask again.
-                if (firstDigest && selectedElement) {
-                  sourceProps.request();
-                }
-                if ((firstDigest || digestChanged) && selectedElement && typeof refreshCodePanel === 'function') {
-                  refreshCodePanel();
-                }
-                if ((firstDigest || digestChanged) && selectedElement && typeof refreshAnimationPanel === 'function') {
-                  refreshAnimationPanel();
+                if (message.type !== 'tree') {
+                  if (message.file && message.digest) setFileDigest(message.file, message.digest);
+                  if (message.requestedFile && message.digest) setFileDigest(message.requestedFile, message.digest);
                 }
                 if (message.type === 'tree') {
-                  lastRequestedTreeFile = null;
-                  if (!message.tree) {
-                    console.warn('[Glide] Tree not available for file:', message.file, message.error);
-                    return;
-                  }
+                  if (!acceptTreeMessage(message)) return;
                   currentFile = message.file;
                   currentGeneration = message.generation || 0;
                   workspaceCanvas.update(message.file, message.workspaceObjects || []);
@@ -1161,11 +1150,6 @@ ${getEditorBodyMarkup(config)}
                     if (currentFile && socket && socket.readyState === WebSocket.OPEN) {
                       socket.send(JSON.stringify({ type: 'get-tree', file: currentFile }));
                     }
-                    (message.changedFiles || []).forEach(file => {
-                      if (!isSourceMatch(file.path, currentFile) && !/\\.(css|scss|sass|less)$/i.test(file.path) && !/tailwind\\.config\\./i.test(file.path)) {
-                        socket.send(JSON.stringify({ type: 'get-tree', file: file.path }));
-                      }
-                    });
                     if (message.action === 'undo' || message.action === 'redo') {
                       showToast('success', message.message || 'Action completed');
                     } else {
@@ -1583,93 +1567,17 @@ ${getEditorBodyMarkup(config)}
           // ═══════════════════════════════════════════════════════════════
           // The bridge reports the components that hold the selection, each with where it is used.
           // The server says which usages pass className down to the element and which cva options apply.
-          function requestEditScopes() {
-            const owners = (selectedElement && selectedElement.owners) || [];
-            const levels = [];
-            for (const source of [selectedElement && selectedElement.source, ...owners.map(owner => owner.source)]) {
-              const parsed = source && parseSource(source);
-              if (!parsed || parsed.cstSelector) break;
-              const owner = owners[levels.length - 1];
-              levels.push({ file: parsed.file, line: parsed.line, column: parsed.column, ...(owner ? { name: owner.name, props: owner.props } : {}) });
-            }
-            const key = levels.length < 2 ? '' : JSON.stringify(levels);
-            // The bridge re-reports the selection on scroll and resize; keep the chosen scope while it is the same.
-            if (key && key === editScopeKey) return;
-            resetEditScope();
-            if (!key || !socket || socket.readyState !== WebSocket.OPEN) return;
-            editScopeKey = key;
-            socket.send(JSON.stringify({ type: 'inspect-scopes', requestId: editScopeRequest, levels }));
-          }
+          function requestEditScopes() { editScopeController.request(); }
 
           /** Forget the scope and ignore any reply still on its way. */
-          function resetEditScope() {
-            editScope = null;
-            editScopeKey = '';
-            editScopeRequest++;
-            document.getElementById('edit-scope-row').style.display = 'none';
-          }
+          function resetEditScope() { editScopeController.reset(); }
 
-          function acceptEditScopes(message) {
-            if (message.type !== 'edit-scopes' || message.requestId !== editScopeRequest || !selectedElement || !message.success) return;
-            (message.files || []).forEach(item => {
-              if (typeof setFileDigest === 'function') setFileDigest(item.file, item.digest);
-              else fileDigests.set(normalizePathSlash(item.file), item.digest);
-            });
-            const owners = selectedElement.owners;
-            // Inside a component, an element that does not take the component's className has no usage to choose.
-            if (!owners[0].root && !message.forwards[0] && !(message.variants || []).length) return;
-            const where = source => { const parsed = parseSource(source); return parsed ? normalizePathSlash(parsed.file).split('/').pop() + ':' + parsed.line : ''; };
-            const element = selectedElement.source;
-            const scopes = [{ element, source: element, label: 'Every <' + owners[0].name + '> · ' + where(element) }];
-            const used = message.forwards.length;
-            for (let level = 1; level <= used; level++) {
-              const owner = owners[level - 1];
-              const blocked = message.forwards.slice(0, level).findIndex(forwards => !forwards);
-              scopes.push({ element, source: owner.source,
-                label: (level < used ? 'Every <' + owners[level].name + '>' : 'This <' + owner.name + '>') + ' · ' + where(owner.source),
-                reason: blocked < 0 ? '' : '<' + owners[blocked].name + '> does not pass className to the element inside it' });
-            }
-            for (const variant of message.variants || []) {
-              scopes.push({ element, source: element, variant: { group: variant.group, option: variant.option },
-                label: 'Every <' + owners[0].name + ' ' + variant.group + '="' + variant.option + '">'
-                  + (variant.shared ? ' · all ' + variant.definition + ' users' : '') });
-            }
-            const select = document.getElementById('edit-scope');
-            select.replaceChildren(...scopes.map((scope, index) => {
-              const option = document.createElement('option');
-              option.value = String(index);
-              option.textContent = scope.reason ? scope.label + ' (not passed down)' : scope.label;
-              option.disabled = !!scope.reason;
-              if (scope.reason) option.title = scope.reason;
-              return option;
-            }));
-            // Like a Figma instance, default to the outermost usage that reaches the element. Inline styles
-            // cannot reach a usage, so with that format (the default without Tailwind) stay on every instance.
-            let chosen = 0;
-            if (mutationScope.capture({ type: 'style' }).authoringRepresentation !== 'inline') {
-              scopes.forEach((scope, index) => { if (index && !scope.variant && !scope.reason) chosen = index; });
-            }
-            select.value = String(chosen);
-            select.onchange = () => { editScope = scopes[Number(select.value)]; };
-            editScope = scopes[chosen];
-            document.getElementById('edit-scope-row').style.display = 'block';
-            // The picker states where edits go; a shared-source warning beside it would only repeat that.
-            document.getElementById('source-mapping-error').hidden = true;
-          }
+          function acceptEditScopes(message) { editScopeController.accept(message); }
 
           /** Class edits for the selection go to its chosen scope; other edits stay on the element. */
           function scopedEdit(source, change) {
-            // A scope belongs to the element it was computed for, even if the selection changed without a new report.
-            if (!editScope || !selectedElement || source !== selectedElement.source || editScope.element !== source
-              || (editScope.source === source && !editScope.variant)) return { source, change };
-            if (!['class', 'multi-class', 'style'].includes(change.type)) return { source, change };
-            // Inline styles land on the definition's element, so they cannot follow a usage or variant scope.
-            if (change.authoringRepresentation === 'inline') {
-              showToast('info', 'Inline styles cannot target this scope. Choose Tailwind, or edit every <' + selectedElement.owners[0].name + '>.');
-              return null;
-            }
-            const routed = change.type === 'style' ? { ...change, authoringRepresentation: 'tailwind' } : change;
-            return { source: editScope.source, change: editScope.variant ? { ...routed, variant: editScope.variant } : routed };
+            if (typeof editScopeController === 'undefined' || !editScopeController) return { source, change };
+            return editScopeController.route(source, change);
           }
 
           function sendEdit(change, fromPage) {
@@ -1741,12 +1649,73 @@ ${getEditorBodyMarkup(config)}
           }
 
           const sourceFileAliases = new Map();
+          function registerSourceAlias(canonical, alias) {
+            const normCanon = normalizePathSlash(canonical);
+            const normAlias = normalizePathSlash(alias);
+            if (!normCanon || !normAlias) return;
+            sourceFileAliases.set(normAlias, normCanon);
+            const lowerAlias = /^[a-z]:/i.test(normAlias) ? normAlias.charAt(0).toLowerCase() + normAlias.slice(1) : normAlias;
+            if (lowerAlias !== normAlias) sourceFileAliases.set(lowerAlias, normCanon);
+          }
           function sameSourceFile(a, b) {
-            const first = sourceFileAliases.get(normalizePathSlash(a)) || normalizePathSlash(a);
-            const second = sourceFileAliases.get(normalizePathSlash(b)) || normalizePathSlash(b);
+            const low = s => (/^[a-z]:/i.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s);
+            const normA = normalizePathSlash(a);
+            const normB = normalizePathSlash(b);
+            const first = sourceFileAliases.get(normA) || sourceFileAliases.get(low(normA)) || normA;
+            const second = sourceFileAliases.get(normB) || sourceFileAliases.get(low(normB)) || normB;
             if (!first || !second) return false;
             return /^[a-z]:/i.test(first) && /^[a-z]:/i.test(second)
               ? first.toLowerCase() === second.toLowerCase() : first === second;
+          }
+          function syncFileMetadata(message) {
+            if (message.file) {
+              registerSourceAlias(message.file, message.file);
+              if (message.requestedFile) registerSourceAlias(message.file, message.requestedFile);
+              if (message.relativeFile) registerSourceAlias(message.file, message.relativeFile);
+            }
+            if (message.digest) {
+              if (message.file) setFileDigest(message.file, message.digest);
+              if (message.requestedFile) setFileDigest(message.requestedFile, message.digest);
+            }
+          }
+          function shouldApplyTree(message) {
+            if (currentFile && !message.requestedFile && message.file && !sameSourceFile(message.file, currentFile)) return false;
+            return true;
+          }
+          function acceptTreeMessage(message) {
+            const firstDigest = message.digest && message.requestedFile && !getFileDigest(message.requestedFile);
+            const digestChanged = message.digest && (
+              (message.file && getFileDigest(message.file) !== message.digest)
+              || (message.requestedFile && getFileDigest(message.requestedFile) !== message.digest)
+            );
+            syncFileMetadata(message);
+            const applyTree = shouldApplyTree(message);
+            if (applyTree && message.digest && (message.file || message.requestedFile) && stagedEdits.size) {
+              const treeFile = message.file || message.requestedFile;
+              stagedEdits.forEach(propMap => {
+                propMap.forEach(item => {
+                  if (item.parsed && sameSourceFile(item.parsed.file, treeFile)) {
+                    item.parsed = { ...item.parsed, expectedDigest: message.digest };
+                  }
+                });
+              });
+            }
+            // The first selection in a file asks for its props before the file's digest arrives; ask again.
+            if (firstDigest && selectedElement) {
+              sourceProps.request();
+            }
+            if ((firstDigest || digestChanged) && selectedElement && typeof refreshCodePanel === 'function') {
+              refreshCodePanel();
+            }
+            if ((firstDigest || digestChanged) && selectedElement && typeof refreshAnimationPanel === 'function') {
+              refreshAnimationPanel();
+            }
+            lastRequestedTreeFile = null;
+            if (!message.tree) {
+              console.warn('[Glide] Tree not available for file:', message.file, message.error);
+              return false;
+            }
+            return applyTree;
           }
 
           // Remaps of saves the page has not re-rendered yet: until it does, its stamps hold the coordinates before them.
@@ -1793,15 +1762,16 @@ ${getEditorBodyMarkup(config)}
 
           /** Stores a file's digest under this spelling, canonical Windows drive casing, and every alias. */
           function setFileDigest(file, digest) {
+            const low = s => (/^[a-z]:/i.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s);
             const key = normalizePathSlash(file);
             if (!key) return;
-            const canon = /^[a-z]:/i.test(key) ? key.charAt(0).toLowerCase() + key.slice(1) : key;
+            const canon = low(key);
             fileDigests.set(key, digest);
             if (canon !== key) fileDigests.set(canon, digest);
             sourceFileAliases.forEach((target, alias) => {
               if (sameSourceFile(alias, key)) {
                 fileDigests.set(alias, digest);
-                const aliasCanon = /^[a-z]:/i.test(alias) ? alias.charAt(0).toLowerCase() + alias.slice(1) : alias;
+                const aliasCanon = low(alias);
                 if (aliasCanon !== alias) fileDigests.set(aliasCanon, digest);
               }
             });
@@ -1834,6 +1804,9 @@ ${getEditorBodyMarkup(config)}
               next: file.newDigest
             }));
             changedFiles.forEach(file => {
+              if (file.relativePath && typeof registerSourceAlias === 'function') {
+                registerSourceAlias(file.path, file.relativePath);
+              }
               if (typeof setFileDigest === 'function') setFileDigest(file.path, file.newDigest);
               else fileDigests.set(normalizePathSlash(file.path), file.newDigest);
             });
@@ -1974,7 +1947,16 @@ ${getEditorBodyMarkup(config)}
               selectionSnapshots.clear();
               entries.forEach(([key, snapshot]) => { selectionSnapshots.set(remap(key), snapshot); });
             }
-            if (selectedElement) selectedElement = { ...selectedElement, source: remap(selectedElement.source) };
+            if (selectedElement) {
+              selectedElement = {
+                ...selectedElement,
+                source: remap(selectedElement.source),
+                ...(Array.isArray(selectedElement.owners)
+                  ? { owners: selectedElement.owners.map(owner => ({ ...owner, source: remap(owner.source) })) }
+                  : {}),
+              };
+            }
+            if (typeof editScopeController !== 'undefined' && editScopeController) editScopeController.remap(remap);
             if (selectedComputedSource) selectedComputedSource = remap(selectedComputedSource);
             if (glideClipboard && glideClipboard.source) glideClipboard.source = remap(glideClipboard.source);
             // Edits still waiting to be sent were aimed at the coordinates before this save.

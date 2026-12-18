@@ -215,4 +215,21 @@ describe('HistoryStore Undo/Redo System', () => {
       { oldSourceId: 'App.tsx:1:9', oldHash: 'b1', newHash: 'b2', newDigest: 'd2', newCoordinates: { line: 1, column: 11 } },
     ]);
   });
+
+  test('prepareRestore does not stamp unrelated remaps with another single diff before digest', () => {
+    const beforeVariants = 'export const v = "a";';
+    const afterVariants = 'export const v = "b";';
+    const untouchedDigest = sha256('<button className={v()} />');
+    store.push({
+      description: 'Edit cross-file cva',
+      diffs: [{ file: 'src/button-variants.ts', before: beforeVariants, after: afterVariants }],
+      selectionRemaps: [
+        { oldSourceId: 'src/Button.tsx:1:10', oldHash: 'aaaa1111', newHash: 'bbbb2222', newDigest: untouchedDigest, newCoordinates: { line: 1, column: 10 } },
+      ],
+    });
+    const undoPlan = store.prepareRestore(-1);
+    expect(undoPlan.selectionRemaps).toEqual([
+      { oldSourceId: 'src/Button.tsx:1:10', oldHash: 'bbbb2222', newHash: 'aaaa1111', newDigest: untouchedDigest, newCoordinates: { line: 1, column: 10 } },
+    ]);
+  });
 });

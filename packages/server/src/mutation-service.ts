@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { transformJSXBatch, v3ColorVariable, writeV3Animation, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
-import { checkedAnimationSpec, checkedThemeToken, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseTSX, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type AnimationFormat, type AnimationSpec, type HistoryRemap, type TailwindTheme } from '@srivarsank/core';
+import { checkedAnimationSpec, checkedThemeToken, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseTSX, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type AnimationFormat, type AnimationSpec, type HistoryRemap, type TailwindTheme } from '@srivarsank/core';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
 import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
@@ -54,10 +54,23 @@ function isThemeConfig(file: string): boolean {
   return /^tailwind\.config\.(js|cjs|mjs|ts|cts|mts)$/i.test(path.basename(file));
 }
 
+export function matchesSideEffectDigestKey(
+  absFile: string,
+  relFile: string,
+  key: string,
+  caseInsensitive: boolean,
+): boolean {
+  const absNorm = absFile.replace(/\\/g, '/');
+  const relNorm = relFile.replace(/\\/g, '/').replace(/^\.\//, '');
+  const k = key.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (caseInsensitive) return k.toLowerCase() === absNorm.toLowerCase() || k.toLowerCase() === relNorm.toLowerCase();
+  return k === absNorm || k === relNorm;
+}
+
 export interface MutationResult {
   transactionId: string;
   success: boolean;
-  changedFiles: { path: string; newDigest: string; revisionId: string }[];
+  changedFiles: { path: string; relativePath: string; newDigest: string; revisionId: string }[];
   operationResults: { operationId: string; ok: boolean; error?: string }[];
   selectionRemaps: HistoryRemap[];
   error?: string;
@@ -151,18 +164,13 @@ export class MutationService {
 
   private verifySideEffectDigest(file: string, before: string, operations: MutationOperation[]): void {
     const absNorm = file.replace(/\\/g, '/');
-    const relNorm = path.relative(this.projectRoot, file).replace(/\\/g, '/').replace(/^\.\//, '');
-    const isWinAbs = (p: string) => /^[a-z]:/i.test(p);
-    const matchesKey = (key: string): boolean => {
-      const k = key.replace(/\\/g, '/').replace(/^\.\//, '');
-      if (isWinAbs(k) && isWinAbs(absNorm)) return k.toLowerCase() === absNorm.toLowerCase();
-      return k === absNorm || k === relNorm;
-    };
+    const relNorm = this.paths.relative(file);
+    const caseInsensitive = process.platform === 'win32' || /^[a-z]:/i.test(absNorm);
     const actual = contentDigest(before);
     for (const op of operations) {
       if (!op.sideEffectDigests) continue;
       for (const [key, expected] of Object.entries(op.sideEffectDigests)) {
-        if (matchesKey(key) && expected !== actual) {
+        if (matchesSideEffectDigestKey(absNorm, relNorm, key, caseInsensitive) && expected !== actual) {
           throw new Error(`STALE_DIGEST: File changed before operation ${op.operationId}.`);
         }
       }
@@ -171,7 +179,8 @@ export class MutationService {
 
   private resolveFile(file: string): string {
     const resolved = this.paths.sourceFile(file);
-    if (!/\.(tsx|jsx|ts|js|vue|svelte|astro|html)$/.test(resolved)) {
+    const kind = sourceKind(resolved);
+    if (kind === 'other' || kind === 'css') {
       throw new Error('UNSUPPORTED_OPERATION: Glide cannot save edits to this file type yet. Edit it in source.');
     }
     return resolved;
@@ -235,7 +244,9 @@ export class MutationService {
       for (const buffer of buffers.values()) {
         if (restoration) {
           buffer.after = restoration.contents[targets.indexOf(buffer)];
-          if (!isTemplateFile(buffer.file) && path.extname(buffer.file).toLowerCase() !== '.css') parseTSX(buffer.after, { jsx: !isThemeConfig(buffer.file) });
+          if (!isTemplateFile(buffer.file) && sourceKind(buffer.file) !== 'css') {
+            parseTSX(buffer.after, { filePath: buffer.file, ...(isThemeConfig(buffer.file) ? { jsx: false } : {}) });
+          }
           continue;
         }
         const edits = operations.filter((_, index) => targets[index] === buffer);
@@ -281,7 +292,7 @@ export class MutationService {
         const theme = this.options.theme?.() ?? loadTailwindTheme(this.projectRoot);
         const transformed = isTemplateFile(buffer.file)
           ? transformTemplateBatch(buffer.file, buffer.before, edits, theme)
-          : transformJSXBatch(buffer.before, edits, { theme });
+          : transformJSXBatch(buffer.before, edits, { theme, filePath: buffer.file });
         buffer.after = transformed.code;
         const newDigest = contentDigest(buffer.after);
         createdSourceIds.push(...transformed.created.map(node => `${edits[0].filePath.replace(/\\/g, '/')}:${node.line}:${node.column}`));
@@ -381,7 +392,12 @@ export class MutationService {
       }
       const result: MutationResult = {
         transactionId, success: true,
-        changedFiles: written.map(buffer => ({ path: buffer.file, newDigest: contentDigest(buffer.after), revisionId: randomUUID() })),
+        changedFiles: written.map(buffer => ({
+          path: buffer.file,
+          relativePath: this.paths.relative(buffer.file),
+          newDigest: contentDigest(buffer.after),
+          revisionId: randomUUID(),
+        })),
         operationResults: operations.map(op => ({ operationId: op.operationId, ok: true })),
         selectionRemaps,
         deletedSourceIds,
