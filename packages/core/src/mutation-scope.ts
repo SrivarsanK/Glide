@@ -32,6 +32,7 @@ export type ExternalSymbolResolution =
 export type ExternalSymbolResolver = (
   specifier: string,
   importedName: string,
+  fromFile?: string,
 ) => ExternalSymbolResolution | null;
 
 /** Split variants without treating colons inside arbitrary values as separators. */

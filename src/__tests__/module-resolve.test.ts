@@ -27,18 +27,20 @@ describe('Module Resolver & ProjectPaths Containment', () => {
     } catch {}
   });
 
-  test('resolves .ts, .mts, .cts, ESM .js -> .ts, and tsconfig paths aliases', () => {
+  test('resolves .ts, .mts, .cts, ESM .js -> .ts, literal wildcard captures, and custom tsconfig paths aliases', () => {
     const variantsTs = path.join(root, 'src', 'components', 'button-variants.ts');
     const utilMts = path.join(root, 'src', 'components', 'util.mts');
     const cfgCts = path.join(root, 'src', 'components', 'cfg.cts');
     const esmTs = path.join(root, 'src', 'components', 'tokens.ts');
+    const dollarTs = path.join(root, 'src', 'components', '$&item.ts');
     fs.writeFileSync(variantsTs, 'export const bv = 1;\n', 'utf8');
     fs.writeFileSync(utilMts, 'export const u = 2;\n', 'utf8');
     fs.writeFileSync(cfgCts, 'export const c = 3;\n', 'utf8');
     fs.writeFileSync(esmTs, 'export const tok = 4;\n', 'utf8');
+    fs.writeFileSync(dollarTs, 'export const d = 5;\n', 'utf8');
     fs.writeFileSync(
       path.join(root, 'tsconfig.json'),
-      JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/*'] } } }),
+      JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@ui/*': ['src/components/*'] } } }),
       'utf8',
     );
 
@@ -46,9 +48,13 @@ describe('Module Resolver & ProjectPaths Containment', () => {
     fs.writeFileSync(fromFile, '', 'utf8');
 
     const resolver = createModuleResolver(root, paths);
-    expect(resolver.resolveImport('@/components/button-variants', fromFile)).toEqual({
+    expect(resolver.resolveImport('@ui/button-variants', fromFile)).toEqual({
       kind: 'resolved',
       file: fs.realpathSync.native(variantsTs),
+    });
+    expect(resolver.resolveImport('@ui/$&item', fromFile)).toEqual({
+      kind: 'resolved',
+      file: fs.realpathSync.native(dollarTs),
     });
     expect(resolver.resolveImport('./util.mts', fromFile)).toEqual({
       kind: 'resolved',
@@ -162,11 +168,75 @@ describe('Module Resolver & ProjectPaths Containment', () => {
         specifier: '@acme/ui',
         reason: 'Imported from "@acme/ui" (read-only)',
       });
-    // Out-of-root extends was ignored rather than loaded.
-    expect(resolver.resolveImport('@evil/variants', fromFile))
-      .toMatchObject({ kind: 'external-package', specifier: '@evil/variants' });
+    // Out-of-root extends was ignored rather than loaded: verify in a child config with no local paths override.
+    const childRoot = path.join(rootParent, 'child-app');
+    fs.mkdirSync(path.join(childRoot, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(childRoot, 'package.json'), JSON.stringify({ name: 'child-app' }), 'utf8');
+    fs.writeFileSync(path.join(childRoot, 'tsconfig.json'), JSON.stringify({ extends: '../outside/tsconfig.outside.json' }), 'utf8');
+    fs.writeFileSync(path.join(childRoot, 'src', 'local.ts'), 'export const ok = 1;\n', 'utf8');
+    const childFrom = path.join(childRoot, 'src', 'App.tsx');
+    fs.writeFileSync(childFrom, '', 'utf8');
+    fs.writeFileSync(outTsConfig, JSON.stringify({ compilerOptions: { paths: { '@evil/*': ['../child-app/src/*'] } } }), 'utf8');
+    const childResolver = createModuleResolver(childRoot, new ProjectPaths(childRoot));
+    expect(childResolver.resolveImport('@evil/local', childFrom))
+      .toMatchObject({ kind: 'external-package', specifier: '@evil/local' });
     // Circular barrel / directory symlink terminates cleanly.
     expect(resolver.resolveExport('../cycle', 'loopVar', fromFile, { strictExports: true }))
       .toEqual({ kind: 'not-found', specifier: './loop' });
+  });
+
+  test('gates unconfigured src fallback by default while preserving non-strict barrel fallback and depth-aware export * traversal', () => {
+    const uiFile = path.join(root, 'src', 'ui.ts');
+    const fromFile = path.join(root, 'src', 'App.tsx');
+    fs.writeFileSync(uiFile, 'export const ui = true;\n', 'utf8');
+    fs.writeFileSync(fromFile, '', 'utf8');
+
+    const strictResolver = createModuleResolver(root, paths);
+    expect(strictResolver.resolveImport('ui', fromFile)).toEqual({
+      kind: 'external-package',
+      specifier: 'ui',
+      reason: 'Imported from "ui" (read-only)',
+    });
+
+    const navResolver = createModuleResolver(root, paths, { allowUnconfiguredSrc: true });
+    expect(navResolver.resolveImport('ui', fromFile)).toEqual({
+      kind: 'resolved',
+      file: fs.realpathSync.native(uiFile),
+    });
+
+    // Shallow export * branch must still resolve even after a deeper branch exhausts MAX_BARREL_DEPTH on mid.
+    const deepDir = path.join(root, 'src', 'deep');
+    fs.mkdirSync(deepDir, { recursive: true });
+    for (let i = 0; i < 14; i++) {
+      fs.writeFileSync(path.join(deepDir, `d${i}.ts`), `export * from "./d${i + 1}";\n`, 'utf8');
+    }
+    fs.writeFileSync(path.join(deepDir, 'd14.ts'), 'export * from "./mid";\n', 'utf8');
+    fs.writeFileSync(path.join(deepDir, 'mid.ts'), 'export * from "./target";\n', 'utf8');
+    fs.writeFileSync(path.join(deepDir, 'target.ts'), 'export const found = "ok";\n', 'utf8');
+    fs.writeFileSync(path.join(deepDir, 'index.ts'), 'export * from "./d0";\nexport * from "./mid";\n', 'utf8');
+
+    const starResolved = strictResolver.resolveExport('./deep', 'found', fromFile, { strictExports: true });
+    expect(starResolved).toMatchObject({
+      kind: 'resolved',
+      file: fs.realpathSync.native(path.join(deepDir, 'target.ts')),
+      exportName: 'found',
+      line: 1,
+    });
+
+    // Non-strict mode falls back to the local re-export declaration line when a barrel re-exports an external package.
+    const extBarrel = path.join(root, 'src', 'ext-barrel.ts');
+    fs.writeFileSync(extBarrel, '// line 1\n// line 2\nexport { ExtBtn } from "external-ui";\n', 'utf8');
+    expect(strictResolver.resolveExport('./ext-barrel', 'ExtBtn', fromFile, { strictExports: true })).toEqual({
+      kind: 'external-package',
+      specifier: 'external-ui',
+      reason: 'Imported from "external-ui" (read-only)',
+    });
+    expect(strictResolver.resolveExport('./ext-barrel', 'ExtBtn', fromFile, { strictExports: false })).toMatchObject({
+      kind: 'resolved',
+      file: fs.realpathSync.native(extBarrel),
+      exportName: 'ExtBtn',
+      line: 3,
+      column: 10,
+    });
   });
 });

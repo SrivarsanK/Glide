@@ -143,7 +143,7 @@ export function resolveComponentDefinition(
 
       if (matchedImport) {
         const importInfo = matchedImport as { specifier: string; targetExport: string };
-        const resolver = createModuleResolver(projectRoot);
+        const resolver = createModuleResolver(projectRoot, undefined, { allowUnconfiguredSrc: true });
         const resolved = resolver.resolveExport(importInfo.specifier, importInfo.targetExport, resolvedFilepath, {
           strictExports: false,
         });

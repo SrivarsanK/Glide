@@ -62,6 +62,10 @@ export interface ResolveExportOptions {
   readFile?: (canonicalFile: string) => string | null;
 }
 
+interface CreateModuleResolverOptions {
+  allowUnconfiguredSrc?: boolean;
+}
+
 export interface ModuleResolver {
   resolveImport(specifier: string, fromFile: string): ImportResolution;
   resolveExport(
@@ -366,6 +370,7 @@ function resolveImportWithStatus(
   projectRoot: string,
   tsConfig?: TsConfigResolution,
   paths?: ProjectPaths,
+  allowUnconfiguredSrc = false,
 ): ImportResolution {
   const tryBase = (basePath: string) => resolveFileCandidateStatus(basePath, specifier, paths);
 
@@ -391,7 +396,7 @@ function resolveImportWithStatus(
       ) {
         const matched = specifier.slice(entry.prefix.length, specifier.length - entry.suffix.length);
         for (const target of entry.targets) {
-          const substituted = target.includes('*') ? target.replace('*', matched) : target;
+          const substituted = target.includes('*') ? target.replace('*', () => matched) : target;
           const hit = tryBase(path.resolve(entry.baseDir, substituted));
           if (hit.kind !== 'not-found') return hit;
         }
@@ -414,7 +419,7 @@ function resolveImportWithStatus(
   }
 
   // Direct relative from src (non-relative baseUrl style)
-  if (!path.isAbsolute(specifier)) {
+  if (allowUnconfiguredSrc && !path.isAbsolute(specifier)) {
     const directSrc = tryBase(path.resolve(projectRoot, 'src', specifier));
     if (directSrc.kind !== 'not-found') return directSrc;
   }
@@ -446,8 +451,9 @@ function resolveExportInFile(
   tsConfig: TsConfigResolution,
   paths: ProjectPaths | undefined,
   options: ResolveExportOptions,
-  visited = new Set<string>(),
+  visited = new Map<string, number>(),
   depth = 0,
+  allowUnconfiguredSrc = false,
 ): ModuleResolveStatus {
   const strict = !!options.strictExports;
   let resolvedTarget = path.resolve(targetFile);
@@ -462,8 +468,11 @@ function resolveExportInFile(
   }
   const canonicalVisit = safeRealpath(resolvedTarget);
   const visitKey = `${canonicalVisit}\0${targetExport}`;
-  if (depth > MAX_BARREL_DEPTH || visited.has(visitKey)) return { kind: 'not-found', specifier };
-  visited.add(visitKey);
+  const prevDepth = visited.get(visitKey);
+  if (depth > MAX_BARREL_DEPTH || (prevDepth !== undefined && prevDepth <= depth)) {
+    return { kind: 'not-found', specifier };
+  }
+  visited.set(visitKey, depth);
 
   const ext = path.extname(resolvedTarget).toLowerCase();
   if (ext === '.vue' || ext === '.svelte' || ext === '.astro' || ext === '.html') {
@@ -545,9 +554,9 @@ function resolveExportInFile(
       }
       const imp = localImports.get(localName);
       if (imp) {
-        const nextStatus = resolveImportWithStatus(imp.specifier, resolvedTarget, projectRoot, tsConfig, paths);
+        const nextStatus = resolveImportWithStatus(imp.specifier, resolvedTarget, projectRoot, tsConfig, paths, allowUnconfiguredSrc);
         if (nextStatus.kind !== 'resolved') {
-          if (!strict && nextStatus.kind === 'not-found' && fallbackLoc) {
+          if (!strict && fallbackLoc) {
             return { kind: 'resolved', file: resolvedTarget, exportName, ...fallbackLoc, exportType, chainFiles: [] };
           }
           return nextStatus;
@@ -562,9 +571,10 @@ function resolveExportInFile(
           options,
           visited,
           depth + 1,
+          allowUnconfiguredSrc,
         );
         if (resolved.kind === 'resolved') return prependChain(resolved, resolvedTarget);
-        if (!strict && fallbackLoc && resolved.kind === 'not-found') {
+        if (!strict && fallbackLoc) {
           return { kind: 'resolved', file: resolvedTarget, exportName, ...fallbackLoc, exportType, chainFiles: [] };
         }
         return resolved;
@@ -599,9 +609,9 @@ function resolveExportInFile(
           const loc = s.loc?.start;
           const fallback = loc ? { line: loc.line, column: loc.column + 1 } : null;
           if (stmt.source?.value) {
-            const nextStatus = resolveImportWithStatus(stmt.source.value, resolvedTarget, projectRoot, tsConfig, paths);
+            const nextStatus = resolveImportWithStatus(stmt.source.value, resolvedTarget, projectRoot, tsConfig, paths, allowUnconfiguredSrc);
             if (nextStatus.kind !== 'resolved') {
-              return (!strict && nextStatus.kind === 'not-found' && fallback)
+              return (!strict && fallback)
                 ? { kind: 'resolved', file: resolvedTarget, exportName: 'default', ...fallback, exportType: 'default', chainFiles: [] }
                 : nextStatus;
             }
@@ -615,9 +625,10 @@ function resolveExportInFile(
               options,
               visited,
               depth + 1,
+              allowUnconfiguredSrc,
             );
             if (nextRes.kind === 'resolved') return prependChain(nextRes, resolvedTarget);
-            if (!strict && fallback && nextRes.kind === 'not-found') {
+            if (!strict && fallback) {
               return { kind: 'resolved', file: resolvedTarget, exportName: 'default', ...fallback, exportType: 'default', chainFiles: [] };
             }
             return nextRes;
@@ -655,9 +666,9 @@ function resolveExportInFile(
         const fallback = loc ? { line: loc.line, column: loc.column + 1 } : null;
 
         if (stmt.source?.value) {
-          const nextStatus = resolveImportWithStatus(stmt.source.value, resolvedTarget, projectRoot, tsConfig, paths);
+          const nextStatus = resolveImportWithStatus(stmt.source.value, resolvedTarget, projectRoot, tsConfig, paths, allowUnconfiguredSrc);
           if (nextStatus.kind !== 'resolved') {
-            return (!strict && nextStatus.kind === 'not-found' && fallback)
+            return (!strict && fallback)
               ? { kind: 'resolved', file: resolvedTarget, exportName: targetExport, ...fallback, exportType: 'named', chainFiles: [] }
               : nextStatus;
           }
@@ -675,9 +686,10 @@ function resolveExportInFile(
             options,
             visited,
             depth + 1,
+            allowUnconfiguredSrc,
           );
           if (nextRes.kind === 'resolved') return prependChain(nextRes, resolvedTarget);
-          if (!strict && fallback && nextRes.kind === 'not-found') {
+          if (!strict && fallback) {
             return { kind: 'resolved', file: resolvedTarget, exportName: targetExport, ...fallback, exportType: 'named', chainFiles: [] };
           }
           return nextRes;
@@ -693,14 +705,14 @@ function resolveExportInFile(
 
   let blockedHit: ModuleResolveStatus | null = null;
   for (const sourceSpec of exportAllSources) {
-    const nextStatus = resolveImportWithStatus(sourceSpec, resolvedTarget, projectRoot, tsConfig, paths);
+    const nextStatus = resolveImportWithStatus(sourceSpec, resolvedTarget, projectRoot, tsConfig, paths, allowUnconfiguredSrc);
     if (nextStatus.kind !== 'resolved') {
       if (!blockedHit && (nextStatus.kind === 'outside-project' || nextStatus.kind === 'external-package')) {
         blockedHit = nextStatus;
       }
       continue;
     }
-    const hit = resolveExportInFile(nextStatus.file, targetExport, sourceSpec, projectRoot, tsConfig, paths, options, visited, depth + 1);
+    const hit = resolveExportInFile(nextStatus.file, targetExport, sourceSpec, projectRoot, tsConfig, paths, options, visited, depth + 1, allowUnconfiguredSrc);
     if (hit.kind === 'resolved') return prependChain(hit, resolvedTarget);
     if (!blockedHit && (hit.kind === 'outside-project' || hit.kind === 'external-package')) {
       blockedHit = hit;
@@ -720,8 +732,13 @@ function resolveExportInFile(
 }
 
 /** Create a project-scoped module/export resolver with optional ProjectPaths security enforcement. */
-export function createModuleResolver(projectRoot: string, paths?: ProjectPaths): ModuleResolver {
+export function createModuleResolver(
+  projectRoot: string,
+  paths?: ProjectPaths,
+  options: CreateModuleResolverOptions = {},
+): ModuleResolver {
   const root = paths ? paths.root : path.resolve(projectRoot);
+  const allowUnconfiguredSrc = options.allowUnconfiguredSrc ?? false;
   const tsConfig = loadTsConfigResolution(root, paths);
 
   const resolveImport = (specifier: string, fromFile: string): ImportResolution => {
@@ -729,18 +746,29 @@ export function createModuleResolver(projectRoot: string, paths?: ProjectPaths):
     if (paths && !fromResolved) {
       return { kind: 'outside-project', specifier, reason: 'Source file is outside the project' };
     }
-    return resolveImportWithStatus(specifier, fromResolved, root, tsConfig, paths);
+    return resolveImportWithStatus(specifier, fromResolved, root, tsConfig, paths, allowUnconfiguredSrc);
   };
 
   const resolveExport = (
     specifier: string,
     importedName: string,
     fromFile: string,
-    options: ResolveExportOptions = {},
+    exportOptions: ResolveExportOptions = {},
   ): ModuleResolveStatus => {
     const targetStatus = resolveImport(specifier, fromFile);
     if (targetStatus.kind !== 'resolved') return targetStatus;
-    return resolveExportInFile(targetStatus.file, importedName, specifier, root, tsConfig, paths, options);
+    return resolveExportInFile(
+      targetStatus.file,
+      importedName,
+      specifier,
+      root,
+      tsConfig,
+      paths,
+      exportOptions,
+      new Map(),
+      0,
+      allowUnconfiguredSrc,
+    );
   };
 
   return { resolveImport, resolveExport };
