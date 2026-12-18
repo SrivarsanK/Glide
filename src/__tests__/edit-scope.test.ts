@@ -100,3 +100,126 @@ test('a variant edit is refused when a class outside the option may win', () => 
   expect(() => edit('export const A = () => <div className="p-2" />;\n', '<div', change('padding', 'size', 'sm')))
     .toThrow('Variant edits need a cva className.');
 });
+
+test('Slice 1 Must-Flow enforces enclosing React component params[0], immutability, chained rest exclusions, and hop bounds', () => {
+  const cases: Array<[string, string, boolean, string?]> = [
+    // forwardRef & memo wrappers: params[0] props accepted, params[1] ref rejected.
+    ['const C = forwardRef((props: any, ref: any) => <div ref={ref} className={props.className} />);', '<div', true],
+    ['const C = React.memo(React.forwardRef((props: any, ref: any) => <div ref={ref} {...props} />));', '<div', true],
+    ['const C = forwardRef((_props: any, ref: any) => <div className={ref} />);', '<div', false],
+    ['const C = forwardRef((_props: any, { className }: any) => <div className={className} />);', '<div', false],
+    ['export default function ({ className }: any) { return <div className={className} />; }', '<div', true],
+
+    // Non-component callbacks and lowercase helpers never masquerade as component props.
+    ['const C = ({ items }: any) => <ul>{items.map((item: any) => <li className={item.className} />)}</ul>;', '<li', false],
+    ['const C = ({ items }: any) => <ul>{items.map((props: any) => <li className={props.className} />)}</ul>;', '<li', false],
+    ['const C = (props: any) => { const renderRow = (row: any) => <div className={row.className} />; return renderRow(props); };', '<div', false],
+
+    // Exact property name rules.
+    ['const C = (props: any) => <div className={props.headerClass} />;', '<div', false],
+    ['const C = ({ headerClass: className }: any) => <div className={className} />;', '<div', false],
+    ['const C = ({ className: headerClass }: any) => <div className={headerClass} />;', '<div', true],
+
+    // Class expression passthroughs vs dynamic/object/conditional/partial template rejections.
+    ['const C = ({ className }: any) => <div className={`p-2 ${className}`} />;', '<div', true],
+    ['const C = ({ className }: any) => <div className={`${className} p-2`} />;', '<div', true],
+    ['const C = ({ className }: any) => <div className={`bg-${className}`} />;', '<div', false],
+    ['const C = ({ className }: any) => <div className={`${className}-lg`} />;', '<div', false],
+    ['const C = ({ className }: any) => <div className={["p-2", className] as any} />;', '<div', true],
+    ['const C = ({ className }: any) => <div className={cn({ className })} />;', '<div', false],
+    ['const C = ({ className }: any) => <div className={cn({ "bg-red-500": className })} />;', '<div', false],
+    ['const C = (props: any) => <div className={cn(...props)} />;', '<div', false],
+    ['const C = ({ className }: any) => <div className={customCls(className)} />;', '<div', false],
+    ['const C = ({ active, className }: any) => <div className={active && className} />;', '<div', false],
+    ['const C = ({ className }: any) => <div className={className || "p-2"} />;', '<div', false],
+    ['const C = ({ className }: any) => <div className={className ?? ""} />;', '<div', false],
+    ['const C = ({ active, className }: any) => <div className={active ? className : "p-2"} />;', '<div', false],
+
+    // Binding kind, AssignmentPattern defaults, nested destructuring, computed rest keys, chained rest aliases.
+    ['const C = (props: any) => { var cls = props.className; return <div className={cls} />; };', '<div', false],
+    ['const C = (props: any) => { let cls = props.className; return <div className={cls} />; };', '<div', false],
+    ['const C = (props: any) => { var { className } = props; return <div className={className} />; };', '<div', false],
+    ['const C = ({ className = "p-2", ...rest }: any = {}) => <div className={className} {...rest} />;', '<div', true],
+    ['const C = ({ className = "p-2", ...rest }: any = {}) => <div {...rest} />;', '<div', false],
+    ['const C = ({ a: { className } }: any) => <div className={className} />;', '<div', false],
+    ['const C = (props: any) => { const { a: { className } } = props; return <div className={className} />; };', '<div', false],
+    ['const C = (props: any) => <div className={props.a.className} />;', '<div', false],
+    ['const C = ({ [key]: x, ...rest }: any) => <div data-x={x} {...rest} />;', '<div', false],
+    ['const C = ({ className, ...rest }: any) => { const r2 = rest; return <div data-c={className} {...r2} />; };', '<div', false],
+    ['const C = ({ id, ...rest }: any) => { const r2 = rest; return <div data-i={id} {...r2} />; };', '<div', true],
+    ['const C = ({ id, ...rest }: any) => { const { className, ...r2 } = rest; return <div data-c={className} {...r2} />; };', '<div', false],
+    ['const C = (props: any) => { const { id, ...r1 } = props; const { role, ...r2 } = r1; return <div data-i={id} data-r={role} {...r2} />; };', '<div', true],
+
+    // In-place props mutations (direct & aliased) and later overriding attributes/spreads.
+    ['const C = (props: any) => { props.className = "x"; return <div className={props.className} />; };', '<div', false],
+    ['const C = (props: any) => { (props as any).className = "x"; return <div {...props} />; };', '<div', false],
+    ['const C = (props: any) => { delete props.className; return <div className={props.className} />; };', '<div', false],
+    ['const C = (props: any) => { Object.assign(props, { className: "x" }); return <div className={props.className} />; };', '<div', false],
+    ['const C = (props: any) => { const p = props; p.className = "x"; return <div className={props.className} />; };', '<div', false],
+    ['const C = ({ className }: any, extra: any) => <div className={className} {...extra} />;', '<div', false],
+    ['const C = ({ className }: any) => <div className={className} className="p-4" />;', '<div', false],
+    ['const C = ({ className, ...rest }: any) => <div className={className} {...rest} />;', '<div', true],
+
+    // Bounded def-use chain (maxHops = 6) and componentName disambiguation.
+    ['const C = (p: any) => { const a = p.className; const b = a; const c = b; const d = c; const e = d; return <div className={e} />; };', '<div', true],
+    ['const C = (p: any) => { const a = p.className; const b = a; const c = b; const d = c; const e = d; const f = e; const g = f; const h = g; return <div className={h} />; };', '<div', false],
+    ['function Outer({ className }: any) { function Inner({ title }: any) { return <div data-t={title} className={className} />; } return <Inner />; }', '<div', false, 'Inner'],
+    ['function Outer({ className }: any) { function Inner({ title }: any) { return <div data-t={title} className={className} />; } return <Inner />; }', '<div', true, 'Outer'],
+  ];
+
+  for (const [decl, marker, expected, componentName] of cases) {
+    const source = `import React, { forwardRef } from "react";\nconst cn = (...a: any[]) => a.join(" ");\nconst customCls = (...a: any[]) => a.join(" ");\nconst key = "type";\n${decl}\n`;
+    const [line, col] = at(source, marker);
+    expect([decl, componentName, forwardsClassName(source, line, col, 'C.tsx', componentName)])
+      .toEqual([decl, componentName, expected]);
+  }
+});
+
+test('transformJSXBatch uses spreadOmitsProp for chained rest exclusions and rejects computed or mutable rests', () => {
+  const paddingEdit = { type: 'class', property: 'padding', value: '16px' };
+
+  const chainedStripped = `export function C({ className, ...rest }: any) {
+  const { id, ...r2 } = rest;
+  return <div data-id={id} className="p-2" {...r2} />;
+}\n`;
+  expect(edit(chainedStripped, '<div', paddingEdit)).toContain('className="p-4"');
+
+  const computedKey = `export function C({ [k]: x, ...rest }: any) {
+  return <div data-x={x} className="p-2" {...rest} />;
+}\n`;
+  expect(() => edit(computedKey, '<div', paddingEdit)).toThrow('className may come from a spread attribute.');
+
+  const mutatedRest = `export function C({ className, ...rest }: any) {
+  rest.role = "button";
+  return <div className="p-2" {...rest} />;
+}\n`;
+  expect(() => edit(mutatedRest, '<div', paddingEdit)).toThrow('className may come from a spread attribute.');
+
+  const mutableLet = `export function C(props: any) {
+  let { className, ...rest } = props;
+  return <div className="p-2" {...rest} />;
+}\n`;
+  expect(() => edit(mutableLet, '<div', paddingEdit)).toThrow('className may come from a spread attribute.');
+});
+
+test('activeVariants resolves renamed cva call args, defaults, conditionals, and call-site className overrides', () => {
+  const renamed = BUTTON.replace(
+    'export function Button({ className, variant, size, ...props }: any) {\n  return <button className={cn(buttonVariants({ variant, size, className }))} {...props} />\n}',
+    'export function Button({ intent = "ghost", compact, className, ...props }: any) {\n  const s = compact ? "sm" : "default";\n  return <button className={cn(buttonVariants({ variant: intent, size: s, className: "mt-2" }), className)} {...props} />\n}',
+  );
+  const [line, col] = at(renamed, '<button');
+
+  // Renamed `intent` prop resolves explicitly; dynamic `s` skips guessing defaultVariants.size.
+  expect(activeVariants(renamed, line, col, { compact: false }, 'Button.tsx', 'Button')).toEqual([
+    { group: 'variant', option: 'ghost', definition: 'buttonVariants', shared: false },
+  ]);
+  expect(activeVariants(renamed, line, col, { intent: 'default' }, 'Button.tsx', 'Button')).toEqual([
+    { group: 'variant', option: 'default', definition: 'buttonVariants', shared: false },
+  ]);
+
+  // Call-site literal `className: "mt-2"` is tracked as an own element piece: blocks conflicting variant edit and allows direct element edit.
+  expect(() => edit(renamed, '<button', { type: 'class', property: 'marginTop', value: '16px', variant: { group: 'size', option: 'sm' } }))
+    .toThrow('The margin top is also set by `mt-2` on this element.');
+  expect(edit(renamed, '<button', { type: 'class', property: 'marginTop', value: '16px' }))
+    .toContain('className: "mt-4"');
+});
