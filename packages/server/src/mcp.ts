@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as t from '@babel/types';
-import { buildComponentTree, detectProjectMeta, listRoutes, loadTailwindTheme, MCP_TOOLS, MCP_INSTRUCTIONS, MCP_PROTOCOLS, MCP_GUIDE, parseSourceRef, parseTSX } from '@srivarsank/core';
+import { buildComponentTree, detectProjectMeta, listRoutes, loadTailwindTheme, MCP_TOOLS, MCP_INSTRUCTIONS, MCP_PROTOCOLS, MCP_GUIDE, parseSourceRef, parseTSX, sourceKind } from '@srivarsank/core';
 import type { ComponentTreeNode } from '@srivarsank/core';
 import { contentDigest, type MutationService } from './mutation-service.js';
 import { readInstalledGlideVersion } from './package-updates.js';
@@ -134,9 +134,9 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
     case 'get_source': {
       const ref = parseReference(args.source);
       const { full, code } = read(ref.file);
-      if (/\.[jt]sx?$/.test(full)) {
+      if (sourceKind(full) === 'jsx') {
         let element: t.JSXElement | undefined;
-        t.traverseFast(parseTSX(code), node => {
+        t.traverseFast(parseTSX(code, { filePath: full }), node => {
           if (!element && t.isJSXElement(node) && node.loc?.start.line === ref.line && node.loc.start.column + 1 === ref.column) element = node;
         });
         if (!element) throw new Error(`INVALID_TARGET: No element starts at ${ref.line}:${ref.column} in ${relative(full)}.`);

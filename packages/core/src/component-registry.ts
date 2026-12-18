@@ -346,7 +346,7 @@ function scanJsxFile(filePath: string): ComponentBucket[] {
 
   let ast: t.File;
   try {
-    ast = parseTSX(code);
+    ast = parseTSX(code, { filePath });
   } catch { return []; }
 
   const cssFiles = findColocatedCss(filePath);

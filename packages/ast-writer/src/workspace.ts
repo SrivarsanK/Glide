@@ -21,7 +21,7 @@ export interface WorkspaceObject extends WorkspacePreview {
 
 /** Derive pasteboard previews from inactive authored JSX, without evaluating code. */
 export function listWorkspaceObjects(code: string, file: string): WorkspaceObject[] {
-  const ast = parseTSX(code);
+  const ast = parseTSX(code, { filePath: file });
   const result: WorkspaceObject[] = [];
   function preview(node: t.JSXElement): WorkspacePreview {
     const name = node.openingElement.name;

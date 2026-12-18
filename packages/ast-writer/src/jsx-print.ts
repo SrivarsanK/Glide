@@ -6,11 +6,13 @@ import { spliceChanges } from './splice.js';
 
 type TraverseFn = typeof traverseModule.default;
 const traverse = ((traverseModule as unknown as { default?: TraverseFn }).default ?? traverseModule) as unknown as TraverseFn;
-export const tsxParser = {
-  parse(source: string) {
-    return parseTSX(source, { tokens: true });
-  },
-};
+export function createTsParser(options: { jsx?: boolean; filePath?: string } = {}) {
+  return {
+    parse(source: string) {
+      return parseTSX(source, { tokens: true, ...options });
+    },
+  };
+}
 
 function detectIndent(source: string): { tabWidth: number; useTabs: boolean } {
   let tabLines = 0;
@@ -34,7 +36,7 @@ function detectIndent(source: string): { tabWidth: number; useTabs: boolean } {
 export function printEditedResult(
   source: string,
   ast: t.File,
-  options: { untouchedAst?: t.File; jsx?: boolean } = {},
+  options: { untouchedAst?: t.File; jsx?: boolean; filePath?: string } = {},
 ): { code: string; ast: t.File | null } {
   // Recast prints every changed string with one quote style. Keep single quotes when every changed string had them.
   const quotes = new Set<string>();
@@ -52,7 +54,7 @@ export function printEditedResult(
   const spliced = spliceChanges(
     source,
     ast,
-    code => parseTSX(code, { jsx: options.jsx }),
+    code => parseTSX(code, { jsx: options.jsx, filePath: options.filePath }),
     node => recastPrint(node, printOpts).code,
     options.untouchedAst,
   );
@@ -61,6 +63,6 @@ export function printEditedResult(
 }
 
 /** Print an edited file. Edits are spliced into the source where possible, so nothing else changes. */
-export function printEdited(source: string, ast: t.File, options: { untouchedAst?: t.File; jsx?: boolean } = {}): string {
+export function printEdited(source: string, ast: t.File, options: { untouchedAst?: t.File; jsx?: boolean; filePath?: string } = {}): string {
   return printEditedResult(source, ast, options).code;
 }

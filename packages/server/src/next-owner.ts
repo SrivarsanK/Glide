@@ -123,11 +123,15 @@ export function assessOwnerSource(
 ): { digest: string; hash: string } | string {
   if (typeof resolved.sourcesContent !== 'string') return 'UNMAPPED_SOURCE: the source map has no copy of the file';
   let code: string;
-  try { code = fs.readFileSync(projectPaths.resolve(resolved.file), 'utf8'); }
+  let resolvedFile: string;
+  try {
+    resolvedFile = projectPaths.resolve(resolved.file);
+    code = fs.readFileSync(resolvedFile, 'utf8');
+  }
   catch { return 'UNMAPPED_SOURCE: the source map does not match the file'; }
   const text = (value: string) => value.replace(/\r\n?/g, '\n');
   if (text(resolved.sourcesContent) !== text(code)) return 'UNMAPPED_SOURCE: the source map does not match the file';
-  const range = jsxElementRange(code, resolved.line, resolved.column);
+  const range = jsxElementRange(code, resolved.line, resolved.column, resolvedFile);
   if (!range) return 'UNMAPPED_SOURCE: no element starts at that position';
   if (!range.name || !/^[a-z]/.test(range.name)) return 'UNMAPPED_SOURCE: a component call site stays read-only';
   if (range.name.toLowerCase() !== (typeof tagName === 'string' ? tagName.toLowerCase() : '')) return `UNMAPPED_SOURCE: the source tag is ${range.name}`;
@@ -151,9 +155,10 @@ export function checkOwnerEditError(
   const proof = ownerProof.get(key);
   if (!proof) return null;
   try {
-    const code = fs.readFileSync(projectPaths.resolve(file), 'utf8');
+    const resolvedFile = projectPaths.resolve(file);
+    const code = fs.readFileSync(resolvedFile, 'utf8');
     if (contentDigest(code) !== proof.digest) return 'STALE_DIGEST: File changed before operation. Select the element again.';
-    const range = jsxElementRange(code, line, column);
+    const range = jsxElementRange(code, line, column, resolvedFile);
     if (!range || computeNodeHash(code.slice(range.start, range.end)) !== proof.hash) return 'STALE_NODE: Reference is stale. Select the element again.';
   } catch { return 'STALE_DIGEST: File changed before operation. Select the element again.'; }
   return null;

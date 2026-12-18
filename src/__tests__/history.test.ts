@@ -215,4 +215,90 @@ describe('HistoryStore Undo/Redo System', () => {
       { oldSourceId: 'App.tsx:1:9', oldHash: 'b1', newHash: 'b2', newDigest: 'd2', newCoordinates: { line: 1, column: 11 } },
     ]);
   });
+
+  test('prepareRestore does not stamp unrelated remaps with another single diff before digest', () => {
+    const beforeVariants = 'export const v = "a";';
+    const afterVariants = 'export const v = "b";';
+    const untouchedDigest = sha256('<button className={v()} />');
+    store.push({
+      description: 'Edit cross-file cva',
+      diffs: [{ file: 'src/button-variants.ts', before: beforeVariants, after: afterVariants }],
+      selectionRemaps: [
+        { oldSourceId: 'src/Button.tsx:1:10', oldHash: 'aaaa1111', newHash: 'bbbb2222', newDigest: untouchedDigest, newCoordinates: { line: 1, column: 10 } },
+      ],
+    });
+    const undoPlan = store.prepareRestore(-1);
+    expect(undoPlan.selectionRemaps).toEqual([
+      { oldSourceId: 'src/Button.tsx:1:10', oldHash: 'bbbb2222', newHash: 'aaaa1111', newDigest: untouchedDigest, newCoordinates: { line: 1, column: 10 } },
+    ]);
+  });
+
+  test('prepareRestore matches explicit diff aliases while keeping unrelated files excluded', () => {
+    const beforeActual = '<div><span>a</span></div>';
+    const afterActual = '<div><span>a</span><p>b</p></div>';
+    const otherDigest = sha256('<other />');
+    store.push({
+      description: 'Edit through symlink alias',
+      diffs: [{ file: 'C:/repo/src/Actual.tsx', aliases: ['Alias.tsx'], before: beforeActual, after: afterActual }],
+      selectionRemaps: [
+        { oldSourceId: 'Alias.tsx:1:10', oldHash: 'h1', newHash: 'h2', newDigest: 'd-forward', newCoordinates: { line: 1, column: 10 } },
+        { oldSourceId: 'C:/repo/src/Actual.tsx:2:5', oldHash: 'h3', newHash: 'h4', newDigest: 'd-forward', newCoordinates: { line: 2, column: 5 } },
+        { oldSourceId: 'src/Other.tsx:1:1', oldHash: 'ho1', newHash: 'ho2', newDigest: otherDigest, newCoordinates: { line: 1, column: 1 } },
+      ],
+      createdSourceIds: ['Alias.tsx:1:25'],
+    });
+
+    const undoPlan = store.prepareRestore(-1);
+    expect(undoPlan.selectionRemaps).toEqual([
+      { oldSourceId: 'Alias.tsx:1:10', oldHash: 'h2', newHash: 'h1', newDigest: sha256(beforeActual), newCoordinates: { line: 1, column: 10 } },
+      { oldSourceId: 'C:/repo/src/Actual.tsx:2:5', oldHash: 'h4', newHash: 'h3', newDigest: sha256(beforeActual), newCoordinates: { line: 2, column: 5 } },
+      { oldSourceId: 'src/Other.tsx:1:1', oldHash: 'ho2', newHash: 'ho1', newDigest: otherDigest, newCoordinates: { line: 1, column: 1 } },
+    ]);
+    expect(undoPlan.deletedSourceIds).toEqual(expect.arrayContaining([
+      'Alias.tsx:1:25',
+      'C:/repo/src/Actual.tsx:1:25',
+    ]));
+  });
+
+  test('markFileDrifted and prepareRestore resolve aliases against projectRoot without matching nested files by suffix', () => {
+    const rooted = new HistoryStore('/repo');
+    rooted.push({
+      description: 'Edit nested App',
+      diffs: [{ file: '/repo/nested/App.tsx', aliases: ['nested/App.tsx'], before: 'n0', after: 'n1' }],
+    });
+    expect(rooted.markFileDrifted('App.tsx', 'root-external')).toBe(false);
+    expect(rooted.markFileDrifted('/repo/App.tsx', 'root-external')).toBe(false);
+    expect(rooted.getState().stack[0].stale).toBeUndefined();
+
+    rooted.push({
+      description: 'Edit root App',
+      diffs: [{ file: '/repo/App.tsx', aliases: ['App.tsx'], before: 'r0', after: 'r1' }],
+    });
+    expect(rooted.markFileDrifted('/repo/nested/App.tsx', 'nested-external')).toBe(true);
+    expect(rooted.getState().stack[0].stale).toBe(true);
+    expect(rooted.getState().stack[1].stale).toBeUndefined();
+
+    rooted.push({
+      description: 'Edit symlink Alias',
+      diffs: [{ file: '/repo/src/Actual.tsx', aliases: ['Alias.tsx'], before: 'a0', after: 'a1' }],
+      selectionRemaps: [
+        { oldSourceId: '/repo/Alias.tsx:1:10', oldHash: 'h1', newHash: 'h2', newDigest: 'd-forward', newCoordinates: { line: 1, column: 10 } },
+      ],
+    });
+    expect(rooted.markFileDrifted('/repo/nested/Alias.tsx', 'other')).toBe(false);
+    expect(rooted.getState().stack[2].stale).toBeUndefined();
+
+    const restoreAlias = rooted.prepareRestore(1);
+    expect(restoreAlias.selectionRemaps).toEqual([
+      { oldSourceId: '/repo/Alias.tsx:1:10', oldHash: 'h2', newHash: 'h1', newDigest: sha256('a0'), newCoordinates: { line: 1, column: 10 } },
+    ]);
+
+    const unrooted = new HistoryStore();
+    unrooted.push({
+      description: 'Edit root App without root',
+      diffs: [{ file: '/repo/App.tsx', aliases: ['App.tsx'], before: 'r0', after: 'r1' }],
+    });
+    expect(unrooted.markFileDrifted('/repo/nested/App.tsx', 'nested-external')).toBe(false);
+    expect(unrooted.getState().stack[0].stale).toBeUndefined();
+  });
 });

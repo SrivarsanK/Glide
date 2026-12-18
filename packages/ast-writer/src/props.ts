@@ -75,8 +75,8 @@ function describe(ast: t.File, node: t.JSXElement) {
   return { scope, tag: t.isJSXIdentifier(name) ? name.name : 'Component', spread, props: [...props.values()] };
 }
 
-export function inspectJSXProps(source: string, line: number, column: number) {
-  const ast = parseTSX(source);
+export function inspectJSXProps(source: string, line: number, column: number, filePath?: string) {
+  const ast = parseTSX(source, { filePath });
   let node: t.JSXElement | undefined;
   t.traverseFast(ast, item => { if (t.isJSXElement(item) && item.loc?.start.line === line && item.loc.start.column === column - 1) node = item; });
   if (!node) throw new Error('INVALID_TARGET: Select an exact authored element.');
