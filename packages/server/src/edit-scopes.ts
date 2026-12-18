@@ -49,13 +49,15 @@ export function handleInspectScopes(ws: WebSocket, message: any, ctx: GlideWsCon
       return entry;
     };
     // A usage edit reaches the element only if every level below it passes className on.
-    const forwards = levels.slice(0, -1).map(level => {
+    const forwards = levels.slice(0, -1).map((level, index) => {
       const entry = read(level.file);
-      return forwardsClassName(entry.code, level.line, level.column, entry.canonical);
+      const ownerName = typeof levels[index + 1].name === 'string' ? levels[index + 1].name : undefined;
+      return forwardsClassName(entry.code, level.line, level.column, entry.canonical, ownerName);
     });
     const props = levels[1].props && typeof levels[1].props === 'object' ? levels[1].props : {};
     const first = read(levels[0].file);
-    const variants = activeVariants(first.code, levels[0].line, levels[0].column, props, first.canonical);
+    const rootName = typeof levels[1].name === 'string' ? levels[1].name : undefined;
+    const variants = activeVariants(first.code, levels[0].line, levels[0].column, props, first.canonical, rootName);
     levels.forEach(level => read(level.file));
     ws.send(JSON.stringify({
       type: 'edit-scopes',

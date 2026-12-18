@@ -7,8 +7,8 @@
 import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import { parseTSX } from '@srivarsank/core';
-import { cvaDefinition, propertyName, readClassExpression, type BindingScope, type VariantOption } from './class-expression.js';
-import { restWithout } from './element-mutate.js';
+import { readClassExpression, type VariantOption } from './class-expression.js';
+import { callSiteField, createComponentPropContext, cvaDefinition, elementForwardsClassName, propertyName, resolveCvaCallValue, resolvePropOrigin, type CallSiteField, type ComponentPropContext, type PropScope } from './prop-flow.js';
 
 type TraverseFn = typeof traverseModule.default;
 const traverse = ((traverseModule as unknown as { default?: TraverseFn }).default ?? traverseModule) as unknown as TraverseFn;
@@ -24,42 +24,19 @@ function elementAt(source: string, line: number, column: number, filePath?: stri
   return found;
 }
 
-/** A binding that holds the component's props or part of them: a parameter, or a value read from one. */
-function fromProps(scope: BindingScope, name: string): boolean {
-  const binding = scope.getBinding(name);
-  if (!binding) return false;
-  if (binding.kind === 'param') return true;
-  const node = binding.path?.node;
-  return t.isVariableDeclarator(node) && t.isIdentifier(node.init) && scope.getBinding(node.init.name)?.kind === 'param';
-}
-
 /**
  * Whether the element at line:column applies the className its component receives,
  * as `cn(base, className)`, `props.className` or a `{...props}` spread do. A class
  * added where the component is used only reaches the element when this holds.
  */
-export function forwardsClassName(source: string, line: number, column: number, filePath?: string): boolean {
-  const element = elementAt(source, line, column, filePath);
-  const attributes = element.get('openingElement').get('attributes');
-  const index = attributes.findIndex(attr => attr.isJSXAttribute() && t.isJSXIdentifier(attr.node.name, { name: 'className' }));
-  let uses = false;
-  if (index >= 0) {
-    attributes[index].traverse({
-      ReferencedIdentifier(path: NodePath<t.Identifier | t.JSXIdentifier>) {
-        if (path.node.name === 'className' && fromProps(path.scope, 'className')) { uses = true; path.stop(); }
-      },
-      MemberExpression(path: NodePath<t.MemberExpression>) {
-        const { object, property, computed } = path.node;
-        if (!computed && t.isIdentifier(property, { name: 'className' }) && t.isIdentifier(object) && fromProps(path.scope, object.name)) {
-          uses = true; path.stop();
-        }
-      },
-    });
-  }
-  // A spread after the attribute (or anywhere, without one) passes className on unless it was taken out.
-  const spreads = attributes.slice(index + 1).filter((attr): attr is NodePath<t.JSXSpreadAttribute> => attr.isJSXSpreadAttribute());
-  return uses || spreads.some(spread => t.isIdentifier(spread.node.argument)
-    && fromProps(spread.scope, spread.node.argument.name) && !restWithout(spread.node, 'className', spread.scope));
+export function forwardsClassName(
+  source: string,
+  line: number,
+  column: number,
+  filePath?: string,
+  componentName?: string,
+): boolean {
+  return elementForwardsClassName(elementAt(source, line, column, filePath), componentName);
 }
 
 export interface ActiveVariant extends VariantOption {
@@ -73,11 +50,19 @@ export interface ActiveVariant extends VariantOption {
  * The cva variant options the element at line:column renders with, from the props
  * its component received and the definition's defaultVariants.
  */
-export function activeVariants(source: string, line: number, column: number, props: Record<string, unknown>, filePath?: string): ActiveVariant[] {
+export function activeVariants(
+  source: string,
+  line: number,
+  column: number,
+  props: Record<string, unknown>,
+  filePath?: string,
+  componentName?: string,
+): ActiveVariant[] {
   const element = elementAt(source, line, column, filePath);
   const attribute = element.node.openingElement.attributes.find((attr): attr is t.JSXAttribute =>
     t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name, { name: 'className' }));
   if (!t.isJSXExpressionContainer(attribute?.value) || t.isJSXEmptyExpression(attribute.value.expression)) return [];
+  const ctx = createComponentPropContext(element, componentName);
   const result: ActiveVariant[] = [];
   const seen = new Set<t.Node>();
   const visit = (node: t.Node) => {
@@ -85,7 +70,7 @@ export function activeVariants(source: string, line: number, column: number, pro
       const definition = cvaDefinition(node.callee.name, element.scope);
       if (definition && !seen.has(definition.call)) {
         seen.add(definition.call);
-        result.push(...optionsOf(definition.call, props).map(option => ({
+        result.push(...optionsOf(node, definition.call, element.scope, ctx, props).map(option => ({
           ...option, definition: (node.callee as t.Identifier).name, shared: definition.usedElsewhere })));
       }
     }
@@ -103,23 +88,65 @@ export function activeVariants(source: string, line: number, column: number, pro
   return result.filter(option => editable.some(piece => piece.variant?.group === option.group && piece.variant.option === option.option));
 }
 
-function optionsOf(call: t.CallExpression, props: Record<string, unknown>): VariantOption[] {
-  const config = call.arguments[1];
+function defaultVariantValue(defaults: t.Expression | t.PatternLike | undefined, name: string): unknown {
+  if (!t.isObjectExpression(defaults)) return undefined;
+  const fallback = defaults.properties.find((prop): prop is t.ObjectProperty => t.isObjectProperty(prop) && propertyName(prop) === name)?.value;
+  if (t.isStringLiteral(fallback) || t.isNumericLiteral(fallback) || t.isBooleanLiteral(fallback)) return fallback.value;
+  return undefined;
+}
+
+function optionsOf(
+  callSite: t.CallExpression,
+  definition: t.CallExpression,
+  scope: PropScope,
+  ctx: ComponentPropContext | null,
+  props: Record<string, unknown>,
+): VariantOption[] {
+  const config = definition.arguments[1];
   if (!t.isObjectExpression(config)) return [];
   const field = (name: string) => config.properties.find((prop): prop is t.ObjectProperty =>
     t.isObjectProperty(prop) && propertyName(prop) === name)?.value;
   const variants = field('variants'), defaults = field('defaultVariants');
   if (!t.isObjectExpression(variants)) return [];
   const options: VariantOption[] = [];
+  const callArg = callSite.arguments[0];
+  const classifySpread = (key: string) => (arg: t.Expression) => {
+    if (!ctx) return 'unknown' as const;
+    const origin = resolvePropOrigin(arg, scope, ctx, false);
+    if (origin.kind === 'whole-props') return 'props' as const;
+    if (origin.kind === 'rest-props') return origin.omitted.has(key) ? 'omits' as const : 'props' as const;
+    return 'unknown' as const;
+  };
+  const evalField = (field: CallSiteField, name: string): unknown => {
+    switch (field.kind) {
+      case 'absent':
+        return defaultVariantValue(defaults, name);
+      case 'unknown':
+        return undefined;
+      case 'props':
+        return props[name] !== undefined ? props[name] : evalField(field.before, name);
+      case 'expr': {
+        const resolved = resolveCvaCallValue(field.expr, scope, ctx);
+        if (resolved.kind === 'literal') return resolved.value;
+        if (resolved.kind === 'null' || resolved.kind === 'unknown') return undefined;
+        if (resolved.kind === 'undefined') return defaultVariantValue(defaults, name);
+        const raw = props[resolved.name];
+        if (raw !== undefined) return raw;
+        if (resolved.hasDynamicDefault) return undefined;
+        if (resolved.defaultValue !== undefined) return resolved.defaultValue;
+        return defaultVariantValue(defaults, name);
+      }
+    }
+  };
+
   for (const group of variants.properties) {
     const name = t.isObjectProperty(group) ? propertyName(group) : null;
     if (!name || !t.isObjectExpression((group as t.ObjectProperty).value)) continue;
-    let value: unknown = props[name];
-    if (value === undefined && t.isObjectExpression(defaults)) {
-      const fallback = defaults.properties.find((prop): prop is t.ObjectProperty => t.isObjectProperty(prop) && propertyName(prop) === name)?.value;
-      if (t.isStringLiteral(fallback) || t.isNumericLiteral(fallback) || t.isBooleanLiteral(fallback)) value = fallback.value;
+    const field = callSiteField(callArg, name, classifySpread(name));
+    const value = evalField(field, name);
+    if (value !== undefined && ['string', 'number', 'boolean'].includes(typeof value)) {
+      options.push({ group: name, option: String(value) });
     }
-    if (value !== undefined && ['string', 'number', 'boolean'].includes(typeof value)) options.push({ group: name, option: String(value) });
   }
   return options;
 }
