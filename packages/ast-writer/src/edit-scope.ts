@@ -77,7 +77,7 @@ export function activeCvaScopes(
   const valuePath = attrPath?.get('value');
   if (!valuePath || !valuePath.isJSXExpressionContainer()) return [];
   const exprPath = valuePath.get('expression');
-  if (exprPath.isJSXEmptyExpression()) return [];
+  if (!exprPath.isExpression()) return [];
   const ctx = createComponentPropContext(element, options.componentName);
 
   const parsedExternalAsts = new Map<string, t.File>();
