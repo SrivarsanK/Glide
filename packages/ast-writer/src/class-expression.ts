@@ -6,9 +6,9 @@
 
 import * as t from '@babel/types';
 import _generate from '@babel/generator';
+import { callSiteField, CLASS_HELPERS, cvaDefinition, propertyName, spreadOmitsProp, unwrapTS } from './prop-flow.js';
 
 const generate = (_generate as any).default || _generate;
-export const CLASS_HELPERS = new Set(['cn', 'clsx', 'cx', 'classnames', 'classNames', 'twMerge', 'twJoin']);
 
 /** The scope of the edited element, used to find cva definitions. */
 export interface BindingScope { getBinding(name: string): any }
@@ -43,6 +43,8 @@ export interface ClassExpression {
   pieces: ClassPiece[];
   /** Puts a class string before the other arguments of the outermost helper call. */
   prepend?: (classes: string) => void;
+  /** Set when a cva call-site `class`/`className` may be overridden by a spread or computed key. */
+  blockedBySpread?: boolean;
 }
 
 const source = (node: t.Node): string => {
@@ -166,22 +168,6 @@ function quasiPiece(template: t.TemplateLiteral, index: number, origin: Origin):
   };
 }
 
-/** The `cva(base, config)` call a same-file constant is bound to, and whether other code also uses it. */
-export function cvaDefinition(name: string, scope?: BindingScope): { call: t.CallExpression; usedElsewhere: boolean } | null {
-  const binding = scope?.getBinding(name);
-  const node = binding?.constant ? binding.path?.node : null;
-  if (!t.isVariableDeclarator(node) || !t.isCallExpression(node.init) || !t.isIdentifier(node.init.callee, { name: 'cva' })) return null;
-  // `VariantProps<typeof buttonVariants>` names the type only; every other reference, export included, uses the classes.
-  const uses = (binding.referencePaths ?? []).filter((ref: any) => !ref.parentPath?.isTSTypeQuery());
-  const exported = !!binding.path.parentPath?.parentPath?.isExportNamedDeclaration();
-  return { call: node.init, usedElsewhere: exported || uses.length !== 1 };
-}
-
-export function propertyName(prop: t.ObjectProperty): string | null {
-  if (prop.computed) return null;
-  return t.isIdentifier(prop.key) ? prop.key.name : t.isStringLiteral(prop.key) ? prop.key.value : null;
-}
-
 /** Read the class lists of a className expression. Unreadable parts, such as `className`, are skipped. */
 export function readClassExpression(expression: t.Expression, scope?: BindingScope): ClassExpression {
   const result: ClassExpression = { pieces: [] };
@@ -262,11 +248,16 @@ export function readClassExpression(expression: t.Expression, scope?: BindingSco
       if (definition) {
         visitCva(definition, node.callee.name, origin.condition);
         const callArg = node.arguments[0];
-        if (t.isObjectExpression(callArg)) {
-          for (const field of callArg.properties) {
-            if (t.isObjectProperty(field) && ['class', 'className'].includes(propertyName(field) ?? '')) {
-              visit(field.value, origin);
-            }
+        const unwrappedArg = unwrapTS(callArg);
+        const hasExplicitKey = (key: string) => t.isObjectExpression(unwrappedArg)
+          && unwrappedArg.properties.some(prop => t.isObjectProperty(prop) && propertyName(prop) === key);
+        for (const key of ['class', 'className'] as const) {
+          const field = callSiteField(callArg, key, arg =>
+            spreadOmitsProp(arg, key, scope) ? 'omits' : 'unknown');
+          if (field.kind === 'expr') {
+            visit(field.expr, origin);
+          } else if (field.kind !== 'absent' && (key === 'className' || hasExplicitKey(key))) {
+            result.blockedBySpread = true;
           }
         }
       }

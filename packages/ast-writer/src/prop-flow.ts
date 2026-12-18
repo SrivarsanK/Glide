@@ -4,13 +4,19 @@
  * (`params[0]`) and tracks `className` forwarding and rest-spread exclusions.
  */
 
-import type { NodePath } from '@babel/traverse';
+import type { Binding, NodePath, Scope } from '@babel/traverse';
 import * as t from '@babel/types';
-import { CLASS_HELPERS, cvaDefinition, propertyName, type BindingScope } from './class-expression.js';
 
 const MAX_HOPS = 6;
 const MUTATING_OBJECT_CALLS = new Set(['assign', 'defineProperty', 'defineProperties']);
 const MUTATING_REFLECT_CALLS = new Set(['set', 'deleteProperty', 'defineProperty']);
+
+export const CLASS_HELPERS = new Set(['cn', 'clsx', 'cx', 'classnames', 'classNames', 'twMerge', 'twJoin']);
+
+/** Scope lookup interface used by AST class-expression and prop-flow helpers. */
+export interface PropScope {
+  getBinding(name: string): Binding | undefined;
+}
 
 export type PropOrigin =
   | { kind: 'whole-props' }
@@ -23,14 +29,36 @@ export type CvaCallValue =
   | { kind: 'literal'; value: string | number | boolean }
   | { kind: 'null' }
   | { kind: 'undefined' }
-  | { kind: 'prop'; name: string; defaultValue?: string | number | boolean; hasDynamicDefault?: boolean }
+  | Extract<PropOrigin, { kind: 'prop' }>
   | { kind: 'unknown' };
 
 export interface ComponentPropContext {
-  paramOrigins: Map<any, PropOrigin>;
+  paramOrigins: Map<Binding, PropOrigin>;
 }
 
-function unwrapTS(node: t.Node | null | undefined): t.Node | null {
+export type CallSiteField =
+  | { kind: 'absent' }
+  | { kind: 'expr'; expr: t.Expression }
+  | { kind: 'props'; before: CallSiteField }
+  | { kind: 'unknown' };
+
+export type SpreadClassification = 'omits' | 'props' | 'unknown';
+
+interface PatternPropBinding {
+  key: string;
+  binding: Binding;
+  defaultValue?: string | number | boolean;
+  hasDynamicDefault?: boolean;
+}
+
+interface PatternBindings {
+  props: PatternPropBinding[];
+  rest: { binding: Binding; omitted: Set<string> } | null;
+  hasComputedKey: boolean;
+}
+
+/** Unwrap TypeScript type casts, non-null assertions, and parentheses around an AST node. */
+export function unwrapTS(node: t.Node | null | undefined): t.Node | null {
   let cur = node ?? null;
   while (
     t.isTSAsExpression(cur)
@@ -44,10 +72,44 @@ function unwrapTS(node: t.Node | null | undefined): t.Node | null {
   return cur;
 }
 
+/** Static property key name for an ObjectProperty, or `null` for computed/unsupported keys. */
+export function propertyName(prop: t.ObjectProperty): string | null {
+  if (prop.computed) return null;
+  return t.isIdentifier(prop.key) ? prop.key.name : t.isStringLiteral(prop.key) ? prop.key.value : null;
+}
+
+/** The `cva(base, config)` call a same-file constant is bound to, and whether other code also uses it. */
+export function cvaDefinition(name: string, scope?: PropScope): { call: t.CallExpression; usedElsewhere: boolean } | null {
+  const binding = scope?.getBinding(name);
+  if (!binding?.constant) return null;
+  const node = binding.path.node;
+  if (!t.isVariableDeclarator(node) || !t.isCallExpression(node.init) || !t.isIdentifier(node.init.callee, { name: 'cva' })) return null;
+  // `VariantProps<typeof buttonVariants>` names the type only; every other reference, export included, uses the classes.
+  const uses = binding.referencePaths.filter(ref => !ref.parentPath?.isTSTypeQuery());
+  const exported = !!binding.path.parentPath?.parentPath?.isExportNamedDeclaration();
+  return { call: node.init, usedElsewhere: exported || uses.length !== 1 };
+}
+
 function staticMemberName(node: t.MemberExpression): string | null {
   if (!node.computed && t.isIdentifier(node.property)) return node.property.name;
   if (node.computed && t.isStringLiteral(node.property)) return node.property.value;
   return null;
+}
+
+function isTSWrapperPath(path: NodePath): boolean {
+  return path.isTSAsExpression()
+    || path.isTSSatisfiesExpression()
+    || path.isTSTypeAssertion()
+    || path.isTSNonNullExpression()
+    || path.isParenthesizedExpression();
+}
+
+function skipWrapperParents(path: NodePath): NodePath {
+  let cur = path;
+  while (cur.parentPath && isTSWrapperPath(cur.parentPath)) {
+    cur = cur.parentPath;
+  }
+  return cur;
 }
 
 function isWrapperCallee(callee: t.Expression | t.V8IntrinsicIdentifier): boolean {
@@ -68,23 +130,16 @@ function candidateComponentInfo(fnPath: NodePath<t.Function>): {
   let isReactWrapper = false;
   let isExportDefault = false;
 
-  if (fnPath.isFunctionDeclaration() && fnPath.node.id) {
-    names.add(fnPath.node.id.name);
-  } else if (fnPath.isFunctionExpression() && fnPath.node.id) {
+  if ((fnPath.isFunctionDeclaration() || fnPath.isFunctionExpression()) && fnPath.node.id) {
     names.add(fnPath.node.id.name);
   }
 
-  let cur: NodePath<t.Node> = fnPath;
+  let cur: NodePath = skipWrapperParents(fnPath);
   while (cur.parentPath) {
     const parent = cur.parentPath;
-    if (parent.isTSAsExpression() || parent.isTSSatisfiesExpression()
-      || parent.isTSTypeAssertion() || parent.isParenthesizedExpression()) {
-      cur = parent;
-      continue;
-    }
     if (parent.isCallExpression() && parent.node.arguments[0] === cur.node && isWrapperCallee(parent.node.callee)) {
       isReactWrapper = true;
-      cur = parent;
+      cur = skipWrapperParents(parent);
       continue;
     }
     if (parent.isVariableDeclarator() && parent.node.init === cur.node && t.isIdentifier(parent.node.id)) {
@@ -104,7 +159,7 @@ function findEnclosingComponent(
   componentName?: string,
 ): NodePath<t.Function> | null {
   const candidates: Array<{ fn: NodePath<t.Function>; names: Set<string> }> = [];
-  let cur: NodePath<t.Node> | null = elementPath.parentPath;
+  let cur: NodePath | null = elementPath.parentPath;
   while (cur) {
     if (cur.isFunction()) {
       const info = candidateComponentInfo(cur);
@@ -116,40 +171,51 @@ function findEnclosingComponent(
   if (componentName) {
     const matched = candidates.find(candidate => candidate.names.has(componentName));
     if (matched) return matched.fn;
+    return candidates.length === 1 ? candidates[0].fn : null;
   }
   return candidates[0].fn;
 }
 
-/** Skip TS wrapper/parenthesis paths when checking how a reference is used by its parent. */
-function skipWrapperParents(ref: NodePath): { child: t.Node; parent: NodePath | null } {
-  let child: t.Node = ref.node;
-  let parent: NodePath | null = ref.parentPath;
-  while (parent && (parent.isTSAsExpression() || parent.isTSSatisfiesExpression()
-    || parent.isTSTypeAssertion() || parent.isTSNonNullExpression() || parent.isParenthesizedExpression())) {
-    child = parent.node;
-    parent = parent.parentPath;
+function isWriteTarget(path: NodePath): boolean {
+  let cur = skipWrapperParents(path);
+  while (cur.parentPath) {
+    const parent = cur.parentPath;
+    if (parent.isAssignmentExpression()) return parent.node.left === cur.node;
+    if (parent.isUpdateExpression()) return true;
+    if (parent.isUnaryExpression({ operator: 'delete' })) return true;
+    if (parent.isForInStatement() || parent.isForOfStatement()) return parent.node.left === cur.node;
+    if (parent.isArrayPattern() || parent.isRestElement()) {
+      cur = skipWrapperParents(parent);
+      continue;
+    }
+    if (parent.isAssignmentPattern()) {
+      if (parent.node.left !== cur.node) return false;
+      cur = skipWrapperParents(parent);
+      continue;
+    }
+    if (parent.isObjectProperty() && parent.node.value === cur.node && parent.parentPath?.isObjectPattern()) {
+      cur = skipWrapperParents(parent.parentPath);
+      continue;
+    }
+    return false;
   }
-  return { child, parent };
+  return false;
 }
 
-/** Require an immutable `const` or `param` binding with no direct or aliased in-place mutations. */
-function isSafeImmutableBinding(binding: any, checked = new Set<any>()): boolean {
+/** Require an immutable const/param binding with no direct or aliased writes; assignment aliases (p = props) and helper calls (strip(props)) stay a known limit. */
+function isSafeImmutableBinding(binding: Binding | undefined, checked = new Set<Binding>()): boolean {
   if (!binding) return false;
   if (checked.has(binding)) return true;
   if ((binding.kind !== 'const' && binding.kind !== 'param') || binding.constant !== true) return false;
   checked.add(binding);
 
-  for (const ref of binding.referencePaths ?? []) {
-    const { child, parent } = skipWrapperParents(ref);
+  for (const ref of binding.referencePaths) {
+    const wrapped = skipWrapperParents(ref);
+    const child = wrapped.node;
+    const parent = wrapped.parentPath;
     if (!parent) continue;
-    if (parent.isAssignmentExpression() && parent.node.left === child) return false;
-    if (parent.isUpdateExpression()) return false;
-    if (parent.isMemberExpression() && parent.node.object === child) {
-      const grand = parent.parentPath;
-      if (grand?.isAssignmentExpression() && grand.node.left === parent.node) return false;
-      if (grand?.isUpdateExpression()) return false;
-      if (grand?.isUnaryExpression({ operator: 'delete' })) return false;
-    }
+    if (isWriteTarget(wrapped)) return false;
+    if (parent.isMemberExpression() && parent.node.object === child && isWriteTarget(parent)) return false;
     if (parent.isCallExpression() && parent.node.arguments[0] === child) {
       const callee = unwrapTS(parent.node.callee);
       if (t.isMemberExpression(callee) && !callee.computed && t.isIdentifier(callee.object) && t.isIdentifier(callee.property)) {
@@ -165,31 +231,29 @@ function isSafeImmutableBinding(binding: any, checked = new Set<any>()): boolean
   return true;
 }
 
-function readPatternBindings(
-  pattern: t.ObjectPattern,
-  scope: any,
-  checkBinding: (binding: any) => boolean,
-  onProp: (keyName: string, targetName: string, info: { defaultValue?: string | number | boolean; hasDynamicDefault?: boolean }) => void,
-  onRest: (restName: string, omitted: Set<string>, hasComputedKey: boolean) => void,
-): void {
-  const hasComputedKey = pattern.properties.some(prop => t.isObjectProperty(prop) && prop.computed);
+function readPatternBindings(pattern: t.ObjectPattern, scope: Scope): PatternBindings {
+  let hasComputedKey = false;
   const staticKeys = new Set<string>();
-  const propEntries: Array<{ keyName: string; value: t.Node }> = [];
+  const propEntries: Array<{ key: string; value: t.Node }> = [];
   let restTarget: t.Identifier | null = null;
 
   for (const prop of pattern.properties) {
     if (t.isObjectProperty(prop)) {
-      if (prop.computed) continue;
-      const keyName = propertyName(prop);
-      if (!keyName) continue;
-      staticKeys.add(keyName);
-      propEntries.push({ keyName, value: prop.value });
+      if (prop.computed) {
+        hasComputedKey = true;
+        continue;
+      }
+      const key = propertyName(prop);
+      if (!key) continue;
+      staticKeys.add(key);
+      propEntries.push({ key, value: prop.value });
     } else if (t.isRestElement(prop) && t.isIdentifier(prop.argument)) {
       restTarget = prop.argument;
     }
   }
 
-  for (const { keyName, value } of propEntries) {
+  const props: PatternPropBinding[] = [];
+  for (const { key, value } of propEntries) {
     let target = value;
     let defaultValue: string | number | boolean | undefined;
     let hasDynamicDefault = false;
@@ -204,19 +268,21 @@ function readPatternBindings(
     }
     if (!t.isIdentifier(target)) continue;
     const binding = scope.getBinding(target.name);
-    if (!binding || !checkBinding(binding)) continue;
-    onProp(keyName, target.name, {
+    if (!binding) continue;
+    props.push({
+      key,
+      binding,
       ...(defaultValue !== undefined ? { defaultValue } : {}),
       ...(hasDynamicDefault ? { hasDynamicDefault: true } : {}),
     });
   }
 
-  if (restTarget) {
-    const restBinding = scope.getBinding(restTarget.name);
-    if (restBinding && checkBinding(restBinding)) {
-      onRest(restTarget.name, staticKeys, hasComputedKey);
-    }
-  }
+  const restBinding = restTarget ? scope.getBinding(restTarget.name) : undefined;
+  return {
+    props,
+    rest: restBinding ? { binding: restBinding, omitted: staticKeys } : null,
+    hasComputedKey,
+  };
 }
 
 /** Build the prop-origin environment anchored exclusively to the enclosing React component's `params[0]`. */
@@ -231,27 +297,64 @@ export function createComponentPropContext(
   const paramPattern = t.isAssignmentPattern(rawParam) ? rawParam.left : rawParam;
   if (t.isRestElement(paramPattern)) return null;
 
-  const paramOrigins = new Map<any, PropOrigin>();
+  const paramOrigins = new Map<Binding, PropOrigin>();
   if (t.isIdentifier(paramPattern)) {
     const binding = fnPath.scope.getBinding(paramPattern.name);
-    if (isSafeImmutableBinding(binding)) paramOrigins.set(binding, { kind: 'whole-props' });
+    if (binding && isSafeImmutableBinding(binding)) paramOrigins.set(binding, { kind: 'whole-props' });
   } else if (t.isObjectPattern(paramPattern)) {
-    readPatternBindings(
-      paramPattern,
-      fnPath.scope,
-      binding => isSafeImmutableBinding(binding),
-      (keyName, targetName, info) => {
-        const binding = fnPath.scope.getBinding(targetName);
-        if (binding) paramOrigins.set(binding, { kind: 'prop', name: keyName, ...info });
-      },
-      (restName, omitted, hasComputedKey) => {
-        const binding = fnPath.scope.getBinding(restName);
-        if (!binding) return;
-        paramOrigins.set(binding, hasComputedKey ? { kind: 'unknown' } : { kind: 'rest-props', omitted });
-      },
-    );
+    const parsed = readPatternBindings(paramPattern, fnPath.scope);
+    for (const entry of parsed.props) {
+      if (!isSafeImmutableBinding(entry.binding)) continue;
+      paramOrigins.set(entry.binding, {
+        kind: 'prop',
+        name: entry.key,
+        ...(entry.defaultValue !== undefined ? { defaultValue: entry.defaultValue } : {}),
+        ...(entry.hasDynamicDefault ? { hasDynamicDefault: true } : {}),
+      });
+    }
+    if (parsed.rest && isSafeImmutableBinding(parsed.rest.binding)) {
+      paramOrigins.set(
+        parsed.rest.binding,
+        parsed.hasComputedKey ? { kind: 'unknown' } : { kind: 'rest-props', omitted: parsed.rest.omitted },
+      );
+    }
   }
   return { paramOrigins };
+}
+
+/** Walk a `cva` call argument left-to-right to find the last writer of `key`. */
+export function callSiteField(
+  callArg: t.Node | null | undefined,
+  key: string,
+  classifySpread: (arg: t.Expression) => SpreadClassification,
+): CallSiteField {
+  const arg = unwrapTS(callArg);
+  if (!arg) return { kind: 'absent' };
+  if (!t.isObjectExpression(arg)) {
+    if (!t.isExpression(arg)) return { kind: 'unknown' };
+    const cls = classifySpread(arg);
+    if (cls === 'omits') return { kind: 'absent' };
+    if (cls === 'props') return { kind: 'props', before: { kind: 'absent' } };
+    return { kind: 'unknown' };
+  }
+
+  let state: CallSiteField = { kind: 'absent' };
+  for (const prop of arg.properties) {
+    if (t.isSpreadElement(prop)) {
+      const cls = classifySpread(prop.argument);
+      if (cls === 'omits') continue;
+      state = cls === 'props' ? { kind: 'props', before: state } : { kind: 'unknown' };
+    } else if (t.isObjectProperty(prop)) {
+      if (prop.computed) {
+        state = { kind: 'unknown' };
+      } else if (propertyName(prop) === key) {
+        state = t.isExpression(prop.value) ? { kind: 'expr', expr: prop.value } : { kind: 'unknown' };
+      }
+    } else {
+      state = { kind: 'unknown' };
+    }
+  }
+  return state;
 }
 
 function isClassOrigin(origin: PropOrigin): boolean {
@@ -267,22 +370,22 @@ function isWhitespaceBoundedInterpolation(quasis: t.TemplateElement[], index: nu
 /** Trace a value expression backward to its `PropOrigin` inside `ctx`. */
 export function resolvePropOrigin(
   expression: t.Node | null | undefined,
-  scope: BindingScope | any,
+  scope: PropScope,
   ctx: ComponentPropContext,
   allowClassPassthrough = false,
 ): PropOrigin {
-  const trace = (node: t.Node | null | undefined, curScope: any, hops: number, visited: Set<any>): PropOrigin => {
+  const trace = (node: t.Node | null | undefined, curScope: PropScope, hops: number, visited: Set<Binding>): PropOrigin => {
     if (hops > MAX_HOPS) return { kind: 'unknown' };
     const expr = unwrapTS(node);
     if (!expr) return { kind: 'unknown' };
 
     if (t.isIdentifier(expr)) {
-      const binding = curScope?.getBinding?.(expr.name);
+      const binding = curScope.getBinding(expr.name);
       if (!binding) return { kind: 'unknown' };
       const direct = ctx.paramOrigins.get(binding);
       if (direct) return direct;
       if (visited.has(binding) || !isSafeImmutableBinding(binding)) return { kind: 'unknown' };
-      const decl = binding.path?.node;
+      const decl = binding.path.node;
       if (!t.isVariableDeclarator(decl) || !decl.init) return { kind: 'unknown' };
       const nextVisited = new Set(visited);
       nextVisited.add(binding);
@@ -291,24 +394,23 @@ export function resolvePropOrigin(
       if (!t.isObjectPattern(decl.id)) return { kind: 'unknown' };
       if (initOrigin.kind !== 'whole-props' && initOrigin.kind !== 'rest-props') return { kind: 'unknown' };
 
-      let matched: PropOrigin = { kind: 'unknown' };
-      readPatternBindings(
-        decl.id,
-        binding.path.scope,
-        () => true,
-        (keyName, targetName, info) => {
-          if (targetName !== expr.name) return;
-          if (initOrigin.kind === 'rest-props' && initOrigin.omitted.has(keyName)) return;
-          matched = { kind: 'prop', name: keyName, ...info };
-        },
-        (restName, localKeys, hasComputedKey) => {
-          if (restName !== expr.name || hasComputedKey) return;
-          const omitted = new Set(initOrigin.kind === 'rest-props' ? initOrigin.omitted : []);
-          for (const key of localKeys) omitted.add(key);
-          matched = { kind: 'rest-props', omitted };
-        },
-      );
-      return matched;
+      const parsed = readPatternBindings(decl.id, binding.path.scope);
+      const propEntry = parsed.props.find(entry => entry.binding === binding);
+      if (propEntry) {
+        if (initOrigin.kind === 'rest-props' && initOrigin.omitted.has(propEntry.key)) return { kind: 'unknown' };
+        return {
+          kind: 'prop',
+          name: propEntry.key,
+          ...(propEntry.defaultValue !== undefined ? { defaultValue: propEntry.defaultValue } : {}),
+          ...(propEntry.hasDynamicDefault ? { hasDynamicDefault: true } : {}),
+        };
+      }
+      if (parsed.rest?.binding === binding && !parsed.hasComputedKey) {
+        const omitted = new Set(initOrigin.kind === 'rest-props' ? initOrigin.omitted : []);
+        for (const key of parsed.rest.omitted) omitted.add(key);
+        return { kind: 'rest-props', omitted };
+      }
+      return { kind: 'unknown' };
     }
 
     if (t.isMemberExpression(expr)) {
@@ -349,27 +451,16 @@ export function resolvePropOrigin(
         return { kind: 'unknown' };
       }
       const def = cvaDefinition(expr.callee.name, curScope);
-      const arg0 = expr.arguments[0] ? unwrapTS(expr.arguments[0]) : null;
-      if (def && t.isObjectExpression(arg0)) {
-        let classExpr: t.Expression | null = null;
-        let classNameExpr: t.Expression | null = null;
-        for (const prop of arg0.properties) {
-          if (t.isSpreadElement(prop)) {
-            classExpr = null;
-            classNameExpr = null;
-            continue;
-          }
-          if (!t.isObjectProperty(prop) || prop.computed) {
-            classExpr = null;
-            classNameExpr = null;
-            continue;
-          }
-          const key = propertyName(prop);
-          if (key === 'class' && t.isExpression(prop.value)) classExpr = prop.value;
-          else if (key === 'className' && t.isExpression(prop.value)) classNameExpr = prop.value;
-        }
-        for (const candidate of [classExpr, classNameExpr]) {
-          if (candidate && isClassOrigin(trace(candidate, curScope, hops + 1, visited))) {
+      if (def) {
+        for (const key of ['class', 'className'] as const) {
+          const field = callSiteField(expr.arguments[0], key, arg => {
+            const origin = trace(arg, curScope, hops + 1, visited);
+            if (origin.kind === 'whole-props') return 'props';
+            if (origin.kind === 'rest-props') return origin.omitted.has(key) ? 'omits' : 'props';
+            return 'unknown';
+          });
+          if (field.kind === 'props' && key === 'className') return { kind: 'class-passthrough' };
+          if (field.kind === 'expr' && isClassOrigin(trace(field.expr, curScope, hops + 1, visited))) {
             return { kind: 'class-passthrough' };
           }
         }
@@ -414,69 +505,48 @@ export function elementForwardsClassName(elementPath: NodePath<t.JSXElement>, co
 }
 
 /**
- * Whether a spread attribute traces cleanly through immutable bindings from a rest pattern
+ * Whether a spread argument traces cleanly through immutable bindings from a rest pattern
  * that statically destructured `name` out, guaranteeing the spread cannot supply `name`.
  */
-export function spreadOmitsProp(spread: t.JSXSpreadAttribute, name: string, scope?: BindingScope): boolean {
-  const visited = new Set<any>();
+export function spreadOmitsProp(argument: t.Expression, name: string, scope?: PropScope): boolean {
+  const visited = new Set<Binding>();
 
-  const tracesOmitted = (node: t.Node | null | undefined, curScope: any, hops: number): boolean => {
-    if (hops > MAX_HOPS) return false;
+  const tracesOmitted = (node: t.Node | null | undefined, curScope: PropScope | undefined, hops: number): boolean => {
+    if (hops > MAX_HOPS || !curScope) return false;
     const expr = unwrapTS(node);
-    if (!t.isIdentifier(expr) || !curScope) return false;
+    if (!t.isIdentifier(expr)) return false;
     const binding = curScope.getBinding(expr.name);
     if (!binding || visited.has(binding) || !isSafeImmutableBinding(binding)) return false;
     visited.add(binding);
 
-    const rawNode = binding.path?.node;
-    const paramPattern = t.isAssignmentPattern(rawNode) ? rawNode.left : rawNode;
-    if (t.isObjectPattern(paramPattern)) {
-      let omittedHere = false;
-      let isValidRest = false;
-      readPatternBindings(
-        paramPattern,
-        binding.path.scope,
-        () => true,
-        () => {},
-        (restName, staticKeys, hasComputedKey) => {
-          if (restName !== expr.name || hasComputedKey) return;
-          isValidRest = true;
-          omittedHere = staticKeys.has(name);
-        },
-      );
-      return isValidRest && omittedHere;
+    const rawNode = binding.path.node;
+    let pattern: t.Node | null = null;
+    let nextInit: t.Expression | null = null;
+    if (t.isVariableDeclarator(rawNode)) {
+      if (!rawNode.init) return false;
+      if (t.isIdentifier(rawNode.id, { name: expr.name })) {
+        return tracesOmitted(rawNode.init, binding.path.scope, hops + 1);
+      }
+      pattern = rawNode.id;
+      nextInit = rawNode.init;
+    } else {
+      pattern = t.isAssignmentPattern(rawNode) ? rawNode.left : rawNode;
     }
+    if (!t.isObjectPattern(pattern)) return false;
 
-    if (!t.isVariableDeclarator(rawNode) || !rawNode.init) return false;
-    if (t.isIdentifier(rawNode.id, { name: expr.name })) {
-      return tracesOmitted(rawNode.init, binding.path.scope, hops + 1);
-    }
-    if (!t.isObjectPattern(rawNode.id)) return false;
-    let omittedHere = false;
-    let isValidRest = false;
-    readPatternBindings(
-      rawNode.id,
-      binding.path.scope,
-      () => true,
-      () => {},
-      (restName, staticKeys, hasComputedKey) => {
-        if (restName !== expr.name || hasComputedKey) return;
-        isValidRest = true;
-        omittedHere = staticKeys.has(name);
-      },
-    );
-    if (!isValidRest) return false;
-    if (omittedHere) return true;
-    return tracesOmitted(rawNode.init, binding.path.scope, hops + 1);
+    const parsed = readPatternBindings(pattern, binding.path.scope);
+    if (!parsed.rest || parsed.rest.binding !== binding || parsed.hasComputedKey) return false;
+    if (parsed.rest.omitted.has(name)) return true;
+    return nextInit ? tracesOmitted(nextInit, binding.path.scope, hops + 1) : false;
   };
 
-  return tracesOmitted(spread.argument, scope, 0);
+  return tracesOmitted(argument, scope, 0);
 }
 
 /** Resolve an argument expression in a `cva({...})` call to a literal, null/undefined, or component prop source. */
 export function resolveCvaCallValue(
   expression: t.Expression,
-  scope: BindingScope | any,
+  scope: PropScope,
   ctx: ComponentPropContext | null,
 ): CvaCallValue {
   const unwrapped = unwrapTS(expression);
@@ -488,13 +558,5 @@ export function resolveCvaCallValue(
   if (t.isIdentifier(unwrapped, { name: 'undefined' })) return { kind: 'undefined' };
   if (!ctx) return { kind: 'unknown' };
   const origin = resolvePropOrigin(unwrapped, scope, ctx, false);
-  if (origin.kind === 'prop') {
-    return {
-      kind: 'prop',
-      name: origin.name,
-      ...(origin.defaultValue !== undefined ? { defaultValue: origin.defaultValue } : {}),
-      ...(origin.hasDynamicDefault ? { hasDynamicDefault: true } : {}),
-    };
-  }
-  return { kind: 'unknown' };
+  return origin.kind === 'prop' ? origin : { kind: 'unknown' };
 }

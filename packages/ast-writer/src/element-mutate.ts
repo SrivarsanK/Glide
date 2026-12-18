@@ -15,7 +15,7 @@ function getStaticAttribute(opening: t.JSXOpeningElement, name: string, scope?: 
   // A spread after the attribute overrides it; a written attribute goes last, after every spread.
   const position = attr ? opening.attributes.indexOf(attr) : -1;
   if (opening.attributes.some((spread, index) => t.isJSXSpreadAttribute(spread) && index > position
-    && !spreadOmitsProp(spread, name, scope))) {
+    && !spreadOmitsProp(spread.argument, name, scope))) {
     throw new Error(`UNSUPPORTED_OPERATION: ${name} may come from a spread attribute.`);
   }
   if (attributes.length > 1) {
@@ -40,7 +40,10 @@ function classLiteral(attr?: t.JSXAttribute): t.StringLiteral | undefined {
 function mutateClassExpression(expression: t.Expression, property: string, value: any, breakpoint: string | undefined,
   pseudoState: string | undefined, theme: TailwindTheme, scope: BindingScope, variant?: VariantOption, preferred?: string): void {
   if (property === 'className') throw new Error('UNSUPPORTED_OPERATION: Replacing every class needs a static className string.');
-  const { pieces, prepend } = readClassExpression(expression, scope);
+  const { pieces, prepend, blockedBySpread } = readClassExpression(expression, scope);
+  if (blockedBySpread) {
+    throw new Error('UNSUPPORTED_OPERATION: className may come from a spread attribute.');
+  }
   if (variant) return mutateVariant(pieces, property, value, breakpoint, pseudoState, theme, variant, preferred);
   const always = pieces.filter(piece => !piece.condition);
   const plan: ClassEditPlan | null = planClassEdit(always.flatMap(piece => piece.tokens.filter(token => !token.partial).map(token => token.name)),

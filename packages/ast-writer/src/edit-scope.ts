@@ -7,8 +7,8 @@
 import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import { parseTSX } from '@srivarsank/core';
-import { cvaDefinition, propertyName, readClassExpression, type BindingScope, type VariantOption } from './class-expression.js';
-import { createComponentPropContext, elementForwardsClassName, resolveCvaCallValue, resolvePropOrigin, type ComponentPropContext, type PropOrigin } from './prop-flow.js';
+import { readClassExpression, type VariantOption } from './class-expression.js';
+import { callSiteField, createComponentPropContext, cvaDefinition, elementForwardsClassName, propertyName, resolveCvaCallValue, resolvePropOrigin, type CallSiteField, type ComponentPropContext, type PropScope } from './prop-flow.js';
 
 type TraverseFn = typeof traverseModule.default;
 const traverse = ((traverseModule as unknown as { default?: TraverseFn }).default ?? traverseModule) as unknown as TraverseFn;
@@ -98,7 +98,7 @@ function defaultVariantValue(defaults: t.Expression | t.PatternLike | undefined,
 function optionsOf(
   callSite: t.CallExpression,
   definition: t.CallExpression,
-  scope: BindingScope,
+  scope: PropScope,
   ctx: ComponentPropContext | null,
   props: Record<string, unknown>,
 ): VariantOption[] {
@@ -110,77 +110,43 @@ function optionsOf(
   if (!t.isObjectExpression(variants)) return [];
   const options: VariantOption[] = [];
   const callArg = callSite.arguments[0];
-
-  const resolveSpread = (node: t.Node): PropOrigin => (ctx ? resolvePropOrigin(node, scope, ctx, false) : { kind: 'unknown' });
+  const classifySpread = (key: string) => (arg: t.Expression) => {
+    if (!ctx) return 'unknown' as const;
+    const origin = resolvePropOrigin(arg, scope, ctx, false);
+    if (origin.kind === 'whole-props') return 'props' as const;
+    if (origin.kind === 'rest-props') return origin.omitted.has(key) ? 'omits' as const : 'props' as const;
+    return 'unknown' as const;
+  };
+  const evalField = (field: CallSiteField, name: string): unknown => {
+    switch (field.kind) {
+      case 'absent':
+        return defaultVariantValue(defaults, name);
+      case 'unknown':
+        return undefined;
+      case 'props':
+        return props[name] !== undefined ? props[name] : evalField(field.before, name);
+      case 'expr': {
+        const resolved = resolveCvaCallValue(field.expr, scope, ctx);
+        if (resolved.kind === 'literal') return resolved.value;
+        if (resolved.kind === 'null' || resolved.kind === 'unknown') return undefined;
+        if (resolved.kind === 'undefined') return defaultVariantValue(defaults, name);
+        const raw = props[resolved.name];
+        if (raw !== undefined) return raw;
+        if (resolved.hasDynamicDefault) return undefined;
+        if (resolved.defaultValue !== undefined) return resolved.defaultValue;
+        return defaultVariantValue(defaults, name);
+      }
+    }
+  };
 
   for (const group of variants.properties) {
     const name = t.isObjectProperty(group) ? propertyName(group) : null;
     if (!name || !t.isObjectExpression((group as t.ObjectProperty).value)) continue;
-
-    let expr: t.Expression | null = null;
-    let unknownOverride = false;
-    let passedBySpread: unknown;
-
-    if (t.isObjectExpression(callArg)) {
-      for (const prop of callArg.properties) {
-        if (t.isObjectProperty(prop)) {
-          if (prop.computed) {
-            unknownOverride = true;
-            expr = null;
-            continue;
-          }
-          if (propertyName(prop) === name && t.isExpression(prop.value)) {
-            expr = prop.value;
-            unknownOverride = false;
-            passedBySpread = undefined;
-          }
-        } else if (t.isSpreadElement(prop)) {
-          const origin = resolveSpread(prop.argument);
-          if (origin.kind === 'rest-props' && origin.omitted.has(name)) continue;
-          if (origin.kind === 'whole-props' || origin.kind === 'rest-props') {
-            if (props[name] !== undefined) {
-              passedBySpread = props[name];
-              expr = null;
-              unknownOverride = false;
-            }
-          } else {
-            unknownOverride = true;
-            expr = null;
-            passedBySpread = undefined;
-          }
-        }
-      }
-    } else if (callArg && t.isExpression(callArg)) {
-      const origin = resolveSpread(callArg);
-      if (origin.kind === 'whole-props' || origin.kind === 'rest-props') {
-        if (!(origin.kind === 'rest-props' && origin.omitted.has(name))) passedBySpread = props[name];
-      } else {
-        unknownOverride = true;
-      }
+    const field = callSiteField(callArg, name, classifySpread(name));
+    const value = evalField(field, name);
+    if (value !== undefined && ['string', 'number', 'boolean'].includes(typeof value)) {
+      options.push({ group: name, option: String(value) });
     }
-
-    let value: unknown;
-    if (unknownOverride) {
-      value = undefined;
-    } else if (passedBySpread !== undefined) {
-      value = passedBySpread;
-    } else if (expr) {
-      const resolved = resolveCvaCallValue(expr, scope, ctx);
-      if (resolved.kind === 'literal') value = resolved.value;
-      else if (resolved.kind === 'null' || resolved.kind === 'unknown') value = undefined;
-      else if (resolved.kind === 'undefined') value = defaultVariantValue(defaults, name);
-      else {
-        const raw = props[resolved.name];
-        if (raw !== undefined) value = raw;
-        else if (resolved.hasDynamicDefault) value = undefined;
-        else if (resolved.defaultValue !== undefined) value = resolved.defaultValue;
-        else value = defaultVariantValue(defaults, name);
-      }
-    } else {
-      value = defaultVariantValue(defaults, name);
-    }
-
-    if (value !== undefined && ['string', 'number', 'boolean'].includes(typeof value)) options.push({ group: name, option: String(value) });
   }
   return options;
 }
