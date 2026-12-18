@@ -33,14 +33,31 @@ describe('Module Resolver & ProjectPaths Containment', () => {
     const cfgCts = path.join(root, 'src', 'components', 'cfg.cts');
     const esmTs = path.join(root, 'src', 'components', 'tokens.ts');
     const dollarTs = path.join(root, 'src', 'components', '$&item.ts');
+    const formsDir = path.join(root, 'src', 'forms');
+    const wrongFormsDir = path.join(root, 'src', 'wrong', 'forms');
+    fs.mkdirSync(formsDir, { recursive: true });
+    fs.mkdirSync(wrongFormsDir, { recursive: true });
+    const formsVariantsTs = path.join(formsDir, 'button-variants.ts');
+    const wrongVariantsTs = path.join(wrongFormsDir, 'button.ts');
     fs.writeFileSync(variantsTs, 'export const bv = 1;\n', 'utf8');
     fs.writeFileSync(utilMts, 'export const u = 2;\n', 'utf8');
     fs.writeFileSync(cfgCts, 'export const c = 3;\n', 'utf8');
     fs.writeFileSync(esmTs, 'export const tok = 4;\n', 'utf8');
     fs.writeFileSync(dollarTs, 'export const d = 5;\n', 'utf8');
+    fs.writeFileSync(formsVariantsTs, 'export const fv = 6;\n', 'utf8');
+    fs.writeFileSync(wrongVariantsTs, 'export const wv = 7;\n', 'utf8');
     fs.writeFileSync(
       path.join(root, 'tsconfig.json'),
-      JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@ui/*': ['src/components/*'] } } }),
+      JSON.stringify({
+        compilerOptions: {
+          baseUrl: '.',
+          paths: {
+            '@ui/*': ['src/components/*'],
+            '@ui/*-variants': ['src/wrong/*'],
+            '@ui/forms/*': ['src/forms/*'],
+          },
+        },
+      }),
       'utf8',
     );
 
@@ -51,6 +68,10 @@ describe('Module Resolver & ProjectPaths Containment', () => {
     expect(resolver.resolveImport('@ui/button-variants', fromFile)).toEqual({
       kind: 'resolved',
       file: fs.realpathSync.native(variantsTs),
+    });
+    expect(resolver.resolveImport('@ui/forms/button-variants', fromFile)).toEqual({
+      kind: 'resolved',
+      file: fs.realpathSync.native(formsVariantsTs),
     });
     expect(resolver.resolveImport('@ui/$&item', fromFile)).toEqual({
       kind: 'resolved',

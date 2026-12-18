@@ -355,10 +355,10 @@ function loadTsConfigResolution(projectRoot: string, paths?: ProjectPaths): TsCo
     }
   }
 
-  // TypeScript matches exact patterns first, then wildcards ordered by prefix+suffix length descending.
+  // TypeScript matches exact patterns first, then wildcards ordered by prefix length before `*` descending.
   entries.sort((a, b) => {
     if (a.hasWildcard !== b.hasWildcard) return a.hasWildcard ? 1 : -1;
-    return (b.prefix.length + b.suffix.length) - (a.prefix.length + a.suffix.length);
+    return b.prefix.length - a.prefix.length;
   });
 
   return { baseUrls, paths: entries };
