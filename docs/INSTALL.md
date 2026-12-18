@@ -27,7 +27,7 @@
 
 # Glide Installation & Integration Guide
 
-> Doc version: Glide 3.2.0 · Checked 2026-12-18 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+> Doc version: Glide 3.2.1 · Checked 2026-12-18 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
 Add **Glide** (`@srivarsank/glide`), a local code-native visual editor, to Vite projects (React, Vue, Svelte, Astro, or plain HTML) or Next.js dev servers.
 
