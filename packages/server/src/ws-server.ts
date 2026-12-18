@@ -101,7 +101,7 @@ export class GlideServer {
   private editCallbacks: EditCallback[] = [];
   private projectPaths: ProjectPaths;
   private mutations: MutationService;
-  private history = new HistoryStore();
+  private history: HistoryStore;
   private notifiedTransactions = new Set<string>();
   /** file:line:column found from a React fiber, and why that position stays read-only. */
   private ownerReadonly = new Map<string, string>();
@@ -138,6 +138,7 @@ export class GlideServer {
 
   constructor(port = 7777, targetPort = 5173, config: GlideConfig = DEFAULT_CONFIG, projectRoot = process.cwd()) {
     this.projectPaths = new ProjectPaths(projectRoot);
+    this.history = new HistoryStore(this.projectPaths.root);
     this.mutations = new MutationService(this.projectPaths.root, {
       onPersist: (diffs, operations, meta) => {
         if (!diffs.length) return;

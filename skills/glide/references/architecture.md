@@ -53,7 +53,8 @@ File saved in the IDE (or by an agent)
 File watcher in ws-server.ts (Glide's own writes are ignored by digest)
             │
             ▼
-For `.tsx`/`.jsx`/`.ts`/`.js`: `scene_update` and `tree` are broadcast with a new generation
+For `.tsx`/`.jsx`/`.js`/`.mjs`/`.cjs`: `scene_update` and `tree` are broadcast with a new generation
+For `.ts`/`.mts`/`.cts`: `file-digest` is broadcast with `file`, `relativeFile`, `digest`, and `generation`
 For `.css` / `tailwind.config.*`: `theme` is broadcast with refreshed tokens
             │
             ▼

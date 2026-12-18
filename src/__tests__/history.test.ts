@@ -259,4 +259,46 @@ describe('HistoryStore Undo/Redo System', () => {
       'C:/repo/src/Actual.tsx:1:25',
     ]));
   });
+
+  test('markFileDrifted and prepareRestore resolve aliases against projectRoot without matching nested files by suffix', () => {
+    const rooted = new HistoryStore('/repo');
+    rooted.push({
+      description: 'Edit nested App',
+      diffs: [{ file: '/repo/nested/App.tsx', aliases: ['nested/App.tsx'], before: 'n0', after: 'n1' }],
+    });
+    expect(rooted.markFileDrifted('App.tsx', 'root-external')).toBe(false);
+    expect(rooted.markFileDrifted('/repo/App.tsx', 'root-external')).toBe(false);
+    expect(rooted.getState().stack[0].stale).toBeUndefined();
+
+    rooted.push({
+      description: 'Edit root App',
+      diffs: [{ file: '/repo/App.tsx', aliases: ['App.tsx'], before: 'r0', after: 'r1' }],
+    });
+    expect(rooted.markFileDrifted('/repo/nested/App.tsx', 'nested-external')).toBe(true);
+    expect(rooted.getState().stack[0].stale).toBe(true);
+    expect(rooted.getState().stack[1].stale).toBeUndefined();
+
+    rooted.push({
+      description: 'Edit symlink Alias',
+      diffs: [{ file: '/repo/src/Actual.tsx', aliases: ['Alias.tsx'], before: 'a0', after: 'a1' }],
+      selectionRemaps: [
+        { oldSourceId: '/repo/Alias.tsx:1:10', oldHash: 'h1', newHash: 'h2', newDigest: 'd-forward', newCoordinates: { line: 1, column: 10 } },
+      ],
+    });
+    expect(rooted.markFileDrifted('/repo/nested/Alias.tsx', 'other')).toBe(false);
+    expect(rooted.getState().stack[2].stale).toBeUndefined();
+
+    const restoreAlias = rooted.prepareRestore(1);
+    expect(restoreAlias.selectionRemaps).toEqual([
+      { oldSourceId: '/repo/Alias.tsx:1:10', oldHash: 'h2', newHash: 'h1', newDigest: sha256('a0'), newCoordinates: { line: 1, column: 10 } },
+    ]);
+
+    const unrooted = new HistoryStore();
+    unrooted.push({
+      description: 'Edit root App without root',
+      diffs: [{ file: '/repo/App.tsx', aliases: ['App.tsx'], before: 'r0', after: 'r1' }],
+    });
+    expect(unrooted.markFileDrifted('/repo/nested/App.tsx', 'nested-external')).toBe(false);
+    expect(unrooted.getState().stack[0].stale).toBeUndefined();
+  });
 });
