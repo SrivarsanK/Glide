@@ -147,10 +147,61 @@ interface ExternalFileState {
   source: string;
   ast: t.File;
   untouchedAst: t.File;
+  nodes: t.JSXElement[];
+  originalNodes: t.JSXElement[];
   dirty: boolean;
 }
 
 type TransactionFileState = PrimaryFileState | ExternalFileState;
+
+function mapJsxNodes(
+  source: string,
+  ast: t.File,
+  nodes: t.JSXElement[],
+  originalNodes: t.JSXElement[],
+  printedCode: string,
+  printedAst: t.File | null,
+  parseOpts: { jsx?: boolean; filePath?: string },
+  expectedStaticClasses?: Map<t.JSXElement, string>,
+) {
+  const survivingNodes = jsxNodes(ast);
+  const checked = printedAst ?? parseTSX(printedCode, parseOpts);
+  const checkedNodes: t.JSXElement[] = [];
+  const locations: { line: number; column: number; hash: string }[] = [];
+  traverse(checked, { JSXElement(p: NodePath<t.JSXElement>) {
+    checkedNodes.push(p.node);
+    locations.push({
+      line: p.node.loc!.start.line,
+      column: p.node.loc!.start.column + 1,
+      hash: computeNodeHash(printedCode.slice(p.node.start!, p.node.end!)),
+    });
+  } });
+  if (locations.length !== survivingNodes.length) throw new Error('INVALID_OUTPUT: The printed JSX structure changed unexpectedly.');
+  if (expectedStaticClasses) {
+    for (const [node, expected] of expectedStaticClasses) {
+      const idx = survivingNodes.indexOf(node);
+      if (idx >= 0 && staticClassValue(attributeNamed(checkedNodes[idx], 'className')) !== expected) {
+        throw new Error('INVALID_OUTPUT: The printed className did not match the requested value.');
+      }
+    }
+  }
+  return {
+    removed: originalNodes.flatMap((node, index) => survivingNodes.includes(nodes[index]) ? [] : [{
+      line: node.loc!.start.line, column: node.loc!.start.column + 1,
+    }]),
+    created: survivingNodes.flatMap((node, index) => nodes.includes(node) ? [] : [{ line: locations[index].line, column: locations[index].column }]),
+    remaps: originalNodes.flatMap((node, index) => {
+      const next = survivingNodes.indexOf(nodes[index]);
+      if (next < 0) return [];
+      return [{
+        oldLine: node.loc!.start.line, oldColumn: node.loc!.start.column + 1,
+        oldHash: computeNodeHash(source.slice(node.start!, node.end!)),
+        newHash: locations[next].hash,
+        newCoordinates: { line: locations[next].line, column: locations[next].column },
+      }];
+    }),
+  };
+}
 
 function applyJSXOperation(
   state: PrimaryFileState,
@@ -167,8 +218,18 @@ function applyJSXOperation(
     authoringRepresentation: op.authoringRepresentation ?? op.change.authoringRepresentation,
   };
   const classTargetOrVariant = change.classTarget ?? change.variant;
-  if (change.authoringRepresentation === 'inline' && change.classTarget && change.classTarget.kind !== 'element') {
-    throw new Error('UNSUPPORTED_OPERATION: Inline styles cannot target a cva scope.');
+  const hasCvaTarget = (change.classTarget && change.classTarget.kind !== 'element') || !!change.variant;
+  if (hasCvaTarget) {
+    const consumesTailwindClass =
+      ((change.type === 'class' || change.type === 'multi-class') && change.authoringRepresentation !== 'inline')
+      || ((change.type === 'style' || change.type === 'layout') && change.authoringRepresentation === 'tailwind');
+    if (!consumesTailwindClass) {
+      throw new Error(
+        change.authoringRepresentation === 'inline' || change.type === 'style' || change.type === 'layout' || change.type === 'position'
+          ? 'UNSUPPORTED_OPERATION: Inline styles cannot target a cva scope.'
+          : `UNSUPPORTED_OPERATION: "${change.type}" edits cannot target a cva scope.`,
+      );
+    }
   }
   const variants = mutationVariants(change, [...theme.breakpoints.keys()]);
   if (variants.length && !['class', 'multi-class', 'style', 'layout'].includes(change.type)) {
@@ -191,7 +252,7 @@ function applyJSXOperation(
       if (!change.property) throw new Error('INVALID_OPERATION: Class edits need a property.');
       if (change.authoringRepresentation === 'inline') mutateStyle(node, { [change.property]: change.value }, scope);
       else wroteStaticClass = mutateClass(node, change.property, change.value, change.breakpoint, change.pseudoState, theme, scope, classTargetOrVariant, change.tokens?.[change.property] || change.token, state.externalCtx) !== null;
-      if (releaseTransition(node, change, theme)) wroteStaticClass = true;
+      if (!hasCvaTarget && releaseTransition(node, change, theme)) wroteStaticClass = true;
       break;
     case 'style':
       if (change.authoringRepresentation === 'tailwind') {
@@ -201,7 +262,7 @@ function applyJSXOperation(
           }
         }
       } else mutateStyle(node, change.value, scope);
-      if (releaseTransition(node, change, theme)) wroteStaticClass = true;
+      if (!hasCvaTarget && releaseTransition(node, change, theme)) wroteStaticClass = true;
       break;
     case 'layout': {
       const styles = layoutStyles(change.value, change.layoutPosition);
@@ -231,7 +292,7 @@ function applyJSXOperation(
           }
         }
       }
-      if (releaseTransition(node, change, theme)) wroteStaticClass = true;
+      if (!hasCvaTarget && releaseTransition(node, change, theme)) wroteStaticClass = true;
       break;
     case 'text':
       if (typeof change.value !== 'string') throw new Error('INVALID_OPERATION: Text must be a string.');
@@ -340,6 +401,8 @@ function runJSXTransaction(
       const name = transitionNameOf(op.change);
       if (name === null) return;
       checkTransitionName(name);
+      const isCvaTarget = (op.change?.classTarget && op.change.classTarget.kind !== 'element') || !!op.change?.variant;
+      if (isCvaTarget) return;
       named.delete(located[index].node);
       named.set(located[index].node, name);
     });
@@ -363,12 +426,21 @@ function runJSXTransaction(
             loadExternalAst: (file, extSource) => {
               let entry = astByFile.get(file);
               if (!entry) {
+                const extAst = recastParse(extSource, { parser: createTsParser({ filePath: file }) }) as t.File;
+                const extUntouched = parseTSX(extSource, { filePath: file });
+                const extNodes = jsxNodes(extAst);
+                const extOriginalNodes = jsxNodes(extUntouched);
+                if (extNodes.length !== extOriginalNodes.length) {
+                  throw new Error('INVALID_OUTPUT: Source JSX tree did not match recast AST.');
+                }
                 entry = {
                   isPrimary: false,
                   file,
                   source: extSource,
-                  ast: recastParse(extSource, { parser: createTsParser({ filePath: file }) }) as t.File,
-                  untouchedAst: parseTSX(extSource, { filePath: file }),
+                  ast: extAst,
+                  untouchedAst: extUntouched,
+                  nodes: extNodes,
+                  originalNodes: extOriginalNodes,
                   dirty: false,
                 };
                 astByFile.set(file, entry);
@@ -415,47 +487,31 @@ function runJSXTransaction(
     const code = printed.code;
     assertTransitionResult(code, state.named.values(),
       [...state.named].filter(([, name]) => name === '').map(([node]) => recastPrint(node.openingElement).code));
-    const survivingNodes = jsxNodes(state.ast);
-    const checked = printed.ast ?? parseTSX(code, parseOpts);
-    const checkedNodes: t.JSXElement[] = [];
-    const locations: { line: number; column: number; hash: string }[] = [];
-    traverse(checked, { JSXElement(p: NodePath<t.JSXElement>) {
-      checkedNodes.push(p.node);
-      locations.push({ line: p.node.loc!.start.line, column: p.node.loc!.start.column + 1,
-        hash: computeNodeHash(code.slice(p.node.start!, p.node.end!)) });
-    } });
-    if (locations.length !== survivingNodes.length) throw new Error('INVALID_OUTPUT: The printed JSX structure changed unexpectedly.');
-    for (const [node, expected] of expectedStaticClasses) {
-      const idx = survivingNodes.indexOf(node);
-      if (idx >= 0 && staticClassValue(attributeNamed(checkedNodes[idx], 'className')) !== expected) {
-        throw new Error('INVALID_OUTPUT: The printed className did not match the requested value.');
-      }
-    }
+    const mapped = mapJsxNodes(state.batch.source, state.ast, state.nodes, state.originalNodes, code, printed.ast, parseOpts, expectedStaticClasses);
     return {
       filePath: state.batch.filePath,
       code,
-      removed: state.originalNodes.flatMap((node, index) => survivingNodes.includes(state.nodes[index]) ? [] : [{
-        line: node.loc!.start.line, column: node.loc!.start.column + 1,
-      }]),
-      created: survivingNodes.flatMap((node, index) => state.nodes.includes(node) ? [] : [{ line: locations[index].line, column: locations[index].column }]),
-      remaps: state.originalNodes.flatMap((node, index) => {
-        const next = survivingNodes.indexOf(state.nodes[index]);
-        if (next < 0) return [];
-        return [{
-          oldLine: node.loc!.start.line, oldColumn: node.loc!.start.column + 1,
-          oldHash: computeNodeHash(state.batch.source.slice(node.start!, node.end!)),
-          newHash: locations[next].hash,
-          newCoordinates: { line: locations[next].line, column: locations[next].column },
-        }];
-      }),
+      ...mapped,
     };
   });
 
-  const externalEdits: Array<{ file: string; code: string }> = [];
+  const externalEdits: Array<{
+    file: string;
+    code: string;
+    remaps?: Array<{ oldLine: number; oldColumn: number; oldHash: string; newHash: string; newCoordinates: { line: number; column: number } }>;
+  }> = [];
   for (const entry of astByFile.values()) {
     if (entry.isPrimary || !entry.dirty) continue;
-    const extPrinted = printEditedResult(entry.source, entry.ast, { untouchedAst: entry.untouchedAst, filePath: entry.file });
-    externalEdits.push({ file: entry.file, code: extPrinted.code });
+    const extOpts = { filePath: entry.file };
+    const extPrinted = printEditedResult(entry.source, entry.ast, { untouchedAst: entry.untouchedAst, ...extOpts });
+    const extMapping = entry.originalNodes.length
+      ? mapJsxNodes(entry.source, entry.ast, entry.nodes, entry.originalNodes, extPrinted.code, extPrinted.ast, extOpts)
+      : { removed: [], created: [], remaps: [] };
+    externalEdits.push({
+      file: entry.file,
+      code: extPrinted.code,
+      ...(extMapping.remaps.length ? { remaps: extMapping.remaps } : {}),
+    });
   }
 
   return { files: fileResults, externalEdits, sideEffects };

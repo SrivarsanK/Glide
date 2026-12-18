@@ -101,15 +101,23 @@ export function unwrapTS(node: t.Node | null | undefined): t.Node | null {
 /** Static property key name for an ObjectProperty, or `null` for computed/unsupported keys. */
 export function propertyName(prop: t.ObjectProperty): string | null {
   if (prop.computed) return null;
-  return t.isIdentifier(prop.key) ? prop.key.name : t.isStringLiteral(prop.key) ? prop.key.value : null;
+  if (t.isIdentifier(prop.key)) return prop.key.name;
+  if (t.isStringLiteral(prop.key)) return prop.key.value;
+  if (t.isNumericLiteral(prop.key)) return String(prop.key.value);
+  return null;
 }
 
 /**
- * Effective static properties of an object literal left-to-right, discarding entries
- * shadowed by duplicate keys or later spreads/computed properties.
+ * Analyze object literal properties left-to-right: `effective` drops entries shadowed by
+ * duplicates, spreads, or computed keys, while `overwritten` records keys replaced by a later literal key.
  */
-export function effectiveObjectProperties(obj: t.ObjectExpression): Map<string, t.ObjectProperty> {
+export function analyzeObjectProperties(obj: t.ObjectExpression): {
+  effective: Map<string, t.ObjectProperty>;
+  overwritten: Set<t.ObjectProperty>;
+} {
   const effective = new Map<string, t.ObjectProperty>();
+  const lastByKey = new Map<string, t.ObjectProperty>();
+  const overwritten = new Set<t.ObjectProperty>();
   for (const prop of obj.properties) {
     if (!t.isObjectProperty(prop) || prop.computed) {
       effective.clear();
@@ -120,9 +128,20 @@ export function effectiveObjectProperties(obj: t.ObjectExpression): Map<string, 
       effective.clear();
       continue;
     }
+    const prev = lastByKey.get(key);
+    if (prev) overwritten.add(prev);
+    lastByKey.set(key, prop);
     effective.set(key, prop);
   }
-  return effective;
+  return { effective, overwritten };
+}
+
+/**
+ * Effective static properties of an object literal left-to-right, discarding entries
+ * shadowed by duplicate keys or later spreads/computed properties.
+ */
+export function effectiveObjectProperties(obj: t.ObjectExpression): Map<string, t.ObjectProperty> {
+  return analyzeObjectProperties(obj).effective;
 }
 
 function isCvaCallee(callee: t.Node | null | undefined, scope?: PropScope): boolean {

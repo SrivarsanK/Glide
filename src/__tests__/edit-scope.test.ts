@@ -523,7 +523,20 @@ test('CodeRabbit AST hardening: spread-disabled scopes, shadowed variants, repea
     'export function Button(props: any) {\n  return <button className={cn(buttonVariants(props))} />\n}',
   );
   const bareScopes = activeCvaScopes(barePropsCase, ...at(barePropsCase, '<button'), { size: 'sm' }, { filePath: 'Button.tsx', componentName: 'Button' });
-  expect(bareScopes.every(s => s.disabledReason === 'className may come from a spread attribute')).toBe(true);
+  expect(bareScopes).toEqual([
+    {
+      target: { kind: 'cva-variant', definition: 'buttonVariants', group: 'variant', option: 'default' },
+      definition: 'buttonVariants',
+      shared: false,
+      disabledReason: 'className may come from a spread attribute',
+    },
+    {
+      target: { kind: 'cva-variant', definition: 'buttonVariants', group: 'size', option: 'sm' },
+      definition: 'buttonVariants',
+      shared: false,
+      disabledReason: 'className may come from a spread attribute',
+    },
+  ]);
   expect(activeVariants(barePropsCase, ...at(barePropsCase, '<button'), { size: 'sm' }, 'Button.tsx', 'Button').map(v => `${v.group}:${v.option}`))
     .toEqual(['variant:default', 'size:sm']);
 
@@ -672,4 +685,150 @@ export function Consumer() { return <button className={themeVars({ size: "sm" })
   const printedTheme = txRes.files.find(f => f.filePath === '/repo/src/Theme.tsx')!;
   expect(printedTheme.code).toContain('cva("rounded px-2 pt-3"');
   expect(printedTheme.code).toContain('className="p-4"');
+});
+
+test('R2 AST hardening: nested CVA identity isolation, legacy multi-def ambiguity, numeric/duplicate keys, unconditional upgrades, JSX spread disabling, lexical scope shadowing, multi-call conflict, target validation, and viewTransitionName isolation', () => {
+  // R2-Major-2: Legacy variant selector matching >1 CVA definition throws ambiguity error; explicit definition edits only target.
+  const dualDefSrc = `import { cva } from "class-variance-authority"
+import { cn } from "@/lib/utils"
+const firstVars = cva("rounded", { variants: { size: { sm: "px-2" } } })
+const secondVars = cva("font-bold", { variants: { size: { sm: "px-2" } } })
+export function Dual() { return <button className={cn(firstVars({ size: "sm" }), secondVars({ size: "sm" }))} /> }
+`;
+  expect(() => edit(dualDefSrc, '<button', {
+    type: 'class', property: 'paddingInline', value: '16px', variant: { group: 'size', option: 'sm' },
+  })).toThrow('matches more than one cva definition');
+  const dualOnlyFirst = edit(dualDefSrc.replace('secondVars = cva("font-bold", { variants: { size: { sm: "px-2" } } })', 'secondVars = cva("font-bold", { variants: { size: { sm: "h-8" } } })'), '<button', {
+    type: 'class', property: 'paddingInline', value: '16px', classTarget: { kind: 'cva-variant', definition: 'firstVars', group: 'size', option: 'sm' },
+  });
+  expect(dualOnlyFirst).toContain('sm: "px-4"');
+  expect(dualOnlyFirst).toContain('sm: "h-8"');
+
+  // R2-Major-3: Nested inner `const bv` inside exported `outer` (imported as `bv`) stays distinct from selected `outer`.
+  const nestedSameNameVars = `import { cva } from "class-variance-authority"
+const bv = cva("px-2")
+export const outer = cva([bv(), "rounded"])
+`;
+  const outerCaller = `import { outer as bv } from "./vars"
+export function OuterBtn() { return <button className={bv()} /> }
+`;
+  const nestedSameResolver: ExternalSymbolResolver = (spec, imp) =>
+    spec === './vars' && imp === 'outer'
+      ? { kind: 'resolved', file: '/repo/src/vars.ts', exportName: 'outer', source: nestedSameNameVars }
+      : null;
+  const [oLine, oCol] = at(outerCaller, '<button');
+  expect(() => transformJSXBatch(outerCaller, [{
+    line: oLine, column: oCol,
+    change: { type: 'class', property: 'paddingInline', value: '16px', classTarget: { kind: 'cva-base', definition: 'bv' } },
+  }], { filePath: '/repo/src/OuterBtn.tsx', resolveExternalSymbol: nestedSameResolver })).toThrow('by `px-2` on this element');
+  const radiusEdited = transformJSXBatch(outerCaller, [{
+    line: oLine, column: oCol,
+    change: { type: 'class', property: 'borderRadius', value: '8px', classTarget: { kind: 'cva-base', definition: 'bv' } },
+  }], { filePath: '/repo/src/OuterBtn.tsx', resolveExternalSymbol: nestedSameResolver });
+  expect(radiusEdited.externalEdits![0].code).toContain('const bv = cva("px-2")');
+  expect(radiusEdited.externalEdits![0].code).toContain('export const outer = cva([bv(), "rounded-[8px]"])');
+
+  // R2-Minor-1: Static numeric literal key `0` does not clear unrelated option `sm`.
+  const numericKeySrc = `import { cva } from "class-variance-authority"
+const bv = cva("rounded", { variants: { size: { sm: "px-2", 0: "h-8" } } })
+export function NumBtn() { return <button className={bv({ size: "sm" })} /> }
+`;
+  expect(activeCvaScopes(numericKeySrc, ...at(numericKeySrc, '<button'), {}).map(s => s.target))
+    .toEqual([{ kind: 'cva-variant', definition: 'bv', group: 'size', option: 'sm' }]);
+  expect(edit(numericKeySrc, '<button', {
+    type: 'class', property: 'paddingInline', value: '16px', classTarget: { kind: 'cva-variant', definition: 'bv', group: 'size', option: 'sm' },
+  })).toContain('sm: "px-4"');
+
+  // R2-Minor-2: Overwritten `variants` object properties do not block edits with dead classes, while spread-shadowed ones do.
+  const dupVariantsConfigSrc = `import { cva } from "class-variance-authority"
+export const bv = cva("rounded", {
+  variants: { size: { sm: "px-8" } },
+  variants: { size: { sm: "m-2" } },
+})
+export function DupCfg({ size }: any) { return <button className={bv({ size })} /> }
+`;
+  expect(edit(dupVariantsConfigSrc, '<button', {
+    type: 'class', property: 'paddingInline', value: '16px', classTarget: { kind: 'cva-base', definition: 'bv' },
+  })).toContain('rounded px-4');
+  const spreadShadowSrc = `import { cva } from "class-variance-authority"
+const extra = { lg: "px-9" }
+export const bv = cva("rounded", { variants: { size: { sm: "px-8", ...extra } } })
+export function SpreadCfg({ size }: any) { return <button className={bv({ size })} /> }
+`;
+  expect(() => edit(spreadShadowSrc, '<button', {
+    type: 'class', property: 'paddingInline', value: '16px', classTarget: { kind: 'cva-base', definition: 'bv' },
+  })).toThrow('by the `size` variant');
+
+  // R2-Minor-3: Conditional call before unconditional call to same CVA still exposes and edits shared base.
+  const condThenUncond = `import { cva } from "class-variance-authority"
+import { cn } from "@/lib/utils"
+export const bv = cva("rounded")
+export function MixedCond({ active }: any) { return <button className={cn(active && bv(), bv())} /> }
+`;
+  expect(activeCvaScopes(condThenUncond, ...at(condThenUncond, '<button'), {}).map(s => s.target))
+    .toEqual([{ kind: 'cva-base', definition: 'bv' }]);
+  expect(edit(condThenUncond, '<button', {
+    type: 'class', property: 'paddingInline', value: '16px', classTarget: { kind: 'cva-base', definition: 'bv' },
+  })).toContain('cva("rounded px-4")');
+
+  // R2-Minor-4: Later JSX spread disables CVA scopes; earlier JSX spread leaves them enabled.
+  const trailingSpread = `import { cva } from "class-variance-authority"
+const bv = cva("rounded", { variants: { size: { sm: "h-8" } } })
+export function Trailing(attrs: any) { return <button className={bv({ size: "sm" })} {...attrs} /> }
+`;
+  expect(activeCvaScopes(trailingSpread, ...at(trailingSpread, '<button'), {})).toEqual([
+    { target: { kind: 'cva-variant', definition: 'bv', group: 'size', option: 'sm' }, definition: 'bv', shared: false, disabledReason: 'className may come from a spread attribute' },
+  ]);
+  const leadingSpread = `import { cva } from "class-variance-authority"
+const bv = cva("rounded", { variants: { size: { sm: "h-8" } } })
+export function Leading(attrs: any) { return <button {...attrs} className={bv({ size: "sm" })} /> }
+`;
+  expect(activeCvaScopes(leadingSpread, ...at(leadingSpread, '<button'), {})).toEqual([
+    { target: { kind: 'cva-variant', definition: 'bv', group: 'size', option: 'sm' }, definition: 'bv', shared: false },
+  ]);
+
+  // R2-Minor-5: Inner callback parameter shadowing `bv` does not leak shadowed variant call sites.
+  const shadowedCallback = `import { cva } from "class-variance-authority"
+import { cn } from "@/lib/utils"
+const bv = cva("rounded", { variants: { size: { sm: "h-8", lg: "h-10" } } })
+export function Mapped({ items }: any) {
+  return <button className={cn(bv({ size: "sm" }), items.map((bv: any) => bv({ size: "lg" })))} />
+}
+`;
+  expect(activeCvaScopes(shadowedCallback, ...at(shadowedCallback, '<button'), {}).map(s => s.target))
+    .toEqual([{ kind: 'cva-variant', definition: 'bv', group: 'size', option: 'sm' }]);
+
+  // R2-Minor-6: Separate calls rendering two options of same group catch `!important` conflicts between them.
+  const multiCallImportant = `import { cva } from "class-variance-authority"
+import { clsx } from "clsx"
+const bv = cva("rounded", { variants: { size: { sm: "px-2", lg: "!px-8" } } })
+export function DualCall() { return <button className={clsx(bv({ size: "sm" }), bv({ size: "lg" }))} /> }
+`;
+  expect(() => edit(multiCallImportant, '<button', {
+    type: 'class', property: 'paddingInline', value: '16px', classTarget: { kind: 'cva-variant', definition: 'bv', group: 'size', option: 'sm' },
+  })).toThrow('by the `size` variant');
+
+  // R2-Minor-7: Operations that do not consume Tailwind classTarget reject when targeting a CVA scope.
+  const targetValidationSrc = `import { cva } from "class-variance-authority"
+const bv = cva("rounded")
+export function TargetVal() { return <button className={bv()}>Hi</button> }
+`;
+  for (const badChange of [
+    { type: 'style', value: { paddingTop: '16px' }, classTarget: { kind: 'cva-base', definition: 'bv' } },
+    { type: 'layout', value: { display: 'flex' }, classTarget: { kind: 'cva-base', definition: 'bv' } },
+    { type: 'position', value: { position: 'relative', left: '4px' }, classTarget: { kind: 'cva-base', definition: 'bv' } },
+  ]) {
+    expect(() => edit(targetValidationSrc, '<button', badChange)).toThrow('UNSUPPORTED_OPERATION');
+  }
+
+  // R2-Minor-8: Clearing viewTransitionName on cva-base preserves element's inline `style={{ viewTransitionName: "hero" }}`.
+  const vtIsolatedSrc = `import { cva } from "class-variance-authority"
+const bv = cva("rounded [view-transition-name:hero]")
+export function VtBtn() { return <button className={bv()} style={{ viewTransitionName: "hero" }}>Go</button> }
+`;
+  const vtEdited = edit(vtIsolatedSrc, '<button', {
+    type: 'class', property: 'viewTransitionName', value: '', classTarget: { kind: 'cva-base', definition: 'bv' },
+  });
+  expect(vtEdited).toContain('cva("rounded")');
+  expect(vtEdited).toContain('style={{ viewTransitionName: "hero" }}');
 });

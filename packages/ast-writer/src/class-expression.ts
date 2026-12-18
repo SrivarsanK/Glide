@@ -7,7 +7,7 @@
 import * as t from '@babel/types';
 import _generate from '@babel/generator';
 import type { ExternalSymbolResolver } from '@srivarsank/core';
-import { callSiteField, CLASS_HELPERS, cvaDefinition, effectiveObjectProperties, propertyName, spreadOmitsProp, unwrapTS, type CvaDefinitionResult, type CvaResolutionContext } from './prop-flow.js';
+import { analyzeObjectProperties, callSiteField, CLASS_HELPERS, cvaDefinition, propertyName, spreadOmitsProp, unwrapTS, type CvaDefinitionResult, type CvaResolutionContext } from './prop-flow.js';
 
 const generate = (_generate as any).default || _generate;
 
@@ -30,6 +30,10 @@ export interface ClassPiece {
   fromCva: boolean;
   /** The cva definition name referenced on this element, such as `buttonVariants`. */
   cvaDefinition?: string;
+  /** The resolved `cva(...)` call AST node backing this piece. */
+  cvaCall?: t.Node;
+  /** Whether the same `cva(...)` call is invoked more than once on this element. */
+  cvaMultiCall?: boolean;
   /** Whether this piece belongs to the `cva(base, ...)` base class list. */
   cvaBase?: boolean;
   /** A cva definition other code also uses, so its classes cannot change for one element. */
@@ -113,6 +117,8 @@ interface Origin {
   condition?: string;
   fromCva: boolean;
   cvaDefinition?: string;
+  cvaCall?: t.Node;
+  cvaMultiCall?: boolean;
   cvaBase?: boolean;
   lockedBy?: string;
   variant?: VariantOption;
@@ -125,6 +131,8 @@ function originFields(origin: Origin) {
     ...(origin.condition !== undefined ? { condition: origin.condition } : {}),
     fromCva: origin.fromCva,
     ...(origin.cvaDefinition !== undefined ? { cvaDefinition: origin.cvaDefinition } : {}),
+    ...(origin.cvaCall !== undefined ? { cvaCall: origin.cvaCall } : {}),
+    ...(origin.cvaMultiCall ? { cvaMultiCall: true } : {}),
     ...(origin.cvaBase ? { cvaBase: true } : {}),
     ...(origin.lockedBy !== undefined ? { lockedBy: origin.lockedBy } : {}),
     ...(origin.variant !== undefined ? { variant: origin.variant } : {}),
@@ -213,56 +221,80 @@ export function readClassExpression(
   filePath?: string,
 ): ClassExpression {
   const result: ClassExpression = { pieces: [] };
-  const seen = new Set<t.Node>();
+  interface TrackedCvaPiece {
+    piece: ClassPiece;
+    baseCondition?: string;
+    isBase: boolean;
+    variant?: VariantOption;
+    cvaGroup?: string;
+  }
+  interface TrackedCvaCall {
+    topLevel: boolean;
+    firstCondition?: string;
+    unconditional: boolean;
+    multiCall: boolean;
+    pieces: TrackedCvaPiece[];
+  }
+  const visitedCalls = new Map<t.Node, TrackedCvaCall>();
 
   const visitCva = (
     { call, usedElsewhere, externalFile, scope: cvaScope, onMutate }: Extract<CvaDefinitionResult, { kind: 'resolved' }>,
     name: string,
     condition: string | undefined,
     currentFile: string | undefined,
-  ) => {
-    if (seen.has(call)) return;
-    seen.add(call);
+    topLevel: boolean,
+  ): TrackedCvaPiece[] => {
+    const tracked: TrackedCvaPiece[] = [];
     const activeScope = cvaScope ?? scope;
     const cvaFile = externalFile ?? currentFile;
     const at = (when?: string, variant?: VariantOption, cvaBase?: boolean, cvaGroup?: string): Origin => ({
       condition: when,
       fromCva: true,
-      cvaDefinition: name,
-      ...(cvaBase ? { cvaBase: true } : {}),
-      ...(usedElsewhere ? { lockedBy: name } : {}),
-      ...(variant ? { variant } : {}),
-      ...(cvaGroup !== undefined ? { cvaGroup } : {}),
+      cvaCall: call,
+      ...(topLevel ? { cvaDefinition: name } : {}),
+      ...(topLevel && cvaBase ? { cvaBase: true } : {}),
+      ...(topLevel ? (usedElsewhere ? { lockedBy: name } : {}) : { lockedBy: name }),
+      ...(topLevel && variant ? { variant } : {}),
+      ...(topLevel && cvaGroup !== undefined ? { cvaGroup } : {}),
       ...(onMutate ? { onMutate } : {}),
     });
+    const collect = (node: t.Node | null | undefined, origin: Origin, baseCondition: string | undefined, variant?: VariantOption, cvaBase = false, cvaGroup?: string) => {
+      const start = result.pieces.length;
+      visit(node, origin, undefined, activeScope, cvaFile);
+      for (const piece of result.pieces.slice(start)) {
+        if (piece.cvaCall === call) {
+          tracked.push({ piece, baseCondition, isBase: cvaBase, ...(variant ? { variant } : {}), ...(cvaGroup !== undefined ? { cvaGroup } : {}) });
+        }
+      }
+    };
     const [base, config] = call.arguments;
-    if (base) visit(base, at(condition, undefined, true), undefined, activeScope, cvaFile);
-    if (!t.isObjectExpression(config)) return;
-    const effectiveConfig = effectiveObjectProperties(config);
+    if (base) collect(base, at(condition, undefined, true), undefined, undefined, true);
+    if (!t.isObjectExpression(config)) return tracked;
+    const configInfo = analyzeObjectProperties(config);
     for (const prop of config.properties) {
+      if (configInfo.overwritten.has(prop as t.ObjectProperty)) continue;
       if (!t.isObjectProperty(prop)) continue;
       const key = propertyName(prop);
       if (key === 'variants' && t.isObjectExpression(prop.value)) {
-        const effectiveGroups = effectiveConfig.get('variants') === prop ? effectiveObjectProperties(prop.value) : null;
+        const groupInfo = configInfo.effective.get('variants') === prop ? analyzeObjectProperties(prop.value) : null;
         for (const group of prop.value.properties) {
+          if (groupInfo?.overwritten.has(group as t.ObjectProperty)) continue;
           if (!t.isObjectProperty(group) || !t.isObjectExpression(group.value)) continue;
           const staticGroupName = propertyName(group);
           const groupName = staticGroupName ?? source(group.key);
-          const effectiveOptions = effectiveGroups && staticGroupName !== null && effectiveGroups.get(staticGroupName) === group
-            ? effectiveObjectProperties(group.value)
+          const optionInfo = groupInfo && staticGroupName !== null && groupInfo.effective.get(staticGroupName) === group
+            ? analyzeObjectProperties(group.value)
             : null;
-          const label = condition ?? `by the \`${groupName}\` variant`;
+          const baseLabel = `by the \`${groupName}\` variant`;
+          const label = condition ?? baseLabel;
           for (const option of group.value.properties) {
+            if (optionInfo?.overwritten.has(option as t.ObjectProperty)) continue;
             const optionName = t.isObjectProperty(option) ? propertyName(option) : null;
             if (t.isObjectProperty(option)) {
-              const isEffective = !!(effectiveOptions && optionName !== null && effectiveOptions.get(optionName) === option);
-              visit(
-                option.value,
-                at(label, isEffective ? { group: groupName, option: optionName! } : undefined, undefined, effectiveOptions ? groupName : undefined),
-                undefined,
-                activeScope,
-                cvaFile,
-              );
+              const isEffective = !!(optionInfo && optionName !== null && optionInfo.effective.get(optionName) === option);
+              const optVariant = isEffective ? { group: groupName, option: optionName! } : undefined;
+              const optGroup = optionInfo ? groupName : undefined;
+              collect(option.value, at(label, optVariant, false, optGroup), baseLabel, optVariant, false, optGroup);
             }
           }
         }
@@ -271,12 +303,13 @@ export function readClassExpression(
           if (!t.isObjectExpression(entry)) continue;
           for (const field of entry.properties) {
             if (t.isObjectProperty(field) && ['class', 'className'].includes(propertyName(field) ?? '')) {
-              visit(field.value, at(condition ?? 'by a compound variant'), undefined, activeScope, cvaFile);
+              collect(field.value, at(condition ?? 'by a compound variant'), 'by a compound variant');
             }
           }
         }
       }
     }
+    return tracked;
   };
 
   const visit = (node: t.Node | null | undefined, origin: Origin, list?: any[], activeScope: BindingScope | undefined = scope, currentFile?: string): void => {
@@ -326,7 +359,43 @@ export function readClassExpression(
         return;
       }
       if (definition?.kind === 'resolved') {
-        visitCva(definition, calleeName, origin.condition, currentFile);
+        const topLevel = !origin.fromCva;
+        const existing = visitedCalls.get(definition.call);
+        if (!existing) {
+          const entry: TrackedCvaCall = {
+            topLevel,
+            firstCondition: origin.condition,
+            unconditional: !origin.condition,
+            multiCall: false,
+            pieces: [],
+          };
+          visitedCalls.set(definition.call, entry);
+          entry.pieces = visitCva(definition, calleeName, origin.condition, currentFile, topLevel);
+        } else {
+          if (topLevel && existing.topLevel && !existing.multiCall) {
+            existing.multiCall = true;
+            for (const item of existing.pieces) item.piece.cvaMultiCall = true;
+          }
+          if (topLevel && !existing.topLevel) {
+            existing.topLevel = true;
+            for (const item of existing.pieces) {
+              item.piece.cvaDefinition = calleeName;
+              if (item.isBase) item.piece.cvaBase = true;
+              if (item.variant) item.piece.variant = item.variant;
+              if (item.cvaGroup !== undefined) item.piece.cvaGroup = item.cvaGroup;
+              if (!definition.usedElsewhere) delete item.piece.lockedBy;
+            }
+          }
+          if (topLevel && !origin.condition && !existing.unconditional) {
+            existing.unconditional = true;
+            for (const item of existing.pieces) {
+              if (item.piece.condition === existing.firstCondition) {
+                if (item.baseCondition === undefined) delete item.piece.condition;
+                else item.piece.condition = item.baseCondition;
+              }
+            }
+          }
+        }
         const callArg = node.arguments[0];
         const unwrappedArg = unwrapTS(callArg);
         const hasExplicitKey = (key: string) => t.isObjectExpression(unwrappedArg)

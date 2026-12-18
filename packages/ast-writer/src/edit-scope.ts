@@ -8,6 +8,7 @@ import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import { parseTSX, type ClassTarget, type ExternalSymbolResolver } from '@srivarsank/core';
 import { readClassExpression, type VariantOption } from './class-expression.js';
+import { hasOverridingSpread } from './element-mutate.js';
 import { callSiteField, CLASS_HELPERS, createComponentPropContext, cvaDefinition, effectiveObjectProperties, elementForwardsClassName, resolveCvaCallValue, resolvePropOrigin, type CallSiteField, type ComponentPropContext, type CvaResolutionContext, type PropScope } from './prop-flow.js';
 
 type TraverseFn = typeof traverseModule.default;
@@ -70,9 +71,13 @@ export function activeCvaScopes(
   } = {},
 ): ActiveCvaScope[] {
   const element = elementAt(source, line, column, options.filePath);
-  const attribute = element.node.openingElement.attributes.find((attr): attr is t.JSXAttribute =>
-    t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name, { name: 'className' }));
-  if (!t.isJSXExpressionContainer(attribute?.value) || t.isJSXEmptyExpression(attribute.value.expression)) return [];
+  const attrPath = element.get('openingElement').get('attributes').find(
+    (attr): attr is NodePath<t.JSXAttribute> => attr.isJSXAttribute() && t.isJSXIdentifier(attr.node.name, { name: 'className' }),
+  );
+  const valuePath = attrPath?.get('value');
+  if (!valuePath || !valuePath.isJSXExpressionContainer()) return [];
+  const exprPath = valuePath.get('expression');
+  if (exprPath.isJSXEmptyExpression()) return [];
   const ctx = createComponentPropContext(element, options.componentName);
 
   const parsedExternalAsts = new Map<string, t.File>();
@@ -90,9 +95,9 @@ export function activeCvaScopes(
       }
     : undefined;
 
-  const classExpr = readClassExpression(attribute.value.expression, element.scope, external, options.filePath);
+  const classExpr = readClassExpression(exprPath.node, element.scope, external, options.filePath);
   const editable = classExpr.pieces;
-  const spreadDisabled = classExpr.blockedBySpread
+  const spreadDisabled = classExpr.blockedBySpread || hasOverridingSpread(element.node.openingElement, 'className', element.scope)
     ? { disabledReason: 'className may come from a spread attribute' }
     : {};
   const result: ActiveCvaScope[] = [];
@@ -100,66 +105,64 @@ export function activeCvaScopes(
   const seenVariants = new Set<string>();
   const seenBlocked = new Set<string>();
 
-  const visit = (node: t.Node) => {
-    if (t.isCallExpression(node) && t.isIdentifier(node.callee)) {
-      const defName = node.callee.name;
-      if (!CLASS_HELPERS.has(defName)) {
-        const definition = cvaDefinition(defName, element.scope, external, options.filePath);
-        if (definition?.kind === 'blocked') {
-          if (!seenBlocked.has(defName)) {
-            seenBlocked.add(defName);
-            result.push({
-              target: { kind: 'cva-base', definition: defName },
-              definition: defName,
-              shared: true,
-              disabledReason: definition.reason,
-            });
-          }
-        } else if (definition?.kind === 'resolved') {
-          const extMeta = {
-            ...(definition.externalFile ? { externalFile: definition.externalFile } : {}),
-            ...(definition.chainFiles?.length ? { chainFiles: definition.chainFiles } : {}),
-          };
-          if (!seenBases.has(definition.call)) {
-            seenBases.add(definition.call);
-            if (definition.usedElsewhere && editable.some(piece => piece.fromCva && piece.cvaBase && !piece.condition && piece.cvaDefinition === defName)) {
-              result.push({
-                target: { kind: 'cva-base', definition: defName },
-                definition: defName,
-                ...extMeta,
-                shared: true,
-                ...spreadDisabled,
-              });
-            }
-          }
-          for (const option of optionsOf(node, definition.call, element.scope, ctx, props)) {
-            const isEditable = editable.some(piece => piece.variant?.group === option.group
-              && piece.variant.option === option.option
-              && piece.cvaDefinition === defName);
-            if (!isEditable) continue;
-            const variantKey = JSON.stringify([defName, option.group, option.option]);
-            if (seenVariants.has(variantKey)) continue;
-            seenVariants.add(variantKey);
-            result.push({
-              target: { kind: 'cva-variant', definition: defName, group: option.group, option: option.option },
-              definition: defName,
-              ...extMeta,
-              shared: definition.usedElsewhere,
-              ...spreadDisabled,
-            });
-          }
+  const inspectCall = (callPath: NodePath<t.CallExpression>) => {
+    const node = callPath.node;
+    if (!t.isIdentifier(node.callee)) return;
+    const defName = node.callee.name;
+    if (CLASS_HELPERS.has(defName)) return;
+    const definition = cvaDefinition(defName, callPath.scope, external, options.filePath);
+    if (definition?.kind === 'blocked') {
+      if (!seenBlocked.has(defName)) {
+        seenBlocked.add(defName);
+        result.push({
+          target: { kind: 'cva-base', definition: defName },
+          definition: defName,
+          shared: true,
+          disabledReason: definition.reason,
+        });
+      }
+    } else if (definition?.kind === 'resolved') {
+      const extMeta = {
+        ...(definition.externalFile ? { externalFile: definition.externalFile } : {}),
+        ...(definition.chainFiles?.length ? { chainFiles: definition.chainFiles } : {}),
+      };
+      if (!seenBases.has(definition.call)) {
+        seenBases.add(definition.call);
+        if (definition.usedElsewhere && editable.some(piece =>
+          piece.fromCva && piece.cvaBase && !piece.condition && piece.cvaDefinition === defName && piece.cvaCall === definition.call)) {
+          result.push({
+            target: { kind: 'cva-base', definition: defName },
+            definition: defName,
+            ...extMeta,
+            shared: true,
+            ...spreadDisabled,
+          });
         }
       }
-    }
-    const record = node as unknown as Record<string, unknown>;
-    for (const key of t.VISITOR_KEYS[node.type] ?? []) {
-      const child = record[key];
-      for (const item of Array.isArray(child) ? child : [child]) {
-        if (item && typeof item === 'object' && typeof (item as t.Node).type === 'string') visit(item as t.Node);
+      for (const option of optionsOf(node, definition.call, callPath.scope, ctx, props)) {
+        const isEditable = editable.some(piece => piece.variant?.group === option.group
+          && piece.variant.option === option.option
+          && piece.cvaDefinition === defName
+          && piece.cvaCall === definition.call);
+        if (!isEditable) continue;
+        const variantKey = JSON.stringify([defName, option.group, option.option]);
+        if (seenVariants.has(variantKey)) continue;
+        seenVariants.add(variantKey);
+        result.push({
+          target: { kind: 'cva-variant', definition: defName, group: option.group, option: option.option },
+          definition: defName,
+          ...extMeta,
+          shared: definition.usedElsewhere,
+          ...spreadDisabled,
+        });
       }
     }
   };
-  visit(attribute.value.expression);
+  if (exprPath.isCallExpression()) inspectCall(exprPath);
+  exprPath.traverse({
+    Function(path: NodePath<t.Function>) { path.skip(); },
+    CallExpression(callPath: NodePath<t.CallExpression>) { inspectCall(callPath); },
+  });
   return result;
 }
 

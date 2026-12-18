@@ -8,20 +8,26 @@ import { DEFAULT_THEME, getNewClass, isImportantClass, planClassEdit, refuseCent
 type GenerateFn = typeof _generate.default;
 const generate = ((_generate as unknown as { default?: GenerateFn }).default ?? _generate) as unknown as GenerateFn;
 
-function getStaticAttribute(opening: t.JSXOpeningElement, name: string, scope?: BindingScope): t.JSXAttribute | undefined {
+export function hasOverridingSpread(opening: t.JSXOpeningElement, name: string, scope?: BindingScope): boolean {
   const attributes = opening.attributes.filter((attr): attr is t.JSXAttribute =>
     t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name, { name }));
   const attr = attributes[0];
   // A spread after the attribute overrides it; a written attribute goes last, after every spread.
   const position = attr ? opening.attributes.indexOf(attr) : -1;
-  if (opening.attributes.some((spread, index) => t.isJSXSpreadAttribute(spread) && index > position
-    && !spreadOmitsProp(spread.argument, name, scope))) {
+  return opening.attributes.some((spread, index) => t.isJSXSpreadAttribute(spread) && index > position
+    && !spreadOmitsProp(spread.argument, name, scope));
+}
+
+function getStaticAttribute(opening: t.JSXOpeningElement, name: string, scope?: BindingScope): t.JSXAttribute | undefined {
+  const attributes = opening.attributes.filter((attr): attr is t.JSXAttribute =>
+    t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name, { name }));
+  if (hasOverridingSpread(opening, name, scope)) {
     throw new Error(`UNSUPPORTED_OPERATION: ${name} may come from a spread attribute.`);
   }
   if (attributes.length > 1) {
     throw new Error(`UNSUPPORTED_OPERATION: ${name} has duplicate attributes.`);
   }
-  return attr;
+  return attributes[0];
 }
 
 function classLiteral(attr?: t.JSXAttribute): t.StringLiteral | undefined {
@@ -63,6 +69,13 @@ function mutateClassExpression(expression: t.Expression, property: string, value
     if (target.definition) {
       const blocked = blockedExternalCva?.find(entry => entry.definition === target.definition);
       if (blocked) throw new Error(`UNSUPPORTED_OPERATION: ${blocked.reason}`);
+    } else if (target.kind === 'cva-variant') {
+      const owners = new Set(pieces
+        .filter(piece => piece.variant?.group === target.group && piece.variant.option === target.option)
+        .map(piece => piece.cvaCall ?? piece.cvaDefinition));
+      if (owners.size > 1) {
+        throw new Error(`UNSUPPORTED_OPERATION: The \`${target.group}\` "${target.option}" variant matches more than one cva definition. Select one definition.`);
+      }
     }
     return mutateCvaTarget(pieces, property, value, breakpoint, pseudoState, theme, target, preferred, blockedExternalCva);
   }
@@ -133,19 +146,21 @@ function mutateCvaTarget(pieces: ClassPiece[], property: string, value: any, bre
       ? `UNSUPPORTED_OPERATION: \`${target.definition || 'cva'}\` has no editable base class string.`
       : `UNSUPPORTED_OPERATION: The \`${target.group}\` variant has no "${target.option}" class string.`);
   }
+  const targetCall = own[0].cvaCall;
+  const sameDef = (piece: ClassPiece) => targetCall ? piece.cvaCall === targetCall : matchesDef(piece);
   const plan = planClassEdit(own.flatMap(piece => piece.tokens.filter(token => !token.partial).map(token => token.name)),
     property, value, breakpoint, pseudoState, theme, preferred);
   if (!plan) return;
   const label = property.replace(/[A-Z]/g, letter => ' ' + letter.toLowerCase());
   for (const piece of pieces) {
     const isOwn = own.includes(piece);
-    if (target.kind === 'cva-variant' && !isOwn && (piece.variant?.group === target.group || piece.cvaGroup === target.group) && matchesDef(piece)) continue;
+    if (target.kind === 'cva-variant' && !isOwn && !piece.cvaMultiCall && (piece.variant?.group === target.group || piece.cvaGroup === target.group) && sameDef(piece)) continue;
     for (const token of piece.tokens) {
       if (token.prefix !== undefined && plan.overlapsPartial(token.prefix)) {
         throw new Error(`UNSUPPORTED_OPERATION: The ${label} depends on a class built at runtime (\`${token.prefix}…\`).`);
       }
       if (isOwn || token.partial || !plan.overlaps(token.name)) continue;
-      if (target.kind === 'cva-base' || piece.condition || !piece.fromCva || !matchesDef(piece) || isImportantClass(token.name)) {
+      if (target.kind === 'cva-base' || piece.condition || !piece.fromCva || !sameDef(piece) || isImportantClass(token.name)) {
         throw new Error(`UNSUPPORTED_OPERATION: The ${label} is also set ${piece.condition ?? `by \`${token.name}\` on this element`}. Edit that case in source.`);
       }
     }
