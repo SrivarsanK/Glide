@@ -1,6 +1,6 @@
 {
   "name": "@srivarsank/glide",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "description": "Open-source local visual editor for Vite (React, Vue, Svelte, Astro, HTML) & Next.js. Edit live UI & Tailwind CSS visually, write splice-only AST diffs to source, with an 18-tool MCP server for Claude Code & Cursor.",
   "mcpName": "io.github.SrivarsanK/glide",
   "license": "Apache-2.0",
