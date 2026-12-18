@@ -1,6 +1,8 @@
 name: PR Collision Guard
 
 on:
+  # Public repos block pull_request_target by default. Repo Actions policy 35731
+  # (Settings > Actions > Policies) allows it for this workflow only.
   pull_request_target:
     types: [opened, reopened, edited, synchronize, ready_for_review]
   workflow_dispatch:
