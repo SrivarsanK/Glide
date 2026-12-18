@@ -433,6 +433,21 @@ document.body.append(
       await input.press('Tab');
     };
 
+    // Staging runs on the change event, so wait for it and print what the editor held if it never lands.
+    const waitForStaged = async (count, what) => {
+      try {
+        await page.waitForFunction(n => getStagedCount() === n, count, { timeout: 5000 });
+      } catch {
+        const state = await page.evaluate(() => ({
+          count: getStagedCount(),
+          entries: Array.from(stagedEdits, ([source, props]) => [source, Array.from(props.keys())]),
+          scope: document.getElementById('edit-scope')?.selectedOptions[0]?.textContent,
+          toasts: document.getElementById('toast-container')?.textContent || '',
+        }));
+        assert.fail(`${what}: expected ${count} staged entries, editor state ${JSON.stringify(state)}`);
+      }
+    };
+
     const variantInitial = readCva('src/button-variants.ts');
     const buttonTsxInitial = readCva('src/Button.tsx');
 
@@ -512,11 +527,12 @@ document.body.append(
     await clickFrameButton('Split Button');
     await page.locator('#mode-btn-staged').click();
     await page.locator('#edit-scope').selectOption('0');
+    await page.evaluate(() => { const tc = document.getElementById('toast-container'); if (tc) tc.textContent = ''; });
     await setInputChange('#prop-mt', '16');
+    await waitForStaged(1, 'element own class edit must stage');
     await page.locator('#edit-scope').selectOption({ label: 'buttonVariants base · all users' });
     await setInputChange('#prop-pb', '16');
-    const stagedCount = await page.evaluate(() => getStagedCount());
-    assert.equal(stagedCount, 2, 'element own class and cva-base edits must stage as 2 separate entries');
+    await waitForStaged(2, 'element own class and cva-base edits must stage as 2 separate entries');
     assert.equal(readCva('src/Button.tsx'), buttonTsxInitial);
     assert.equal(readCva('src/button-variants.ts'), variantInitial);
 
