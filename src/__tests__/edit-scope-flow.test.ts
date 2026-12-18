@@ -1050,3 +1050,70 @@ test('createMutationScope separates colliding delimiters and createEditScope lab
   expect(ctrl.current()?.label).toContain('This <Button>');
   expect(ctrl.current()?.reason).toBeFalsy();
 });
+
+test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and refreshes staged expectedDigest via relativePath', () => {
+  const html = getEditorHTML();
+  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)![1];
+  const ctx = vm.createContext({ createSourceMapping });
+  vm.runInContext(`
+    const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
+    const stagedEdits = new Map(), selectionSnapshots = new Map(), _styleTimers = new Map(), _pendingEdits = [];
+    let selectedSources = [], currentFile = 'src/Button.tsx', selectedElement = { source: 'src/Button.tsx:3:10' };
+    let selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
+    function updateStagingBarUI() {} function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {}
+    function clearTimeout() {}
+    ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'applyTransactionMappings'])}
+
+    stagedEdits.set('src/Button.tsx:3:10', new Map([
+      ['k1', { parsed: { file: 'src/Button.tsx', line: 3, column: 10, hash: null, expectedDigest: 'btn-1' }, change: { type: 'class', property: 'marginTop', value: '8px' }, previewTarget: 'src/Button.tsx:3:10' }],
+    ]));
+
+    // With selectionRemaps empty (no remapDigest fallback) and empty path, relativePath refreshes staged expectedDigest.
+    applyTransactionMappings({
+      success: true,
+      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', newDigest: 'btn-2' }],
+      selectionRemaps: [],
+    });
+
+    const scopeKey = '{"authoringRepresentation":"tailwind"}';
+    _styleTimers.set('src/Button.tsx:3:10 ' + scopeKey, {
+      key: 'src/Button.tsx:3:10 ' + scopeKey,
+      scopeKey,
+      target: 'src/Button.tsx:3:10',
+      change: { type: 'style', value: { paddingTop: '8px' } },
+      sideEffectFiles: ['src/button-variants.ts'],
+      timer: 1,
+    });
+    _styleTimers.set('src/Button.tsx:3:10:aaaa1111 ' + scopeKey, {
+      key: 'src/Button.tsx:3:10:aaaa1111 ' + scopeKey,
+      scopeKey,
+      target: 'src/Button.tsx:3:10:aaaa1111',
+      change: { type: 'style', value: { paddingBottom: '12px' } },
+      sideEffectFiles: ['src/extra-variants.ts'],
+      timer: 2,
+    });
+
+    applyTransactionMappings({
+      success: true,
+      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', newDigest: 'btn-3' }],
+      selectionRemaps: [
+        { oldSourceId: 'src/Button.tsx:3:10', oldHash: 'aaaa1111', newHash: 'bbbb2222', newDigest: 'btn-3', newCoordinates: { line: 5, column: 10 } },
+      ],
+    });
+  `, ctx);
+
+  expect(vm.runInContext('Array.from(stagedEdits.get("src/Button.tsx:5:10:bbbb2222").values())[0].parsed.expectedDigest', ctx)).toBe('btn-3');
+  // Verify the relativePath-only refresh happened on the first call before the remap call:
+  vm.runInContext(`
+    applyTransactionMappings({
+      success: true,
+      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', newDigest: 'btn-4' }],
+      selectionRemaps: [],
+    });
+  `, ctx);
+  expect(vm.runInContext('Array.from(stagedEdits.get("src/Button.tsx:5:10:bbbb2222").values())[0].parsed.expectedDigest', ctx)).toBe('btn-4');
+  const timers = vm.runInContext('Array.from(_styleTimers.values())', ctx) as Array<{ sideEffectFiles?: string[]; change: { value: Record<string, string> } }>;
+  expect(timers).toHaveLength(1);
+  expect(timers[0].change.value).toEqual({ paddingTop: '8px', paddingBottom: '12px' });
+  expect(timers[0].sideEffectFiles).toEqual(['src/button-variants.ts', 'src/extra-variants.ts']);
+});

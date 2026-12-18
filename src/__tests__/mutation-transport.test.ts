@@ -255,3 +255,104 @@ test('captures sideEffectDigests, refreshes queued digests across saves/undo, an
   transport.accept({ type: 'status', transactionId: sent[1].batchId, success: false, error: 'STALE_DIGEST: External file drifted.' });
   expect(stale).toEqual([['src/Button.tsx', 'src/button-variants.ts']]);
 });
+
+test('remaps queued edits targeting a file modified as an external side effect and keeps untouched primary edits valid without synthetic remaps', () => {
+  const sameFile = (a: string, b: string) => {
+    const na = a.replace(/\\/g, '/').toLowerCase();
+    const nb = b.replace(/\\/g, '/').toLowerCase();
+    return na === nb || na.endsWith('/' + nb) || nb.endsWith('/' + na);
+  };
+
+  // Case A: primary file is untouched (no selectionRemaps for src/Button.tsx); tx-2 must still transmit with updated sideEffectDigests.
+  {
+    const sent: any[] = [], errors: string[] = [];
+    let seq = 0;
+    const digests = new Map<string, string>([
+      ['src/Button.tsx', 'btn-1'],
+      ['src/button-variants.ts', 'var-1'],
+    ]);
+    const transport = createMutationTransport({
+      send: value => sent.push(JSON.parse(value)),
+      digest: file => digests.get(file.replace(/\\/g, '/')),
+      currentFile: () => 'src/Button.tsx',
+      id: () => `tx-${++seq}`,
+      error: msg => errors.push(msg),
+      sameFile,
+      mapping: createSourceMapping(),
+    });
+    transport.connected();
+    transport.send(JSON.stringify({
+      type: 'edit', file: 'src/Button.tsx', line: 3, column: 10,
+      sideEffectFiles: ['src/button-variants.ts'],
+      change: { type: 'class', property: 'paddingTop', value: '8px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+    }));
+    transport.send(JSON.stringify({
+      type: 'edit', file: 'src/Button.tsx', line: 3, column: 10,
+      sideEffectFiles: ['src/button-variants.ts'],
+      change: { type: 'class', property: 'paddingBottom', value: '12px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+    }));
+    transport.accept({
+      type: 'status',
+      transactionId: sent[0].batchId,
+      success: true,
+      changedFiles: [{ path: 'C:/repo/src/button-variants.ts', relativePath: 'src/button-variants.ts', newDigest: 'var-2' }],
+      selectionRemaps: [],
+    });
+    expect(errors).toEqual([]);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].edits[0]).toMatchObject({
+      file: 'src/Button.tsx',
+      line: 3,
+      column: 10,
+      expectedDigest: 'btn-1',
+      sideEffectDigests: { 'src/button-variants.ts': 'var-2' },
+    });
+  }
+
+  // Case B: tx-1 modifies external JSX file src/Button.tsx; queued tx-2 targeting src/Button.tsx directly must be remapped.
+  {
+    const sent: any[] = [], errors: string[] = [];
+    let seq = 0;
+    const digests = new Map<string, string>([
+      ['src/IconButton.tsx', 'icon-1'],
+      ['src/Button.tsx', 'btn-1'],
+    ]);
+    const transport = createMutationTransport({
+      send: value => sent.push(JSON.parse(value)),
+      digest: file => digests.get(file.replace(/\\/g, '/')),
+      currentFile: () => 'src/IconButton.tsx',
+      id: () => `tx-${++seq}`,
+      error: msg => errors.push(msg),
+      sameFile,
+      mapping: createSourceMapping(),
+    });
+    transport.connected();
+    transport.send(JSON.stringify({
+      type: 'edit', file: 'src/IconButton.tsx', line: 4, column: 5,
+      sideEffectFiles: ['src/Button.tsx'],
+      change: { type: 'class', property: 'paddingTop', value: '8px', classTarget: { kind: 'cva-base', definition: 'sharedBtn' } },
+    }));
+    transport.send(JSON.stringify({
+      type: 'edit', file: 'src/Button.tsx', line: 10, column: 5,
+      change: { type: 'class', property: 'marginTop', value: '16px' },
+    }));
+    transport.accept({
+      type: 'status',
+      transactionId: sent[0].batchId,
+      success: true,
+      changedFiles: [{ path: 'C:/repo/src/Button.tsx', relativePath: 'src/Button.tsx', newDigest: 'btn-2' }],
+      selectionRemaps: [
+        { oldSourceId: 'C:/repo/src/Button.tsx:10:5', oldHash: 'aaaa1111', newHash: 'bbbb2222', newDigest: 'btn-2', newCoordinates: { line: 12, column: 5 } },
+      ],
+    });
+    expect(errors).toEqual([]);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].edits[0]).toMatchObject({
+      file: 'src/Button.tsx',
+      line: 12,
+      column: 5,
+      hash: 'bbbb2222',
+      expectedDigest: 'btn-2',
+    });
+  }
+});

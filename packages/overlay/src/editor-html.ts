@@ -1892,7 +1892,10 @@ ${getEditorBodyMarkup(config)}
                 const updatedMap = stagedEdits.get(nextKey) || new Map();
                 propMap.forEach((item, propKey) => {
                   const baseParsed = nextParsed ? { ...item.parsed, ...nextParsed } : { ...item.parsed };
-                  const changed = changedFiles.find(f => baseParsed.file && sameFilePath(f.path, baseParsed.file));
+                  const changed = changedFiles.find(f => baseParsed.file && (
+                    (f.path && sameFilePath(f.path, baseParsed.file))
+                    || (f.relativePath && sameFilePath(f.relativePath, baseParsed.file))
+                  ));
                   const remapDigest = !changed && baseParsed.file
                     ? (remaps.find(r => r.newDigest && sameFilePath((parseSource(r.oldSourceId) || {}).file, baseParsed.file)) || {}).newDigest
                     : undefined;
@@ -2029,6 +2032,8 @@ ${getEditorBodyMarkup(config)}
                 const existing = _styleTimers.get(nextKey);
                 if (existing && existing !== entry) {
                   if (existing.timer) clearTimeout(existing.timer);
+                  const mergedSideEffects = Array.from(new Set([...(existing.sideEffectFiles || []), ...(entry.sideEffectFiles || [])]));
+                  if (mergedSideEffects.length) entry.sideEffectFiles = mergedSideEffects;
                   entry.change = {
                     ...entry.change,
                     value: { ...(existing.change && existing.change.value ? existing.change.value : {}), ...(entry.change && entry.change.value ? entry.change.value : {}) },

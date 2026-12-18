@@ -108,6 +108,23 @@ export function createMutationTransport(options: TransportOptions) {
       return;
     }
     const changedFiles = Array.isArray(message.changedFiles) ? message.changedFiles : [];
+    const fileChanged = (file: string) =>
+      changedFiles.length === 0
+      || changedFiles.some((cf: any) => cf && (
+        (cf.path && matchFile(cf.path, file))
+        || (cf.relativePath && matchFile(cf.relativePath, file))
+      ));
+    const priorDigestFor = (file: string): string | undefined => {
+      for (const item of completed.message.edits || []) {
+        if (matchFile(item.file, file)) return item.expectedDigest;
+        if (item.sideEffectDigests && typeof item.sideEffectDigests === 'object') {
+          for (const [seFile, seDigest] of Object.entries(item.sideEffectDigests)) {
+            if (typeof seDigest === 'string' && matchFile(seFile, file)) return seDigest;
+          }
+        }
+      }
+      return undefined;
+    };
     const remaps = message.selectionRemaps || [];
     const deleted = new Set(message.deletedSourceIds || []);
     const parsedDeleted = [...deleted]
@@ -127,8 +144,8 @@ export function createMutationTransport(options: TransportOptions) {
             if (changed?.newDigest) edit.sideEffectDigests[key] = changed.newDigest;
           }
         }
-        const prior = completed.message.edits?.find((item: any) => matchFile(item.file, edit.file));
-        if (!prior || edit.expectedDigest !== prior.expectedDigest) continue;
+        const priorDigest = priorDigestFor(edit.file);
+        if (!priorDigest || edit.expectedDigest !== priorDigest || !fileChanged(edit.file)) continue;
         const mapReference = (source: string) => {
           const parsed = options.mapping.parse(source, edit.file);
           if (!parsed) throw new Error('The queued target could not be remapped safely.');
