@@ -150,25 +150,40 @@ test('Slice 1 Must-Flow enforces enclosing React component params[0], immutabili
     ['const C = ({ id, ...rest }: any) => { const { className, ...r2 } = rest; return <div data-c={className} {...r2} />; };', '<div', false],
     ['const C = (props: any) => { const { id, ...r1 } = props; const { role, ...r2 } = r1; return <div data-i={id} data-r={role} {...r2} />; };', '<div', true],
 
-    // In-place props mutations (direct & aliased) and later overriding attributes/spreads.
+    // Bug 2: cva forwarding respects rest-omitted spreads and whole-props spreads.
+    ['const C = ({ className, ...rest }: any) => <div className={bv({ className, ...rest })} />;', '<div', true],
+    ['const C = (props: any) => <div className={bv({ ...props })} />;', '<div', true],
+    ['const C = ({ className }: any, extra: any) => <div className={bv({ className, ...extra })} />;', '<div', false],
+    ['const C = ({ className, ...rest }: any) => <div className={bv({ ...rest })} />;', '<div', false],
+
+    // In-place props mutations (direct & aliased, Reflect, destructuring, for-of) and later overriding attributes/spreads.
     ['const C = (props: any) => { props.className = "x"; return <div className={props.className} />; };', '<div', false],
     ['const C = (props: any) => { (props as any).className = "x"; return <div {...props} />; };', '<div', false],
     ['const C = (props: any) => { delete props.className; return <div className={props.className} />; };', '<div', false],
     ['const C = (props: any) => { Object.assign(props, { className: "x" }); return <div className={props.className} />; };', '<div', false],
+    ['const C = (props: any) => { Reflect.set(props, "className", "x"); return <div className={props.className} />; };', '<div', false],
+    ['const C = (props: any) => { Reflect.deleteProperty(props, "className"); return <div className={props.className} />; };', '<div', false],
+    ['const C = (props: any) => { [props.className] = ["x"]; return <div className={props.className} />; };', '<div', false],
+    ['const C = (props: any) => { ({ a: props.className } = src); return <div className={props.className} />; };', '<div', false],
+    ['const C = (props: any) => { for (props.className of list) {} return <div className={props.className} />; };', '<div', false],
+    ['const C = (props: any) => { [(props.className as any)] = ["x"]; return <div className={props.className} />; };', '<div', false],
     ['const C = (props: any) => { const p = props; p.className = "x"; return <div className={props.className} />; };', '<div', false],
     ['const C = ({ className }: any, extra: any) => <div className={className} {...extra} />;', '<div', false],
     ['const C = ({ className }: any) => <div className={className} className="p-4" />;', '<div', false],
     ['const C = ({ className, ...rest }: any) => <div className={className} {...rest} />;', '<div', true],
 
-    // Bounded def-use chain (maxHops = 6) and componentName disambiguation.
+    // Bounded def-use chain (maxHops = 6) and Q1 componentName fallback/disambiguation.
     ['const C = (p: any) => { const a = p.className; const b = a; const c = b; const d = c; const e = d; return <div className={e} />; };', '<div', true],
     ['const C = (p: any) => { const a = p.className; const b = a; const c = b; const d = c; const e = d; const f = e; const g = f; const h = g; return <div className={h} />; };', '<div', false],
     ['function Outer({ className }: any) { function Inner({ title }: any) { return <div data-t={title} className={className} />; } return <Inner />; }', '<div', false, 'Inner'],
     ['function Outer({ className }: any) { function Inner({ title }: any) { return <div data-t={title} className={className} />; } return <Inner />; }', '<div', true, 'Outer'],
+    ['function Outer({ className }: any) { function Inner({ title }: any) { return <div data-t={title} className={className} />; } return <Inner />; }', '<div', false, 'Card'],
+    ['function Outer({ title }: any) { function Inner({ className }: any) { return <div data-t={title} className={className} />; } return <Inner />; }', '<div', false, 'Card'],
+    ['function Card({ className }: any) { return <div className={className} />; }', '<div', true, 'Button'],
   ];
 
   for (const [decl, marker, expected, componentName] of cases) {
-    const source = `import React, { forwardRef } from "react";\nconst cn = (...a: any[]) => a.join(" ");\nconst customCls = (...a: any[]) => a.join(" ");\nconst key = "type";\n${decl}\n`;
+    const source = `import React, { forwardRef } from "react";\nimport { cva } from "class-variance-authority";\nconst cn = (...a: any[]) => a.join(" ");\nconst bv = cva("base", { variants: { size: { sm: "text-sm" } } });\nconst customCls = (...a: any[]) => a.join(" ");\nconst key = "type";\nconst src: any = {};\nconst list: any[] = [];\n${decl}\n`;
     const [line, col] = at(source, marker);
     expect([decl, componentName, forwardsClassName(source, line, col, 'C.tsx', componentName)])
       .toEqual([decl, componentName, expected]);
@@ -221,5 +236,91 @@ test('activeVariants resolves renamed cva call args, defaults, conditionals, and
   expect(() => edit(renamed, '<button', { type: 'class', property: 'marginTop', value: '16px', variant: { group: 'size', option: 'sm' } }))
     .toThrow('The margin top is also set by `mt-2` on this element.');
   expect(edit(renamed, '<button', { type: 'class', property: 'marginTop', value: '16px' }))
+    .toContain('className: "mt-4"');
+});
+
+test('activeVariants resolves cva call arguments across spreads, computed keys, undefined, null, and dynamic defaults', () => {
+  const withButton = (decl: string) => BUTTON.replace(
+    'export function Button({ className, variant, size, ...props }: any) {\n  return <button className={cn(buttonVariants({ variant, size, className }))} {...props} />\n}',
+    `const k = "variant";\nconst pick = () => "ghost";\n${decl}`,
+  );
+  const cases: Array<[string, Record<string, unknown>, string[]]> = [
+    [
+      'export function Button(props: any) { return <button className={cn(buttonVariants({ variant: "ghost", ...props }))} />; }',
+      { variant: 'default' },
+      ['variant:default', 'size:default'],
+    ],
+    [
+      'export function Button(props: any) { return <button className={cn(buttonVariants({ variant: "ghost", ...props }))} />; }',
+      {},
+      ['variant:ghost', 'size:default'],
+    ],
+    [
+      'export function Button({ variant }: any, other: any) { return <button className={cn(buttonVariants({ variant: "ghost", ...other }))} />; }',
+      { variant: 'default' },
+      [],
+    ],
+    [
+      'export function Button() { return <button className={cn(buttonVariants({ [k]: "x" }))} />; }',
+      {},
+      [],
+    ],
+    [
+      'export function Button(props: any) { return <button className={cn(buttonVariants(props))} />; }',
+      { variant: 'ghost', size: 'sm' },
+      ['variant:ghost', 'size:sm'],
+    ],
+    [
+      'export function Button() { return <button className={cn(buttonVariants({ variant: undefined }))} />; }',
+      {},
+      ['variant:default', 'size:default'],
+    ],
+    [
+      'export function Button() { return <button className={cn(buttonVariants({ variant: null }))} />; }',
+      {},
+      ['size:default'],
+    ],
+    [
+      'export function Button({ intent = pick() }: any) { return <button className={cn(buttonVariants({ variant: intent }))} />; }',
+      {},
+      ['size:default'],
+    ],
+    [
+      'export function Button({ variant, ...rest }: any) { return <button className={cn(buttonVariants({ variant: "ghost", ...rest }))} />; }',
+      { variant: 'default' },
+      ['variant:ghost', 'size:default'],
+    ],
+  ];
+
+  for (const [decl, props, expected] of cases) {
+    const source = withButton(decl);
+    const [line, col] = at(source, '<button');
+    const actual = activeVariants(source, line, col, props, 'Button.tsx', 'Button').map(v => `${v.group}:${v.option}`);
+    expect([decl, props, actual]).toEqual([decl, props, expected]);
+  }
+});
+
+test('Bug 1: cva call-site className edits refuse unstripped later spreads without throwing in read paths', () => {
+  const withButton = (decl: string) => BUTTON.replace(
+    'export function Button({ className, variant, size, ...props }: any) {\n  return <button className={cn(buttonVariants({ variant, size, className }))} {...props} />\n}',
+    decl,
+  );
+  const blocked = withButton(
+    'export function Button({ variant, ...rest }: any) {\n  return <button className={cn(buttonVariants({ variant, className: "mt-2", ...rest }))} />\n}',
+  );
+  expect(() => activeVariants(blocked, ...at(blocked, '<button'), { variant: 'ghost' }, 'Button.tsx', 'Button')).not.toThrow();
+  expect(() => edit(blocked, '<button', { type: 'class', property: 'marginTop', value: '16px' }))
+    .toThrow('UNSUPPORTED_OPERATION: className may come from a spread attribute.');
+
+  const blockedClassKey = withButton(
+    'export function Button({ variant, ...rest }: any) {\n  return <button className={cn(buttonVariants({ variant, class: "mt-2", ...rest }))} />\n}',
+  );
+  expect(() => edit(blockedClassKey, '<button', { type: 'class', property: 'marginTop', value: '16px' }))
+    .toThrow('UNSUPPORTED_OPERATION: className may come from a spread attribute.');
+
+  const allowed = withButton(
+    'export function Button({ variant, className, ...rest }: any) {\n  return <button className={cn(buttonVariants({ variant, className: "mt-2", ...rest }))} />\n}',
+  );
+  expect(edit(allowed, '<button', { type: 'class', property: 'marginTop', value: '16px' }))
     .toContain('className: "mt-4"');
 });

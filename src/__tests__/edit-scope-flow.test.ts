@@ -452,6 +452,58 @@ export function Hero() {
   expect(outside.success).toBe(false);
 });
 
+test('the server passes owner and root component names for nested definitions', async () => {
+  const nested = `import { cva } from "class-variance-authority"
+const badgeVariants = cva("rounded", { variants: { size: { sm: "h-6", lg: "h-10" } }, defaultVariants: { size: "sm" } })
+export function Outer({ className, size }: any) {
+  function Inner({ title }: any) {
+    return <p data-t={title} className={className} />
+  }
+  function Card({ className: cardClass }: any) {
+    const Box = () => <div className={cardClass} />;
+    return Box();
+  }
+  const Chip = () => <span className={badgeVariants({ size })} />;
+  return <section><Inner /><Card />{Chip()}</section>
+}
+`;
+  const project = await startTestProject('import { Outer } from "./Nested";\nexport const App = () => <Outer size="lg" />;\n');
+  project.write('Nested.tsx', nested);
+  const client = await project.connect();
+  const level = (file: string, marker: string, extra = {}) => {
+    const code = project.read(file);
+    const before = code.slice(0, code.indexOf(marker)).split('\n');
+    return { file, line: before.length, column: before[before.length - 1].length + 1, ...extra };
+  };
+
+  // Nested Outer/Inner definitions with owners [{ name: 'Inner' }, { name: 'Outer' }]; forwards[0] follows Inner (false).
+  const innerReply = await request(client, { type: 'inspect-scopes', requestId: 11, levels: [
+    level('Nested.tsx', '<p'),
+    level('Nested.tsx', '<Inner', { name: 'Inner', props: {} }),
+    level('App.tsx', '<Outer', { name: 'Outer', props: {} }),
+  ] }, 'edit-scopes');
+  expect(innerReply).toMatchObject({ requestId: 11, success: true, forwards: [false, false] });
+
+  // Card calls local Box(); passing owner name 'Card' skips Box and resolves forwarding on Card (true, vs false if undefined).
+  const cardReply = await request(client, { type: 'inspect-scopes', requestId: 12, levels: [
+    level('Nested.tsx', '<div'),
+    level('Nested.tsx', '<Card', { name: 'Card', props: {} }),
+    level('App.tsx', '<Outer', { name: 'Outer', props: {} }),
+  ] }, 'edit-scopes');
+  expect(cardReply).toMatchObject({ requestId: 12, success: true, forwards: [true, false] });
+
+  // Outer calls local Chip(); passing root owner name 'Outer' resolves size="lg" (vs 'sm' default if undefined).
+  const chipReply = await request(client, { type: 'inspect-scopes', requestId: 13, levels: [
+    level('Nested.tsx', '<span'),
+    level('App.tsx', '<Outer', { name: 'Outer', props: { size: 'lg' } }),
+  ] }, 'edit-scopes');
+  expect(chipReply).toMatchObject({
+    requestId: 13,
+    success: true,
+    variants: [{ group: 'size', option: 'lg', definition: 'badgeVariants', shared: false }],
+  });
+});
+
 test('WebSocket mutations forward sideEffectDigests, .mts/.cjs get-tree succeeds with workspace fallback, and .ts drift emits file-digest', async () => {
   const f = await startTestProject('export const App = () => <a href="/next">Go</a>;\n');
   fs.mkdirSync(path.join(f.root, 'src'), { recursive: true });
