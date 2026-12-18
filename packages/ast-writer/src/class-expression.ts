@@ -6,7 +6,8 @@
 
 import * as t from '@babel/types';
 import _generate from '@babel/generator';
-import { callSiteField, CLASS_HELPERS, cvaDefinition, propertyName, spreadOmitsProp, unwrapTS } from './prop-flow.js';
+import type { ExternalSymbolResolver } from '@srivarsank/core';
+import { callSiteField, CLASS_HELPERS, cvaDefinition, propertyName, spreadOmitsProp, unwrapTS, type CvaDefinitionResult, type CvaResolutionContext } from './prop-flow.js';
 
 const generate = (_generate as any).default || _generate;
 
@@ -26,7 +27,11 @@ export interface ClassPiece {
   /** When the piece applies, such as "when `active`" or "by the `size` variant". */
   condition?: string;
   /** Part of a cva definition rather than this element's own expression. */
-  shared: boolean;
+  fromCva: boolean;
+  /** The cva definition name referenced on this element, such as `buttonVariants`. */
+  cvaDefinition?: string;
+  /** Whether this piece belongs to the `cva(base, ...)` base class list. */
+  cvaBase?: boolean;
   /** A cva definition other code also uses, so its classes cannot change for one element. */
   lockedBy?: string;
   /** The cva variant option the piece belongs to, such as `size: "lg"`. */
@@ -45,6 +50,8 @@ export interface ClassExpression {
   prepend?: (classes: string) => void;
   /** Set when a cva call-site `class`/`className` may be overridden by a spread or computed key. */
   blockedBySpread?: boolean;
+  /** External cva definitions blocked due to project containment or external package bounds. */
+  blockedExternalCva?: Array<{ definition: string; reason: string }>;
 }
 
 const source = (node: t.Node): string => {
@@ -100,11 +107,30 @@ function setString(node: t.StringLiteral, value: string): void {
 }
 
 /** Where a piece sits: under a condition, inside a cva definition, or in one that other code uses. */
-interface Origin { condition?: string; shared: boolean; lockedBy?: string; variant?: VariantOption }
+interface Origin {
+  condition?: string;
+  fromCva: boolean;
+  cvaDefinition?: string;
+  cvaBase?: boolean;
+  lockedBy?: string;
+  variant?: VariantOption;
+  onMutate?: () => void;
+}
+
+function originFields(origin: Origin) {
+  return {
+    ...(origin.condition !== undefined ? { condition: origin.condition } : {}),
+    fromCva: origin.fromCva,
+    ...(origin.cvaDefinition !== undefined ? { cvaDefinition: origin.cvaDefinition } : {}),
+    ...(origin.cvaBase ? { cvaBase: true } : {}),
+    ...(origin.lockedBy !== undefined ? { lockedBy: origin.lockedBy } : {}),
+    ...(origin.variant !== undefined ? { variant: origin.variant } : {}),
+  };
+}
 
 function literalPiece(node: t.StringLiteral, origin: Origin, list?: any[]): ClassPiece {
   return {
-    tokens: tokensOf(node.value, false, false), ...origin, canAdd: true,
+    tokens: tokensOf(node.value, false, false), ...originFields(origin), canAdd: true,
     rewrite(keep, add, map) {
       let { text, placed } = rewriteText(node.value, keep, add, map);
       if (!placed) text = text.trim() ? text.replace(/(\s*)$/, ` ${add}$1`) : add!;
@@ -112,6 +138,7 @@ function literalPiece(node: t.StringLiteral, origin: Origin, list?: any[]): Clas
       // An emptied argument of a helper call or array has no effect; remove it.
       if (!text.trim() && list && list.includes(node)) list.splice(list.indexOf(node), 1);
       else setString(node, text);
+      origin.onMutate?.();
     },
   };
 }
@@ -119,7 +146,7 @@ function literalPiece(node: t.StringLiteral, origin: Origin, list?: any[]): Clas
 function identifierKeyPiece(prop: t.ObjectProperty, origin: Origin, list: any[]): ClassPiece {
   const keyName = (prop.key as t.Identifier).name;
   return {
-    tokens: tokensOf(keyName, false, false), ...origin, canAdd: false,
+    tokens: tokensOf(keyName, false, false), ...originFields(origin), canAdd: false,
     rewrite(keep, add, map) {
       const mapped = map ? map(keyName) : null;
       if (mapped !== null) {
@@ -130,6 +157,7 @@ function identifierKeyPiece(prop: t.ObjectProperty, origin: Origin, list: any[])
         } else if (list.includes(prop)) {
           list.splice(list.indexOf(prop), 1);
         }
+        origin.onMutate?.();
         return;
       }
       if (keep(keyName)) return;
@@ -139,6 +167,7 @@ function identifierKeyPiece(prop: t.ObjectProperty, origin: Origin, list: any[])
       } else if (list.includes(prop)) {
         list.splice(list.indexOf(prop), 1);
       }
+      origin.onMutate?.();
     },
   };
 }
@@ -148,7 +177,7 @@ function quasiPiece(template: t.TemplateLiteral, index: number, origin: Origin):
   const first = index === 0, last = index === template.quasis.length - 1;
   const text = () => quasi.value.cooked ?? quasi.value.raw;
   return {
-    tokens: tokensOf(text(), !first, !last), ...origin, canAdd: first,
+    tokens: tokensOf(text(), !first, !last), ...originFields(origin), canAdd: first,
     rewrite(keep, add, map) {
       const tokens = tokensOf(text(), !first, !last);
       let { text: next, placed } = rewriteText(
@@ -164,23 +193,42 @@ function quasiPiece(template: t.TemplateLiteral, index: number, origin: Origin):
       }
       if (next === text()) return;
       quasi.value = { cooked: next, raw: next.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${') };
+      origin.onMutate?.();
     },
   };
 }
 
 /** Read the class lists of a className expression. Unreadable parts, such as `className`, are skipped. */
-export function readClassExpression(expression: t.Expression, scope?: BindingScope): ClassExpression {
+export function readClassExpression(
+  expression: t.Expression,
+  scope?: BindingScope,
+  external?: {
+    resolveExternalSymbol?: ExternalSymbolResolver;
+    loadExternalAst?: (file: string, source: string) => { ast: t.File; onMutate?: () => void };
+  },
+): ClassExpression {
   const result: ClassExpression = { pieces: [] };
   const seen = new Set<t.Node>();
 
-  const visitCva = ({ call, usedElsewhere }: { call: t.CallExpression; usedElsewhere: boolean }, name: string,
-    condition: string | undefined) => {
+  const visitCva = (
+    { call, usedElsewhere, scope: cvaScope, onMutate }: Extract<CvaDefinitionResult, { kind: 'resolved' }>,
+    name: string,
+    condition: string | undefined,
+  ) => {
     if (seen.has(call)) return;
     seen.add(call);
-    const at = (when?: string, variant?: VariantOption): Origin => ({ condition: when, shared: true,
-      ...(usedElsewhere ? { lockedBy: name } : {}), ...(variant ? { variant } : {}) });
+    const activeScope = cvaScope ?? scope;
+    const at = (when?: string, variant?: VariantOption, cvaBase?: boolean): Origin => ({
+      condition: when,
+      fromCva: true,
+      cvaDefinition: name,
+      ...(cvaBase ? { cvaBase: true } : {}),
+      ...(usedElsewhere ? { lockedBy: name } : {}),
+      ...(variant ? { variant } : {}),
+      ...(onMutate ? { onMutate } : {}),
+    });
     const [base, config] = call.arguments;
-    if (base) visit(base, at(condition));
+    if (base) visit(base, at(condition, undefined, true), undefined, activeScope);
     if (!t.isObjectExpression(config)) return;
     for (const prop of config.properties) {
       if (!t.isObjectProperty(prop)) continue;
@@ -193,7 +241,7 @@ export function readClassExpression(expression: t.Expression, scope?: BindingSco
           for (const option of group.value.properties) {
             const optionName = t.isObjectProperty(option) ? propertyName(option) : null;
             if (t.isObjectProperty(option)) {
-              visit(option.value, at(label, optionName === null ? undefined : { group: groupName, option: optionName }));
+              visit(option.value, at(label, optionName === null ? undefined : { group: groupName, option: optionName }), undefined, activeScope);
             }
           }
         }
@@ -202,7 +250,7 @@ export function readClassExpression(expression: t.Expression, scope?: BindingSco
           if (!t.isObjectExpression(entry)) continue;
           for (const field of entry.properties) {
             if (t.isObjectProperty(field) && ['class', 'className'].includes(propertyName(field) ?? '')) {
-              visit(field.value, at(condition ?? 'by a compound variant'));
+              visit(field.value, at(condition ?? 'by a compound variant'), undefined, activeScope);
             }
           }
         }
@@ -210,7 +258,7 @@ export function readClassExpression(expression: t.Expression, scope?: BindingSco
     }
   };
 
-  const visit = (node: t.Node | null | undefined, origin: Origin, list?: any[]): void => {
+  const visit = (node: t.Node | null | undefined, origin: Origin, list?: any[], activeScope: BindingScope | undefined = scope): void => {
     while (t.isTSAsExpression(node) || t.isTSNonNullExpression(node) || t.isParenthesizedExpression(node)) node = node.expression;
     if (!node) return;
     const when = (test: t.Node): Origin => ({ ...origin, condition: origin.condition ?? `when \`${source(test)}\`` });
@@ -218,21 +266,24 @@ export function readClassExpression(expression: t.Expression, scope?: BindingSco
       result.pieces.push(literalPiece(node, origin, list));
     } else if (t.isTemplateLiteral(node)) {
       node.quasis.forEach((_, index) => result.pieces.push(quasiPiece(node as t.TemplateLiteral, index, origin)));
-      node.expressions.forEach(inner => visit(inner, origin));
+      node.expressions.forEach(inner => visit(inner, origin, undefined, activeScope));
     } else if (t.isCallExpression(node) && t.isIdentifier(node.callee) && CLASS_HELPERS.has(node.callee.name)) {
       const args = node.arguments;
-      if (!origin.condition && !origin.shared && !result.prepend) {
-        result.prepend = classes => { args.unshift(t.stringLiteral(classes)); };
+      if (!origin.condition && !origin.fromCva && !result.prepend) {
+        result.prepend = classes => {
+          args.unshift(t.stringLiteral(classes));
+          origin.onMutate?.();
+        };
       }
-      args.forEach(arg => visit(arg, origin, args));
+      args.forEach(arg => visit(arg, origin, args, activeScope));
     } else if (t.isArrayExpression(node)) {
-      node.elements.forEach(element => visit(element, origin, node.elements as any[]));
+      node.elements.forEach(element => visit(element, origin, node.elements as any[], activeScope));
     } else if (t.isLogicalExpression(node)) {
-      if (node.operator !== '&&') visit(node.left, when(node.left));
-      visit(node.right, when(node.left));
+      if (node.operator !== '&&') visit(node.left, when(node.left), undefined, activeScope);
+      visit(node.right, when(node.left), undefined, activeScope);
     } else if (t.isConditionalExpression(node)) {
-      visit(node.consequent, when(node.test));
-      visit(node.alternate, when(node.test));
+      visit(node.consequent, when(node.test), undefined, activeScope);
+      visit(node.alternate, when(node.test), undefined, activeScope);
     } else if (t.isObjectExpression(node)) {
       // clsx objects: { "bg-red-500": hasError, hidden: isHidden, flex }
       for (const prop of node.properties) {
@@ -244,18 +295,26 @@ export function readClassExpression(expression: t.Expression, scope?: BindingSco
         }
       }
     } else if (t.isCallExpression(node) && t.isIdentifier(node.callee)) {
-      const definition = cvaDefinition(node.callee.name, scope);
-      if (definition) {
-        visitCva(definition, node.callee.name, origin.condition);
+      const calleeName = node.callee.name;
+      const definition = cvaDefinition(calleeName, activeScope, external as CvaResolutionContext | undefined);
+      if (definition?.kind === 'blocked') {
+        const listBlocked = result.blockedExternalCva ?? (result.blockedExternalCva = []);
+        if (!listBlocked.some(entry => entry.definition === calleeName)) {
+          listBlocked.push({ definition: calleeName, reason: definition.reason });
+        }
+        return;
+      }
+      if (definition?.kind === 'resolved') {
+        visitCva(definition, calleeName, origin.condition);
         const callArg = node.arguments[0];
         const unwrappedArg = unwrapTS(callArg);
         const hasExplicitKey = (key: string) => t.isObjectExpression(unwrappedArg)
           && unwrappedArg.properties.some(prop => t.isObjectProperty(prop) && propertyName(prop) === key);
         for (const key of ['class', 'className'] as const) {
           const field = callSiteField(callArg, key, arg =>
-            spreadOmitsProp(arg, key, scope) ? 'omits' : 'unknown');
+            spreadOmitsProp(arg, key, activeScope) ? 'omits' : 'unknown');
           if (field.kind === 'expr') {
-            visit(field.expr, origin);
+            visit(field.expr, origin, undefined, activeScope);
           } else if (field.kind !== 'absent' && (key === 'className' || hasExplicitKey(key))) {
             result.blockedBySpread = true;
           }
@@ -264,6 +323,6 @@ export function readClassExpression(expression: t.Expression, scope?: BindingSco
     }
   };
 
-  visit(expression, { shared: false });
+  visit(expression, { fromCva: false });
   return result;
 }

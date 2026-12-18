@@ -18,6 +18,8 @@ import {
   parseSourceRef,
   parseTSX,
   transitionNameOf,
+  type ClassTarget,
+  type ExternalSymbolResolver,
   type JsAnimationDetection,
   type MutationScope,
   type TailwindTheme,
@@ -96,6 +98,8 @@ export interface JSXMutation extends MutationScope {
   column: number;
   hash?: string;
   change: StructuralChange & MutationScope & { property?: string; value?: any; scope?: string; layoutPosition?: string;
+    /** Explicit edit target discriminating element vs cva base vs cva variant. */
+    classTarget?: ClassTarget;
     /** Edit one cva variant option instead of the element's own classes. */
     variant?: VariantOption;
     /** Color token the user picked. It wins over an earlier token with the same value. */
@@ -110,11 +114,11 @@ function jsxNodes(ast: t.File): t.JSXElement[] {
 }
 
 /** Resolve all locations from the original source. Public columns start at one. */
-export function transformJSXBatch(source: string, operations: JSXMutation[], options: { theme?: TailwindTheme; jsx?: boolean; filePath?: string } = {}) {
+export function transformJSXBatch(source: string, operations: JSXMutation[], options: { theme?: TailwindTheme; jsx?: boolean; filePath?: string; resolveExternalSymbol?: ExternalSymbolResolver } = {}) {
   return runJSXBatch(source, operations, options);
 }
 
-function runJSXBatch(source: string, operations: JSXMutation[], options: { theme?: TailwindTheme; staticClassOnly?: boolean; jsx?: boolean; filePath?: string } = {}) {
+function runJSXBatch(source: string, operations: JSXMutation[], options: { theme?: TailwindTheme; staticClassOnly?: boolean; jsx?: boolean; filePath?: string; resolveExternalSymbol?: ExternalSymbolResolver } = {}) {
   const theme = options.theme ?? DEFAULT_THEME;
   const parseOpts = { jsx: options.jsx, filePath: options.filePath };
   const ast = recastParse(source, { parser: createTsParser(parseOpts) }) as t.File;
@@ -122,6 +126,31 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
   // Scopes let class edits resolve `...props` and cva definitions.
   const scopes = new Map<t.JSXElement, BindingScope>();
   traverse(ast, { JSXElement(p: NodePath<t.JSXElement>) { scopes.set(p.node, p.scope); } });
+  const externalFiles = new Map<string, { file: string; source: string; ast: t.File; untouchedAst: t.File; dirty: boolean }>();
+  const externalCtx = options.resolveExternalSymbol
+    ? {
+        resolveExternalSymbol: options.resolveExternalSymbol,
+        loadExternalAst: (file: string, extSource: string) => {
+          let entry = externalFiles.get(file);
+          if (!entry) {
+            entry = {
+              file,
+              source: extSource,
+              ast: recastParse(extSource, { parser: createTsParser({ filePath: file }) }) as t.File,
+              untouchedAst: parseTSX(extSource, { filePath: file }),
+              dirty: false,
+            };
+            externalFiles.set(file, entry);
+          }
+          return {
+            ast: entry.ast,
+            onMutate: () => {
+              entry!.dirty = true;
+            },
+          };
+        },
+      }
+    : undefined;
   // Recast expands leading tabs and normalizes line endings before parsing.
   // Resolve public coordinates and hashes against Babel's untouched input,
   // then pair the structure-identical trees by traversal order.
@@ -165,6 +194,10 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
     const change = { ...clearNullTransitionName(op.change), breakpoint: op.breakpoint ?? op.change.breakpoint,
       pseudoState: op.pseudoState ?? op.change.pseudoState,
       authoringRepresentation: op.authoringRepresentation ?? op.change.authoringRepresentation };
+    const classTargetOrVariant = change.classTarget ?? change.variant;
+    if (change.authoringRepresentation === 'inline' && change.classTarget && change.classTarget.kind !== 'element') {
+      throw new Error('UNSUPPORTED_OPERATION: Inline styles cannot target a cva scope.');
+    }
     const variants = mutationVariants(change, [...theme.breakpoints.keys()]);
     if (variants.length && !['class', 'multi-class', 'style', 'layout'].includes(change.type)) {
       throw new Error('UNSUPPORTED_OPERATION: This style scope needs an authored stylesheet.');
@@ -185,13 +218,13 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
       case 'class':
         if (!change.property) throw new Error('INVALID_OPERATION: Class edits need a property.');
         if (change.authoringRepresentation === 'inline') mutateStyle(located[index].node, { [change.property]: change.value }, scope);
-        else wroteStaticClass = mutateClass(located[index].node, change.property, change.value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[change.property] || change.token) !== null;
+        else wroteStaticClass = mutateClass(located[index].node, change.property, change.value, change.breakpoint, change.pseudoState, theme, scope, classTargetOrVariant, change.tokens?.[change.property] || change.token, externalCtx) !== null;
         if (releaseTransition(located[index].node, change, theme)) wroteStaticClass = true;
         break;
       case 'style':
         if (change.authoringRepresentation === 'tailwind') {
           for (const [property, value] of Object.entries(change.value || {})) {
-            if (mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[property] || change.token) !== null) {
+            if (mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, classTargetOrVariant, change.tokens?.[property] || change.token, externalCtx) !== null) {
               wroteStaticClass = true;
             }
           }
@@ -203,7 +236,7 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
         if (variants.length || change.authoringRepresentation === 'tailwind') {
           if (change.authoringRepresentation !== 'tailwind') throw new Error('UNSUPPORTED_SCOPE: Scoped layout needs Tailwind authoring.');
           for (const [property, value] of Object.entries(styles)) {
-            if (mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[property] || change.token) !== null) {
+            if (mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, classTargetOrVariant, change.tokens?.[property] || change.token, externalCtx) !== null) {
               wroteStaticClass = true;
             }
           }
@@ -221,7 +254,7 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
         if (change.authoringRepresentation === 'inline') mutateStyle(located[index].node, change.value, scope);
         else {
           for (const [property, value] of Object.entries(change.value)) {
-            if (mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, change.variant, change.tokens?.[property] || change.token) !== null) {
+            if (mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, classTargetOrVariant, change.tokens?.[property] || change.token, externalCtx) !== null) {
               wroteStaticClass = true;
             }
           }
@@ -270,6 +303,12 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
       throw new Error('INVALID_OUTPUT: The printed className did not match the requested value.');
     }
   }
+  const externalEdits: Array<{ file: string; code: string }> = [];
+  for (const entry of externalFiles.values()) {
+    if (!entry.dirty) continue;
+    const extPrinted = printEditedResult(entry.source, entry.ast, { untouchedAst: entry.untouchedAst, filePath: entry.file });
+    externalEdits.push({ file: entry.file, code: extPrinted.code });
+  }
   // Printing a changed node can move every following sibling and descendant.
   // Structure-preserving edits retain traversal order, so map every source node.
   return { code, removed: originalNodes.flatMap((node, index) => survivingNodes.includes(nodes[index]) ? [] : [{
@@ -285,7 +324,9 @@ function runJSXBatch(source: string, operations: JSXMutation[], options: { theme
     oldHash: computeNodeHash(source.slice(node.start!, node.end!)),
     newHash: locations[next].hash,
     newCoordinates: { line: locations[next].line, column: locations[next].column },
-  }]; }) };
+  }]; }),
+  ...(externalEdits.length ? { externalEdits } : {}),
+  };
 }
 
 function mutateText(node: t.JSXElement, newText: string): void {

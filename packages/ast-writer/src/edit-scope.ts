@@ -1,14 +1,14 @@
 /**
  * Facts the editor needs to offer edit scopes for a component instance: whether
- * an element passes its component's className through, and which cva variant
- * options it renders with.
+ * an element passes its component's className through, and which cva base/variant
+ * scopes it renders with.
  */
 
 import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
-import { parseTSX } from '@srivarsank/core';
+import { parseTSX, type ClassTarget, type ExternalSymbolResolver } from '@srivarsank/core';
 import { readClassExpression, type VariantOption } from './class-expression.js';
-import { callSiteField, createComponentPropContext, cvaDefinition, elementForwardsClassName, propertyName, resolveCvaCallValue, resolvePropOrigin, type CallSiteField, type ComponentPropContext, type PropScope } from './prop-flow.js';
+import { callSiteField, createComponentPropContext, cvaDefinition, elementForwardsClassName, propertyName, resolveCvaCallValue, resolvePropOrigin, type CallSiteField, type ComponentPropContext, type CvaResolutionContext, type PropScope } from './prop-flow.js';
 
 type TraverseFn = typeof traverseModule.default;
 const traverse = ((traverseModule as unknown as { default?: TraverseFn }).default ?? traverseModule) as unknown as TraverseFn;
@@ -35,8 +35,10 @@ export function forwardsClassName(
   column: number,
   filePath?: string,
   componentName?: string,
+  resolveExternalSymbol?: ExternalSymbolResolver,
 ): boolean {
-  return elementForwardsClassName(elementAt(source, line, column, filePath), componentName);
+  const external: CvaResolutionContext | undefined = resolveExternalSymbol ? { resolveExternalSymbol } : undefined;
+  return elementForwardsClassName(elementAt(source, line, column, filePath), componentName, external);
 }
 
 export interface ActiveVariant extends VariantOption {
@@ -44,6 +46,107 @@ export interface ActiveVariant extends VariantOption {
   definition: string;
   /** Other code uses the definition too, so the option changes there as well. */
   shared: boolean;
+}
+
+export interface ActiveCvaScope {
+  target: Exclude<ClassTarget, { kind: 'element' }>;
+  definition: string;
+  externalFile?: string;
+  chainFiles?: string[];
+  shared: boolean;
+  disabledReason?: string;
+}
+
+/** Inspect local and cross-file cva base/variant scopes active on the element at line:column. */
+export function activeCvaScopes(
+  source: string,
+  line: number,
+  column: number,
+  props: Record<string, unknown>,
+  options: {
+    filePath?: string;
+    componentName?: string;
+    resolveExternalSymbol?: ExternalSymbolResolver;
+  } = {},
+): ActiveCvaScope[] {
+  const element = elementAt(source, line, column, options.filePath);
+  const attribute = element.node.openingElement.attributes.find((attr): attr is t.JSXAttribute =>
+    t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name, { name: 'className' }));
+  if (!t.isJSXExpressionContainer(attribute?.value) || t.isJSXEmptyExpression(attribute.value.expression)) return [];
+  const ctx = createComponentPropContext(element, options.componentName);
+
+  const parsedExternalAsts = new Map<string, t.File>();
+  const external: CvaResolutionContext | undefined = options.resolveExternalSymbol
+    ? {
+        resolveExternalSymbol: options.resolveExternalSymbol,
+        loadExternalAst: (file, extSource) => {
+          let ast = parsedExternalAsts.get(file);
+          if (!ast) {
+            ast = parseTSX(extSource, { filePath: file });
+            parsedExternalAsts.set(file, ast);
+          }
+          return { ast };
+        },
+      }
+    : undefined;
+
+  const editable = readClassExpression(attribute.value.expression, element.scope, external).pieces;
+  const result: ActiveCvaScope[] = [];
+  const seenCalls = new Set<t.Node>();
+  const seenBlocked = new Set<string>();
+
+  const visit = (node: t.Node) => {
+    if (t.isCallExpression(node) && t.isIdentifier(node.callee)) {
+      const defName = node.callee.name;
+      const definition = cvaDefinition(defName, element.scope, external);
+      if (definition?.kind === 'blocked') {
+        if (!seenBlocked.has(defName)) {
+          seenBlocked.add(defName);
+          result.push({
+            target: { kind: 'cva-base', definition: defName },
+            definition: defName,
+            shared: true,
+            disabledReason: definition.reason,
+          });
+        }
+      } else if (definition?.kind === 'resolved' && !seenCalls.has(definition.call)) {
+        seenCalls.add(definition.call);
+        const extMeta = {
+          ...(definition.externalFile ? { externalFile: definition.externalFile } : {}),
+          ...(definition.chainFiles?.length ? { chainFiles: definition.chainFiles } : {}),
+        };
+        if (definition.usedElsewhere && editable.some(piece => piece.fromCva && piece.cvaBase && !piece.condition && piece.cvaDefinition === defName)) {
+          result.push({
+            target: { kind: 'cva-base', definition: defName },
+            definition: defName,
+            ...extMeta,
+            shared: true,
+          });
+        }
+        for (const option of optionsOf(node, definition.call, element.scope, ctx, props)) {
+          const isEditable = editable.some(piece => piece.variant?.group === option.group
+            && piece.variant.option === option.option
+            && piece.cvaDefinition === defName);
+          if (!isEditable) continue;
+          result.push({
+            target: { kind: 'cva-variant', definition: defName, group: option.group, option: option.option },
+            definition: defName,
+            ...extMeta,
+            shared: definition.usedElsewhere,
+          });
+        }
+      }
+    }
+    const record = node as unknown as Record<string, unknown>;
+    for (const key of t.VISITOR_KEYS[node.type] ?? []) {
+      const child = record[key];
+      for (const item of Array.isArray(child) ? child : [child]) {
+        if (item && typeof item === 'object' && typeof (item as t.Node).type === 'string') visit(item as t.Node);
+      }
+    }
+  };
+  visit(attribute.value.expression);
+  return result;
 }
 
 /**
@@ -57,35 +160,17 @@ export function activeVariants(
   props: Record<string, unknown>,
   filePath?: string,
   componentName?: string,
+  resolveExternalSymbol?: ExternalSymbolResolver,
 ): ActiveVariant[] {
-  const element = elementAt(source, line, column, filePath);
-  const attribute = element.node.openingElement.attributes.find((attr): attr is t.JSXAttribute =>
-    t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name, { name: 'className' }));
-  if (!t.isJSXExpressionContainer(attribute?.value) || t.isJSXEmptyExpression(attribute.value.expression)) return [];
-  const ctx = createComponentPropContext(element, componentName);
-  const result: ActiveVariant[] = [];
-  const seen = new Set<t.Node>();
-  const visit = (node: t.Node) => {
-    if (t.isCallExpression(node) && t.isIdentifier(node.callee)) {
-      const definition = cvaDefinition(node.callee.name, element.scope);
-      if (definition && !seen.has(definition.call)) {
-        seen.add(definition.call);
-        result.push(...optionsOf(node, definition.call, element.scope, ctx, props).map(option => ({
-          ...option, definition: (node.callee as t.Identifier).name, shared: definition.usedElsewhere })));
-      }
-    }
-    const record = node as unknown as Record<string, unknown>;
-    for (const key of t.VISITOR_KEYS[node.type] ?? []) {
-      const child = record[key];
-      for (const item of Array.isArray(child) ? child : [child]) {
-        if (item && typeof item === 'object' && typeof (item as t.Node).type === 'string') visit(item as t.Node);
-      }
-    }
-  };
-  visit(attribute.value.expression);
-  // Only options that hold a class string can be edited.
-  const editable = readClassExpression(attribute.value.expression, element.scope).pieces;
-  return result.filter(option => editable.some(piece => piece.variant?.group === option.group && piece.variant.option === option.option));
+  return activeCvaScopes(source, line, column, props, { filePath, componentName, resolveExternalSymbol })
+    .filter((entry): entry is ActiveCvaScope & { target: Extract<ClassTarget, { kind: 'cva-variant' }> } =>
+      entry.target.kind === 'cva-variant' && !entry.disabledReason)
+    .map(entry => ({
+      group: entry.target.group,
+      option: entry.target.option,
+      definition: entry.definition,
+      shared: entry.shared,
+    }));
 }
 
 function defaultVariantValue(defaults: t.Expression | t.PatternLike | undefined, name: string): unknown {

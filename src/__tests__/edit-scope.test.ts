@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
-import { activeVariants, forwardsClassName } from '../../packages/ast-writer/src/edit-scope.js';
+import { activeCvaScopes, activeVariants, forwardsClassName } from '../../packages/ast-writer/src/edit-scope.js';
 import { transformJSXBatch } from '../../packages/ast-writer/src/writer.js';
+import type { ExternalSymbolResolver } from '../../packages/core/src/mutation-scope.js';
 
 /** 1-based line and column of the element starting at `marker`. */
 function at(source: string, marker: string): [number, number] {
@@ -323,4 +324,172 @@ test('Bug 1: cva call-site className edits refuse unstripped later spreads witho
   );
   expect(edit(allowed, '<button', { type: 'class', property: 'marginTop', value: '16px' }))
     .toContain('className: "mt-4"');
+});
+
+test('Slice 2A: activeCvaScopes emits cva-base only when shared/exported, supports aliased cva, and blocks read-only externals', () => {
+  const [line, col] = at(BUTTON, '<button');
+  // Single-use local cva has no separate cva-base scope (base already edits under Every <Button>).
+  expect(activeCvaScopes(BUTTON, line, col, { size: 'sm' }).map(s => s.target.kind)).toEqual(['cva-variant', 'cva-variant']);
+
+  // Separate `export { buttonVariants }` marks shared = true and emits cva-base alongside cva-variant.
+  const sepExport = BUTTON.replace('export function Button', 'export { buttonVariants };\nexport function Button');
+  expect(activeCvaScopes(sepExport, at(sepExport, '<button')[0], at(sepExport, '<button')[1], { size: 'sm' })).toEqual([
+    { target: { kind: 'cva-base', definition: 'buttonVariants' }, definition: 'buttonVariants', shared: true },
+    { target: { kind: 'cva-variant', definition: 'buttonVariants', group: 'variant', option: 'default' }, definition: 'buttonVariants', shared: true },
+    { target: { kind: 'cva-variant', definition: 'buttonVariants', group: 'size', option: 'sm' }, definition: 'buttonVariants', shared: true },
+  ]);
+
+  // Cross-file imported cva (with aliased `import { cva as makeCva }`, separate `export { base as bv }`, and `export default`).
+  const buttonTsx = `import { cn } from "@/lib/utils";
+import { bv as btnVars } from "./button-variants";
+import defaultVars from "./default-variants";
+
+export function Button({ className, variant, size, ...props }: any) {
+  return <button className={cn(btnVars({ variant, size, className }), defaultVars({ tone: "solid" }))} {...props} />;
+}
+`;
+  const buttonVariantsTs = `import { cva as makeCva } from "class-variance-authority";
+const base = makeCva("inline-flex items-center rounded-md", {
+  variants: {
+    variant: { default: "bg-primary text-white", ghost: "" },
+    size: { default: "h-9 px-4", sm: "h-8 px-3" },
+  },
+  defaultVariants: { variant: "default", size: "default" },
+});
+export { base as bv };
+`;
+  const defaultVariantsTs = `import { cva } from "class-variance-authority";
+export default cva("font-medium", {
+  variants: { tone: { solid: "opacity-100" } },
+});
+`;
+
+  const resolver: ExternalSymbolResolver = (specifier, importedName) => {
+    if (specifier === './button-variants' && importedName === 'bv') {
+      return { kind: 'resolved', file: '/repo/src/button-variants.ts', exportName: 'bv', source: buttonVariantsTs, chainFiles: ['/repo/src/index.ts'] };
+    }
+    if (specifier === './default-variants' && importedName === 'default') {
+      return { kind: 'resolved', file: '/repo/src/default-variants.ts', exportName: 'default', source: defaultVariantsTs };
+    }
+    if (specifier === '@acme/ui') {
+      return { kind: 'blocked', reason: 'Imported from "@acme/ui" (read-only)' };
+    }
+    return null;
+  };
+
+  expect(forwardsClassName(buttonTsx, ...at(buttonTsx, '<button'), '/repo/src/Button.tsx', 'Button', resolver)).toBe(true);
+  const scopes = activeCvaScopes(buttonTsx, ...at(buttonTsx, '<button'), { size: 'sm' }, {
+    filePath: '/repo/src/Button.tsx',
+    componentName: 'Button',
+    resolveExternalSymbol: resolver,
+  });
+  expect(scopes).toEqual([
+    { target: { kind: 'cva-base', definition: 'btnVars' }, definition: 'btnVars', externalFile: '/repo/src/button-variants.ts', chainFiles: ['/repo/src/index.ts'], shared: true },
+    { target: { kind: 'cva-variant', definition: 'btnVars', group: 'variant', option: 'default' }, definition: 'btnVars', externalFile: '/repo/src/button-variants.ts', chainFiles: ['/repo/src/index.ts'], shared: true },
+    { target: { kind: 'cva-variant', definition: 'btnVars', group: 'size', option: 'sm' }, definition: 'btnVars', externalFile: '/repo/src/button-variants.ts', chainFiles: ['/repo/src/index.ts'], shared: true },
+    { target: { kind: 'cva-base', definition: 'defaultVars' }, definition: 'defaultVars', externalFile: '/repo/src/default-variants.ts', shared: true },
+    { target: { kind: 'cva-variant', definition: 'defaultVars', group: 'tone', option: 'solid' }, definition: 'defaultVars', externalFile: '/repo/src/default-variants.ts', shared: true },
+  ]);
+
+  const blockedButton = `import { extVars } from "@acme/ui";
+export function ExtBtn() { return <button className={extVars({ size: "sm" })} />; }
+`;
+  expect(activeCvaScopes(blockedButton, ...at(blockedButton, '<button'), {}, {
+    filePath: '/repo/src/ExtBtn.tsx',
+    resolveExternalSymbol: resolver,
+  })).toEqual([
+    { target: { kind: 'cva-base', definition: 'extVars' }, definition: 'extVars', shared: true, disabledReason: 'Imported from "@acme/ui" (read-only)' },
+  ]);
+  expect(() => transformJSXBatch(blockedButton, [{
+    ...(() => { const [l, c] = at(blockedButton, '<button'); return { line: l, column: c }; })(),
+    change: { type: 'class', property: 'padding', value: '16px', classTarget: { kind: 'cva-base', definition: 'extVars' } } as any,
+  }], { filePath: '/repo/src/ExtBtn.tsx', resolveExternalSymbol: resolver }))
+    .toThrow('UNSUPPORTED_OPERATION: Imported from "@acme/ui" (read-only)');
+});
+
+test('Slice 2A: ClassTarget cva-base and cva-variant splice external files cleanly, fold multi-ops, and enforce overlap guards', () => {
+  const variantsTs = `import { cva } from "class-variance-authority"
+
+export const buttonVariants = cva("inline-flex items-center px-2", {
+  variants: {
+    variant: {
+      default: "bg-primary text-white",
+      ghost: "",
+    },
+    size: {
+      default: "h-9 px-4",
+      sm: "h-8 px-3",
+    },
+  },
+  compoundVariants: [{ variant: "ghost", size: "sm", class: "underline" }],
+  defaultVariants: { variant: "default", size: "default" },
+})
+`;
+  const buttonTsx = `import { cn } from "@/lib/utils"
+import { buttonVariants } from "./button-variants"
+
+export function Button({ className, variant, size, active, ...props }: any) {
+  return <button className={cn(buttonVariants({ variant, size, className }), active && "border-red-500")} {...props} />
+}
+`;
+  const resolver: ExternalSymbolResolver = (specifier, importedName) =>
+    specifier === './button-variants' && importedName === 'buttonVariants'
+      ? { kind: 'resolved', file: '/repo/src/button-variants.ts', exportName: 'buttonVariants', source: variantsTs }
+      : null;
+
+  const [bLine, bCol] = at(buttonTsx, '<button');
+
+  // 1. Fold element margin + cross-file cva-base borderRadius + cva-variant paddingInline in one transaction.
+  const combined = transformJSXBatch(buttonTsx, [
+    { line: bLine, column: bCol, change: { type: 'class', property: 'marginTop', value: '8px', classTarget: { kind: 'element' } } },
+    { line: bLine, column: bCol, change: { type: 'class', property: 'borderRadius', value: '8px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } } },
+    { line: bLine, column: bCol, change: { type: 'class', property: 'paddingInline', value: '24px', classTarget: { kind: 'cva-variant', definition: 'buttonVariants', group: 'size', option: 'sm' } } },
+  ], { filePath: '/repo/src/Button.tsx', resolveExternalSymbol: resolver });
+
+  expect(combined.code).toContain('mt-2');
+  expect(combined.code).toContain('buttonVariants({');
+  expect(combined.externalEdits).toHaveLength(1);
+  expect(combined.externalEdits![0].file).toBe('/repo/src/button-variants.ts');
+  expect(combined.externalEdits![0].code).toContain('cva("inline-flex items-center px-2 rounded-[8px]"');
+  expect(combined.externalEdits![0].code).toContain('sm: "h-8 px-6"');
+
+  // 2. Two edits to the SAME external file fold onto one AST buffer without losing either change.
+  const foldedExt = transformJSXBatch(buttonTsx, [
+    { line: bLine, column: bCol, change: { type: 'class', property: 'borderRadius', value: '8px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } } },
+    { line: bLine, column: bCol, change: { type: 'class', property: 'height', value: '40px', classTarget: { kind: 'cva-variant', definition: 'buttonVariants', group: 'size', option: 'default' } } },
+  ], { filePath: '/repo/src/Button.tsx', resolveExternalSymbol: resolver });
+  expect(foldedExt.code).toBe(buttonTsx);
+  expect(foldedExt.externalEdits).toHaveLength(1);
+  expect(foldedExt.externalEdits![0].code).toContain('rounded-[8px]');
+  expect(foldedExt.externalEdits![0].code).toContain('default: "h-10 px-4"');
+
+  // 3. cva-base refuses when overridden by a variant, conditional, or element-level class; inline styles refused on cva scope.
+  expect(() => transformJSXBatch(buttonTsx, [{
+    line: bLine,
+    column: bCol,
+    change: { type: 'class', property: 'paddingInline', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+  }], { filePath: '/repo/src/Button.tsx', resolveExternalSymbol: resolver }))
+    .toThrow('by the `size` variant');
+
+  expect(() => transformJSXBatch(buttonTsx, [{
+    line: bLine,
+    column: bCol,
+    change: { type: 'class', property: 'borderColor', value: '#000000', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+  }], { filePath: '/repo/src/Button.tsx', resolveExternalSymbol: resolver }))
+    .toThrow('when `active`');
+
+  const withElClass = buttonTsx.replace('active && "border-red-500"', '"py-8"');
+  expect(() => transformJSXBatch(withElClass, [{
+    line: bLine,
+    column: bCol,
+    change: { type: 'class', property: 'paddingBlock', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+  }], { filePath: '/repo/src/Button.tsx', resolveExternalSymbol: resolver }))
+    .toThrow('by `py-8` on this element');
+
+  expect(() => transformJSXBatch(buttonTsx, [{
+    line: bLine,
+    column: bCol,
+    change: { type: 'class', property: 'padding', value: '16px', authoringRepresentation: 'inline', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+  }], { filePath: '/repo/src/Button.tsx', resolveExternalSymbol: resolver }))
+    .toThrow('Inline styles cannot target a cva scope.');
 });
