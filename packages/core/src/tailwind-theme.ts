@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 import postcss, { type Root } from 'postcss';
 import { colorVariableRef, defaultTailwindTheme, type TailwindTheme } from './tailwind-tokens.js';
 import { parseTSX } from './tsx-parser.js';
+import { resolveVarsWithCycleDetection, resolveModernColorFunctions } from './css-property-dag.js';
 
 const CONFIG_NAMES = ['tailwind.config.js', 'tailwind.config.cjs', 'tailwind.config.mjs', 'tailwind.config.ts',
   'tailwind.config.cts', 'tailwind.config.mts'];
@@ -206,71 +207,8 @@ function collectVars(root: Root, vars: Map<string, string>, dark = false): void 
 }
 
 function resolveVars(value: string, vars: Map<string, string>, depth = 0): string {
-  if (depth > 8 || !/var\(/i.test(value)) return value;
-  let out = '';
-  let i = 0;
-
-  while (i < value.length) {
-    const idx = value.slice(i).search(/var\(/i);
-    if (idx < 0) {
-      out += value.slice(i);
-      break;
-    }
-    const callStart = i + idx;
-    if (callStart > 0 && /[A-Za-z0-9_-]/.test(value[callStart - 1])) {
-      out += value.slice(i, callStart + 4);
-      i = callStart + 4;
-      continue;
-    }
-    out += value.slice(i, callStart);
-
-    let k = callStart + 4;
-    let parenDepth = 1;
-    let quote = '';
-    let firstComma = -1;
-    while (k < value.length && parenDepth > 0) {
-      const ch = value[k];
-      if (quote) {
-        if (ch === '\\') { k += 2; continue; }
-        if (ch === quote) quote = '';
-      } else if (ch === '"' || ch === "'") {
-        quote = ch;
-      } else if (ch === '(') {
-        parenDepth++;
-      } else if (ch === ')') {
-        parenDepth--;
-        if (parenDepth === 0) break;
-      } else if (ch === ',' && parenDepth === 1 && firstComma < 0) {
-        firstComma = k;
-      }
-      k++;
-    }
-
-    if (parenDepth !== 0) {
-      out += value.slice(callStart);
-      break;
-    }
-
-    const argsEnd = firstComma >= 0 ? firstComma : k;
-    const varNameMatch = /^\s*(--[\w-]+)\s*$/.exec(value.slice(callStart + 4, argsEnd));
-    const whole = value.slice(callStart, k + 1);
-    if (!varNameMatch) {
-      out += whole;
-      i = k + 1;
-      continue;
-    }
-    const varName = varNameMatch[1];
-    if (vars.has(varName)) {
-      out += vars.get(varName)!;
-    } else if (firstComma >= 0) {
-      out += resolveVars(value.slice(firstComma + 1, k).trim(), vars, depth + 1);
-    } else {
-      out += whole;
-    }
-    i = k + 1;
-  }
-
-  return out === value ? value : resolveVars(out, vars, depth + 1);
+  // Use the new cycle-safe resolver with support for light-dark() and color-mix()
+  return resolveModernColorFunctions(resolveVarsWithCycleDetection(value, vars, depth), vars);
 }
 
 /** shadcn v3 stores bare `H S% L%` channels; `hsl(var(--x) / <alpha-value>)` resolves to a color. */

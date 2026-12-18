@@ -19,7 +19,150 @@ import {
   VIEW_TIMELINE_CLASS,
   type TailwindTheme,
 } from '@srivarsank/core';
+import { cssPropertyDag, type PropertyNode } from '@srivarsank/core';
 export const DEFAULT_THEME = defaultTailwindTheme();
+
+/** Map internal camelCase property names to DAG CSS property names. */
+const PROPERTY_TO_DAG: Record<string, string> = {
+  marginLeft: 'margin-left',
+  marginRight: 'margin-right',
+  marginTop: 'margin-top',
+  marginBottom: 'margin-bottom',
+  margin: 'margin',
+  marginInline: 'margin-inline',
+  marginBlock: 'margin-block',
+  paddingLeft: 'padding-left',
+  paddingRight: 'padding-right',
+  paddingTop: 'padding-top',
+  paddingBottom: 'padding-bottom',
+  padding: 'padding',
+  paddingInline: 'padding-inline',
+  paddingBlock: 'padding-block',
+  width: 'width',
+  height: 'height',
+  gap: 'gap',
+  columnGap: 'column-gap',
+  rowGap: 'row-gap',
+  borderRadius: 'border-radius',
+  borderTopLeftRadius: 'border-top-left-radius',
+  borderTopRightRadius: 'border-top-right-radius',
+  borderBottomRightRadius: 'border-bottom-right-radius',
+  borderBottomLeftRadius: 'border-bottom-left-radius',
+  borderWidth: 'border-width',
+  borderTopWidth: 'border-top-width',
+  borderRightWidth: 'border-right-width',
+  borderBottomWidth: 'border-bottom-width',
+  borderLeftWidth: 'border-left-width',
+  borderColor: 'border-color',
+  borderTopColor: 'border-top-color',
+  borderRightColor: 'border-right-color',
+  borderBottomColor: 'border-bottom-color',
+  borderLeftColor: 'border-left-color',
+  borderStyle: 'border-style',
+  inset: 'inset',
+  top: 'top',
+  right: 'right',
+  bottom: 'bottom',
+  left: 'left',
+  insetInline: 'inset-inline',
+  insetBlock: 'inset-block',
+};
+
+/** Get the DAG property name for an internal property. */
+function dagProperty(property: string): string {
+  return PROPERTY_TO_DAG[property] ?? property.toLowerCase().replace(/([A-Z])/g, '-$1').toLowerCase();
+}
+
+/** Check if a class matches a property using the DAG. */
+function matchesPropertyDag(c: string, property: string, theme: TailwindTheme = DEFAULT_THEME): boolean {
+  const parts = splitClassVariants(c);
+  const name = parts[parts.length - 1].replace(/^!|!$/g, '');
+  const unsigned = name.replace(/^-/, '');
+
+  const dagProp = dagProperty(property);
+  const node = cssPropertyDag.getNode(dagProp);
+  if (!node) return false;
+
+  // Check if any of the property's prefixes match
+  for (const prefix of node.prefixes ?? []) {
+    if (unsigned.startsWith(prefix.replace('-', ''))) return true;
+    if (name.startsWith(prefix)) return true;
+  }
+
+  // For properties without DAG node prefix matching, use original logic
+  switch (property) {
+    case 'display':
+      return DISPLAY_NAMES.has(name) && name !== 'hidden';
+    case 'transitionProperty':
+      return name === 'transition' || (name.startsWith('transition-') && name !== 'transition-discrete' && name !== 'transition-normal');
+    case 'transitionDuration':
+      return name.startsWith('duration-');
+    case 'transitionTimingFunction':
+      return name.startsWith('ease-');
+    case 'flexDirection':
+      return name === 'flex-row' || name === 'flex-col';
+    case 'flexWrap':
+      return name === 'flex-wrap' || name === 'flex-nowrap' || name === 'flex-wrap-reverse';
+    case 'overflow':
+      return name.startsWith('overflow-') && OVERFLOW_KEYWORDS.has(name.slice(9));
+    case 'zIndex':
+      return name === 'z-auto' || /^z-\d+$/.test(unsigned) || /^z-\[.+\]$/.test(unsigned);
+    case 'justifyContent':
+      return name.startsWith('justify-') && !name.startsWith('justify-items-') && !name.startsWith('justify-self-');
+    case 'alignItems':
+      return name.startsWith('items-');
+    case 'borderStyle':
+      return ['border-solid', 'border-dashed', 'border-dotted', 'border-none'].includes(name);
+    case 'position':
+      return ['static', 'relative', 'absolute', 'fixed', 'sticky'].includes(name);
+    case 'viewTransitionName':
+      return name.startsWith('[view-transition-name:');
+    case 'boxShadow':
+      return SHADOW_SIZES.has(name)
+        || INSET_SHADOW_SIZES.has(name)
+        || name.startsWith('shadow-[')
+        || name.startsWith('inset-shadow-[')
+        || (name.startsWith('shadow-') && isColorValue(name.slice(7), theme))
+        || (name.startsWith('inset-shadow-') && isColorValue(name.slice(13), theme));
+    case 'filter':
+      return name === 'blur' || name === 'filter' || name.startsWith('blur-') || name.startsWith('filter-');
+    case 'backdropFilter':
+      return name === 'backdrop-blur' || name === 'backdrop-filter' || name.startsWith('backdrop-blur-') || name.startsWith('backdrop-filter-');
+    case 'rotate':
+      return name.startsWith('rotate-') || unsigned.startsWith('rotate-');
+    case 'outline':
+      return name === 'outline' || name.startsWith('outline-');
+    case 'animation':
+      return name === VIEW_TIMELINE_CLASS || name.startsWith('animate-') || name.startsWith('glide-anim-');
+    case 'fontSize':
+      return name.startsWith('text-') && isFontSizeValue(name.slice(5), theme) && !isColorValue(name.slice(5), theme);
+    case 'fontFamily':
+      return name.startsWith('font-') && isFontFamilyValue(name.slice(5), theme);
+    case 'fontWeight': {
+      if (!name.startsWith('font-')) return false;
+      const token = name.slice(5);
+      return (FONT_WEIGHT_TOKENS.includes(token) && !theme.fontFamilies.has(token))
+        || FONT_WEIGHT_ARBITRARY.test(name)
+        || (theme.version === 4 && FONT_WEIGHT_V4_VAR.test(name));
+    }
+    case 'lineHeight':
+      return name.startsWith('leading-');
+    case 'letterSpacing':
+      return unsigned.startsWith('tracking-');
+    case 'textAlign':
+      return ['text-left', 'text-center', 'text-right', 'text-justify', 'text-start', 'text-end'].includes(name);
+    case 'color':
+      return name.startsWith('text-') && isColorValue(name.slice(5), theme) && !isFontSizeValue(name.slice(5), theme);
+    case 'backgroundColor':
+      return name.startsWith('bg-') && isColorValue(name.slice(3), theme);
+    case 'borderColor':
+      return name.startsWith('border-') && isColorValue(name.slice(7), theme);
+    case 'borderWidth':
+      return name === 'border' || /^border-\d+$/.test(name) || /^border-\[(?:length:)?(?:0|\d*\.?\d+(?:px|rem|em))\]$/.test(name);
+    default:
+      return false;
+  }
+}
 /** `display` values and their classes; `none` is `hidden`, which hide and show toggle separately. */
 const DISPLAY_CLASSES: Record<string, string> = { block: 'block', 'inline-block': 'inline-block', inline: 'inline',
   flex: 'flex', 'inline-flex': 'inline-flex', grid: 'grid', 'inline-grid': 'inline-grid', contents: 'contents', none: 'hidden' };
@@ -111,99 +254,7 @@ function shadowUtility(clean: string, theme: TailwindTheme): string {
 
 /** Only classes positively identified as setting `property` match, so unknown classes survive an edit. */
 function matchesProperty(c: string, property: string, theme: TailwindTheme = DEFAULT_THEME): boolean {
-  const parts = splitClassVariants(c);
-  const name = parts[parts.length - 1].replace(/^!|!$/g, '');
-  const unsigned = name.replace(/^-/, '');
-
-  switch (property) {
-    case 'marginLeft': return unsigned.startsWith('ml-');
-    case 'marginRight': return unsigned.startsWith('mr-');
-    case 'marginTop': return unsigned.startsWith('mt-');
-    case 'marginBottom': return unsigned.startsWith('mb-');
-    case 'margin': return unsigned.split('-')[0] === 'm';
-    case 'paddingLeft': return name.startsWith('pl-');
-    case 'paddingRight': return name.startsWith('pr-');
-    case 'paddingTop': return name.startsWith('pt-');
-    case 'paddingBottom': return name.startsWith('pb-');
-    case 'padding': return name.split('-')[0] === 'p';
-    case 'paddingInline': return name.startsWith('px-');
-    case 'paddingBlock': return name.startsWith('py-');
-    case 'width': return name.startsWith('w-');
-    case 'height': return name.startsWith('h-');
-    case 'gap': return name.startsWith('gap-') && !name.startsWith('gap-y') && !name.startsWith('gap-x');
-    case 'columnGap': return name.startsWith('gap-x-');
-    case 'rowGap': return name.startsWith('gap-y-');
-    case 'marginInline': return unsigned.startsWith('mx-');
-    case 'marginBlock': return unsigned.startsWith('my-');
-    case 'opacity': return name.startsWith('opacity-');
-    case 'display': return DISPLAY_NAMES.has(name) && name !== 'hidden';
-    // transition-discrete and transition-normal set transition-behavior, not the property.
-    case 'transitionProperty': return name === 'transition' || (name.startsWith('transition-') && name !== 'transition-discrete' && name !== 'transition-normal');
-    case 'transitionDuration': return name.startsWith('duration-');
-    case 'transitionTimingFunction': return name.startsWith('ease-');
-    // The overall radius replaces corner and side radii too.
-    case 'borderRadius': return name === 'rounded' || name.startsWith('rounded-');
-    case 'borderTopLeftRadius': return name.startsWith('rounded-tl');
-    case 'borderTopRightRadius': return name.startsWith('rounded-tr');
-    case 'borderBottomRightRadius': return name.startsWith('rounded-br');
-    case 'borderBottomLeftRadius': return name.startsWith('rounded-bl');
-    case 'flexDirection': return name === 'flex-row' || name === 'flex-col';
-    case 'flexWrap': return name === 'flex-wrap' || name === 'flex-nowrap' || name === 'flex-wrap-reverse';
-    case 'overflow': return name.startsWith('overflow-') && OVERFLOW_KEYWORDS.has(name.slice(9));
-    case 'zIndex': return name === 'z-auto' || /^z-\d+$/.test(unsigned) || /^z-\[.+\]$/.test(unsigned);
-    case 'justifyContent': return name.startsWith('justify-') && !name.startsWith('justify-items-') && !name.startsWith('justify-self-');
-    case 'alignItems': return name.startsWith('items-');
-    case 'borderStyle': return ['border-solid', 'border-dashed', 'border-dotted', 'border-none'].includes(name);
-    // `text-*` is a color or a font size depending on the theme; a class that is both stays put.
-    case 'fontSize':
-      return name.startsWith('text-') && isFontSizeValue(name.slice(5), theme) && !isColorValue(name.slice(5), theme);
-    case 'fontFamily':
-      return name.startsWith('font-') && isFontFamilyValue(name.slice(5), theme);
-    case 'fontWeight': {
-      if (!name.startsWith('font-')) return false;
-      const token = name.slice(5);
-      return (FONT_WEIGHT_TOKENS.includes(token) && !theme.fontFamilies.has(token))
-        || FONT_WEIGHT_ARBITRARY.test(name)
-        || (theme.version === 4 && FONT_WEIGHT_V4_VAR.test(name));
-    }
-    case 'lineHeight': return name.startsWith('leading-');
-    case 'letterSpacing': return unsigned.startsWith('tracking-');
-    case 'textAlign':
-      return ['text-left', 'text-center', 'text-right', 'text-justify', 'text-start', 'text-end'].includes(name);
-    case 'color':
-      return name.startsWith('text-') && isColorValue(name.slice(5), theme) && !isFontSizeValue(name.slice(5), theme);
-    case 'backgroundColor':
-      return name.startsWith('bg-') && isColorValue(name.slice(3), theme);
-    case 'borderColor':
-      return name.startsWith('border-') && isColorValue(name.slice(7), theme);
-    case 'borderWidth':
-      return name === 'border' || /^border-\d+$/.test(name) || /^border-\[(?:length:)?(?:0|\d*\.?\d+(?:px|rem|em))\]$/.test(name);
-    case 'position': return ['static','relative','absolute','fixed','sticky'].includes(name);
-    case 'viewTransitionName': return name.startsWith('[view-transition-name:');
-    case 'left': return unsigned.startsWith('left-');
-    case 'top': return unsigned.startsWith('top-');
-    case 'right': return unsigned.startsWith('right-');
-    case 'bottom': return unsigned.startsWith('bottom-');
-    case 'boxShadow':
-      return SHADOW_SIZES.has(name)
-        || INSET_SHADOW_SIZES.has(name)
-        || name.startsWith('shadow-[')
-        || name.startsWith('inset-shadow-[')
-        || (name.startsWith('shadow-') && isColorValue(name.slice(7), theme))
-        || (name.startsWith('inset-shadow-') && isColorValue(name.slice(13), theme));
-    case 'filter':
-      return name === 'blur' || name === 'filter' || name.startsWith('blur-') || name.startsWith('filter-');
-    case 'backdropFilter':
-      return name === 'backdrop-blur' || name === 'backdrop-filter' || name.startsWith('backdrop-blur-') || name.startsWith('backdrop-filter-');
-    case 'rotate':
-      return name.startsWith('rotate-') || unsigned.startsWith('rotate-');
-    case 'outline':
-      return name === 'outline' || name.startsWith('outline-');
-    case 'animation':
-      return name === VIEW_TIMELINE_CLASS || name.startsWith('animate-') || name.startsWith('glide-anim-');
-    default:
-      return false;
-  }
+  return matchesPropertyDag(c, property, theme);
 }
 
 /** The token part of a matching class (`bg-primary/50` → `primary`). */
@@ -501,47 +552,81 @@ export function updateClassString(
   return [...next, plan.added].filter(Boolean).join(' ');
 }
 
-const SIDES: Record<string, string> = {
-  padding: 'trbl', paddingInline: 'rl', paddingBlock: 'tb',
-  paddingTop: 't', paddingRight: 'r', paddingBottom: 'b', paddingLeft: 'l',
-  margin: 'trbl', marginTop: 't', marginRight: 'r', marginBottom: 'b', marginLeft: 'l',
-  marginInline: 'rl', marginBlock: 'tb',
-};
-
 /** Properties whose classes set part of `property`, such as `px-4` for padding. */
 function overlappingProperties(property: string): string[] {
-  const sides = SIDES[property];
-  if (!sides) return [property];
-  const family = property.startsWith('padding') ? 'padding' : 'margin';
-  return Object.keys(SIDES).filter(other => other.startsWith(family) && [...SIDES[other]].some(side => sides.includes(side)));
+  const dagProp = dagProperty(property);
+  const node = cssPropertyDag.getNode(dagProp);
+  if (!node) return [property];
+
+  // Return all properties in the same family that have prefixes
+  // This includes the property itself, its longhands (if shorthand), its shorthands (if longhand),
+  // axis shorthands, and logical counterparts
+  const family = cssPropertyDag.getFamily(dagProp);
+  const withPrefixes = family.filter((f: string) => cssPropertyDag.getNode(f)?.prefixes?.length);
+
+  return [...new Set([property, ...withPrefixes])];
 }
 
 /** Classes that set part of a property without being one of its own, such as `size-9` for width. */
-const ALSO_SETS: Record<string, RegExp> = {
-  width: /^size-/, height: /^size-/,
-  gap: /^gap-[xy]-/, rowGap: /^gap-(?!x-)/, columnGap: /^gap-(?!y-)/,
-  padding: /^p[se]-/, paddingInline: /^p[se]-/,
-  paddingLeft: /^p[se]-/, paddingRight: /^p[se]-/,
-  margin: /^m[xyse]-/, marginTop: /^my-/, marginBottom: /^my-/,
-  marginLeft: /^m[xse]-/, marginRight: /^m[xse]-/,
-  marginInline: /^m[se]-/,
-  // An outside stroke is outline with no offset, so an offset class is part of the same edit.
-  outline: /^outline-offset-/,
-};
+function alsoSetsRegex(property: string): RegExp | null {
+  const dagProp = dagProperty(property);
+  const node = cssPropertyDag.getNode(dagProp);
+  if (!node) return null;
+
+  // Special cases for properties that don't follow the family pattern
+  const specialCases: Record<string, string[]> = {
+    width: ['size'],
+    height: ['size'],
+    gap: ['gap-x', 'gap-y'],
+    rowGap: ['gap-x'],
+    columnGap: ['gap-y'],
+    outline: ['outline-offset'],
+  };
+
+  const special = specialCases[property] ?? [];
+  const prefixes: string[] = [];
+  for (const s of special) {
+    const sNode = cssPropertyDag.getNode(s);
+    if (sNode && sNode.prefixes) {
+      for (const prefix of sNode.prefixes) {
+        if (prefix.endsWith('-')) {
+          prefixes.push(prefix.replace('-', ''));
+        } else {
+          prefixes.push(prefix);
+        }
+      }
+    }
+  }
+
+  if (prefixes.length === 0) return null;
+
+  // Escape prefixes for regex
+  const escaped = prefixes.map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(`^(${escaped.join('|')})-`);
+}
 
 /** Whether editing `property` wholly overrides a more specific class `c` in the same scope. */
 function subsumesProperty(c: string, property: string): boolean {
-  const unsigned = splitClassVariants(c).pop()!.replace(/^!|!$/g, '').replace(/^-/, '');
-  switch (property) {
-    case 'padding': return /^p[xytrblse]-/.test(unsigned);
-    case 'paddingInline': return /^p[rlse]-/.test(unsigned);
-    case 'paddingBlock': return /^p[tb]-/.test(unsigned);
-    case 'margin': return /^m[xytrblse]-/.test(unsigned);
-    case 'gap': return /^gap-[xy]-/.test(unsigned);
-    case 'marginInline': return /^m[lrse]-/.test(unsigned);
-    case 'marginBlock': return /^m[tb]-/.test(unsigned);
-    default: return false;
+  const parts = splitClassVariants(c);
+  const name = parts[parts.length - 1].replace(/^!|!$/g, '');
+  const unsigned = name.replace(/^-/, '');
+
+  const dagProp = dagProperty(property);
+  const node = cssPropertyDag.getNode(dagProp);
+  if (!node || !node.isShorthand) return false;
+
+  // Check if the class matches any longhand that this shorthand subsumes
+  const longhands = cssPropertyDag.getSubsumedLonghands(dagProp);
+  for (const lh of longhands) {
+    const lhNode = cssPropertyDag.getNode(lh);
+    if (!lhNode) continue;
+    for (const prefix of lhNode.prefixes) {
+      if (unsigned.startsWith(prefix.replace('-', ''))) return true;
+      if (name.startsWith(prefix)) return true;
+    }
   }
+
+  return false;
 }
 
 /** Whether an arbitrary Tailwind value (`[10px_20px]`) carries multiple top-level values. */
@@ -584,145 +669,177 @@ function decomposeShorthand(c: string, property: string, inScopeClasses: string[
     other !== c && splitClassVariants(other).pop()!.replace(/^!|!$/g, '').replace(/^-/, '').startsWith(prefix)
     && overridesDecomposed(other));
 
-  const preserveAxis = (axisProp: string, sideAProp: string, sideAPrefix: string, sideBProp: string, sideBPrefix: string, axisPrefix: string, val: string): string[] => {
-    if (hasOverridingExplicit(axisProp)) return [];
-    const hasA = hasOverridingExplicit(sideAProp);
-    const hasB = hasOverridingExplicit(sideBProp);
-    if (!hasA && !hasB) return [emit(axisPrefix, val)];
-    if (!hasA) return [emit(sideAPrefix, val)];
-    if (!hasB) return [emit(sideBPrefix, val)];
-    return [];
-  };
+  const dagProp = dagProperty(property);
+  const node = cssPropertyDag.getNode(dagProp);
+  if (!node) return null;
 
-  if (!sign && unsigned.startsWith('size-')) {
-    const val = unsigned.slice(5);
-    if (!val) return null;
-    if (property === 'width') { assertSingleValue(val); return hasOverridingExplicit('height') ? [] : [emit('h-', val)]; }
-    if (property === 'height') { assertSingleValue(val); return hasOverridingExplicit('width') ? [] : [emit('w-', val)]; }
-    return null;
-  }
-
-  if (!sign && unsigned.startsWith('p-')) {
-    const val = unsigned.slice(2);
-    if (!val) return null;
-    switch (property) {
-      case 'paddingInline':
-        assertSingleValue(val);
-        return preserveAxis('paddingBlock', 'paddingTop', 'pt-', 'paddingBottom', 'pb-', 'py-', val);
-      case 'paddingBlock':
-        assertSingleValue(val);
-        return preserveAxis('paddingInline', 'paddingLeft', 'pl-', 'paddingRight', 'pr-', 'px-', val);
-      case 'paddingTop':
-      case 'paddingBottom': {
-        assertSingleValue(val);
-        const inline = preserveAxis('paddingInline', 'paddingLeft', 'pl-', 'paddingRight', 'pr-', 'px-', val);
-        const opp = property === 'paddingTop' ? 'paddingBottom' : 'paddingTop';
-        const oppPrefix = property === 'paddingTop' ? 'pb-' : 'pt-';
-        if (!hasOverridingExplicit('paddingBlock') && !hasOverridingExplicit(opp)) inline.push(emit(oppPrefix, val));
-        return inline;
+  // Get the shorthand class prefix (e.g., 'p-' for padding, 'm-' for margin)
+  const shorthandPrefix = node.prefixes[0];
+  if (!shorthandPrefix || sign || !unsigned.startsWith(shorthandPrefix.replace('-', ''))) {
+    // Also check axis shorthands (e.g., px-, py-, mx-, my-)
+    const axisShorthands = cssPropertyDag.getAxisShorthands(dagProp);
+    for (const axis of axisShorthands) {
+      const axisNode = cssPropertyDag.getNode(axis);
+      if (!axisNode || !axisNode.prefixes[0]) continue;
+      const axisPrefix = axisNode.prefixes[0];
+      if (!sign && unsigned.startsWith(axisPrefix.replace('-', ''))) {
+        return decomposeAxisShorthand(unsigned, axisPrefix, axis, property, inScopeClasses, theme, emit, assertSingleValue, hasOverridingExplicit, hasOverridingBarePrefix);
       }
-      case 'paddingLeft':
-      case 'paddingRight': {
+    }
+    return null;
+  }
+
+  // This is a main shorthand (e.g., p-4, m-4, gap-4, inset-4)
+  const val = unsigned.slice(shorthandPrefix.length - 1); // Remove 'p-' prefix
+  if (!val) return null;
+
+  // Get all longhands this shorthand subsumes
+  const longhands = cssPropertyDag.getSubsumedLonghands(dagProp);
+  if (longhands.length === 0) return null;
+
+  // For each longhand, check if there's an overriding explicit class in scope
+  // If not, preserve the value for that longhand
+  const preserved: string[] = [];
+  const longhandGroups = groupLonghandsByAxis(longhands);
+
+  for (const [axisProp, sideProps] of longhandGroups) {
+    const axisNode = cssPropertyDag.getNode(axisProp);
+    const axisPrefix = axisNode?.prefixes[0] ?? '';
+    const sideAPrefix = cssPropertyDag.getNode(sideProps[0])?.prefixes[0] ?? '';
+    const sideBPrefix = cssPropertyDag.getNode(sideProps[1])?.prefixes[0] ?? '';
+
+    const hasAxis = hasOverridingExplicit(axisProp);
+    const hasSideA = hasOverridingExplicit(sideProps[0]);
+    const hasSideB = hasOverridingExplicit(sideProps[1]);
+
+    if (!hasAxis && !hasSideA && !hasSideB) {
+      // No overrides, preserve as axis shorthand
+      if (axisPrefix) {
         assertSingleValue(val);
-        const block = preserveAxis('paddingBlock', 'paddingTop', 'pt-', 'paddingBottom', 'pb-', 'py-', val);
-        const opp = property === 'paddingLeft' ? 'paddingRight' : 'paddingLeft';
-        const oppPrefix = property === 'paddingLeft' ? 'pr-' : 'pl-';
-        if (!hasOverridingExplicit('paddingInline') && !hasOverridingExplicit(opp)) block.push(emit(oppPrefix, val));
-        return block;
+        preserved.push(emit(axisPrefix.replace('-', ''), val));
       }
-      default:
-        return null;
-    }
-  }
-
-  if (!sign && unsigned.startsWith('px-')) {
-    const val = unsigned.slice(3);
-    if (!val) return null;
-    if (property === 'paddingLeft') { assertSingleValue(val); return hasOverridingExplicit('paddingRight') ? [] : [emit('pr-', val)]; }
-    if (property === 'paddingRight') { assertSingleValue(val); return hasOverridingExplicit('paddingLeft') ? [] : [emit('pl-', val)]; }
-    return null;
-  }
-
-  if (!sign && unsigned.startsWith('py-')) {
-    const val = unsigned.slice(3);
-    if (!val) return null;
-    if (property === 'paddingTop') { assertSingleValue(val); return hasOverridingExplicit('paddingBottom') ? [] : [emit('pb-', val)]; }
-    if (property === 'paddingBottom') { assertSingleValue(val); return hasOverridingExplicit('paddingTop') ? [] : [emit('pt-', val)]; }
-    return null;
-  }
-
-  if (unsigned.startsWith('m-')) {
-    const val = unsigned.slice(2);
-    if (!val) return null;
-    const marginInline = (): string[] => {
-      if (hasOverridingBarePrefix('mx-')) return [];
-      const hasL = hasOverridingExplicit('marginLeft');
-      const hasR = hasOverridingExplicit('marginRight');
-      if (!hasL && !hasR) return [emit('mx-', val)];
-      if (!hasL) return [emit('ml-', val)];
-      if (!hasR) return [emit('mr-', val)];
-      return [];
-    };
-    const marginBlock = (): string[] => {
-      if (hasOverridingBarePrefix('my-')) return [];
-      const hasT = hasOverridingExplicit('marginTop');
-      const hasB = hasOverridingExplicit('marginBottom');
-      if (!hasT && !hasB) return [emit('my-', val)];
-      if (!hasT) return [emit('mt-', val)];
-      if (!hasB) return [emit('mb-', val)];
-      return [];
-    };
-    if (property === 'marginTop' || property === 'marginBottom') {
+    } else if (!hasSideA && !hasSideB) {
+      // Axis is overridden but sides aren't, preserve as axis
+      if (axisPrefix) {
+        assertSingleValue(val);
+        preserved.push(emit(axisPrefix.replace('-', ''), val));
+      }
+    } else if (!hasSideA) {
+      // Only side A is free
       assertSingleValue(val);
-      const out = marginInline();
-      const opp = property === 'marginTop' ? 'marginBottom' : 'marginTop';
-      const oppPrefix = property === 'marginTop' ? 'mb-' : 'mt-';
-      if (!hasOverridingBarePrefix('my-') && !hasOverridingExplicit(opp)) out.push(emit(oppPrefix, val));
-      return out;
-    }
-    if (property === 'marginLeft' || property === 'marginRight') {
+      preserved.push(emit(sideAPrefix.replace('-', ''), val));
+    } else if (!hasSideB) {
+      // Only side B is free
       assertSingleValue(val);
-      const out = marginBlock();
-      const opp = property === 'marginLeft' ? 'marginRight' : 'marginLeft';
-      const oppPrefix = property === 'marginLeft' ? 'mr-' : 'ml-';
-      if (!hasOverridingBarePrefix('mx-') && !hasOverridingExplicit(opp)) out.push(emit(oppPrefix, val));
-      return out;
+      preserved.push(emit(sideBPrefix.replace('-', ''), val));
     }
-    if (property === 'marginInline') { assertSingleValue(val); return marginBlock(); }
-    if (property === 'marginBlock') { assertSingleValue(val); return marginInline(); }
-    return null;
+    // If both sides are overridden, nothing to preserve
   }
 
-  if (unsigned.startsWith('mx-')) {
-    const val = unsigned.slice(3);
-    if (!val) return null;
-    if (property === 'marginLeft') { assertSingleValue(val); return hasOverridingExplicit('marginRight') ? [] : [emit('mr-', val)]; }
-    if (property === 'marginRight') { assertSingleValue(val); return hasOverridingExplicit('marginLeft') ? [] : [emit('ml-', val)]; }
-    return null;
-  }
+  return preserved.length > 0 ? preserved : null;
+}
 
-  if (unsigned.startsWith('my-')) {
-    const val = unsigned.slice(3);
-    if (!val) return null;
-    if (property === 'marginTop') { assertSingleValue(val); return hasOverridingExplicit('marginBottom') ? [] : [emit('mb-', val)]; }
-    if (property === 'marginBottom') { assertSingleValue(val); return hasOverridingExplicit('marginTop') ? [] : [emit('mt-', val)]; }
-    return null;
-  }
+/** Group longhands by axis (e.g., padding-top/bottom → padding-block, padding-left/right → padding-inline). */
+function groupLonghandsByAxis(longhands: string[]): [string, [string, string]][] {
+  const groups: [string, [string, string]][] = [];
+  const seen = new Set<string>();
 
-  if (!sign && unsigned.startsWith('gap-') && !unsigned.startsWith('gap-x-') && !unsigned.startsWith('gap-y-')) {
-    const val = unsigned.slice(4);
-    if (!val) return null;
-    if (property === 'rowGap') {
-      assertSingleValue(val);
-      return hasOverridingBarePrefix('gap-x-') ? [] : [emit('gap-x-', val)];
+  for (const lh of longhands) {
+    if (seen.has(lh)) continue;
+    const node = cssPropertyDag.getNode(lh);
+    if (!node) continue;
+
+    // Find the axis shorthand for this longhand
+    let axisProp = '';
+    let sideA = '';
+    let sideB = '';
+
+    if (lh.endsWith('-top') || lh.endsWith('-start')) {
+      // First side of an axis
+      const base = lh.replace(/-(top|start)$/, '');
+      const counterpart = lh.endsWith('-top') ? lh.replace('-top', '-bottom') : lh.replace('-start', '-end');
+      if (longhands.includes(counterpart)) {
+        // Check if there's an axis shorthand (e.g., padding-block for padding-top/bottom)
+        const axisCandidate = base + (lh.endsWith('-top') ? '-block' : '-inline');
+        if (cssPropertyDag.getNode(axisCandidate)) {
+          axisProp = axisCandidate;
+          sideA = lh;
+          sideB = counterpart;
+        } else if (base === 'padding' || base === 'margin' || base === 'inset') {
+          // For 4-value shorthands, the axis is block/inline
+          axisProp = base + (lh.endsWith('-top') ? '-block' : '-inline');
+          sideA = lh;
+          sideB = counterpart;
+        }
+      }
+    } else if (lh.endsWith('-bottom') || lh.endsWith('-end')) {
+      // Second side - skip, handled by first side
+      continue;
+    } else if (lh === 'width' || lh === 'height') {
+      // size shorthand
+      const counterpart = lh === 'width' ? 'height' : 'width';
+      if (longhands.includes(counterpart)) {
+        axisProp = 'size';
+        sideA = lh;
+        sideB = counterpart;
+      }
+    } else if (lh === 'row-gap' || lh === 'column-gap') {
+      // gap shorthand
+      const counterpart = lh === 'row-gap' ? 'column-gap' : 'row-gap';
+      if (longhands.includes(counterpart)) {
+        axisProp = 'gap';
+        sideA = lh;
+        sideB = counterpart;
+      }
     }
-    if (property === 'columnGap') {
-      assertSingleValue(val);
-      return hasOverridingBarePrefix('gap-y-') ? [] : [emit('gap-y-', val)];
+
+    if (axisProp && sideA && sideB) {
+      seen.add(sideA);
+      seen.add(sideB);
+      groups.push([axisProp, [sideA, sideB]]);
     }
-    return null;
   }
 
+  return groups;
+}
+
+/** Decompose an axis shorthand (px-, py-, mx-, my-, inset-x-, inset-y-, gap-x-, gap-y-). */
+function decomposeAxisShorthand(
+  unsigned: string,
+  axisPrefix: string,
+  axisProp: string,
+  property: string,
+  inScopeClasses: string[],
+  theme: TailwindTheme,
+  emit: (prefix: string, val: string) => string,
+  assertSingleValue: (val: string) => void,
+  hasOverridingExplicit: (prop: string) => boolean,
+  hasOverridingBarePrefix: (prefix: string) => boolean
+): string[] | null {
+  const val = unsigned.slice(axisPrefix.length - 1); // Remove 'px-' prefix
+  if (!val) return null;
+
+  const node = cssPropertyDag.getNode(axisProp);
+  if (!node || node.longhands.length !== 2) return null;
+
+  const [sideA, sideB] = node.longhands;
+  const sideANode = cssPropertyDag.getNode(sideA);
+  const sideBNode = cssPropertyDag.getNode(sideB);
+  const sideAPrefix = sideANode?.prefixes[0] ?? '';
+  const sideBPrefix = sideBNode?.prefixes[0] ?? '';
+
+  // Check if we're editing one of the sides
+  const dagProp = dagProperty(property);
+  if (dagProp === sideA) {
+    assertSingleValue(val);
+    return hasOverridingExplicit(sideB) ? [] : [emit(sideBPrefix.replace('-', ''), val)];
+  }
+  if (dagProp === sideB) {
+    assertSingleValue(val);
+    return hasOverridingExplicit(sideA) ? [] : [emit(sideAPrefix.replace('-', ''), val)];
+  }
+
+  // Editing the axis itself - not a decomposition case
   return null;
 }
 
@@ -827,7 +944,10 @@ export function planClassEdit(classes: string[], property: string, value: any, b
   const related = overlappingProperties(property);
   const relatedPrefixes = related.flatMap(p => SPACING_PREFIXES[p] || COLOR_PREFIXES[p] || OTHER_PREFIXES[p]
     || TYPOGRAPHY_PREFIXES[p] || []);
-  const alsoSets = (c: string) => !!ALSO_SETS[property]?.test(bare(c).replace(/^-/, ''));
+  const alsoSetsFn = (c: string) => {
+    const regex = alsoSetsRegex(property);
+    return regex ? regex.test(bare(c).replace(/^-/, '')) : false;
+  };
   return {
     added: newClass
       ? newClass.split(' ').filter(Boolean).map(token => [...variants, token].join(':')).join(' ')
@@ -838,10 +958,10 @@ export function planClassEdit(classes: string[], property: string, value: any, b
     decompose: c => (inScope(c) ? decomposeShorthand(c, property, inScopeClasses, theme) : null),
     // Showing cannot undo a `hidden` that a condition adds, so that case is refused.
     overlaps: c => inScope(c) && ((toggle && valStr === '' && bare(c) === 'hidden')
-      || fontCollision(c) || related.some(p => matchesProperty(c, p, theme)) || alsoSets(c) || mayBeColor(c, property, theme)),
+      || fontCollision(c) || related.some(p => matchesProperty(c, p, theme)) || alsoSetsFn(c) || mayBeColor(c, property, theme)),
     overlapsPartial: start => {
       const name = splitClassVariants(start).pop()!.replace(/^!|!$/g, '').replace(/^-/, '');
-      return inScope(start) && ((name !== '' && relatedPrefixes.some(p => name.startsWith(p) || p.startsWith(name))) || alsoSets(start));
+      return inScope(start) && ((name !== '' && relatedPrefixes.some(p => name.startsWith(p) || p.startsWith(name))) || alsoSetsFn(start));
     },
   };
 }
