@@ -187,3 +187,71 @@ test('remaps queued edits and deletion checks across file path aliases using sam
   expect(sent).toHaveLength(2);
   expect(sent[1].edits[0]).toMatchObject({ file: 'src/App.tsx', line: 2, column: 7, hash: 'bbbbbbbb', expectedDigest: 'after' });
 });
+
+test('captures sideEffectDigests, refreshes queued digests across saves/undo, and reports stale side-effect files', () => {
+  const sent: any[] = [], errors: string[] = [], stale: string[][] = [];
+  let seq = 0;
+  const digests = new Map<string, string>([
+    ['src/Button.tsx', 'btn-1'],
+    ['src/button-variants.ts', 'var-1'],
+  ]);
+  const sameFile = (a: string, b: string) => {
+    const na = a.replace(/\\/g, '/').toLowerCase();
+    const nb = b.replace(/\\/g, '/').toLowerCase();
+    return na === nb || na.endsWith('/' + nb) || nb.endsWith('/' + na);
+  };
+  const transport = createMutationTransport({
+    send: value => sent.push(JSON.parse(value)),
+    digest: file => digests.get(file.replace(/\\/g, '/')),
+    currentFile: () => 'src/Button.tsx',
+    id: () => `tx-${++seq}`,
+    error: msg => errors.push(msg),
+    stale: files => stale.push(files),
+    sameFile,
+    mapping: createSourceMapping(),
+  });
+  transport.connected();
+
+  // Missing side-effect digest refuses locally before queuing.
+  transport.send(JSON.stringify({
+    type: 'edit', file: 'src/Button.tsx', line: 3, column: 10,
+    sideEffectFiles: ['src/missing-variants.ts'],
+    change: { type: 'class', property: 'paddingTop', value: '8px' },
+  }));
+  expect(sent).toHaveLength(0);
+  expect(errors[0]).toContain('Source mapping is not ready');
+  errors.length = 0;
+
+  transport.send(JSON.stringify({
+    type: 'edit', file: 'src/Button.tsx', line: 3, column: 10,
+    sideEffectFiles: ['src/button-variants.ts'],
+    change: { type: 'class', property: 'paddingTop', value: '8px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+  }));
+  transport.send(JSON.stringify({
+    type: 'edit', file: 'src/Button.tsx', line: 3, column: 10,
+    sideEffectFiles: ['src/button-variants.ts'],
+    change: { type: 'class', property: 'paddingBottom', value: '12px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+  }));
+  expect(sent).toHaveLength(1);
+  expect(sent[0].edits[0].sideEffectFiles).toBeUndefined();
+  expect(sent[0].edits[0].sideEffectDigests).toEqual({ 'src/button-variants.ts': 'var-1' });
+
+  // Commit changes only button-variants.ts -> queued tx-3 must refresh its sideEffectDigests from changedFiles.
+  const activeId = sent[0].batchId;
+  transport.accept({
+    type: 'status',
+    transactionId: activeId,
+    success: true,
+    changedFiles: [{ path: 'C:/repo/src/button-variants.ts', relativePath: 'src/button-variants.ts', newDigest: 'var-2' }],
+    selectionRemaps: [
+      { oldSourceId: 'src/Button.tsx:3:10', oldHash: 'aaaa1111', newHash: 'aaaa1111', newDigest: 'btn-1', newCoordinates: { line: 3, column: 10 } },
+    ],
+  });
+  expect(errors).toEqual([]);
+  expect(sent).toHaveLength(2);
+  expect(sent[1].edits[0].sideEffectDigests).toEqual({ 'src/button-variants.ts': 'var-2' });
+
+  // STALE_DIGEST names both primary file and side-effect files.
+  transport.accept({ type: 'status', transactionId: sent[1].batchId, success: false, error: 'STALE_DIGEST: External file drifted.' });
+  expect(stale).toEqual([['src/Button.tsx', 'src/button-variants.ts']]);
+});

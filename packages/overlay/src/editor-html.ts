@@ -875,9 +875,17 @@ ${getEditorBodyMarkup(config)}
                   updateStagingBarUI();
                 }
               },
-              // The files changed outside the editor: reload their digests so the next edit can save.
+              // The files changed outside the editor: reload their digests/scopes so the next edit can save.
               stale: files => {
-                files.forEach(file => socket.send(JSON.stringify({ type: 'get-tree', file })));
+                files.forEach(file => {
+                  if (!/\\.(?:[cm]?ts|css)$/i.test(file)) {
+                    socket.send(JSON.stringify({ type: 'get-tree', file }));
+                  }
+                });
+                if (typeof editScopeController !== 'undefined' && editScopeController) {
+                  editScopeController.reset();
+                  editScopeController.request();
+                }
                 showToast('info', 'The file changed outside Glide. Glide reloaded it; make the edit again.');
               },
               sameFile: (a, b) => typeof sameSourceFile === 'function' ? sameSourceFile(a, b) : normalizePathSlash(a) === normalizePathSlash(b),
@@ -1393,7 +1401,7 @@ ${getEditorBodyMarkup(config)}
 
           // fromPage: the page reported this edit. Its scripts can post that message without the user doing
           // anything, so it waits for Apply, a click in the editor, even in Instant mode.
-          function stageEdit(source, change, previewTarget, fromPage) {
+          function stageEdit(source, change, previewTarget, fromPage, sideEffectFiles) {
             change = mutationScope.capture(change);
             if (pendingBatch) {
               showToast('info', 'Wait for the current source changes to finish.');
@@ -1409,6 +1417,19 @@ ${getEditorBodyMarkup(config)}
               showToast('error', 'Source mapping is not ready. Select the element again.');
               return;
             }
+            let sideEffectDigests = null;
+            if (Array.isArray(sideEffectFiles) && sideEffectFiles.length) {
+              sideEffectDigests = {};
+              for (let i = 0; i < sideEffectFiles.length; i++) {
+                const seFile = sideEffectFiles[i];
+                const seDigest = getFileDigest(seFile);
+                if (!seDigest) {
+                  showToast('error', 'Source mapping is not ready. Select the element again.');
+                  return;
+                }
+                sideEffectDigests[seFile] = seDigest;
+              }
+            }
 
             const domTarget = previewTarget || source;
             if (!stagedEdits.has(source)) {
@@ -1416,7 +1437,15 @@ ${getEditorBodyMarkup(config)}
             }
             const propMap = stagedEdits.get(source);
             mutationScope.entries(change).forEach(entry => {
-              propMap.set(entry.key, { change: entry.change, parsed, previewTarget: domTarget, timestamp: Date.now() });
+              propMap.set(entry.key, {
+                change: entry.change,
+                parsed,
+                ...(sideEffectFiles && sideEffectFiles.length
+                  ? { sideEffectFiles: sideEffectFiles.slice(), sideEffectDigests: { ...sideEffectDigests } }
+                  : {}),
+                previewTarget: domTarget,
+                timestamp: Date.now()
+              });
             });
 
             if (change.type === 'class' && change.property) {
@@ -1512,6 +1541,8 @@ ${getEditorBodyMarkup(config)}
                   selector: item.parsed.cstSelector || null,
                   generation: currentGeneration,
                   viewportWidth: iframeWidth.current,
+                  ...(item.sideEffectFiles ? { sideEffectFiles: item.sideEffectFiles } : {}),
+                  ...(item.sideEffectDigests ? { sideEffectDigests: item.sideEffectDigests } : {}),
                   change: item.change
                 };
                 if (item.change && STAGED_STRUCTURAL_TYPES.has(item.change.type)) {
@@ -1575,11 +1606,12 @@ ${getEditorBodyMarkup(config)}
             const scoped = scopedEdit(selectedElement.source, change);
             if (!scoped) return;
             const target = scoped.source;
+            const sideEffectFiles = scoped.sideEffectFiles;
             change = scoped.change;
 
             // Intercept style & class edits when Staged Mode is enabled
             if ((stagingModeActive || fromPage) && change.type !== 'position' && change.type !== 'bake-position') {
-              stageEdit(target, change, selectedElement.source, fromPage);
+              stageEdit(target, change, selectedElement.source, fromPage, sideEffectFiles);
               return;
             }
 
@@ -1600,7 +1632,7 @@ ${getEditorBodyMarkup(config)}
               }
             }
 
-            _pendingEdits.push({ source: target, change });
+            _pendingEdits.push({ source: target, change, ...(sideEffectFiles ? { sideEffectFiles } : {}) });
 
             if (_editTimer) clearTimeout(_editTimer);
             _editTimer = setTimeout(() => {
@@ -1623,6 +1655,7 @@ ${getEditorBodyMarkup(config)}
                   selector: parsed.cstSelector || null,
                   generation: currentGeneration,
                   viewportWidth: iframeWidth.current,
+                  ...(item.sideEffectFiles ? { sideEffectFiles: item.sideEffectFiles } : {}),
                   change: item.change
                 }));
               });
@@ -1811,8 +1844,10 @@ ${getEditorBodyMarkup(config)}
               next: file.newDigest
             }));
             changedFiles.forEach(file => {
-              if (file.relativePath && typeof registerSourceAlias === 'function') {
-                registerSourceAlias(file.path, file.relativePath);
+              if (file.relativePath) {
+                if (typeof registerSourceAlias === 'function') registerSourceAlias(file.path, file.relativePath);
+                if (typeof setFileDigest === 'function') setFileDigest(file.relativePath, file.newDigest);
+                else fileDigests.set(normalizePathSlash(file.relativePath), file.newDigest);
               }
               if (typeof setFileDigest === 'function') setFileDigest(file.path, file.newDigest);
               else fileDigests.set(normalizePathSlash(file.path), file.newDigest);
@@ -1863,8 +1898,25 @@ ${getEditorBodyMarkup(config)}
                     : undefined;
                   const nextDigest = (changed && changed.newDigest) || remapDigest;
                   if (nextDigest) baseParsed.expectedDigest = nextDigest;
+                  let nextSideEffectDigests = item.sideEffectDigests;
+                  if (item.sideEffectDigests && changedFiles.length) {
+                    const updatedDigests = { ...item.sideEffectDigests };
+                    Object.keys(updatedDigests).forEach(seKey => {
+                      const seChanged = changedFiles.find(f =>
+                        (f.path && sameFilePath(f.path, seKey))
+                        || (f.relativePath && sameFilePath(f.relativePath, seKey))
+                      );
+                      if (seChanged && seChanged.newDigest) updatedDigests[seKey] = seChanged.newDigest;
+                    });
+                    nextSideEffectDigests = updatedDigests;
+                  }
                   const nextPreview = item.previewTarget ? remap(item.previewTarget) : nextKey;
-                  updatedMap.set(propKey, { ...item, parsed: baseParsed, previewTarget: nextPreview });
+                  updatedMap.set(propKey, {
+                    ...item,
+                    parsed: baseParsed,
+                    ...(nextSideEffectDigests ? { sideEffectDigests: nextSideEffectDigests } : {}),
+                    previewTarget: nextPreview
+                  });
                 });
                 if (updatedMap.size) stagedEdits.set(nextKey, updatedMap);
               });
@@ -6446,7 +6498,7 @@ ${getEditorBodyMarkup(config)}
           function sendStyleChange(source, property, value) {
             const scoped = scopedEdit(source, mutationScope.capture({ type: 'class', property, value }));
             if (!scoped) return;
-            if (stagingModeActive) { stageEdit(scoped.source, scoped.change, source); return; }
+            if (stagingModeActive) { stageEdit(scoped.source, scoped.change, source, false, scoped.sideEffectFiles); return; }
             if (!socket || socket.readyState !== WebSocket.OPEN) return;
             const parsed = parseSource(scoped.source);
             if (!parsed) return;
@@ -6457,6 +6509,7 @@ ${getEditorBodyMarkup(config)}
               line: parsed.line,
               column: parsed.column,
               viewportWidth: iframeWidth.current,
+              ...(scoped.sideEffectFiles ? { sideEffectFiles: scoped.sideEffectFiles } : {}),
               change: scoped.change
             }));
           }
@@ -6554,8 +6607,9 @@ ${getEditorBodyMarkup(config)}
             const scoped = scopedEdit(source, captured);
             if (!scoped) return;
             let change = scoped.change;
+            const sideEffectFiles = scoped.sideEffectFiles;
             if (tokens) change = { ...change, tokens: { ...(change.tokens || {}), ...tokens } };
-            if (stagingModeActive) { stageEdit(scoped.source, change, source); return; }
+            if (stagingModeActive) { stageEdit(scoped.source, change, source, false, sideEffectFiles); return; }
             if (!socket || socket.readyState !== WebSocket.OPEN) return;
 
             // Apply optimistically immediately
@@ -6571,8 +6625,18 @@ ${getEditorBodyMarkup(config)}
               if (pending.timer) clearTimeout(pending.timer);
               change = { ...change, value: { ...pending.change.value, ...value }, tokens: { ...(pending.change.tokens || {}), ...(tokens || {}) } };
             }
+            const mergedSideEffectFiles = Array.from(new Set([...((pending && pending.sideEffectFiles) || []), ...(sideEffectFiles || [])]));
             // A save that lands while this waits moves entry.target and re-keys entry.key (applyTransactionMappings).
-            const entry = { key, scopeKey, target: pending ? pending.target : scoped.source, change, deferred: false, timer: null, flush: null };
+            const entry = {
+              key,
+              scopeKey,
+              target: pending ? pending.target : scoped.source,
+              change,
+              ...(mergedSideEffectFiles.length ? { sideEffectFiles: mergedSideEffectFiles } : {}),
+              deferred: false,
+              timer: null,
+              flush: null
+            };
             entry.flush = () => {
               if (_styleTimers.get(entry.key) === entry) _styleTimers.delete(entry.key);
               if (!socket || socket.readyState !== WebSocket.OPEN) return;
@@ -6586,6 +6650,7 @@ ${getEditorBodyMarkup(config)}
                 hash: parsed.hash,
                 generation: currentGeneration,
                 viewportWidth: iframeWidth.current,
+                ...(entry.sideEffectFiles ? { sideEffectFiles: entry.sideEffectFiles } : {}),
                 change: entry.change
               }));
             };
@@ -6601,7 +6666,7 @@ ${getEditorBodyMarkup(config)}
             const scoped = scopedEdit(source, mutationScope.capture({ type: 'multi-class', value: styles }));
             if (!scoped) return;
             if (stagingModeActive) {
-              stageEdit(scoped.source, scoped.change, source);
+              stageEdit(scoped.source, scoped.change, source, false, scoped.sideEffectFiles);
               return;
             }
             if (!socket || socket.readyState !== WebSocket.OPEN) return;
@@ -6616,6 +6681,7 @@ ${getEditorBodyMarkup(config)}
               hash: parsed.hash,
               generation: currentGeneration,
               viewportWidth: iframeWidth.current,
+              ...(scoped.sideEffectFiles ? { sideEffectFiles: scoped.sideEffectFiles } : {}),
               change: scoped.change
             }));
           }

@@ -1,4 +1,4 @@
-import type { MutationScope } from '@srivarsank/core';
+import type { ClassTarget, MutationScope } from '@srivarsank/core';
 
 interface ScopedChange extends Record<string, unknown> {
   type?: string;
@@ -7,6 +7,7 @@ interface ScopedChange extends Record<string, unknown> {
   breakpoint?: string;
   pseudoState?: string;
   authoringRepresentation?: string;
+  classTarget?: ClassTarget;
   variant?: { group: string; option: string };
 }
 
@@ -17,8 +18,17 @@ export function createMutationScope(read: () => MutationScope) {
     return { ...read(), ...change };
   }
   function key(change: ScopedChange, property: string) {
-    const variant = change.variant ? `${change.variant.group}=${change.variant.option}` : '';
-    return JSON.stringify([change.breakpoint || '', change.pseudoState || '', change.authoringRepresentation || '', variant, property]);
+    let target = 'element';
+    if (change.classTarget) {
+      if (change.classTarget.kind === 'cva-base') {
+        target = `cva-base:${change.classTarget.definition}`;
+      } else if (change.classTarget.kind === 'cva-variant') {
+        target = `cva-variant:${change.classTarget.definition}:${change.classTarget.group}=${change.classTarget.option}`;
+      }
+    } else if (change.variant) {
+      target = `cva-variant::${change.variant.group}=${change.variant.option}`;
+    }
+    return JSON.stringify([change.breakpoint || '', change.pseudoState || '', change.authoringRepresentation || '', target, property]);
   }
   function entries(change: ScopedChange): { key: string; change: ScopedChange }[] {
     change = capture(change);

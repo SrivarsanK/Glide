@@ -67,7 +67,22 @@ export function createMutationTransport(options: TransportOptions) {
           const file = edit.file || options.currentFile();
           const digest = edit.expectedDigest || (file && options.digest(file));
           if (!digest) throw new Error('Source mapping is not ready. Select the element again.');
-          return { ...edit, file, expectedDigest: digest, operationId: edit.operationId || `${id}:${index}` };
+          const sideEffectDigests: Record<string, string> =
+            edit.sideEffectDigests && typeof edit.sideEffectDigests === 'object' && !Array.isArray(edit.sideEffectDigests)
+              ? { ...edit.sideEffectDigests }
+              : {};
+          if (Array.isArray(edit.sideEffectFiles)) {
+            for (const seFile of edit.sideEffectFiles) {
+              if (typeof seFile !== 'string' || !seFile || seFile in sideEffectDigests) continue;
+              const seDigest = options.digest(seFile);
+              if (!seDigest) throw new Error('Source mapping is not ready. Select the element again.');
+              sideEffectDigests[seFile] = seDigest;
+            }
+          }
+          const next: any = { ...edit, file, expectedDigest: digest, operationId: edit.operationId || `${id}:${index}` };
+          delete next.sideEffectFiles;
+          if (Object.keys(sideEffectDigests).length) next.sideEffectDigests = sideEffectDigests;
+          return next;
         });
         queue.push({ id, history: false, message: { type: 'batch-edit', batchId: id, edits: captured } });
       }
@@ -83,12 +98,16 @@ export function createMutationTransport(options: TransportOptions) {
     const completed = active;
     active = null;
     if (!message.success) {
-      const files = [...new Set<string>((completed.message.edits || []).map((edit: any) => edit.file))];
+      const files = [...new Set<string>((completed.message.edits || []).flatMap((edit: any) => [
+        edit.file,
+        ...(edit.sideEffectDigests && typeof edit.sideEffectDigests === 'object' ? Object.keys(edit.sideEffectDigests) : []),
+      ]).filter(Boolean))];
       if (String(message.error || '').startsWith('STALE_DIGEST') && files.length) options.stale?.(files);
       if (queue.length) options.error('Queued live changes were cancelled after a source conflict. Select the element again.');
       cancelQueue();
       return;
     }
+    const changedFiles = Array.isArray(message.changedFiles) ? message.changedFiles : [];
     const remaps = message.selectionRemaps || [];
     const deleted = new Set(message.deletedSourceIds || []);
     const parsedDeleted = [...deleted]
@@ -99,6 +118,15 @@ export function createMutationTransport(options: TransportOptions) {
       || parsedDeleted.some(item => matchFile(item.file, parsed.file) && item.line === parsed.line && item.column === parsed.column);
     try {
       for (const request of queue) for (const edit of request.message.edits || []) {
+        if (changedFiles.length && edit.sideEffectDigests && typeof edit.sideEffectDigests === 'object') {
+          for (const key of Object.keys(edit.sideEffectDigests)) {
+            const changed = changedFiles.find((cf: any) => cf && (
+              (cf.path && matchFile(cf.path, key))
+              || (cf.relativePath && matchFile(cf.relativePath, key))
+            ));
+            if (changed?.newDigest) edit.sideEffectDigests[key] = changed.newDigest;
+          }
+        }
         const prior = completed.message.edits?.find((item: any) => matchFile(item.file, edit.file));
         if (!prior || edit.expectedDigest !== prior.expectedDigest) continue;
         const mapReference = (source: string) => {
