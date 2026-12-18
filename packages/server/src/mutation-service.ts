@@ -2,7 +2,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { transformJSXBatch, v3ColorVariable, writeV3Animation, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
-import { checkedAnimationSpec, checkedThemeToken, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseTSX, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type AnimationFormat, type AnimationSpec, type HistoryRemap, type TailwindTheme } from '@srivarsank/core';
+import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseTSX, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type AnimationFormat, type AnimationSpec, type HistoryRemap, type ModuleResolver, type TailwindTheme } from '@srivarsank/core';
+import { createFileSymbolResolver } from './external-symbols.js';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
 import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
@@ -163,18 +164,29 @@ export class MutationService {
     return run;
   }
 
-  private verifySideEffectDigest(file: string, before: string, operations: MutationOperation[]): void {
+  private verifySideEffectDigest(
+    file: string,
+    before: string,
+    operations: MutationOperation[],
+    requireDigest = false,
+  ): void {
     const absNorm = file.replace(/\\/g, '/');
     const relNorm = this.paths.relative(file);
     const caseInsensitive = process.platform === 'win32' || /^[a-z]:/i.test(absNorm);
     const actual = contentDigest(before);
+    let matched = 0;
     for (const op of operations) {
       if (!op.sideEffectDigests) continue;
       for (const [key, expected] of Object.entries(op.sideEffectDigests)) {
-        if (matchesSideEffectDigestKey(absNorm, relNorm, key, caseInsensitive) && expected !== actual) {
+        if (!matchesSideEffectDigestKey(absNorm, relNorm, key, caseInsensitive)) continue;
+        matched++;
+        if (expected !== actual) {
           throw new Error(`STALE_DIGEST: File changed before operation ${op.operationId}.`);
         }
       }
+    }
+    if (requireDigest && matched === 0) {
+      throw new Error(`STALE_DIGEST: Digest required for side-effect file ${relNorm}.`);
     }
   }
 
@@ -242,7 +254,36 @@ export class MutationService {
       const deletedSourceIds: string[] = [...(restoration?.deletedSourceIds ?? [])];
       const createdSourceIds: string[] = [...(restoration?.createdSourceIds ?? [])];
       const variableWrites: { file: string; variable: string; channels: boolean; hasAlphaSlot?: boolean; dark: boolean; value: string }[] = [];
-      for (const buffer of buffers.values()) {
+      const openSideEffectBuffer = (
+        targetFile: string,
+        opts: { requireDigest?: boolean; ops?: MutationOperation[] } = {},
+      ): BufferState => {
+        const resolved = this.paths.sourceFile(targetFile);
+        let existing = buffers.get(resolved);
+        if (!existing) {
+          const before = fs.readFileSync(resolved, 'utf8');
+          existing = { file: resolved, before, after: before, mode: fs.statSync(resolved).mode };
+          buffers.set(resolved, existing);
+        }
+        this.verifySideEffectDigest(existing.file, existing.before, opts.ops ?? operations, opts.requireDigest ?? false);
+        if (opts.requireDigest && opts.ops) {
+          this.verifySideEffectDigest(existing.file, existing.before, operations, false);
+        }
+        return existing;
+      };
+      const readBuffer = (canonical: string): string | null => {
+        const existing = buffers.get(canonical);
+        if (existing) return existing.after;
+        try {
+          return fs.readFileSync(canonical, 'utf8');
+        } catch {
+          return null;
+        }
+      };
+      let moduleResolver: ModuleResolver | null = null;
+      const getModuleResolver = () => (moduleResolver ??= createModuleResolver(this.projectRoot, this.paths));
+      const primaryBuffers = [...buffers.values()];
+      for (const buffer of primaryBuffers) {
         if (restoration) {
           buffer.after = restoration.contents[targets.indexOf(buffer)];
           if (!isTemplateFile(buffer.file) && sourceKind(buffer.file) !== 'css') {
@@ -291,10 +332,45 @@ export class MutationService {
           }
         }
         const theme = this.options.theme?.() ?? loadTailwindTheme(this.projectRoot);
-        const transformed = isTemplateFile(buffer.file)
+        const template = isTemplateFile(buffer.file);
+        const resolvedChains = new Map<string, Set<string>>();
+        const resolveExternalSymbol = template
+          ? undefined
+          : createFileSymbolResolver(getModuleResolver(), buffer.file, {
+              readFile: readBuffer,
+              onResolve: ({ file, chainFiles }) => {
+                if (!chainFiles.length) return;
+                let set = resolvedChains.get(file);
+                if (!set) {
+                  set = new Set<string>();
+                  resolvedChains.set(file, set);
+                }
+                for (const cf of chainFiles) set.add(cf);
+              },
+            });
+        const transformed = template
           ? transformTemplateBatch(buffer.file, buffer.before, edits, theme)
-          : transformJSXBatch(buffer.before, edits, { theme, filePath: buffer.file });
+          : transformJSXBatch(buffer.after, edits, { theme, filePath: buffer.file, resolveExternalSymbol });
         buffer.after = transformed.code;
+        if (!template && 'externalEdits' in transformed && Array.isArray(transformed.externalEdits)) {
+          for (const extEdit of transformed.externalEdits) {
+            const extKind = sourceKind(extEdit.file);
+            if (extKind !== 'jsx' && extKind !== 'ts') {
+              throw new Error('UNSUPPORTED_OPERATION: Cross-file edits only support JSX and TypeScript files.');
+            }
+            const extBuffer = openSideEffectBuffer(extEdit.file, { requireDigest: true, ops: edits });
+            extBuffer.after = extEdit.code;
+            const extRel = this.paths.relative(extBuffer.file);
+            const extCanonical = extBuffer.file.replace(/\\/g, '/');
+            if (extRel && extRel !== extCanonical) {
+              (extBuffer.aliases ??= new Set()).add(extRel);
+            }
+            for (const chainFile of resolvedChains.get(extEdit.file) ?? []) {
+              // Lock intermediate barrel files in the buffer map so pre-persist check() catches TOCTOU.
+              openSideEffectBuffer(chainFile, { requireDigest: true, ops: edits });
+            }
+          }
+        }
         const newDigest = contentDigest(buffer.after);
         createdSourceIds.push(...transformed.created.map(node => `${edits[0].filePath.replace(/\\/g, '/')}:${node.line}:${node.column}`));
         const canonical = buffer.file.replace(/\\/g, '/');
@@ -315,17 +391,6 @@ export class MutationService {
           })));
         }
       }
-      const openSideEffectBuffer = (targetFile: string): BufferState => {
-        const resolved = this.paths.sourceFile(targetFile);
-        let existing = buffers.get(resolved);
-        if (!existing) {
-          const before = fs.readFileSync(resolved, 'utf8');
-          existing = { file: resolved, before, after: before, mode: fs.statSync(resolved).mode };
-          buffers.set(resolved, existing);
-        }
-        this.verifySideEffectDigest(existing.file, existing.before, operations);
-        return existing;
-      };
       for (const edit of variableWrites) {
         const css = openSideEffectBuffer(edit.file);
         css.after = writeColorVariable(css.after, edit.variable, edit.value, { dark: edit.dark, channels: edit.channels, hasAlphaSlot: edit.hasAlphaSlot });

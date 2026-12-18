@@ -485,4 +485,172 @@ describe('Mutation transactions', () => {
       `${canonicalActual}:${createdCoords}`,
     ]));
   });
+
+  test('commits cross-file cva base/variant edits atomically with strict digests, barrel TOCTOU checks, folding, and undo/redo', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-cross-cva-'));
+    roots.push(root);
+    fs.mkdirSync(path.join(root, 'src', 'variants'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ dependencies: { react: '19' } }));
+    fs.writeFileSync(path.join(root, 'src', 'styles.css'), '@import "tailwindcss";\n');
+    const variantsInitial = [
+      'import { cva } from "class-variance-authority";',
+      'export const identity = <T>(x: T): T => <T>x;',
+      'export const buttonVariants = cva("rounded font-medium", {',
+      '  variants: { size: { sm: "h-8", lg: "h-10" } },',
+      '  defaultVariants: { size: "sm" },',
+      '});',
+      'export const badgeVariants = cva("rounded px-2", {',
+      '  variants: { tone: { neutral: "bg-slate-100" } },',
+      '  defaultVariants: { tone: "neutral" },',
+      '});',
+      '',
+    ].join('\n');
+    const barrelInitial = 'export { buttonVariants, badgeVariants } from "./button-variants";\n';
+    const buttonInitial = [
+      'import { buttonVariants } from "./variants";',
+      'const cn = (...xs: unknown[]) => xs.filter(Boolean).join(" ");',
+      'export function Button({ className, size }: { className?: string; size?: "sm" | "lg" }) {',
+      '  return <button className={cn(buttonVariants({ size, className }), "text-sm")}>Save</button>;',
+      '}',
+      '',
+    ].join('\n');
+    const badgeInitial = [
+      'import { buttonVariants } from "./variants/button-variants";',
+      'export function Badge() {',
+      '  return <span className={buttonVariants({ size: "lg" })}>Tag</span>;',
+      '}',
+      '',
+    ].join('\n');
+
+    const variantsPath = path.join(root, 'src', 'variants', 'button-variants.ts');
+    const barrelPath = path.join(root, 'src', 'variants', 'index.ts');
+    const buttonPath = path.join(root, 'src', 'Button.tsx');
+    const badgePath = path.join(root, 'src', 'Badge.tsx');
+    fs.writeFileSync(variantsPath, variantsInitial);
+    fs.writeFileSync(barrelPath, barrelInitial);
+    fs.writeFileSync(buttonPath, buttonInitial);
+    fs.writeFileSync(badgePath, badgeInitial);
+
+    const store = new HistoryStore(root);
+    const service = new MutationService(root, {
+      onPersist: (diffs, operations, meta) => store.push({ description: 'Cross-file cva edit', diffs, ...meta }),
+    });
+    const btnCol = buttonInitial.split('\n')[3].indexOf('<button') + 1;
+    const badgeCol = badgeInitial.split('\n')[2].indexOf('<span') + 1;
+
+    // 1. Missing sideEffectDigests on external cva write is refused (requireDigest) both via barrel and direct import.
+    const missingDigest = await service.execute('tx-missing', [{
+      operationId: 'op-missing',
+      filePath: 'src/Button.tsx',
+      expectedDigest: contentDigest(buttonInitial),
+      line: 4,
+      column: btnCol,
+      change: { type: 'class', property: 'paddingTop', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+    }]);
+    expect(missingDigest.success).toBe(false);
+    expect(missingDigest.error).toContain('STALE_DIGEST');
+    expect(fs.readFileSync(variantsPath, 'utf8')).toBe(variantsInitial);
+
+    const missingDirect = await service.execute('tx-missing-direct', [{
+      operationId: 'op-missing-direct',
+      filePath: 'src/Badge.tsx',
+      expectedDigest: contentDigest(badgeInitial),
+      line: 3,
+      column: badgeCol,
+      change: { type: 'class', property: 'paddingTop', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+    }]);
+    expect(missingDirect.success).toBe(false);
+    expect(missingDirect.error).toContain('STALE_DIGEST');
+    expect(missingDirect.error).toContain('button-variants.ts');
+    expect(fs.readFileSync(variantsPath, 'utf8')).toBe(variantsInitial);
+
+    // 2. Omitting or mismatching the intermediate barrel digest triggers STALE_DIGEST TOCTOU protection.
+    const staleBarrel = await service.execute('tx-stale-barrel', [{
+      operationId: 'op-barrel',
+      filePath: 'src/Button.tsx',
+      expectedDigest: contentDigest(buttonInitial),
+      line: 4,
+      column: btnCol,
+      sideEffectDigests: {
+        'src/variants/button-variants.ts': contentDigest(variantsInitial),
+        'src/variants/index.ts': 'wrong-barrel-digest',
+      },
+      change: { type: 'class', property: 'paddingTop', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+    }]);
+    expect(staleBarrel.success).toBe(false);
+    expect(staleBarrel.error).toContain('STALE_DIGEST');
+
+    // 3. Omitting barrel digest completely also refuses when editing through barrel re-export.
+    const missingBarrel = await service.execute('tx-no-barrel', [{
+      operationId: 'op-no-barrel',
+      filePath: 'src/Button.tsx',
+      expectedDigest: contentDigest(buttonInitial),
+      line: 4,
+      column: btnCol,
+      sideEffectDigests: { 'src/variants/button-variants.ts': contentDigest(variantsInitial) },
+      change: { type: 'class', property: 'paddingTop', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+    }]);
+    expect(missingBarrel.success).toBe(false);
+    expect(missingBarrel.error).toContain('STALE_DIGEST');
+
+    // 4. Atomic multi-op batch across Button.tsx (own class + variant via barrel) AND Badge.tsx (cva-base direct) folds sequentially.
+    const atomic = await service.execute('tx-atomic', [
+      {
+        operationId: 'op-own',
+        filePath: 'src/Button.tsx',
+        expectedDigest: contentDigest(buttonInitial),
+        line: 4,
+        column: btnCol,
+        change: { type: 'class', property: 'marginTop', value: '8px', classTarget: { kind: 'element' } },
+      },
+      {
+        operationId: 'op-var',
+        filePath: 'src/Button.tsx',
+        expectedDigest: contentDigest(buttonInitial),
+        line: 4,
+        column: btnCol,
+        sideEffectDigests: {
+          'src/variants/button-variants.ts': contentDigest(variantsInitial),
+          'src/variants/index.ts': contentDigest(barrelInitial),
+        },
+        change: {
+          type: 'class',
+          property: 'paddingTop',
+          value: '12px',
+          classTarget: { kind: 'cva-variant', definition: 'buttonVariants', group: 'size', option: 'lg' },
+        },
+      },
+      {
+        operationId: 'op-base',
+        filePath: 'src/Badge.tsx',
+        expectedDigest: contentDigest(badgeInitial),
+        line: 3,
+        column: badgeCol,
+        sideEffectDigests: { 'src/variants/button-variants.ts': contentDigest(variantsInitial) },
+        change: { type: 'class', property: 'paddingBottom', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+      },
+    ]);
+    expect(atomic.success, atomic.error).toBe(true);
+    expect(atomic.changedFiles.map(f => f.relativePath).sort()).toEqual([
+      'src/Button.tsx',
+      'src/variants/button-variants.ts',
+    ]);
+    const buttonAfter = fs.readFileSync(buttonPath, 'utf8');
+    const variantsAfter = fs.readFileSync(variantsPath, 'utf8');
+    expect(buttonAfter).toContain('mt-2');
+    expect(variantsAfter).toContain('pb-4');
+    expect(variantsAfter).toContain('h-10 pt-3');
+    expect(variantsAfter).toContain('export const identity = <T>(x: T): T => <T>x;');
+
+    // 5. Undo and Redo restore both Button.tsx and button-variants.ts atomically.
+    const undo = await service.restoreHistory('tx-undo', store, 'undo');
+    expect(undo.success, undo.error).toBe(true);
+    expect(fs.readFileSync(buttonPath, 'utf8')).toBe(buttonInitial);
+    expect(fs.readFileSync(variantsPath, 'utf8')).toBe(variantsInitial);
+
+    const redo = await service.restoreHistory('tx-redo', store, 'redo');
+    expect(redo.success, redo.error).toBe(true);
+    expect(fs.readFileSync(buttonPath, 'utf8')).toBe(buttonAfter);
+    expect(fs.readFileSync(variantsPath, 'utf8')).toBe(variantsAfter);
+  });
 });

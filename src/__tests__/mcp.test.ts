@@ -415,3 +415,48 @@ test('get_source reads Svelte SlotElement spans reported by get_tree', async () 
   expect(withFallback.data.excerpt).toBeUndefined();
   expect(withFallback.data.code).toBe('<slot name="footer"><span>Fallback</span></slot>');
 });
+
+test('MCP update_styles refuses element overrides locked by an imported cva definition and allows non-overlapping classes', async () => {
+  const { root, ctx } = project();
+  fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'src', 'styles.css'), '@import "tailwindcss";\n');
+  const variantsCode = [
+    'import { cva } from "class-variance-authority";',
+    'export const buttonVariants = cva("rounded p-2", {',
+    '  variants: { size: { sm: "h-8", lg: "h-10" } },',
+    '  defaultVariants: { size: "sm" },',
+    '});',
+    '',
+  ].join('\n');
+  const buttonCode = [
+    'import { buttonVariants } from "./button-variants";',
+    'const cn = (...xs: unknown[]) => xs.filter(Boolean).join(" ");',
+    'export function Button({ size }: { size?: "sm" | "lg" }) {',
+    '  return <button className={cn(buttonVariants({ size }), "text-sm")}>Click</button>;',
+    '}',
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(root, 'src', 'button-variants.ts'), variantsCode);
+  fs.writeFileSync(path.join(root, 'src', 'Button.tsx'), buttonCode);
+  const col = buttonCode.split('\n')[3].indexOf('<button') + 1;
+
+  const refused = await call(ctx, 'update_styles', {
+    source: `src/Button.tsx:4:${col}`,
+    styles: { padding: '16px' },
+    expectedDigest: contentDigest(buttonCode),
+  });
+  expect(refused.error).toBe(true);
+  expect(refused.text).toContain('UNSUPPORTED_OPERATION');
+  expect(refused.text).toContain('buttonVariants');
+  expect(fs.readFileSync(path.join(root, 'src', 'Button.tsx'), 'utf8')).toBe(buttonCode);
+  expect(fs.readFileSync(path.join(root, 'src', 'button-variants.ts'), 'utf8')).toBe(variantsCode);
+
+  const allowed = await call(ctx, 'update_styles', {
+    source: `src/Button.tsx:4:${col}`,
+    styles: { marginTop: '16px' },
+    expectedDigest: contentDigest(buttonCode),
+  });
+  expect(allowed.error, allowed.text).toBe(false);
+  expect(fs.readFileSync(path.join(root, 'src', 'Button.tsx'), 'utf8')).toContain('mt-4');
+  expect(fs.readFileSync(path.join(root, 'src', 'button-variants.ts'), 'utf8')).toBe(variantsCode);
+});
