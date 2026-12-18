@@ -798,5 +798,96 @@ describe('Mutation transactions', () => {
       expect(htmlRes.error).toContain('UNSUPPORTED_OPERATION');
       expect(fs.readFileSync(htmlPath, 'utf8')).toBe(htmlInitial);
     }
+
+    // R2-Major-4: Refuse combining a direct theme edit and an external CVA edit targeting the same tailwind.config.ts.
+    const cfgInitial = [
+      'import { cva } from "class-variance-authority";',
+      'export const cfgVariants = cva("rounded");',
+      'export default {',
+      '  theme: { extend: { colors: { brand: "#112233" } } },',
+      '};',
+      '',
+    ].join('\n');
+    const cfgCaller = [
+      'import { cfgVariants } from "../tailwind.config";',
+      'export function CfgBtn() {',
+      '  return <button className={cfgVariants()}>Cfg</button>;',
+      '}',
+      '',
+    ].join('\n');
+    const cfgPath = path.join(root, 'tailwind.config.ts');
+    const cfgCallerPath = path.join(root, 'src', 'CfgBtn.tsx');
+    fs.writeFileSync(cfgPath, cfgInitial);
+    fs.writeFileSync(cfgCallerPath, cfgCaller);
+    const cfgBtnCol = cfgCaller.split('\n')[2].indexOf('<button') + 1;
+    const cfgService = new MutationService(root);
+    const mixedCfgRes = await cfgService.execute('tx-mixed-cfg', [
+      {
+        operationId: 'op-cfg-theme',
+        filePath: 'tailwind.config.ts',
+        expectedDigest: contentDigest(cfgInitial),
+        line: 1,
+        column: 1,
+        change: { type: 'theme', kind: 'color', name: 'brand', value: '#445566' },
+      },
+      {
+        operationId: 'op-cfg-cva',
+        filePath: 'src/CfgBtn.tsx',
+        expectedDigest: contentDigest(cfgCaller),
+        line: 3,
+        column: cfgBtnCol,
+        sideEffectDigests: { 'tailwind.config.ts': contentDigest(cfgInitial) },
+        change: { type: 'class', property: 'paddingTop', value: '8px', classTarget: { kind: 'cva-base', definition: 'cfgVariants' } },
+      },
+    ]);
+    expect(mixedCfgRes.success).toBe(false);
+    expect(mixedCfgRes.error).toContain('UNSUPPORTED_OPERATION');
+    expect(fs.readFileSync(cfgPath, 'utf8')).toBe(cfgInitial);
+
+    const onlyCfgCva = await cfgService.execute('tx-only-cfg-cva', [{
+      operationId: 'op-only-cfg-cva',
+      filePath: 'src/CfgBtn.tsx',
+      expectedDigest: contentDigest(cfgCaller),
+      line: 3,
+      column: cfgBtnCol,
+      sideEffectDigests: { 'tailwind.config.ts': contentDigest(cfgInitial) },
+      change: { type: 'class', property: 'paddingTop', value: '8px', classTarget: { kind: 'cva-base', definition: 'cfgVariants' } },
+    }]);
+    expect(onlyCfgCva.success, onlyCfgCva.error).toBe(true);
+    expect(fs.readFileSync(cfgPath, 'utf8')).toContain('cva("rounded pt-2")');
+
+    // R2-Minor-9: Editing only Button.tsx against a CVA in Theme.tsx with same-line JSX returns remaps for shifted JSX elements in Theme.tsx.
+    const sameLineTheme = 'import { cva } from "class-variance-authority";\nexport const slVars = cva("rounded"); export const SlPanel = () => <section className="p-2">SL</section>;\n';
+    const sameLineCaller = 'import { slVars } from "./SameLineTheme";\nexport function SlBtn() { return <button className={slVars()}>Go</button>; }\n';
+    const slThemePath = path.join(root, 'src', 'SameLineTheme.tsx');
+    const slCallerPath = path.join(root, 'src', 'SameLineBtn.tsx');
+    fs.writeFileSync(slThemePath, sameLineTheme);
+    fs.writeFileSync(slCallerPath, sameLineCaller);
+    const oldSlCol = sameLineTheme.split('\n')[1].indexOf('<section') + 1;
+    const extRemapStore = new HistoryStore(root);
+    const extRemapService = new MutationService(root, {
+      onPersist: (diffs, _ops, meta) => extRemapStore.push({ description: 'Ext remap', diffs, ...meta }),
+    });
+    const extOnlyRes = await extRemapService.execute('tx-ext-remap', [{
+      operationId: 'op-ext-remap',
+      filePath: 'src/SameLineBtn.tsx',
+      expectedDigest: contentDigest(sameLineCaller),
+      line: 2,
+      column: sameLineCaller.split('\n')[1].indexOf('<button') + 1,
+      sideEffectDigests: { 'src/SameLineTheme.tsx': contentDigest(sameLineTheme) },
+      change: { type: 'class', property: 'paddingTop', value: '12px', classTarget: { kind: 'cva-base', definition: 'slVars' } },
+    }]);
+    expect(extOnlyRes.success, extOnlyRes.error).toBe(true);
+    const slAfter = fs.readFileSync(slThemePath, 'utf8');
+    const newSlCol = slAfter.split('\n')[1].indexOf('<section') + 1;
+    expect(newSlCol).toBeGreaterThan(oldSlCol);
+    const slRemap = extOnlyRes.selectionRemaps.find(r => r.oldSourceId === `src/SameLineTheme.tsx:2:${oldSlCol}`);
+    expect(slRemap).toBeDefined();
+    expect(slRemap!.newCoordinates).toEqual({ line: 2, column: newSlCol });
+    expect(slRemap!.newDigest).toBe(contentDigest(slAfter));
+    expect(slRemap!.newHash).toBe(computeNodeHash('<section className="p-2">SL</section>'));
+    const slUndo = await extRemapService.restoreHistory('undo-ext-remap', extRemapStore, 'undo');
+    expect(slUndo.success, slUndo.error).toBe(true);
+    expect(fs.readFileSync(slThemePath, 'utf8')).toBe(sameLineTheme);
   });
 });

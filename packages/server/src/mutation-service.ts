@@ -254,6 +254,7 @@ export class MutationService {
       const deletedSourceIds: string[] = [...(restoration?.deletedSourceIds ?? [])];
       const createdSourceIds: string[] = [...(restoration?.createdSourceIds ?? [])];
       const variableWrites: { file: string; variable: string; channels: boolean; hasAlphaSlot?: boolean; dark: boolean; value: string }[] = [];
+      const externalSnapshots = new Map<string, { content: string; mode: number }>();
       const openSideEffectBuffer = (
         targetFile: string,
         opts: { requireDigest?: boolean; ops?: MutationOperation[] } = {},
@@ -261,8 +262,10 @@ export class MutationService {
         const resolved = this.paths.sourceFile(targetFile);
         let existing = buffers.get(resolved);
         if (!existing) {
-          const before = fs.readFileSync(resolved, 'utf8');
-          existing = { file: resolved, before, after: before, mode: fs.statSync(resolved).mode };
+          const snap = externalSnapshots.get(resolved);
+          const before = snap ? snap.content : fs.readFileSync(resolved, 'utf8');
+          const mode = snap ? snap.mode : fs.statSync(resolved).mode;
+          existing = { file: resolved, before, after: before, mode };
           buffers.set(resolved, existing);
         }
         this.verifySideEffectDigest(existing.file, existing.before, opts.ops ?? operations, opts.requireDigest ?? false);
@@ -274,10 +277,33 @@ export class MutationService {
       const readBuffer = (canonical: string): string | null => {
         const existing = buffers.get(canonical);
         if (existing) return existing.before;
+        const snap = externalSnapshots.get(canonical);
+        if (snap) return snap.content;
         try {
-          return fs.readFileSync(canonical, 'utf8');
+          const content = fs.readFileSync(canonical, 'utf8');
+          const mode = fs.statSync(canonical).mode;
+          externalSnapshots.set(canonical, { content, mode });
+          return content;
         } catch {
           return null;
+        }
+      };
+      const recordRemaps = (
+        buffer: BufferState,
+        remaps: Array<{ oldLine: number; oldColumn: number; oldHash: string; newHash: string; newCoordinates: { line: number; column: number } }>,
+        removed: Array<{ line: number; column: number }> = [],
+      ) => {
+        const newDigest = contentDigest(buffer.after);
+        const canonical = buffer.file.replace(/\\/g, '/');
+        const aliases = new Set([canonical, ...(buffer.aliases ?? [])]);
+        for (const file of aliases) {
+          deletedSourceIds.push(...removed.map(node => `${file}:${node.line}:${node.column}`));
+          selectionRemaps.push(...remaps.map(remap => ({
+            oldSourceId: `${file}:${remap.oldLine}:${remap.oldColumn}`,
+            oldHash: remap.oldHash, newHash: remap.newHash,
+            newDigest,
+            newCoordinates: remap.newCoordinates,
+          })));
         }
       };
       const recordFileResult = (
@@ -290,7 +316,6 @@ export class MutationService {
           remaps: Array<{ oldLine: number; oldColumn: number; oldHash: string; newHash: string; newCoordinates: { line: number; column: number } }>;
         },
       ) => {
-        const newDigest = contentDigest(buffer.after);
         createdSourceIds.push(...transformed.created.map(node => `${edits[0].filePath.replace(/\\/g, '/')}:${node.line}:${node.column}`));
         const canonical = buffer.file.replace(/\\/g, '/');
         for (const edit of edits) {
@@ -299,16 +324,7 @@ export class MutationService {
             (buffer.aliases ??= new Set()).add(alias);
           }
         }
-        const aliases = new Set([canonical, ...(buffer.aliases ?? [])]);
-        for (const file of aliases) {
-          deletedSourceIds.push(...transformed.removed.map(node => `${file}:${node.line}:${node.column}`));
-          selectionRemaps.push(...transformed.remaps.map(remap => ({
-            oldSourceId: `${file}:${remap.oldLine}:${remap.oldColumn}`,
-            oldHash: remap.oldHash, newHash: remap.newHash,
-            newDigest,
-            newCoordinates: remap.newCoordinates,
-          })));
-        }
+        recordRemaps(buffer, transformed.remaps, transformed.removed);
       };
       let moduleResolver: ModuleResolver | null = null;
       const getModuleResolver = () => (moduleResolver ??= createModuleResolver(this.projectRoot, this.paths));
@@ -430,7 +446,13 @@ export class MutationService {
             throw new Error('UNSUPPORTED_OPERATION: Cross-file edits only support JSX and TypeScript files.');
           }
           const extBuffer = openSideEffectBuffer(extEdit.file);
+          if (extBuffer.after !== extBuffer.before || targets.includes(extBuffer)) {
+            throw new Error('UNSUPPORTED_OPERATION: Cannot combine theme and cross-file cva edits to the same file in one transaction.');
+          }
           extBuffer.after = extEdit.code;
+          if (extEdit.remaps?.length) {
+            recordRemaps(extBuffer, extEdit.remaps);
+          }
         }
         tx.files.forEach((transformed, index) => {
           const { buffer, edits } = jsxBatches[index];
