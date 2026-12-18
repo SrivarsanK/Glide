@@ -679,6 +679,12 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
         </a>
       </td>
       <td align="center" valign="top" width="140">
+        <a href="https://github.com/A3GlS">
+          <img src="https://avatars.githubusercontent.com/u/140848878?v=4&amp;s=96" width="64" height="64" alt="@A3GlS"><br>
+          <sub><b>@A3GlS</b></sub>
+        </a>
+      </td>
+      <td align="center" valign="top" width="140">
         <a href="https://github.com/Cat441">
           <img src="https://avatars.githubusercontent.com/u/173510439?v=4&amp;s=96" width="64" height="64" alt="@Cat441"><br>
           <sub><b>@Cat441</b></sub>
