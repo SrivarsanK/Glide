@@ -502,6 +502,114 @@ test('populatePropsFromComputed and numericClassMap preserve computed line-heigh
   }
 });
 
+test('populatePropsFromComputed preserves focused inputs during live refreshes while updating unfocused fields', () => {
+  const html = getEditorHTML();
+  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)?.[1];
+  expect(script).toBeTruthy();
+  const ast = parse(script!);
+  const fnParsePixels = extractServedFunction(ast, script!, 'parsePixels');
+  const fnFormatComputedLineHeight = extractServedFunction(ast, script!, 'formatComputedLineHeight');
+  const fnPopulateProps = extractServedFunction(ast, script!, 'populatePropsFromComputed');
+
+  const context = vm.createContext({});
+  vm.runInContext([
+    'const elems = new Map();',
+    'const el = (id) => {',
+    '  if (!elems.has(id)) {',
+    '    elems.set(id, { id, value: "", disabled: false, style: {}, dataset: {} });',
+    '  }',
+    '  return elems.get(id);',
+    '};',
+    'const document = { activeElement: null, getElementById: el };',
+    'let gradType = "linear";',
+    'function showPropsPanel() {}',
+    'function setActiveBtn() {}',
+    'function setFillMode() {}',
+    'function rgbToHex(v) { return v || "#000000"; }',
+    'function rotationFromTransform() { return 0; }',
+    'function renderEffects() {}',
+    fnParsePixels,
+    fnFormatComputedLineHeight,
+    fnPopulateProps,
+  ].join('\n'), context);
+
+  const run = (fnBody: string) => vm.runInContext(`(() => { ${fnBody} })()`, context);
+
+  const pbState = run(`
+    el('prop-pb').value = '16';
+    document.activeElement = el('prop-pb');
+    populatePropsFromComputed(
+      {
+        paddingBottom: '1px',
+        paddingTop: '8px',
+        marginTop: '4px',
+        borderWidth: '2px',
+        borderTopLeftRadius: '6px',
+        opacity: '0.5',
+        backgroundImage: 'linear-gradient(45deg, #111111, #222222)',
+      },
+      { x: 0, y: 0, width: 100, height: 32 },
+    );
+    return {
+      pb: el('prop-pb').value,
+      pt: el('prop-pt').value,
+      mt: el('prop-mt').value,
+      bw: el('prop-border-width').value,
+      brTl: el('prop-br-tl').value,
+      opacity: el('prop-opacity').value,
+      gradAngle: el('prop-grad-angle').value,
+    };
+  `);
+  expect(pbState).toEqual({
+    pb: '16',
+    pt: 8,
+    mt: 4,
+    bw: 2,
+    brTl: 6,
+    opacity: 50,
+    gradAngle: '45',
+  });
+
+  const directFieldCases = [
+    { id: 'prop-border-width', typed: '12', styles: { borderWidth: '2px' } },
+    { id: 'prop-border-style', typed: 'dashed', styles: { borderStyle: 'solid' } },
+    { id: 'prop-br-tl', typed: '14', styles: { borderTopLeftRadius: '4px' } },
+    { id: 'prop-grad-angle', typed: '135', styles: { backgroundImage: 'linear-gradient(45deg, #111111, #222222)' } },
+    { id: 'prop-w-mode', typed: 'fill', styles: { width: 'fit-content', inlineStyle: 'width: fit-content' } },
+  ];
+  for (const c of directFieldCases) {
+    const val = run(`
+      el(${JSON.stringify(c.id)}).value = ${JSON.stringify(c.typed)};
+      document.activeElement = el(${JSON.stringify(c.id)});
+      populatePropsFromComputed(${JSON.stringify(c.styles)}, { x: 0, y: 0, width: 100, height: 32 });
+      return el(${JSON.stringify(c.id)}).value;
+    `);
+    expect(val, `focused ${c.id} should not be clobbered`).toBe(c.typed);
+  }
+
+  expect(run(`
+    el('prop-opacity').value = '75';
+    el('prop-opacity-slider').value = '75';
+    document.activeElement = el('prop-opacity');
+    populatePropsFromComputed({ opacity: '0.2' }, { x: 0, y: 0, width: 100, height: 32 });
+    return { input: el('prop-opacity').value, slider: el('prop-opacity-slider').value };
+  `)).toEqual({ input: '75', slider: '75' });
+
+  expect(run(`
+    el('prop-opacity').value = '80';
+    el('prop-opacity-slider').value = '80';
+    document.activeElement = el('prop-opacity-slider');
+    populatePropsFromComputed({ opacity: '0.2' }, { x: 0, y: 0, width: 100, height: 32 });
+    return { input: el('prop-opacity').value, slider: el('prop-opacity-slider').value };
+  `)).toEqual({ input: '80', slider: '80' });
+
+  expect(run(`
+    document.activeElement = null;
+    populatePropsFromComputed({ paddingBottom: '1px' }, { x: 0, y: 0, width: 100, height: 32 });
+    return el('prop-pb').value;
+  `)).toBe(1);
+});
+
 test('formatComputedLineHeight normalizes valid units and rejects negative, overflow, and non-numeric values', () => {
   expect(formatComputedLineHeight('normal')).toBe('');
   expect(formatComputedLineHeight('')).toBe('');

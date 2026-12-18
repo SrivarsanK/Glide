@@ -5473,7 +5473,7 @@ ${getEditorBodyMarkup(config)}
 
             const setVal = (id, val) => {
               const el = document.getElementById(id);
-              if (el) el.value = val;
+              if (el && activeEl !== el) el.value = val;
             };
 
             // Content Section
@@ -5525,13 +5525,13 @@ ${getEditorBodyMarkup(config)}
             const wModeSelect = document.getElementById('prop-w-mode');
             const wInput = document.getElementById('prop-w');
             if (widthVal === 'fit-content' || widthVal === 'auto' || widthVal.includes('fit-content') || hasClass(['w-fit', 'w-auto', 'w-max', 'w-min'])) {
-              if (wModeSelect) wModeSelect.value = 'hug';
+              if (wModeSelect && activeEl !== wModeSelect) wModeSelect.value = 'hug';
               if (wInput) wInput.disabled = true;
             } else if (widthVal === '100%' || hasClass(['w-full', 'flex-1', 'grow', 'self-stretch']) || styles.flexGrow === '1' || styles.flex === '1' || styles.alignSelf === 'stretch') {
-              if (wModeSelect) wModeSelect.value = 'fill';
+              if (wModeSelect && activeEl !== wModeSelect) wModeSelect.value = 'fill';
               if (wInput) wInput.disabled = true;
             } else {
-              if (wModeSelect) wModeSelect.value = 'fixed';
+              if (wModeSelect && activeEl !== wModeSelect) wModeSelect.value = 'fixed';
               if (wInput) wInput.disabled = false;
             }
 
@@ -5539,13 +5539,13 @@ ${getEditorBodyMarkup(config)}
             const hModeSelect = document.getElementById('prop-h-mode');
             const hInput = document.getElementById('prop-h');
             if (heightVal === 'fit-content' || heightVal === 'auto' || heightVal.includes('fit-content') || hasClass(['h-fit', 'h-auto', 'h-max', 'h-min'])) {
-              if (hModeSelect) hModeSelect.value = 'hug';
+              if (hModeSelect && activeEl !== hModeSelect) hModeSelect.value = 'hug';
               if (hInput) hInput.disabled = true;
             } else if (heightVal === '100%' || hasClass(['h-full', 'flex-1', 'grow', 'self-stretch']) || styles.flexGrow === '1' || styles.flex === '1' || styles.alignSelf === 'stretch') {
-              if (hModeSelect) hModeSelect.value = 'fill';
+              if (hModeSelect && activeEl !== hModeSelect) hModeSelect.value = 'fill';
               if (hInput) hInput.disabled = true;
             } else {
-              if (hModeSelect) hModeSelect.value = 'fixed';
+              if (hModeSelect && activeEl !== hModeSelect) hModeSelect.value = 'fixed';
               if (hInput) hInput.disabled = false;
             }
 
@@ -5610,10 +5610,7 @@ ${getEditorBodyMarkup(config)}
                 gradType = 'linear';
                 setActiveBtn(['grad-linear', 'grad-radial'], 'grad-linear');
                 const angleMatch = bgImg.match(/(\\d+)deg/);
-                const angleEl = document.getElementById('prop-grad-angle');
-                if (angleMatch && angleEl) {
-                  angleEl.value = angleMatch[1];
-                }
+                if (angleMatch) setVal('prop-grad-angle', angleMatch[1]);
               }
               const colors = bgImg.match(/(#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?|oklch|oklab|lch|lab|color)\\(.*?\\))/g);
               if (colors && colors.length >= 2) {
@@ -5657,27 +5654,19 @@ ${getEditorBodyMarkup(config)}
               const swatchBorder = document.getElementById('color-swatch-border');
               if (swatchBorder) swatchBorder.style.background = hex;
             }
-            const elBorderWidth = document.getElementById('prop-border-width');
-            if (elBorderWidth) elBorderWidth.value = parsePixels(styles.borderWidth) || 0;
-            const elBorderStyle = document.getElementById('prop-border-style');
-            if (styles.borderStyle && elBorderStyle) elBorderStyle.value = styles.borderStyle;
+            setVal('prop-border-width', parsePixels(styles.borderWidth) || 0);
+            if (styles.borderStyle) setVal('prop-border-style', styles.borderStyle);
 
             // Radius
-            const elBrTl = document.getElementById('prop-br-tl');
-            if (elBrTl) elBrTl.value = parsePixels(styles.borderTopLeftRadius) || 0;
-            const elBrTr = document.getElementById('prop-br-tr');
-            if (elBrTr) elBrTr.value = parsePixels(styles.borderTopRightRadius) || 0;
-            const elBrBr = document.getElementById('prop-br-br');
-            if (elBrBr) elBrBr.value = parsePixels(styles.borderBottomRightRadius) || 0;
-            const elBrBl = document.getElementById('prop-br-bl');
-            if (elBrBl) elBrBl.value = parsePixels(styles.borderBottomLeftRadius) || 0;
+            setVal('prop-br-tl', parsePixels(styles.borderTopLeftRadius) || 0);
+            setVal('prop-br-tr', parsePixels(styles.borderTopRightRadius) || 0);
+            setVal('prop-br-br', parsePixels(styles.borderBottomRightRadius) || 0);
+            setVal('prop-br-bl', parsePixels(styles.borderBottomLeftRadius) || 0);
 
             // Opacity
             const opacity = styles.opacity !== undefined ? Math.round(parseFloat(styles.opacity || 1) * 100) : 100;
-            const elOpacity = document.getElementById('prop-opacity');
-            if (elOpacity) elOpacity.value = opacity;
-            const elOpacitySlider = document.getElementById('prop-opacity-slider');
-            if (elOpacitySlider) elOpacitySlider.value = opacity;
+            if (activeEl?.id !== 'prop-opacity-slider') setVal('prop-opacity', opacity);
+            if (activeEl?.id !== 'prop-opacity') setVal('prop-opacity-slider', opacity);
             // Visibility eye icon status update
             const iconVisibility = document.getElementById('icon-visibility');
             if (iconVisibility && typeof pixelIcons !== 'undefined' && pixelIcons && pixelIcons.setIcon) {
@@ -5689,10 +5678,10 @@ ${getEditorBodyMarkup(config)}
             if (shapeSec) {
               const sides = styles.shapeSides || '';
               shapeSec.style.display = sides ? 'block' : 'none';
-              if (sides && activeEl?.id !== 'prop-sides') setVal('prop-sides', sides);
+              if (sides) setVal('prop-sides', sides);
               const innerRow = document.getElementById('shape-inner-row');
               if (innerRow) innerRow.style.display = styles.shapeInner ? '' : 'none';
-              if (styles.shapeInner && activeEl?.id !== 'prop-inner') setVal('prop-inner', styles.shapeInner);
+              if (styles.shapeInner) setVal('prop-inner', styles.shapeInner);
             }
 
             renderEffects(styles || {});
