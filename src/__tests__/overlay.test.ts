@@ -610,6 +610,98 @@ test('populatePropsFromComputed preserves focused inputs during live refreshes w
   `)).toBe(1);
 });
 
+test('refreshInteractions and handleElementAnimation preserve active or dirty inputs during live refreshes', async () => {
+  const html = getEditorHTML();
+  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)?.[1];
+  expect(script).toBeTruthy();
+  const ast = parse(script!);
+  const fnRefreshInteractions = extractServedFunction(ast, script!, 'refreshInteractions');
+  const fnHandleElementAnimation = extractServedFunction(ast, script!, 'handleElementAnimation');
+
+  const context = vm.createContext({});
+  vm.runInContext([
+    'const elems = new Map();',
+    'const makeEl = (id) => ({',
+    '  id, value: "", checked: false, disabled: false, style: {}, textContent: "", options: [], children: [],',
+    '  replaceChildren(...nodes) { this.children = nodes; },',
+    '  append(opt) { this.options.push(opt); },',
+    '  querySelectorAll() { return Array.from(elems.values()).filter(e => e.id.startsWith("anim-") && e.id !== "anim-form" && e.id !== "anim-js-notice" && e.id !== "anim-custom-notice"); },',
+    '  contains(target) { return this.id === "anim-form" && !!target && target.id.startsWith("anim-") && target.id !== "anim-form"; },',
+    '});',
+    'const el = (id) => { if (!elems.has(id)) elems.set(id, makeEl(id)); return elems.get(id); };',
+    'const document = { activeElement: null, getElementById: el, createElement: (tag) => ({ tagName: tag, value: "", textContent: "" }) };',
+    'function Option(text, value) { return { text, value: value ?? text }; }',
+    'const RETAG_TAGS = ["a", "button", "div"];',
+    'let selectedElement = { source: "src/App.tsx:4:5" };',
+    'function parseSource(src) { return src ? { file: "src/App.tsx", line: 4, column: 5 } : null; }',
+    'let interactionInfo = null, interactionIds = [], interactionOverlays = [], interactionSource = null, interactionDirty = false, interactionMotionInline = "";',
+    'const interactions = {',
+    '  read: () => ({ action: "url", value: "https://old.example", newTab: false, transition: "none" }),',
+    '  sharedName: () => "hero-card",',
+    '  animation: () => ({ duration: "200ms", easing: "linear", inline: "" }),',
+    '};',
+    'function syncInteractionFields() {}',
+    'function renderStates() {}',
+    'let resolvers = [];',
+    'function frameAsk(kind) { return new Promise(resolve => resolvers.push({ kind, resolve })); }',
+    'let animationLastReqId = "req-1", animationProjectFormat = "css", animationJsLocked = false, animationHasActive = false;',
+    'function syncAnimationControls() {}',
+    fnRefreshInteractions,
+    fnHandleElementAnimation,
+  ].join('\n'), context);
+
+  // 1. In-flight frameAsk must not clobber fields if interactionDirty turned true before resolve.
+  vm.runInContext(`
+    el('interaction-action').value = 'page';
+    el('interaction-value').value = '/edited';
+    interactionSource = null;
+    interactionDirty = false;
+    refreshInteractions();
+    interactionDirty = true;
+    for (const r of resolvers.splice(0)) {
+      r.resolve(r.kind === 'ids' ? [{ id: 'hero', count: 1, popover: false }] : { tag: 'a', className: '', style: '' });
+    }
+  `, context);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(vm.runInContext('[el("interaction-action").value, el("interaction-value").value]', context)).toEqual(['page', '/edited']);
+
+  // 2. Active #interaction-value preserves '/draft' while unfocused fields still populate.
+  vm.runInContext(`
+    interactionSource = null;
+    interactionDirty = false;
+    el('interaction-value').value = '/draft';
+    el('interaction-action').value = 'none';
+    el('interaction-transition').value = 'dissolve';
+    el('interaction-duration').value = '';
+    document.activeElement = el('interaction-value');
+    refreshInteractions();
+    for (const r of resolvers.splice(0)) {
+      r.resolve(r.kind === 'ids' ? [{ id: 'hero', count: 1, popover: false }] : { tag: 'a', className: '', style: '' });
+    }
+  `, context);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(vm.runInContext('({ val: el("interaction-value").value, action: el("interaction-action").value, transition: el("interaction-transition").value, duration: el("interaction-duration").value })', context)).toEqual({
+    val: '/draft',
+    action: 'url',
+    transition: 'none',
+    duration: '200ms',
+  });
+
+  // 3. handleElementAnimation leaves #anim-duration alone when anim-form holds focus, and updates once blurred.
+  vm.runInContext(`
+    el('anim-duration').value = '900';
+    document.activeElement = el('anim-duration');
+    handleElementAnimation({ requestId: 'req-1', success: true, animation: { trigger: 'enter', preset: 'fade', duration: '350ms', delay: '0ms', easing: 'ease-out', repeat: '1' } });
+  `, context);
+  expect(vm.runInContext('el("anim-duration").value', context)).toBe('900');
+
+  vm.runInContext(`
+    document.activeElement = null;
+    handleElementAnimation({ requestId: 'req-1', success: true, animation: { trigger: 'enter', preset: 'fade', duration: '350ms', delay: '0ms', easing: 'ease-out', repeat: '1' } });
+  `, context);
+  expect(vm.runInContext('el("anim-duration").value', context)).toBe('350');
+});
+
 test('formatComputedLineHeight normalizes valid units and rejects negative, overflow, and non-numeric values', () => {
   expect(formatComputedLineHeight('normal')).toBe('');
   expect(formatComputedLineHeight('')).toBe('');

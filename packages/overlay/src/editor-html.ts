@@ -7079,25 +7079,34 @@ ${getEditorBodyMarkup(config)}
             if (source !== interactionSource) { interactionInfo = null; section.style.display = 'none'; }
             interactionSource = source; interactionDirty = false;
             Promise.all([frameAsk('link-info', { source }), frameAsk('ids')]).then(([info, ids]) => {
-              if (!selectedElement || selectedElement.source !== source) return;
+              if (!selectedElement || selectedElement.source !== source || interactionDirty) return;
               if (!info || !RETAG_TAGS.includes(info.tag)) { section.style.display = 'none'; return; }
               interactionInfo = info;
               interactionIds = (ids || []).filter(item => item.count === 1).map(item => item.id);
               interactionOverlays = (ids || []).filter(item => item.count === 1 && item.popover).map(item => item.id);
               const current = interactions.read(info);
+              const activeEl = document.activeElement;
               const options = list => list.map(id => { const option = document.createElement('option'); option.value = id; option.textContent = '#' + id; return option; });
               const scroll = document.getElementById('interaction-scroll');
-              scroll.replaceChildren(...options(interactionIds));
+              if (scroll && activeEl !== scroll) {
+                scroll.replaceChildren(...options(interactionIds));
+                if (current.action === 'scroll') scroll.value = current.value;
+              }
               const overlay = document.getElementById('interaction-overlay');
-              overlay.replaceChildren(...options(interactionOverlays));
-              document.getElementById('interaction-action').value = current.action;
-              document.getElementById('interaction-value').value = current.action === 'page' || current.action === 'url' ? current.value : '';
-              if (current.action === 'scroll') scroll.value = current.value;
-              if (current.action === 'open-overlay') overlay.value = current.value;
-              document.getElementById('interaction-newtab').checked = !!current.newTab;
-              document.getElementById('interaction-transition').value = current.transition === 'none' ? 'none' : 'dissolve';
+              if (overlay && activeEl !== overlay) {
+                overlay.replaceChildren(...options(interactionOverlays));
+                if (current.action === 'open-overlay') overlay.value = current.value;
+              }
+              const setControl = (id, prop, val) => {
+                const ctrl = document.getElementById(id);
+                if (ctrl && activeEl !== ctrl) ctrl[prop] = val;
+              };
+              setControl('interaction-action', 'value', current.action);
+              setControl('interaction-value', 'value', current.action === 'page' || current.action === 'url' ? current.value : '');
+              setControl('interaction-newtab', 'checked', !!current.newTab);
+              setControl('interaction-transition', 'value', current.transition === 'none' ? 'none' : 'dissolve');
               const matchInput = document.getElementById('interaction-match');
-              if (document.activeElement !== matchInput) matchInput.value = interactions.sharedName(info.className || '', info.style || '');
+              if (matchInput && activeEl !== matchInput) matchInput.value = interactions.sharedName(info.className || '', info.style || '');
               syncInteractionFields();
               renderStates();
               const motion = interactions.animation(info.className || '', info.style || '');
@@ -7106,7 +7115,7 @@ ${getEditorBodyMarkup(config)}
                 const select = document.getElementById(id);
                 // A value written elsewhere still shows, as its own option.
                 if (value && ![...select.options].some(option => option.value === value)) select.append(new Option(value, value));
-                select.value = value;
+                if (activeEl !== select) select.value = value;
               };
               pick('interaction-duration', motion.duration);
               pick('interaction-easing', motion.easing);
@@ -7260,31 +7269,34 @@ ${getEditorBodyMarkup(config)}
             const delayEl = document.getElementById('anim-delay');
             const easingEl = document.getElementById('anim-easing');
             const repeatEl = document.getElementById('anim-repeat');
-            if (message.animation) {
-              const anim = message.animation;
-              if (triggerEl) triggerEl.value = anim.trigger || 'enter';
-              if (presetEl) presetEl.value = anim.preset || 'fade';
-              if (durationEl) durationEl.value = String(parseInt(anim.duration, 10) || 500);
-              if (delayEl) delayEl.value = String(parseInt(anim.delay, 10) || 0);
-              if (easingEl && anim.easing) {
-                if (![...easingEl.options].some(opt => opt.value === anim.easing)) {
-                  easingEl.append(new Option(anim.easing, anim.easing));
+            const animEditing = !!(formEl && document.activeElement && formEl.contains && formEl.contains(document.activeElement));
+            if (!animEditing) {
+              if (message.animation) {
+                const anim = message.animation;
+                if (triggerEl) triggerEl.value = anim.trigger || 'enter';
+                if (presetEl) presetEl.value = anim.preset || 'fade';
+                if (durationEl) durationEl.value = String(parseInt(anim.duration, 10) || 500);
+                if (delayEl) delayEl.value = String(parseInt(anim.delay, 10) || 0);
+                if (easingEl && anim.easing) {
+                  if (![...easingEl.options].some(opt => opt.value === anim.easing)) {
+                    easingEl.append(new Option(anim.easing, anim.easing));
+                  }
+                  easingEl.value = anim.easing;
                 }
-                easingEl.value = anim.easing;
-              }
-              if (repeatEl && anim.repeat) {
-                if (![...repeatEl.options].some(opt => opt.value === anim.repeat)) {
-                  repeatEl.append(new Option(anim.repeat + 'x', anim.repeat));
+                if (repeatEl && anim.repeat) {
+                  if (![...repeatEl.options].some(opt => opt.value === anim.repeat)) {
+                    repeatEl.append(new Option(anim.repeat + 'x', anim.repeat));
+                  }
+                  repeatEl.value = anim.repeat;
                 }
-                repeatEl.value = anim.repeat;
+              } else {
+                if (triggerEl) triggerEl.value = 'none';
+                if (presetEl) presetEl.value = 'fade';
+                if (durationEl) durationEl.value = '500';
+                if (delayEl) delayEl.value = '0';
+                if (easingEl) easingEl.value = 'ease-out';
+                if (repeatEl) repeatEl.value = '1';
               }
-            } else {
-              if (triggerEl) triggerEl.value = 'none';
-              if (presetEl) presetEl.value = 'fade';
-              if (durationEl) durationEl.value = '500';
-              if (delayEl) delayEl.value = '0';
-              if (easingEl) easingEl.value = 'ease-out';
-              if (repeatEl) repeatEl.value = '1';
             }
             if (playBtn) playBtn.style.display = (animationHasActive || !!message.customAnimation) && !animationJsLocked ? 'inline-flex' : 'none';
             if (clearBtn) clearBtn.style.display = (animationHasActive || !!message.customAnimation) && !animationJsLocked ? 'inline-flex' : 'none';
