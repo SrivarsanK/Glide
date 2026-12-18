@@ -7,7 +7,7 @@
 import * as t from '@babel/types';
 import _generate from '@babel/generator';
 import type { ExternalSymbolResolver } from '@srivarsank/core';
-import { callSiteField, CLASS_HELPERS, cvaDefinition, propertyName, spreadOmitsProp, unwrapTS, type CvaDefinitionResult, type CvaResolutionContext } from './prop-flow.js';
+import { callSiteField, CLASS_HELPERS, cvaDefinition, effectiveObjectProperties, propertyName, spreadOmitsProp, unwrapTS, type CvaDefinitionResult, type CvaResolutionContext } from './prop-flow.js';
 
 const generate = (_generate as any).default || _generate;
 
@@ -36,6 +36,8 @@ export interface ClassPiece {
   lockedBy?: string;
   /** The cva variant option the piece belongs to, such as `size: "lg"`. */
   variant?: VariantOption;
+  /** The effective cva variant group name when inside an unshadowed group object. */
+  cvaGroup?: string;
   /** Whether a new class can be written into this piece. */
   canAdd: boolean;
   /** Drop the classes `keep` rejects, or replace via `map`. `add` takes the first dropped class's place, or joins the piece. */
@@ -114,6 +116,7 @@ interface Origin {
   cvaBase?: boolean;
   lockedBy?: string;
   variant?: VariantOption;
+  cvaGroup?: string;
   onMutate?: () => void;
 }
 
@@ -125,6 +128,7 @@ function originFields(origin: Origin) {
     ...(origin.cvaBase ? { cvaBase: true } : {}),
     ...(origin.lockedBy !== undefined ? { lockedBy: origin.lockedBy } : {}),
     ...(origin.variant !== undefined ? { variant: origin.variant } : {}),
+    ...(origin.cvaGroup !== undefined ? { cvaGroup: origin.cvaGroup } : {}),
   };
 }
 
@@ -206,42 +210,59 @@ export function readClassExpression(
     resolveExternalSymbol?: ExternalSymbolResolver;
     loadExternalAst?: (file: string, source: string) => { ast: t.File; onMutate?: () => void };
   },
+  filePath?: string,
 ): ClassExpression {
   const result: ClassExpression = { pieces: [] };
   const seen = new Set<t.Node>();
 
   const visitCva = (
-    { call, usedElsewhere, scope: cvaScope, onMutate }: Extract<CvaDefinitionResult, { kind: 'resolved' }>,
+    { call, usedElsewhere, externalFile, scope: cvaScope, onMutate }: Extract<CvaDefinitionResult, { kind: 'resolved' }>,
     name: string,
     condition: string | undefined,
+    currentFile: string | undefined,
   ) => {
     if (seen.has(call)) return;
     seen.add(call);
     const activeScope = cvaScope ?? scope;
-    const at = (when?: string, variant?: VariantOption, cvaBase?: boolean): Origin => ({
+    const cvaFile = externalFile ?? currentFile;
+    const at = (when?: string, variant?: VariantOption, cvaBase?: boolean, cvaGroup?: string): Origin => ({
       condition: when,
       fromCva: true,
       cvaDefinition: name,
       ...(cvaBase ? { cvaBase: true } : {}),
       ...(usedElsewhere ? { lockedBy: name } : {}),
       ...(variant ? { variant } : {}),
+      ...(cvaGroup !== undefined ? { cvaGroup } : {}),
       ...(onMutate ? { onMutate } : {}),
     });
     const [base, config] = call.arguments;
-    if (base) visit(base, at(condition, undefined, true), undefined, activeScope);
+    if (base) visit(base, at(condition, undefined, true), undefined, activeScope, cvaFile);
     if (!t.isObjectExpression(config)) return;
+    const effectiveConfig = effectiveObjectProperties(config);
     for (const prop of config.properties) {
       if (!t.isObjectProperty(prop)) continue;
       const key = propertyName(prop);
       if (key === 'variants' && t.isObjectExpression(prop.value)) {
+        const effectiveGroups = effectiveConfig.get('variants') === prop ? effectiveObjectProperties(prop.value) : null;
         for (const group of prop.value.properties) {
           if (!t.isObjectProperty(group) || !t.isObjectExpression(group.value)) continue;
-          const groupName = propertyName(group) ?? source(group.key);
+          const staticGroupName = propertyName(group);
+          const groupName = staticGroupName ?? source(group.key);
+          const effectiveOptions = effectiveGroups && staticGroupName !== null && effectiveGroups.get(staticGroupName) === group
+            ? effectiveObjectProperties(group.value)
+            : null;
           const label = condition ?? `by the \`${groupName}\` variant`;
           for (const option of group.value.properties) {
             const optionName = t.isObjectProperty(option) ? propertyName(option) : null;
             if (t.isObjectProperty(option)) {
-              visit(option.value, at(label, optionName === null ? undefined : { group: groupName, option: optionName }), undefined, activeScope);
+              const isEffective = !!(effectiveOptions && optionName !== null && effectiveOptions.get(optionName) === option);
+              visit(
+                option.value,
+                at(label, isEffective ? { group: groupName, option: optionName! } : undefined, undefined, effectiveOptions ? groupName : undefined),
+                undefined,
+                activeScope,
+                cvaFile,
+              );
             }
           }
         }
@@ -250,7 +271,7 @@ export function readClassExpression(
           if (!t.isObjectExpression(entry)) continue;
           for (const field of entry.properties) {
             if (t.isObjectProperty(field) && ['class', 'className'].includes(propertyName(field) ?? '')) {
-              visit(field.value, at(condition ?? 'by a compound variant'), undefined, activeScope);
+              visit(field.value, at(condition ?? 'by a compound variant'), undefined, activeScope, cvaFile);
             }
           }
         }
@@ -258,7 +279,7 @@ export function readClassExpression(
     }
   };
 
-  const visit = (node: t.Node | null | undefined, origin: Origin, list?: any[], activeScope: BindingScope | undefined = scope): void => {
+  const visit = (node: t.Node | null | undefined, origin: Origin, list?: any[], activeScope: BindingScope | undefined = scope, currentFile?: string): void => {
     while (t.isTSAsExpression(node) || t.isTSNonNullExpression(node) || t.isParenthesizedExpression(node)) node = node.expression;
     if (!node) return;
     const when = (test: t.Node): Origin => ({ ...origin, condition: origin.condition ?? `when \`${source(test)}\`` });
@@ -266,7 +287,7 @@ export function readClassExpression(
       result.pieces.push(literalPiece(node, origin, list));
     } else if (t.isTemplateLiteral(node)) {
       node.quasis.forEach((_, index) => result.pieces.push(quasiPiece(node as t.TemplateLiteral, index, origin)));
-      node.expressions.forEach(inner => visit(inner, origin, undefined, activeScope));
+      node.expressions.forEach(inner => visit(inner, origin, undefined, activeScope, currentFile));
     } else if (t.isCallExpression(node) && t.isIdentifier(node.callee) && CLASS_HELPERS.has(node.callee.name)) {
       const args = node.arguments;
       if (!origin.condition && !origin.fromCva && !result.prepend) {
@@ -275,15 +296,15 @@ export function readClassExpression(
           origin.onMutate?.();
         };
       }
-      args.forEach(arg => visit(arg, origin, args, activeScope));
+      args.forEach(arg => visit(arg, origin, args, activeScope, currentFile));
     } else if (t.isArrayExpression(node)) {
-      node.elements.forEach(element => visit(element, origin, node.elements as any[], activeScope));
+      node.elements.forEach(element => visit(element, origin, node.elements as any[], activeScope, currentFile));
     } else if (t.isLogicalExpression(node)) {
-      if (node.operator !== '&&') visit(node.left, when(node.left), undefined, activeScope);
-      visit(node.right, when(node.left), undefined, activeScope);
+      if (node.operator !== '&&') visit(node.left, when(node.left), undefined, activeScope, currentFile);
+      visit(node.right, when(node.left), undefined, activeScope, currentFile);
     } else if (t.isConditionalExpression(node)) {
-      visit(node.consequent, when(node.test), undefined, activeScope);
-      visit(node.alternate, when(node.test), undefined, activeScope);
+      visit(node.consequent, when(node.test), undefined, activeScope, currentFile);
+      visit(node.alternate, when(node.test), undefined, activeScope, currentFile);
     } else if (t.isObjectExpression(node)) {
       // clsx objects: { "bg-red-500": hasError, hidden: isHidden, flex }
       for (const prop of node.properties) {
@@ -296,7 +317,7 @@ export function readClassExpression(
       }
     } else if (t.isCallExpression(node) && t.isIdentifier(node.callee)) {
       const calleeName = node.callee.name;
-      const definition = cvaDefinition(calleeName, activeScope, external as CvaResolutionContext | undefined);
+      const definition = cvaDefinition(calleeName, activeScope, external as CvaResolutionContext | undefined, currentFile);
       if (definition?.kind === 'blocked') {
         const listBlocked = result.blockedExternalCva ?? (result.blockedExternalCva = []);
         if (!listBlocked.some(entry => entry.definition === calleeName)) {
@@ -305,7 +326,7 @@ export function readClassExpression(
         return;
       }
       if (definition?.kind === 'resolved') {
-        visitCva(definition, calleeName, origin.condition);
+        visitCva(definition, calleeName, origin.condition, currentFile);
         const callArg = node.arguments[0];
         const unwrappedArg = unwrapTS(callArg);
         const hasExplicitKey = (key: string) => t.isObjectExpression(unwrappedArg)
@@ -314,7 +335,7 @@ export function readClassExpression(
           const field = callSiteField(callArg, key, arg =>
             spreadOmitsProp(arg, key, activeScope) ? 'omits' : 'unknown');
           if (field.kind === 'expr') {
-            visit(field.expr, origin, undefined, activeScope);
+            visit(field.expr, origin, undefined, activeScope, currentFile);
           } else if (field.kind !== 'absent' && (key === 'className' || hasExplicitKey(key))) {
             result.blockedBySpread = true;
           }
@@ -323,6 +344,6 @@ export function readClassExpression(
     }
   };
 
-  visit(expression, { fromCva: false });
+  visit(expression, { fromCva: false }, undefined, scope, filePath);
   return result;
 }

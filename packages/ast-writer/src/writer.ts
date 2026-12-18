@@ -113,220 +113,352 @@ function jsxNodes(ast: t.File): t.JSXElement[] {
   return nodes;
 }
 
+interface JSXFileBatch {
+  filePath?: string;
+  source: string;
+  operations: JSXMutation[];
+  jsx?: boolean;
+  resolveExternalSymbol?: ExternalSymbolResolver;
+}
+
+interface PrimaryFileState {
+  isPrimary: true;
+  batch: JSXFileBatch;
+  ast: t.File;
+  untouchedAst: t.File;
+  nodes: t.JSXElement[];
+  originalNodes: t.JSXElement[];
+  scopes: Map<t.JSXElement, BindingScope>;
+  located: Array<{ node: t.JSXElement; original: t.JSXElement }>;
+  named: Map<t.JSXElement, string>;
+  classTouchedNodes: Set<t.JSXElement>;
+  dirty: boolean;
+  resolve: (id: string) => t.JSXElement;
+  externalCtx?: {
+    resolveExternalSymbol?: ExternalSymbolResolver;
+    loadExternalAst: (file: string, source: string) => { ast: t.File; onMutate?: () => void };
+    filePath?: string;
+  };
+}
+
+interface ExternalFileState {
+  isPrimary: false;
+  file: string;
+  source: string;
+  ast: t.File;
+  untouchedAst: t.File;
+  dirty: boolean;
+}
+
+type TransactionFileState = PrimaryFileState | ExternalFileState;
+
+function applyJSXOperation(
+  state: PrimaryFileState,
+  op: JSXMutation,
+  node: t.JSXElement,
+  theme: TailwindTheme,
+  staticClassOnly: boolean,
+): boolean {
+  const scope = staticClassOnly ? undefined : state.scopes.get(node);
+  const change = {
+    ...clearNullTransitionName(op.change),
+    breakpoint: op.breakpoint ?? op.change.breakpoint,
+    pseudoState: op.pseudoState ?? op.change.pseudoState,
+    authoringRepresentation: op.authoringRepresentation ?? op.change.authoringRepresentation,
+  };
+  const classTargetOrVariant = change.classTarget ?? change.variant;
+  if (change.authoringRepresentation === 'inline' && change.classTarget && change.classTarget.kind !== 'element') {
+    throw new Error('UNSUPPORTED_OPERATION: Inline styles cannot target a cva scope.');
+  }
+  const variants = mutationVariants(change, [...theme.breakpoints.keys()]);
+  if (variants.length && !['class', 'multi-class', 'style', 'layout'].includes(change.type)) {
+    throw new Error('UNSUPPORTED_OPERATION: This style scope needs an authored stylesheet.');
+  }
+  if (variants.length && change.type === 'style' && change.authoringRepresentation !== 'tailwind') {
+    throw new Error('UNSUPPORTED_OPERATION: Scoped styles require Tailwind authoring.');
+  }
+  let wroteStaticClass = false;
+  switch (change.type) {
+    case 'prop':
+      mutateProp(state.ast, node, change.property, change.value, change.scope);
+      if (change.property === 'className') wroteStaticClass = true;
+      break;
+    case 'attribute':
+      setAttribute(state.ast, node, change.property, change.value);
+      if (change.property === 'className') wroteStaticClass = true;
+      break;
+    case 'class':
+      if (!change.property) throw new Error('INVALID_OPERATION: Class edits need a property.');
+      if (change.authoringRepresentation === 'inline') mutateStyle(node, { [change.property]: change.value }, scope);
+      else wroteStaticClass = mutateClass(node, change.property, change.value, change.breakpoint, change.pseudoState, theme, scope, classTargetOrVariant, change.tokens?.[change.property] || change.token, state.externalCtx) !== null;
+      if (releaseTransition(node, change, theme)) wroteStaticClass = true;
+      break;
+    case 'style':
+      if (change.authoringRepresentation === 'tailwind') {
+        for (const [property, value] of Object.entries(change.value || {})) {
+          if (mutateClass(node, property, value, change.breakpoint, change.pseudoState, theme, scope, classTargetOrVariant, change.tokens?.[property] || change.token, state.externalCtx) !== null) {
+            wroteStaticClass = true;
+          }
+        }
+      } else mutateStyle(node, change.value, scope);
+      if (releaseTransition(node, change, theme)) wroteStaticClass = true;
+      break;
+    case 'layout': {
+      const styles = layoutStyles(change.value, change.layoutPosition);
+      if (variants.length || change.authoringRepresentation === 'tailwind') {
+        if (change.authoringRepresentation !== 'tailwind') throw new Error('UNSUPPORTED_SCOPE: Scoped layout needs Tailwind authoring.');
+        for (const [property, value] of Object.entries(styles)) {
+          if (mutateClass(node, property, value, change.breakpoint, change.pseudoState, theme, scope, classTargetOrVariant, change.tokens?.[property] || change.token, state.externalCtx) !== null) {
+            wroteStaticClass = true;
+          }
+        }
+      } else mutateStyle(node, styles, scope);
+      break;
+    }
+    case 'position':
+      if (!change.value || change.value.position !== 'relative' || Object.keys(change.value).some(key => !['position', 'left', 'top'].includes(key))) {
+        throw new Error('UNSUPPORTED_OPERATION: Only relative flow-preserving offsets are supported.');
+      }
+      mutateStyle(node, change.value, scope);
+      break;
+    case 'multi-class':
+      if (!change.value || typeof change.value !== 'object' || Array.isArray(change.value)) throw new Error('INVALID_OPERATION: Expected class properties.');
+      if (change.authoringRepresentation === 'inline') mutateStyle(node, change.value, scope);
+      else {
+        for (const [property, value] of Object.entries(change.value)) {
+          if (mutateClass(node, property, value, change.breakpoint, change.pseudoState, theme, scope, classTargetOrVariant, change.tokens?.[property] || change.token, state.externalCtx) !== null) {
+            wroteStaticClass = true;
+          }
+        }
+      }
+      if (releaseTransition(node, change, theme)) wroteStaticClass = true;
+      break;
+    case 'text':
+      if (typeof change.value !== 'string') throw new Error('INVALID_OPERATION: Text must be a string.');
+      mutateText(node, change.value);
+      break;
+    default:
+      if (!structuralKinds.has(change.type)) throw new Error('UNSUPPORTED_OPERATION: This operation kind is not supported.');
+      mutateStructure(state.ast, node, change, state.resolve, (insertedNode, styles) => {
+        // Auto follows the project: Tailwind when it has a Tailwind theme, inline styles otherwise.
+        const tailwind = change.authoringRepresentation === 'tailwind'
+          || (!change.authoringRepresentation && theme.version !== null);
+        if (!tailwind) return mutateStyle(insertedNode, styles);
+        const classes = Object.entries(styles).map(([property, value]) => getNewClass(property, value, theme));
+        mutateClass(insertedNode, 'className', classes.join(' '), undefined, undefined, theme);
+      }, state.batch.source);
+  }
+  return wroteStaticClass;
+}
+
+/** Resolve all anchors before mutating, share ASTs across primary and external files, and print each file once. */
+export function transformJSXTransaction(
+  files: JSXFileBatch[],
+  options: { theme?: TailwindTheme } = {},
+) {
+  return runJSXTransaction(files, options);
+}
+
 /** Resolve all locations from the original source. Public columns start at one. */
 export function transformJSXBatch(source: string, operations: JSXMutation[], options: { theme?: TailwindTheme; jsx?: boolean; filePath?: string; resolveExternalSymbol?: ExternalSymbolResolver } = {}) {
   return runJSXBatch(source, operations, options);
 }
 
 function runJSXBatch(source: string, operations: JSXMutation[], options: { theme?: TailwindTheme; staticClassOnly?: boolean; jsx?: boolean; filePath?: string; resolveExternalSymbol?: ExternalSymbolResolver } = {}) {
-  const theme = options.theme ?? DEFAULT_THEME;
-  const parseOpts = { jsx: options.jsx, filePath: options.filePath };
-  const ast = recastParse(source, { parser: createTsParser(parseOpts) }) as t.File;
-  const nodes = jsxNodes(ast);
-  // Scopes let class edits resolve `...props` and cva definitions.
-  const scopes = new Map<t.JSXElement, BindingScope>();
-  traverse(ast, { JSXElement(p: NodePath<t.JSXElement>) { scopes.set(p.node, p.scope); } });
-  const externalFiles = new Map<string, { file: string; source: string; ast: t.File; untouchedAst: t.File; dirty: boolean }>();
-  const externalCtx = options.resolveExternalSymbol
-    ? {
-        resolveExternalSymbol: options.resolveExternalSymbol,
-        loadExternalAst: (file: string, extSource: string) => {
-          let entry = externalFiles.get(file);
-          if (!entry) {
-            entry = {
-              file,
-              source: extSource,
-              ast: recastParse(extSource, { parser: createTsParser({ filePath: file }) }) as t.File,
-              untouchedAst: parseTSX(extSource, { filePath: file }),
-              dirty: false,
-            };
-            externalFiles.set(file, entry);
-          }
-          return {
-            ast: entry.ast,
-            onMutate: () => {
-              entry!.dirty = true;
-            },
-          };
-        },
-      }
-    : undefined;
-  // Recast expands leading tabs and normalizes line endings before parsing.
-  // Resolve public coordinates and hashes against Babel's untouched input,
-  // then pair the structure-identical trees by traversal order.
-  const untouchedAst = parseTSX(source, parseOpts);
-  const originalNodes = jsxNodes(untouchedAst);
-  if (nodes.length !== originalNodes.length) {
-    throw new Error('INVALID_OUTPUT: Source JSX tree did not match recast AST.');
-  }
-  if (operations.some(op => structuralKinds.has(op.change?.type)) && operations.length !== 1) {
-    throw new Error('UNSUPPORTED_OPERATION: A structural action must have its own transaction.');
-  }
-  const resolve = (id: string): t.JSXElement => {
-    const parsed = parseSourceRef(id, { allowHash: true, allowLocal: true, minCoord: 0 });
-    if (!parsed) throw new Error('INVALID_TARGET: An exact source reference is required.');
-    const line = parsed.line, column = parsed.column + (parsed.local ? 1 : 0);
-    const index = originalNodes.findIndex(node => node.loc?.start.line === line && node.loc.start.column + 1 === column);
-    if (index < 0) throw new Error('INVALID_TARGET: The referenced node does not exist.');
-    if (parsed.hash && computeNodeHash(source.slice(originalNodes[index].start!, originalNodes[index].end!)) !== parsed.hash) throw new Error('STALE_NODE: The referenced node changed.');
-    return nodes[index];
+  const tx = runJSXTransaction([{
+    filePath: options.filePath,
+    source,
+    operations,
+    jsx: options.jsx,
+    resolveExternalSymbol: options.resolveExternalSymbol,
+  }], { theme: options.theme, staticClassOnly: options.staticClassOnly });
+  const primary = tx.files[0];
+  return {
+    code: primary.code,
+    removed: primary.removed,
+    created: primary.created,
+    remaps: primary.remaps,
+    ...(tx.externalEdits.length ? { externalEdits: tx.externalEdits } : {}),
   };
-  const located = operations.map(op => {
-    const original = originalNodes.find(n => n.loc?.start.line === op.line && n.loc.start.column === op.column - 1);
-    if (!original) throw new Error(`NODE_NOT_FOUND: No JSX element exists at ${op.line}:${op.column}.`);
-    if (op.hash && op.hash !== 'nohash' && computeNodeHash(source.slice(original.start!, original.end!)) !== op.hash) {
-      throw new Error('STALE_NODE: Reference is stale. Read the file again.');
+}
+
+function runJSXTransaction(
+  files: JSXFileBatch[],
+  options: { theme?: TailwindTheme; staticClassOnly?: boolean } = {},
+) {
+  const theme = options.theme ?? DEFAULT_THEME;
+  const staticClassOnly = !!options.staticClassOnly;
+  const astByFile = new Map<string, TransactionFileState>();
+  const primaryStates: PrimaryFileState[] = [];
+  const sideEffects: Array<{ sourceFile?: string; targetFile: string }> = [];
+  const sideEffectKeys = new Set<string>();
+
+  const recordSideEffect = (sourceFile: string | undefined, targetFile: string) => {
+    const key = `${sourceFile ?? ''}\0${targetFile}`;
+    if (sideEffectKeys.has(key)) return;
+    sideEffectKeys.add(key);
+    sideEffects.push({ ...(sourceFile ? { sourceFile } : {}), targetFile });
+  };
+
+  // Phase 1: Parse every primary file and resolve all anchors against untouched sources before any mutation.
+  for (const batch of files) {
+    if (batch.operations.some(op => structuralKinds.has(op.change?.type)) && batch.operations.length !== 1) {
+      throw new Error('UNSUPPORTED_OPERATION: A structural action must have its own transaction.');
     }
-    return { node: nodes[originalNodes.indexOf(original)], original };
-  });
-  // The last name each element is given; the batch is checked on what it leaves.
-  const named = new Map<t.JSXElement, string>();
-  operations.forEach((op, index) => {
-    const name = transitionNameOf(op.change);
-    if (name === null) return;
-    checkTransitionName(name);
-    named.delete(located[index].node);
-    named.set(located[index].node, name);
-  });
-  const classTouchedNodes = new Set<t.JSXElement>();
-  operations.forEach((op, index) => {
-    const scope = options.staticClassOnly ? undefined : scopes.get(located[index].node);
-    const change = { ...clearNullTransitionName(op.change), breakpoint: op.breakpoint ?? op.change.breakpoint,
-      pseudoState: op.pseudoState ?? op.change.pseudoState,
-      authoringRepresentation: op.authoringRepresentation ?? op.change.authoringRepresentation };
-    const classTargetOrVariant = change.classTarget ?? change.variant;
-    if (change.authoringRepresentation === 'inline' && change.classTarget && change.classTarget.kind !== 'element') {
-      throw new Error('UNSUPPORTED_OPERATION: Inline styles cannot target a cva scope.');
+    const parseOpts = { jsx: batch.jsx, filePath: batch.filePath };
+    const ast = recastParse(batch.source, { parser: createTsParser(parseOpts) }) as t.File;
+    const nodes = jsxNodes(ast);
+    const scopes = new Map<t.JSXElement, BindingScope>();
+    traverse(ast, { JSXElement(p: NodePath<t.JSXElement>) { scopes.set(p.node, p.scope); } });
+    // Recast expands leading tabs and normalizes line endings before parsing.
+    // Resolve public coordinates and hashes against Babel's untouched input,
+    // then pair the structure-identical trees by traversal order.
+    const untouchedAst = parseTSX(batch.source, parseOpts);
+    const originalNodes = jsxNodes(untouchedAst);
+    if (nodes.length !== originalNodes.length) {
+      throw new Error('INVALID_OUTPUT: Source JSX tree did not match recast AST.');
     }
-    const variants = mutationVariants(change, [...theme.breakpoints.keys()]);
-    if (variants.length && !['class', 'multi-class', 'style', 'layout'].includes(change.type)) {
-      throw new Error('UNSUPPORTED_OPERATION: This style scope needs an authored stylesheet.');
-    }
-    if (variants.length && change.type === 'style' && change.authoringRepresentation !== 'tailwind') {
-      throw new Error('UNSUPPORTED_OPERATION: Scoped styles require Tailwind authoring.');
-    }
-    let wroteStaticClass = false;
-    switch (change.type) {
-      case 'prop':
-        mutateProp(ast, located[index].node, change.property, change.value, change.scope);
-        if (change.property === 'className') wroteStaticClass = true;
-        break;
-      case 'attribute':
-        setAttribute(ast, located[index].node, change.property, change.value);
-        if (change.property === 'className') wroteStaticClass = true;
-        break;
-      case 'class':
-        if (!change.property) throw new Error('INVALID_OPERATION: Class edits need a property.');
-        if (change.authoringRepresentation === 'inline') mutateStyle(located[index].node, { [change.property]: change.value }, scope);
-        else wroteStaticClass = mutateClass(located[index].node, change.property, change.value, change.breakpoint, change.pseudoState, theme, scope, classTargetOrVariant, change.tokens?.[change.property] || change.token, externalCtx) !== null;
-        if (releaseTransition(located[index].node, change, theme)) wroteStaticClass = true;
-        break;
-      case 'style':
-        if (change.authoringRepresentation === 'tailwind') {
-          for (const [property, value] of Object.entries(change.value || {})) {
-            if (mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, classTargetOrVariant, change.tokens?.[property] || change.token, externalCtx) !== null) {
-              wroteStaticClass = true;
-            }
-          }
-        } else mutateStyle(located[index].node, change.value, scope);
-        if (releaseTransition(located[index].node, change, theme)) wroteStaticClass = true;
-        break;
-      case 'layout': {
-        const styles = layoutStyles(change.value, change.layoutPosition);
-        if (variants.length || change.authoringRepresentation === 'tailwind') {
-          if (change.authoringRepresentation !== 'tailwind') throw new Error('UNSUPPORTED_SCOPE: Scoped layout needs Tailwind authoring.');
-          for (const [property, value] of Object.entries(styles)) {
-            if (mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, classTargetOrVariant, change.tokens?.[property] || change.token, externalCtx) !== null) {
-              wroteStaticClass = true;
-            }
-          }
-        } else mutateStyle(located[index].node, styles, scope);
-        break;
+    const resolve = (id: string): t.JSXElement => {
+      const parsed = parseSourceRef(id, { allowHash: true, allowLocal: true, minCoord: 0 });
+      if (!parsed) throw new Error('INVALID_TARGET: An exact source reference is required.');
+      const line = parsed.line, column = parsed.column + (parsed.local ? 1 : 0);
+      const index = originalNodes.findIndex(node => node.loc?.start.line === line && node.loc.start.column + 1 === column);
+      if (index < 0) throw new Error('INVALID_TARGET: The referenced node does not exist.');
+      if (parsed.hash && computeNodeHash(batch.source.slice(originalNodes[index].start!, originalNodes[index].end!)) !== parsed.hash) throw new Error('STALE_NODE: The referenced node changed.');
+      return nodes[index];
+    };
+    const located = batch.operations.map(op => {
+      const original = originalNodes.find(n => n.loc?.start.line === op.line && n.loc.start.column === op.column - 1);
+      if (!original) throw new Error(`NODE_NOT_FOUND: No JSX element exists at ${op.line}:${op.column}.`);
+      if (op.hash && op.hash !== 'nohash' && computeNodeHash(batch.source.slice(original.start!, original.end!)) !== op.hash) {
+        throw new Error('STALE_NODE: Reference is stale. Read the file again.');
       }
-      case 'position':
-        if (!change.value || change.value.position !== 'relative' || Object.keys(change.value).some(key => !['position', 'left', 'top'].includes(key))) {
-          throw new Error('UNSUPPORTED_OPERATION: Only relative flow-preserving offsets are supported.');
-        }
-        mutateStyle(located[index].node, change.value, scope);
-        break;
-      case 'multi-class':
-        if (!change.value || typeof change.value !== 'object' || Array.isArray(change.value)) throw new Error('INVALID_OPERATION: Expected class properties.');
-        if (change.authoringRepresentation === 'inline') mutateStyle(located[index].node, change.value, scope);
-        else {
-          for (const [property, value] of Object.entries(change.value)) {
-            if (mutateClass(located[index].node, property, value, change.breakpoint, change.pseudoState, theme, scope, classTargetOrVariant, change.tokens?.[property] || change.token, externalCtx) !== null) {
-              wroteStaticClass = true;
-            }
+      return { node: nodes[originalNodes.indexOf(original)], original };
+    });
+    const named = new Map<t.JSXElement, string>();
+    batch.operations.forEach((op, index) => {
+      const name = transitionNameOf(op.change);
+      if (name === null) return;
+      checkTransitionName(name);
+      named.delete(located[index].node);
+      named.set(located[index].node, name);
+    });
+    const state: PrimaryFileState = {
+      isPrimary: true,
+      batch,
+      ast,
+      untouchedAst,
+      nodes,
+      originalNodes,
+      scopes,
+      located,
+      named,
+      classTouchedNodes: new Set(),
+      dirty: false,
+      resolve,
+      externalCtx: batch.resolveExternalSymbol
+        ? {
+            filePath: batch.filePath,
+            resolveExternalSymbol: batch.resolveExternalSymbol,
+            loadExternalAst: (file, extSource) => {
+              let entry = astByFile.get(file);
+              if (!entry) {
+                entry = {
+                  isPrimary: false,
+                  file,
+                  source: extSource,
+                  ast: recastParse(extSource, { parser: createTsParser({ filePath: file }) }) as t.File,
+                  untouchedAst: parseTSX(extSource, { filePath: file }),
+                  dirty: false,
+                };
+                astByFile.set(file, entry);
+              }
+              return {
+                ast: entry.ast,
+                onMutate: () => {
+                  entry!.dirty = true;
+                  recordSideEffect(batch.filePath, file);
+                },
+              };
+            },
           }
-        }
-        if (releaseTransition(located[index].node, change, theme)) wroteStaticClass = true;
-        break;
-      case 'text':
-        if (typeof change.value !== 'string') throw new Error('INVALID_OPERATION: Text must be a string.');
-        mutateText(located[index].node, change.value);
-        break;
-      default:
-        if (!structuralKinds.has(change.type)) throw new Error('UNSUPPORTED_OPERATION: This operation kind is not supported.');
-        mutateStructure(ast, located[index].node, change, resolve, (node, styles) => {
-          // Auto follows the project: Tailwind when it has a Tailwind theme, inline styles otherwise.
-          const tailwind = change.authoringRepresentation === 'tailwind'
-            || (!change.authoringRepresentation && theme.version !== null);
-          if (!tailwind) return mutateStyle(node, styles);
-          const classes = Object.entries(styles).map(([property, value]) => getNewClass(property, value, theme));
-          mutateClass(node, 'className', classes.join(' '), undefined, undefined, theme);
-        }, source);
+        : undefined,
+    };
+    if (batch.filePath) {
+      if (astByFile.has(batch.filePath)) {
+        throw new Error(`INVALID_OPERATION: Duplicate file entry for ${batch.filePath}.`);
+      }
+      astByFile.set(batch.filePath, state);
     }
-    if (wroteStaticClass) classTouchedNodes.add(located[index].node);
+    primaryStates.push(state);
+  }
+
+  // Phase 2: Execute all operations across the shared AST pool.
+  for (const state of primaryStates) {
+    state.batch.operations.forEach((op, index) => {
+      const node = state.located[index].node;
+      if (applyJSXOperation(state, op, node, theme, staticClassOnly)) {
+        state.classTouchedNodes.add(node);
+      }
+    });
+  }
+
+  // Phase 3: Print every primary and touched external file once and map original coordinates to final bytes.
+  const fileResults = primaryStates.map(state => {
+    const expectedStaticClasses = new Map<t.JSXElement, string>();
+    for (const node of state.classTouchedNodes) {
+      const finalClass = staticClassValue(attributeNamed(node, 'className'));
+      if (finalClass !== undefined) expectedStaticClasses.set(node, finalClass);
+    }
+    const parseOpts = { jsx: state.batch.jsx, filePath: state.batch.filePath };
+    const printed = printEditedResult(state.batch.source, state.ast, { untouchedAst: state.untouchedAst, ...parseOpts });
+    const code = printed.code;
+    assertTransitionResult(code, state.named.values(),
+      [...state.named].filter(([, name]) => name === '').map(([node]) => recastPrint(node.openingElement).code));
+    const survivingNodes = jsxNodes(state.ast);
+    const checked = printed.ast ?? parseTSX(code, parseOpts);
+    const checkedNodes: t.JSXElement[] = [];
+    const locations: { line: number; column: number; hash: string }[] = [];
+    traverse(checked, { JSXElement(p: NodePath<t.JSXElement>) {
+      checkedNodes.push(p.node);
+      locations.push({ line: p.node.loc!.start.line, column: p.node.loc!.start.column + 1,
+        hash: computeNodeHash(code.slice(p.node.start!, p.node.end!)) });
+    } });
+    if (locations.length !== survivingNodes.length) throw new Error('INVALID_OUTPUT: The printed JSX structure changed unexpectedly.');
+    for (const [node, expected] of expectedStaticClasses) {
+      const idx = survivingNodes.indexOf(node);
+      if (idx >= 0 && staticClassValue(attributeNamed(checkedNodes[idx], 'className')) !== expected) {
+        throw new Error('INVALID_OUTPUT: The printed className did not match the requested value.');
+      }
+    }
+    return {
+      filePath: state.batch.filePath,
+      code,
+      removed: state.originalNodes.flatMap((node, index) => survivingNodes.includes(state.nodes[index]) ? [] : [{
+        line: node.loc!.start.line, column: node.loc!.start.column + 1,
+      }]),
+      created: survivingNodes.flatMap((node, index) => state.nodes.includes(node) ? [] : [{ line: locations[index].line, column: locations[index].column }]),
+      remaps: state.originalNodes.flatMap((node, index) => {
+        const next = survivingNodes.indexOf(state.nodes[index]);
+        if (next < 0) return [];
+        return [{
+          oldLine: node.loc!.start.line, oldColumn: node.loc!.start.column + 1,
+          oldHash: computeNodeHash(state.batch.source.slice(node.start!, node.end!)),
+          newHash: locations[next].hash,
+          newCoordinates: { line: locations[next].line, column: locations[next].column },
+        }];
+      }),
+    };
   });
-  const expectedStaticClasses = new Map<t.JSXElement, string>();
-  for (const node of classTouchedNodes) {
-    const finalClass = staticClassValue(attributeNamed(node, 'className'));
-    if (finalClass !== undefined) expectedStaticClasses.set(node, finalClass);
-  }
-  const printed = printEditedResult(source, ast, { untouchedAst, ...parseOpts });
-  const code = printed.code;
-  assertTransitionResult(code, named.values(),
-    [...named].filter(([, name]) => name === '').map(([node]) => recastPrint(node.openingElement).code));
-  const survivingNodes = jsxNodes(ast);
-  const checked = printed.ast ?? parseTSX(code, parseOpts);
-  const checkedNodes: t.JSXElement[] = [];
-  const locations: { line: number; column: number; hash: string }[] = [];
-  traverse(checked, { JSXElement(p: NodePath<t.JSXElement>) {
-    checkedNodes.push(p.node);
-    locations.push({ line: p.node.loc!.start.line, column: p.node.loc!.start.column + 1,
-      hash: computeNodeHash(code.slice(p.node.start!, p.node.end!)) });
-  } });
-  if (locations.length !== survivingNodes.length) throw new Error('INVALID_OUTPUT: The printed JSX structure changed unexpectedly.');
-  for (const [node, expected] of expectedStaticClasses) {
-    const idx = survivingNodes.indexOf(node);
-    if (idx >= 0 && staticClassValue(attributeNamed(checkedNodes[idx], 'className')) !== expected) {
-      throw new Error('INVALID_OUTPUT: The printed className did not match the requested value.');
-    }
-  }
+
   const externalEdits: Array<{ file: string; code: string }> = [];
-  for (const entry of externalFiles.values()) {
-    if (!entry.dirty) continue;
+  for (const entry of astByFile.values()) {
+    if (entry.isPrimary || !entry.dirty) continue;
     const extPrinted = printEditedResult(entry.source, entry.ast, { untouchedAst: entry.untouchedAst, filePath: entry.file });
     externalEdits.push({ file: entry.file, code: extPrinted.code });
   }
-  // Printing a changed node can move every following sibling and descendant.
-  // Structure-preserving edits retain traversal order, so map every source node.
-  return { code, removed: originalNodes.flatMap((node, index) => survivingNodes.includes(nodes[index]) ? [] : [{
-    line: node.loc!.start.line, column: node.loc!.start.column + 1,
-  }]),
-  // Elements the edit made, such as a duplicate, in document order, so the outermost comes first.
-  created: survivingNodes.flatMap((node, index) => nodes.includes(node) ? [] : [{ line: locations[index].line, column: locations[index].column }]),
-  remaps: originalNodes.flatMap((node, index) => {
-    const next = survivingNodes.indexOf(nodes[index]);
-    if (next < 0) return [];
-    return [{
-    oldLine: node.loc!.start.line, oldColumn: node.loc!.start.column + 1,
-    oldHash: computeNodeHash(source.slice(node.start!, node.end!)),
-    newHash: locations[next].hash,
-    newCoordinates: { line: locations[next].line, column: locations[next].column },
-  }]; }),
-  ...(externalEdits.length ? { externalEdits } : {}),
-  };
+
+  return { files: fileResults, externalEdits, sideEffects };
 }
 
 function mutateText(node: t.JSXElement, newText: string): void {
@@ -520,7 +652,7 @@ export function inspectJSXAnimation(
         className = expr.value;
       } else if (t.isExpression(expr)) {
         try {
-          const { pieces } = readClassExpression(expr, matched.scope);
+          const { pieces } = readClassExpression(expr, matched.scope, undefined, filePath);
           className = pieces
             .filter(piece => !piece.condition)
             .flatMap(piece => piece.tokens.filter(tok => !tok.partial).map(tok => tok.name))

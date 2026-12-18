@@ -8,7 +8,7 @@ import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import { parseTSX, type ClassTarget, type ExternalSymbolResolver } from '@srivarsank/core';
 import { readClassExpression, type VariantOption } from './class-expression.js';
-import { callSiteField, createComponentPropContext, cvaDefinition, elementForwardsClassName, propertyName, resolveCvaCallValue, resolvePropOrigin, type CallSiteField, type ComponentPropContext, type CvaResolutionContext, type PropScope } from './prop-flow.js';
+import { callSiteField, CLASS_HELPERS, createComponentPropContext, cvaDefinition, effectiveObjectProperties, elementForwardsClassName, resolveCvaCallValue, resolvePropOrigin, type CallSiteField, type ComponentPropContext, type CvaResolutionContext, type PropScope } from './prop-flow.js';
 
 type TraverseFn = typeof traverseModule.default;
 const traverse = ((traverseModule as unknown as { default?: TraverseFn }).default ?? traverseModule) as unknown as TraverseFn;
@@ -90,50 +90,64 @@ export function activeCvaScopes(
       }
     : undefined;
 
-  const editable = readClassExpression(attribute.value.expression, element.scope, external).pieces;
+  const classExpr = readClassExpression(attribute.value.expression, element.scope, external, options.filePath);
+  const editable = classExpr.pieces;
+  const spreadDisabled = classExpr.blockedBySpread
+    ? { disabledReason: 'className may come from a spread attribute' }
+    : {};
   const result: ActiveCvaScope[] = [];
-  const seenCalls = new Set<t.Node>();
+  const seenBases = new Set<t.Node>();
+  const seenVariants = new Set<string>();
   const seenBlocked = new Set<string>();
 
   const visit = (node: t.Node) => {
     if (t.isCallExpression(node) && t.isIdentifier(node.callee)) {
       const defName = node.callee.name;
-      const definition = cvaDefinition(defName, element.scope, external);
-      if (definition?.kind === 'blocked') {
-        if (!seenBlocked.has(defName)) {
-          seenBlocked.add(defName);
-          result.push({
-            target: { kind: 'cva-base', definition: defName },
-            definition: defName,
-            shared: true,
-            disabledReason: definition.reason,
-          });
-        }
-      } else if (definition?.kind === 'resolved' && !seenCalls.has(definition.call)) {
-        seenCalls.add(definition.call);
-        const extMeta = {
-          ...(definition.externalFile ? { externalFile: definition.externalFile } : {}),
-          ...(definition.chainFiles?.length ? { chainFiles: definition.chainFiles } : {}),
-        };
-        if (definition.usedElsewhere && editable.some(piece => piece.fromCva && piece.cvaBase && !piece.condition && piece.cvaDefinition === defName)) {
-          result.push({
-            target: { kind: 'cva-base', definition: defName },
-            definition: defName,
-            ...extMeta,
-            shared: true,
-          });
-        }
-        for (const option of optionsOf(node, definition.call, element.scope, ctx, props)) {
-          const isEditable = editable.some(piece => piece.variant?.group === option.group
-            && piece.variant.option === option.option
-            && piece.cvaDefinition === defName);
-          if (!isEditable) continue;
-          result.push({
-            target: { kind: 'cva-variant', definition: defName, group: option.group, option: option.option },
-            definition: defName,
-            ...extMeta,
-            shared: definition.usedElsewhere,
-          });
+      if (!CLASS_HELPERS.has(defName)) {
+        const definition = cvaDefinition(defName, element.scope, external, options.filePath);
+        if (definition?.kind === 'blocked') {
+          if (!seenBlocked.has(defName)) {
+            seenBlocked.add(defName);
+            result.push({
+              target: { kind: 'cva-base', definition: defName },
+              definition: defName,
+              shared: true,
+              disabledReason: definition.reason,
+            });
+          }
+        } else if (definition?.kind === 'resolved') {
+          const extMeta = {
+            ...(definition.externalFile ? { externalFile: definition.externalFile } : {}),
+            ...(definition.chainFiles?.length ? { chainFiles: definition.chainFiles } : {}),
+          };
+          if (!seenBases.has(definition.call)) {
+            seenBases.add(definition.call);
+            if (definition.usedElsewhere && editable.some(piece => piece.fromCva && piece.cvaBase && !piece.condition && piece.cvaDefinition === defName)) {
+              result.push({
+                target: { kind: 'cva-base', definition: defName },
+                definition: defName,
+                ...extMeta,
+                shared: true,
+                ...spreadDisabled,
+              });
+            }
+          }
+          for (const option of optionsOf(node, definition.call, element.scope, ctx, props)) {
+            const isEditable = editable.some(piece => piece.variant?.group === option.group
+              && piece.variant.option === option.option
+              && piece.cvaDefinition === defName);
+            if (!isEditable) continue;
+            const variantKey = JSON.stringify([defName, option.group, option.option]);
+            if (seenVariants.has(variantKey)) continue;
+            seenVariants.add(variantKey);
+            result.push({
+              target: { kind: 'cva-variant', definition: defName, group: option.group, option: option.option },
+              definition: defName,
+              ...extMeta,
+              shared: definition.usedElsewhere,
+              ...spreadDisabled,
+            });
+          }
         }
       }
     }
@@ -164,7 +178,7 @@ export function activeVariants(
 ): ActiveVariant[] {
   return activeCvaScopes(source, line, column, props, { filePath, componentName, resolveExternalSymbol })
     .filter((entry): entry is ActiveCvaScope & { target: Extract<ClassTarget, { kind: 'cva-variant' }> } =>
-      entry.target.kind === 'cva-variant' && !entry.disabledReason)
+      entry.target.kind === 'cva-variant')
     .map(entry => ({
       group: entry.target.group,
       option: entry.target.option,
@@ -175,7 +189,7 @@ export function activeVariants(
 
 function defaultVariantValue(defaults: t.Expression | t.PatternLike | undefined, name: string): unknown {
   if (!t.isObjectExpression(defaults)) return undefined;
-  const fallback = defaults.properties.find((prop): prop is t.ObjectProperty => t.isObjectProperty(prop) && propertyName(prop) === name)?.value;
+  const fallback = effectiveObjectProperties(defaults).get(name)?.value;
   if (t.isStringLiteral(fallback) || t.isNumericLiteral(fallback) || t.isBooleanLiteral(fallback)) return fallback.value;
   return undefined;
 }
@@ -189,9 +203,9 @@ function optionsOf(
 ): VariantOption[] {
   const config = definition.arguments[1];
   if (!t.isObjectExpression(config)) return [];
-  const field = (name: string) => config.properties.find((prop): prop is t.ObjectProperty =>
-    t.isObjectProperty(prop) && propertyName(prop) === name)?.value;
-  const variants = field('variants'), defaults = field('defaultVariants');
+  const effectiveConfig = effectiveObjectProperties(config);
+  const variants = effectiveConfig.get('variants')?.value;
+  const defaults = effectiveConfig.get('defaultVariants')?.value;
   if (!t.isObjectExpression(variants)) return [];
   const options: VariantOption[] = [];
   const callArg = callSite.arguments[0];
@@ -224,9 +238,8 @@ function optionsOf(
     }
   };
 
-  for (const group of variants.properties) {
-    const name = t.isObjectProperty(group) ? propertyName(group) : null;
-    if (!name || !t.isObjectExpression((group as t.ObjectProperty).value)) continue;
+  for (const [name, group] of effectiveObjectProperties(variants)) {
+    if (!t.isObjectExpression(group.value)) continue;
     const field = callSiteField(callArg, name, classifySpread(name));
     const value = evalField(field, name);
     if (value !== undefined && ['string', 'number', 'boolean'].includes(typeof value)) {

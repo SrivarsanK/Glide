@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { activeCvaScopes, activeVariants, forwardsClassName } from '../../packages/ast-writer/src/edit-scope.js';
-import { transformJSXBatch } from '../../packages/ast-writer/src/writer.js';
+import { transformJSXBatch, transformJSXTransaction } from '../../packages/ast-writer/src/writer.js';
 import type { ExternalSymbolResolver } from '../../packages/core/src/mutation-scope.js';
 
 /** 1-based line and column of the element starting at `marker`. */
@@ -492,4 +492,184 @@ export function Button({ className, variant, size, active, ...props }: any) {
     change: { type: 'class', property: 'padding', value: '16px', authoringRepresentation: 'inline', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
   }], { filePath: '/repo/src/Button.tsx', resolveExternalSymbol: resolver }))
     .toThrow('Inline styles cannot target a cva scope.');
+});
+
+test('CodeRabbit AST hardening: spread-disabled scopes, shadowed variants, repeated calls, cross-cva base overlap, non-const export, shadowed cva, and helper blocking', () => {
+  // Minor #3: activeCvaScopes disables cva scopes when blockedBySpread holds, while activeVariants keeps reporting rendered options.
+  const spreadCase = BUTTON.replace(
+    'export function Button({ className, variant, size, ...props }: any) {\n  return <button className={cn(buttonVariants({ variant, size, className }))} {...props} />\n}',
+    'export function Button({ variant, ...rest }: any) {\n  return <button className={cn(buttonVariants({ variant, className: "mt-2", ...rest }))} />\n}',
+  );
+  expect(activeCvaScopes(spreadCase, ...at(spreadCase, '<button'), { variant: 'ghost' }, { filePath: 'Button.tsx', componentName: 'Button' }))
+    .toEqual([
+      {
+        target: { kind: 'cva-variant', definition: 'buttonVariants', group: 'variant', option: 'ghost' },
+        definition: 'buttonVariants',
+        shared: false,
+        disabledReason: 'className may come from a spread attribute',
+      },
+      {
+        target: { kind: 'cva-variant', definition: 'buttonVariants', group: 'size', option: 'default' },
+        definition: 'buttonVariants',
+        shared: false,
+        disabledReason: 'className may come from a spread attribute',
+      },
+    ]);
+  expect(activeVariants(spreadCase, ...at(spreadCase, '<button'), { variant: 'ghost' }, 'Button.tsx', 'Button').map(v => `${v.group}:${v.option}`))
+    .toEqual(['variant:ghost', 'size:default']);
+
+  const barePropsCase = BUTTON.replace(
+    'export function Button({ className, variant, size, ...props }: any) {\n  return <button className={cn(buttonVariants({ variant, size, className }))} {...props} />\n}',
+    'export function Button(props: any) {\n  return <button className={cn(buttonVariants(props))} />\n}',
+  );
+  const bareScopes = activeCvaScopes(barePropsCase, ...at(barePropsCase, '<button'), { size: 'sm' }, { filePath: 'Button.tsx', componentName: 'Button' });
+  expect(bareScopes.every(s => s.disabledReason === 'className may come from a spread attribute')).toBe(true);
+  expect(activeVariants(barePropsCase, ...at(barePropsCase, '<button'), { size: 'sm' }, 'Button.tsx', 'Button').map(v => `${v.group}:${v.option}`))
+    .toEqual(['variant:default', 'size:sm']);
+
+  // Minor #4: spread or duplicate key shadows earlier variant option; unshadowed later option remains editable.
+  const shadowedVariantSrc = `import { cva } from "class-variance-authority"
+const overrides = { sm: "px-9" }
+const bv = cva("rounded", {
+  variants: {
+    size: {
+      sm: "px-2",
+      ...overrides,
+      lg: "px-6",
+    },
+  },
+})
+export function Button({ size }: any) {
+  return <button className={bv({ size })} />
+}
+`;
+  expect(activeCvaScopes(shadowedVariantSrc, ...at(shadowedVariantSrc, '<button'), { size: 'sm' })).toEqual([]);
+  expect(() => edit(shadowedVariantSrc, '<button', {
+    type: 'class', property: 'paddingInline', value: '16px', classTarget: { kind: 'cva-variant', definition: 'bv', group: 'size', option: 'sm' },
+  })).toThrow('The `size` variant has no "sm" class string.');
+  expect(edit(shadowedVariantSrc, '<button', {
+    type: 'class', property: 'paddingInline', value: '32px', classTarget: { kind: 'cva-variant', definition: 'bv', group: 'size', option: 'lg' },
+  })).toContain('lg: "px-8"');
+
+  const duplicateVariantSrc = `import { cva } from "class-variance-authority"
+const bv = cva("rounded", {
+  variants: { size: { sm: "px-2", sm: "px-4" } },
+  defaultVariants: { size: "sm" },
+})
+export function Button() { return <button className={bv({})} /> }
+`;
+  const dupEdited = edit(duplicateVariantSrc, '<button', {
+    type: 'class', property: 'paddingInline', value: '32px', classTarget: { kind: 'cva-variant', definition: 'bv', group: 'size', option: 'sm' },
+  });
+  expect(dupEdited).toContain('sm: "px-2", sm: "px-8"');
+
+  // Minor #6: repeated calls to the same cva definition still evaluate optionsOf on subsequent calls while emitting cva-base once.
+  const repeatedCallsSrc = `import { cva } from "class-variance-authority"
+import { cn } from "@/lib/utils"
+export const bv = cva("rounded", { variants: { size: { sm: "px-2", lg: "px-6" } } })
+export function Button() { return <button className={cn(bv({ size: "sm" }), bv({ size: "lg" }))} /> }
+`;
+  expect(activeCvaScopes(repeatedCallsSrc, ...at(repeatedCallsSrc, '<button'), {}).map(s => s.target)).toEqual([
+    { kind: 'cva-base', definition: 'bv' },
+    { kind: 'cva-variant', definition: 'bv', group: 'size', option: 'sm' },
+    { kind: 'cva-variant', definition: 'bv', group: 'size', option: 'lg' },
+  ]);
+
+  // Minor #7: base class on a DIFFERENT cva definition still blocks overlapping variant edit.
+  const crossBaseOverlap = `import { cva } from "class-variance-authority"
+import { cn } from "@/lib/utils"
+const firstVars = cva("rounded", { variants: { size: { sm: "px-2" } } })
+const secondVars = cva("px-8")
+export function Button() { return <button className={cn(firstVars({ size: "sm" }), secondVars())} /> }
+`;
+  expect(() => edit(crossBaseOverlap, '<button', {
+    type: 'class', property: 'paddingInline', value: '16px', classTarget: { kind: 'cva-variant', definition: 'firstVars', group: 'size', option: 'sm' },
+  })).toThrow('by `px-8` on this element');
+
+  // Minor #8: mutable `export let bv = cva(...); bv = ...` is ignored by findExportedCvaInAst.
+  const mutableExportSrc = `import { cva } from "class-variance-authority"
+export let bv = cva("p-2", { variants: { size: { sm: "h-8" } } })
+bv = cva("p-8", { variants: { size: { sm: "h-12" } } })
+`;
+  const consumerTsx = `import { bv } from "./vars"
+export function Card() { return <div className={bv({ size: "sm" })} /> }
+`;
+  const mutableResolver: ExternalSymbolResolver = (spec, imp) =>
+    spec === './vars' && imp === 'bv' ? { kind: 'resolved', file: '/repo/src/vars.ts', exportName: 'bv', source: mutableExportSrc } : null;
+  expect(activeCvaScopes(consumerTsx, ...at(consumerTsx, '<div'), {}, {
+    filePath: '/repo/src/Card.tsx', resolveExternalSymbol: mutableResolver,
+  })).toEqual([]);
+
+  // Minor #9: shadowed local parameter `cva` inside the component must not break module-level `cva(...)` recognition.
+  const shadowedCvaParam = `import { cva } from "class-variance-authority"
+const bv = cva("rounded", { variants: { size: { sm: "h-8" } } })
+export function Badge({ cva, size }: any) { return <span className={bv({ size })} /> }
+`;
+  expect(activeCvaScopes(shadowedCvaParam, ...at(shadowedCvaParam, '<span'), { size: 'sm' }, {
+    filePath: 'Badge.tsx', componentName: 'Badge',
+  }).map(s => s.target)).toEqual([{ kind: 'cva-variant', definition: 'bv', group: 'size', option: 'sm' }]);
+
+  // Minor #10: CLASS_HELPERS imported from a package is not surfaced as a disabled CVA; legacy variant selector ignores unrelated blocked helpers.
+  const helperPlusBlocked = `import { clsx } from "clsx"
+import { cva } from "class-variance-authority"
+import { getTone } from "theme-helpers"
+const localVars = cva("rounded", { variants: { size: { sm: "h-8 px-2" } } })
+export function Tag() { return <span className={clsx("mt-2", localVars({ size: "sm" }), getTone())} /> }
+`;
+  const pkgResolver: ExternalSymbolResolver = (spec) => {
+    if (spec === 'clsx') return { kind: 'blocked', reason: 'Imported from "clsx" (read-only)' };
+    if (spec === 'theme-helpers') return { kind: 'blocked', reason: 'Imported from "theme-helpers" (read-only)' };
+    return null;
+  };
+  const helperScopes = activeCvaScopes(helperPlusBlocked, ...at(helperPlusBlocked, '<span'), {}, {
+    filePath: '/repo/src/Tag.tsx', resolveExternalSymbol: pkgResolver,
+  });
+  expect(helperScopes.some(s => s.definition === 'clsx')).toBe(false);
+  expect(helperScopes).toContainEqual({
+    target: { kind: 'cva-variant', definition: 'localVars', group: 'size', option: 'sm' },
+    definition: 'localVars',
+    shared: false,
+  });
+  const legacyVariantEdited = transformJSXBatch(helperPlusBlocked, [{
+    ...(() => { const [l, c] = at(helperPlusBlocked, '<span'); return { line: l, column: c }; })(),
+    change: { type: 'class', property: 'paddingInline', value: '16px', variant: { group: 'size', option: 'sm' } },
+  }], { filePath: '/repo/src/Tag.tsx', resolveExternalSymbol: pkgResolver });
+  expect(legacyVariantEdited.code).toContain('sm: "h-8 px-4"');
+
+  // Major #2 + Minor #5 direct ast-writer check: transformJSXTransaction shares primary AST across files and passes fromFile cleanly.
+  const themeTsx = `import { cva } from "class-variance-authority"
+export const themeVars = cva("rounded px-2", { variants: { size: { sm: "h-8" } } })
+export function ThemePanel() { return <section className="p-2" /> }
+`;
+  const consumerFile = `import { themeVars } from "./Theme"
+export function Consumer() { return <button className={themeVars({ size: "sm" })} /> }
+`;
+  const seenAnchorFiles: string[] = [];
+  const sharedResolver: ExternalSymbolResolver = (spec, imp, fromFile) => {
+    if (fromFile) seenAnchorFiles.push(`${fromFile}:${spec}:${imp}`);
+    return spec === './Theme' && imp === 'themeVars'
+      ? { kind: 'resolved', file: '/repo/src/Theme.tsx', exportName: 'themeVars', source: themeTsx }
+      : null;
+  };
+  const [btnL, btnC] = at(consumerFile, '<button');
+  const [secL, secC] = at(themeTsx, '<section');
+  const txRes = transformJSXTransaction([
+    {
+      filePath: '/repo/src/Consumer.tsx',
+      source: consumerFile,
+      operations: [{ line: btnL, column: btnC, change: { type: 'class', property: 'paddingTop', value: '12px', classTarget: { kind: 'cva-base', definition: 'themeVars' } } }],
+      resolveExternalSymbol: sharedResolver,
+    },
+    {
+      filePath: '/repo/src/Theme.tsx',
+      source: themeTsx,
+      operations: [{ line: secL, column: secC, change: { type: 'class', property: 'padding', value: '16px' } }],
+    },
+  ]);
+  expect(seenAnchorFiles).toContain('/repo/src/Consumer.tsx:./Theme:themeVars');
+  expect(txRes.externalEdits).toEqual([]);
+  expect(txRes.sideEffects).toEqual([{ sourceFile: '/repo/src/Consumer.tsx', targetFile: '/repo/src/Theme.tsx' }]);
+  const printedTheme = txRes.files.find(f => f.filePath === '/repo/src/Theme.tsx')!;
+  expect(printedTheme.code).toContain('cva("rounded px-2 pt-3"');
+  expect(printedTheme.code).toContain('className="p-4"');
 });

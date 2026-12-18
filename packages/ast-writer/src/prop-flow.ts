@@ -104,6 +104,27 @@ export function propertyName(prop: t.ObjectProperty): string | null {
   return t.isIdentifier(prop.key) ? prop.key.name : t.isStringLiteral(prop.key) ? prop.key.value : null;
 }
 
+/**
+ * Effective static properties of an object literal left-to-right, discarding entries
+ * shadowed by duplicate keys or later spreads/computed properties.
+ */
+export function effectiveObjectProperties(obj: t.ObjectExpression): Map<string, t.ObjectProperty> {
+  const effective = new Map<string, t.ObjectProperty>();
+  for (const prop of obj.properties) {
+    if (!t.isObjectProperty(prop) || prop.computed) {
+      effective.clear();
+      continue;
+    }
+    const key = propertyName(prop);
+    if (key === null) {
+      effective.clear();
+      continue;
+    }
+    effective.set(key, prop);
+  }
+  return effective;
+}
+
 function isCvaCallee(callee: t.Node | null | undefined, scope?: PropScope): boolean {
   const inner = unwrapTS(callee);
   if (!t.isIdentifier(inner)) return false;
@@ -160,11 +181,8 @@ function findExportedCvaInAst(
       if (exportName !== 'default' && t.isVariableDeclaration(stmt.declaration)) {
         for (const d of stmt.declaration.declarations) {
           if (!t.isIdentifier(d.id, { name: exportName })) continue;
-          const init = unwrapTS(d.init);
-          if (t.isCallExpression(init) && isCvaCallee(init.callee, scope)) {
-            call = init;
-            break;
-          }
+          call = bindingCvaCall(scope.getBinding(exportName), scope);
+          if (call) break;
         }
         if (call) break;
       }
@@ -183,19 +201,25 @@ function findExportedCvaInAst(
 }
 
 /** The `cva(base, config)` call a same-file constant or resolved import is bound to. */
-export function cvaDefinition(name: string, scope?: PropScope, external?: CvaResolutionContext): CvaDefinitionResult | null {
+export function cvaDefinition(
+  name: string,
+  scope?: PropScope,
+  external?: CvaResolutionContext,
+  fromFile?: string,
+): CvaDefinitionResult | null {
   const binding = scope?.getBinding(name);
   if (!binding) return null;
   const node = binding.path.node;
   if (t.isVariableDeclarator(node)) {
     if (!binding.constant) return null;
+    const declScope = binding.scope;
     const init = unwrapTS(node.init);
-    if (!t.isCallExpression(init) || !isCvaCallee(init.callee, scope)) return null;
+    if (!t.isCallExpression(init) || !isCvaCallee(init.callee, declScope)) return null;
     // `VariantProps<typeof buttonVariants>` names the type only; every other reference, export included, uses the classes.
     const uses = binding.referencePaths.filter(ref => !ref.parentPath?.isTSTypeQuery());
     const exported = !!binding.path.parentPath?.parentPath?.isExportNamedDeclaration()
       || binding.referencePaths.some(ref => ref.parentPath?.isExportSpecifier() || ref.parentPath?.isExportDefaultDeclaration());
-    return { kind: 'resolved', call: init, usedElsewhere: exported || uses.length !== 1, scope };
+    return { kind: 'resolved', call: init, usedElsewhere: exported || uses.length !== 1, scope: declScope };
   }
   if (!external?.resolveExternalSymbol) return null;
   if ((binding.path.isImportSpecifier() || binding.path.isImportDefaultSpecifier()) && binding.path.parentPath?.isImportDeclaration()) {
@@ -206,7 +230,7 @@ export function cvaDefinition(name: string, scope?: PropScope, external?: CvaRes
       : t.isIdentifier(binding.path.node.imported)
         ? binding.path.node.imported.name
         : binding.path.node.imported.value;
-    const res = external.resolveExternalSymbol(specifier, importedName);
+    const res = external.resolveExternalSymbol(specifier, importedName, fromFile);
     if (!res) return null;
     if (res.kind === 'blocked') return { kind: 'blocked', reason: res.reason };
     const loaded = external.loadExternalAst

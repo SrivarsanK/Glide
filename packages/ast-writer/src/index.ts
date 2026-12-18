@@ -3,7 +3,7 @@
  */
 
 export { findJSXElementAt, jsxElementRange, updateClassName, updateJSXText, updateClassString, updateJSXStyleProp, computeNodeHash, inspectJSXAnimation } from './writer.js';
-export { transformJSXBatch } from './writer.js';
+export { transformJSXBatch, transformJSXTransaction } from './writer.js';
 export { v3ColorVariable, writeV3Theme, writeV3Animation, readV3Animation } from './theme-config.js';
 export { listWorkspaceObjects } from './workspace.js';
 export { layoutStyles } from './layout.js';

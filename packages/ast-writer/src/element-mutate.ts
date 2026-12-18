@@ -51,17 +51,20 @@ function mutateClassExpression(expression: t.Expression, property: string, value
   external?: {
     resolveExternalSymbol?: ExternalSymbolResolver;
     loadExternalAst?: (file: string, source: string) => { ast: t.File; onMutate?: () => void };
+    filePath?: string;
   }): void {
   if (property === 'className') throw new Error('UNSUPPORTED_OPERATION: Replacing every class needs a static className string.');
-  const { pieces, prepend, blockedBySpread, blockedExternalCva } = readClassExpression(expression, scope, external);
+  const { pieces, prepend, blockedBySpread, blockedExternalCva } = readClassExpression(expression, scope, external, external?.filePath);
   if (blockedBySpread) {
     throw new Error('UNSUPPORTED_OPERATION: className may come from a spread attribute.');
   }
   const target = normalizeClassTarget(targetOrVariant);
   if (target && target.kind !== 'element') {
-    const blocked = blockedExternalCva?.find(entry => !target.definition || entry.definition === target.definition);
-    if (blocked) throw new Error(`UNSUPPORTED_OPERATION: ${blocked.reason}`);
-    return mutateCvaTarget(pieces, property, value, breakpoint, pseudoState, theme, target, preferred);
+    if (target.definition) {
+      const blocked = blockedExternalCva?.find(entry => entry.definition === target.definition);
+      if (blocked) throw new Error(`UNSUPPORTED_OPERATION: ${blocked.reason}`);
+    }
+    return mutateCvaTarget(pieces, property, value, breakpoint, pseudoState, theme, target, preferred, blockedExternalCva);
   }
   const always = pieces.filter(piece => !piece.condition);
   const plan: ClassEditPlan | null = planClassEdit(always.flatMap(piece => piece.tokens.filter(token => !token.partial).map(token => token.name)),
@@ -116,12 +119,16 @@ function mutateClassExpression(expression: t.Expression, property: string, value
  * may win: a condition, another variant group/compound variant, an element class, or (for variants) an important base rule.
  */
 function mutateCvaTarget(pieces: ClassPiece[], property: string, value: any, breakpoint: string | undefined,
-  pseudoState: string | undefined, theme: TailwindTheme, target: CvaMutationTarget, preferred?: string): void {
+  pseudoState: string | undefined, theme: TailwindTheme, target: CvaMutationTarget, preferred?: string,
+  blockedExternalCva?: Array<{ definition: string; reason: string }>): void {
   const matchesDef = (piece: ClassPiece) => !target.definition || piece.cvaDefinition === target.definition;
   const own = target.kind === 'cva-base'
     ? pieces.filter(piece => piece.fromCva && piece.cvaBase && !piece.condition && matchesDef(piece))
     : pieces.filter(piece => piece.variant?.group === target.group && piece.variant.option === target.option && matchesDef(piece));
   if (!own.length) {
+    if (!target.definition && blockedExternalCva?.length) {
+      throw new Error(`UNSUPPORTED_OPERATION: ${blockedExternalCva[0].reason}`);
+    }
     throw new Error(target.kind === 'cva-base'
       ? `UNSUPPORTED_OPERATION: \`${target.definition || 'cva'}\` has no editable base class string.`
       : `UNSUPPORTED_OPERATION: The \`${target.group}\` variant has no "${target.option}" class string.`);
@@ -132,13 +139,13 @@ function mutateCvaTarget(pieces: ClassPiece[], property: string, value: any, bre
   const label = property.replace(/[A-Z]/g, letter => ' ' + letter.toLowerCase());
   for (const piece of pieces) {
     const isOwn = own.includes(piece);
-    if (target.kind === 'cva-variant' && !isOwn && piece.variant?.group === target.group && matchesDef(piece)) continue;
+    if (target.kind === 'cva-variant' && !isOwn && (piece.variant?.group === target.group || piece.cvaGroup === target.group) && matchesDef(piece)) continue;
     for (const token of piece.tokens) {
       if (token.prefix !== undefined && plan.overlapsPartial(token.prefix)) {
         throw new Error(`UNSUPPORTED_OPERATION: The ${label} depends on a class built at runtime (\`${token.prefix}…\`).`);
       }
       if (isOwn || token.partial || !plan.overlaps(token.name)) continue;
-      if (target.kind === 'cva-base' || piece.condition || !piece.fromCva || isImportantClass(token.name)) {
+      if (target.kind === 'cva-base' || piece.condition || !piece.fromCva || !matchesDef(piece) || isImportantClass(token.name)) {
         throw new Error(`UNSUPPORTED_OPERATION: The ${label} is also set ${piece.condition ?? `by \`${token.name}\` on this element`}. Edit that case in source.`);
       }
     }
@@ -185,6 +192,7 @@ export function mutateClass(node: t.JSXElement, property: string, value: any, br
   external?: {
     resolveExternalSymbol?: ExternalSymbolResolver;
     loadExternalAst?: (file: string, source: string) => { ast: t.File; onMutate?: () => void };
+    filePath?: string;
   }): string | null {
   refuseCenterStroke(property, value);
   const showing = String(value).trim() === '';
