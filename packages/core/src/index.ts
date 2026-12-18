@@ -6,6 +6,7 @@ export * from './types.js';
 export * from './mutation-scope.js';
 export * from './tailwind-tokens.js';
 export { entryStylesheets, isDarkThemeSelector, loadTailwindTheme, projectStylesheets, themeConfigFile, themePanel, type ThemePanelToken } from './tailwind-theme.js';
+export { cssPropertyDag, type PropertyNode, type DagEdge, resolveVarsWithCycleDetection, resolveModernColorFunctions } from './css-property-dag.js';
 export {
   checkedThemeToken,
   findThemeStylesheet,
