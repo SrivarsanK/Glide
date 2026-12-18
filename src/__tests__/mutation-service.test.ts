@@ -6,7 +6,7 @@ import { MutationService, contentDigest, matchesSideEffectDigestKey, type Mutati
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { assessOwnerSource, checkOwnerEditError, ownerKeyFor } from '../../packages/server/src/next-owner.js';
 import { listWorkspaceObjects, transformJSXBatch } from '../../packages/ast-writer/src/index.js';
-import { ProjectPaths, buildComponentTree, parseTSX, resolveComponentDefinition, sourceKind } from '../../packages/core/src/index.js';
+import { ProjectPaths, buildComponentTree, computeNodeHash, parseTSX, resolveComponentDefinition, sourceKind } from '../../packages/core/src/index.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -484,5 +484,410 @@ describe('Mutation transactions', () => {
       `alias/Actual.tsx:${createdCoords}`,
       `${canonicalActual}:${createdCoords}`,
     ]));
+  });
+
+  test('commits cross-file cva base/variant edits atomically with strict digests, barrel TOCTOU checks, folding, and undo/redo', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-cross-cva-'));
+    roots.push(root);
+    fs.mkdirSync(path.join(root, 'src', 'variants'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ dependencies: { react: '19' } }));
+    fs.writeFileSync(path.join(root, 'src', 'styles.css'), '@import "tailwindcss";\n');
+    const variantsInitial = [
+      'import { cva } from "class-variance-authority";',
+      'export const identity = <T>(x: T): T => <T>x;',
+      'export const buttonVariants = cva("rounded font-medium", {',
+      '  variants: { size: { sm: "h-8", lg: "h-10" } },',
+      '  defaultVariants: { size: "sm" },',
+      '});',
+      'export const badgeVariants = cva("rounded px-2", {',
+      '  variants: { tone: { neutral: "bg-slate-100" } },',
+      '  defaultVariants: { tone: "neutral" },',
+      '});',
+      '',
+    ].join('\n');
+    const barrelInitial = 'export { buttonVariants, badgeVariants } from "./button-variants";\n';
+    const buttonInitial = [
+      'import { buttonVariants } from "./variants";',
+      'const cn = (...xs: unknown[]) => xs.filter(Boolean).join(" ");',
+      'export function Button({ className, size }: { className?: string; size?: "sm" | "lg" }) {',
+      '  return <button className={cn(buttonVariants({ size, className }), "text-sm")}>Save</button>;',
+      '}',
+      '',
+    ].join('\n');
+    const badgeInitial = [
+      'import { buttonVariants } from "./variants/button-variants";',
+      'export function Badge() {',
+      '  return <span className={buttonVariants({ size: "lg" })}>Tag</span>;',
+      '}',
+      '',
+    ].join('\n');
+
+    const variantsPath = path.join(root, 'src', 'variants', 'button-variants.ts');
+    const barrelPath = path.join(root, 'src', 'variants', 'index.ts');
+    const buttonPath = path.join(root, 'src', 'Button.tsx');
+    const badgePath = path.join(root, 'src', 'Badge.tsx');
+    fs.writeFileSync(variantsPath, variantsInitial);
+    fs.writeFileSync(barrelPath, barrelInitial);
+    fs.writeFileSync(buttonPath, buttonInitial);
+    fs.writeFileSync(badgePath, badgeInitial);
+
+    const store = new HistoryStore(root);
+    const service = new MutationService(root, {
+      onPersist: (diffs, operations, meta) => store.push({ description: 'Cross-file cva edit', diffs, ...meta }),
+    });
+    const btnCol = buttonInitial.split('\n')[3].indexOf('<button') + 1;
+    const badgeCol = badgeInitial.split('\n')[2].indexOf('<span') + 1;
+
+    // 1. Missing sideEffectDigests on external cva write is refused (requireDigest) both via barrel and direct import.
+    const missingDigest = await service.execute('tx-missing', [{
+      operationId: 'op-missing',
+      filePath: 'src/Button.tsx',
+      expectedDigest: contentDigest(buttonInitial),
+      line: 4,
+      column: btnCol,
+      change: { type: 'class', property: 'paddingTop', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+    }]);
+    expect(missingDigest.success).toBe(false);
+    expect(missingDigest.error).toContain('STALE_DIGEST');
+    expect(fs.readFileSync(variantsPath, 'utf8')).toBe(variantsInitial);
+
+    const missingDirect = await service.execute('tx-missing-direct', [{
+      operationId: 'op-missing-direct',
+      filePath: 'src/Badge.tsx',
+      expectedDigest: contentDigest(badgeInitial),
+      line: 3,
+      column: badgeCol,
+      change: { type: 'class', property: 'paddingTop', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+    }]);
+    expect(missingDirect.success).toBe(false);
+    expect(missingDirect.error).toContain('STALE_DIGEST');
+    expect(missingDirect.error).toContain('button-variants.ts');
+    expect(fs.readFileSync(variantsPath, 'utf8')).toBe(variantsInitial);
+
+    // 2. Omitting or mismatching the intermediate barrel digest triggers STALE_DIGEST TOCTOU protection.
+    const staleBarrel = await service.execute('tx-stale-barrel', [{
+      operationId: 'op-barrel',
+      filePath: 'src/Button.tsx',
+      expectedDigest: contentDigest(buttonInitial),
+      line: 4,
+      column: btnCol,
+      sideEffectDigests: {
+        'src/variants/button-variants.ts': contentDigest(variantsInitial),
+        'src/variants/index.ts': 'wrong-barrel-digest',
+      },
+      change: { type: 'class', property: 'paddingTop', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+    }]);
+    expect(staleBarrel.success).toBe(false);
+    expect(staleBarrel.error).toContain('STALE_DIGEST');
+
+    // 3. Omitting barrel digest completely also refuses when editing through barrel re-export.
+    const missingBarrel = await service.execute('tx-no-barrel', [{
+      operationId: 'op-no-barrel',
+      filePath: 'src/Button.tsx',
+      expectedDigest: contentDigest(buttonInitial),
+      line: 4,
+      column: btnCol,
+      sideEffectDigests: { 'src/variants/button-variants.ts': contentDigest(variantsInitial) },
+      change: { type: 'class', property: 'paddingTop', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+    }]);
+    expect(missingBarrel.success).toBe(false);
+    expect(missingBarrel.error).toContain('STALE_DIGEST');
+
+    // 4. Atomic multi-op batch across Button.tsx (own class + variant via barrel) AND Badge.tsx (cva-base direct) folds sequentially.
+    const atomic = await service.execute('tx-atomic', [
+      {
+        operationId: 'op-own',
+        filePath: 'src/Button.tsx',
+        expectedDigest: contentDigest(buttonInitial),
+        line: 4,
+        column: btnCol,
+        change: { type: 'class', property: 'marginTop', value: '8px', classTarget: { kind: 'element' } },
+      },
+      {
+        operationId: 'op-var',
+        filePath: 'src/Button.tsx',
+        expectedDigest: contentDigest(buttonInitial),
+        line: 4,
+        column: btnCol,
+        sideEffectDigests: {
+          'src/variants/button-variants.ts': contentDigest(variantsInitial),
+          'src/variants/index.ts': contentDigest(barrelInitial),
+        },
+        change: {
+          type: 'class',
+          property: 'paddingTop',
+          value: '12px',
+          classTarget: { kind: 'cva-variant', definition: 'buttonVariants', group: 'size', option: 'lg' },
+        },
+      },
+      {
+        operationId: 'op-base',
+        filePath: 'src/Badge.tsx',
+        expectedDigest: contentDigest(badgeInitial),
+        line: 3,
+        column: badgeCol,
+        sideEffectDigests: { 'src/variants/button-variants.ts': contentDigest(variantsInitial) },
+        change: { type: 'class', property: 'paddingBottom', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+      },
+    ]);
+    expect(atomic.success, atomic.error).toBe(true);
+    expect(atomic.changedFiles.map(f => f.relativePath).sort()).toEqual([
+      'src/Button.tsx',
+      'src/variants/button-variants.ts',
+    ]);
+    const buttonAfter = fs.readFileSync(buttonPath, 'utf8');
+    const variantsAfter = fs.readFileSync(variantsPath, 'utf8');
+    expect(buttonAfter).toContain('mt-2');
+    expect(variantsAfter).toContain('pb-4');
+    expect(variantsAfter).toContain('h-10 pt-3');
+    expect(variantsAfter).toContain('export const identity = <T>(x: T): T => <T>x;');
+
+    // 5. Undo and Redo restore both Button.tsx and button-variants.ts atomically.
+    const undo = await service.restoreHistory('tx-undo', store, 'undo');
+    expect(undo.success, undo.error).toBe(true);
+    expect(fs.readFileSync(buttonPath, 'utf8')).toBe(buttonInitial);
+    expect(fs.readFileSync(variantsPath, 'utf8')).toBe(variantsInitial);
+
+    const redo = await service.restoreHistory('tx-redo', store, 'redo');
+    expect(redo.success, redo.error).toBe(true);
+    expect(fs.readFileSync(buttonPath, 'utf8')).toBe(buttonAfter);
+    expect(fs.readFileSync(variantsPath, 'utf8')).toBe(variantsAfter);
+  });
+
+  test('commits mixed primary + external cva edits in either order, resolves nested external imports relative to declaring file, and rejects cva targets on templates', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-coderabbit-srv-'));
+    roots.push(root);
+    fs.mkdirSync(path.join(root, 'src', 'variants'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ dependencies: { react: '19' } }));
+    fs.writeFileSync(path.join(root, 'src', 'styles.css'), '@import "tailwindcss";\n');
+
+    const themeInitial = [
+      'import { cva } from "class-variance-authority";',
+      'export const themeVars = cva("rounded font-medium", {',
+      '  variants: { size: { sm: "h-8" } },',
+      '});',
+      'export function ThemeSection() {',
+      '  return <section className="p-2">Preview</section>;',
+      '}',
+      '',
+    ].join('\n');
+    const buttonInitial = [
+      'import { themeVars } from "./Theme";',
+      'export function Button() {',
+      '  return <button className={themeVars({ size: "sm" })}>Go</button>;',
+      '}',
+      '',
+    ].join('\n');
+
+    const themePath = path.join(root, 'src', 'Theme.tsx');
+    const buttonPath = path.join(root, 'src', 'Button.tsx');
+    fs.writeFileSync(themePath, themeInitial);
+    fs.writeFileSync(buttonPath, buttonInitial);
+
+    const btnCol = buttonInitial.split('\n')[2].indexOf('<button') + 1;
+    const secLine = 6;
+    const secCol = themeInitial.split('\n')[5].indexOf('<section') + 1;
+    const secSnippet = '<section className="p-2">Preview</section>';
+    const secHash = computeNodeHash(secSnippet);
+    expect(themeInitial.includes(secSnippet)).toBe(true);
+
+    // Major #2: Test both primary file orderings ([Button, Theme] and [Theme, Button]) against original hashes/coordinates.
+    for (const order of ['button-first', 'theme-first'] as const) {
+      fs.writeFileSync(themePath, themeInitial);
+      fs.writeFileSync(buttonPath, buttonInitial);
+      const store = new HistoryStore(root);
+      const service = new MutationService(root, {
+        onPersist: (diffs, _ops, meta) => store.push({ description: 'Mixed tx', diffs, ...meta }),
+      });
+
+      const buttonOp: MutationOperation = {
+        operationId: 'op-btn-cva',
+        filePath: 'src/Button.tsx',
+        expectedDigest: contentDigest(buttonInitial),
+        line: 3,
+        column: btnCol,
+        sideEffectDigests: { 'src/Theme.tsx': contentDigest(themeInitial) },
+        change: { type: 'class', property: 'paddingTop', value: '12px', classTarget: { kind: 'cva-base', definition: 'themeVars' } },
+      };
+      const themeOp: MutationOperation = {
+        operationId: 'op-theme-direct',
+        filePath: 'src/Theme.tsx',
+        expectedDigest: contentDigest(themeInitial),
+        line: secLine,
+        column: secCol,
+        hash: secHash,
+        change: { type: 'class', property: 'padding', value: '16px', classTarget: { kind: 'element' } },
+      };
+
+      const ops = order === 'button-first' ? [buttonOp, themeOp] : [themeOp, buttonOp];
+      const res = await service.execute(`tx-${order}`, ops);
+      expect(res.success, `${order}: ${res.error}`).toBe(true);
+      const themeAfter = fs.readFileSync(themePath, 'utf8');
+      expect(themeAfter).toContain('cva("rounded font-medium pt-3"');
+      expect(themeAfter).toContain('className="p-4"');
+      const secRemap = res.selectionRemaps.find(r => r.oldSourceId === `src/Theme.tsx:${secLine}:${secCol}`);
+      expect(secRemap).toBeDefined();
+      expect(secRemap!.newDigest).toBe(contentDigest(themeAfter));
+      expect(secRemap!.newHash).toBe(computeNodeHash('<section className="p-4">Preview</section>'));
+
+      const undo = await service.restoreHistory(`undo-${order}`, store, 'undo');
+      expect(undo.success, undo.error).toBe(true);
+      expect(fs.readFileSync(themePath, 'utf8')).toBe(themeInitial);
+
+      // Omitting sideEffectDigests on Button.tsx still refuses even when Theme.tsx is also a primary op.
+      const { sideEffectDigests: _omit, ...btnWithoutDigest } = buttonOp;
+      const missingRes = await service.execute(`tx-missing-${order}`, [btnWithoutDigest, themeOp]);
+      expect(missingRes.success).toBe(false);
+      expect(missingRes.error).toContain('STALE_DIGEST');
+      expect(fs.readFileSync(themePath, 'utf8')).toBe(themeInitial);
+    }
+
+    // Minor #5: Nested import inside an external CVA module resolves relative to that module's directory, not the JSX caller.
+    fs.writeFileSync(path.join(root, 'src', 'shared.ts'), 'import { cva } from "class-variance-authority";\nexport const sharedBase = cva("m-2");\n');
+    fs.writeFileSync(path.join(root, 'src', 'variants', 'shared.ts'), 'import { cva } from "class-variance-authority";\nexport const sharedBase = cva("px-2");\n');
+    const nestedVars = [
+      'import { cva } from "class-variance-authority";',
+      'import { sharedBase } from "./shared";',
+      'export const panelVariants = cva(["rounded", sharedBase()], { variants: { tone: { muted: "opacity-75" } } });',
+      '',
+    ].join('\n');
+    const nestedCaller = [
+      'import { panelVariants } from "./variants/panel";',
+      'export function Panel() {',
+      '  return <div className={panelVariants({ tone: "muted" })} />;',
+      '}',
+      '',
+    ].join('\n');
+    const nestedVarsPath = path.join(root, 'src', 'variants', 'panel.ts');
+    const nestedCallerPath = path.join(root, 'src', 'Panel.tsx');
+    fs.writeFileSync(nestedVarsPath, nestedVars);
+    fs.writeFileSync(nestedCallerPath, nestedCaller);
+
+    const nestedService = new MutationService(root);
+    const panelCol = nestedCaller.split('\n')[2].indexOf('<div') + 1;
+    const conflictRes = await nestedService.execute('tx-nested-conflict', [{
+      operationId: 'op-nested',
+      filePath: 'src/Panel.tsx',
+      expectedDigest: contentDigest(nestedCaller),
+      line: 3,
+      column: panelCol,
+      sideEffectDigests: { 'src/variants/panel.ts': contentDigest(nestedVars) },
+      change: { type: 'class', property: 'paddingInline', value: '16px', classTarget: { kind: 'cva-base', definition: 'panelVariants' } },
+    }]);
+    expect(conflictRes.success).toBe(false);
+    expect(conflictRes.error).toContain('px-2');
+    expect(fs.readFileSync(nestedVarsPath, 'utf8')).toBe(nestedVars);
+
+    // Minor #15: Template files reject non-element classTarget instead of silently editing element classes.
+    const htmlInitial = '<button class="p-2">Save</button>\n';
+    const htmlPath = path.join(root, 'index.html');
+    fs.writeFileSync(htmlPath, htmlInitial);
+    for (const classTarget of [
+      { kind: 'cva-base', definition: 'bv' } as const,
+      { kind: 'cva-variant', definition: 'bv', group: 'size', option: 'sm' } as const,
+    ]) {
+      const htmlRes = await nestedService.execute(`tx-html-${classTarget.kind}`, [{
+        operationId: `op-${classTarget.kind}`,
+        filePath: 'index.html',
+        expectedDigest: contentDigest(htmlInitial),
+        line: 1,
+        column: 1,
+        change: { type: 'class', property: 'padding', value: '16px', classTarget },
+      }]);
+      expect(htmlRes.success).toBe(false);
+      expect(htmlRes.error).toContain('UNSUPPORTED_OPERATION');
+      expect(fs.readFileSync(htmlPath, 'utf8')).toBe(htmlInitial);
+    }
+
+    // R2-Major-4: Refuse combining a direct theme edit and an external CVA edit targeting the same tailwind.config.ts.
+    const cfgInitial = [
+      'import { cva } from "class-variance-authority";',
+      'export const cfgVariants = cva("rounded");',
+      'export default {',
+      '  theme: { extend: { colors: { brand: "#112233" } } },',
+      '};',
+      '',
+    ].join('\n');
+    const cfgCaller = [
+      'import { cfgVariants } from "../tailwind.config";',
+      'export function CfgBtn() {',
+      '  return <button className={cfgVariants()}>Cfg</button>;',
+      '}',
+      '',
+    ].join('\n');
+    const cfgPath = path.join(root, 'tailwind.config.ts');
+    const cfgCallerPath = path.join(root, 'src', 'CfgBtn.tsx');
+    fs.writeFileSync(cfgPath, cfgInitial);
+    fs.writeFileSync(cfgCallerPath, cfgCaller);
+    const cfgBtnCol = cfgCaller.split('\n')[2].indexOf('<button') + 1;
+    const cfgService = new MutationService(root);
+    const mixedCfgRes = await cfgService.execute('tx-mixed-cfg', [
+      {
+        operationId: 'op-cfg-theme',
+        filePath: 'tailwind.config.ts',
+        expectedDigest: contentDigest(cfgInitial),
+        line: 1,
+        column: 1,
+        change: { type: 'theme', kind: 'color', name: 'brand', value: '#445566' },
+      },
+      {
+        operationId: 'op-cfg-cva',
+        filePath: 'src/CfgBtn.tsx',
+        expectedDigest: contentDigest(cfgCaller),
+        line: 3,
+        column: cfgBtnCol,
+        sideEffectDigests: { 'tailwind.config.ts': contentDigest(cfgInitial) },
+        change: { type: 'class', property: 'paddingTop', value: '8px', classTarget: { kind: 'cva-base', definition: 'cfgVariants' } },
+      },
+    ]);
+    expect(mixedCfgRes.success).toBe(false);
+    expect(mixedCfgRes.error).toContain('UNSUPPORTED_OPERATION');
+    expect(fs.readFileSync(cfgPath, 'utf8')).toBe(cfgInitial);
+
+    const onlyCfgCva = await cfgService.execute('tx-only-cfg-cva', [{
+      operationId: 'op-only-cfg-cva',
+      filePath: 'src/CfgBtn.tsx',
+      expectedDigest: contentDigest(cfgCaller),
+      line: 3,
+      column: cfgBtnCol,
+      sideEffectDigests: { 'tailwind.config.ts': contentDigest(cfgInitial) },
+      change: { type: 'class', property: 'paddingTop', value: '8px', classTarget: { kind: 'cva-base', definition: 'cfgVariants' } },
+    }]);
+    expect(onlyCfgCva.success, onlyCfgCva.error).toBe(true);
+    expect(fs.readFileSync(cfgPath, 'utf8')).toContain('cva("rounded pt-2")');
+
+    // R2-Minor-9: Editing only Button.tsx against a CVA in Theme.tsx with same-line JSX returns remaps for shifted JSX elements in Theme.tsx.
+    const sameLineTheme = 'import { cva } from "class-variance-authority";\nexport const slVars = cva("rounded"); export const SlPanel = () => <section className="p-2">SL</section>;\n';
+    const sameLineCaller = 'import { slVars } from "./SameLineTheme";\nexport function SlBtn() { return <button className={slVars()}>Go</button>; }\n';
+    const slThemePath = path.join(root, 'src', 'SameLineTheme.tsx');
+    const slCallerPath = path.join(root, 'src', 'SameLineBtn.tsx');
+    fs.writeFileSync(slThemePath, sameLineTheme);
+    fs.writeFileSync(slCallerPath, sameLineCaller);
+    const oldSlCol = sameLineTheme.split('\n')[1].indexOf('<section') + 1;
+    const extRemapStore = new HistoryStore(root);
+    const extRemapService = new MutationService(root, {
+      onPersist: (diffs, _ops, meta) => extRemapStore.push({ description: 'Ext remap', diffs, ...meta }),
+    });
+    const extOnlyRes = await extRemapService.execute('tx-ext-remap', [{
+      operationId: 'op-ext-remap',
+      filePath: 'src/SameLineBtn.tsx',
+      expectedDigest: contentDigest(sameLineCaller),
+      line: 2,
+      column: sameLineCaller.split('\n')[1].indexOf('<button') + 1,
+      sideEffectDigests: { 'src/SameLineTheme.tsx': contentDigest(sameLineTheme) },
+      change: { type: 'class', property: 'paddingTop', value: '12px', classTarget: { kind: 'cva-base', definition: 'slVars' } },
+    }]);
+    expect(extOnlyRes.success, extOnlyRes.error).toBe(true);
+    const slAfter = fs.readFileSync(slThemePath, 'utf8');
+    const newSlCol = slAfter.split('\n')[1].indexOf('<section') + 1;
+    expect(newSlCol).toBeGreaterThan(oldSlCol);
+    const slRemap = extOnlyRes.selectionRemaps.find(r => r.oldSourceId === `src/SameLineTheme.tsx:2:${oldSlCol}`);
+    expect(slRemap).toBeDefined();
+    expect(slRemap!.newCoordinates).toEqual({ line: 2, column: newSlCol });
+    expect(slRemap!.newDigest).toBe(contentDigest(slAfter));
+    expect(slRemap!.newHash).toBe(computeNodeHash('<section className="p-2">SL</section>'));
+    const slUndo = await extRemapService.restoreHistory('undo-ext-remap', extRemapStore, 'undo');
+    expect(slUndo.success, slUndo.error).toBe(true);
+    expect(fs.readFileSync(slThemePath, 'utf8')).toBe(sameLineTheme);
   });
 });

@@ -185,9 +185,19 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
         const hint = /STALE/.test(result.error ?? '') ? ' Read the element again with get_source and retry.' : '';
         throw new Error((result.error ?? 'The edit was refused.') + hint);
       }
-      ctx.committed?.(full);
+      if (result.changedFiles.length) {
+        for (const changed of result.changedFiles) ctx.committed?.(changed.path);
+      } else {
+        ctx.committed?.(full);
+      }
       // Line numbers after the element may have moved; get_tree or get_source gives the new references.
-      return { ok: true, digest: result.changedFiles[0]?.newDigest };
+      return {
+        ok: true,
+        digest: result.changedFiles[0]?.newDigest,
+        ...(result.changedFiles.length > 1
+          ? { changedFiles: result.changedFiles.map(file => ({ file: file.relativePath, digest: file.newDigest })) }
+          : {}),
+      };
     }
     default: throw new Error(`Unknown tool: ${name}`);
   }

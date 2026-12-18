@@ -221,7 +221,16 @@ test('the editor asks for scopes and defaults to the outermost usage that reache
   h.elements['edit-scope'].value = '3';
   h.elements['edit-scope'].onchange();
   expect(h.controller.route('src/Button.tsx:3:10', { type: 'class', property: 'padding', value: 16 }))
-    .toEqual({ source: 'src/Button.tsx:3:10', change: { type: 'class', property: 'padding', value: 16, variant: { group: 'size', option: 'lg' } } });
+    .toEqual({
+      source: 'src/Button.tsx:3:10',
+      change: {
+        type: 'class',
+        property: 'padding',
+        value: 16,
+        classTarget: { kind: 'cva-variant', definition: 'buttonVariants', group: 'size', option: 'lg' },
+        variant: { group: 'size', option: 'lg' },
+      },
+    });
 });
 
 test('a usage the className does not reach is shown but cannot be chosen', () => {
@@ -695,4 +704,349 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
   expect(script).toContain("{ type: 'get-tree', ...(currentFile ? { file: currentFile } : {}) }");
   expect(script).not.toContain('digestOnly');
   expect(script).not.toContain('handleFileDigestMessage');
+});
+
+test('1-level root components, cva-base opt-in exclusion, custom disabled labels, and sideEffectFiles routing work in createEditScope', () => {
+  const h = createScopeHarness([]);
+  h.controller.request();
+  expect(h.sent).toEqual([{ type: 'inspect-scopes', requestId: 1, levels: [
+    { file: 'src/Button.tsx', line: 3, column: 10 },
+  ] }]);
+
+  // When a 1-level root element has no enclosing owners and no cva scopes, the picker remains hidden.
+  h.controller.accept({ type: 'edit-scopes', requestId: 1, success: true, forwards: [], variants: [], cvaScopes: [], files: [] });
+  expect(h.elements['edit-scope-row'].style.display).toBe('none');
+
+  h.controller.accept({
+    type: 'edit-scopes',
+    requestId: 1,
+    success: true,
+    forwards: [],
+    variants: [],
+    cvaScopes: [
+      {
+        target: { kind: 'cva-base', definition: 'buttonVariants' },
+        definition: 'buttonVariants',
+        shared: true,
+        externalFile: 'src/button-variants.ts',
+        sideEffectFiles: ['src/button-variants.ts', 'src/variants/index.ts'],
+      },
+      {
+        target: { kind: 'cva-variant', definition: 'buttonVariants', group: 'size', option: 'lg' },
+        definition: 'buttonVariants',
+        shared: true,
+        externalFile: 'src/button-variants.ts',
+        sideEffectFiles: ['src/button-variants.ts', 'src/variants/index.ts'],
+      },
+      {
+        target: { kind: 'cva-base', definition: 'pkgVariants' },
+        definition: 'pkgVariants',
+        shared: true,
+        disabledReason: 'Imported from "fake-ui-kit" (read-only)',
+      },
+    ],
+    files: [
+      { file: 'src/button-variants.ts', canonicalFile: '/repo/src/button-variants.ts', relativeFile: 'src/button-variants.ts', digest: 'd-bv-1' },
+      { file: 'src/variants/index.ts', canonicalFile: '/repo/src/variants/index.ts', relativeFile: 'src/variants/index.ts', digest: 'd-barrel-1' },
+    ],
+  });
+
+  const options = h.elements['edit-scope'].options;
+  expect(options.map((opt: any) => opt.textContent)).toEqual([
+    'This element · Button.tsx:3',
+    'buttonVariants base · all users',
+    'buttonVariants size="lg" · all buttonVariants users',
+    'pkgVariants (Imported from "fake-ui-kit" (read-only))',
+  ]);
+  expect(options[3]).toMatchObject({ disabled: true, title: 'Imported from "fake-ui-kit" (read-only)' });
+  // cva-base and cva-variant are never auto-selected by default.
+  expect(h.elements['edit-scope'].value).toBe('0');
+  expect(h.fileDigests.get('src/button-variants.ts')).toBe('d-bv-1');
+  expect(h.fileDigests.get('src/variants/index.ts')).toBe('d-barrel-1');
+
+  // Switch to cva-base and verify routing + inline refusal.
+  h.elements['edit-scope'].value = '1';
+  h.elements['edit-scope'].onchange();
+  expect(h.controller.route('src/Button.tsx:3:10', { type: 'class', property: 'padding', value: '16px' })).toEqual({
+    source: 'src/Button.tsx:3:10',
+    sideEffectFiles: ['src/button-variants.ts', 'src/variants/index.ts'],
+    change: { type: 'class', property: 'padding', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } },
+  });
+  expect(h.controller.route('src/Button.tsx:3:10', { type: 'class', property: 'padding', value: '16px', authoringRepresentation: 'inline' })).toBeNull();
+  expect(h.toasts[0]).toContain('edit this element.');
+
+  // Multi-owner harness: cva-base must still be excluded from auto-selection (This <IconButton> wins).
+  const multi = createScopeHarness(OWNERS);
+  multi.controller.request();
+  multi.controller.accept({
+    type: 'edit-scopes',
+    requestId: 1,
+    success: true,
+    forwards: [true, true],
+    cvaScopes: [
+      { target: { kind: 'cva-base', definition: 'buttonVariants' }, definition: 'buttonVariants', shared: true },
+    ],
+    files: [],
+  });
+  expect(multi.elements['edit-scope'].value).toBe('2');
+});
+
+test('server inspect-scopes resolves cross-file cva through barrels and reports blocked external cva scopes', async () => {
+  const project = await startTestProject('import { Button, Badge } from "./Button";\nexport const App = () => <main><Button size="lg" /><Badge /></main>;\n');
+  const outsideFile = path.join(path.dirname(project.root), `glide-outside-${Date.now()}.ts`);
+  fs.writeFileSync(outsideFile, 'import { cva } from "class-variance-authority";\nexport const outsideVariants = cva("px-1");\n');
+  try {
+    fs.mkdirSync(path.join(project.root, 'variants'), { recursive: true });
+    fs.mkdirSync(path.join(project.root, 'node_modules', 'fake-ui-kit'), { recursive: true });
+    const extVars = 'import { cva } from "class-variance-authority";\nexport const buttonVariants = cva("rounded font-medium", { variants: { size: { sm: "h-8", lg: "h-10" } }, defaultVariants: { size: "sm" } });\n';
+    const barrel = 'export { buttonVariants } from "./button-variants";\n';
+    project.write('variants/button-variants.ts', extVars);
+    project.write('variants/index.ts', barrel);
+    project.write('node_modules/fake-ui-kit/index.js', 'export const pkgVariants = () => "px-1";\n');
+    const relOutside = path.relative(project.root, outsideFile).replace(/\\/g, '/');
+    const buttonTsx = [
+      'import { buttonVariants } from "./variants";',
+      'import { pkgVariants } from "fake-ui-kit";',
+      `import { outsideVariants } from ${JSON.stringify(relOutside)};`,
+      'export function Button({ className, size, ...props }: any) {',
+      '  return <button className={buttonVariants({ size, className })} {...props} />;',
+      '}',
+      'export function Badge() {',
+      '  return <span className={buttonVariants({ size: "sm" })} />;',
+      '}',
+      'export function PkgBtn() {',
+      '  return <i className={pkgVariants()} />;',
+      '}',
+      'export function OutBtn() {',
+      '  return <b className={outsideVariants()} />;',
+      '}',
+      '',
+    ].join('\n');
+    project.write('Button.tsx', buttonTsx);
+
+    const client = await project.connect();
+    const level = (file: string, marker: string, extra = {}) => {
+      const code = project.read(file);
+      const before = code.slice(0, code.indexOf(marker)).split('\n');
+      return { file, line: before.length, column: before[before.length - 1].length + 1, ...extra };
+    };
+
+    const reply = await request(client, {
+      type: 'inspect-scopes',
+      requestId: 21,
+      levels: [
+        level('Button.tsx', '<button'),
+        level('App.tsx', '<Button', { name: 'Button', props: { size: 'lg' } }),
+      ],
+    }, 'edit-scopes');
+    expect(reply).toMatchObject({
+      requestId: 21,
+      success: true,
+      forwards: [true],
+      cvaScopes: [
+        {
+          target: { kind: 'cva-base', definition: 'buttonVariants' },
+          definition: 'buttonVariants',
+          shared: true,
+          externalFile: 'variants/button-variants.ts',
+          sideEffectFiles: ['variants/button-variants.ts', 'variants/index.ts'],
+        },
+        {
+          target: { kind: 'cva-variant', definition: 'buttonVariants', group: 'size', option: 'lg' },
+          definition: 'buttonVariants',
+          shared: true,
+          externalFile: 'variants/button-variants.ts',
+          sideEffectFiles: ['variants/button-variants.ts', 'variants/index.ts'],
+        },
+      ],
+    });
+    expect(reply.files).toEqual(expect.arrayContaining([
+      expect.objectContaining({ relativeFile: 'variants/button-variants.ts' }),
+      expect.objectContaining({ relativeFile: 'variants/index.ts' }),
+    ]));
+
+    // 1-level inspection against PkgBtn and OutBtn surfaces blocked disabled reasons.
+    const pkgReply = await request(client, {
+      type: 'inspect-scopes',
+      requestId: 22,
+      levels: [level('Button.tsx', '<i')],
+    }, 'edit-scopes');
+    expect(pkgReply).toMatchObject({
+      requestId: 22,
+      success: true,
+      forwards: [],
+      cvaScopes: [
+        {
+          target: { kind: 'cva-base', definition: 'pkgVariants' },
+          definition: 'pkgVariants',
+          shared: true,
+          disabledReason: expect.stringContaining('fake-ui-kit'),
+        },
+      ],
+    });
+
+    const outReply = await request(client, {
+      type: 'inspect-scopes',
+      requestId: 23,
+      levels: [level('Button.tsx', '<b className={outsideVariants')],
+    }, 'edit-scopes');
+    expect(outReply).toMatchObject({
+      requestId: 23,
+      success: true,
+      cvaScopes: [
+        {
+          target: { kind: 'cva-base', definition: 'outsideVariants' },
+          definition: 'outsideVariants',
+          shared: true,
+          disabledReason: expect.stringContaining('outside this project'),
+        },
+      ],
+    });
+  } finally {
+    fs.rmSync(outsideFile, { force: true });
+  }
+});
+
+test('served editor skips get-tree on .ts stale events, refreshes staged sideEffectDigests, and keeps element vs cva-base staged keys separate', () => {
+  const html = getEditorHTML();
+  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)![1];
+  const transportStart = script.indexOf('if (!sourceTransport) sourceTransport =');
+  const initializer = script.slice(transportStart, script.indexOf('socket.send =', transportStart));
+
+  const ctx = vm.createContext({ createSourceMapping, createMutationScope });
+  vm.runInContext(`
+    let sourceTransport = null;
+    const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
+    const stagedEdits = new Map(), selectionSnapshots = new Map(), _styleTimers = new Map(), _pendingEdits = [];
+    const sent = [], toasts = [], iframePosts = [];
+    let selectedSources = [];
+    let currentFile = 'src/Button.tsx', currentGeneration = 0, pendingBatch = null, stagingModeActive = true;
+    let previewState = 'after', selectedElement = { source: 'src/Button.tsx:3:10' };
+    let selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
+    const iframeWidth = { current: 800 };
+    const mutationScope = createMutationScope(() => ({ authoringRepresentation: 'tailwind' }));
+    const crypto = { randomUUID: () => 'tx-1' };
+    const primaryPreview = () => ({ contentWindow: { postMessage(msg) { iframePosts.push(msg); } } });
+    const socket = {
+      readyState: 1,
+      send(raw) { sent.push(JSON.parse(raw)); },
+      sendRaw(raw) { sent.push(JSON.parse(raw)); },
+    };
+    const showToast = (kind, msg) => toasts.push(kind + ':' + msg);
+    function updateStagingBarUI() {} function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} function previewStyleInIframe() {}
+    let scopeResets = 0, scopeRequests = 0;
+    const editScopeController = {
+      reset() { scopeResets++; },
+      request() { scopeRequests++; },
+      remap() {},
+    };
+    ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'stageEdit', 'applyTransactionMappings'])}
+    setFileDigest('src/Button.tsx', 'btn-1');
+    setFileDigest('src/button-variants.ts', 'var-1');
+    ${initializer}
+    sourceTransport.connected();
+
+    // Staging both own marginTop and cva-base marginTop creates two separate non-colliding entries.
+    stageEdit('src/Button.tsx:3:10', { type: 'class', property: 'marginTop', value: '8px', classTarget: { kind: 'element' } });
+    stageEdit('src/Button.tsx:3:10', { type: 'class', property: 'marginTop', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } }, 'src/Button.tsx:3:10', false, ['src/button-variants.ts']);
+
+    // Applying mappings for changedFiles updates staged sideEffectDigests too.
+    applyTransactionMappings({
+      success: true,
+      changedFiles: [{ path: 'C:/repo/src/button-variants.ts', relativePath: 'src/button-variants.ts', newDigest: 'var-2' }],
+      selectionRemaps: [],
+    });
+
+    // STALE_DIGEST naming Button.tsx + button-variants.ts sends get-tree ONLY for Button.tsx and refreshes scopes.
+    sourceTransport.send(JSON.stringify({
+      type: 'edit', file: 'src/Button.tsx', line: 3, column: 10,
+      sideEffectFiles: ['src/button-variants.ts'],
+      change: { type: 'class', property: 'paddingTop', value: '8px' },
+    }));
+    sent.length = 0;
+    sourceTransport.accept({ type: 'status', transactionId: 'edit:tx-1', success: false, error: 'STALE_DIGEST: stale' });
+  `, ctx);
+
+  expect(vm.runInContext('stagedEdits.get("src/Button.tsx:3:10").size', ctx)).toBe(2);
+  const cvaItemDigest = vm.runInContext(
+    'Array.from(stagedEdits.get("src/Button.tsx:3:10").values()).find(v => v.sideEffectDigests).sideEffectDigests["src/button-variants.ts"]',
+    ctx,
+  );
+  expect(cvaItemDigest).toBe('var-2');
+  expect(vm.runInContext('sent', ctx)).toEqual([{ type: 'get-tree', file: 'src/Button.tsx' }]);
+  expect(vm.runInContext('scopeResets', ctx)).toBe(1);
+  expect(vm.runInContext('scopeRequests', ctx)).toBe(1);
+});
+
+test('createMutationScope separates colliding delimiters and createEditScope labels disabled cva-variant options', () => {
+  const scope = createMutationScope(() => ({ authoringRepresentation: 'tailwind' }));
+  const keyA = scope.key({ type: 'class', property: 'padding', classTarget: { kind: 'cva-variant', definition: 'a:b', group: 'c', option: 'd=e' } }, 'padding');
+  const keyB = scope.key({ type: 'class', property: 'padding', classTarget: { kind: 'cva-variant', definition: 'a', group: 'b:c=d', option: 'e' } }, 'padding');
+  expect(keyA).not.toBe(keyB);
+
+  const optionsRendered: Array<{ value: string; textContent: string; disabled: boolean; title?: string }> = [];
+  const selectDom = {
+    value: '0',
+    onchange: null as (() => void) | null,
+    replaceChildren(...nodes: Array<{ value: string; textContent: string; disabled: boolean; title?: string }>) {
+      optionsRendered.length = 0;
+      optionsRendered.push(...nodes);
+    },
+  };
+  const selected = {
+    source: 'src/Button.tsx:3:10',
+    owners: [{ name: 'Button', source: 'src/App.tsx:5:5', root: true }],
+  };
+  const ctrl = createEditScope({
+    dom: {
+      row: { style: { display: 'none' } },
+      select: selectDom,
+      mappingError: { hidden: false },
+      createOption: () => ({ value: '', textContent: '', disabled: false }),
+    },
+    getSelected: () => selected,
+    parseSource: source => {
+      const [file, line, col] = source.split(':');
+      return { file, line: Number(line), column: Number(col) };
+    },
+    send: () => true,
+    setDigest: () => {},
+    registerAlias: () => {},
+    captureStyleFormat: () => 'tailwind',
+    showToast: () => {},
+  });
+
+  ctrl.request();
+  ctrl.accept({
+    type: 'edit-scopes',
+    requestId: 1,
+    success: true,
+    forwards: [true],
+    cvaScopes: [
+      {
+        target: { kind: 'cva-base', definition: 'bv' },
+        definition: 'bv',
+        shared: true,
+        disabledReason: 'className may come from a spread attribute',
+      },
+      {
+        target: { kind: 'cva-variant', definition: 'bv', group: 'variant', option: 'ghost' },
+        definition: 'bv',
+        shared: false,
+        disabledReason: 'className may come from a spread attribute',
+      },
+    ],
+    files: [{ file: 'src/Button.tsx', digest: 'd1' }],
+  });
+
+  expect(optionsRendered.some(o => o.textContent.startsWith('bv (') && o.disabled)).toBe(true);
+  const variantOpt = optionsRendered.find(o => o.textContent.includes('Every <Button variant="ghost">'));
+  expect(variantOpt).toEqual({
+    value: '3',
+    textContent: 'Every <Button variant="ghost"> (className may come from a spread attribute)',
+    disabled: true,
+    title: 'className may come from a spread attribute',
+  });
+  expect(ctrl.current()?.label).toContain('This <Button>');
+  expect(ctrl.current()?.reason).toBeFalsy();
 });

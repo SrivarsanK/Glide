@@ -17,11 +17,17 @@ export interface EditScopeSelection {
   owners?: EditScopeOwner[];
 }
 
+type EditScopeClassTarget =
+  | { kind: 'element' }
+  | { kind: 'cva-base'; definition: string }
+  | { kind: 'cva-variant'; definition: string; group: string; option: string };
+
 export interface EditScopeChange {
   type: string;
   property?: string;
   value?: unknown;
   authoringRepresentation?: string;
+  classTarget?: EditScopeClassTarget;
   variant?: { group: string; option: string };
 }
 
@@ -30,6 +36,15 @@ interface EditScopeVariantInfo {
   option: string;
   definition: string;
   shared?: boolean;
+}
+
+interface EditScopeCvaInfo {
+  target: Exclude<EditScopeClassTarget, { kind: 'element' }>;
+  definition: string;
+  shared: boolean;
+  externalFile?: string;
+  sideEffectFiles?: string[];
+  disabledReason?: string;
 }
 
 interface EditScopeFileInfo {
@@ -46,6 +61,7 @@ export interface EditScopeReply {
   success: boolean;
   forwards?: boolean[];
   variants?: EditScopeVariantInfo[];
+  cvaScopes?: EditScopeCvaInfo[];
   files?: EditScopeFileInfo[];
 }
 
@@ -70,9 +86,12 @@ interface EditScopeDom {
 export interface EditScopeEntry {
   element: string;
   source: string;
+  classTarget?: EditScopeClassTarget;
   variant?: { group: string; option: string };
+  sideEffectFiles?: string[];
   label: string;
   reason?: string;
+  disabledSuffix?: string;
 }
 
 export interface EditScopeOptions {
@@ -133,12 +152,13 @@ export function createEditScope(options: EditScopeOptions) {
     editScopeKey = '';
     editScopeRequest++;
     scopesList = [];
+    if (options.dom.select) options.dom.select.replaceChildren();
     if (options.dom.row) options.dom.row.style.display = 'none';
   }
 
   function request(): void {
     const levels = buildLevels(options.getSelected());
-    const key = levels.length < 2 ? '' : JSON.stringify(levels);
+    const key = levels.length < 1 ? '' : JSON.stringify(levels);
     // The bridge re-reports the selection on scroll and resize; keep the chosen scope while it is the same.
     if (key && key === editScopeKey) return;
     reset();
@@ -163,20 +183,36 @@ export function createEditScope(options: EditScopeOptions) {
       }
       options.setDigest(item.file, item.digest);
     }
-    const owners = selected.owners;
-    if (!owners || !owners.length) return;
+    const rawCvaScopes: EditScopeCvaInfo[] = Array.isArray(message.cvaScopes)
+      ? message.cvaScopes
+      : (message.variants || []).map(variant => ({
+          target: {
+            kind: 'cva-variant',
+            definition: variant.definition,
+            group: variant.group,
+            option: variant.option,
+          },
+          definition: variant.definition,
+          shared: !!variant.shared,
+        }));
+    const owners = selected.owners || [];
+    if (!owners.length && !rawCvaScopes.length) return;
     // Inside a component, an element that does not take the component's className has no usage to choose.
-    if (!owners[0].root && !(message.forwards && message.forwards[0]) && !(message.variants || []).length) return;
+    if (owners.length && !owners[0].root && !(message.forwards && message.forwards[0]) && !rawCvaScopes.length) return;
     const where = (source: string) => {
       const parsed = options.parseSource(source);
       return parsed ? normalizeSlash(parsed.file).split('/').pop() + ':' + parsed.line : '';
     };
     const element = selected.source;
     const scopes: EditScopeEntry[] = [
-      { element, source: element, label: 'Every <' + owners[0].name + '> · ' + where(element) },
+      {
+        element,
+        source: element,
+        label: (owners.length ? 'Every <' + owners[0].name + '>' : 'This element') + ' · ' + where(element),
+      },
     ];
     const forwards = message.forwards || [];
-    const used = forwards.length;
+    const used = owners.length ? forwards.length : 0;
     for (let level = 1; level <= used; level++) {
       const owner = owners[level - 1];
       const blocked = forwards.slice(0, level).findIndex(value => !value);
@@ -185,16 +221,41 @@ export function createEditScope(options: EditScopeOptions) {
         source: owner.source,
         label: (level < used ? 'Every <' + owners[level].name + '>' : 'This <' + owner.name + '>') + ' · ' + where(owner.source),
         reason: blocked < 0 ? '' : '<' + owners[blocked].name + '> does not pass className to the element inside it',
+        ...(blocked < 0 ? {} : { disabledSuffix: 'not passed down' }),
       });
     }
-    for (const variant of message.variants || []) {
-      scopes.push({
-        element,
-        source: element,
-        variant: { group: variant.group, option: variant.option },
-        label: 'Every <' + owners[0].name + ' ' + variant.group + '="' + variant.option + '">'
-          + (variant.shared ? ' · all ' + variant.definition + ' users' : ''),
-      });
+    for (const cvaScope of rawCvaScopes) {
+      if (cvaScope.target.kind === 'cva-base') {
+        scopes.push({
+          element,
+          source: element,
+          ...(cvaScope.disabledReason
+            ? { label: cvaScope.definition, reason: cvaScope.disabledReason }
+            : {
+                classTarget: cvaScope.target,
+                ...(cvaScope.sideEffectFiles && cvaScope.sideEffectFiles.length ? { sideEffectFiles: cvaScope.sideEffectFiles } : {}),
+                label: cvaScope.definition + ' base · all users',
+              }),
+        });
+      } else {
+        const variantTarget = cvaScope.target;
+        const label = (owners.length
+          ? 'Every <' + owners[0].name + ' ' + variantTarget.group + '="' + variantTarget.option + '">'
+          : cvaScope.definition + ' ' + variantTarget.group + '="' + variantTarget.option + '"')
+          + (cvaScope.shared ? ' · all ' + cvaScope.definition + ' users' : '');
+        scopes.push({
+          element,
+          source: element,
+          ...(cvaScope.disabledReason
+            ? { label, reason: cvaScope.disabledReason }
+            : {
+                classTarget: variantTarget,
+                variant: { group: variantTarget.group, option: variantTarget.option },
+                ...(cvaScope.sideEffectFiles && cvaScope.sideEffectFiles.length ? { sideEffectFiles: cvaScope.sideEffectFiles } : {}),
+                label,
+              }),
+        });
+      }
     }
     scopesList = scopes;
     const select = options.dom.select;
@@ -202,17 +263,19 @@ export function createEditScope(options: EditScopeOptions) {
       select.replaceChildren(...scopes.map((scope, index) => {
         const option = options.dom.createOption();
         option.value = String(index);
-        option.textContent = scope.reason ? scope.label + ' (not passed down)' : scope.label;
+        option.textContent = scope.reason ? scope.label + ' (' + (scope.disabledSuffix || scope.reason) + ')' : scope.label;
         option.disabled = !!scope.reason;
         if (scope.reason) option.title = scope.reason;
         return option;
       }));
     }
     // Like a Figma instance, default to the outermost usage that reaches the element. Inline styles
-    // cannot reach a usage, so with that format (the default without Tailwind) stay on every instance.
+    // cannot reach a usage, and shared cva scopes are strictly opt-in.
     let chosen = 0;
     if (options.captureStyleFormat() !== 'inline') {
-      scopes.forEach((scope, index) => { if (index && !scope.variant && !scope.reason) chosen = index; });
+      scopes.forEach((scope, index) => {
+        if (index && !scope.variant && !scope.classTarget && !scope.reason) chosen = index;
+      });
     }
     if (select) {
       select.value = String(chosen);
@@ -225,20 +288,34 @@ export function createEditScope(options: EditScopeOptions) {
   }
 
   /** Class edits for the selection go to its chosen scope; other edits stay on the element. */
-  function route(source: string, change: EditScopeChange): { source: string; change: EditScopeChange } | null {
+  function route(
+    source: string,
+    change: EditScopeChange,
+  ): { source: string; change: EditScopeChange; sideEffectFiles?: string[] } | null {
     const selected = options.getSelected();
     // A scope belongs to the element it was computed for, even if the selection changed without a new report.
     if (!editScope || !selected || !samePoint(source, selected.source) || !samePoint(editScope.element, source)
-      || (samePoint(editScope.source, source) && !editScope.variant)) return { source, change };
+      || (samePoint(editScope.source, source) && !editScope.variant && !editScope.classTarget)) return { source, change };
     if (!['class', 'multi-class', 'style'].includes(change.type)) return { source, change };
-    // Inline styles land on the definition's element, so they cannot follow a usage or variant scope.
+    // Inline styles land on the definition's element, so they cannot follow a usage, cva base, or variant scope.
     if (change.authoringRepresentation === 'inline') {
-      const ownerName = selected.owners?.[0]?.name || 'Component';
-      options.showToast('info', 'Inline styles cannot target this scope. Choose Tailwind, or edit every <' + ownerName + '>.');
+      const ownerName = selected.owners?.[0]?.name;
+      options.showToast(
+        'info',
+        'Inline styles cannot target this scope. Choose Tailwind, or ' + (ownerName ? 'edit every <' + ownerName + '>.' : 'edit this element.'),
+      );
       return null;
     }
     const routed = change.type === 'style' ? { ...change, authoringRepresentation: 'tailwind' } : change;
-    return { source: editScope.source, change: editScope.variant ? { ...routed, variant: editScope.variant } : routed };
+    return {
+      source: editScope.source,
+      change: {
+        ...routed,
+        ...(editScope.classTarget ? { classTarget: editScope.classTarget } : {}),
+        ...(editScope.variant ? { variant: editScope.variant } : {}),
+      },
+      ...(editScope.sideEffectFiles && editScope.sideEffectFiles.length ? { sideEffectFiles: editScope.sideEffectFiles } : {}),
+    };
   }
 
   function remap(remapFn: (source: string) => string): void {
@@ -248,7 +325,7 @@ export function createEditScope(options: EditScopeOptions) {
     }
     if (editScopeKey) {
       const levels = buildLevels(options.getSelected());
-      editScopeKey = levels.length < 2 ? '' : JSON.stringify(levels);
+      editScopeKey = levels.length < 1 ? '' : JSON.stringify(levels);
     }
   }
 

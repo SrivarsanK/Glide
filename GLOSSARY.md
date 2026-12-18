@@ -68,7 +68,13 @@ One meaning per term. The code name is in parentheses when people say something 
 | Term | Meaning |
 | --- | --- |
 | **Style format** | Where a style edit is written. Auto omits `authoringRepresentation` and uses Tailwind when `theme.version !== null`, otherwise inline styles. Tailwind is `'tailwind'`. Inline is `'inline'`. |
-| **edit scope** (`MutationScope`) | The `breakpoint`, `pseudoState`, and `authoringRepresentation` attached to an edit. A breakpoint or pseudo-state requires Tailwind. |
+| **style context** (`MutationScope`) | The `breakpoint`, `pseudoState`, and `authoringRepresentation` attached to an edit. A breakpoint or pseudo-state requires Tailwind. |
+| **edit scope** (`ClassTarget`, `#edit-scope`) | The write target chosen for a selected element: this element (`Every <Component>` / `This element`), an enclosing usage (`This <Component>`), a shared variant (`cva-variant`), or an explicit opt-in shared base (`cva-base`). |
+| **prop scope** | Where a component prop edit applies in the Props panel: `call-site` (the JSX usage) or `source-element` (the element inside the component). |
+| **class forwarding** | Static verification (`forwardsClassName`) that an inner JSX element actually applies the `className` passed to its enclosing component, enabling safe usage-site edits. |
+| **must-flow / may-flow** | Dataflow guarantee in `prop-flow.ts`: static prop origins must trace through immutable `const`/parameter bindings (refusing dynamic wrappers, mutations, or partial templates) and spreads are checked before assuming forwarding. |
+| **cva definition** | A `cva(...)` call (local or imported from an in-project `.ts`/`.tsx` module via `createModuleResolver`) whose base string and variant map can be targeted through `ClassTarget`. |
+| **shared cva base** (`cva-base`) | An explicit opt-in edit scope for editing the base class string of a `cva` definition when multiple call sites or files share it (`usedElsewhere === true`). Excluded from default auto-selection. |
 | **animation layer** | CSS keyframe animations authored from the Animation panel (`enter`, `in-view` via `@supports (animation-timeline: view())`, and `loop`) into Tailwind v4 `@theme`, Tailwind v3 `tailwind.config`, or plain CSS, always gated by `prefers-reduced-motion` and written/undone atomically across the stylesheet and component file. Elements driven by JS libraries (Framer Motion, GSAP, AOS, Svelte transitions, Vue `v-motion`) are kept read-only. |
 | **asset board** | The project media browser (`Ctrl Alt A`) scanning `public/`, `static/` and `src/assets/` for images, icons, video, audio and fonts, with Used-In tracking, sandboxed previews, uploads and click/drag insertion into artboards. |
 | **code panel** | The read-only **Code** inspector tab (`Ctrl Alt C`) among **Design**, **Code**, and **Tokens**, displaying syntax-highlighted source scrolled to the selected element's exact line span with Copy and Open in editor. |

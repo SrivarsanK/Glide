@@ -4,6 +4,37 @@ export interface MutationScope {
   authoringRepresentation?: 'tailwind' | 'inline';
 }
 
+export type ClassTarget =
+  | { kind: 'element' }
+  | { kind: 'cva-base'; definition: string }
+  | { kind: 'cva-variant'; definition: string; group: string; option: string };
+
+export interface EditScopeDescriptor {
+  kind: 'element' | 'usage' | 'cva-base' | 'cva-variant';
+  source: string;
+  classTarget?: ClassTarget;
+  sideEffectFiles?: string[];
+  label: string;
+  reason?: string;
+}
+
+export interface ExternalModuleSource {
+  file: string;
+  exportName: string;
+  source: string;
+  chainFiles?: string[];
+}
+
+export type ExternalSymbolResolution =
+  | ({ kind: 'resolved' } & ExternalModuleSource)
+  | { kind: 'blocked'; reason: string };
+
+export type ExternalSymbolResolver = (
+  specifier: string,
+  importedName: string,
+  fromFile?: string,
+) => ExternalSymbolResolution | null;
+
 /** Split variants without treating colons inside arbitrary values as separators. */
 export function splitClassVariants(token: string): string[] {
   const parts: string[] = [];
