@@ -2,24 +2,11 @@ import _generate from '@babel/generator';
 import * as t from '@babel/types';
 import type { TailwindTheme } from '@srivarsank/core';
 import { readClassExpression, type BindingScope, type ClassPiece, type VariantOption } from './class-expression.js';
+import { spreadOmitsProp } from './prop-flow.js';
 import { DEFAULT_THEME, getNewClass, isImportantClass, planClassEdit, refuseCenterStroke, updateClassString, type ClassEditPlan } from './tailwind-class-plan.js';
 
 type GenerateFn = typeof _generate.default;
 const generate = ((_generate as unknown as { default?: GenerateFn }).default ?? _generate) as unknown as GenerateFn;
-
-/** Whether a spread is the rest of an object that already took `name` out, as in `({ className, ...props })`. */
-export function restWithout(spread: t.JSXSpreadAttribute, name: string, scope?: BindingScope): boolean {
-  if (!t.isIdentifier(spread.argument)) return false;
-  const rest = spread.argument.name;
-  const binding = scope?.getBinding(rest);
-  let pattern = binding?.constant ? binding.path?.node : null;
-  if (t.isVariableDeclarator(pattern)) pattern = pattern.id;
-  if (t.isAssignmentPattern(pattern)) pattern = pattern.left;
-  if (!t.isObjectPattern(pattern)) return false;
-  return pattern.properties.some(p => t.isRestElement(p) && t.isIdentifier(p.argument, { name: rest }))
-    && pattern.properties.some(p => t.isObjectProperty(p) && !p.computed
-      && (t.isIdentifier(p.key, { name }) || t.isStringLiteral(p.key, { value: name })));
-}
 
 function getStaticAttribute(opening: t.JSXOpeningElement, name: string, scope?: BindingScope): t.JSXAttribute | undefined {
   const attributes = opening.attributes.filter((attr): attr is t.JSXAttribute =>
@@ -28,7 +15,7 @@ function getStaticAttribute(opening: t.JSXOpeningElement, name: string, scope?: 
   // A spread after the attribute overrides it; a written attribute goes last, after every spread.
   const position = attr ? opening.attributes.indexOf(attr) : -1;
   if (opening.attributes.some((spread, index) => t.isJSXSpreadAttribute(spread) && index > position
-    && !restWithout(spread, name, scope))) {
+    && !spreadOmitsProp(spread, name, scope))) {
     throw new Error(`UNSUPPORTED_OPERATION: ${name} may come from a spread attribute.`);
   }
   if (attributes.length > 1) {

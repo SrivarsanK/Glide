@@ -8,7 +8,7 @@ import * as t from '@babel/types';
 import _generate from '@babel/generator';
 
 const generate = (_generate as any).default || _generate;
-const CLASS_HELPERS = new Set(['cn', 'clsx', 'cx', 'classnames', 'classNames', 'twMerge', 'twJoin']);
+export const CLASS_HELPERS = new Set(['cn', 'clsx', 'cx', 'classnames', 'classNames', 'twMerge', 'twJoin']);
 
 /** The scope of the edited element, used to find cva definitions. */
 export interface BindingScope { getBinding(name: string): any }
@@ -259,7 +259,17 @@ export function readClassExpression(expression: t.Expression, scope?: BindingSco
       }
     } else if (t.isCallExpression(node) && t.isIdentifier(node.callee)) {
       const definition = cvaDefinition(node.callee.name, scope);
-      if (definition) visitCva(definition, node.callee.name, origin.condition);
+      if (definition) {
+        visitCva(definition, node.callee.name, origin.condition);
+        const callArg = node.arguments[0];
+        if (t.isObjectExpression(callArg)) {
+          for (const field of callArg.properties) {
+            if (t.isObjectProperty(field) && ['class', 'className'].includes(propertyName(field) ?? '')) {
+              visit(field.value, origin);
+            }
+          }
+        }
+      }
     }
   };
 
