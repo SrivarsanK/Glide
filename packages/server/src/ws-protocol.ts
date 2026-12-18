@@ -204,6 +204,10 @@ function handleGetTree(ws: WebSocket, message: any, ctx: GlideWsContext): void {
   if (file) {
     const code = fs.readFileSync(file, 'utf-8');
     const tree = buildComponentTree(code, file);
+    let workspaceObjects: ReturnType<typeof listWorkspaceObjects> = [];
+    if (sourceKind(file) === 'jsx') {
+      try { workspaceObjects = listWorkspaceObjects(code, file); } catch {}
+    }
     const normPath = ctx.normalizePathKey(file);
     ws.send(JSON.stringify({
       type: 'tree',
@@ -211,7 +215,7 @@ function handleGetTree(ws: WebSocket, message: any, ctx: GlideWsContext): void {
       relativeFile: ctx.projectPaths.relative(file),
       requestedFile,
       tree,
-      workspaceObjects: sourceKind(file) === 'jsx' ? listWorkspaceObjects(code, file) : [],
+      workspaceObjects,
       digest: contentDigest(code),
       generation: ctx.fileGenerations.get(normPath) || 0,
     }));

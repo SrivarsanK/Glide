@@ -73,6 +73,7 @@ export interface FileDiff {
   file: string;
   before: string;
   after: string;
+  aliases?: string[];
 }
 
 export interface HistoryRemap {

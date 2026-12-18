@@ -4,8 +4,9 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { MutationService, contentDigest, matchesSideEffectDigestKey, type MutationOperation } from '../../packages/server/src/mutation-service.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
+import { assessOwnerSource, checkOwnerEditError, ownerKeyFor } from '../../packages/server/src/next-owner.js';
 import { listWorkspaceObjects, transformJSXBatch } from '../../packages/ast-writer/src/index.js';
-import { buildComponentTree, parseTSX, resolveComponentDefinition, sourceKind } from '../../packages/core/src/index.js';
+import { ProjectPaths, buildComponentTree, parseTSX, resolveComponentDefinition, sourceKind } from '../../packages/core/src/index.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -414,5 +415,74 @@ describe('Mutation transactions', () => {
     const restoreMts = await f.service.restoreHistory('undo-mts', store, 'undo');
     expect(restoreMts.success, restoreMts.error).toBe(true);
     expect(fs.readFileSync(mtsPath, 'utf8')).toBe(genericTs);
+  });
+
+  test('owner proof validation uses resolved path rather than alias extension', () => {
+    const f = fixture();
+    const appPath = path.join(f.root, 'App.tsx');
+    const code = 'export const App = () => <div />;';
+    fs.writeFileSync(appPath, code);
+    const paths = new ProjectPaths(f.root);
+    const aliasPaths = Object.create(paths, {
+      resolve: { value: (target: string, mustExist = true) => target === 'Alias.ts' ? paths.resolve('App.tsx', mustExist) : paths.resolve(target, mustExist) },
+    }) as ProjectPaths;
+
+    const column = code.indexOf('<div') + 1;
+    const assessed = assessOwnerSource(aliasPaths, { file: 'Alias.ts', line: 1, column, sourcesContent: code }, 'div');
+    expect(typeof assessed).toBe('object');
+    const proof = assessed as { digest: string; hash: string };
+    const key = ownerKeyFor(aliasPaths, 'App.tsx', 1, column)!;
+    expect(key).toBe(`App.tsx:1:${column}`);
+
+    const ownerProof = new Map([[key, proof]]);
+    const readonly = new Map<string, string>();
+    expect(checkOwnerEditError(aliasPaths, readonly, ownerProof, 'Alias.ts', 1, column)).toBeNull();
+  });
+
+  test('directory junction edits preserve explicit alias identity through history undo', async () => {
+    const f = fixture();
+    const srcDir = path.join(f.root, 'src');
+    const aliasDir = path.join(f.root, 'alias');
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.symlinkSync(srcDir, aliasDir, process.platform === 'win32' ? 'junction' : 'dir');
+    const actualFile = path.join(srcDir, 'Actual.tsx');
+    const before = 'export const App = () => <div><span>keep</span></div>;\n';
+    fs.writeFileSync(actualFile, before);
+    const canonicalActual = fs.realpathSync.native(actualFile).replace(/\\/g, '/');
+
+    const store = new HistoryStore();
+    const persistedAliases: Array<string[] | undefined> = [];
+    const service = new MutationService(f.root, {
+      onPersist: (diffs, _ops, meta) => {
+        persistedAliases.push(diffs[0]?.aliases);
+        store.push({ description: 'Insert child via alias', diffs, ...meta });
+      },
+    });
+
+    const divCol = before.indexOf('<div') + 1;
+    const forward = await service.execute('ins-alias', [{
+      operationId: 'op-ins',
+      filePath: 'alias/Actual.tsx',
+      expectedDigest: contentDigest(before),
+      line: 1,
+      column: divCol,
+      change: { type: 'insert', elementType: 'rectangle', width: 120, height: 80 },
+    }]);
+    expect(forward.success, forward.error).toBe(true);
+    expect(persistedAliases[0]).toContain('alias/Actual.tsx');
+    const createdId = forward.createdSourceIds?.[0];
+    expect(createdId).toBeDefined();
+    const createdCoords = createdId!.split(':').slice(-2).join(':');
+
+    const undo = await service.restoreHistory('undo-alias', store, 'undo');
+    expect(undo.success, undo.error).toBe(true);
+    expect(fs.readFileSync(actualFile, 'utf8')).toBe(before);
+    const expectedBeforeDigest = contentDigest(before);
+    expect(undo.selectionRemaps.some(r => r.oldSourceId.startsWith('alias/Actual.tsx:') && r.newDigest === expectedBeforeDigest)).toBe(true);
+    expect(undo.selectionRemaps.some(r => r.oldSourceId.startsWith(`${canonicalActual}:`) && r.newDigest === expectedBeforeDigest)).toBe(true);
+    expect(undo.deletedSourceIds).toEqual(expect.arrayContaining([
+      `alias/Actual.tsx:${createdCoords}`,
+      `${canonicalActual}:${createdCoords}`,
+    ]));
   });
 });

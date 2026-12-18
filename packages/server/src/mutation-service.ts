@@ -85,6 +85,7 @@ interface BufferState {
   after: string;
   mode: number;
   temporary?: string;
+  aliases?: Set<string>;
 }
 
 /** Apply edits in memory before any file write. */
@@ -96,7 +97,7 @@ export class MutationService {
 
   constructor(projectRoot: string, private readonly options: {
     rename?: typeof fs.renameSync;
-    onPersist?: (diffs: { file: string; before: string; after: string }[], operations: MutationOperation[], meta: { selectionRemaps: HistoryRemap[]; deletedSourceIds: string[]; createdSourceIds: string[] }) => void;
+    onPersist?: (diffs: { file: string; before: string; after: string; aliases?: string[] }[], operations: MutationOperation[], meta: { selectionRemaps: HistoryRemap[]; deletedSourceIds: string[]; createdSourceIds: string[] }) => void;
     onRestore?: (diffs: { file: string; before: string; after: string }[]) => void;
     /** Tailwind theme for class edits; defaults to the project's own theme. */
     theme?: () => TailwindTheme;
@@ -296,7 +297,14 @@ export class MutationService {
         buffer.after = transformed.code;
         const newDigest = contentDigest(buffer.after);
         createdSourceIds.push(...transformed.created.map(node => `${edits[0].filePath.replace(/\\/g, '/')}:${node.line}:${node.column}`));
-        const aliases = new Set([buffer.file, ...edits.map(edit => edit.filePath)].map(file => file.replace(/\\/g, '/')));
+        const canonical = buffer.file.replace(/\\/g, '/');
+        for (const edit of edits) {
+          const alias = edit.filePath.replace(/\\/g, '/');
+          if (alias && alias !== canonical) {
+            (buffer.aliases ??= new Set()).add(alias);
+          }
+        }
+        const aliases = new Set([canonical, ...(buffer.aliases ?? [])]);
         for (const file of aliases) {
           deletedSourceIds.push(...transformed.removed.map(node => `${file}:${node.line}:${node.column}`));
           selectionRemaps.push(...transformed.remaps.map(remap => ({
@@ -384,11 +392,20 @@ export class MutationService {
         restoration.confirm();
         if (written.length) this.options.onRestore?.(written.map(({ file, before, after }) => ({ file, before, after })));
       } else if (written.length) {
-        this.options.onPersist?.(written.map(({ file, before, after }) => ({ file, before, after })), operations, {
-          selectionRemaps,
-          deletedSourceIds,
-          createdSourceIds,
-        });
+        this.options.onPersist?.(
+          written.map(({ file, before, after, aliases }) => ({
+            file,
+            before,
+            after,
+            ...(aliases?.size ? { aliases: [...aliases] } : {}),
+          })),
+          operations,
+          {
+            selectionRemaps,
+            deletedSourceIds,
+            createdSourceIds,
+          },
+        );
       }
       const result: MutationResult = {
         transactionId, success: true,

@@ -43,14 +43,18 @@ function fileDigest(content: string): string {
   return crypto.createHash('sha256').update(content).digest('hex');
 }
 
+function diffPaths(diff: FileDiff): string[] {
+  return diff.aliases?.length ? [diff.file, ...diff.aliases] : [diff.file];
+}
+
 function findMatchingDiff(file: string, diffs: FileDiff[]): FileDiff | undefined {
   const norm = normalizePath(file);
-  const exact = diffs.find(d => normalizePath(d.file) === norm);
+  const exact = diffs.find(d => diffPaths(d).some(p => normalizePath(p) === norm));
   if (exact) return exact;
   const lower = norm.toLowerCase();
-  const caseExact = diffs.find(d => normalizePath(d.file).toLowerCase() === lower);
+  const caseExact = diffs.find(d => diffPaths(d).some(p => normalizePath(p).toLowerCase() === lower));
   if (caseExact) return caseExact;
-  return diffs.find(d => pathsMatch(d.file, file));
+  return diffs.find(d => diffPaths(d).some(p => pathsMatch(p, file)));
 }
 
 function expandIdAliases(ids: string[], remaps: HistoryRemap[], diffs: FileDiff[]): string[] {
@@ -61,7 +65,9 @@ function expandIdAliases(ids: string[], remaps: HistoryRemap[], diffs: FileDiff[
     if (!parsed) continue;
     const diff = findMatchingDiff(parsed.file, diffs);
     const aliases = new Set<string>([parsed.file]);
-    if (diff) aliases.add(normalizePath(diff.file));
+    if (diff) {
+      for (const file of diffPaths(diff)) aliases.add(normalizePath(file));
+    }
     for (const remap of remaps) {
       const rp = parseSourceId(remap.oldSourceId);
       if (!rp) continue;
@@ -238,6 +244,9 @@ export class HistoryStore {
           const existing = last.diffs.find(d => d.file === newDiff.file);
           if (existing) {
             existing.after = newDiff.after;
+            if (newDiff.aliases?.length) {
+              existing.aliases = [...new Set([...(existing.aliases ?? []), ...newDiff.aliases])];
+            }
           } else {
             last.diffs.push(newDiff);
           }
@@ -375,7 +384,7 @@ export class HistoryStore {
     let changed = false;
 
     for (const entry of this.stack) {
-      if (!entry.diffs.some(d => pathsMatch(d.file, norm))) continue;
+      if (!entry.diffs.some(d => diffPaths(d).some(p => pathsMatch(p, norm)))) continue;
       const existing = entry.driftedFiles ?? [];
       const hasFile = existing.some(f => pathsMatch(f, norm));
       if (matchesExpected) {

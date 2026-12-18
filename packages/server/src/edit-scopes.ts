@@ -14,7 +14,13 @@ export function handleInspectScopes(ws: WebSocket, message: any, ctx: GlideWsCon
       throw new Error('INVALID_MESSAGE: Edit scopes need the element and at least one component usage.');
     }
     const byRequested = new Map<string, { canonical: string; code: string }>();
-    const byCanonical = new Map<string, { file: string; canonicalFile: string; relativeFile: string; digest: string }>();
+    const byCanonical = new Map<string, {
+      file: string;
+      canonicalFile: string;
+      relativeFile: string;
+      digest: string;
+      aliases?: string[];
+    }>();
     const read = (requested: string) => {
       let entry = byRequested.get(requested);
       if (!entry) {
@@ -23,13 +29,21 @@ export function handleInspectScopes(ws: WebSocket, message: any, ctx: GlideWsCon
         const code = fs.readFileSync(canonical, 'utf8');
         entry = { canonical, code };
         byRequested.set(requested, entry);
-        if (!byCanonical.has(canonical)) {
+        const existing = byCanonical.get(canonical);
+        if (!existing) {
           byCanonical.set(canonical, {
             file: requested,
             canonicalFile: canonical,
             relativeFile: ctx.projectPaths.relative(canonical),
             digest: contentDigest(code),
           });
+        } else if (
+          requested !== existing.file
+          && requested !== existing.canonicalFile
+          && requested !== existing.relativeFile
+          && !existing.aliases?.includes(requested)
+        ) {
+          (existing.aliases ??= []).push(requested);
         }
       }
       return entry;

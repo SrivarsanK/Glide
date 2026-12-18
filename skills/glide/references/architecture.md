@@ -114,7 +114,8 @@ The first message must be `hello` with the session token from the editor page. O
 | `edit`, `insert`, `reorder`, `reparent`, `group`, `ungroup`, `arrange` | Client → Server | Single operations; handled as a transaction |
 | `status` | Server → Client | Result: `success`, `error`, `transactionId`, `action`, `changedFiles`, `selectionRemaps`, `deletedSourceIds`, `createdSourceIds`, `operationResults`, `count` |
 | `get-tree` `{ file }` | Client → Server | Reply `tree` with the layer tree, `digest` and `generation` |
-| `scene_update` `{ file, elements, generation }` | Server → Client | A JSX/TS/JS file changed outside the editor |
+| `scene_update` `{ file, relativeFile, elements, generation }` | Server → Client | A JSX-capable source file (`.tsx`, `.jsx`, `.js`, `.mjs`, `.cjs`) changed outside the editor |
+| `file-digest` `{ file, relativeFile, digest, generation }` | Server → Client | A non-JSX TypeScript file (`.ts`, `.mts`, `.cts`) changed outside the editor |
 | `list-routes` / `routes` | Both | Discover app routes for Pages & route artboards |
 | `resolve-source` / `source-resolved` | Both | Resolve and verify a React owner-stack position via dev source maps |
 | `get-element-source` / `element-source` | Both | Read raw source span (`code`, optional `fullCode`, `language`, `span`) for the read-only Code panel (syntax-highlighted client-side) |

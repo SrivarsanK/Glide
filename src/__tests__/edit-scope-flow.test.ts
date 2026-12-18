@@ -443,6 +443,7 @@ export function Hero() {
   const dedup = await request(client, { type: 'inspect-scopes', requestId: 10, levels: [
     level('Button.tsx', '<button'), { ...level('./Button.tsx', '<Button', { name: 'Button', props: { size: 'lg' } }), file: './Button.tsx' }] }, 'edit-scopes');
   expect(dedup.files).toHaveLength(1);
+  expect(dedup.files[0].aliases).toContain('./Button.tsx');
   const hero = await request(client, { type: 'inspect-scopes', requestId: 8, levels: [
     level('Button.tsx', '<section'), level('App.tsx', '<Hero', { name: 'Hero', props: {} })] }, 'edit-scopes');
   expect(hero).toMatchObject({ success: true, forwards: [false], variants: [] });
@@ -451,18 +452,30 @@ export function Hero() {
   expect(outside.success).toBe(false);
 });
 
-test('WebSocket mutations forward sideEffectDigests, .mts get-tree succeeds, and .ts drift emits file-digest', async () => {
+test('WebSocket mutations forward sideEffectDigests, .mts/.cjs get-tree succeeds with workspace fallback, and .ts drift emits file-digest', async () => {
   const f = await startTestProject('export const App = () => <a href="/next">Go</a>;\n');
   fs.mkdirSync(path.join(f.root, 'src'), { recursive: true });
   fs.writeFileSync(path.join(f.root, 'src', 'app.css'), '@import "tailwindcss";\nbody { color: black; }\n');
   fs.writeFileSync(path.join(f.root, 'src', 'main.tsx'), "import './app.css';\n");
   fs.writeFileSync(path.join(f.root, 'src', 'variants.ts'), 'export const identity = <T>(x: T): T => <T>x;\n');
   fs.writeFileSync(path.join(f.root, 'src', 'helpers.mts'), 'export const identity = <T>(x: T): T => <T>x;\n');
+  const cjsCode = 'const await = 1; module.exports = await;\n';
+  fs.writeFileSync(path.join(f.root, 'src', 'settings.cjs'), cjsCode);
+  fs.writeFileSync(path.join(f.root, 'src', 'Workspace.tsx'), 'export const W = () => <main>{false && <div data-gl-workspace-id="ws-1" data-gl-workspace-x="20" data-gl-workspace-y="30" />}</main>;\n');
 
   const client = await f.connect();
   const mtsTree = await request(client, { type: 'get-tree', file: 'src/helpers.mts' }, 'tree');
   expect(mtsTree.tree).toEqual([]);
   expect(mtsTree.workspaceObjects).toEqual([]);
+
+  const cjsTree = await request(client, { type: 'get-tree', file: 'src/settings.cjs' }, 'tree');
+  expect(cjsTree.relativeFile).toBe('src/settings.cjs');
+  expect(cjsTree.tree).toEqual([]);
+  expect(cjsTree.workspaceObjects).toEqual([]);
+  expect(cjsTree.digest).toMatch(/^[a-f0-9]{64}$/);
+
+  const wsTree = await request(client, { type: 'get-tree', file: 'src/Workspace.tsx' }, 'tree');
+  expect(wsTree.workspaceObjects).toEqual([expect.objectContaining({ id: 'ws-1', x: 20, y: 30 })]);
 
   const edit = f.edit({ type: 'attribute', property: 'href', value: '/next', pageTransition: 'dissolve' }, '<a');
   const stale = await request(client, { ...edit, sideEffectDigests: { 'src/app.css': 'wrong-digest' } });
@@ -515,7 +528,17 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     });
     ${functions(script, ['requestEditScopes', 'acceptEditScopes', 'scopedEdit', 'applyTransactionMappings'])}
     requestEditScopes();
-    acceptEditScopes({ type: 'edit-scopes', requestId: 1, success: true, forwards: [true, true], variants: [], files: [] });
+    acceptEditScopes({
+      type: 'edit-scopes',
+      requestId: 1,
+      success: true,
+      forwards: [true, true],
+      variants: [],
+      files: [{ file: 'src/Button.tsx', canonicalFile: 'C:/repo/src/Button.tsx', relativeFile: 'src/Button.tsx', aliases: ['./src/Button.tsx'], digest: 'd-btn-1' }],
+    });
+  `, remapCtx);
+  expect(vm.runInContext('getFileDigest("./src/Button.tsx")', remapCtx)).toBe('d-btn-1');
+  vm.runInContext(`
     applyTransactionMappings({
       success: true,
       changedFiles: [{ path: 'C:/repo/src/main.tsx', relativePath: 'src/main.tsx', newDigest: 'd-main-2' }],
@@ -529,9 +552,10 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     .toEqual({ source: 'src/main.tsx:10:9:bbbb2222', change: { type: 'class', property: 'padding', value: 16 } });
   expect(vm.runInContext('selectedElement.owners[1].source', remapCtx)).toBe('src/main.tsx:10:9:bbbb2222');
   expect(vm.runInContext('getFileDigest("src/main.tsx")', remapCtx)).toBe('d-main-2');
+  expect(vm.runInContext('getFileDigest("./src/Button.tsx")', remapCtx)).toBe('d-btn-2');
 
   // 2. Overlay guards: unsolicited non-current tree keeps currentFile/stagedEdits intact while syncing digests;
-  // requested current-file tree re-stamps staged edits; file-digest syncs metadata only.
+  // requested current-file tree re-stamps staged edits; file-digest syncs metadata only; scene_update reloads only the active file.
   const guardCtx = vm.createContext({ createSourceMapping });
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
@@ -539,12 +563,15 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
       ['src/Other.tsx:1:1', new Map([['k', { parsed: { file: 'src/Other.tsx', expectedDigest: 'd-other-orig' } }]])],
       ['src/About.tsx:1:1', new Map([['k', { parsed: { file: 'src/About.tsx', expectedDigest: 'd-about-orig' } }]])],
     ]);
-    let currentFile = 'C:/repo/src/About.tsx', selectedElement = null, lastRequestedTreeFile = 'src/About.tsx';
+    let currentFile = 'C:/repo/src/About.tsx', currentGeneration = 0, selectedElement = null, lastRequestedTreeFile = 'src/About.tsx';
     const sourceProps = { request() {} };
-    const warnings = [];
+    const warnings = [], previewPosts = [], sent = [];
     const console = { warn(...args) { warnings.push(args); } };
+    const primaryPreview = () => ({ contentWindow: { postMessage(msg) { previewPosts.push(msg); } } });
+    const WebSocket = { OPEN: 1 };
+    const socket = { readyState: 1, send(raw) { sent.push(JSON.parse(raw)); } };
     ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest',
-      'syncFileMetadata', 'shouldApplyTree', 'acceptTreeMessage'])}
+      'syncFileMetadata', 'shouldApplyTree', 'acceptTreeMessage', 'handleSceneUpdateMessage'])}
     function dispatchTree(msg) {
       const ok = acceptTreeMessage(msg);
       if (ok) currentFile = msg.file;
@@ -559,6 +586,29 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
   expect(vm.runInContext('stagedEdits.get("src/Other.tsx:1:1").get("k").parsed.expectedDigest', guardCtx)).toBe('d-other-orig');
   expect(vm.runInContext('getFileDigest("src/Other.tsx")', guardCtx)).toBe('d-other-2');
   expect(vm.runInContext('sameSourceFile("src/Other.tsx", "C:/repo/src/Other.tsx")', guardCtx)).toBe(true);
+
+  vm.runInContext(
+    `handleSceneUpdateMessage({ type: 'scene_update', file: 'C:/repo/eslint.config.mjs', relativeFile: 'eslint.config.mjs', generation: 99 })`,
+    guardCtx,
+  );
+  expect(vm.runInContext('previewPosts', guardCtx)).toEqual([{ type: 'glide:request-scene-nodes' }]);
+  expect(vm.runInContext('sent', guardCtx)).toEqual([]);
+  expect(vm.runInContext('currentGeneration', guardCtx)).toBe(0);
+
+  vm.runInContext(
+    `handleSceneUpdateMessage({ type: 'scene_update', file: 'C:/repo/src/About.tsx', relativeFile: 'src/About.tsx', generation: 7 })`,
+    guardCtx,
+  );
+  expect(vm.runInContext('currentGeneration', guardCtx)).toBe(7);
+  expect(vm.runInContext('sent', guardCtx)).toEqual([{ type: 'get-tree', file: 'C:/repo/src/About.tsx' }]);
+
+  vm.runInContext(
+    `currentFile = 'src/About.tsx'; sent.length = 0; handleSceneUpdateMessage({ type: 'scene_update', file: 'C:/repo/src/About.tsx', relativeFile: 'src/About.tsx', generation: 8 })`,
+    guardCtx,
+  );
+  expect(vm.runInContext('currentGeneration', guardCtx)).toBe(8);
+  expect(vm.runInContext('sent', guardCtx)).toEqual([{ type: 'get-tree', file: 'src/About.tsx' }]);
+  vm.runInContext(`currentFile = 'C:/repo/src/About.tsx'`, guardCtx);
 
   expect(vm.runInContext(
     `dispatchTree({ type: 'tree', file: 'C:/repo/src/About.tsx', requestedFile: 'src/About.tsx', relativeFile: 'src/About.tsx', digest: 'd-about-2', tree: [] })`,
@@ -589,6 +639,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
   // 3. Handler wiring, authenticated reconnect currentFile, and removal of digestOnly / handleFileDigestMessage.
   expect(script).toMatch(/if \(message\.type === 'file-digest'\) \{\s*syncFileMetadata\(message\);\s*return;\s*\}/);
   expect(script).toContain('if (!acceptTreeMessage(message)) return;');
+  expect(script).toContain('handleSceneUpdateMessage(message);');
   expect(script).toContain("{ type: 'get-tree', ...(currentFile ? { file: currentFile } : {}) }");
   expect(script).not.toContain('digestOnly');
   expect(script).not.toContain('handleFileDigestMessage');

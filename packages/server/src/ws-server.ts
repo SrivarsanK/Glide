@@ -366,6 +366,7 @@ export class GlideServer {
           this.broadcast({
             type: 'scene_update',
             file: filePath,
+            relativeFile: this.projectPaths.relative(filePath),
             elements,
             generation: this.fileGenerations.get(normPath) || 0
           });

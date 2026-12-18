@@ -232,4 +232,31 @@ describe('HistoryStore Undo/Redo System', () => {
       { oldSourceId: 'src/Button.tsx:1:10', oldHash: 'bbbb2222', newHash: 'aaaa1111', newDigest: untouchedDigest, newCoordinates: { line: 1, column: 10 } },
     ]);
   });
+
+  test('prepareRestore matches explicit diff aliases while keeping unrelated files excluded', () => {
+    const beforeActual = '<div><span>a</span></div>';
+    const afterActual = '<div><span>a</span><p>b</p></div>';
+    const otherDigest = sha256('<other />');
+    store.push({
+      description: 'Edit through symlink alias',
+      diffs: [{ file: 'C:/repo/src/Actual.tsx', aliases: ['Alias.tsx'], before: beforeActual, after: afterActual }],
+      selectionRemaps: [
+        { oldSourceId: 'Alias.tsx:1:10', oldHash: 'h1', newHash: 'h2', newDigest: 'd-forward', newCoordinates: { line: 1, column: 10 } },
+        { oldSourceId: 'C:/repo/src/Actual.tsx:2:5', oldHash: 'h3', newHash: 'h4', newDigest: 'd-forward', newCoordinates: { line: 2, column: 5 } },
+        { oldSourceId: 'src/Other.tsx:1:1', oldHash: 'ho1', newHash: 'ho2', newDigest: otherDigest, newCoordinates: { line: 1, column: 1 } },
+      ],
+      createdSourceIds: ['Alias.tsx:1:25'],
+    });
+
+    const undoPlan = store.prepareRestore(-1);
+    expect(undoPlan.selectionRemaps).toEqual([
+      { oldSourceId: 'Alias.tsx:1:10', oldHash: 'h2', newHash: 'h1', newDigest: sha256(beforeActual), newCoordinates: { line: 1, column: 10 } },
+      { oldSourceId: 'C:/repo/src/Actual.tsx:2:5', oldHash: 'h4', newHash: 'h3', newDigest: sha256(beforeActual), newCoordinates: { line: 2, column: 5 } },
+      { oldSourceId: 'src/Other.tsx:1:1', oldHash: 'ho2', newHash: 'ho1', newDigest: otherDigest, newCoordinates: { line: 1, column: 1 } },
+    ]);
+    expect(undoPlan.deletedSourceIds).toEqual(expect.arrayContaining([
+      'Alias.tsx:1:25',
+      'C:/repo/src/Actual.tsx:1:25',
+    ]));
+  });
 });

@@ -36,6 +36,7 @@ interface EditScopeFileInfo {
   file: string;
   canonicalFile?: string;
   relativeFile?: string;
+  aliases?: string[];
   digest: string;
 }
 
@@ -156,6 +157,9 @@ export function createEditScope(options: EditScopeOptions) {
       if (canonical) {
         if (item.file) options.registerAlias(canonical, item.file);
         if (item.relativeFile) options.registerAlias(canonical, item.relativeFile);
+        for (const alias of item.aliases || []) {
+          if (alias) options.registerAlias(canonical, alias);
+        }
       }
       options.setDigest(item.file, item.digest);
     }

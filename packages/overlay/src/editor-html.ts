@@ -1069,18 +1069,7 @@ ${getEditorBodyMarkup(config)}
                     });
                   }
                 } else if (message.type === 'scene_update') {
-                  if (typeof message.generation === 'number') {
-                    currentGeneration = message.generation;
-                  }
-                  // Request fresh scene nodes with bounding rects from iframe bridge
-                  const ifr = primaryPreview();
-                  if (ifr && ifr.contentWindow) {
-                    ifr.contentWindow.postMessage({ type: 'glide:request-scene-nodes' }, '*');
-                  }
-                  // If the edited file is currently displayed, request fresh component tree
-                  if (currentFile && socket && socket.readyState === WebSocket.OPEN) {
-                    socket.send(JSON.stringify({ type: 'get-tree', file: currentFile }));
-                  }
+                  handleSceneUpdateMessage(message);
                 } else if (message.type === 'HISTORY_UPDATE') {
                   updateHistoryUI(message.stack, message.currentIndex);
                 } else if (message.type === 'status') {
@@ -1716,6 +1705,24 @@ ${getEditorBodyMarkup(config)}
               return false;
             }
             return applyTree;
+          }
+          function handleSceneUpdateMessage(message) {
+            if (message.file && message.relativeFile) {
+              registerSourceAlias(message.file, message.relativeFile);
+            }
+            const activeFile = !message.file || (currentFile && sameSourceFile(message.file, currentFile));
+            if (typeof message.generation === 'number' && (!currentFile || activeFile)) {
+              currentGeneration = message.generation;
+            }
+            // Request fresh scene nodes with bounding rects from iframe bridge
+            const ifr = primaryPreview();
+            if (ifr && ifr.contentWindow) {
+              ifr.contentWindow.postMessage({ type: 'glide:request-scene-nodes' }, '*');
+            }
+            // If the edited file is currently displayed, request fresh component tree
+            if (currentFile && activeFile && socket && socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ type: 'get-tree', file: currentFile }));
+            }
           }
 
           // Remaps of saves the page has not re-rendered yet: until it does, its stamps hold the coordinates before them.
