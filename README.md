@@ -50,7 +50,7 @@
 
 <br>
 
-> Doc version: Glide 3.1.1 · Checked 2026-12-16 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+> Doc version: Glide 3.2.0 · Checked 2026-12-18 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
 There is no design file to keep in sync and no export step. Open Glide on your dev server, select an element on the live page, and every change lands as an ordinary, reviewable Git diff in the file that rendered it. **Your source files are the design.**
 

@@ -14,6 +14,8 @@
   &nbsp;·&nbsp;
   <a href="docs/README.md"><b>Docs</b></a>
   &nbsp;·&nbsp;
+  <a href="#320--2026-12-18"><b>v3.2.0</b></a>
+  &nbsp;·&nbsp;
   <a href="#312--2026-12-17"><b>v3.1.2</b></a>
   &nbsp;·&nbsp;
   <a href="#311--2026-12-10"><b>v3.1.1</b></a>
@@ -34,6 +36,17 @@
 All notable changes to **Glide** (`@srivarsank/glide`) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [3.2.0] — 2026-12-18
+
+### Added
+- **Cross-file `cva()` editing & explicit shared base scope (`#215`)**: Path-gated `createModuleResolver` with TypeScript prefix-length wildcard alias ranking and depth-aware barrel traversal; `ClassTarget` and `ExternalSymbolResolver`; atomic multi-file `transformJSXTransaction` snapshot engine with external JSX remaps; explicit opt-in shared `cva` base scope (`cva-base`), disabled out-of-root/read-only `cva` scope diagnostics, `sideEffectDigests` transport, and `requireDigest` enforcement.
+- **`PropOrigin` Must-Flow prop analysis (`#214`)**: Strict intraprocedural prop origin tracking (`forwardRef`, `memo`, destructuring aliases, rest-spread omission, and mutation guards for `Reflect.*` and destructuring targets) plus unified `callSiteField` analysis refusing edits when a trailing spread may override `className`.
+- **`glide mcp status` CLI command (`#199`)**: Inspect configured MCP entries (including VS Code JSONC), validate local run files and LAN bind addresses, and probe live reachability with `--json`; added `glama.json` and Glama MCP listing badge.
+- **CSS Color 4 `lab()`/`lch()`/`oklch()`, TOML highlighting & doc-check flags (`#208`, `#209`, `#210`, `#211`)**: Added `lab()` and `lch()` parsing with shared `parseLabSpace` support for `oklch()`, `.toml` syntax highlighting in the Code panel, and `--json`/`--help`/unknown-flag validation in `scripts/check-doc-versions.mjs`.
+
+### Fixed
+- **TypeScript parsing, digest matching & edit-scope state (`#213`, `#215`)**: Inferred JSX dialect from file extension for `.ts`/`.mts`/`.cts` generics, unified `sourceKind()` file classification, hardened Windows case-insensitive relative-path digest and alias matching, prevented non-current file drift from wiping Layers or re-stamping staged edits, preserved hashed edit-scope routing across re-renders, and rejected mixed theme+CVA single-file writes and ambiguous multi-definition CVA targets.
 
 ## [3.1.2] — 2026-12-17
 

@@ -27,7 +27,7 @@
 
 # Glide Installation & Integration Guide
 
-> Doc version: Glide 3.1.1 · Checked 2026-12-16 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+> Doc version: Glide 3.2.0 · Checked 2026-12-18 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
 Add **Glide** (`@srivarsank/glide`), a local code-native visual editor, to Vite projects (React, Vue, Svelte, Astro, or plain HTML) or Next.js dev servers.
 
@@ -201,10 +201,11 @@ npx @srivarsank/glide install-skills --agent all
 npx @srivarsank/glide install-skills --dry-run --json   # preview without writing
 ```
 
-Register Glide's 18-tool stdio MCP server for Claude Code (`.mcp.json`), Cursor (`.cursor/mcp.json`), and VS Code (`.vscode/mcp.json`):
+Register Glide's 18-tool stdio MCP server for Claude Code (`.mcp.json`), Cursor (`.cursor/mcp.json`), and VS Code (`.vscode/mcp.json`), and inspect configured entries and live reachability:
 
 ```bash
 npx @srivarsank/glide mcp install --agent all
+npx @srivarsank/glide mcp status
 ```
 
 For Codex CLI:

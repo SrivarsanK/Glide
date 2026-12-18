@@ -30,7 +30,7 @@
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-> Doc version: Glide 3.1.1 · Checked 2026-12-17 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+> Doc version: Glide 3.2.0 · Checked 2026-12-18 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
 Glide is an npm workspace that publishes one package, `@srivarsank/glide`. The packages under `packages/` are private modules that the build bundles into it.
 
@@ -105,9 +105,9 @@ React editing goes through the AST writer. `packages/overlay/src/editor-html.ts`
 | `npm run test:consumer` | Install the packed tarball in isolation and exercise the CLI and editor in Chromium |
 | `npm run test:hosted` | Exercise the editor hosted by Vite, and cross-origin isolation, in Chromium |
 | `npm run test:freeze` | Check that Design mode holds a settled page still, with entrance content visible, in Chromium |
-| `npm run knip` | Check for unused files, exports, and dependencies (run in CI after a build; separate from `verify:release`) |
+| `npm run knip` | Check for unused files, exports, and dependencies (run after a build in CI and `verify:release`) |
 | `npm run docs:check` | Check maintained docs and Doc version lines (`npm run docs:check -- --strict` exits 1 when behind, missing, or unreadable) |
-| `npm run verify:release` | Build, then run typecheck, `npm test`, `test:artifact`, all three Chromium acceptance checks (`consumer`, `hosted`, `freeze`), and `docs:check` |
+| `npm run verify:release` | Build, then run `knip`, typecheck, `npm test`, `test:artifact`, all three Chromium acceptance checks (`consumer`, `hosted`, `freeze`), and `docs:check -- --strict` |
 
 Before the browser checks, install Chromium with `npx playwright install chromium` (Linux CI adds `--with-deps`). The consumer check needs access to npm to install the packed tarball's dependencies.
 
