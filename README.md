@@ -319,7 +319,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - **Exact targeting.** Elements resolve by file, line and column. JSX elements also carry a content hash so stale targets are refused (`STALE_NODE`). In Next.js dev servers, React owner stacks are traced through dev source maps and verified against the opening `<` before writing (`UNMAPPED_SOURCE`).
 - **Stale-file checks.** Every transaction carries a SHA-256 digest of each file it touches; external changes refuse safely (`STALE_DIGEST`).
 - **All or nothing.** Multi-file transactions (such as writing CSS `@keyframes` alongside a component class) write through temp files and renames and undo together.
-- **Class expressions &amp; edit scopes.** In JSX, Glide edits classes inside `cn(...)`, `clsx(...)`, `cva(...)` and template literals, lets you choose component definition, single usage, or a `cva` variant, and refuses edits that a condition would override.
+- **Class expressions &amp; edit scopes.** In JSX, Glide edits classes inside `cn(...)`, `clsx(...)`, `cva(...)` and template literals, lets you choose a component definition, single usage, local or cross-file `cva` variant, or explicit opt-in shared `cva` base scope (updating all project users while keeping `node_modules` and out-of-root definitions read-only), and refuses edits that a condition would override.
 - **Instant or staged.** Write immediately or batch edits in Staged mode, preview Before/After, and apply in one transaction.
 - **Layout-safe drag and resize.** Drag/resize changes write layout styles cleanly (normal-flow elements receive `position: relative` so flex and grid layouts stay intact).
 - **Local only.** The server listens on `127.0.0.1`, verifies `Host`, `Origin`, and session-token handshakes, anchors artboards to the page origin, and never trusts Live Preview frames. See [SECURITY.md](SECURITY.md).
@@ -366,7 +366,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - Surgical Tailwind rewriting per property, with breakpoint (`sm`–`2xl`) and state (`hover`, `focus`, etc.) targets
 - Style format: Auto, Tailwind or Inline
 - `cn`, `clsx`, `cva` and template-literal classes
-- Edit scopes for components and `cva` variants
+- Edit scopes for components, local or imported `cva` variants, and explicit opt-in shared `cva` bases (updating all project users)
 - Insert, delete, move, group and reparent in JSX
 - System clipboard copy/paste for JSX, images, SVG, sanitized HTML and plain text (JSX only)
 - CSS keyframe animations in Tailwind v4 (`@theme`), Tailwind v3 (`tailwind.config`) and plain CSS with `prefers-reduced-motion`

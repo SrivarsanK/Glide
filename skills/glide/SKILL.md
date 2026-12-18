@@ -107,7 +107,7 @@ source code is worse than a refusal. The common causes:
 
 - The class or style is computed: `:class`, `class={...}`, `class:list`, a `{...spread}`.
 - The text has an expression (`{count}`, `{{ count }}`) or child elements.
-- A condition, or a `cva` definition that other code also uses, would override the new class.
+- A condition, or a `cva` definition that other code also uses, overrides an element-level edit; select a local or imported `cva` variant or the explicit opt-in shared `cva-base` scope (`<definition> base · all users`) in the Edit Scope picker to update that definition for all users in the project (definitions from `node_modules` or outside the project root remain read-only).
 - Targeting a component (`<Card>`) in a template: capitalized component tags are not stamped on canvas in Vue, Svelte, or Astro. Direct API/MCP edits to component attributes or tags are refused (`UNSUPPORTED_OPERATION` in Vue/Astro; `NODE_NOT_FOUND` in Svelte because `listSvelteSpans` marks non-HTML nodes `editable: false`), and Astro also refuses class/style/text edits on components. Deleting or moving a component still works; Vue and Svelte components cannot take an inserted child, while an Astro component with a closing tag can.
 - The element has no closing tag, or it sits inside an Astro `{...}` expression. A void or self-closing tag can be deleted. A `textarea` or `title` cannot take a child. A move into or out of a `v-for`, `v-slot`, `slot-scope`, `{#each}`, `{#await}`, `let:`, or snippet is also refused. The text of the binding stays as written.
 - The element was added by a script at runtime, so it has no source position.
