@@ -977,3 +977,76 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
   expect(vm.runInContext('scopeResets', ctx)).toBe(1);
   expect(vm.runInContext('scopeRequests', ctx)).toBe(1);
 });
+
+test('createMutationScope separates colliding delimiters and createEditScope labels disabled cva-variant options', () => {
+  const scope = createMutationScope(() => ({ authoringRepresentation: 'tailwind' }));
+  const keyA = scope.key({ type: 'class', property: 'padding', classTarget: { kind: 'cva-variant', definition: 'a:b', group: 'c', option: 'd=e' } }, 'padding');
+  const keyB = scope.key({ type: 'class', property: 'padding', classTarget: { kind: 'cva-variant', definition: 'a', group: 'b:c=d', option: 'e' } }, 'padding');
+  expect(keyA).not.toBe(keyB);
+
+  const optionsRendered: Array<{ value: string; textContent: string; disabled: boolean; title?: string }> = [];
+  const selectDom = {
+    value: '0',
+    onchange: null as (() => void) | null,
+    replaceChildren(...nodes: Array<{ value: string; textContent: string; disabled: boolean; title?: string }>) {
+      optionsRendered.length = 0;
+      optionsRendered.push(...nodes);
+    },
+  };
+  const selected = {
+    source: 'src/Button.tsx:3:10',
+    owners: [{ name: 'Button', source: 'src/App.tsx:5:5', root: true }],
+  };
+  const ctrl = createEditScope({
+    dom: {
+      row: { style: { display: 'none' } },
+      select: selectDom,
+      mappingError: { hidden: false },
+      createOption: () => ({ value: '', textContent: '', disabled: false }),
+    },
+    getSelected: () => selected,
+    parseSource: source => {
+      const [file, line, col] = source.split(':');
+      return { file, line: Number(line), column: Number(col) };
+    },
+    send: () => true,
+    setDigest: () => {},
+    registerAlias: () => {},
+    captureStyleFormat: () => 'tailwind',
+    showToast: () => {},
+  });
+
+  ctrl.request();
+  ctrl.accept({
+    type: 'edit-scopes',
+    requestId: 1,
+    success: true,
+    forwards: [true],
+    cvaScopes: [
+      {
+        target: { kind: 'cva-base', definition: 'bv' },
+        definition: 'bv',
+        shared: true,
+        disabledReason: 'className may come from a spread attribute',
+      },
+      {
+        target: { kind: 'cva-variant', definition: 'bv', group: 'variant', option: 'ghost' },
+        definition: 'bv',
+        shared: false,
+        disabledReason: 'className may come from a spread attribute',
+      },
+    ],
+    files: [{ file: 'src/Button.tsx', digest: 'd1' }],
+  });
+
+  expect(optionsRendered.some(o => o.textContent.startsWith('bv (') && o.disabled)).toBe(true);
+  const variantOpt = optionsRendered.find(o => o.textContent.includes('Every <Button variant="ghost">'));
+  expect(variantOpt).toEqual({
+    value: '3',
+    textContent: 'Every <Button variant="ghost"> (className may come from a spread attribute)',
+    disabled: true,
+    title: 'className may come from a spread attribute',
+  });
+  expect(ctrl.current()?.label).toContain('This <Button>');
+  expect(ctrl.current()?.reason).toBeFalsy();
+});

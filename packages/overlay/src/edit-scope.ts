@@ -225,33 +225,35 @@ export function createEditScope(options: EditScopeOptions) {
       });
     }
     for (const cvaScope of rawCvaScopes) {
-      if (cvaScope.disabledReason) {
+      if (cvaScope.target.kind === 'cva-base') {
         scopes.push({
           element,
           source: element,
-          label: cvaScope.definition,
-          reason: cvaScope.disabledReason,
-        });
-      } else if (cvaScope.target.kind === 'cva-base') {
-        scopes.push({
-          element,
-          source: element,
-          classTarget: cvaScope.target,
-          ...(cvaScope.sideEffectFiles && cvaScope.sideEffectFiles.length ? { sideEffectFiles: cvaScope.sideEffectFiles } : {}),
-          label: cvaScope.definition + ' base · all users',
+          ...(cvaScope.disabledReason
+            ? { label: cvaScope.definition, reason: cvaScope.disabledReason }
+            : {
+                classTarget: cvaScope.target,
+                ...(cvaScope.sideEffectFiles && cvaScope.sideEffectFiles.length ? { sideEffectFiles: cvaScope.sideEffectFiles } : {}),
+                label: cvaScope.definition + ' base · all users',
+              }),
         });
       } else {
         const variantTarget = cvaScope.target;
+        const label = (owners.length
+          ? 'Every <' + owners[0].name + ' ' + variantTarget.group + '="' + variantTarget.option + '">'
+          : cvaScope.definition + ' ' + variantTarget.group + '="' + variantTarget.option + '"')
+          + (cvaScope.shared ? ' · all ' + cvaScope.definition + ' users' : '');
         scopes.push({
           element,
           source: element,
-          classTarget: variantTarget,
-          variant: { group: variantTarget.group, option: variantTarget.option },
-          ...(cvaScope.sideEffectFiles && cvaScope.sideEffectFiles.length ? { sideEffectFiles: cvaScope.sideEffectFiles } : {}),
-          label: (owners.length
-            ? 'Every <' + owners[0].name + ' ' + variantTarget.group + '="' + variantTarget.option + '">'
-            : cvaScope.definition + ' ' + variantTarget.group + '="' + variantTarget.option + '"')
-            + (cvaScope.shared ? ' · all ' + cvaScope.definition + ' users' : ''),
+          ...(cvaScope.disabledReason
+            ? { label, reason: cvaScope.disabledReason }
+            : {
+                classTarget: variantTarget,
+                variant: { group: variantTarget.group, option: variantTarget.option },
+                ...(cvaScope.sideEffectFiles && cvaScope.sideEffectFiles.length ? { sideEffectFiles: cvaScope.sideEffectFiles } : {}),
+                label,
+              }),
         });
       }
     }

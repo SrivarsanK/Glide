@@ -18,15 +18,15 @@ export function createMutationScope(read: () => MutationScope) {
     return { ...read(), ...change };
   }
   function key(change: ScopedChange, property: string) {
-    let target = 'element';
+    let target: string[] = ['element'];
     if (change.classTarget) {
       if (change.classTarget.kind === 'cva-base') {
-        target = `cva-base:${change.classTarget.definition}`;
+        target = ['cva-base', change.classTarget.definition];
       } else if (change.classTarget.kind === 'cva-variant') {
-        target = `cva-variant:${change.classTarget.definition}:${change.classTarget.group}=${change.classTarget.option}`;
+        target = ['cva-variant', change.classTarget.definition, change.classTarget.group, change.classTarget.option];
       }
     } else if (change.variant) {
-      target = `cva-variant::${change.variant.group}=${change.variant.option}`;
+      target = ['cva-variant', '', change.variant.group, change.variant.option];
     }
     return JSON.stringify([change.breakpoint || '', change.pseudoState || '', change.authoringRepresentation || '', target, property]);
   }
