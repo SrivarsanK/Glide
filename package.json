@@ -107,7 +107,7 @@
     "@vue/compiler-sfc": "^3.5.47",
     "chokidar": "^6.0.0",
     "html-dom-parser": "^8.0.0",
-    "lucide": "1.89.0",
+    "lucide": "1.90.0",
     "postcss": "^8.5.34",
     "recast": "^0.24.4",
     "svelte": "^5.60.2",
@@ -120,7 +120,7 @@
     "@types/ws": "^8.5.10",
     "esbuild": "^0.28.2",
     "knip": "^6.53.0",
-    "playwright": "1.65.2",
+    "playwright": "1.66.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
