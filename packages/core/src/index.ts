@@ -40,6 +40,8 @@ export { polygonPoints, clampShapeCount, clampShapeInner, penPath, drawnShape, t
 export * from './staged-edits.js';
 export { resolveComponentDefinition } from './resolve.js';
 export type { ResolveComponentOptions } from './resolve.js';
+export { createModuleResolver } from './module-resolve.js';
+export type { ImportResolution, ModuleResolver, ModuleResolveStatus, ResolveExportOptions } from './module-resolve.js';
 export { ProjectPaths, sourceKind, type SourceKind } from './project-paths.js';
 
 export { trustedWindowMessage, trustedArtboard, artboardMessageAction } from './window-messages.js';
