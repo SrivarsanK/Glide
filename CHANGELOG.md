@@ -14,6 +14,8 @@
   &nbsp;·&nbsp;
   <a href="docs/README.md"><b>Docs</b></a>
   &nbsp;·&nbsp;
+  <a href="#321--2026-12-18"><b>v3.2.1</b></a>
+  &nbsp;·&nbsp;
   <a href="#320--2026-12-18"><b>v3.2.0</b></a>
   &nbsp;·&nbsp;
   <a href="#312--2026-12-17"><b>v3.1.2</b></a>
@@ -36,6 +38,12 @@
 All notable changes to **Glide** (`@srivarsank/glide`) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [3.2.1] — 2026-12-18
+
+### Fixed
+- **Focused inspector inputs during live refreshes**: Preserved active property inputs (`populatePropsFromComputed`), interaction fields (`refreshInteractions` dirty and focus guards), and Animation panel form fields (`handleElementAnimation`) when preview or layout refreshes arrive mid-edit.
+- **Cross-file queued edits & transaction remapping**: Updated `createMutationTransport` to remap queued edits targeting externally modified JSX files via `sideEffectDigests` and keep untouched primary edits valid without synthetic remaps; preserved merged `_styleTimers` `sideEffectFiles` and matched `changedFiles[].relativePath` in `applyTransactionMappings`.
 
 ## [3.2.0] — 2026-12-18
 
