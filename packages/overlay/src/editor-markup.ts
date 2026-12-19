@@ -653,19 +653,21 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
             </div>
             <div id="glide-design-panel" style="display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto;">
             <div id="source-mapping-error" role="alert" hidden style="padding: 12px; color: #fecaca; background: #451a1a; font-size: 12px;"></div>
-            <div style="display: flex; gap: 6px; padding: 8px;">
-              <select id="edit-breakpoint" aria-label="Edit breakpoint" title="Tailwind breakpoint">
-                <option value="">Base</option><option>sm</option><option>md</option><option>lg</option><option>xl</option><option>2xl</option>
-              </select>
-              <select id="edit-pseudo-state" aria-label="Edit state" title="Tailwind state">
-                <option value="">Default</option><option>hover</option><option>focus</option><option>focus-visible</option><option>active</option><option>disabled</option>
-              </select>
-              <select id="edit-representation" aria-label="Style format">
-                <option value="">Auto</option><option value="tailwind">Tailwind</option><option value="inline">Inline</option>
-              </select>
-            </div>
-            <div id="edit-scope-row" style="display: none; padding: 0 8px 8px;">
-              <select id="edit-scope" aria-label="Edit scope" title="Where class edits are written"></select>
+            <div class="design-controls-sticky">
+              <div style="display: flex; gap: 6px; padding: 8px;">
+                <select id="edit-breakpoint" aria-label="Edit breakpoint" title="Tailwind breakpoint">
+                  <option value="">Base</option><option>sm</option><option>md</option><option>lg</option><option>xl</option><option>2xl</option>
+                </select>
+                <select id="edit-pseudo-state" aria-label="Edit state" title="Tailwind state">
+                  <option value="">Default</option><option>hover</option><option>focus</option><option>focus-visible</option><option>active</option><option>disabled</option>
+                </select>
+                <select id="edit-representation" aria-label="Style format">
+                  <option value="">Auto</option><option value="tailwind">Tailwind</option><option value="inline">Inline</option>
+                </select>
+              </div>
+              <div id="edit-scope-row" style="display: none; padding: 0 8px 8px;">
+                <select id="edit-scope" aria-label="Edit scope" title="Where class edits are written"></select>
+              </div>
             </div>
             <div class="sidebar-header" style="display: flex; align-items: center; justify-content: space-between;">
               <div style="display: flex; align-items: center; gap: 6px; overflow: hidden;">
