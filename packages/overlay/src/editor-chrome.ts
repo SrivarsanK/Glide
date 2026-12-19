@@ -856,6 +856,12 @@ export const editorChromeCSS = `
     background: var(--bg-panel-alt);
     border-bottom: 1px solid var(--rule);
   }
+  .design-controls-sticky {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: var(--bg-panel);
+  }
   .sidebar .page-item {
     min-height: 30px;
     margin: 4px 8px 0;
