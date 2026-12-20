@@ -631,9 +631,21 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
     </tr>
     <tr>
       <td align="center" valign="top" width="140">
+        <a href="https://github.com/mikeejazmines">
+          <img src="https://avatars.githubusercontent.com/u/12680278?v=4&amp;s=96" width="64" height="64" alt="@mikeejazmines"><br>
+          <sub><b>@mikeejazmines</b></sub>
+        </a>
+      </td>
+      <td align="center" valign="top" width="140">
         <a href="https://github.com/vashisht-k">
           <img src="https://avatars.githubusercontent.com/u/92300431?v=4&amp;s=96" width="64" height="64" alt="@vashisht-k"><br>
           <sub><b>@vashisht-k</b></sub>
+        </a>
+      </td>
+      <td align="center" valign="top" width="140">
+        <a href="https://github.com/Divyanshgupta2580">
+          <img src="https://avatars.githubusercontent.com/u/223312605?v=4&amp;s=96" width="64" height="64" alt="@Divyanshgupta2580"><br>
+          <sub><b>@Divyanshgupta2580</b></sub>
         </a>
       </td>
       <td align="center" valign="top" width="140">
@@ -654,6 +666,8 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
           <sub><b>@jay23606</b></sub>
         </a>
       </td>
+    </tr>
+    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/kapilrc">
           <img src="https://avatars.githubusercontent.com/u/9781393?v=4&amp;s=96" width="64" height="64" alt="@kapilrc"><br>
@@ -666,8 +680,6 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
           <sub><b>@m-levi</b></sub>
         </a>
       </td>
-    </tr>
-    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/Yuren0312">
           <img src="https://avatars.githubusercontent.com/u/168316868?v=4&amp;s=96" width="64" height="64" alt="@Yuren0312"><br>
@@ -692,6 +704,8 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
           <sub><b>@Cat441</b></sub>
         </a>
       </td>
+    </tr>
+    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/Om-Murugan-o7">
           <img src="https://avatars.githubusercontent.com/u/222051853?v=4&amp;s=96" width="64" height="64" alt="@Om-Murugan-o7"><br>
