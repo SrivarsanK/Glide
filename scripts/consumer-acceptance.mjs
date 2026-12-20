@@ -387,6 +387,29 @@ try {
   const label = page.locator('#selection-group .glide-selection-label');
   await label.waitFor();
   assert.match(await label.textContent(), /^button {2}App\.tsx:\d+$/);
+  // The Design panel's selectors stay pinned, on top, and opaque while its properties scroll under them.
+  const pinned = await page.evaluate(() => {
+    const panel = document.getElementById('glide-design-panel');
+    const bar = panel.querySelector('.design-controls-sticky');
+    const before = panel.scrollTop;
+    panel.scrollTop = panel.scrollHeight;
+    const box = bar.getBoundingClientRect();
+    const background = getComputedStyle(bar).backgroundColor;
+    const seen = {
+      scrolled: panel.scrollTop,
+      offset: box.top - panel.getBoundingClientRect().top,
+      onTop: bar.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)),
+      alpha: background.startsWith('rgba') ? parseFloat(background.split(',')[3]) : 1,
+      outside: ['edit-breakpoint', 'edit-pseudo-state', 'edit-representation', 'edit-scope-row'].filter(id => !bar.contains(document.getElementById(id))),
+    };
+    panel.scrollTop = before;
+    return seen;
+  });
+  assert.ok(pinned.scrolled > 0, 'The Design panel must overflow, or this check proves nothing');
+  assert.ok(Math.abs(pinned.offset) <= 1, `Design selectors moved ${pinned.offset}px from the panel top while scrolling`);
+  assert.ok(pinned.onTop, 'Scrolled properties paint over the Design selectors');
+  assert.equal(pinned.alpha, 1, 'The Design selectors need an opaque background');
+  assert.deepEqual(pinned.outside, [], 'Breakpoint, State, Format, and scope controls belong in the pinned bar');
   const zoomBefore = await page.evaluate(() => zoomLevel);
   const pillHeight = async () => (await label.locator('rect').boundingBox()).height;
   const atStart = await pillHeight();
