@@ -1,0 +1,127 @@
+// Run real code from the served editor script. A test that searches the script's text
+// passes whenever the text is there, whether or not the feature works.
+import vm from 'node:vm';
+import { parse } from '@babel/parser';
+import parseDOMModule from 'html-dom-parser';
+import { expect } from 'vitest';
+import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
+import { createLayerSeparation } from '../../packages/overlay/src/layer-separation.js';
+
+const parseDOM = (parseDOMModule as any).default || parseDOMModule;
+
+let served: { script: string; nodes: any[] } | undefined;
+function editorScript() {
+  if (served) return served;
+  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
+  const nodes: any[] = [];
+  const walk = (value: unknown) => {
+    if (Array.isArray(value)) value.forEach(walk);
+    else if (value && typeof value === 'object') {
+      if ('type' in value) nodes.push(value);
+      Object.values(value).forEach(walk);
+    }
+  };
+  walk(parse(script).program);
+  return (served = { script, nodes });
+}
+
+/** The source of named function declarations in the served editor script. */
+export function declarations(...names: string[]): string {
+  const { script, nodes } = editorScript();
+  return names.map(name => {
+    const found = nodes.filter(node => node.type === 'FunctionDeclaration' && node.id?.name === name);
+    expect(found, `function ${name} in the editor script`).toHaveLength(1);
+    return script.slice(found[0].start, found[0].end);
+  }).join('\n');
+}
+
+/** The callback the editor passes to addEventListener(type, callback) whose body mentions marker. */
+export function listener(type: string, marker: string): string {
+  const { script, nodes } = editorScript();
+  const callbacks = nodes
+    .filter(node => (node.type === 'CallExpression' || node.type === 'OptionalCallExpression')
+      && node.callee.property?.name === 'addEventListener' && node.arguments[0]?.value === type)
+    .map(node => script.slice(node.arguments[1].start, node.arguments[1].end))
+    .filter(source => source.includes(marker));
+  expect(callbacks, `${type} listener that mentions ${marker}`).toHaveLength(1);
+  return callbacks[0];
+}
+
+/** Evaluate editor source with only the given globals in scope; returns its last expression. */
+export function run(source: string, globals: Record<string, unknown>) {
+  return vm.runInNewContext(source, globals);
+}
+
+/** Elements and their decoded attributes in an HTML fragment, as a browser would parse them. */
+export function parsedMarkup(html: string) {
+  const elements: Array<{ name: string; attributes: Record<string, string> }> = [];
+  const walk = (nodes: any[]) => nodes.forEach(node => {
+    if (node.type === 'tag' || node.type === 'script' || node.type === 'style') elements.push({ name: node.name, attributes: node.attribs });
+    if (node.children) walk(node.children);
+  });
+  walk(parseDOM(html));
+  return elements;
+}
+
+/** A stand-in DOM element that keeps what the editor writes to it and the listeners it adds. */
+export function fakeElement(): any {
+  const listeners: Record<string, Array<(event: unknown) => void>> = {};
+  const queried = new Map<string, unknown>();
+  const classes = new Set<string>();
+  const element = {
+    innerHTML: '', textContent: '', className: '', title: '', tabIndex: 0, children: [] as unknown[],
+    style: {} as Record<string, string>, dataset: {} as Record<string, string>,
+    classList: {
+      add: (...names: string[]) => names.forEach(name => classes.add(name)),
+      remove: (...names: string[]) => names.forEach(name => classes.delete(name)),
+      toggle: (name: string) => (classes.has(name) ? classes.delete(name) : classes.add(name)),
+      contains: (name: string) => classes.has(name),
+    },
+    setAttribute() {},
+    addEventListener(type: string, callback: (event: unknown) => void) { (listeners[type] ??= []).push(callback); },
+    dispatch(type: string) { (listeners[type] ?? []).forEach(callback => callback({ stopPropagation() {}, preventDefault() {}, target: element })); },
+    querySelector(selector: string) {
+      if (!queried.has(selector)) queried.set(selector, fakeElement());
+      return queried.get(selector);
+    },
+    appendChild(child: unknown) { element.children.push(child); return child; },
+    append(...children: unknown[]) { element.children.push(...children); },
+  };
+  return element;
+}
+
+// Every editor function that sends an edit to the server, which writes it into a source file.
+const sourceWriters = ['sendAnimation', 'sendEdit', 'sendLayerTextEdit', 'sendMultiClassChange',
+  'sendPositionChange', 'sendStyleChange', 'sendStylePropsChange', 'sendThemeEdit'];
+
+/** Render the Layers panel with the real renderLayersTree, recording every write it attempts. */
+export function renderLayers(tree: object[]) {
+  const writes: unknown[][] = [];
+  const posted: any[] = [];
+  const created: any[] = [];
+  const byId: Record<string, unknown> = { 'layers-list': fakeElement(), 'layer-count': fakeElement() };
+  const page = { contentWindow: { postMessage: (message: unknown) => posted.push(message) } };
+  const separation = createLayerSeparation(null);
+  const globals: Record<string, unknown> = {
+    document: {
+      getElementById: (id: string) => byId[id] ?? null,
+      createElement: () => { const element = fakeElement(); created.push(element); return element; },
+      querySelectorAll: () => [],
+    },
+    WebSocket: { OPEN: 1 },
+    socket: { readyState: 1, send: (data: string) => writes.push(['socket.send', JSON.parse(data)]) },
+    layerSeparation: separation,
+    layerTree: null, currentFile: 'src/App.tsx', selectedSources: [], iframeWidth: { current: 800 },
+    componentRootSources: new Set(), expandedNodeIds: new Set(), expandedArtboards: new Set(['home']),
+    artboardTrees: new Map(), selectionSnapshots: new Map(),
+    artboardSpecs: () => [], primaryPreview: () => page, homePreview: () => page,
+    convertNodeIdToSource: (id: string) => id, isGroupNode: () => false, isSourceSelected: () => false,
+    getLayerIconSVG: () => '', pixelIcons: { render: () => '' },
+  };
+  for (const name of sourceWriters) globals[name] = (...args: unknown[]) => writes.push([name, ...args]);
+  run(`${declarations('escapeHtml', 'artboardKeyForFrame', 'syncArtboardLayerFlags', 'renderLayersTree')}
+renderLayersTree(tree);`, { ...globals, tree });
+  // A click re-renders the panel, so the last row with an id is the one on screen.
+  const row = (id: string) => created.findLast(element => element.className === 'layer-item' && element.dataset.nodeId === id);
+  return { row, elements: created, writes, posted, separation };
+}

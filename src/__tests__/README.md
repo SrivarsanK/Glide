@@ -114,6 +114,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `overlay-controllers.test.ts`: Extracted SVG overlay, color popup, and viewport preset controller units (`overlay-svg.ts`, `color-popup.ts`, `viewport-presets.ts`).
 - `previews.test.ts`: Breakpoint preview mirrors and viewport widths.
 - `source-mapping.test.ts`: `data-gl-source` parsing and coordinate remapping after writes.
+- *Test Helpers*: `editor-script.ts` runs real functions and listeners from the served editor script (`declarations`, `listener`, `run`), renders the Layers panel with every source write recorded (`renderLayers`), and parses produced markup (`parsedMarkup`).
 
 ### 5. Framework Adapters (`packages/adapters/*`)
 - `astro-transactions.test.ts`: End-to-end Astro template class, style, text, attribute, and delete transactions.
