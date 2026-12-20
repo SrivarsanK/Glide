@@ -33,6 +33,7 @@ New to Glide? Start in this order:
 | Guide | What you will do |
 | --- | --- |
 | [Installation and setup guide](INSTALL.md) | One-command automatic setup (`npx @srivarsank/glide setup`), manual Vite/Astro configs, Next.js setup, install warning fixes, `glide.config.json`, and troubleshooting |
+| [Remote access guide](guides/remote-access.md) | `remoteAccess` for Docker and devcontainers, WSL2, LAN devices and local HTTPS: `bindAddress`, `allowedHosts`, `allowedOrigins`, the loopback isolation trade-off, and `403` troubleshooting |
 | [React + Vite + Tailwind v4 starter](guides/react-vite-starter.md) | Set up Glide on React + Vite, edit static and `cn()` classes, update a Tailwind v4 color token, and check the code diff |
 | [Tailwind CSS v3 + Vite starter](guides/tailwind-v3-starter.md) | Set up Glide with Tailwind v3 and PostCSS, apply a custom swatch, and edit a token in `tailwind.config.ts` |
 | [Next.js + Tailwind v4 starter](guides/nextjs-tailwind-v4.md) | Attach Glide to `next dev` with zero config edits (`npx @srivarsank/glide 3000`), make a first edit, and understand Next.js boundaries |
