@@ -12,7 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Isolate pushes by SHA so rapid PR merges do not evict queued runs; concurrent README pushes retry cleanly below.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -34,22 +35,35 @@ jobs:
         with:
           node-version: 22
 
-      - name: Refresh contributors in README.md
-        run: node scripts/update-contributors.mjs
+      - name: Refresh and commit README contributors
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SHA: ${{ github.sha }}
-
-      - name: Commit updated README.md
         run: |
-          if git diff --quiet README.md; then
-            echo "Contributors list is already up to date."
-            exit 0
-          fi
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add README.md
-          git commit -m "docs(readme): update contributors list"
-          git pull --rebase origin main
-          git push origin HEAD:main
+
+          for attempt in 1 2 3 4 5; do
+            if [ "$attempt" -gt 1 ]; then
+              git fetch --depth=1 origin main
+              git reset --hard FETCH_HEAD
+            fi
+            node scripts/update-contributors.mjs
+            if git diff --quiet README.md; then
+              echo "Contributors list is already up to date."
+              exit 0
+            fi
+            git add README.md
+            git commit -m "docs(readme): update contributors list"
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              echo "Push raced with another main update (attempt $attempt/5); retrying..."
+              sleep $((attempt * 2))
+            fi
+          done
+          echo "Failed to push contributors update after 5 attempts." >&2
+          exit 1

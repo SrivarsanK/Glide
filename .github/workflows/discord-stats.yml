@@ -15,7 +15,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}
+  # Only deduplicate scheduled/manual syncs; push, issue, and watch events on rapid merges must not evict each other.
+  group: ${{ github.workflow }}-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'scheduled' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
