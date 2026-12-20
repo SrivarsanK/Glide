@@ -27,7 +27,7 @@
 
 # Glide Installation & Integration Guide
 
-> Doc version: Glide 3.2.1 · Checked 2026-12-18 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+> Doc version: Glide 3.2.1 · Checked 2026-12-20 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
 Add **Glide** (`@srivarsank/glide`), a local code-native visual editor, to Vite projects (React, Vue, Svelte, Astro, or plain HTML) or Next.js dev servers.
 
@@ -219,6 +219,8 @@ Or run the MCP bridge directly in any stdio-compatible client:
 ```bash
 npx -y @srivarsank/glide mcp
 ```
+
+Glide is listed in the Official MCP Registry as `io.github.SrivarsanK/glide` (manifest in [`server.json`](../server.json)).
 
 <p align="center">
   <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
