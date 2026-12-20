@@ -46,13 +46,15 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `component-resolve.test.ts`: Component definition and call-site resolution.
 - `config-loader.test.ts`: Loading, parsing, and error propagation for project `glide.config.*` files.
 - `frame-queries.test.ts`: Page queries shared by the editor and the bridge.
-- `meta.test.ts`: Project metadata detection (`detectProjectMeta`: `framework`, `metaFramework`, and `srcDir` for Next.js/React and Nuxt/Vue).
+- `meta.test.ts`: Project metadata detection (`detectProjectMeta`: `framework`, `metaFramework`, and `srcDir` for Next.js/React, Nuxt/Vue, and SvelteKit/Svelte).
+- `module-resolve.test.ts`: Path-gated module import resolution (`createModuleResolver`), `tsconfig.json` `paths` alias ranking, ESM `.js` to `.ts` mapping, and `ProjectPaths` containment.
 - `mutation-scope.test.ts`: Responsive breakpoint and pseudo-state mutation scopes, plus unmapped selection inspector guarding.
-- `routes.test.ts`: File-based route discovery for Next.js (App/Pages), Astro (`src/pages`), and SvelteKit (`src/routes`), plus empty results for plain Vite apps.
+- `routes.test.ts`: File-based route discovery for Next.js (App/Pages), Nuxt (`app/pages`, `pages`), Astro (`src/pages`, including `.html` pages), and SvelteKit (`src/routes`, including named-layout `+page@*.svelte` routes), plus empty results for plain Vite apps.
 - `screenshot.test.ts`: Element and viewport PNG capture sizing and 1568 px long-side cap.
 - `shapes.test.ts`: Inline SVG polygon, star, line, arrow, and straight Pen path generators and writers.
 - `static-freeze.test.ts`: Design-mode animation settling, loop/media/timer pausing, and HMR preservation.
 - `tailwind-theme.test.ts`: Tailwind v3/v4 theme token loading, color parsing, and token matching.
+- `terminal.test.ts`: Terminal UI formatting, ANSI/OSC sanitization, `NO_COLOR`/`FORCE_COLOR` and `GLIDE_DEBUG` gating, URL port highlighting, and mutation log summaries.
 - `theme-writer.test.ts`: Writing updated color and font tokens back to Tailwind v4 `@theme` and CSS variable stylesheets.
 - `tree.test.ts`: Component hierarchy and nesting paths.
 - `universal-tree.test.ts`: Universal component tree model across frameworks.
@@ -125,9 +127,12 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 
 ### 6. Integration, CLI & Acceptance
 - `cli.test.ts`: CLI entry helpers, `parseMcpArgs`, `forwardMcp`, `installMcpConfig`, `serveMcpStdio`, skill installation routing, and port resolution/validation.
+- `coderabbit-queue.test.ts`: CodeRabbit rate-limit wait parsing, review status classification, and queue retry planning (`scripts/coderabbit-queue.mjs`).
 - `doc-versions.test.ts`: Documentation version stamp parsing, non-ASCII tracked paths, and strict `--strict` doc checks.
 - `index.test.ts`: Root package exports, versions, and public library contract.
 - `installer.test.ts`: Bundled AI agent skill installation (`--agent`, Cursor rule generation, idempotent updates).
+- `mcp-registry-manifest.test.ts`: Official MCP Registry manifest validation aligning `server.json` with `package.json` (`io.github.SrivarsanK/glide`).
+- `notify-discord-release.test.ts`: Release changelog extraction, Discord embed truncation, and strict webhook URL validation (`scripts/notify-discord-release.mjs`).
 - `plugin.test.ts`: Vite plugin source stamping, bridge injection, Astro/Svelte/HTML guards, and Babel plugin Fragment/production guards.
 - `pr-collision-guard.test.ts`: PR collision detection, actor classification, file-overlap filtering, and idempotent guard workflow (`scripts/pr-collision-guard.mjs`).
 - `query-components.test.ts`: Skill helper CLI `query-components.mjs` lookup flags, JSON formatting, and error exit codes.
@@ -135,7 +140,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `test-app-regressions.test.ts`: Cross-framework regression cases reproduced from real React, Vue, Svelte, Astro, and HTML apps.
 - `update-contributors.test.ts`: Contributor block generation and markdown synchronization script (`scripts/update-contributors.mjs`).
 - `update-discord-stats.test.ts`: Discord member-count badge synchronization script (`scripts/update-discord-stats.mjs`).
-- `verify-setup.test.ts`: Bundled skill verifier `verify-setup.mjs` Node version, Vite/Astro/Next.js plugin detection, and `.gitignore` matching.
+- `verify-setup.test.ts`: Bundled skill verifier `verify-setup.mjs` Node version, Vite/Astro/Next.js plugin detection (including `.cjs`/`.js`/`.cts` configs), `.gitignore` matching, and `--json`/`--cwd`/`--help` CLI options.
 - `scripts/check-editor-artifact.mjs` (`npm run test:artifact`): Built `getEditorHTML()` inline script parsing and Node VM transport check.
 - `scripts/consumer-acceptance.mjs` (`npm run test:consumer`): Headless Chromium end-to-end test installing the packed npm tarball in isolation (including `--help`/`--version` CLI checks).
 - `scripts/hosted-acceptance.mjs` (`npm run test:hosted`): Headless Chromium check of `/__glide/` hosted mode and cross-origin isolation attacks.

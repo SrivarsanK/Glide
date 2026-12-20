@@ -50,7 +50,7 @@
 
 <br>
 
-> Doc version: Glide 3.2.1 · Checked 2026-12-18 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+> Doc version: Glide 3.2.1 · Checked 2026-12-20 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
 There is no design file to keep in sync and no export step. Open Glide on your dev server, select an element on the live page, and every change lands as an ordinary, reviewable Git diff in the file that rendered it. **Your source files are the design.**
 
@@ -370,7 +370,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - Insert, delete, move, group and reparent in JSX
 - System clipboard copy/paste for JSX, images, SVG, sanitized HTML and plain text (JSX only)
 - CSS keyframe animations in Tailwind v4 (`@theme`), Tailwind v3 (`tailwind.config`) and plain CSS with `prefers-reduced-motion`
-- Theme tokens &amp; fonts editor for Tailwind v3/v4 (including `oklch`, `oklab`, `lab`, `lch`, `hwb`, and `color()`) and CSS variables in the `Tokens` tab
+- Theme tokens &amp; fonts editor for Tailwind v3/v4 (including `oklch`, `oklab`, `lab`, `lch`, `hwb`, and `color(srgb | srgb-linear | display-p3)`) and CSS variables in the `Tokens` tab
 - Jump from component usage to its definition
 
 </td>
@@ -467,6 +467,8 @@ codex mcp add glide -- npx -y @srivarsank/glide mcp
 ```
 
 While Glide is not running, the stdio bridge still answers `initialize` and `tools/list` so agents boot cleanly. Run `npx @srivarsank/glide mcp status` (or `--json`) from your project root to inspect agent configs and live server reachability without writing files.
+
+Glide is listed in the Official MCP Registry as `io.github.SrivarsanK/glide` (manifest in [`server.json`](server.json)).
 
 [![Glide MCP server](https://glama.ai/mcp/servers/SrivarsanK/Glide/badges/score.svg)](https://glama.ai/mcp/servers/SrivarsanK/Glide)
 
