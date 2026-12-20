@@ -12,7 +12,7 @@ description: >
 
 # Glide
 
-> Doc version: Glide 3.2.1 · Checked 2026-12-18 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+> Doc version: Glide 3.2.1 · Checked 2026-12-20 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
 Glide is a visual editor that runs next to the dev server. The user selects an element on a live
 preview of the app, changes it, and Glide writes the change into the source file. There is no
@@ -39,8 +39,12 @@ Do not guess file paths. If `glide-components.json` is in the project root, it l
 component with its file and its elements, each with a line and column.
 
 ```bash
-node <this skill folder>/scripts/query-components.mjs --list          # all components
-node <this skill folder>/scripts/query-components.mjs --name Card     # one component, as JSON
+node <this skill folder>/scripts/query-components.mjs --list                # all components (add --json for JSON)
+node <this skill folder>/scripts/query-components.mjs --name Card           # first matching component, as JSON
+node <this skill folder>/scripts/query-components.mjs --search card         # components matching name (supports --json)
+node <this skill folder>/scripts/query-components.mjs --file src/Card.tsx   # components matching file path (supports --json)
+node <this skill folder>/scripts/query-components.mjs --target <id>         # look up one element id, as JSON
+node <this skill folder>/scripts/query-components.mjs --help                # show usage (-h / --help)
 ```
 
 In each component, the element with `isRoot: true` is the outer wrapper: use it for background,

@@ -84,18 +84,21 @@ active properties panel, and a change in the panel changes the source file.
 - **Skills for AI agents.** `npx @srivarsank/glide install-skills` copies the Glide skills into
   `.agents/skills/`, into `.claude/skills/` when the project uses Claude Code, and writes
   `.cursor/rules/glide.mdc` when Cursor is detected (`.cursor` or `.cursorrules`). Add
-  `--agent claude`, `--agent agents` or `--agent all` to choose (pass `--no-skills` to the `glide`
-  CLI to silence the missing-skills tip). Nothing is installed unless this command is run.
+  `--agent <name>` or `--agent=<name>` (`claude`, `agents`, or `all`) to choose targets,
+  `--dry-run` to preview changes without writing files, and `--json` for JSON output (pass
+  `--no-skills` to the `glide` CLI to silence the missing-skills tip). Nothing is installed
+  unless this command is run.
 - **MCP server for AI agents.** `npx @srivarsank/glide mcp install --agent all` (optionally with
   `--project <dir>`) registers the 18-tool `glide` stdio MCP server (`npx -y @srivarsank/glide mcp`)
   for Claude Code, Cursor, and VS Code.
 - **The separate command.** `npx @srivarsank/glide` starts the editor on its own port
   (`http://localhost:7777`, which 302-redirects to `http://127.0.0.1:7777/` for loopback origin
-  isolation when `remoteAccess` is unset) and shows the app through a proxy. With no port argument
+  isolation when `remoteAccess` is unset; pass `-p <port>`, `--port <port>`, or `--port=<port>`
+  to change the editor port) and shows the app through a proxy. With no target-port argument
   it looks for the dev server on common ports; `npx @srivarsank/glide 3000` names one (use this for
   Next.js or when the editor cannot be served from the dev server). Pass
   `glideSourceStamping({ editor: false })` to turn off `/__glide/` and keep only source stamps.
-- **Settings.** `glide.config.json` (or `.ts`, `.js`, `.mjs`) in the project root can set `port`,
+- **Settings.** `glide.config.json` (or `.ts`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs`) in the project root can set `port`,
   `targetPort`, `historyLimit`, `snapThresholdPx`, `defaultViewport`, `remoteAccess`,
   `selfWriteDebounceMs`, `maxGapDetection`, `maxDistanceIndicator`, `sourceAttribute`,
   `hoverAttribute`, `selectedAttribute`, `editorTheme`, and `sidebarWidth`.
@@ -119,8 +122,11 @@ active properties panel, and a change in the panel changes the source file.
 | A Svelte or Astro page fails to compile after the plugin was added | An old Glide version stamped tags that it must not | Update `@srivarsank/glide` |
 | A save gives `UNSUPPORTED_OPERATION` | Glide cannot make that edit exactly | Not a setup problem. See the `glide` skill |
 
-A script checks your Node.js version, Vite/Astro/Next.js setup (`vite.config.{ts,js,mjs,mts,cts}`, `astro.config.{mjs,ts,mts}`, or plugin-free Next.js), `.gitignore`, and installed skills:
+A script checks your Node.js version, Vite/Astro/Next.js setup (`vite.config.{ts,js,cjs,mjs,mts,cts}`, `astro.config.{mjs,js,cjs,ts,mts,cts}`, or plugin-free Next.js), `.gitignore`, and installed skills:
 
 ```bash
-node <glide skill folder>/scripts/verify-setup.mjs
+node <glide skill folder>/scripts/verify-setup.mjs              # check current directory
+node <glide skill folder>/scripts/verify-setup.mjs --cwd <dir>  # check another project folder
+node <glide skill folder>/scripts/verify-setup.mjs --json       # print one JSON result object
+node <glide skill folder>/scripts/verify-setup.mjs --help       # show usage (-h / --help)
 ```
