@@ -90,7 +90,7 @@ The editor can then open that file in VS Code or Cursor.
 
 ---
 
-## 6. HTTP Endpoints (`packages/server/src/ws-server.ts`)
+## 6. HTTP Endpoints (`packages/server/src/http-routes.ts`)
 
 | Endpoint | Role |
 |:---|:---|
@@ -99,7 +99,11 @@ The editor can then open that file in VS Code or Cursor.
 | `POST /__glide/mcp` | Bearer-authenticated JSON-RPC MCP endpoint (rejects any `Origin` header with `403`); token written to `node_modules/.cache/glide/mcp.json` (blocked from Vite static serving) |
 | `POST /__glide/upload-asset` | `x-glide-token`-authenticated media upload into `public/assets/` |
 | `GET`/`HEAD /__glide/project-asset?path=...` | Project asset preview with sandbox CSP for SVGs |
-| `/__glide_assets__/*` | Vendored `lucide.js` and Inter `.woff2` fonts (`packages/server/src/editor-assets.ts`) |
+| `GET /__glide/changelog` | Returns the installed Glide version and bundled `CHANGELOG.md` release entries |
+| `GET /__glide/update-check` | Session-token-authenticated check against npm for newer `@srivarsank/glide` releases |
+| `POST /__glide/update-install` | Session-token-authenticated package update runner (`409` if an update is already in flight) |
+| `/__glide_assets__/*` | Vendored `lucide.js`, Inter `.woff2` fonts, and 8 bundled brandkit `.woff2` fonts (`pixelify-sans-*`, `silkscreen-*`, `geist-wght.woff2`, `geist-mono-wght.woff2`) (`packages/server/src/editor-assets.ts`) |
+| `GET`/`HEAD /__glide_bridge.js` & `/__glide_proxy__/__glide_bridge.js` | Serves the generated standalone bridge script (`buildBridgeScript`) on the app origin |
 | `/__glide_proxy__/*` | Standalone reverse proxy with bridge injection and HMR WebSocket upgrade forwarding |
 
 ---
