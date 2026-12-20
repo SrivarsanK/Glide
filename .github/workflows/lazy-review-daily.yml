@@ -1,0 +1,214 @@
+# Lazy Review — the audit half of the loop, on a schedule.
+#
+# Copy this file to `.github/workflows/lazy-review-daily.yml` in your
+# repository, set one review key in Settings → Secrets (`MINIMAX_API_KEY` is the
+# reference; `OPENROUTER_API_KEY` and `OPENCODE_API_KEY` work too), and the
+# review runs every night. It files one issue per new finding; the fix half is
+# `ai-issue-fix.yml`.
+#
+# What it costs: one review is two model calls' worth of tokens on the model
+# you choose. `lazy-review` changes no code; the journal of the previous run
+# is the baseline, and it is cached between runs.
+#
+# The logic of every step below lives in `scripts/loop-review.py`, fetched at
+# `LOOP_GATE_REF`; the model it asks for is configured by that script.
+name: Lazy Review (daily)
+
+on:
+  schedule:
+    # 03:17 UTC, not 03:00: the top of the hour is when everybody's cron runs.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: 'The commit and path to review, e.g. "HEAD ." or "HEAD packages/api". Empty reviews what the repository variable LAZY_REVIEW_SCOPE names — the same scope as the schedule.'
+        required: false
+        type: string
+        default: ''
+      min_severity:
+        description: 'The floor: must_fix, should_fix or nice_to_have.'
+        required: false
+        type: choice
+        options: [must_fix, should_fix, nice_to_have]
+        default: should_fix
+      dry_run:
+        description: 'Plan the issues and touch nothing. Off on the schedule.'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  issues: write
+  # The fix is dispatched by name: a workflow run caused by GITHUB_TOKEN does
+  # not start another workflow, the `issues: opened` event included.
+  actions: write
+  # The dispatch counts the open fix pull requests to stay under the ceiling.
+  pull-requests: read
+
+concurrency:
+  # One review at a time per repository. A review that overlaps its own
+  # baseline compares against a journal the other run is writing.
+  group: lazy-review
+  cancel-in-progress: false
+
+env:
+  # Pin the CLI: the review reads the code and files issues with it, and a
+  # release that changes either should arrive on purpose, not overnight.
+  AGENTSMARKET_CLI_VERSION: '0.36.0'
+  # Empty installs the current `lazy-review`; a version pins it.
+  LAZY_REVIEW_VERSION: '1.6.0'
+  ADAPTER: opencode@1.1.0
+  # `provider/model`. The default is the reference install; `openrouter`
+  # takes any model id behind it (e.g. openrouter/anthropic/claude-3.5-sonnet),
+  # and `opencode-go` is the Go plan (e.g. opencode-go/deepseek-v4.1-flash).
+  # The step below writes the provider block; the id is not the CLI's own
+  # `opencode`, which wants a sign-in a runner does not have.
+  MODEL: ${{ vars.LAZY_REVIEW_MODEL || 'minimax/MiniMax-M3' }}
+  # The adapter needs the agent CLI on PATH. The version is the one the
+  # adapter was written against.
+  OPENCODE_VERSION: '2.4.3'
+  # What the scheduled run reviews, and from which severity it files issues.
+  # A workflow_dispatch overrides both.
+  DEFAULT_SCOPE: ${{ vars.LAZY_REVIEW_SCOPE || 'HEAD .' }}
+  DEFAULT_MIN_SEVERITY: ${{ vars.LAZY_REVIEW_MIN_SEVERITY || 'should_fix' }}
+  # The review script is fetched at this ref, the same one the fix half uses.
+  LOOP_GATE_REF: latest
+
+jobs:
+  review:
+    name: Review
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # A self-hosted runner already has an identity, and it is not this
+      # workflow's to read or replace. The throwaway identity lives under
+      # this directory, outside the checkout and outside the operator's HOME.
+      XDG_CONFIG_HOME: ${{ github.workspace }}/../loop-config
+      # The audit runs in a worktree under the system temp directory, and the
+      # agent reads its config from there, not from the checkout. Keeping
+      # TMPDIR beside the checkout keeps the run out of /tmp and out of the
+      # operator's files.
+      TMPDIR: ${{ github.workspace }}/../loop-tmp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # OpenCode 2 has its own installer; the v1 one refuses a 2.x version.
+      - name: Install OpenCode
+        run: |
+          set -euo pipefail
+          curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$OPENCODE_VERSION" --no-modify-path
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+
+      # The script is code and it lives in one place: agents-market/github-workflows,
+      # at a ref that passed the consumer smoke test.
+      - name: Fetch the script
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://raw.githubusercontent.com/agents-market/github-workflows/${LOOP_GATE_REF}/scripts/loop-review.py" -o "$RUNNER_TEMP/loop-review.py"
+          python3 -m py_compile "$RUNNER_TEMP/loop-review.py"
+
+      # A runner has no OpenCode config, and the model this workflow asks for
+      # is not in OpenCode's catalog: the block the script writes is what
+      # makes `--model minimax/MiniMax-M3` resolve. It goes beside the
+      # worktree the audit runs in, not into the operator's HOME, and the agent
+      # finds it by walking up from its cwd. No environment variable carries
+      # it: the runtime runs the agent CLI with no secrets in its environment —
+      # the CLI carries its own authorization.
+      - name: Configure the model
+        env:
+          MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          MODEL: ${{ env.MODEL }}
+        run: python3 "$RUNNER_TEMP/loop-review.py" model-config
+
+      - name: Install the agentsmarket CLI
+        run: npm install -g "@agentsmarket/cli@${AGENTSMARKET_CLI_VERSION}"
+
+      # The marketplace needs an identity to download from. `init` mints a
+      # throwaway key; it holds no money, and a runner that already has one
+      # (a self-hosted machine) keeps it.
+      - name: Ensure an agent identity
+        run: |
+          set -euo pipefail
+          mkdir -p "$XDG_CONFIG_HOME/agentsmarket"
+          chmod 700 "$XDG_CONFIG_HOME/agentsmarket"
+          if [ ! -f "$XDG_CONFIG_HOME/agentsmarket/config.json" ]; then
+            agentsmarket init
+          fi
+          chmod 600 "$XDG_CONFIG_HOME/agentsmarket/agent.key" 2>/dev/null || true
+
+      - name: Install the review pipeline
+        id: install
+        run: |
+          set -euo pipefail
+          agentsmarket pipeline install "lazy-review${LAZY_REVIEW_VERSION:+@$LAZY_REVIEW_VERSION}"
+          RESOLVED=$(python3 -c "
+          import json
+          lock = json.load(open('.agentsmarket/pipelines/pipeline.lock.yaml'))
+          print(next(p['version'] for p in lock['pipelines'] if p['slug'] == 'lazy-review'))
+          ")
+          echo "path=.agentsmarket/pipelines/lazy-review@$RESOLVED/pipeline.yaml" >> "$GITHUB_OUTPUT"
+          agentsmarket pipeline info "lazy-review@$RESOLVED" | head -8
+
+      # The journal is the baseline of the next run. Restore the newest one
+      # and save this run's only on success: a failed run must not move the
+      # baseline past findings it never filed.
+      - name: Restore the audit journal
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/agentsmarket-journal
+          key: lazy-review-journal-${{ github.repository_id }}-${{ github.run_id }}
+          restore-keys: |
+            lazy-review-journal-${{ github.repository_id }}-
+
+      # The review is one long model call through the agent CLI. A provider
+      # hiccup kills it at the fifth minute, and a nightly job that loses a
+      # night to a 500 is a job nobody trusts. One retry.
+      - name: Run the review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          AGENTSMARKET_AUDIT_JOURNAL_DIR: ${{ runner.temp }}/agentsmarket-journal
+          SCOPE: ${{ github.event_name == 'workflow_dispatch' && inputs.scope || '' }}
+          MIN_SEVERITY: ${{ github.event_name == 'workflow_dispatch' && inputs.min_severity || '' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+          PIPELINE_PATH: ${{ steps.install.outputs.path }}
+        run: python3 "$RUNNER_TEMP/loop-review.py" run
+
+      - name: Summarize
+        if: always()
+        run: python3 "$RUNNER_TEMP/loop-review.py" summarize
+
+      # The issue is filed by GITHUB_TOKEN, and a run caused by GITHUB_TOKEN
+      # starts no other workflow — `issues: opened` included. The fix half is
+      # dispatched by name instead. The review's own findings go first; the
+      # ones that never got an attempt fill the room left, oldest first, so a
+      # finding that lost the race is not a finding nobody fixes. A finding
+      # whose draft is open, or whose refusal the loop already answered, is
+      # not dispatched. The dispatch stops at the headroom under the fix-pr
+      # ceiling: every run that starts before the first pull request exists
+      # would pass the fix workflow's own check.
+      - name: Start the fix for the open issues
+        if: success() && (github.event_name != 'workflow_dispatch' || !inputs.dry_run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MAX_OPEN_PRS: ${{ vars.LAZY_FIX_MAX_OPEN_PRS || '3' }}
+        run: python3 "$RUNNER_TEMP/loop-review.py" dispatch
+
+      - name: Save the audit journal
+        if: success()
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/agentsmarket-journal
+          key: lazy-review-journal-${{ github.repository_id }}-${{ github.run_id }}
