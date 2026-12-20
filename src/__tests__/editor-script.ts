@@ -35,16 +35,25 @@ export function declarations(...names: string[]): string {
   }).join('\n');
 }
 
+function listenerCall(type: string, marker: string) {
+  const { script, nodes } = editorScript();
+  const calls = nodes.filter(node => (node.type === 'CallExpression' || node.type === 'OptionalCallExpression')
+    && node.callee.property?.name === 'addEventListener' && node.arguments[0]?.value === type
+    && script.slice(node.arguments[1].start, node.arguments[1].end).includes(marker));
+  expect(calls, `${type} listener that mentions ${marker}`).toHaveLength(1);
+  return { script, call: calls[0] };
+}
+
 /** The callback the editor passes to addEventListener(type, callback) whose body mentions marker. */
 export function listener(type: string, marker: string): string {
-  const { script, nodes } = editorScript();
-  const callbacks = nodes
-    .filter(node => (node.type === 'CallExpression' || node.type === 'OptionalCallExpression')
-      && node.callee.property?.name === 'addEventListener' && node.arguments[0]?.value === type)
-    .map(node => script.slice(node.arguments[1].start, node.arguments[1].end))
-    .filter(source => source.includes(marker));
-  expect(callbacks, `${type} listener that mentions ${marker}`).toHaveLength(1);
-  return callbacks[0];
+  const { script, call } = listenerCall(type, marker);
+  return script.slice(call.arguments[1].start, call.arguments[1].end);
+}
+
+/** The whole target.addEventListener(type, callback) call, so running it also finds the target. */
+export function registration(type: string, marker: string): string {
+  const { script, call } = listenerCall(type, marker);
+  return script.slice(call.start, call.end);
 }
 
 /** Evaluate editor source with only the given globals in scope; returns its last expression. */
@@ -66,7 +75,7 @@ export function parsedMarkup(html: string) {
 /** A stand-in DOM element that keeps what the editor writes to it and the listeners it adds. */
 export function fakeElement(): any {
   const listeners: Record<string, Array<(event: unknown) => void>> = {};
-  const queried = new Map<string, unknown>();
+  let queried = { html: '', found: new Map<string, unknown>() };
   const classes = new Set<string>();
   const element = {
     innerHTML: '', textContent: '', className: '', title: '', tabIndex: 0, children: [] as unknown[],
@@ -80,9 +89,19 @@ export function fakeElement(): any {
     setAttribute() {},
     addEventListener(type: string, callback: (event: unknown) => void) { (listeners[type] ??= []).push(callback); },
     dispatch(type: string) { (listeners[type] ?? []).forEach(callback => callback({ stopPropagation() {}, preventDefault() {}, target: element })); },
+    // Finds only what the element's innerHTML renders, and returns the same element on every call.
     querySelector(selector: string) {
-      if (!queried.has(selector)) queried.set(selector, fakeElement());
-      return queried.get(selector);
+      const match = /^([a-z][\w-]*)?((?:\.[\w-]+)*)$/i.exec(selector);
+      if (!match) throw new Error(`fakeElement cannot match ${selector}`);
+      if (queried.html !== element.innerHTML) queried = { html: element.innerHTML, found: new Map() };
+      if (!queried.found.has(selector)) {
+        const [, tag, classPart] = match;
+        const wanted = classPart.split('.').filter(Boolean);
+        const rendered = parsedMarkup(element.innerHTML).some(({ name, attributes }) =>
+          (!tag || name === tag) && wanted.every(className => (attributes.class ?? '').split(/\s+/).includes(className)));
+        queried.found.set(selector, rendered ? fakeElement() : null);
+      }
+      return queried.found.get(selector);
     },
     appendChild(child: unknown) { element.children.push(child); return child; },
     append(...children: unknown[]) { element.children.push(...children); },

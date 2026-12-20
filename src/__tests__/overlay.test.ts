@@ -7,7 +7,7 @@ import { createToolDock } from '../../packages/overlay/src/tool-dock.js';
 import { parsePixels, formatComputedLineHeight, formatCssLength } from '../../packages/overlay/src/css-length.js';
 import { createWorkspaceCanvas } from '../../packages/overlay/src/workspace-canvas.js';
 import postcss from 'postcss';
-import { listener, run } from './editor-script.js';
+import { fakeElement, listener, parsedMarkup, registration, run } from './editor-script.js';
 
 describe('Editor page', () => {
   let mockWindow: any;
@@ -77,15 +77,19 @@ describe('Editor page', () => {
 
   test('jump to definition asks the server for the component and opens the file it resolves', () => {
     const sent: any[] = [], toasts: string[][] = [];
-    const button = { dataset: { component: 'Button' } };
+    // The editor registers with ?.addEventListener, so a button missing from the served markup gets no handler.
+    const servedIds = new Set(parsedMarkup(getEditorHTML()).map(element => element.attributes.id));
+    const button = fakeElement();
+    button.dataset.component = 'Button';
     const editor: Record<string, unknown> = {
       currentFile: 'src/App.tsx', WebSocket: { OPEN: 1 },
       socket: { readyState: 1, send: (data: string) => sent.push(JSON.parse(data)) },
-      document: { getElementById: (id: string) => (id === 'btn-jump-definition' ? button : null) },
+      document: { getElementById: (id: string) => (id === 'btn-jump-definition' && servedIds.has(id) ? button : null) },
       showToast: (kind: string, message: string) => toasts.push([kind, message]),
       sourceProps: { accept() {} }, acceptEditScopes() {},
     };
-    run(`(${listener('click', 'btn?.dataset.component')})`, editor)();
+    run(registration('click', 'btn?.dataset.component'), editor);
+    button.dispatch('click');
     expect(sent).toEqual([{ type: 'resolve_component', file: 'src/App.tsx', componentName: 'Button', openInEditor: true }]);
 
     const onMessage = run(`(${listener('message', 'resolved_component')})`, editor);
