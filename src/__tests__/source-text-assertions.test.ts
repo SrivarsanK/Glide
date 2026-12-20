@@ -32,11 +32,12 @@ const servedSource = /\b(?:getEditorHTML|buildBridgeScript|buildGlideBridgeInlin
 
 /** Assertions that search text derived from served editor or bridge source, or from package sources. */
 function sourceTextAssertions(code: string): number {
-  const declarations = [...code.matchAll(/\b(?:const|let)\s+(\w+)\s*=\s*([^;\n]*)/g)];
+  // Declarations and later assignments, each with its whole (possibly multiline) right-hand side.
+  const assignments = [...code.matchAll(/(?:\b(?:const|let|var)\s+|^\s*|[;{]\s*)(\w+)(?:\s*:[^=;\n]+)?\s*=(?![=>])\s*([^;]*)/gm)];
   const derived = new Set<string>();
   for (let grew = true; grew;) {
     grew = false;
-    for (const [, name, value] of declarations) {
+    for (const [, name, value] of assignments) {
       if (derived.has(name)) continue;
       if (servedSource.test(value) || [...derived].some(other => new RegExp(`\\b${other}\\b`).test(value))) {
         derived.add(name);
@@ -50,12 +51,19 @@ function sourceTextAssertions(code: string): number {
   return [...code.matchAll(new RegExp(`expect\\(\\s*(?:${subject})${search}`, 'g'))].length;
 }
 
-test('the count follows served text through slices, and ignores code that a writer produced', () => {
+test('the count follows served text through slices, assignments, and multiline initializers, and ignores code that a writer produced', () => {
   expect(sourceTextAssertions(`const html = getEditorHTML();
 const css = html.slice(html.indexOf('<style>'));
 expect(css).toContain('position: sticky;');
 expect(getEditorHTML()).not.toMatch(/sendStyleChange/);
 expect(css.indexOf('top: 0;')).toBeGreaterThan(-1);`)).toBe(3);
+  expect(sourceTextAssertions(`let rendered = '';
+beforeEach(() => { rendered = getEditorHTML(); });
+const css = String(
+  rendered
+);
+expect(rendered).toMatch(/sticky/);
+expect(css).toContain('position: sticky;');`)).toBe(2);
   expect(sourceTextAssertions(`const code = transformJSXBatch(app, edits).code;
 expect(code).toContain('className="p-4"');`)).toBe(0);
 });
@@ -63,7 +71,9 @@ expect(code).toContain('className="p-4"');`)).toBe(0);
 test('tests do not add assertions on served source text', () => {
   const dir = new URL('./', import.meta.url);
   const self = new URL(import.meta.url).pathname.split('/').pop();
-  const counts = Object.fromEntries(readdirSync(dir).filter(name => name.endsWith('.test.ts') && name !== self)
+  // Recursive, like Vitest's src/__tests__/**/*.test.ts; nested files are keyed by their relative path.
+  const files = readdirSync(dir, { recursive: true }).map(name => String(name).replaceAll('\\', '/'));
+  const counts = Object.fromEntries(files.filter(name => name.endsWith('.test.ts') && name !== self)
     .map(name => [name, sourceTextAssertions(readFileSync(new URL(name, dir), 'utf8'))] as const)
     .filter(([, count]) => count > 0));
   expect(counts, 'Run the code instead of searching its text (see AGENTS.md); if you removed some, lower the table').toEqual(allowed);
