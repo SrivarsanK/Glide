@@ -11,31 +11,30 @@ import { expect, test } from 'vitest';
 const allowed: Record<string, number> = {
   'animation-layer.test.ts': 1,
   'artboards.test.ts': 1,
-  'assets.test.ts': 7,
+  'assets.test.ts': 8,
   'bridge.test.ts': 10,
-  'canvas-selection-regressions.test.ts': 21,
+  'canvas-selection-regressions.test.ts': 23,
   'cli.test.ts': 1,
-  'code-panel.test.ts': 6,
+  'code-panel.test.ts': 8,
   'edit-scope-flow.test.ts': 6,
   'editor-navigation.test.ts': 2,
   'effects.test.ts': 4,
   'frame-queries.test.ts': 2,
   'live-preview.test.ts': 9,
-  'overlay.test.ts': 62,
-  'package-updates.test.ts': 2,
+  'overlay.test.ts': 69,
+  'package-updates.test.ts': 5,
   'previews.test.ts': 4,
   'server-security.test.ts': 1,
-  'shapes.test.ts': 9,
+  'shapes.test.ts': 10,
   'test-app-regressions.test.ts': 11,
   'window-messages.test.ts': 2,
 };
 
 // Calls that return served editor or bridge source text.
-// shortcut: text that reaches a test over HTTP (the Vite middleware's bridge response) is not traced; add its producer if tests search it.
+// shortcut: text that reaches a test over HTTP (the Vite middleware's bridge response), or from a package file read through a path variable, is not traced; add its producer if tests search it.
 const producers = new Set(['getEditorHTML', 'buildBridgeScript', 'buildGlideBridgeInlineScript', 'declarations', 'listener', 'registration']);
 // Running that text yields behavior, not text, so what these return is not served source.
-const runners = new Set(['run', 'runInNewContext', 'runInContext', 'runInThisContext']);
-const searches = new Set(['includes', 'indexOf', 'lastIndexOf', 'match', 'search']);
+const runs = (node: any) => /^(Call|New)Expression$/.test(node.type) && /^(run\w*|eval|Function|Script)$/.test(calleeName(node) ?? '');
 const traverse = (traverseModule as any).default ?? traverseModule;
 
 const calleeName = (call: any): string | undefined => call.callee?.name ?? (call.callee?.computed ? undefined : call.callee?.property?.name);
@@ -44,7 +43,7 @@ const calleeName = (call: any): string | undefined => call.callee?.name ?? (call
 function sourceTextAssertions(code: string): number {
   const ast = parse(code, { sourceType: 'module', plugins: ['typescript'] });
   const produces = (node: any) => node.type === 'CallExpression' && (producers.has(calleeName(node)!)
-    || (calleeName(node) === 'readFileSync' && node.arguments.some((arg: any) => code.slice(arg.start, arg.end).includes('packages'))));
+    || (/^readFile(Sync)?$/.test(calleeName(node) ?? '') && node.arguments.some((arg: any) => code.slice(arg.start, arg.end).includes('packages'))));
   // Variables (Babel scope bindings, so a name reused in another test is a different variable) that hold served text.
   const tainted = new Set<unknown>();
   const readsTainted = (path: any) => path.isIdentifier() && tainted.has(path.scope.getBinding(path.node.name));
@@ -59,23 +58,26 @@ function sourceTextAssertions(code: string): number {
       });
       return found;
     }
-    if (path.isCallExpression() && runners.has(calleeName(path.node)!)) return false;
+    if (runs(path.node)) return false;
     if (produces(path.node) || readsTainted(path)) return true;
     let found = false;
     path.traverse({
-      CallExpression(call: any) {
-        if (runners.has(calleeName(call.node)!)) call.skip();
+      // A function stored in an object is a stub for the code under test, not text.
+      Function(inner: any) { if (inner.isObjectMethod() || inner.parentPath.isObjectProperty()) inner.skip(); },
+      'CallExpression|NewExpression'(call: any) {
+        if (runs(call.node)) call.skip();
         else if (produces(call.node)) { found = true; call.stop(); }
       },
       Identifier(id: any) { if (id.isReferencedIdentifier() && readsTainted(id)) { found = true; id.stop(); } },
     });
     return found;
   };
-  // Every declaration, assignment, and function declaration, at any depth, with its whole value.
+  // Every variable a declaration (destructured or not), assignment, or function declaration sets, with its whole value.
   const values: Array<[unknown, any]> = [];
+  const bind = (path: any, value: any) => { for (const name of Object.keys(path.getBindingIdentifiers())) values.push([path.scope.getBinding(name), value]); };
   traverse(ast, {
-    VariableDeclarator(path: any) { if (path.node.id.type === 'Identifier' && path.node.init) values.push([path.scope.getBinding(path.node.id.name), path.get('init')]); },
-    AssignmentExpression(path: any) { if (path.node.left.type === 'Identifier') values.push([path.scope.getBinding(path.node.left.name), path.get('right')]); },
+    VariableDeclarator(path: any) { if (path.node.init) bind(path, path.get('init')); },
+    AssignmentExpression(path: any) { bind(path, path.get('right')); },
     FunctionDeclaration(path: any) { if (path.node.id) values.push([path.parentPath.scope.getBinding(path.node.id.name), path]); },
   });
   for (let grew = true; grew;) {
@@ -84,28 +86,11 @@ function sourceTextAssertions(code: string): number {
       if (binding && !tainted.has(binding) && holdsServed(value)) { tainted.add(binding); grew = true; }
     }
   }
-  // The value an expression reads its text from: html in html.slice(1).trim(), getEditorHTML() in getEditorHTML().
-  const served = (path: any): boolean => {
-    while (!produces(path.node)) {
-      if (path.isMemberExpression() || path.isOptionalMemberExpression()) path = path.get('object');
-      else if (path.isCallExpression() || path.isOptionalCallExpression()) path = path.get('callee');
-      else if (path.isTSAsExpression() || path.isTSNonNullExpression()) path = path.get('expression');
-      else return readsTainted(path);
-    }
-    return true;
-  };
-  // expect(text).toContain(...), or the same search spelled expect(text.includes(...)).toBe(true).
+  // Whatever the matcher: toContain(...), or the same search spelled expect(/x/.test(text)).toBe(true).
   let count = 0;
   traverse(ast, {
     CallExpression(path: any) {
-      const { callee } = path.node;
-      if (callee.type !== 'MemberExpression') return;
-      let target = path.get('callee.object');
-      if (target.isMemberExpression() && target.node.property.name === 'not') target = target.get('object');
-      if (!target.isCallExpression() || target.node.callee.name !== 'expect' || !target.node.arguments[0]) return;
-      const subject = target.get('arguments.0');
-      const searchCall = subject.isCallExpression() && subject.node.callee.type === 'MemberExpression' && searches.has(calleeName(subject.node)!);
-      if (['toContain', 'toMatch'].includes(callee.property.name) ? served(subject) : searchCall && served(subject.get('callee.object'))) count++;
+      if (path.node.callee.name === 'expect' && path.node.arguments[0] && holdsServed(path.get('arguments.0'))) count++;
     },
   });
   return count;
@@ -139,7 +124,19 @@ test('b', () => { expect(mkEl().className).toContain('row'); });`)).toBe(1);
   expect(sourceTextAssertions(`const code = transformJSXBatch(app, edits).code;
 expect(code).toContain('className="p-4"');
 const escape = run(declarations('escapeHtml') + 'escapeHtml', {});
-expect(escape('<')).toContain('&lt;');`)).toBe(0);
+expect(escape('<')).toContain('&lt;');
+expect(() => new vm.Script(buildBridgeScript())).not.toThrow();
+const ids = parsedMarkup(getEditorHTML());
+const editor = { file: 'a', document: { getElementById: (id) => ids.has(id) } };
+expect(editor.file).toBe('a');`)).toBe(0);
+  // Every matcher and binding form counts, or a new assertion could be respelled past the table.
+  for (const assertion of [
+    'expect(/sticky/.test(html)).toBe(true);',
+    'expect((html.match(/sticky/g) || []).length).toBe(1);',
+    'expect(`${html}`).toEqual(expect.stringContaining("sticky"));',
+    'const [, css] = html.match(/<style>(.*)/); expect(css).toBeTruthy();',
+    'const { length } = html.split("sticky"); expect(length).toBe(2);',
+  ]) expect(sourceTextAssertions(`const html = getEditorHTML(); ${assertion}`), assertion).toBe(1);
 });
 
 test('tests do not add assertions on served source text', () => {
