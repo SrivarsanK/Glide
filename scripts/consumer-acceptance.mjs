@@ -382,6 +382,28 @@ try {
   // Real pointer gestures must persist without a CSS/JSON position sidecar.
   await page.reload();
   const button = frame.getByRole('button', { name: 'Consumer button' });
+  await button.waitFor();
+  // A hidden or locked layer keeps the button that undoes it on screen when the pointer is elsewhere.
+  const layerId = await page.locator('#layers-list .layer-item:has(.eye-btn)').last().getAttribute('data-node-id');
+  const layerRow = page.locator(`#layers-list .layer-item[data-node-id="${layerId}"]`);
+  const reachable = async control => {
+    await page.mouse.move(0, 0);
+    return layerRow.locator(control).evaluate(el => {
+      document.activeElement?.blur();
+      const box = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      return box.width > 0 && el.contains(hit) && getComputedStyle(el.parentElement).opacity === '1';
+    });
+  };
+  for (const [control, flag] of [['.eye-btn', 'hidden-node'], ['.lock-btn', 'locked-node']]) {
+    assert.equal(await reachable(control), false, `${control} stays out of the way on an ordinary layer`);
+    await layerRow.hover();
+    await layerRow.locator(control).click();
+    assert.ok((await layerRow.getAttribute('class')).split(' ').includes(flag), `${control} sets ${flag}`);
+    assert.equal(await reachable(control), true, `${control} must stay reachable on a ${flag} layer`);
+    await layerRow.locator(control).click();
+    assert.ok(!(await layerRow.getAttribute('class')).split(' ').includes(flag), `${control} clears ${flag}`);
+  }
   await button.click();
   // The label names the tag and source line, and keeps its screen size when the zoom changes.
   const label = page.locator('#selection-group .glide-selection-label');
