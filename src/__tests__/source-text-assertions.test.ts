@@ -34,7 +34,7 @@ const allowed: Record<string, number> = {
 // shortcut: text that reaches a test over HTTP (the Vite middleware's bridge response), or from a package file read through a path variable, is not traced; add its producer if tests search it.
 const producers = new Set(['getEditorHTML', 'buildBridgeScript', 'buildGlideBridgeInlineScript', 'declarations', 'listener', 'registration']);
 // Running that text yields behavior, not text, so what these return is not served source.
-const runs = (node: any) => /^(Call|New)Expression$/.test(node.type) && /^(run\w*|eval|Function|Script)$/.test(calleeName(node) ?? '');
+const runners = new Set(['run', 'runInNewContext', 'runInContext', 'runInThisContext', 'eval', 'Function', 'Script']);
 const traverse = (traverseModule as any).default ?? traverseModule;
 
 const calleeName = (call: any): string | undefined => call.callee?.name ?? (call.callee?.computed ? undefined : call.callee?.property?.name);
@@ -44,6 +44,19 @@ function sourceTextAssertions(code: string): number {
   const ast = parse(code, { sourceType: 'module', plugins: ['typescript'] });
   const produces = (node: any) => node.type === 'CallExpression' && (producers.has(calleeName(node)!)
     || (/^readFile(Sync)?$/.test(calleeName(node) ?? '') && node.arguments.some((arg: any) => code.slice(arg.start, arg.end).includes('packages'))));
+  // A helper defined in the test file runs the text only if its own body does, whatever its name.
+  const helperRuns = new Map<unknown, boolean>();
+  const runs = (path: any): boolean => {
+    if (!path.isCallExpression() && !path.isNewExpression()) return false;
+    const binding = path.get('callee').isIdentifier() && path.scope.getBinding(path.node.callee.name);
+    const helper = binding && (binding.path.isVariableDeclarator() ? binding.path.get('init') : binding.path);
+    if (!helper || !helper.isFunction()) return runners.has(calleeName(path.node) ?? '');
+    if (!helperRuns.has(helper.node)) {
+      helperRuns.set(helper.node, false);
+      helper.traverse({ 'CallExpression|NewExpression'(call: any) { if (runs(call)) { helperRuns.set(helper.node, true); call.stop(); } } });
+    }
+    return helperRuns.get(helper.node)!;
+  };
   // Variables (Babel scope bindings, so a name reused in another test is a different variable) that hold served text.
   const tainted = new Set<unknown>();
   const readsTainted = (path: any) => path.isIdentifier() && tainted.has(path.scope.getBinding(path.node.name));
@@ -58,14 +71,14 @@ function sourceTextAssertions(code: string): number {
       });
       return found;
     }
-    if (runs(path.node)) return false;
+    if (runs(path)) return false;
     if (produces(path.node) || readsTainted(path)) return true;
     let found = false;
     path.traverse({
       // A function stored in an object is a stub for the code under test, not text.
       Function(inner: any) { if (inner.isObjectMethod() || inner.parentPath.isObjectProperty()) inner.skip(); },
       'CallExpression|NewExpression'(call: any) {
-        if (runs(call.node)) call.skip();
+        if (runs(call)) call.skip();
         else if (produces(call.node)) { found = true; call.stop(); }
       },
       Identifier(id: any) { if (id.isReferencedIdentifier() && readsTainted(id)) { found = true; id.stop(); } },
@@ -126,6 +139,9 @@ expect(code).toContain('className="p-4"');
 const escape = run(declarations('escapeHtml') + 'escapeHtml', {});
 expect(escape('<')).toContain('&lt;');
 expect(() => new vm.Script(buildBridgeScript())).not.toThrow();
+function boot(code) { const messages = []; vm.runInContext(code, page(messages)); return { messages }; }
+const { messages } = boot(buildBridgeScript());
+expect(messages).toContain('glide:dom-tree');
 const ids = parsedMarkup(getEditorHTML());
 const editor = { file: 'a', document: { getElementById: (id) => ids.has(id) } };
 expect(editor.file).toBe('a');`)).toBe(0);
@@ -136,6 +152,10 @@ expect(editor.file).toBe('a');`)).toBe(0);
     'expect(`${html}`).toEqual(expect.stringContaining("sticky"));',
     'const [, css] = html.match(/<style>(.*)/); expect(css).toBeTruthy();',
     'const { length } = html.split("sticky"); expect(length).toBe(2);',
+    'let css; [css] = [html]; expect(css).toContain("sticky");',
+    'let css; ({ css } = { css: html }); expect(css).toContain("sticky");',
+    'expect(String(html)).toContain("sticky");',
+    'const run = text => text.trim(); const css = run(html); expect(css).toContain("sticky");',
   ]) expect(sourceTextAssertions(`const html = getEditorHTML(); ${assertion}`), assertion).toBe(1);
 });
 
