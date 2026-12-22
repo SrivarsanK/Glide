@@ -32,7 +32,7 @@ test('with a production build of React, the bridge reports the components whose 
   const script = buildBridgeScript(DEFAULT_CONFIG.sourceAttribute, DEFAULT_CONFIG.hoverAttribute,
     DEFAULT_CONFIG.selectedAttribute, DEFAULT_CONFIG.snapThresholdPx);
   const context = vm.createContext({});
-  vm.runInContext(functions(script, ['glideComponentName', 'glideRootElement', 'glideOwners']), context);
+  vm.runInContext(functions(script, ['glideComponentName', 'glideCurrentFiber', 'glideRootElement', 'glideOwners']), context);
   // <Page><div><IconButton id="c" /></div></Page>, where IconButton renders <Button size="lg"> and Button a <button>.
   const el: any = {};
   const host: any = { type: 'button', stateNode: el, memoizedProps: {} };
@@ -57,7 +57,7 @@ test('with a development build, the bridge reports the component that holds an i
   const script = buildBridgeScript(DEFAULT_CONFIG.sourceAttribute, DEFAULT_CONFIG.hoverAttribute,
     DEFAULT_CONFIG.selectedAttribute, DEFAULT_CONFIG.snapThresholdPx);
   const context = vm.createContext({});
-  vm.runInContext(functions(script, ['glideComponentName', 'glideRootElement', 'glideOwners']), context);
+  vm.runInContext(functions(script, ['glideComponentName', 'glideCurrentFiber', 'glideRootElement', 'glideOwners']), context);
   const owners = (el: any) => JSON.parse(JSON.stringify(vm.runInContext('glideOwners', context)(el)));
   // Page renders <Panel><em /></Panel>; Panel renders <Field />; Field renders <label><input /></label>.
   const label: any = {}, input: any = {}, em: any = {};
@@ -82,6 +82,34 @@ test('with a development build, the bridge reports the component that holds an i
   // A component that library code created has no usage in source.
   delete field.memoizedProps['data-gl-source'];
   expect(owners(input)).toEqual([]);
+});
+
+test.each(['development', 'production'])('with a %s build, the bridge reads a usage from the tree React shows now', build => {
+  const script = buildBridgeScript(DEFAULT_CONFIG.sourceAttribute, DEFAULT_CONFIG.hoverAttribute,
+    DEFAULT_CONFIG.selectedAttribute, DEFAULT_CONFIG.snapThresholdPx);
+  const context = vm.createContext({});
+  vm.runInContext(functions(script, ['glideComponentName', 'glideCurrentFiber', 'glideRootElement', 'glideOwners']), context);
+  // React keeps two trees and swaps them when it renders. The element keeps pointing into the one it was created with.
+  const el: any = {}, container: any = {};
+  const tree = (line: number) => {
+    const root: any = { stateNode: container }, nav: any = { type: 'nav', return: root };
+    const card: any = { type: function Card() {}, return: root, memoizedProps: { 'data-gl-source': `src/App.tsx:${line}:3` } };
+    const host: any = { type: 'section', stateNode: el, return: card, memoizedProps: {}, ...(build === 'development' ? { _debugOwner: card } : {}) };
+    root.child = nav; nav.sibling = card; card.child = host;
+    return [root, nav, card, host];
+  };
+  const first = tree(9), second = tree(10);
+  first.forEach((fiber, i) => { fiber.alternate = second[i]; second[i].alternate = fiber; });
+  el.__reactFiber$abc = first[3];
+  const usage = () => vm.runInContext('glideOwners', context)(el).map((owner: any) => owner.source);
+  container.current = first[0];
+  expect([...usage()]).toEqual(['src/App.tsx:9:3']);
+  container.current = second[0];
+  expect([...usage()]).toEqual(['src/App.tsx:10:3']);
+  if (build === 'production') return;
+  // Another component can create the element in a later render, when it is passed on as a child.
+  second[3]._debugOwner = { ...second[2], alternate: null, memoizedProps: { 'data-gl-source': 'src/App.tsx:20:3' } };
+  expect([...usage()]).toEqual(['src/App.tsx:20:3']);
 });
 
 test('an unstamped element sends at most eight bounded React frames, or a React 18 source', () => {

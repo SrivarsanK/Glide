@@ -1805,6 +1805,8 @@ ${getEditorBodyMarkup(config)}
 
           // Remaps of saves the page has not re-rendered yet: until it does, its stamps hold the coordinates before them.
           let pendingStampRemaps = [];
+          // A save added or deleted elements. No line has to move for a framework to reuse the selected one's element.
+          let elementsChanged = false;
           function trackStaleStamps(remaps) {
             const fileOf = id => (parseSource(id) || {}).file;
             const at = (file, point) => file + ':' + point.line + ':' + point.column;
@@ -1832,8 +1834,9 @@ ${getEditorBodyMarkup(config)}
           }
           /** The page re-rendered, so its stamps are current again. */
           function pageRendered() {
-            const moved = pendingStampRemaps.length > 0;
+            const moved = pendingStampRemaps.length > 0 || elementsChanged;
             pendingStampRemaps = [];
+            elementsChanged = false;
             // A click since the outside change picked an element by its old line. After a save of Glide's own, nothing is left to check.
             movedFiles.forEach((change, file) => { if (getFileDigest(file) === change.digest) dropMovedReferences(file, change.before); });
             movedFiles.clear();
@@ -1924,21 +1927,22 @@ ${getEditorBodyMarkup(config)}
             });
             const remaps = message.selectionRemaps || [];
             const deleted = new Set(message.deletedSourceIds || []);
+            if (deleted.size || (message.createdSourceIds || []).length) elementsChanged = true;
             const isDeleted = source => {
               const parsed = parseSource(source);
               return parsed && deleted.has(parsed.file + ':' + parsed.line + ':' + parsed.column);
             };
-            selectedSources = selectedSources.filter(source => !isDeleted(source));
-            for (const key of Array.from(selectionSnapshots.keys())) {
-              if (isDeleted(key)) selectionSnapshots.delete(key);
+            // An element goes with the component usage that draws it, though its own line stays for the other usages.
+            const isGone = (source, item) => isDeleted(source) || ((item && item.owners) || []).some(owner => isDeleted(owner.source));
+            selectedSources = selectedSources.filter(source => !isGone(source, selectionSnapshots.get(source)));
+            for (const [key, snapshot] of Array.from(selectionSnapshots)) {
+              if (isGone(key, snapshot)) selectionSnapshots.delete(key);
             }
-            if (selectedElement && isDeleted(selectedElement.source)) {
-              selectedElement = null;
-              selectedRects = [];
-              selectedComputedStyles = null;
-              selectedComputedSource = null;
-              clearOverlay();
-              showNoSelection();
+            if (selectedElement && isGone(selectedElement.source, selectedElement)) {
+              // The page may reuse the element for the next usage, and would report that one as selected.
+              const frame = primaryPreview();
+              if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
+              clearEditorSelection();
             }
             if (glideClipboard && isDeleted(glideClipboard.source)) glideClipboard = null;
             // Another element may take a deleted one's place, so a request waiting for it must fail.

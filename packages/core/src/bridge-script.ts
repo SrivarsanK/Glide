@@ -464,6 +464,16 @@ export function glideBridge(
     return type.displayName || type.name || (type.render && (type.render.displayName || type.render.name))
       || (type.type && glideComponentName(type.type)) || 'Component';
   }
+  // React keeps two records of each component and swaps them when it renders. An element, or a record of an
+  // earlier render, can point at the one that is out of date, which still names the line from before a save.
+  function glideCurrentFiber(fiber: BridgeAny): BridgeAny {
+    if (!fiber || !fiber.alternate) return fiber;
+    if (!fiber.return) return fiber.stateNode && fiber.stateNode.current === fiber.alternate ? fiber.alternate : fiber;
+    for (var child = glideCurrentFiber(fiber.return).child; child; child = child.sibling) {
+      if (child === fiber || child === fiber.alternate) return child;
+    }
+    return fiber;
+  }
   function glideRootElement(fiber: BridgeAny): BridgeAny {
     for (var child = fiber.child; child; child = child.child) {
       if (typeof child.type === 'string') return child.stateNode;
@@ -525,11 +535,12 @@ export function glideBridge(
       // React's development build records the component that created each element. The definition of
       // that component holds el, also when el is not its root, and also when el is passed to another
       // component as a child. A production build has no record: only a component whose root is el is found.
-      var dev = '_debugOwner' in el[key];
+      var own = glideCurrentFiber(el[key]);
+      var dev = '_debugOwner' in own;
       // A className reaches el through a further component only if that component has the same root.
       var anchor = el;
-      for (var fiber = dev ? el[key]._debugOwner : el[key].return, depth = 0; fiber && depth < 50 && owners.length < 6;
-        fiber = dev ? fiber._debugOwner : fiber.return, depth++) {
+      for (var fiber = glideCurrentFiber(dev ? own._debugOwner : own.return), depth = 0; fiber && depth < 50 && owners.length < 6;
+        fiber = glideCurrentFiber(dev ? fiber._debugOwner : fiber.return), depth++) {
         if (!dev && typeof fiber.type === 'string') break;
         var props = fiber.memoizedProps;
         if (!fiber.type || !props || typeof props !== 'object') { if (dev) break; continue; }
@@ -1498,43 +1509,56 @@ export function glideBridge(
 
     if (e.data.type === 'glide:select-element-by-id') {
       var el = resolveElementById(e.data.id);
-      // The user selected another element since the render this answers.
-      if (e.data.refresh && pickedSinceRender && selected && el !== selected) return;
       var isShift = e.data.isShift;
-      if (el) {
-        if (e.data.refresh) {
-          // A page that rebuilt its elements lost its marks, may have guessed one by its old line, and may
-          // have reused a marked element for another source. A right mark stays: of repeated rows, it is the picked one.
-          // Usages of one component share its source, so `owners` names the usages each element was picked in.
-          var keyOf = function(item: BridgeAny) {
-            var source = item.getAttribute('__GLIDE_SOURCE_ATTR__');
-            return source ? [source].concat(glideOwners(item).map(function(owner) { return owner.source; })).join() : item;
-          };
-          var find = function(id: string) {
-            var found = resolveElementById(id);
-            var usages = ((e.data.owners || {})[id] || []).map(stripSourceHash);
-            if (!found || !usages.length) return found;
-            var key = [found.getAttribute('__GLIDE_SOURCE_ATTR__')].concat(usages).join();
-            return keyOf(found) === key ? found : Array.prototype.find.call(document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]'),
-              function(item: BridgeAny) { return keyOf(item) === key; }) || found;
-          };
-          var others = (e.data.others || []).map(find).filter(Boolean);
-          el = find(e.data.id);
-          var wanted = others.concat(el).map(keyOf);
-          var kept: BridgeAny[] = [];
-          document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]').forEach(function(item: BridgeAny) {
-            if (item !== selected && wanted.indexOf(keyOf(item)) !== -1) kept.push(keyOf(item));
-            else item.removeAttribute('__GLIDE_SELECTED_ATTR__');
-          });
-          others.forEach(function(other: BridgeAny) {
-            if (kept.indexOf(keyOf(other)) === -1) other.setAttribute('__GLIDE_SELECTED_ATTR__', '');
-          });
-        } else if (!isShift) {
-          var old = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
-          for (var i = 0; i < old.length; i++) {
-            old[i].removeAttribute('__GLIDE_SELECTED_ATTR__');
-          }
+      if (e.data.refresh) {
+        // Usages of one component share its source, so `owners` names the usages each element was picked in.
+        var usageOf = function(item: BridgeAny) { return glideOwners(item).map(function(owner) { return owner.source; }).join(); };
+        var keyOf = function(item: BridgeAny) {
+          var source = item.getAttribute('__GLIDE_SOURCE_ATTR__');
+          return source ? source + ',' + usageOf(item) : item;
+        };
+        var find = function(id: string) {
+          var found = resolveElementById(id);
+          var usage = ((e.data.owners || {})[id] || []).map(stripSourceHash).join();
+          if (!found || !usage) return found;
+          var source = found.getAttribute('__GLIDE_SOURCE_ATTR__');
+          var same = [found].concat(Array.from(document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]')).filter(function(item: BridgeAny) {
+            return item.getAttribute('__GLIDE_SOURCE_ATTR__') === source;
+          }));
+          // Without React's records, as in a page that is still loading, the source is all there is.
+          return same.find(function(item) { return usageOf(item) === usage; }) || same.find(function(item) { return !usageOf(item); }) || null;
+        };
+        var drawn = !!el;
+        el = find(e.data.id);
+        // The user selected another element since the render this answers.
+        if (pickedSinceRender && selected && el !== selected) return;
+        if (!el) {
+          // The page may still be drawing the element, unless it had one and lost it, or now shows another usage in its place.
+          if (selected ? !drawn : !e.data.lost) return;
+          document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]').forEach(function(item) { item.removeAttribute('__GLIDE_SELECTED_ATTR__'); });
+          selected = null;
+          window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
+          return;
         }
+        // A page that rebuilt its elements lost its marks, may have guessed one by its old line, and may
+        // have reused a marked element for another source. A right mark stays: of repeated rows, it is the picked one.
+        var others = (e.data.others || []).map(find).filter(Boolean);
+        var wanted = others.concat(el).map(keyOf);
+        var kept: BridgeAny[] = [];
+        document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]').forEach(function(item: BridgeAny) {
+          if (item !== selected && wanted.indexOf(keyOf(item)) !== -1) kept.push(keyOf(item));
+          else item.removeAttribute('__GLIDE_SELECTED_ATTR__');
+        });
+        others.forEach(function(other: BridgeAny) {
+          if (kept.indexOf(keyOf(other)) === -1) other.setAttribute('__GLIDE_SELECTED_ATTR__', '');
+        });
+      } else if (el && !isShift) {
+        var old = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
+        for (var i = 0; i < old.length; i++) {
+          old[i].removeAttribute('__GLIDE_SELECTED_ATTR__');
+        }
+      }
+      if (el) {
         if (isShift && el.hasAttribute('__GLIDE_SELECTED_ATTR__')) {
           el.removeAttribute('__GLIDE_SELECTED_ATTR__');
           sendMsg('glide:element-deselected', el, isShift);
@@ -1546,8 +1570,6 @@ export function glideBridge(
           if (e.data.scrollIntoView) el.scrollIntoView({ behavior: 'instant', block: 'nearest' });
           sendMsg('glide:element-selected', el, isShift, e.data.refresh);
         }
-      } else if (e.data.lost && !selected) {
-        window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
       }
     }
     if (e.data.type === 'glide:hover-element-by-id') {

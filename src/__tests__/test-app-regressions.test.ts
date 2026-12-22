@@ -160,7 +160,7 @@ describe('editor', () => {
 
   test('a click on the page before it re-renders a save lands on the saved coordinates', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'isSourceMatch', 'isSourceSelected', 'acceptSelection',
-      'pageRendered', 'nameSelection', 'movedFiles', 'selectOnRender', ...saved]);
+      'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', ...saved]);
     const select = (source: string) => {
       vm.runInContext('acceptSelection', context)({ source, isShift: false, rect: {}, computedStyles: {} });
       return vm.runInContext('parseSource(selectedElement.source).column', context);
@@ -177,7 +177,7 @@ describe('editor', () => {
   });
 
   test('an agent query waits for the page to show a pending save, so it reads the saved element', async () => {
-    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled',
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled',
       'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`var asked = []; var frameAsk = async (query, payload) => { asked.push(payload.source); return { source: payload.source }; };`, context);
     vm.runInContext(`applyTransactionMappings(${moved([[40, 42]])})`, context);
@@ -212,7 +212,7 @@ describe('editor', () => {
   });
 
   test('a relative agent request matches an absolute deletion and follows an absolute move', async () => {
-    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled',
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled',
       'replyAgent', 'answerAgent', ...saved]);
     const hold = `{ oldSourceId: 'C:/repo/src/App.tsx:3:10', oldHash: '00000000', newHash: 'cccccccc', newCoordinates: { line: 3, column: 12 } }`;
     vm.runInContext(`var asked = []; var frameAsk = async (query, payload) => { asked.push(payload.source); return String(payload.source).indexOf('C:/repo/') === 0 ? { source: payload.source } : null; };
@@ -484,7 +484,7 @@ describe('editor', () => {
 
   test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
-      'saveComments', 'renderComments', 'pageRendered', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+      'saveComments', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`
       var lookups = [], asked = [];
       document.getElementById = id => { lookups.push(id); return null; };
@@ -671,7 +671,7 @@ describe('editor', () => {
   });
 
   test('a duplicate is selected once the page shows it', () => {
-    const context = editor(['pageRendered', 'nameSelection', 'movedFiles', 'pendingStampRemaps', 'selectOnRender']);
+    const context = editor(['pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'pendingStampRemaps', 'selectOnRender']);
     vm.runInContext(`var posted = [];
       document.getElementById = () => ({ contentWindow: { postMessage: message => posted.push(message) } });
       selectOnRender = 'src/App.tsx:3:60';
@@ -680,7 +680,7 @@ describe('editor', () => {
   });
 
   test('after a save that moved elements, the page is told which one is selected', () => {
-    const context = editor(['pageRendered', 'nameSelection', 'movedFiles', 'pendingStampRemaps', 'selectOnRender']);
+    const context = editor(['pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'pendingStampRemaps', 'selectOnRender']);
     const posted = (code: string) => JSON.parse(vm.runInContext(`posted = []; ${code}; pageRendered(); JSON.stringify(posted)`, context));
     vm.runInContext(`var posted = [];
       document.getElementById = () => ({ contentWindow: { postMessage: message => posted.push(message) } });
@@ -690,6 +690,9 @@ describe('editor', () => {
     expect(posted(moved)).toEqual([{ type: 'glide:select-element-by-id', id: 'src/App.tsx:4:3:ab12', refresh: true, lost: false,
       others: ['src/App.tsx:5:3:cd34', 'src/App.tsx:4:3:ab12'], owners: { 'src/App.tsx:5:3:cd34': [], 'src/App.tsx:4:3:ab12': [] } }]);
     expect(posted('')).toEqual([]);
+    // A copy added on the same line moves no line, but a framework may give it the selected one's element.
+    expect(posted('elementsChanged = true')).toHaveLength(1);
+    expect(posted('')).toEqual([]);
     expect(posted(`${moved}; selectOnRender = 'src/App.tsx:9:3'`)).toEqual([{ type: 'glide:select-element-by-id', id: 'src/App.tsx:9:3' }]);
     // A drawn object is found again by its id.
     expect(posted(`${moved}; selectedElement.workspaceId = 'ws-1'`)).toEqual([]);
@@ -698,7 +701,7 @@ describe('editor', () => {
 
   test('a save that moves no stamp leaves the page stamps alone', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'isSourceMatch', 'isSourceSelected', 'acceptSelection',
-      'pageRendered', 'nameSelection', 'movedFiles', 'selectOnRender', ...saved]);
+      'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', ...saved]);
     // A class edit on its own line: nothing moves, so the page never re-renders its stamps, and none may be rewritten.
     vm.runInContext(`applyTransactionMappings(${moved([[5, 5], [40, 40]])})`, context);
     vm.runInContext('acceptSelection', context)({ source: 'src/App.tsx:3:40', isShift: false, rect: {}, computedStyles: {} });

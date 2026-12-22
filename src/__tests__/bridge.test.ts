@@ -371,7 +371,7 @@ describe('Bridge Script Syntax & Integrity', () => {
       all.push(Object.assign(node, { __reactFiber$x: { _debugOwner: usage } }));
       return node;
     };
-    const [one] = [card('ONE', 9), card('TWO', 10)];
+    const [one, two] = [card('ONE', 9), card('TWO', 10)];
     const usage = (line: number) => ({ 'src/Card.tsx:3:3': [`src/App.tsx:${line}:3:ab12`] });
     const pick = (line: number) => ({ id: 'src/Card.tsx:3:3', refresh: true, others: ['src/Card.tsx:3:3'], owners: usage(line) });
     expect(select(pick(10))).toEqual(['TWO']);
@@ -379,9 +379,24 @@ describe('Bridge Script Syntax & Integrity', () => {
     for (const [line, tag] of [[9, 'ONE'], [10, 'TWO']] as const) {
       expect(select({ id: 'src/App.tsx:2:1', refresh: true, others: ['src/Card.tsx:3:3', 'src/App.tsx:2:1'], owners: usage(line) })).toEqual(['P', tag]);
     }
+    // The named usage is gone and another one has the mark: nothing is selected, rather than the neighbour.
+    messages.length = 0;
+    expect(select(pick(11))).toEqual([]);
+    expect(messages.map(m => m.type)).toEqual(['glide:clear-selection']);
+    // With nothing selected yet, the page may still be drawing that usage.
+    messages.length = 0;
+    expect(select(pick(11))).toEqual([]);
+    expect(messages).toEqual([]);
+    expect(select({ ...pick(11), lost: true })).toEqual([]);
+    expect(messages.map(m => m.type)).toEqual(['glide:clear-selection']);
     // A page without React's records still finds the source.
+    const records = (one as any).__reactFiber$x;
     delete (one as any).__reactFiber$x;
     expect(select(pick(9))).toEqual(['ONE']);
+    (one as any).__reactFiber$x = records;
+    // A click on the other card wins over a selection named before it, though both have one source.
+    documentListeners.pointerdown.forEach(fn => fn({ target: two, shiftKey: false, metaKey: false, ctrlKey: false, pointerId: 2, clientX: 1, clientY: 1, preventDefault() {}, stopPropagation() {} }));
+    expect(select(pick(9))).toEqual(['TWO']);
     all.splice(-2);
     select({ id: 'src/App.tsx:2:1' });
 

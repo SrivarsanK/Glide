@@ -120,12 +120,13 @@ test('deselecting after a source remap keeps the remaining element\'s snapshot a
     const sourceMapping = createSourceMapping();
     let currentFile = 'App.tsx', isResizing = false, isDragging = false, isPendingPositionUpdate = false;
     let selectedElement, selectedRect, selectedComputedStyles, selectedComputedSource = null, selectedSources = [], selectedRects = [], pendingStampRemaps = [];
-    let glideClipboard = null;
-    const selectionSnapshots = new Map(), fileDigests = new Map(), _styleTimers = new Map(), _pendingEdits = [];
+    let glideClipboard = null, elementsChanged = false;
+    const selectionSnapshots = new Map(), fileDigests = new Map(), _styleTimers = new Map(), _pendingEdits = [], posted = [];
     const document = { querySelectorAll() { return []; } };
+    const primaryPreview = () => ({ contentWindow: { postMessage(message) { posted.push(message.type); } } });
     function drawOverlay() {} function populatePropsFromComputed() {} function commitFocusedField() {} function resetEditScope() {}
     function showNoSelection() {} function clearOverlay() {} function setFileDigest() {} function trackStaleStamps() {}
-    ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('applyTransactionMappings')} ${fn('acceptSelection')}
+    ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('applyTransactionMappings')} ${fn('acceptSelection')} ${fn('clearEditorSelection')}
     const rect = { x: 0, y: 0, width: 10, height: 10 };
     const owners = [{ name: 'Card', source: 'App.tsx:7:1', props: {}, root: true }];
     acceptSelection({ source: 'App.tsx:1:1', rect, owners, computedStyles: { tagName: 'h1', color: 'red' }, textContent: 'Hello' });
@@ -151,6 +152,12 @@ test('deselecting after a source remap keeps the remaining element\'s snapshot a
   expect(vm.runInContext('selectionSnapshots.size', context)).toBe(0);
   expect(vm.runInContext('selectedComputedStyles', context)).toBeNull();
   expect(vm.runInContext('selectedComputedSource', context)).toBeNull();
+  // The <Card> it was picked in is deleted. Its line in the component stays, and the page may reuse its element for the next card.
+  vm.runInContext(`pendingStampRemaps = []; posted.length = 0; elementsChanged = false;
+    acceptSelection({ source: 'App.tsx:1:1', rect, owners, computedStyles: { tagName: 'h1' } });
+    applyTransactionMappings({ success: true, deletedSourceIds: ['App.tsx:7:1'] });`, context);
+  expect(vm.runInContext('[selectedElement, selectedSources.length, selectionSnapshots.size, elementsChanged]', context)).toEqual([null, 0, 0, true]);
+  expect(vm.runInContext('posted', context)).toEqual(['glide:clear-selection']);
 });
 
 test('clearing selection empties selectionSnapshots and computed styles', () => {
@@ -759,7 +766,7 @@ test('an outside change ends a selection or copy unless the same element is stil
       const sourceFileAliases = new Map(), fileDigests = new Map(), stagedEdits = new Map(), selectionSnapshots = new Map();
       const fileTrees = new Map(), movedFiles = new Map(), _styleTimers = new Map(), _pendingEdits = [], posted = [], sent = [];
       let currentFile = 'App.tsx', selectedElement = null, selectedSources = [], glideClipboard = null, lastRequestedTreeFile = null;
-      let pendingStampRemaps = [], selectOnRender = null, _editTimer = null;
+      let pendingStampRemaps = [], elementsChanged = false, selectOnRender = null, _editTimer = null;
       const primaryPreview = () => ({ contentWindow: { postMessage(message) { posted.push(message.type); } } });
       const sourceProps = { request() {} };
       function showToast() {}
