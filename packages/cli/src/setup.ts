@@ -17,7 +17,7 @@ import {
   type ConfigKind,
 } from './config-patcher.js';
 import { detectAIEnvironments, installSkills } from './installer.js';
-import { installMcpConfigDetailed } from './mcp.js';
+import { hasMcpGlideEntry, installMcpConfigDetailed } from './mcp.js';
 
 const MIN_NODE = [22, 22, 0] as const;
 const GLIDE_PKG_NAME = '@srivarsank/glide';
@@ -84,7 +84,12 @@ export interface SetupAiStep {
     skippedFiles?: string[];
     error?: string;
   };
-  mcp: { status: 'installed' | 'would-install' | 'skipped' | 'failed'; agents: string[]; errors?: string[] };
+  mcp: {
+    status: 'installed' | 'already-configured' | 'would-install' | 'skipped' | 'failed';
+    agents: string[];
+    preservedAgents?: string[];
+    errors?: string[];
+  };
 }
 
 export interface SetupResult {
@@ -500,19 +505,37 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     let mcpResult: SetupAiStep['mcp'] = { status: 'skipped', agents: [] };
     if (plannedMcpAgents) {
       if (dryRun) {
-        mcpResult = { status: 'would-install', agents: plannedMcpAgents };
+        const preservedAgents = plannedMcpAgents.filter(agent => hasMcpGlideEntry(project, agent));
+        const toInstallAgents = plannedMcpAgents.filter(agent => !preservedAgents.includes(agent));
+        if (toInstallAgents.length === 0 && preservedAgents.length > 0) {
+          mcpResult = { status: 'already-configured', agents: plannedMcpAgents, preservedAgents };
+        } else {
+          mcpResult = {
+            status: 'would-install',
+            agents: toInstallAgents,
+            ...(preservedAgents.length > 0 ? { preservedAgents } : {}),
+          };
+        }
       } else {
         const outcomes = plannedMcpAgents.map(agent => {
           try {
-            return installMcpConfigDetailed(project, agent, { silent: true });
+            return { agent, ...installMcpConfigDetailed(project, agent, { silent: true, overwrite: false }) };
           } catch (err) {
-            return { ok: false, file: agent, error: formatErrorMessage(err) };
+            return { agent, ok: false, file: agent, status: 'failed' as const, error: formatErrorMessage(err) };
           }
         });
+        const installedAgents = outcomes.filter(o => o.status === 'installed').map(o => o.agent);
+        const preservedAgents = outcomes.filter(o => o.status === 'already-configured').map(o => o.agent);
         const mcpErrors = outcomes.map(o => o.error).filter((e): e is string => Boolean(e));
+        const mcpStatus = mcpErrors.length > 0
+          ? 'failed'
+          : installedAgents.length === 0 && preservedAgents.length > 0
+            ? 'already-configured'
+            : 'installed';
         mcpResult = {
-          status: mcpErrors.length === 0 ? 'installed' : 'failed',
-          agents: plannedMcpAgents,
+          status: mcpStatus,
+          agents: mcpStatus === 'installed' ? installedAgents : plannedMcpAgents,
+          ...(preservedAgents.length > 0 ? { preservedAgents } : {}),
           ...(mcpErrors.length > 0 ? { errors: mcpErrors } : {}),
         };
         errors.push(...mcpErrors);
@@ -638,14 +661,25 @@ export function formatSetupResult(result: SetupResult, options: { color?: boolea
     } else if (result.ai.skills.status === 'already-installed') {
       lines.push(formatCliStatus('ok', 'AI agent skills are already installed (left existing folders unchanged; run "npx @srivarsank/glide install-skills" to replace them).', options));
     } else if (result.ai.skills.status === 'would-install') {
-      lines.push(formatCliStatus('info', `Would install AI agent skills (${result.ai.skills.files.length} files).`, options));
+      const preserved = result.ai.skills.skippedFiles?.length
+        ? ` (${result.ai.skills.skippedFiles.length} existing skill file(s) preserved)`
+        : '';
+      lines.push(formatCliStatus('info', `Would install AI agent skills (${result.ai.skills.files.length} files)${preserved}.`, options));
     } else if (result.ai.skills.status === 'failed') {
       lines.push(formatCliStatus('error', result.ai.skills.error ?? 'Failed to install AI agent skills.', options));
     }
     if (result.ai.mcp.status === 'installed') {
-      lines.push(formatCliStatus('ok', `Configured Glide MCP server for: ${result.ai.mcp.agents.join(', ')}.`, options));
+      const preserved = result.ai.mcp.preservedAgents?.length
+        ? ` (preserved existing glide entry for: ${result.ai.mcp.preservedAgents.join(', ')})`
+        : '';
+      lines.push(formatCliStatus('ok', `Configured Glide MCP server for: ${result.ai.mcp.agents.join(', ')}${preserved}.`, options));
+    } else if (result.ai.mcp.status === 'already-configured') {
+      lines.push(formatCliStatus('ok', `Glide MCP server is already configured for: ${result.ai.mcp.agents.join(', ')} (left existing entries unchanged; run "npx @srivarsank/glide mcp install" to replace them).`, options));
     } else if (result.ai.mcp.status === 'would-install') {
-      lines.push(formatCliStatus('info', `Would configure Glide MCP server for: ${result.ai.mcp.agents.join(', ')}.`, options));
+      const preserved = result.ai.mcp.preservedAgents?.length
+        ? ` (would preserve existing glide entry for: ${result.ai.mcp.preservedAgents.join(', ')})`
+        : '';
+      lines.push(formatCliStatus('info', `Would configure Glide MCP server for: ${result.ai.mcp.agents.join(', ')}${preserved}.`, options));
     } else if (result.ai.mcp.status === 'failed') {
       lines.push(formatCliStatus('error', `Failed to configure Glide MCP server for: ${result.ai.mcp.agents.join(', ')}.`, options));
       for (const err of result.ai.mcp.errors ?? []) {

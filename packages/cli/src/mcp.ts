@@ -315,17 +315,28 @@ export function formatMcpStatus(status: McpStatus, json: boolean): string {
   return lines.join('\n');
 }
 
+/** Read-only check for whether `agent` already has a `glide` MCP entry in this project. */
+export function hasMcpGlideEntry(project: string, agent: string): boolean {
+  const spec = CONFIGS[agent];
+  if (!spec) return false;
+  return inspectAgentConfig(project, spec.file, spec.key, spec.jsonc) === 'configured';
+}
+
 export function installMcpConfigDetailed(
   project: string,
   agent: string,
-  options: { silent?: boolean } = {},
-): { ok: boolean; file: string; error?: string } {
-  const { file: relative, key, entry } = CONFIGS[agent];
+  options: { silent?: boolean; overwrite?: boolean } = {},
+): { ok: boolean; file: string; status: 'installed' | 'already-configured' | 'failed'; error?: string } {
+  const { file: relative, key, jsonc, entry } = CONFIGS[agent];
   const file = path.join(project, relative);
+  if (options.overwrite === false && inspectAgentConfig(project, relative, key, jsonc) === 'configured') {
+    if (!options.silent) console.log(formatCliStatus('info', `Preserved existing Glide entry in ${file}.`));
+    return { ok: true, file, status: 'already-configured' };
+  }
   let config: any = {};
   const fail = (error: string) => {
     if (!options.silent) console.error(formatCliStatus('error', error));
-    return { ok: false, file, error };
+    return { ok: false, file, status: 'failed' as const, error };
   };
   if (fs.existsSync(file)) {
     let raw: string;
@@ -344,6 +355,10 @@ export function installMcpConfigDetailed(
     if (config[key] !== undefined && (typeof config[key] !== 'object' || config[key] === null || Array.isArray(config[key]))) {
       return fail(`${file} has a non-object "${key}" field, so it was left unchanged. Fix it and run this again.`);
     }
+    if (options.overwrite === false && isRecord(config[key]) && config[key].glide !== undefined) {
+      if (!options.silent) console.log(formatCliStatus('info', `Preserved existing Glide entry in ${file}.`));
+      return { ok: true, file, status: 'already-configured' };
+    }
   }
   // Native Windows runs npx through cmd.
   const [command, ...rest] = process.platform === 'win32' ? ['cmd', '/c', 'npx', '-y', '@srivarsank/glide', 'mcp'] : ['npx', '-y', '@srivarsank/glide', 'mcp'];
@@ -355,7 +370,7 @@ export function installMcpConfigDetailed(
     return fail(`Could not write ${file}: ${formatErrorMessage(err)}. Check that its parent path is a writable directory.`);
   }
   if (!options.silent) console.log(formatCliStatus('ok', `Added Glide to ${file}.`));
-  return { ok: true, file };
+  return { ok: true, file, status: 'installed' };
 }
 
 export function installMcpConfig(project: string, agent: string): boolean {

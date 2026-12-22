@@ -601,16 +601,26 @@ export default defineConfig({ site: 'https://example.com' });
     expect(fs.existsSync(path.join(dir, '.mcp.json'))).toBe(true);
     expect(fs.existsSync(path.join(dir, '.claude', 'skills', 'glide', 'SKILL.md'))).toBe(true);
 
-    // Existing customized skill folders are preserved on re-run instead of wiped.
+    // Existing customized skill folders and custom glide MCP launchers are preserved on re-run instead of wiped.
     const customSkillFile = path.join(dir, '.agents', 'skills', 'glide', 'SKILL.md');
     const customExtraFile = path.join(dir, '.agents', 'skills', 'glide', 'team-notes.md');
+    const customMcp = { mcpServers: { glide: { command: 'node', args: ['/pinned/glide.js', 'mcp'] } } };
     fs.writeFileSync(customSkillFile, '# Custom Glide Skill\n');
     fs.writeFileSync(customExtraFile, 'keep me\n');
+    fs.writeFileSync(path.join(dir, '.mcp.json'), JSON.stringify(customMcp, null, 2));
+
+    const dryRerun = await setupProject({ project: dir, dryRun: true, withAi: true });
+    expect(dryRerun.ok).toBe(true);
+    expect(dryRerun.ai?.skills.status).toBe('already-installed');
+    expect(dryRerun.ai?.mcp).toEqual({ status: 'already-configured', agents: ['claude'], preservedAgents: ['claude'] });
+
     const rerun = await setupProject({ project: dir, withAi: true });
     expect(rerun.ok).toBe(true);
     expect(rerun.ai?.skills.status).toBe('already-installed');
+    expect(rerun.ai?.mcp).toEqual({ status: 'already-configured', agents: ['claude'], preservedAgents: ['claude'] });
     expect(fs.readFileSync(customSkillFile, 'utf8')).toBe('# Custom Glide Skill\n');
     expect(fs.readFileSync(customExtraFile, 'utf8')).toBe('keep me\n');
+    expect(JSON.parse(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8'))).toEqual(customMcp);
   });
 
   test('returns structured JSON on CLI argument errors and filesystem failures without unhandled rejects', async () => {
