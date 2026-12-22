@@ -78,19 +78,13 @@ describe('optional Vue and Svelte compiler resolution', () => {
     );
   });
 
-  test('throws actionable UNSUPPORTED_OPERATION errors when compilers are absent and fallback is disabled', () => {
+  test('throws actionable UNSUPPORTED_OPERATION errors without leaking into process.cwd() when fallback is disabled', () => {
     const emptyProject = makeTempDir('glide-opt-missing-');
-    const originalCwd = process.cwd();
-    process.chdir(emptyProject);
-    try {
-      expect(() => loadVueCompilerSfc({ resolveFrom: emptyProject, allowFallback: false })).toThrow(
-        /UNSUPPORTED_OPERATION: Editing \.vue files requires @vue\/compiler-sfc/,
-      );
-      expect(() => loadSvelteCompiler({ resolveFrom: emptyProject, allowFallback: false })).toThrow(
-        /UNSUPPORTED_OPERATION: Editing \.svelte files requires svelte 5/,
-      );
-    } finally {
-      process.chdir(originalCwd);
-    }
+    expect(() => loadVueCompilerSfc({ resolveFrom: emptyProject, allowFallback: false })).toThrow(
+      /UNSUPPORTED_OPERATION: Editing \.vue files requires @vue\/compiler-sfc/,
+    );
+    expect(() => loadSvelteCompiler({ resolveFrom: emptyProject, allowFallback: false })).toThrow(
+      /UNSUPPORTED_OPERATION: Editing \.svelte files requires svelte 5/,
+    );
   });
 });

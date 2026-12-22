@@ -8,4 +8,4 @@ export { maintainRegistryFile } from './registry-file.js';
 export type { EditChange, EditMessage, EditCallback } from './ws-server.js';
 export { saveUploadedAsset, listProjectAssets, readProjectAsset, readImageDimensions, type ProjectAsset, type AssetCategory } from './assets.js';
 export { HistoryStore } from './history-manager.js';
-export { detectPackageManager, readInstalledGlideVersion, type PackageManagerCommand } from './package-updates.js';
+export { detectPackageManager, executePackageManagerCommand, readInstalledGlideVersion, type PackageManagerCommand } from './package-updates.js';

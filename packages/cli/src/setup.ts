@@ -3,27 +3,25 @@
  * Installs `@srivarsank/glide` if missing (for Vite/Astro), patches the config file via AST without
  * reformatting, adds `glide-components.json` to `.gitignore`, and optionally installs AI skills & MCP.
  */
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { promisify } from 'node:util';
 import { formatCliHeader, formatCliStatus, formatErrorMessage, sanitizeTerminalText } from '@srivarsank/core';
-import { detectPackageManager, type PackageManagerCommand } from '@srivarsank/server';
+import { detectPackageManager, executePackageManagerCommand, type PackageManagerCommand } from '@srivarsank/server';
 import packageInfo from '../../../package.json' with { type: 'json' };
 import {
   createMinimalConfig,
+  detectModuleSyntax,
   patchConfigSource,
   patchGitignoreContent,
   type ConfigKind,
-  type ModuleSyntax,
 } from './config-patcher.js';
 import { detectAIEnvironments, installSkills } from './installer.js';
-import { installMcpConfig } from './mcp.js';
+import { installMcpConfigDetailed } from './mcp.js';
 
-const execFileAsync = promisify(execFile);
 const MIN_NODE = [22, 22, 0] as const;
 const GLIDE_PKG_NAME = '@srivarsank/glide';
+const VALID_MCP_AGENTS = ['claude', 'cursor', 'vscode'] as const;
 
 const VITE_CONFIG_CANDIDATES = [
   'vite.config.js',
@@ -79,7 +77,7 @@ export interface SetupGitignoreStep {
 
 export interface SetupAiStep {
   skills: { status: 'installed' | 'would-install' | 'skipped'; files: string[] };
-  mcp: { status: 'installed' | 'would-install' | 'skipped' | 'failed'; agents: string[] };
+  mcp: { status: 'installed' | 'would-install' | 'skipped' | 'failed'; agents: string[]; errors?: string[] };
 }
 
 export interface SetupResult {
@@ -183,6 +181,10 @@ export function parseSetupArgs(args: string[], cwd = process.cwd()): ParsedSetup
     }
   }
 
+  if (mcpAgent && mcpAgent !== 'all' && !(VALID_MCP_AGENTS as readonly string[]).includes(mcpAgent)) {
+    return fail(`Unknown MCP agent "${mcpAgent}". Use claude, cursor, vscode, or all.`);
+  }
+
   return {
     project: path.resolve(cwd, projectArg ?? '.'),
     dryRun, json, noInstall, withAi, skills, mcp, mcpAgent, help,
@@ -202,40 +204,8 @@ function writeAtomic(filePath: string, content: string): void {
   }
 }
 
-function resolveNpmCliJs(): string | null {
-  const candidates = [
-    process.env.npm_execpath,
-    path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'),
-    path.resolve(path.dirname(process.execPath), '../lib/node_modules/npm/bin/npm-cli.js'),
-  ];
-  return candidates.find(candidate => candidate && candidate.endsWith('.js') && fs.existsSync(candidate)) || null;
-}
-
 async function defaultInstallRunner(pm: PackageManagerCommand, projectRoot: string): Promise<void> {
-  const cleanEnv = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !/^npm_config_allow[-_]scripts$/i.test(key)),
-  );
-  if (pm.manager === 'npm') {
-    const npmCli = resolveNpmCliJs();
-    if (npmCli) {
-      await execFileAsync(process.execPath, [npmCli, ...pm.args], {
-        cwd: projectRoot,
-        env: cleanEnv,
-        windowsHide: true,
-        timeout: 180000,
-        encoding: 'utf8',
-      });
-      return;
-    }
-  }
-  await execFileAsync(pm.binary, pm.args, {
-    cwd: projectRoot,
-    env: cleanEnv,
-    windowsHide: true,
-    timeout: 180000,
-    shell: process.platform === 'win32',
-    encoding: 'utf8',
-  });
+  await executePackageManagerCommand(pm, projectRoot, { timeoutMs: 180000 });
 }
 
 function detectStack(deps: Record<string, string>): { stack: SetupStack; label: string } {
@@ -257,16 +227,6 @@ function detectStack(deps: Record<string, string>): { stack: SetupStack; label: 
   return { stack: 'vite', label: 'Plain HTML (Vite)' };
 }
 
-function detectSyntax(fileName: string, content: string, pkgType: unknown): ModuleSyntax {
-  const ext = path.extname(fileName).toLowerCase();
-  if (ext === '.cjs' || ext === '.cts') return 'cjs';
-  if (ext === '.mjs' || ext === '.mts' || ext === '.ts') return 'esm';
-  if (/\bmodule\.exports\b|\bexports\.default\b/.test(content) && !/^\s*export\s+default\b/m.test(content)) {
-    return 'cjs';
-  }
-  return pkgType === 'module' ? 'esm' : 'cjs';
-}
-
 function devCommandFor(manager: PackageManagerCommand['manager']): string {
   if (manager === 'yarn') return 'yarn dev';
   if (manager === 'pnpm') return 'pnpm dev';
@@ -275,10 +235,9 @@ function devCommandFor(manager: PackageManagerCommand['manager']): string {
 }
 
 function resolveMcpAgents(projectRoot: string, requested?: string): string[] {
-  const valid = ['claude', 'cursor', 'vscode'];
-  if (requested === 'all') return valid;
+  if (requested === 'all') return [...VALID_MCP_AGENTS];
   if (requested) {
-    if (!valid.includes(requested)) {
+    if (!(VALID_MCP_AGENTS as readonly string[]).includes(requested)) {
       throw new Error(`Unknown MCP agent "${requested}". Use claude, cursor, vscode, or all.`);
     }
     return [requested];
@@ -288,7 +247,7 @@ function resolveMcpAgents(projectRoot: string, requested?: string): string[] {
   if (env.claude) detected.push('claude');
   if (env.cursor) detected.push('cursor');
   if (fs.existsSync(path.join(projectRoot, '.vscode'))) detected.push('vscode');
-  return detected.length > 0 ? detected : valid;
+  return detected.length > 0 ? detected : [...VALID_MCP_AGENTS];
 }
 
 /** Configure Glide in a Vite, Astro, or Next.js project safely and idempotently. */
@@ -299,6 +258,29 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
   const nodeSupported = isSupportedNodeVersion(nodeVersion);
   const pm = detectPackageManager(project, GLIDE_PKG_NAME);
   const gitignorePath = path.join(project, '.gitignore');
+
+  let plannedMcpAgents: string[] | null = null;
+  if (options.mcp || options.withAi) {
+    try {
+      plannedMcpAgents = resolveMcpAgents(project, options.mcpAgent);
+    } catch (err) {
+      return {
+        ok: false,
+        project,
+        dryRun,
+        nodeVersion,
+        nodeSupported,
+        stack: 'unsupported',
+        stackLabel: 'Unknown',
+        packageManager: pm.manager,
+        install: { status: 'skipped', manager: pm.manager, command: pm.displayCommand },
+        config: { status: 'skipped' },
+        gitignore: { status: 'already-ignored', file: '.gitignore' },
+        nextSteps: [],
+        error: formatErrorMessage(err),
+      };
+    }
+  }
 
   const pkgPath = path.join(project, 'package.json');
   if (!fs.existsSync(pkgPath)) {
@@ -421,7 +403,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     if (existingName) {
       const fullPath = path.join(project, existingName);
       const original = fs.readFileSync(fullPath, 'utf8');
-      const syntax = detectSyntax(existingName, original, pkg.type);
+      const syntax = detectModuleSyntax(original, existingName, pkg.type);
       const patched = patchConfigSource(original, { kind, syntax });
       if (patched.status === 'already-configured') {
         configStep = { status: 'already-configured', file: existingName };
@@ -474,33 +456,17 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     }
 
     let mcpResult: SetupAiStep['mcp'] = { status: 'skipped', agents: [] };
-    if (options.mcp || options.withAi) {
-      let agents: string[];
-      try {
-        agents = resolveMcpAgents(project, options.mcpAgent);
-      } catch (err) {
-        return {
-          ok: false,
-          project,
-          dryRun,
-          nodeVersion,
-          nodeSupported,
-          stack,
-          stackLabel,
-          packageManager: pm.manager,
-          install,
-          config: configStep,
-          gitignore: gitignoreStep,
-          ai: { skills: skillsResult, mcp: { status: 'failed', agents: [] } },
-          nextSteps: [],
-          error: formatErrorMessage(err),
-        };
-      }
+    if (plannedMcpAgents) {
       if (dryRun) {
-        mcpResult = { status: 'would-install', agents };
+        mcpResult = { status: 'would-install', agents: plannedMcpAgents };
       } else {
-        const allOk = agents.map(agent => installMcpConfig(project, agent)).every(Boolean);
-        mcpResult = { status: allOk ? 'installed' : 'failed', agents };
+        const outcomes = plannedMcpAgents.map(agent => installMcpConfigDetailed(project, agent, { silent: true }));
+        const errors = outcomes.map(o => o.error).filter((e): e is string => Boolean(e));
+        mcpResult = {
+          status: errors.length === 0 ? 'installed' : 'failed',
+          agents: plannedMcpAgents,
+          ...(errors.length > 0 ? { errors } : {}),
+        };
       }
     }
     aiStep = { skills: skillsResult, mcp: mcpResult };
@@ -615,6 +581,11 @@ export function formatSetupResult(result: SetupResult, options: { color?: boolea
       lines.push(formatCliStatus('ok', `Configured Glide MCP server for: ${result.ai.mcp.agents.join(', ')}.`, options));
     } else if (result.ai.mcp.status === 'would-install') {
       lines.push(formatCliStatus('info', `Would configure Glide MCP server for: ${result.ai.mcp.agents.join(', ')}.`, options));
+    } else if (result.ai.mcp.status === 'failed') {
+      lines.push(formatCliStatus('error', `Failed to configure Glide MCP server for: ${result.ai.mcp.agents.join(', ')}.`, options));
+      for (const err of result.ai.mcp.errors ?? []) {
+        lines.push(formatCliStatus('error', err, options));
+      }
     }
   }
 

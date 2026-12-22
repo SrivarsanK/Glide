@@ -315,23 +315,28 @@ export function formatMcpStatus(status: McpStatus, json: boolean): string {
   return lines.join('\n');
 }
 
-export function installMcpConfig(project: string, agent: string): boolean {
+export function installMcpConfigDetailed(
+  project: string,
+  agent: string,
+  options: { silent?: boolean } = {},
+): { ok: boolean; file: string; error?: string } {
   const { file: relative, key, entry } = CONFIGS[agent];
   const file = path.join(project, relative);
   let config: any = {};
+  const fail = (error: string) => {
+    if (!options.silent) console.error(formatCliStatus('error', error));
+    return { ok: false, file, error };
+  };
   if (fs.existsSync(file)) {
     try { config = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {
-      console.error(formatCliStatus('error', `${file} is not valid JSON (comments are not supported here), so it was left unchanged. Add Glide by hand: npx -y @srivarsank/glide mcp`));
-      return false;
+      return fail(`${file} is not valid JSON (comments are not supported here), so it was left unchanged. Add Glide by hand: npx -y @srivarsank/glide mcp`);
     }
     // `[]` or `null` parse, but the servers would be dropped when written back.
     if (!config || typeof config !== 'object' || Array.isArray(config)) {
-      console.error(formatCliStatus('error', `${file} does not hold a JSON object, so it was left unchanged. Fix it and run this again.`));
-      return false;
+      return fail(`${file} does not hold a JSON object, so it was left unchanged. Fix it and run this again.`);
     }
     if (config[key] !== undefined && (typeof config[key] !== 'object' || config[key] === null || Array.isArray(config[key]))) {
-      console.error(formatCliStatus('error', `${file} has a non-object "${key}" field, so it was left unchanged. Fix it and run this again.`));
-      return false;
+      return fail(`${file} has a non-object "${key}" field, so it was left unchanged. Fix it and run this again.`);
     }
   }
   // Native Windows runs npx through cmd.
@@ -339,8 +344,12 @@ export function installMcpConfig(project: string, agent: string): boolean {
   config[key] = { ...config[key], glide: entry(command, rest) };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
-  console.log(formatCliStatus('ok', `Added Glide to ${file}.`));
-  return true;
+  if (!options.silent) console.log(formatCliStatus('ok', `Added Glide to ${file}.`));
+  return { ok: true, file };
+}
+
+export function installMcpConfig(project: string, agent: string): boolean {
+  return installMcpConfigDetailed(project, agent).ok;
 }
 
 /** Serialize JSON-RPC stdio line handling so concurrent piped messages never reorder or race. */

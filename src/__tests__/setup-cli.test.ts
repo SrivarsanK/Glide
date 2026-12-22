@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   createMinimalConfig,
+  detectModuleSyntax,
   isGlideRegistryIgnored,
   patchConfigSource,
   patchGitignoreContent,
@@ -230,6 +231,81 @@ export default defineConfig({
       }
     }
   });
+
+  test('ignores type-only imports from @srivarsank/glide/vite-plugin instead of corrupting them', () => {
+    const typeOnly = `import { defineConfig } from 'vite';
+import type { Plugin } from '@srivarsank/glide/vite-plugin';
+
+export default defineConfig({
+  plugins: [],
+});
+`;
+    const res = patchConfigSource(typeOnly, { kind: 'vite', syntax: 'esm' });
+    expect(res.status).toBe('patched');
+    if (res.status !== 'patched') return;
+    expect(res.code).toContain("import type { Plugin } from '@srivarsank/glide/vite-plugin';");
+    expect(res.code).toContain("import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';");
+    expect(res.code).toContain('plugins: [glideSourceStamping()],');
+  });
+
+  test('preserves directive prologues, interior comments, and trailing inline comments on no-comma items', () => {
+    const cjsStrict = `#!/usr/bin/env node
+"use strict";
+module.exports = { plugins: [] };
+`;
+    const strictRes = patchConfigSource(cjsStrict, { kind: 'vite', syntax: 'cjs' });
+    expect(strictRes.status).toBe('patched');
+    if (strictRes.status === 'patched') {
+      expect(strictRes.code.indexOf('"use strict";')).toBeLessThan(strictRes.code.indexOf('require('));
+    }
+
+    const interiorComments = `import { defineConfig } from 'vite';
+export default defineConfig({
+  plugins: [/* existing */],
+});
+`;
+    const interiorRes = patchConfigSource(interiorComments, { kind: 'vite', syntax: 'esm' });
+    expect(interiorRes.status).toBe('patched');
+    if (interiorRes.status === 'patched') {
+      expect(interiorRes.code).toContain('/* existing */');
+      expect(interiorRes.code).toContain('glideSourceStamping()');
+    }
+
+    const noCommaComment = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [
+    react() // keep attached to react
+  ],
+});
+`;
+    const commentRes = patchConfigSource(noCommaComment, { kind: 'vite', syntax: 'esm' });
+    expect(commentRes.status).toBe('patched');
+    if (commentRes.status === 'patched') {
+      expect(commentRes.code).toContain('react(), // keep attached to react\n    glideSourceStamping()');
+    }
+  });
+
+  test('detects ESM vite.config.js without package type module and scopes already-configured check to plugins', () => {
+    const esmJs = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+export default defineConfig({ plugins: [react()] });
+`;
+    expect(detectModuleSyntax(esmJs, 'vite.config.js', undefined)).toBe('esm');
+    expect(detectModuleSyntax('module.exports = { plugins: [] };', 'vite.config.js', undefined)).toBe('cjs');
+
+    const unusedHelper = `import { defineConfig } from 'vite';
+import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
+const unused = () => glideSourceStamping();
+export default defineConfig({ plugins: [] });
+`;
+    const patched = patchConfigSource(unusedHelper, { kind: 'vite', syntax: 'esm' });
+    expect(patched.status).toBe('patched');
+    if (patched.status === 'patched') {
+      expect(patched.code).toContain('plugins: [glideSourceStamping()]');
+    }
+  });
 });
 
 describe('patchGitignoreContent & isGlideRegistryIgnored', () => {
@@ -368,6 +444,46 @@ export default defineConfig({ site: 'https://example.com' });
     expect(real.ai?.mcp).toEqual({ status: 'installed', agents: ['claude'] });
     expect(fs.existsSync(path.join(dir, '.mcp.json'))).toBe(true);
     expect(fs.existsSync(path.join(dir, '.claude', 'skills', 'glide', 'SKILL.md'))).toBe(true);
+  });
+
+  test('rejects invalid --mcp agent before installing or mutating files and keeps --with-ai --json stdout pure JSON', async () => {
+    const dir = makeTempProject('glide-setup-invalid-mcp-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      name: 'demo-vite',
+      devDependencies: { vite: '^7.0.0' },
+    }));
+    const runInstall = vi.fn(async () => {});
+
+    expect(parseSetupArgs(['setup', '--mcp', 'codex'], dir).error).toContain('Unknown MCP agent');
+    const bad = await setupProject({ project: dir, mcp: true, mcpAgent: 'codex', runInstall });
+    expect(bad.ok).toBe(false);
+    expect(runInstall).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(dir, 'vite.config.mjs'))).toBe(false);
+    expect(fs.existsSync(path.join(dir, '.gitignore'))).toBe(false);
+
+    // Pure JSON output with --with-ai --json (no stray console.log lines from installMcpConfig).
+    const nextDir = makeTempProject('glide-setup-json-ai-');
+    fs.writeFileSync(path.join(nextDir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    fs.writeFileSync(path.join(nextDir, 'CLAUDE.md'), '# Claude\n');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await runCli(['setup', '--with-ai', '--json', '--project', nextDir]);
+      expect(log).toHaveBeenCalledTimes(1);
+      const parsed = JSON.parse(log.mock.calls[0][0]);
+      expect(parsed.ok).toBe(true);
+      expect(parsed.ai.mcp.status).toBe('installed');
+    } finally {
+      log.mockRestore();
+    }
+
+    // Broken .mcp.json surfaces MCP failure in formatSetupResult instead of silent exit 1.
+    const brokenDir = makeTempProject('glide-setup-broken-mcp-');
+    fs.writeFileSync(path.join(brokenDir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    fs.writeFileSync(path.join(brokenDir, '.mcp.json'), '{ invalid json');
+    const failedMcp = await setupProject({ project: brokenDir, mcp: true, mcpAgent: 'claude' });
+    expect(failedMcp.ok).toBe(false);
+    expect(failedMcp.ai?.mcp.status).toBe('failed');
+    expect(formatSetupResult(failedMcp, { color: false })).toContain('Failed to configure Glide MCP server');
   });
 
   test('parses flags, validates Node versions, reports unsupported projects, and prints setup help', async () => {

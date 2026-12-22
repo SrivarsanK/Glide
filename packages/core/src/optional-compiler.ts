@@ -81,8 +81,10 @@ function loadOptionalCompiler<T>(
   const bases: string[] = [];
   const fromDir = toDirectory(options.resolveFrom);
   if (fromDir) bases.push(fromDir);
-  const cwdDir = toDirectory(process.cwd());
-  if (cwdDir && !bases.includes(cwdDir)) bases.push(cwdDir);
+  if (!fromDir || options.allowFallback !== false) {
+    const cwdDir = toDirectory(process.cwd());
+    if (cwdDir && !bases.includes(cwdDir)) bases.push(cwdDir);
+  }
 
   for (const base of bases) {
     const key = `${specifier}\0${base}`;

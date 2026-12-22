@@ -217,9 +217,13 @@ function findObjectProperty(obj: t.ObjectExpression, keyName: string): t.ObjectP
 function findExistingGlideImport(body: t.Statement[]): ExistingGlideImport {
   const result: ExistingGlideImport = {};
   for (const stmt of body) {
-    if (t.isImportDeclaration(stmt) && stmt.source.value === GLIDE_VITE_PLUGIN_SPECIFIER) {
+    if (
+      t.isImportDeclaration(stmt)
+      && stmt.source.value === GLIDE_VITE_PLUGIN_SPECIFIER
+      && stmt.importKind !== 'type'
+    ) {
       for (const spec of stmt.specifiers) {
-        if (t.isImportSpecifier(spec)) {
+        if (t.isImportSpecifier(spec) && spec.importKind !== 'type') {
           const importedName = t.isIdentifier(spec.imported) ? spec.imported.name : spec.imported.value;
           if (importedName === GLIDE_EXPORT_NAME) {
             result.localName = spec.local.name;
@@ -228,7 +232,7 @@ function findExistingGlideImport(body: t.Statement[]): ExistingGlideImport {
           result.namespaceName = spec.local.name;
         }
       }
-      if (!result.localName && stmt.specifiers.some(s => t.isImportSpecifier(s))) {
+      if (!result.localName && !result.namedImportNode && stmt.specifiers.some(s => t.isImportSpecifier(s))) {
         result.namedImportNode = stmt;
       }
     }
@@ -330,11 +334,12 @@ function lineEndBeforeNewline(source: string, offset: number, limit: number): nu
 
 function buildImportSplice(
   source: string,
-  body: t.Statement[],
+  program: t.Program,
   syntax: ModuleSyntax,
   existing: ExistingGlideImport,
   eol: '\r\n' | '\n',
 ): SpliceEdit | null {
+  const { body, directives } = program;
   if (existing.localName || existing.namespaceName) return null;
   if (syntax === 'esm' && existing.namedImportNode) {
     const specs = existing.namedImportNode.specifiers.filter((s): s is t.ImportSpecifier => t.isImportSpecifier(s));
@@ -374,85 +379,108 @@ function buildImportSplice(
     return { start: pos, end: pos, text: `${eol}${importLine}` };
   }
 
-  // No existing imports/requires: place after shebang or `'use strict'` directive if present.
+  const lastDirective = directives[directives.length - 1];
+  if (lastDirective && typeof lastDirective.end === 'number') {
+    const end = lineEndBeforeNewline(source, lastDirective.end, source.length);
+    return { start: end, end, text: `${eol}${importLine}` };
+  }
+
   let insertPos = 0;
   if (source.startsWith('#!')) {
     const nl = source.indexOf('\n');
     insertPos = nl >= 0 ? nl + 1 : source.length;
   }
-  const firstStmt = body[0];
-  if (
-    firstStmt
-    && t.isExpressionStatement(firstStmt)
-    && t.isStringLiteral(firstStmt.expression, { value: 'use strict' })
-    && typeof firstStmt.end === 'number'
-  ) {
-    const end = lineEndBeforeNewline(source, firstStmt.end, source.length);
-    return { start: end, end, text: `${eol}${importLine}` };
-  }
   return { start: insertPos, end: insertPos, text: `${importLine}${eol}` };
 }
 
-function buildArrayAppendSplice(
+function buildArrayAppendSplices(
   source: string,
   arr: t.ArrayExpression,
   itemText: string,
   eol: '\r\n' | '\n',
-): SpliceEdit | null {
+): SpliceEdit[] | null {
   if (typeof arr.start !== 'number' || typeof arr.end !== 'number') return null;
   if (arr.elements.some(el => el === null)) return null;
   const elements = arr.elements.filter((el): el is t.Expression | t.SpreadElement => el !== null);
   if (elements.length === 0) {
-    return { start: arr.start + 1, end: arr.end - 1, text: itemText };
+    const inner = source.slice(arr.start + 1, arr.end - 1);
+    if (!inner.trim()) {
+      return [{ start: arr.start + 1, end: arr.end - 1, text: itemText }];
+    }
+    const prefix = /\s$/.test(inner) ? '' : ' ';
+    return [{ start: arr.end - 1, end: arr.end - 1, text: `${prefix}${itemText}` }];
   }
 
   const last = elements[elements.length - 1];
   if (typeof last.start !== 'number' || typeof last.end !== 'number') return null;
   const multiLine = source.slice(arr.start, arr.end).includes('\n');
   if (!multiLine) {
-    return { start: last.end, end: last.end, text: `, ${itemText}` };
+    return [{ start: last.end, end: last.end, text: `, ${itemText}` }];
   }
 
   const elemIndent = lineIndentAt(source, last.start);
   const commaPos = findNextCommaOutsideComments(source, last.end, arr.end - 1);
   if (commaPos >= 0) {
     const insertPos = lineEndBeforeNewline(source, commaPos + 1, arr.end - 1);
-    return { start: insertPos, end: insertPos, text: `${eol}${elemIndent}${itemText},` };
+    return [{ start: insertPos, end: insertPos, text: `${eol}${elemIndent}${itemText},` }];
   }
-  return { start: last.end, end: last.end, text: `,${eol}${elemIndent}${itemText}` };
+  const lineEnd = lineEndBeforeNewline(source, last.end, arr.end - 1);
+  if (lineEnd === last.end) {
+    return [{ start: last.end, end: last.end, text: `,${eol}${elemIndent}${itemText}` }];
+  }
+  return [
+    { start: last.end, end: last.end, text: ',' },
+    { start: lineEnd, end: lineEnd, text: `${eol}${elemIndent}${itemText}` },
+  ];
 }
 
-function buildObjectAppendSplice(
+function buildObjectAppendSplices(
   source: string,
   obj: t.ObjectExpression,
   propText: string,
   eol: '\r\n' | '\n',
-): SpliceEdit | null {
+): SpliceEdit[] | null {
   if (typeof obj.start !== 'number' || typeof obj.end !== 'number') return null;
   if (obj.properties.length === 0) {
     const objIndent = lineIndentAt(source, obj.start);
     const innerIndent = objIndent + detectIndentUnit(source);
-    return {
-      start: obj.start + 1,
+    const inner = source.slice(obj.start + 1, obj.end - 1);
+    if (!inner.trim()) {
+      return [{
+        start: obj.start + 1,
+        end: obj.end - 1,
+        text: `${eol}${innerIndent}${propText},${eol}${objIndent}`,
+      }];
+    }
+    const lead = inner.endsWith('\n') ? '' : eol;
+    return [{
+      start: obj.end - 1,
       end: obj.end - 1,
-      text: `${eol}${innerIndent}${propText},${eol}${objIndent}`,
-    };
+      text: `${lead}${innerIndent}${propText},${eol}${objIndent}`,
+    }];
   }
 
   const last = obj.properties[obj.properties.length - 1];
   if (typeof last.start !== 'number' || typeof last.end !== 'number') return null;
   const multiLine = source.slice(obj.start, obj.end).includes('\n');
   if (!multiLine) {
-    return { start: last.end, end: last.end, text: `, ${propText}` };
+    return [{ start: last.end, end: last.end, text: `, ${propText}` }];
   }
 
   const propIndent = lineIndentAt(source, last.start);
   const commaPos = findNextCommaOutsideComments(source, last.end, obj.end - 1);
   if (commaPos >= 0) {
     const insertPos = lineEndBeforeNewline(source, commaPos + 1, obj.end - 1);
-    return { start: insertPos, end: insertPos, text: `${eol}${propIndent}${propText},` };
+    return [{ start: insertPos, end: insertPos, text: `${eol}${propIndent}${propText},` }];
   }
-  return { start: last.end, end: last.end, text: `,${eol}${propIndent}${propText}` };
+  const lineEnd = lineEndBeforeNewline(source, last.end, obj.end - 1);
+  if (lineEnd === last.end) {
+    return [{ start: last.end, end: last.end, text: `,${eol}${propIndent}${propText}` }];
+  }
+  return [
+    { start: last.end, end: last.end, text: ',' },
+    { start: lineEnd, end: lineEnd, text: `${eol}${propIndent}${propText}` },
+  ];
 }
 
 function applySplices(source: string, edits: SpliceEdit[]): string {
@@ -462,6 +490,41 @@ function applySplices(source: string, edits: SpliceEdit[]): string {
     out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
   }
   return out;
+}
+
+/** Infer whether a config file uses ESM or CommonJS syntax from extension, AST statements, and package.json type. */
+export function detectModuleSyntax(source: string, fileName: string, pkgType: unknown): ModuleSyntax {
+  const ext = fileName.slice(fileName.lastIndexOf('.')).toLowerCase();
+  if (ext === '.cjs' || ext === '.cts') return 'cjs';
+  if (ext === '.mjs' || ext === '.mts' || ext === '.ts') return 'esm';
+  try {
+    const ast = parseTSX(source, { jsx: false });
+    const hasEsm = ast.program.body.some(stmt =>
+      t.isImportDeclaration(stmt)
+      || t.isExportDefaultDeclaration(stmt)
+      || t.isExportNamedDeclaration(stmt)
+      || t.isExportAllDeclaration(stmt),
+    );
+    if (hasEsm) return 'esm';
+  } catch {
+    // Fall through to package.json type when unparseable.
+  }
+  if (/\bmodule\.exports\b|\bexports\.default\b/.test(source)) return 'cjs';
+  return pkgType === 'module' ? 'esm' : 'cjs';
+}
+
+function pluginsExprContainsGlide(
+  expr: t.Expression | null,
+  body: t.Statement[],
+  existing: ExistingGlideImport,
+): boolean {
+  if (!expr || (!existing.localName && !existing.namespaceName)) return false;
+  if (astContainsGlideCall(expr, existing.localName, existing.namespaceName)) return true;
+  if (t.isIdentifier(expr)) {
+    const init = unwrapExpression(resolveIdentifierInit(expr.name, body));
+    if (init && astContainsGlideCall(init, existing.localName, existing.namespaceName)) return true;
+  }
+  return false;
 }
 
 /**
@@ -483,10 +546,6 @@ export function patchConfigSource(
 
   const body = ast.program.body;
   const existingImport = findExistingGlideImport(body);
-  if (astContainsGlideCall(ast.program, existingImport.localName, existingImport.namespaceName)) {
-    return { status: 'already-configured' };
-  }
-
   const rootObj = resolveConfigObject(body);
   if (!rootObj) {
     return {
@@ -501,20 +560,23 @@ export function patchConfigSource(
   const callExpr = `${callName}()`;
   const eol = detectEol(source);
 
-  let pluginSplice: SpliceEdit | null = null;
+  let pluginSplices: SpliceEdit[] | null = null;
   let action: 'added-to-plugins' | 'created-plugins' | 'created-vite-block';
 
   if (kind === 'vite') {
     const pluginsProp = findObjectProperty(rootObj, 'plugins');
     if (pluginsProp) {
       const pluginsVal = unwrapExpression(pluginsProp.value);
+      if (pluginsExprContainsGlide(pluginsVal, body, existingImport)) {
+        return { status: 'already-configured' };
+      }
       if (!pluginsVal || !t.isArrayExpression(pluginsVal)) {
         return { status: 'manual-required', reason: 'The `plugins` property is not a static array literal.', snippet };
       }
-      pluginSplice = buildArrayAppendSplice(source, pluginsVal, callExpr, eol);
+      pluginSplices = buildArrayAppendSplices(source, pluginsVal, callExpr, eol);
       action = 'added-to-plugins';
     } else {
-      pluginSplice = buildObjectAppendSplice(source, rootObj, `plugins: [${callExpr}]`, eol);
+      pluginSplices = buildObjectAppendSplices(source, rootObj, `plugins: [${callExpr}]`, eol);
       action = 'created-plugins';
     }
   } else {
@@ -522,32 +584,38 @@ export function patchConfigSource(
     if (viteProp) {
       const viteVal = unwrapExpression(viteProp.value);
       if (!viteVal || !t.isObjectExpression(viteVal)) {
+        if (pluginsExprContainsGlide(viteVal, body, existingImport)) {
+          return { status: 'already-configured' };
+        }
         return { status: 'manual-required', reason: 'The `vite` property in Astro config is not a static object literal.', snippet };
       }
       const pluginsProp = findObjectProperty(viteVal, 'plugins');
       if (pluginsProp) {
         const pluginsVal = unwrapExpression(pluginsProp.value);
+        if (pluginsExprContainsGlide(pluginsVal, body, existingImport)) {
+          return { status: 'already-configured' };
+        }
         if (!pluginsVal || !t.isArrayExpression(pluginsVal)) {
           return { status: 'manual-required', reason: 'The `vite.plugins` property is not a static array literal.', snippet };
         }
-        pluginSplice = buildArrayAppendSplice(source, pluginsVal, callExpr, eol);
+        pluginSplices = buildArrayAppendSplices(source, pluginsVal, callExpr, eol);
         action = 'added-to-plugins';
       } else {
-        pluginSplice = buildObjectAppendSplice(source, viteVal, `plugins: [${callExpr}]`, eol);
+        pluginSplices = buildObjectAppendSplices(source, viteVal, `plugins: [${callExpr}]`, eol);
         action = 'created-plugins';
       }
     } else {
-      pluginSplice = buildObjectAppendSplice(source, rootObj, `vite: { plugins: [${callExpr}] }`, eol);
+      pluginSplices = buildObjectAppendSplices(source, rootObj, `vite: { plugins: [${callExpr}] }`, eol);
       action = 'created-vite-block';
     }
   }
 
-  if (!pluginSplice) {
+  if (!pluginSplices) {
     return { status: 'manual-required', reason: 'Could not compute a safe splice position in the config file.', snippet };
   }
 
-  const edits: SpliceEdit[] = [pluginSplice];
-  const importSplice = buildImportSplice(source, body, syntax, existingImport, eol);
+  const edits: SpliceEdit[] = [...pluginSplices];
+  const importSplice = buildImportSplice(source, ast.program, syntax, existingImport, eol);
   if (importSplice) edits.push(importSplice);
 
   const patched = applySplices(source, edits);
