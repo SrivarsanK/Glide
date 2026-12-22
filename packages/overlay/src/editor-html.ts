@@ -1293,12 +1293,10 @@ ${getEditorBodyMarkup(config)}
               ? previewTargetFrames(frames, home, width, breakpoint, bps)
               : frames.filter(frame => frame && frame.contentWindow);
             const baseHref = typeof window !== 'undefined' && window.location ? window.location.href : '';
-            const homeHasUrl = !!(home && (home.src || (home.getAttribute && home.getAttribute('data-glide-src'))));
             targets.forEach(frame => {
               const origin = typeof previewFrameOrigin === 'function' ? previewFrameOrigin(frame, home, baseHref) : null;
-              const frameHasUrl = !!(frame && (frame.src || (frame.getAttribute && frame.getAttribute('data-glide-src'))));
-              if (!origin && (baseHref || homeHasUrl || frameHasUrl)) return;
-              frame.contentWindow.postMessage(payload, origin || '*');
+              if (!origin) return;
+              frame.contentWindow.postMessage(payload, origin);
             });
           }
 
@@ -3439,6 +3437,9 @@ ${getEditorBodyMarkup(config)}
                 const sizeChanged = (resizesX && Math.abs(resizeFinalW - startRect.width) > 1)
                   || (resizesY && Math.abs(resizeFinalH - startRect.height) > 1);
                 if (sizeChanged) {
+                  if (typeof stagingModeActive !== 'undefined' && stagingModeActive && typeof clearOptimisticInIframe === 'function') {
+                    clearOptimisticInIframe(false);
+                  }
                   const styles = {};
                   if (resizesX) styles.width = resizeFinalW + 'px';
                   if (resizesY) styles.height = resizeFinalH + 'px';

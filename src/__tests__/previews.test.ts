@@ -177,14 +177,16 @@ test('the editor reaches the preview through one helper and can show mirrors', (
 
 test('optimistic and staged previews broadcast to matching artboards and clear across every artboard', () => {
   const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
-  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'homePreview', 'primaryPreview',
-    'artboardFrames', 'postToPreviewFrames', 'applyOptimisticStyle', 'previewStyleInIframe',
-    'clearOptimisticInIframe', 'clearPreviewInIframe'];
+  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
+    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'applyOptimisticStyle',
+    'previewStyleInIframe', 'clearOptimisticInIframe', 'clearPreviewInIframe'];
   const functions = names.map(name => declared(script, name)).join('\n');
   const sent: Record<string, unknown[]> = { home: [], mobile: [], tablet: [] };
   const makeFrame = (key: string, width: number) => ({
+    src: 'http://localhost:5173/',
     style: { width: `${width}px` },
     isConnected: true,
+    getAttribute: () => null,
     contentWindow: { postMessage(msg: unknown) { sent[key].push(msg); } },
   });
   const home = makeFrame('home', 1440);
@@ -192,6 +194,8 @@ test('optimistic and staged previews broadcast to matching artboards and clear a
   const tablet = makeFrame('tablet', 768);
   const host = { querySelectorAll: () => [mobile, tablet] };
   const context = vm.createContext({
+    URL,
+    window: { location: { href: 'http://localhost:5173/__glide/' } },
     document: { getElementById: (id: string) => (id === 'app-iframe' ? home : id === 'breakpoint-mirrors' ? host : null) },
   });
   vm.runInContext(`
@@ -233,20 +237,24 @@ test('optimistic and staged previews broadcast to matching artboards and clear a
 
 test('reconcileStagedPreviews clears and re-filters staged previews when an artboard changes width', () => {
   const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
-  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'homePreview', 'primaryPreview',
-    'artboardFrames', 'postToPreviewFrames', 'previewStyleInIframe', 'clearPreviewInIframe',
-    'applyStagedPreviews', 'reconcileStagedPreviews'];
+  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
+    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'previewStyleInIframe',
+    'clearPreviewInIframe', 'applyStagedPreviews', 'reconcileStagedPreviews'];
   const functions = names.map(name => declared(script, name)).join('\n');
   const sent: Record<string, unknown[]> = { home: [], route: [] };
   const makeFrame = (key: string, width: number) => ({
+    src: 'http://localhost:5173/',
     style: { width: `${width}px` },
     isConnected: true,
+    getAttribute: () => null,
     contentWindow: { postMessage(msg: unknown) { sent[key].push(msg); } },
   });
   const home = makeFrame('home', 1440);
   const route = makeFrame('route', 1200);
   const host = { querySelectorAll: () => [route] };
   const context = vm.createContext({
+    URL,
+    window: { location: { href: 'http://localhost:5173/__glide/' } },
     document: { getElementById: (id: string) => (id === 'app-iframe' ? home : id === 'breakpoint-mirrors' ? host : null) },
   });
   vm.runInContext(`
@@ -657,6 +665,30 @@ test('resize pointercancel and no-change pointerup clear optimistic styles acros
     resizeDir = 'mr';
     listeners.pointercancel.forEach(fn => fn({ pointerId: 1 }));
     const afterCancel = { cleared: cleared.slice(), isResizing };
+
+    // 3. Staged resize commit clears optimistic resize rules before staging so Before/Discard roll back cleanly.
+    const events = [];
+    let stagingModeActive = true;
+    clearOptimisticInIframe = (settle) => { events.push({ kind: 'clear', settle }); };
+    sendPositionChange = (src, styles) => { events.push({ kind: 'commit', src, styles }); };
+    isResizing = true;
+    startRect = { x: 100, y: 50, width: 120, height: 21 };
+    resizeFinalW = 180;
+    resizeFinalH = 21;
+    resizeDir = 'mr';
+    (function() { ${upBranch} })();
+    const afterStagedUp = events.slice();
+
+    // 4. Instant resize commit keeps optimistic rules until HMR settles.
+    events.length = 0;
+    stagingModeActive = false;
+    isResizing = true;
+    startRect = { x: 100, y: 50, width: 120, height: 21 };
+    resizeFinalW = 200;
+    resizeFinalH = 21;
+    resizeDir = 'mr';
+    (function() { ${upBranch} })();
+    const afterInstantUp = events.slice();
   `, context);
 
   expect(vm.runInContext('afterNoChangeUp', context)).toEqual({
@@ -668,4 +700,11 @@ test('resize pointercancel and no-change pointerup clear optimistic styles acros
     cleared: [false],
     isResizing: false,
   });
+  expect(vm.runInContext('afterStagedUp', context)).toEqual([
+    { kind: 'clear', settle: false },
+    { kind: 'commit', src: 'App.tsx:2:1', styles: { width: '180px' } },
+  ]);
+  expect(vm.runInContext('afterInstantUp', context)).toEqual([
+    { kind: 'commit', src: 'App.tsx:2:1', styles: { width: '200px' } },
+  ]);
 });

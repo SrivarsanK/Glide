@@ -923,14 +923,15 @@ test('Apply saves nothing when the editor already knows that a staged edit is st
 });
 
 test('staged Before/After previews style, layout, text, and call-site scope targets on the live DOM element', () => {
-  const context = vm.createContext({ createSourceMapping });
+  const context = vm.createContext({ createSourceMapping, URL });
   vm.runInContext(`
     const sourceMapping = createSourceMapping();
     const sourceFileAliases = new Map(), fileDigests = new Map();
     const stagedEdits = new Map();
     const posted = [];
     let currentFile = 'App.tsx', pendingBatch = null, previewState = 'after';
-    const iframe = { contentWindow: { postMessage(msg) { posted.push(msg); } } };
+    const iframe = { src: 'http://localhost:5173/', getAttribute: () => null, contentWindow: { postMessage(msg) { posted.push(msg); } } };
+    const window = { location: { href: 'http://localhost:5173/__glide/' } };
     const document = { getElementById: (id) => (id === 'app-iframe' ? iframe : null) };
     const mutationScope = {
       capture: (c) => c,
@@ -939,7 +940,7 @@ test('staged Before/After previews style, layout, text, and call-site scope targ
     function showToast() {} function updateStagingBarUI() {}
     ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')}
     var activeArtboard = null;
-    ${fn('homePreview')} ${fn('primaryPreview')} ${fn('postToPreviewFrames')} ${fn('previewStyleInIframe')} ${fn('clearPreviewInIframe')} ${fn('applyStagedPreviews')} ${fn('stageEdit')} ${fn('togglePreviewMode')}
+    ${fn('previewFrameOrigin')} ${fn('homePreview')} ${fn('primaryPreview')} ${fn('postToPreviewFrames')} ${fn('previewStyleInIframe')} ${fn('clearPreviewInIframe')} ${fn('applyStagedPreviews')} ${fn('stageEdit')} ${fn('togglePreviewMode')}
     setFileDigest('Parent.tsx', 'dig-p');
     setFileDigest('App.tsx', 'dig-a');
     stageEdit('Parent.tsx:10:5', { type: 'style', value: { color: 'red' } }, 'Button.tsx:4:3');
