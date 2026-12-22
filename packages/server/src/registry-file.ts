@@ -25,6 +25,7 @@ function readPriorCompleteBuckets(
 
 function writeRegistryAtomic(target: string, content: string): void {
   const dir = path.dirname(target);
+  fs.mkdirSync(dir, { recursive: true });
   const temp = path.join(dir, `.${path.basename(target)}.glide-tmp-${randomUUID()}`);
   try {
     fs.writeFileSync(temp, content, 'utf-8');

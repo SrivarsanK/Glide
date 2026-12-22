@@ -139,11 +139,11 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
           }
           fs.renameSync(stageDir, destSkillDir);
           if (backupDir) {
-            fs.rmSync(backupDir, { recursive: true, force: true });
+            try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
             backupDir = null;
           }
         } catch (err) {
-          fs.rmSync(stageDir, { recursive: true, force: true });
+          try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
           if (backupDir && !fs.existsSync(destSkillDir)) {
             try { fs.renameSync(backupDir, destSkillDir); } catch {}
           }

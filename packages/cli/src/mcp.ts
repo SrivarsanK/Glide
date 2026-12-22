@@ -328,6 +328,8 @@ function writeMcpFileAtomic(file: string, content: string, expectedExisting: str
       if (current !== expectedExisting) {
         throw new Error('File changed on disk while updating it; left unchanged to avoid overwriting concurrent edits.');
       }
+    } else if (fs.existsSync(file)) {
+      throw new Error('File appeared on disk while updating it; left unchanged to avoid overwriting concurrent edits.');
     }
     fs.renameSync(temp, file);
   } catch (err) {
@@ -397,7 +399,7 @@ export function installMcpConfigDetailed(
   let output: string;
   if (needsJsoncSplice && rawExisting !== null) {
     if (isRecord(config[key]) && config[key].glide !== undefined) {
-      return fail(`${file} is not valid JSON (comments are not supported here), so it was left unchanged. Add Glide by hand: npx -y @srivarsank/glide mcp`);
+      return fail(`${file} uses JSONC comments or trailing commas and already has a "${key}.glide" entry, so it was left unchanged to preserve formatting. Edit or remove that entry manually and run this again.`);
     }
     const spliced = insertGlideIntoJsonc(rawExisting, key, glideEntry);
     if (!spliced) {
@@ -429,7 +431,7 @@ export function installMcpConfigDetailed(
 }
 
 export function installMcpConfig(project: string, agent: string): boolean {
-  return installMcpConfigDetailed(project, agent).ok;
+  return installMcpConfigDetailed(project, agent, { allowJsoncInsert: true }).ok;
 }
 
 /** Serialize JSON-RPC stdio line handling so concurrent piped messages never reorder or race. */
