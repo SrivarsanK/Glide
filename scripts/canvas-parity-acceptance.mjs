@@ -18,82 +18,7 @@ const { chromium } = requireRepo('playwright');
 const { createServer } = await import(pathToFileURL(requireRepo.resolve('vite')));
 const { glideSourceStamping } = await import(pathToFileURL(path.join(repo, 'dist/vite-plugin.js')));
 
-const project = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-parity-check-')));
-fs.mkdirSync(path.join(project, 'src'), { recursive: true });
-
-// Tailwind v3 config + package.json lets Glide detect Tailwind offline while styles.css supplies deterministic rules.
-fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ name: 'glide-parity-fixture', private: true, devDependencies: { tailwindcss: '^3.4.0' } }));
-fs.writeFileSync(path.join(project, 'tailwind.config.js'), `export default { content: ['./src/**/*.tsx'] };\n`);
-fs.writeFileSync(path.join(project, 'src/styles.css'), `*, *::before, *::after { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; background: #ffffff; color: #111827; font: 16px/1.5 Arial, sans-serif; }
-.p-2 { padding: 8px; }
-.p-4 { padding: 16px; }
-.p-6 { padding: 24px; }
-.p-8 { padding: 32px; }
-.bg-slate-100 { background-color: #f1f5f9; }
-.bg-blue-600 { background-color: #2563eb; }
-.text-white { color: #ffffff; }
-.rounded-lg { border-radius: 8px; }
-.flex { display: flex; }
-.gap-4 { gap: 16px; }
-.card { border: 2px solid #cbd5e1; padding: 12px; width: 220px; }
-.box { border: 2px solid #0f172a; padding: 12px; background: #e2e8f0; }
-@media (min-width: 1024px) {
-  .lg\\:p-8 { padding: 32px; }
-}
-`);
-
-fs.writeFileSync(path.join(project, 'index.html'), `<!doctype html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <link rel="stylesheet" href="/src/styles.css" />
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
-</html>
-`);
-
-fs.writeFileSync(path.join(project, 'src/main.tsx'), `import './App.tsx';
-`);
-
-fs.writeFileSync(path.join(project, 'src/App.tsx'), `function h(tag: string, attrs: Record<string, any> | null, ...children: any[]) {
-  const el = document.createElement(tag);
-  for (const [key, value] of Object.entries(attrs || {})) {
-    if (value === undefined || value === null || value === false) continue;
-    if (key === 'style' && typeof value === 'object') Object.assign(el.style, value);
-    else if (key === 'className') el.setAttribute('class', String(value));
-    else el.setAttribute(key, value === true ? '' : String(value));
-  }
-  const append = (item: any) => {
-    if (Array.isArray(item)) item.forEach(append);
-    else if (item !== false && item !== null && item !== undefined) el.append(item);
-  };
-  children.forEach(append);
-  return el;
-}
-(globalThis as any).h = h;
-
-const root = document.getElementById('root')!;
-root.innerHTML = '';
-root.append(
-  <main id="canvas-root" className="p-4">
-    <h1 id="hero-title" className="p-2">Parity Heading</h1>
-    <a id="cta-link" href="/docs" className="p-2">Read docs</a>
-    <section id="cards" className="flex gap-4 p-2">
-      <div id="card-a" className="card p-2">Card Alpha</div>
-      <div id="card-b" className="card p-2">Card Beta</div>
-    </section>
-  </main>
-);
-`);
-
-fs.writeFileSync(path.join(project, 'glide.config.json'), JSON.stringify({
-  defaultViewport: { width: 800, height: 600 },
-}));
-
+let project, vite, browser;
 const readApp = () => fs.readFileSync(path.join(project, 'src/App.tsx'), 'utf8');
 
 async function waitFor(fn, label, timeout = 10000) {
@@ -152,8 +77,84 @@ async function sourceOf(frame, selector) {
   return { raw, file: match[1], line: Number(match[2]), column: Number(match[3]), hash: match[4] };
 }
 
-let vite, browser;
 try {
+  const rawProject = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-parity-check-'));
+  project = rawProject;
+  project = fs.realpathSync.native(rawProject);
+  fs.mkdirSync(path.join(project, 'src'), { recursive: true });
+
+  // Tailwind v3 config + package.json lets Glide detect Tailwind offline while styles.css supplies deterministic rules.
+  fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ name: 'glide-parity-fixture', private: true, devDependencies: { tailwindcss: '^3.4.0' } }));
+  fs.writeFileSync(path.join(project, 'tailwind.config.js'), `export default { content: ['./src/**/*.tsx'] };\n`);
+  fs.writeFileSync(path.join(project, 'src/styles.css'), `*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: #ffffff; color: #111827; font: 16px/1.5 Arial, sans-serif; }
+.p-2 { padding: 8px; }
+.p-4 { padding: 16px; }
+.p-6 { padding: 24px; }
+.p-8 { padding: 32px; }
+.bg-slate-100 { background-color: #f1f5f9; }
+.bg-blue-600 { background-color: #2563eb; }
+.text-white { color: #ffffff; }
+.rounded-lg { border-radius: 8px; }
+.flex { display: flex; }
+.gap-4 { gap: 16px; }
+.card { border: 2px solid #cbd5e1; padding: 12px; width: 220px; }
+.box { border: 2px solid #0f172a; padding: 12px; background: #e2e8f0; }
+@media (min-width: 1024px) {
+  .lg\\:p-8 { padding: 32px; }
+}
+`);
+
+  fs.writeFileSync(path.join(project, 'index.html'), `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+`);
+
+  fs.writeFileSync(path.join(project, 'src/main.tsx'), `import './App.tsx';
+`);
+
+  fs.writeFileSync(path.join(project, 'src/App.tsx'), `function h(tag: string, attrs: Record<string, any> | null, ...children: any[]) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === 'style' && typeof value === 'object') Object.assign(el.style, value);
+    else if (key === 'className') el.setAttribute('class', String(value));
+    else el.setAttribute(key, value === true ? '' : String(value));
+  }
+  const append = (item: any) => {
+    if (Array.isArray(item)) item.forEach(append);
+    else if (item !== false && item !== null && item !== undefined) el.append(item);
+  };
+  children.forEach(append);
+  return el;
+}
+(globalThis as any).h = h;
+
+const root = document.getElementById('root')!;
+root.innerHTML = '';
+root.append(
+  <main id="canvas-root" className="p-4">
+    <h1 id="hero-title" className="p-2">Parity Heading</h1>
+    <a id="cta-link" href="/docs" className="p-2">Read docs</a>
+    <section id="cards" className="flex gap-4 p-2">
+      <div id="card-a" className="card p-2">Card Alpha</div>
+      <div id="card-b" className="card p-2">Card Beta</div>
+    </section>
+  </main>
+);
+`);
+
+  fs.writeFileSync(path.join(project, 'glide.config.json'), JSON.stringify({
+    defaultViewport: { width: 800, height: 600 },
+  }));
   vite = await createServer({
     root: project,
     configFile: false,
@@ -441,6 +442,8 @@ try {
 } finally {
   if (browser) await browser.close();
   if (vite) await vite.close();
-  try { fs.rmSync(project, { recursive: true, force: true }); }
-  catch (err) { console.log(`Parity fixture left for OS temp cleanup (${err.code || err.message}): ${project}`); }
+  if (project) {
+    try { fs.rmSync(project, { recursive: true, force: true }); }
+    catch (err) { console.log(`Parity fixture left for OS temp cleanup (${err.code || err.message}): ${project}`); }
+  }
 }
