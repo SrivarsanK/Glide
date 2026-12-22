@@ -96,4 +96,18 @@ describe('Universal Component Tree Parser', () => {
     expect(root.children[0].id).toBe('src/Counter.svelte:6:9');
     expect(root.children[0].text).toBe('Count: {count}');
   });
+
+  test.each(['page.html', 'App.vue', 'App.svelte', 'App.astro'])('names what an element in %s holds, attributes included', file => {
+    const links = (...lines: string[]) => {
+      const markup = `<main>\n${lines.join('\n')}\n</main>`;
+      return buildComponentTree(file.endsWith('.vue') ? `<template>\n${markup}\n</template>` : markup, file)[0].children.map(node => node.hash);
+    };
+    const [a, b] = links('<a href="/a">Open</a>', '<a href="/b">Open</a>');
+    expect(a).toMatch(/^[0-9a-f]{8}$/);
+    expect(a).not.toBe(b);
+    // The same element keeps its hash on another line, and with a component inside, which has no stamp.
+    expect(links('<a href="/b">Open</a>', '<a href="/a">Open</a>')).toEqual([b, a]);
+    expect(links('<p><Card/></p>')).toEqual(links('<p><Card/></p>'));
+    expect(links('<p><Card/></p>')).not.toEqual(links('<p><Card size="2"/></p>'));
+  });
 });

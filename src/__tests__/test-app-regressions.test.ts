@@ -684,10 +684,11 @@ describe('editor', () => {
     const posted = (code: string) => JSON.parse(vm.runInContext(`posted = []; ${code}; pageRendered(); JSON.stringify(posted)`, context));
     vm.runInContext(`var posted = [];
       document.getElementById = () => ({ contentWindow: { postMessage: message => posted.push(message) } });
-      selectedElement = { source: 'src/App.tsx:4:3:ab12' }`, context);
+      selectedElement = { source: 'src/App.tsx:4:3:ab12' }; selectedSources = ['src/App.tsx:5:3:cd34', 'src/App.tsx:4:3:ab12']`, context);
     const moved = `pendingStampRemaps = [{ oldSourceId: 'src/App.tsx:5:3', newCoordinates: { line: 4, column: 3 } }]`;
     // A framework that rebuilt the elements finds the selection by its old line, where the next element is now.
-    expect(posted(moved)).toEqual([{ type: 'glide:select-element-by-id', id: 'src/App.tsx:4:3:ab12', refresh: true }]);
+    expect(posted(moved)).toEqual([{ type: 'glide:select-element-by-id', id: 'src/App.tsx:4:3:ab12', refresh: true,
+      others: ['src/App.tsx:5:3:cd34', 'src/App.tsx:4:3:ab12'] }]);
     expect(posted('')).toEqual([]);
     expect(posted(`${moved}; selectOnRender = 'src/App.tsx:9:3'`)).toEqual([{ type: 'glide:select-element-by-id', id: 'src/App.tsx:9:3' }]);
     // A drawn object is found again by its id.

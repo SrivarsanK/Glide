@@ -68,13 +68,13 @@ export const MCP_GUIDE = [
   '- States are hover:, active: and focus-visible: classes; animations are transition, duration-* and ease-* classes on the normal look.',
   '- Build sections with insert_markup (static markup), then wire logic, components and handlers in the files.',
   '- Elements in {false && …} with data-gl-workspace-* attributes are drafts on the pasteboard; leave them.',
-  '- After STALE_DIGEST, the user changed the file: read it again with get_source before the next edit.',
+  '- After STALE_DIGEST, the file changed since you read it, by the user or by your own last edit. Elements may have moved: find yours again with get_tree before the next edit, because its old position can hold another element.',
 ].join('\n');
 
 export const MCP_INSTRUCTIONS = 'Glide is a visual editor whose canvas is the running app and whose only record is the source code. '
   + 'Use get_selection to see what the user is pointing at, get_requests for what they pinned for you (resolve_request when done), get_source before editing, and the edit tools for style, text and '
   + 'delete changes so they keep the project conventions and join the user\'s undo history. Refused edits explain why; '
-  + 'after STALE_DIGEST, read the element again. For anything else (logic, new components), edit the files directly '
+  + 'after STALE_DIGEST, find the element again with get_tree. For anything else (logic, new components), edit the files directly '
   + 'and keep class names and attributes as plain literals so the canvas can still edit them.';
 
 export const MCP_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];

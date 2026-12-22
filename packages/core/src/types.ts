@@ -9,6 +9,8 @@ import type { MutationScope } from './mutation-scope.js';
 
 export interface ComponentTreeNode {
   id: string;
+  /** Of the element's source, in templates. The id of a JSX element ends with it. */
+  hash?: string;
   name: string;
   className?: string;
   text?: string;

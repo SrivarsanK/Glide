@@ -14,6 +14,7 @@ export interface SelectionRemap {
 
 interface TreeNode {
   id: string;
+  hash?: string;
   children?: TreeNode[];
 }
 
@@ -51,13 +52,13 @@ export function createSourceMapping() {
     return match ? match.oldSourceId : source;
   }
 
-  /** The element at a source position in a file's layer tree, with everything in it, as text to compare. */
+  /** What the element at a source position in a file's layer tree holds: the hash of its source, its children included. */
   function elementAt(nodes: TreeNode[] | null | undefined, source: unknown, currentFile?: string | null): string | null {
     const target = parse(source, currentFile);
     if (!target) return null;
     for (const node of nodes || []) {
       const here = parse(node.id, target.file);
-      if (here && here.line === target.line && here.column === target.column) return JSON.stringify(node);
+      if (here && here.line === target.line && here.column === target.column) return node.hash || here.hash;
       const inside = elementAt(node.children, source, currentFile);
       if (inside) return inside;
     }

@@ -787,13 +787,13 @@ test('an outside change ends a selection or copy unless the same element is stil
   run(`tree('App.tsx', 'a2', node(3, 'a'), node(4, 'c')); select('App.tsx:4:3'); setFileDigest('App.tsx', 'a3'); pageRendered()`);
   expect(run('selectedElement.source')).toBe('App.tsx:4:3');
 
-  // Template trees name an element by its stamp.
-  for (const [moved, kept] of [['App.vue:5:3', null], ['App.vue:4:3', 'App.vue:4:3']] as const) {
+  // Template trees name an element by its stamp, and what it holds apart from that. Two links can differ in their href alone.
+  for (const [line, hash, kept] of [[5, 'aa', null], [4, 'bb', null], [4, 'aa', 'App.vue:4:3']] as const) {
     run = setup();
-    run(`const stamped = (...ids) => ids.map(id => ({ id, children: [] }));
-      acceptTreeMessage({ type: 'tree', file: 'App.vue', digest: 'v1', tree: stamped('App.vue:4:3') });
+    run(`const stamped = (line, hash) => [{ id: 'App.vue:' + line + ':3', name: 'a', text: 'Open', hash, children: [] }];
+      acceptTreeMessage({ type: 'tree', file: 'App.vue', digest: 'v1', tree: stamped(4, 'aa') });
       select('App.vue:4:3');
-      acceptTreeMessage({ type: 'tree', file: 'App.vue', digest: 'v2', tree: stamped('${moved}') })`);
+      acceptTreeMessage({ type: 'tree', file: 'App.vue', digest: 'v2', tree: stamped(${line}, '${hash}') })`);
     expect(run('selectedElement && selectedElement.source')).toBe(kept);
   }
 
@@ -814,6 +814,34 @@ test('an outside change ends a selection or copy unless the same element is stil
   run(`_styleTimers.set('k', { timer: null, flush() { sent.push(getFileDigest('App.tsx')); } }); tree('App.tsx', 'a2', node(9, 'a'))`);
   expect(run('sent')).toEqual(['a1']);
   expect(run(`getFileDigest('App.tsx')`)).toBe('a2');
+});
+
+test('Apply saves nothing when the editor already knows that a staged edit is stale', () => {
+  const context = vm.createContext({ createSourceMapping, crypto: { randomUUID: () => 'id' } });
+  vm.runInContext(`
+    const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), stagedEdits = new Map();
+    const sent = [], toasts = [], WebSocket = { OPEN: 1 }, iframeWidth = { current: 1440 }, STAGED_STRUCTURAL_TYPES = new Set(['delete']);
+    const socket = { readyState: 1, send(raw) { sent.push(JSON.parse(raw).edits.map(edit => edit.change.type)); } };
+    let currentFile = 'App.tsx', currentGeneration = 1, pendingBatch = null, stagedAppliedCount = 0;
+    function showToast(kind, text) { toasts.push(text); }
+    ${['normalizePathSlash', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'reportStaleEdits', 'applyStagedEdits'].map(fn).join(' ')}
+    const stage = (file, type, expectedDigest, extra = {}) => stagedEdits.set(file + ':4:3', new Map([[type, { change: { type }, parsed: { file, line: 4, column: 3, hash: null, expectedDigest }, ...extra }]]));
+    const apply = continuing => { sent.length = toasts.length = 0; pendingBatch = null; applyStagedEdits(continuing); return JSON.stringify([sent, toasts.join()]); };
+    setFileDigest('App.tsx', 'a2'); setFileDigest('Card.tsx', 'c1'); setFileDigest('variants.ts', 'v2');
+    stage('App.tsx', 'text', 'a2');
+  `, context);
+  const apply = (code = '', continuing = false) => JSON.parse(vm.runInContext(`${code}; apply(${continuing})`, context)) as [string[][], string];
+  const [none, rest] = [/so none were saved/, /so the rest were not saved/];
+
+  // The ordinary edit is fresh and goes first. The delete was staged before an outside save.
+  expect(apply(`stage('Card.tsx', 'delete', 'c0')`)).toEqual([[], expect.stringMatching(none)]);
+  expect(vm.runInContext('stagedEdits.size', context)).toBe(2);
+  expect(apply(`stage('Card.tsx', 'delete', 'c1')`)[0]).toEqual([['text']]);
+  // A file the edit also writes to counts too. The editor is not told about every file, and then the server checks.
+  expect(apply(`stage('Card.tsx', 'delete', 'c1', { sideEffectDigests: { 'variants.ts': 'v1' } })`)).toEqual([[], expect.stringMatching(none)]);
+  expect(apply(`stage('Card.tsx', 'delete', 'c1', { sideEffectDigests: { 'app.css': 's1' } })`)[0]).toEqual([['text']]);
+  // The outside save came after the first part was saved.
+  expect(apply(`stagedEdits.delete('App.tsx:4:3'); stagedAppliedCount = 1; stage('Card.tsx', 'delete', 'c0')`, true)).toEqual([[], expect.stringMatching(rest)]);
 });
 
 test('staged Before/After previews style, layout, text, and call-site scope targets on the live DOM element', () => {

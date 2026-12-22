@@ -98,7 +98,12 @@ moved off the page to keep for later. It never renders. Do not delete it as dead
 When a file changes outside Glide, a selection in it ends unless the same element is still at its line,
 and edits already staged in it are refused with `STALE_DIGEST` and nothing is written. This is the safety
 working. Tell the user to select the element again, and to discard and redo staged edits. Edits made with
-the Glide MCP tools carry the selection and staged edits along.
+the Glide MCP tools carry the selection and staged edits along, except on an element they delete, and
+except staged edits that were already stale.
+
+**After `STALE_DIGEST` from an MCP tool, call `get_tree`.** You also get it when your own last edit moved
+elements. Find your element's new reference in the tree before you retry. Do not read the old one again:
+another element can be on that line now.
 
 ## What Glide can save
 
@@ -131,7 +136,7 @@ source edit that does what they wanted. The limits for each file type are in
 | `UNMAPPED_SOURCE` | The owner-stack position is not an editable tag, or the source map does not match the file | Select the element again, or edit the component's own file |
 | Selecting an element in Next.js does nothing | Glide was not pointed at the app's port, or the page is a production build | Start the app, then `npx @srivarsank/glide <port>`. Vue, Svelte and Astro still need the plugin |
 | "Could not reach dev server" on port 7777 | The `glide` command points at the wrong port | Open the **Dev Target** port popover in the topbar and enter the app's URL, or start with `npx @srivarsank/glide <port>` |
-| `STALE_DIGEST` or `STALE_NODE` | The file changed after selection | Select the element again |
+| `STALE_DIGEST` or `STALE_NODE` | The file changed after selection | Select the element again. With the MCP tools, find it again with `get_tree` |
 | `UNSUPPORTED_OPERATION`, `UNSUPPORTED_SCOPE`, `UNSUPPORTED_LAYOUT` | Dynamic binding, scope conflict, JSX-only op on template, or dragging a sticky element | Edit in source |
 | `INVALID_PROP`, `INVALID_TARGET`, `INVALID_OPERATION`, `INVALID_PATH` | Disallowed attribute/URL (e.g. `javascript:` or event handler), invalid target, or path outside project root | Fix arguments or edit in source |
 | `NO_EDITOR` or `UNAUTHORIZED` | No live editor tab open for MCP canvas queries, or missing/expired session/bearer token | Open the editor at the printed URL or restart Glide |

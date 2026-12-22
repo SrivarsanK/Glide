@@ -19,7 +19,7 @@ interface TreeDomNode {
   endIndex?: number | null;
   children?: TreeDomNode[];
 }
-type ParseDOMFn = (html: string, options?: { withStartIndices?: boolean }) => TreeDomNode[];
+type ParseDOMFn = (html: string, options?: { withStartIndices?: boolean; withEndIndices?: boolean }) => TreeDomNode[];
 type TraverseFn = typeof _traverse.default;
 
 const traverse = ((_traverse as unknown as { default?: TraverseFn }).default ?? _traverse) as unknown as TraverseFn;
@@ -49,7 +49,7 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
       if (fmEnd > 0) templateContent = templateContent.slice(0, fmEnd).replace(/[^\n]/g, ' ') + templateContent.slice(fmEnd);
     }
 
-    const dom = parseDOM(templateContent);
+    const dom = parseDOM(templateContent, { withStartIndices: true, withEndIndices: true });
 
     function convertNodes(nodes: TreeDomNode[]): import('./types.js').ComponentTreeNode[] {
       const result: import('./types.js').ComponentTreeNode[] = [];
@@ -65,7 +65,8 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
 
           let id = node.attribs?.['data-gl-source'] || '';
           if (!id) {
-            id = `line:${node.startIndex || 0}:col:${node.endIndex || 0}:${Math.random().toString(36).substring(7)}`;
+            // A component tag has no stamp. Line 0 keeps it from being taken for a source position.
+            id = `line:0:col:0:${Math.random().toString(36).substring(7)}`;
           }
 
           const name = node.name;
@@ -99,6 +100,7 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
 
           const treeNode: import('./types.js').ComponentTreeNode = {
             id,
+            hash: computeNodeHash(templateContent.slice(node.startIndex!, node.endIndex! + 1).replace(/ data-gl-source="[^"]*"/g, '')),
             name,
             children: convertNodes(node.children || []),
             ...(className ? { className } : {}),

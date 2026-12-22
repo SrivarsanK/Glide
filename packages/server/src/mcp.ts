@@ -189,14 +189,14 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
         expectedDigest,
         hash: proof?.hash, line: ref.line, column: ref.column, change: change as any }]);
       if (!result.success) {
-        const hint = /STALE/.test(result.error ?? '') ? ' Read the element again with get_source and retry.' : '';
+        const hint = /STALE/.test(result.error ?? '') ? ' Elements may have moved: find yours again with get_tree, then retry.' : '';
         throw new Error((result.error ?? 'The edit was refused.') + hint);
       }
       // The agent's other references are still good only if this edit moved no element.
       const inPlace = result.selectionRemaps.every(({ oldSourceId, newCoordinates }) => oldSourceId.endsWith(`:${newCoordinates.line}:${newCoordinates.column}`));
       ctx.lastRead.set(full, (inPlace && result.changedFiles.find(file => file.path === full)?.newDigest) || expectedDigest);
       ctx.committed?.(result.changedFiles.length ? result.changedFiles.map(file => file.path) : [full], result);
-      // Line numbers after the element may have moved; get_tree or get_source gives the new references.
+      // Line numbers after the element may have moved; get_tree gives the new references.
       return {
         ok: true,
         digest: result.changedFiles[0]?.newDigest,

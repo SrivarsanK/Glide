@@ -69,7 +69,9 @@ test('an edit without a version uses the one the agent last read, never the one 
     fs.writeFileSync(file, before.replace('    <h1>', '    <nav>Menu</nav>\n    <h1>'));
     const saved = read();
     const refused = await call(ctx, 'update_styles', { source: 'App.tsx:4:5', styles: { width: '9px' } });
-    expect(refused.text).toMatch(/STALE_DIGEST.*get_source/s);
+    // Its old position holds another element now, so reading that again would send the retry to the wrong one.
+    expect(refused.text).toMatch(/STALE_DIGEST.*get_tree/s);
+    expect(refused.text).not.toMatch(/get_source/);
     expect(read()).toBe(saved);
     fs.writeFileSync(file, before);
   }
@@ -81,8 +83,8 @@ test('an edit without a version uses the one the agent last read, never the one 
   expect((await call(ctx, 'set_text', { source: 'App.tsx:4:5', text: 'Three' })).text).toMatch(/STALE_DIGEST/);
   expect(read()).toContain('<p>One</p>');
   expect(read()).toContain('<p>Two</p>');
-  // Reading again gives it the new place.
-  expect((await call(ctx, 'get_source', { source: 'App.tsx:3:5' })).data.code).toBe('<p>One</p>');
+  // The tree gives it the new place.
+  expect((await call(ctx, 'get_tree', { file: 'App.tsx' })).data.elements[0].children[0]).toMatchObject({ text: 'One', source: 'App.tsx:3:5' });
   expect((await call(ctx, 'set_text', { source: 'App.tsx:3:5', text: 'Three' })).error).toBe(false);
   expect(read()).toContain('<p>Three</p>');
 });
@@ -91,7 +93,7 @@ test('edit refusals come back as readable tool errors', async () => {
   const { ctx } = project();
   const stale = await call(ctx, 'update_styles', { source: 'App.tsx:3:5', styles: { color: 'red' }, expectedDigest: 'old' });
   expect(stale).toMatchObject({ error: true });
-  expect(stale.text).toMatch(/STALE_DIGEST.*get_source/s);
+  expect(stale.text).toMatch(/STALE_DIGEST.*get_tree/s);
   expect((await call(ctx, 'get_source', { source: 'App.tsx:99:1' })).text).toMatch(/INVALID_TARGET/);
   expect((await call(ctx, 'get_source', { source: '../outside.tsx:1:1' })).error).toBe(true);
   expect((await call(ctx, 'get_selection')).text).toMatch(/NO_EDITOR/);

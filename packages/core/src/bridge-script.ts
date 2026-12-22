@@ -1476,7 +1476,18 @@ export function glideBridge(
       var el = resolveElementById(e.data.id);
       var isShift = e.data.isShift;
       if (el) {
-        if (!isShift) {
+        if (e.data.refresh) {
+          // A page that rebuilt its elements lost its marks, and may have guessed one by its old line.
+          if (selected) selected.removeAttribute('__GLIDE_SELECTED_ATTR__');
+          (e.data.others || []).forEach(function(id: string) {
+            var other = resolveElementById(id);
+            var kept = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
+            for (var k = 0; other && k < kept.length; k++) {
+              if (kept[k].getAttribute('__GLIDE_SOURCE_ATTR__') === other.getAttribute('__GLIDE_SOURCE_ATTR__')) other = null;
+            }
+            if (other) other.setAttribute('__GLIDE_SELECTED_ATTR__', '');
+          });
+        } else if (!isShift) {
           var old = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
           for (var i = 0; i < old.length; i++) {
             old[i].removeAttribute('__GLIDE_SELECTED_ATTR__');

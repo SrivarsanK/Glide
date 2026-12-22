@@ -886,9 +886,8 @@ ${getEditorBodyMarkup(config)}
                   editScopeController.reset();
                   editScopeController.request();
                 }
-                showToast('info', pendingBatch
-                  ? 'A file changed after you staged these edits, so none were saved. Discard them and make them again.'
-                  : 'The file changed outside Glide. Glide reloaded it; make the edit again.');
+                if (pendingBatch) reportStaleEdits();
+                else showToast('info', 'The file changed outside Glide. Glide reloaded it; make the edit again.');
               },
               sameFile: (a, b) => typeof sameSourceFile === 'function' ? sameSourceFile(a, b) : normalizePathSlash(a) === normalizePathSlash(b),
               mapping: sourceMapping
@@ -1517,6 +1516,11 @@ ${getEditorBodyMarkup(config)}
             showToast('info', 'Discarded all staged changes');
           }
 
+          function reportStaleEdits() {
+            showToast('info', 'A file changed after you staged these edits, so ' + (stagedAppliedCount ? 'the rest were not' : 'none were')
+              + ' saved. Discard them and make them again.');
+          }
+
           function applyStagedEdits(continuing) {
             const isContinuation = continuing === true;
             if (!socket || socket.readyState !== WebSocket.OPEN) {
@@ -1556,6 +1560,14 @@ ${getEditorBodyMarkup(config)}
                 }
               });
             });
+
+            // The server refuses a stale edit, but only once its own transaction comes. By then the ones before it are saved.
+            const outdated = (file, digest) => (getFileDigest(file) || digest) !== digest;
+            if (regularEdits.concat(structuralEdits).some(edit => outdated(edit.file, edit.expectedDigest)
+              || Object.entries(edit.sideEffectDigests || {}).some(([file, digest]) => outdated(file, digest)))) {
+              reportStaleEdits();
+              return;
+            }
 
             // Structural actions (such as a staged drag-out detach) must each run in their own transaction.
             // Run non-structural edits first, then each structural edit one at a time after remapping.
@@ -1823,7 +1835,7 @@ ${getEditorBodyMarkup(config)}
             // A duplicate is selected once the page shows it, as design tools do.
             // Otherwise name the selection again: a page that rebuilt its elements looks for it on its old line.
             const wanted = selectOnRender ? { id: selectOnRender }
-              : moved && selectedElement && !selectedElement.workspaceId ? { id: selectedElement.source, refresh: true } : null;
+              : moved && selectedElement && !selectedElement.workspaceId ? { id: selectedElement.source, refresh: true, others: selectedSources } : null;
             const frame = primaryPreview();
             if (wanted && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', ...wanted }, '*');
             selectOnRender = null;

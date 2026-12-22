@@ -345,6 +345,21 @@ describe('Bridge Script Syntax & Integrity', () => {
       { type: 'glide:element-selected', source: 'src/App.tsx:1:1', refresh: true },
       { type: 'glide:overlay', source: 'src/App.tsx:1:1', refresh: true },
     ]);
+
+    // 3. The editor names its whole selection again after a save, so the page marks exactly those elements:
+    // it keeps a mark that is right, restores a lost one, and drops its own guess.
+    const select = (data: object) => {
+      windowListeners.message.forEach(fn => fn({ source: parentWindow, origin: 'http://localhost:5173', data: { type: 'glide:select-element-by-id', ...data } }));
+      return all.filter(n => n.hasAttribute('data-glide-selected')).map(n => n.tagName);
+    };
+    const both = { id: 'src/App.tsx:1:1', refresh: true, others: ['src/App.tsx:2:1:ab12', 'src/App.tsx:1:1'] };
+    expect(select(both)).toEqual(['H1', 'P']);
+    expect(select(both)).toEqual(['H1', 'P']);
+    expect(select({ id: 'src/App.tsx:2:1', refresh: true, others: ['src/App.tsx:2:1'] })).toEqual(['P']);
+    // Of the rows one template line draws, the marked one is the one the user picked.
+    const row = makeEl('src/App.tsx:1:1', 'LI', 'Second row');
+    all.push(row);
+    expect(select({ id: 'src/App.tsx:2:1', refresh: true, others: ['src/App.tsx:1:1'] })).toEqual(['P', 'LI']);
   });
 
   test('proxy bridge shares the unified bridge implementation with Vite bridge', () => {
