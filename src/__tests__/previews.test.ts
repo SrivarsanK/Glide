@@ -3,6 +3,7 @@ import { parse } from '@babel/parser';
 import { describe, expect, test } from 'vitest';
 import { glideBridge } from '../../packages/core/src/bridge-script.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
+import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames, previewFrameOrigin } from '../../packages/overlay/src/previews.js';
 
@@ -542,12 +543,12 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
     var activeArtboard = null;
     const iframeWidth = { current: 1440 }, WebSocket = { OPEN: 1 };
     let projectBreakpoints = null, stagingModeActive = true, currentFile = 'App.tsx', currentGeneration = 1, layerTree = [];
-    const stagedCalls = [], wsSent = [];
+    const stagedCalls = [], wsSent = [], toasts = [];
     const socket = { readyState: 1, send(raw) { wsSent.push(JSON.parse(raw)); } };
     function stageEdit(source, change) { stagedCalls.push({ source, change }); }
     function parseSource(source) { return { file: 'App.tsx', line: 2, column: 1, hash: 'aa11' }; }
     function renderLayersTree() {}
-    function showToast() {}
+    function showToast(kind, msg) { toasts.push({ kind, msg }); }
     ${functions}
     const node = { text: 'Before' };
     sendLayerTextEdit('App.tsx:2:1:aa11', 'Staged Text', node);
@@ -566,6 +567,16 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
       wsSent: wsSent.slice(),
       home: JSON.parse(JSON.stringify(sent.home)),
       mirror: JSON.parse(JSON.stringify(sent.mirror)),
+    };
+    sent.home.length = sent.mirror.length = toasts.length = 0;
+    socket.readyState = 3;
+    sendLayerTextEdit('App.tsx:2:1:aa11', 'Dropped Text', node);
+    const disconnectedResult = {
+      nodeText: node.text,
+      wsCount: wsSent.length,
+      home: JSON.parse(JSON.stringify(sent.home)),
+      mirror: JSON.parse(JSON.stringify(sent.mirror)),
+      toasts: toasts.slice(),
     };
   `, context);
 
@@ -597,6 +608,129 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
       { msg: { type: 'glide:optimistic-text', source: 'App.tsx:2:1:aa11', id: 'App.tsx:2:1:aa11', value: 'Instant Text' }, origin: 'http://localhost:5173' },
     ],
   });
+  expect(vm.runInContext('disconnectedResult', context)).toEqual({
+    nodeText: 'Instant Text',
+    wsCount: 1,
+    home: [],
+    mirror: [],
+    toasts: [{ kind: 'error', msg: 'WebSocket not connected' }],
+  });
+});
+
+test('applyStagedPreviews isolates pseudo-state scopes, preserves breakpoint ordering, and skips stale digests', () => {
+  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
+  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
+    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'previewStyleInIframe',
+    'clearPreviewInIframe', 'applyStagedPreviews', 'replayStagedPreviewsForFrame', 'stageEdit',
+    'normalizePathSlash', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource'];
+  const functions = names.map(name => declared(script, name)).join('\n');
+  const sent: Record<string, unknown[]> = { home: [], mobile: [] };
+  const makeFrame = (key: string, width: number) => ({
+    src: 'http://localhost:5173/',
+    style: { width: `${width}px` },
+    isConnected: true,
+    getAttribute: () => null,
+    contentWindow: { postMessage(msg: unknown) { sent[key].push(msg); } },
+  });
+  const home = makeFrame('home', 1440);
+  const mobile = makeFrame('mobile', 375);
+  const host = { querySelectorAll: () => [mobile] };
+  const pseudoPicker = { value: '' };
+
+  const context = vm.createContext({
+    URL,
+    sent,
+    home,
+    mobile,
+    pseudoPicker,
+    createMutationScope,
+    createSourceMapping,
+    window: { location: { href: 'http://localhost:5173/__glide/' } },
+    document: {
+      getElementById: (id: string) => (
+        id === 'app-iframe' ? home
+          : id === 'breakpoint-mirrors' ? host
+            : id === 'edit-pseudo-state' ? pseudoPicker
+              : null
+      ),
+    },
+  });
+  vm.runInContext(`
+    var activeArtboard = null;
+    const iframeWidth = { current: 1440 };
+    let projectBreakpoints = [['md', '48rem'], ['lg', '64rem']];
+    let currentFile = 'App.tsx', pendingBatch = null, previewState = 'after', stagingModeActive = true;
+    let activeBreakpoint = '';
+    const sourceFileAliases = new Map(), fileDigests = new Map(), stagedEdits = new Map();
+    const sourceMapping = createSourceMapping();
+    const mutationScope = createMutationScope(() => ({
+      breakpoint: activeBreakpoint,
+      pseudoState: pseudoPicker.value,
+      authoringRepresentation: 'tailwind',
+    }));
+    function showToast() {} function updateStagingBarUI() {}
+    ${functions}
+    setFileDigest('App.tsx', 'd1');
+
+    // Stage Default red, hover blue (+ hover backgroundColor), then Default green on the same element.
+    pseudoPicker.value = '';
+    stageEdit('App.tsx:2:1', { type: 'class', property: 'color', value: 'red' });
+    pseudoPicker.value = 'hover';
+    stageEdit('App.tsx:2:1', { type: 'class', property: 'color', value: 'blue' });
+    stageEdit('App.tsx:2:1', { type: 'class', property: 'backgroundColor', value: 'navy' });
+    const afterHover = { home: sent.home.slice(), mobile: sent.mobile.slice() };
+
+    sent.home.length = sent.mobile.length = 0;
+    pseudoPicker.value = '';
+    stageEdit('App.tsx:2:1', { type: 'class', property: 'color', value: 'green' });
+    const afterDefaultGreen = { home: sent.home.slice(), mobile: sent.mobile.slice() };
+
+    // Breakpoint ordering stays ascending within Default and Hover when both are staged.
+    activeBreakpoint = 'lg';
+    stageEdit('App.tsx:2:1', { type: 'class', property: 'padding', value: '24px' });
+    activeBreakpoint = '';
+    stageEdit('App.tsx:2:1', { type: 'class', property: 'padding', value: '8px' });
+    sent.home.length = sent.mobile.length = 0;
+    pseudoPicker.value = 'hover';
+    activeBreakpoint = 'lg';
+    stageEdit('App.tsx:2:1', { type: 'class', property: 'opacity', value: '0.8' });
+    const afterHoverWithBreakpoints = { home: sent.home.slice(), mobile: sent.mobile.slice() };
+
+    // When the file digest advances externally, ready-triggered mirror replay skips stale staged edits.
+    sent.home.length = sent.mobile.length = 0;
+    pseudoPicker.value = '';
+    setFileDigest('App.tsx', 'd2');
+    replayStagedPreviewsForFrame(mobile);
+    const afterStaleReplay = mobile && sent.mobile.slice();
+  `, context);
+
+  expect(vm.runInContext('afterHover', context).home.slice(-2)).toEqual([
+    { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'red' } },
+    { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue', backgroundColor: 'navy' } },
+  ]);
+  expect(vm.runInContext('afterDefaultGreen', context)).toEqual({
+    home: [
+      { type: 'glide:clear-preview', sourceId: undefined },
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'green' } },
+    ],
+    mobile: [
+      { type: 'glide:clear-preview', sourceId: undefined },
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'green' } },
+    ],
+  });
+  expect(vm.runInContext('afterHoverWithBreakpoints', context)).toEqual({
+    home: [
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'green', padding: '8px' } },
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { padding: '24px' } },
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue', backgroundColor: 'navy' } },
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { opacity: '0.8' } },
+    ],
+    mobile: [
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'green', padding: '8px' } },
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue', backgroundColor: 'navy' } },
+    ],
+  });
+  expect(vm.runInContext('afterStaleReplay', context)).toEqual([]);
 });
 
 test('resize pointercancel and no-change pointerup clear optimistic styles across artboards', () => {

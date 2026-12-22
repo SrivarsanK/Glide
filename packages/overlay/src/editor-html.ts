@@ -1464,7 +1464,8 @@ ${getEditorBodyMarkup(config)}
             const wasBefore = previewState !== 'after';
             previewState = 'after';
             if (typeof applyStagedPreviews === 'function') {
-              applyStagedPreviews(wasBefore ? null : domTarget);
+              const stagedPseudo = change.type === 'text' ? undefined : (change.pseudoState || '');
+              applyStagedPreviews(wasBefore ? null : domTarget, null, stagedPseudo);
             } else if (change.type === 'class' && change.property) {
               previewStyleInIframe(domTarget, { [change.property]: change.value }, change.breakpoint);
             } else if (['multi-class', 'style', 'layout'].includes(change.type) && typeof change.value === 'object') {
@@ -1483,29 +1484,58 @@ ${getEditorBodyMarkup(config)}
             if (fromPage && !stagingModeActive) showToast('info', 'Edits made on the page are staged. Click Apply to save them.');
           }
 
-          function applyStagedPreviews(filterTarget, onlyFrame) {
+          function applyStagedPreviews(filterTarget, onlyFrame, activePseudoState) {
+            const pickerEl = typeof document !== 'undefined' && document.getElementById ? document.getElementById('edit-pseudo-state') : null;
+            const selectedState = typeof activePseudoState === 'string' ? activePseudoState : ((pickerEl && pickerEl.value) || '');
+            const prevPseudo = applyStagedPreviews._lastPseudoState || '';
+            if (!onlyFrame && prevPseudo && prevPseudo !== selectedState) {
+              if (typeof clearPreviewInIframe === 'function') clearPreviewInIframe();
+              filterTarget = null;
+            }
+            if (!onlyFrame) applyStagedPreviews._lastPseudoState = selectedState;
+
             const stylesByTarget = new Map();
             const textByTarget = new Map();
             stagedEdits.forEach((propMap, source) => {
               propMap.forEach((item) => {
                 const domTarget = item.previewTarget || source;
                 if (filterTarget && domTarget !== filterTarget) return;
+                if (typeof getFileDigest === 'function') {
+                  if (item.parsed && item.parsed.file && item.parsed.expectedDigest) {
+                    const curDigest = getFileDigest(item.parsed.file);
+                    if (curDigest && curDigest !== item.parsed.expectedDigest) return;
+                  }
+                  if (item.sideEffectDigests) {
+                    const seFiles = Object.keys(item.sideEffectDigests);
+                    for (let si = 0; si < seFiles.length; si++) {
+                      const curSe = getFileDigest(seFiles[si]);
+                      if (curSe && curSe !== item.sideEffectDigests[seFiles[si]]) return;
+                    }
+                  }
+                }
                 const ch = item.change;
-                const bp = ch.breakpoint || '';
-                const bucketKey = JSON.stringify([domTarget, bp]);
                 if (ch.type === 'text') {
                   textByTarget.set(domTarget, ch.value);
-                } else if (['multi-class', 'style', 'layout'].includes(ch.type) && ch.value && typeof ch.value === 'object') {
-                  if (!stylesByTarget.has(bucketKey)) stylesByTarget.set(bucketKey, { domTarget, breakpoint: bp, styles: {} });
+                  return;
+                }
+                const ps = ch.pseudoState || '';
+                if (ps && ps !== selectedState) return;
+                const bp = ch.breakpoint || '';
+                const bucketKey = JSON.stringify([domTarget, ps, bp]);
+                if (['multi-class', 'style', 'layout'].includes(ch.type) && ch.value && typeof ch.value === 'object') {
+                  if (!stylesByTarget.has(bucketKey)) stylesByTarget.set(bucketKey, { domTarget, pseudoState: ps, breakpoint: bp, styles: {} });
                   Object.assign(stylesByTarget.get(bucketKey).styles, ch.value);
                 } else if (ch.property) {
-                  if (!stylesByTarget.has(bucketKey)) stylesByTarget.set(bucketKey, { domTarget, breakpoint: bp, styles: {} });
+                  if (!stylesByTarget.has(bucketKey)) stylesByTarget.set(bucketKey, { domTarget, pseudoState: ps, breakpoint: bp, styles: {} });
                   stylesByTarget.get(bucketKey).styles[ch.property] = ch.value;
                 }
               });
             });
             const bps = typeof projectBreakpoints !== 'undefined' ? projectBreakpoints : null;
             Array.from(stylesByTarget.values()).sort((a, b) => {
+              const pa = a.pseudoState ? 1 : 0;
+              const pb = b.pseudoState ? 1 : 0;
+              if (pa !== pb) return pa - pb;
               const wa = typeof breakpointMinWidth === 'function' ? (breakpointMinWidth(a.breakpoint, bps) ?? 0) : 0;
               const wb = typeof breakpointMinWidth === 'function' ? (breakpointMinWidth(b.breakpoint, bps) ?? 0) : 0;
               return wa - wb;
@@ -1525,6 +1555,7 @@ ${getEditorBodyMarkup(config)}
           function reconcileStagedPreviews() {
             if (typeof stagedEdits === 'undefined' || !stagedEdits.size || previewState !== 'after') return;
             clearPreviewInIframe();
+            applyStagedPreviews._lastPseudoState = '';
             applyStagedPreviews();
           }
 
@@ -1532,6 +1563,7 @@ ${getEditorBodyMarkup(config)}
             if (previewState === 'after') {
               previewState = 'before';
               clearPreviewInIframe();
+              applyStagedPreviews._lastPseudoState = '';
             } else {
               previewState = 'after';
               applyStagedPreviews();
@@ -1542,6 +1574,7 @@ ${getEditorBodyMarkup(config)}
           function discardStagedEdits() {
             if (pendingBatch) return;
             clearPreviewInIframe();
+            applyStagedPreviews._lastPseudoState = '';
             stagedEdits.clear();
             previewState = 'after';
             updateStagingBarUI();
@@ -2263,41 +2296,44 @@ ${getEditorBodyMarkup(config)}
             if (!source) return;
             const change = { type: 'text', value: newText };
 
-            // 1. In-memory update of tree node
-            if (node) {
-              node.text = newText;
-            }
-
-            // 2. Staged Mode (single rollback path via glide:preview-text) or Direct Mode (optimistic + WS)
+            // 1. Staged Mode (single rollback path via glide:preview-text) or Direct Mode (validated WS + optimistic)
             if (stagingModeActive) {
+              if (node) node.text = newText;
               stageEdit(source, change);
             } else {
+              if (!socket || socket.readyState !== WebSocket.OPEN) {
+                renderLayersTree(layerTree);
+                showToast('error', 'WebSocket not connected');
+                return;
+              }
+              const parsed = parseSource(source);
+              if (!parsed) {
+                renderLayersTree(layerTree);
+                showToast('error', 'This element has no editable source mapping.');
+                return;
+              }
+              if (node) node.text = newText;
               postToPreviewFrames({
                 type: 'glide:optimistic-text',
                 source: source,
                 id: source,
                 value: newText
               });
-              if (socket && socket.readyState === WebSocket.OPEN) {
-                const parsed = parseSource(source);
-                if (parsed) {
-                  const targetFile = parsed.file || currentFile;
-                  socket.send(JSON.stringify({
-                    type: 'edit',
-                    file: targetFile,
-                    line: parsed.line,
-                    column: parsed.column,
-                    hash: parsed.hash,
-                    selector: parsed.cstSelector || null,
-                    generation: currentGeneration,
-                    viewportWidth: iframeWidth.current,
-                    change: change
-                  }));
-                }
-              }
+              const targetFile = parsed.file || currentFile;
+              socket.send(JSON.stringify({
+                type: 'edit',
+                file: targetFile,
+                line: parsed.line,
+                column: parsed.column,
+                hash: parsed.hash,
+                selector: parsed.cstSelector || null,
+                generation: currentGeneration,
+                viewportWidth: iframeWidth.current,
+                change: change
+              }));
             }
 
-            // 3. Select element in active iframe so properties panel is in sync
+            // 2. Select element in active iframe so properties panel is in sync
             const iframe = primaryPreview();
             if (iframe && iframe.contentWindow) {
               postToPreviewFrames({
@@ -7279,7 +7315,10 @@ ${getEditorBodyMarkup(config)}
             }
             renderStates();
           }));
-          document.getElementById('edit-pseudo-state').addEventListener('change', renderStates);
+          document.getElementById('edit-pseudo-state').addEventListener('change', () => {
+            renderStates();
+            if (typeof reconcileStagedPreviews === 'function') reconcileStagedPreviews();
+          });
           document.getElementById('edit-representation').addEventListener('change', renderStates);
           let interactionMotionInline = false;
           /** The transition belongs to the element's normal look, whatever state is being edited. */
