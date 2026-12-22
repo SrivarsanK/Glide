@@ -16,8 +16,8 @@ import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 import { GlideServer } from '../../packages/server/src/ws-server.js';
 import { DEFAULT_CONFIG } from '../../packages/core/src/config.js';
-import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import WebSocket from 'ws';
+import { declarations, listener, run } from './editor-script.js';
 
 const tempRoots: string[] = [];
 afterEach(() => {
@@ -294,13 +294,84 @@ test('multi-element paste undoes in one step, large SVG writes asset file, and t
   }
 });
 
-test('editor leaves Ctrl+V unblocked for native paste and wires copy marker + asset upload', () => {
-  const html = getEditorHTML();
-  expect(html).not.toContain("if (ctrl && (key === 'v' || key === 'V') && !e.shiftKey) { e.preventDefault(); triggerPaste();");
-  expect(html).toContain("window.addEventListener('paste'");
-  expect(html).toContain('<!--glide-clipboard:');
-  expect(html).toContain('/__glide/upload-asset');
-  expect(html).toContain("frameAsk('outer-html'");
-  const script = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
-  expect(() => new Function(script)).not.toThrow();
+test('Ctrl+V reaches the browser paste event, and pasting the last Glide copy pastes it', async () => {
+  const calls: string[] = [];
+  const stubs = { triggerCopy: () => calls.push('copy'), triggerPaste: () => calls.push('paste') };
+  // With or without a selection, Ctrl+V must not be cancelled: the browser only fires paste if the key goes through.
+  for (const selectedElement of [null, { source: 'src/App.tsx:3:5' }]) {
+    const onKey = run(`(${listener('keydown', 'triggerCopy')})`, { ...stubs, selectedElement, document: { querySelector: () => null } });
+    const press = (key: string) => {
+      const event = { key, code: '', ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, target: { closest: () => null }, cancelled: false, preventDefault() { event.cancelled = true; } };
+      onKey(event);
+      return event.cancelled;
+    };
+    expect(press('v'), `Ctrl+V with selection ${JSON.stringify(selectedElement)}`).toBe(false);
+    if (selectedElement) expect(press('c')).toBe(true);
+  }
+  expect(calls).toEqual(['copy']);
+
+  const onPaste = run(`(${listener('paste', 'triggerPaste')})`, {
+    ...stubs, document: { activeElement: null }, glideClipboard: { token: 'copy-token-1' },
+    looksLikeSvgText: () => false, socket: null, WebSocket: { OPEN: 1 },
+  });
+  const paste = (html: string) => {
+    const event = { cancelled: false, preventDefault() { event.cancelled = true; }, clipboardData: { getData: (type: string) => (type === 'text/html' ? html : '') } };
+    return onPaste(event).then(() => event.cancelled);
+  };
+  expect(await paste('<!--glide-clipboard:copy-token-1--><div>A</div>')).toBe(true);
+  expect(calls).toEqual(['copy', 'paste']);
+  // Another copy's marker is not Glide's last copy: it is pasted as outside HTML, which waits for the socket.
+  expect(await paste('<!--glide-clipboard:other-token--><div>A</div>')).toBe(false);
+  expect(calls).toEqual(['copy', 'paste']);
+});
+
+test('copying puts the source and the page HTML on the clipboard, marked as the last Glide copy', async () => {
+  const asked: unknown[][] = [];
+  const written = new Promise<Record<string, Blob>>(resolve => {
+    run(`${declarations('triggerCopy')}\ntriggerCopy();`, {
+      selectedElement: { source: 'src/App.tsx:3:5' }, glideClipboard: null, Blob,
+      crypto: { randomUUID: () => 'copy-token' }, document: { getElementById: () => null }, showToast() {},
+      parseSource: () => ({ file: 'src/App.tsx', line: 3, column: 5 }),
+      requestElementSource: async () => ({ success: true, code: '<Card />' }),
+      frameAsk: async (...args: unknown[]) => { asked.push(args); return args[0] === 'outer-html' ? '<div>Card</div>' : null; },
+      ClipboardItem: class { constructor(public items: Record<string, Blob>) {} },
+      navigator: { clipboard: { write: async ([item]: [{ items: Record<string, Blob> }]) => resolve(item.items) } },
+    });
+  });
+  const items = await written;
+  expect(asked).toEqual([['outer-html', { source: 'src/App.tsx:3:5' }]]);
+  expect(await items['text/plain'].text()).toBe('<Card />');
+  expect(await items['text/html'].text()).toBe('<!--glide-clipboard:copytoken--><div>Card</div>');
+});
+
+test('a pasted image and files picked in Assets are uploaded with the session token', async () => {
+  const uploads: unknown[][] = [], sent: unknown[] = [], toasts: string[][] = [];
+  let refreshed = 0;
+  const image = { name: 'photo.png', type: 'image/png' }, font = { name: 'body.woff2', type: 'font/woff2' };
+  const input = { files: [image, font], value: 'photo.png' };
+  const editor = {
+    fetch: async (url: string, { method, headers, body }: any) => {
+      uploads.push([method, url, headers['X-Glide-Token'], JSON.parse(body)]);
+      return { ok: true, json: async () => ({ url: '/assets/' + JSON.parse(body).fileName }) };
+    },
+    readBlobBase64: async (file: { name: string }) => 'base64 of ' + file.name, glideSessionToken: 'session-token',
+    showToast: (kind: string, message: string) => toasts.push([kind, message]),
+    socket: { readyState: 1, send: (data: string) => sent.push(JSON.parse(data)) }, WebSocket: { OPEN: 1 },
+    document: { activeElement: null }, window: { prompt: () => 'A photo' }, glideClipboard: null, looksLikeSvgText: () => null,
+    selectedElement: { source: 'src/App.tsx:3:5' }, selectedElementTag: () => 'div', PASTE_CONTAINERS: ['div'],
+    parseSource: () => ({ file: 'src/App.tsx', line: 3, column: 5 }), getFileDigest: () => 'digest',
+    assetUploadInput: input, requestProjectAssets: () => { refreshed++; },
+  };
+  const upload = (name: string) => ['POST', '/__glide/upload-asset', 'session-token', { fileName: name, dataBase64: 'base64 of ' + name }];
+
+  await run(`${declarations('requireEditDigest')}\n(${listener('paste', 'triggerPaste')})`, editor)({ preventDefault() {}, clipboardData: { getData: () => '', files: [image] } });
+  expect(uploads.splice(0)).toEqual([upload('photo.png')]);
+  expect(sent).toEqual([{ type: 'clipboard-paste', file: 'src/App.tsx', line: 3, column: 5, expectedDigest: 'digest', placement: 'inside', kind: 'image-url', url: '/assets/photo.png', alt: 'A photo' }]);
+
+  await run(`(${listener('change', 'assetUploadInput.files')})`, editor)();
+  expect(uploads).toEqual([upload('photo.png'), upload('body.woff2')]);
+  expect(toasts.at(-1)).toEqual(['success', 'Uploaded 2 assets']);
+  expect(refreshed).toBe(1);
+  // Cleared, so picking the same file again still fires a change.
+  expect(input.value).toBe('');
 });

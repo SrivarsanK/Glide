@@ -102,6 +102,7 @@ test('blocks mutation callbacks before a session handshake', async () => {
 import { trustedRequest } from '../../packages/server/src/session-security.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { DEFAULT_CONFIG } from '../../packages/core/src/index.js';
+import { declarations, fakeElement, parsedMarkup, renderLayers, run } from './editor-script.js';
 
 test('a dev server over TLS accepts its own https origin and still refuses others', () => {
   const req = (origin: string, encrypted: boolean) =>
@@ -144,14 +145,39 @@ test('resolve_component and open_component stay contained inside projectRoot and
   }
 });
 
-test('editor HTML escapes node.id and comment id before interpolating into innerHTML attributes', () => {
-  const html = getEditorHTML(DEFAULT_CONFIG, 'test-token', { hosted: true });
-  expect(html).not.toContain(`data-node-id="' + node.id + '"`);
-  expect(html).toContain(`data-node-id="' + escapeHtml(node.id) + '"`);
-  expect(html).not.toContain(`data-id="' + c.id + '"`);
-  expect(html).toContain(`data-id="' + escapeHtml(c.id) + '"`);
-  // Only a single escapeHtml definition should exist (preserving single-quote escaping).
-  expect((html.match(/function escapeHtml\(/g) || []).length).toBe(1);
+// Breaks out of a double-quoted attribute, a single-quoted one, and text content.
+const payload = `x" onfocus="alert(1)" autofocus x="'<img src=x onerror=alert(2)>&`;
+const injected = (html: string) => parsedMarkup(html)
+  .filter(element => element.name === 'img' || Object.keys(element.attributes).some(name => name.startsWith('on') || name === 'autofocus'));
+
+test('escapeHtml escapes every character that can end an attribute or open a tag', () => {
+  const escapeHtml = run(`${declarations('escapeHtml')}\nescapeHtml`, {}) as (value: unknown) => string;
+  expect(escapeHtml(payload)).toBe('x&quot; onfocus=&quot;alert(1)&quot; autofocus x=&quot;&#039;&lt;img src=x onerror=alert(2)&gt;&amp;');
+});
+
+test('a Layers row built from a hostile node keeps its id, name, text, and class inert', () => {
+  const { row } = renderLayers([{ id: payload, name: `C${payload}`, text: payload, className: payload, children: [] }]);
+  const html = row(payload).innerHTML;
+  expect(injected(html)).toEqual([]);
+  // Edit, lock, and eye each carry the exact id back, so nothing was dropped to look safe.
+  expect(parsedMarkup(html).map(element => element.attributes['data-node-id']).filter(Boolean)).toEqual([payload, payload, payload]);
+  expect(parsedMarkup(html).find(element => element.attributes.class?.includes('jump-btn'))?.attributes['data-component-name']).toBe(`C${payload}`);
+});
+
+test('a comment card built from a hostile comment keeps its id, author, tag, text, and note inert', () => {
+  const created: any[] = [];
+  const container = fakeElement();
+  run(`${declarations('escapeHtml', 'renderComments')}\nrenderComments();`, {
+    document: {
+      getElementById: (id: string) => (id === 'comments-container' ? container : null),
+      createElement: () => { const element = fakeElement(); created.push(element); return element; },
+    },
+    canvasComments: [{ id: payload, author: payload, tag: payload, text: payload, kind: 'request', done: { note: payload }, x: 0, y: 0 }],
+    activeCommentId: payload, pendingStampRemaps: [], currentFile: 'src/App.tsx',
+  });
+  const card = created.find(element => element.className === 'comment-card').innerHTML;
+  expect(injected(card)).toEqual([]);
+  expect(parsedMarkup(card).find(element => element.attributes.class?.includes('comment-resolve-btn'))?.attributes['data-id']).toBe(payload);
 });
 
 test('standalone editor assets are served on 127.0.0.1 only and return 404 on localhost', async () => {

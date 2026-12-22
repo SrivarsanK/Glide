@@ -7,6 +7,7 @@ import { createToolDock } from '../../packages/overlay/src/tool-dock.js';
 import { parsePixels, formatComputedLineHeight, formatCssLength } from '../../packages/overlay/src/css-length.js';
 import { createWorkspaceCanvas } from '../../packages/overlay/src/workspace-canvas.js';
 import postcss from 'postcss';
+import { fakeElement, listener, parsedMarkup, registration, run } from './editor-script.js';
 
 describe('Editor page', () => {
   let mockWindow: any;
@@ -74,12 +75,30 @@ describe('Editor page', () => {
     expect(html.includes('let didReparent')).toBe(false);
   });
 
-  test('should include component definition jump button and resolution handling in getEditorHTML', () => {
-    const html = getEditorHTML();
-    expect(html).toContain('id="btn-jump-definition"');
-    expect(html).toContain("type: 'resolve_component'");
-    expect(html).toContain("message.type === 'resolved_component'");
-    expect(html).toContain('jump-btn');
+  test('jump to definition asks the server for the component and opens the file it resolves', () => {
+    const sent: any[] = [], toasts: string[][] = [];
+    // The editor registers with ?.addEventListener, so a button missing from the served markup gets no handler.
+    const servedIds = new Set(parsedMarkup(getEditorHTML()).map(element => element.attributes.id));
+    const button = fakeElement();
+    button.dataset.component = 'Button';
+    const editor: Record<string, unknown> = {
+      currentFile: 'src/App.tsx', WebSocket: { OPEN: 1 },
+      socket: { readyState: 1, send: (data: string) => sent.push(JSON.parse(data)) },
+      document: { getElementById: (id: string) => (id === 'btn-jump-definition' && servedIds.has(id) ? button : null) },
+      showToast: (kind: string, message: string) => toasts.push([kind, message]),
+      sourceProps: { accept() {} }, acceptEditScopes() {},
+    };
+    run(registration('click', 'btn?.dataset.component'), editor);
+    button.dispatch('click');
+    expect(sent).toEqual([{ type: 'resolve_component', file: 'src/App.tsx', componentName: 'Button', openInEditor: true }]);
+
+    const onMessage = run(`(${listener('message', 'resolved_component')})`, editor);
+    onMessage({ data: JSON.stringify({ type: 'resolved_component', success: false, componentName: 'Button', error: 'No export named Button' }) });
+    expect(editor.currentFile).toBe('src/App.tsx');
+    onMessage({ data: JSON.stringify({ type: 'resolved_component', success: true, componentName: 'Button', file: 'src/components/Button.tsx', line: 3 }) });
+    expect(editor.currentFile).toBe('src/components/Button.tsx');
+    expect(sent.at(-1)).toEqual({ type: 'get-tree', file: 'src/components/Button.tsx' });
+    expect(toasts).toEqual([['error', 'No export named Button'], ['success', 'Resolved <Button> in Button.tsx:3']]);
   });
 });
 

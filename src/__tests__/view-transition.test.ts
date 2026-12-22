@@ -220,11 +220,10 @@ test('one element counts once, and unrelated attributes do not block a clear', (
 test('an upper-case HTML style attribute still counts as setting the name', () => {
   const html = '<main>\n<div STYLE="view-transition-name: hero" class="card"></div>\n</main>\n';
   const index = html.indexOf('<div'), line = html.slice(0, index).split('\n').length;
-  const clear = () => transformTemplateBatch('index.html', html, [{ line, column: 1,
+  const code = transformTemplateBatch('index.html', html, [{ line, column: 1,
     change: { type: 'class', property: 'viewTransitionName', value: '', authoringRepresentation: 'tailwind' } }], defaultTailwindTheme()).code;
-  let code = '';
-  try { code = clear(); } catch (error) { expect(String(error)).toMatch(/cannot clear/); return; }
   expect(code).not.toMatch(/view-transition-name/i);
+  expect(code).toContain('class="card"');
 });
 
 test('a > inside a quoted attribute does not end the opening tag', () => {
@@ -264,10 +263,9 @@ test('nested JSX owns its own name, and a clear refuses a style the code compute
   expect(transformJSXBatch(literal, [{ ...at(literal, '<h1'), change: clear }]).code).not.toContain('view-transition-name');
 
   const vue = '<template>\n<div :style.camel="{ viewTransitionName: \'hero\' }" class="card [view-transition-name:hero]"></div>\n</template>\n';
-  let left = '';
-  try { left = transformTemplateBatch('App.vue', vue, [{ ...at(vue, '<div'), change: clear }], defaultTailwindTheme()).code; }
-  catch (error) { expect(String(error)).toMatch(/cannot clear|Edit it in source|UNSUPPORTED/); }
-  expect(left).not.toMatch(/viewTransitionName|view-transition-name/);
+  // A bound style may set the name at runtime, so the clear is refused rather than half done.
+  expect(() => transformTemplateBatch('App.vue', vue, [{ ...at(vue, '<div'), change: clear }], defaultTailwindTheme()))
+    .toThrow(/^UNSUPPORTED_OPERATION: Preserve the dynamic Vue binding in source/);
 });
 
 test('a clear is refused when a style object has a computed key', () => {

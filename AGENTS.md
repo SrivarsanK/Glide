@@ -83,7 +83,7 @@ A hand check uses a local app that is not part of this repository. Rebuild Glide
 - A structural change runs in its own transaction.
 - Follow the Style format. Auto means Tailwind when `theme.version !== null`, and inline styles otherwise.
 - Validate at trust boundaries. Allowlist attribute names, never write `javascript:` URLs, and never write event handlers from the editor.
-- Every new rule, parser, or branch gets a test in `src/__tests__/`.
+- Every new rule, parser, or branch gets a test in `src/__tests__/` that fails when the behavior breaks. For the editor's inline script, run the real code through `src/__tests__/editor-script.ts`; check layout in `scripts/consumer-acceptance.mjs`. Never assert on the text of `getEditorHTML()` or the bridge script: such a test passes while the feature is broken. `source-text-assertions.test.ts` holds the remaining ones, and its counts only go down.
 - When behavior that agents rely on changes, update `skills/glide/SKILL.md` and the README feature table.
 
 ## Unused code
@@ -101,3 +101,4 @@ A hand check uses a local app that is not part of this repository. Rebuild Glide
 - Write files with LF line endings.
 - `defaultTailwindTheme()` has `version: null`, and its palette shade values are empty strings. Auto then writes inline styles. A test that expects Tailwind passes a versioned theme (see the "project format" test in `src/__tests__/transaction-structures.test.ts`).
 - Recast wraps new style objects across lines. Assert with a regex or by element order, not an exact string.
+- `test:consumer`, `test:hosted`, and `test:freeze` fail at browser launch until `npx playwright install chromium` fetches the build the pinned Playwright expects. Run it after every Playwright bump; CI does it on each run.

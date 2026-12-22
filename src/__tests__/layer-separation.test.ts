@@ -1,8 +1,8 @@
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { buildBridgeScript, createFrameQueries } from '@srivarsank/core';
-import { getEditorHTML } from '@srivarsank/overlay';
 import { createLayerSeparation } from '../../packages/overlay/src/layer-separation.js';
+import { renderLayers } from './editor-script.js';
 
 function memoryStorage() {
   const data = new Map<string, string>();
@@ -250,15 +250,18 @@ describe('E3 bridge workspace lock, canvas-only hide, and Ctrl/Cmd+click select-
 });
 
 describe('E3 editor Layers panel wiring', () => {
-  it('groups layers by artboard and keeps eye/lock controls workspace-only (never calls sendStyleChange)', () => {
-    const html = getEditorHTML();
-    expect(html).toContain('layer-artboard-row');
-    expect(html).toContain('glide:set-layer-flags');
-    expect(html).toContain('layerSeparation.toggleLock');
-    expect(html).toContain('layerSeparation.toggleHide');
-    const eyeHandler = html.slice(html.indexOf("item.querySelector('.eye-btn')"), html.indexOf("item.querySelector('.eye-btn')") + 400);
-    expect(eyeHandler).not.toContain('sendStyleChange');
-    expect(html).toContain('.layer-item.locked-node .layer-actions');
-    expect(html).toContain('.layer-item.hidden-node .layer-actions');
+  it('eye and lock flag a layer on the canvas only and never write to source', () => {
+    const source = 'src/App.tsx:4:7';
+    const layers = renderLayers([{ id: source, name: 'div', children: [] }]);
+    expect(layers.elements.find(element => element.className.startsWith('layer-artboard-row'))?.dataset.artboardKey).toBe('home');
+
+    layers.row(source).querySelector('.eye-btn').dispatch('click');
+    layers.row(source).querySelector('.lock-btn').dispatch('click');
+
+    expect(layers.separation.flagsFor('home')).toEqual({ locked: [source], hidden: [source] });
+    expect(layers.posted).toContainEqual({ type: 'glide:set-layer-flags', locked: [source], hidden: [source] });
+    const shown = layers.row(source);
+    expect(['locked-node', 'hidden-node'].filter(name => shown.classList.contains(name))).toEqual(['locked-node', 'hidden-node']);
+    expect(layers.writes).toEqual([]);
   });
 });
