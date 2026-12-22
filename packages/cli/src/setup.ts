@@ -1,0 +1,686 @@
+/**
+ * `glide setup`: one-command project setup for Vite (React, Vue, Svelte, HTML), Astro, and Next.js.
+ * Installs `@srivarsank/glide` if missing (for Vite/Astro), patches the config file via AST without
+ * reformatting, adds `glide-components.json` to `.gitignore`, and optionally installs AI skills & MCP.
+ */
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { promisify } from 'node:util';
+import { formatCliHeader, formatCliStatus, formatErrorMessage, sanitizeTerminalText } from '@srivarsank/core';
+import { detectPackageManager, type PackageManagerCommand } from '@srivarsank/server';
+import packageInfo from '../../../package.json' with { type: 'json' };
+import {
+  createMinimalConfig,
+  patchConfigSource,
+  patchGitignoreContent,
+  type ConfigKind,
+  type ModuleSyntax,
+} from './config-patcher.js';
+import { detectAIEnvironments, installSkills } from './installer.js';
+import { installMcpConfig } from './mcp.js';
+
+const execFileAsync = promisify(execFile);
+const MIN_NODE = [22, 22, 0] as const;
+const GLIDE_PKG_NAME = '@srivarsank/glide';
+
+const VITE_CONFIG_CANDIDATES = [
+  'vite.config.js',
+  'vite.config.mjs',
+  'vite.config.ts',
+  'vite.config.cjs',
+  'vite.config.mts',
+  'vite.config.cts',
+] as const;
+
+const ASTRO_CONFIG_CANDIDATES = [
+  'astro.config.mjs',
+  'astro.config.ts',
+  'astro.config.js',
+  'astro.config.mts',
+  'astro.config.cjs',
+  'astro.config.cts',
+] as const;
+
+export type SetupStack = 'vite' | 'astro' | 'next' | 'unsupported';
+
+export interface ParsedSetupArgs {
+  project: string;
+  dryRun: boolean;
+  json: boolean;
+  noInstall: boolean;
+  withAi: boolean;
+  skills: boolean;
+  mcp: boolean;
+  mcpAgent: string | undefined;
+  help: boolean;
+  error?: string;
+}
+
+export interface SetupInstallStep {
+  status: 'already-installed' | 'installed' | 'would-install' | 'optional-skipped' | 'skipped' | 'failed';
+  manager: PackageManagerCommand['manager'];
+  command: string;
+  error?: string;
+}
+
+export interface SetupConfigStep {
+  status: 'patched' | 'created' | 'already-configured' | 'not-needed' | 'manual-required' | 'skipped';
+  file?: string;
+  reason?: string;
+  snippet?: string;
+}
+
+export interface SetupGitignoreStep {
+  status: 'updated' | 'created' | 'already-ignored' | 'would-update' | 'would-create';
+  file: string;
+}
+
+export interface SetupAiStep {
+  skills: { status: 'installed' | 'would-install' | 'skipped'; files: string[] };
+  mcp: { status: 'installed' | 'would-install' | 'skipped' | 'failed'; agents: string[] };
+}
+
+export interface SetupResult {
+  ok: boolean;
+  project: string;
+  dryRun: boolean;
+  nodeVersion: string;
+  nodeSupported: boolean;
+  stack: SetupStack;
+  stackLabel: string;
+  packageManager: PackageManagerCommand['manager'];
+  install: SetupInstallStep;
+  config: SetupConfigStep;
+  gitignore: SetupGitignoreStep;
+  ai?: SetupAiStep;
+  nextSteps: string[];
+  error?: string;
+}
+
+export type SetupInstallRunner = (pm: PackageManagerCommand, projectRoot: string) => Promise<void>;
+
+export interface SetupOptions {
+  project?: string;
+  dryRun?: boolean;
+  noInstall?: boolean;
+  withAi?: boolean;
+  skills?: boolean;
+  mcp?: boolean;
+  mcpAgent?: string;
+  nodeVersion?: string;
+  runInstall?: SetupInstallRunner;
+}
+
+export function isSupportedNodeVersion(version: string): boolean {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(version ?? '').trim());
+  if (!match) return false;
+  const parsed = [Number(match[1]), Number(match[2]), Number(match[3])];
+  for (let i = 0; i < MIN_NODE.length; i++) {
+    if (parsed[i] !== MIN_NODE[i]) return parsed[i] > MIN_NODE[i];
+  }
+  return !match[4];
+}
+
+export function parseSetupArgs(args: string[], cwd = process.cwd()): ParsedSetupArgs {
+  let projectArg: string | undefined;
+  let dryRun = false;
+  let json = false;
+  let noInstall = false;
+  let withAi = false;
+  let skills = false;
+  let mcp = false;
+  let mcpAgent: string | undefined;
+  let help = false;
+
+  const rest = args[0] === 'setup' ? args.slice(1) : args;
+  const fail = (error: string): ParsedSetupArgs => ({
+    project: path.resolve(cwd, projectArg ?? '.'),
+    dryRun, json, noInstall, withAi, skills, mcp, mcpAgent, help, error,
+  });
+
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+    } else if (arg === '--dry-run') {
+      dryRun = true;
+    } else if (arg === '--json') {
+      json = true;
+    } else if (arg === '--no-install') {
+      noInstall = true;
+    } else if (arg === '--with-ai') {
+      withAi = true;
+      skills = true;
+      mcp = true;
+    } else if (arg === '--skills') {
+      skills = true;
+    } else if (arg === '--mcp') {
+      mcp = true;
+      const next = rest[i + 1];
+      if (next && !next.startsWith('-')) {
+        mcpAgent = next;
+        i++;
+      }
+    } else if (arg.startsWith('--mcp=')) {
+      mcp = true;
+      const value = arg.slice('--mcp='.length).trim();
+      if (!value) return fail('Missing agent name after --mcp=.');
+      mcpAgent = value;
+    } else if (arg === '--cwd' || arg === '--project') {
+      const next = rest[i + 1];
+      if (!next || next.startsWith('-')) return fail(`Missing path after ${arg}.`);
+      projectArg = next;
+      i++;
+    } else if (arg.startsWith('--cwd=') || arg.startsWith('--project=')) {
+      const eq = arg.indexOf('=');
+      const value = arg.slice(eq + 1).trim();
+      if (!value) return fail(`Missing path after ${arg.slice(0, eq)}.`);
+      projectArg = value;
+    } else {
+      return fail(`Unknown option "${arg}". Run "npx @srivarsank/glide setup --help" for usage.`);
+    }
+  }
+
+  return {
+    project: path.resolve(cwd, projectArg ?? '.'),
+    dryRun, json, noInstall, withAi, skills, mcp, mcpAgent, help,
+  };
+}
+
+function writeAtomic(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const temp = path.join(dir, `.${path.basename(filePath)}.glide-tmp-${randomUUID()}`);
+  try {
+    fs.writeFileSync(temp, content, 'utf8');
+    fs.renameSync(temp, filePath);
+  } catch (err) {
+    try { fs.unlinkSync(temp); } catch {}
+    throw err;
+  }
+}
+
+function resolveNpmCliJs(): string | null {
+  const candidates = [
+    process.env.npm_execpath,
+    path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'),
+    path.resolve(path.dirname(process.execPath), '../lib/node_modules/npm/bin/npm-cli.js'),
+  ];
+  return candidates.find(candidate => candidate && candidate.endsWith('.js') && fs.existsSync(candidate)) || null;
+}
+
+async function defaultInstallRunner(pm: PackageManagerCommand, projectRoot: string): Promise<void> {
+  const cleanEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^npm_config_allow[-_]scripts$/i.test(key)),
+  );
+  if (pm.manager === 'npm') {
+    const npmCli = resolveNpmCliJs();
+    if (npmCli) {
+      await execFileAsync(process.execPath, [npmCli, ...pm.args], {
+        cwd: projectRoot,
+        env: cleanEnv,
+        windowsHide: true,
+        timeout: 180000,
+        encoding: 'utf8',
+      });
+      return;
+    }
+  }
+  await execFileAsync(pm.binary, pm.args, {
+    cwd: projectRoot,
+    env: cleanEnv,
+    windowsHide: true,
+    timeout: 180000,
+    shell: process.platform === 'win32',
+    encoding: 'utf8',
+  });
+}
+
+function detectStack(deps: Record<string, string>): { stack: SetupStack; label: string } {
+  if (deps['next']) return { stack: 'next', label: 'Next.js' };
+  if (deps['astro']) return { stack: 'astro', label: 'Astro' };
+  const hasVite = Boolean(
+    deps['vite']
+    || deps['@sveltejs/kit']
+    || deps['@vitejs/plugin-react']
+    || deps['@vitejs/plugin-react-swc']
+    || deps['@vitejs/plugin-vue']
+    || deps['@sveltejs/vite-plugin-svelte'],
+  );
+  if (!hasVite) return { stack: 'unsupported', label: 'Unknown' };
+  if (deps['@sveltejs/kit']) return { stack: 'vite', label: 'SvelteKit (Vite)' };
+  if (deps['svelte'] || deps['@sveltejs/vite-plugin-svelte']) return { stack: 'vite', label: 'Svelte (Vite)' };
+  if (deps['vue'] || deps['@vitejs/plugin-vue']) return { stack: 'vite', label: 'Vue (Vite)' };
+  if (deps['react'] || deps['@vitejs/plugin-react'] || deps['@vitejs/plugin-react-swc']) return { stack: 'vite', label: 'React (Vite)' };
+  return { stack: 'vite', label: 'Plain HTML (Vite)' };
+}
+
+function detectSyntax(fileName: string, content: string, pkgType: unknown): ModuleSyntax {
+  const ext = path.extname(fileName).toLowerCase();
+  if (ext === '.cjs' || ext === '.cts') return 'cjs';
+  if (ext === '.mjs' || ext === '.mts' || ext === '.ts') return 'esm';
+  if (/\bmodule\.exports\b|\bexports\.default\b/.test(content) && !/^\s*export\s+default\b/m.test(content)) {
+    return 'cjs';
+  }
+  return pkgType === 'module' ? 'esm' : 'cjs';
+}
+
+function devCommandFor(manager: PackageManagerCommand['manager']): string {
+  if (manager === 'yarn') return 'yarn dev';
+  if (manager === 'pnpm') return 'pnpm dev';
+  if (manager === 'bun') return 'bun run dev';
+  return 'npm run dev';
+}
+
+function resolveMcpAgents(projectRoot: string, requested?: string): string[] {
+  const valid = ['claude', 'cursor', 'vscode'];
+  if (requested === 'all') return valid;
+  if (requested) {
+    if (!valid.includes(requested)) {
+      throw new Error(`Unknown MCP agent "${requested}". Use claude, cursor, vscode, or all.`);
+    }
+    return [requested];
+  }
+  const env = detectAIEnvironments(projectRoot);
+  const detected: string[] = [];
+  if (env.claude) detected.push('claude');
+  if (env.cursor) detected.push('cursor');
+  if (fs.existsSync(path.join(projectRoot, '.vscode'))) detected.push('vscode');
+  return detected.length > 0 ? detected : valid;
+}
+
+/** Configure Glide in a Vite, Astro, or Next.js project safely and idempotently. */
+export async function setupProject(options: SetupOptions = {}): Promise<SetupResult> {
+  const project = path.resolve(options.project ?? process.cwd());
+  const dryRun = Boolean(options.dryRun);
+  const nodeVersion = options.nodeVersion ?? process.versions.node;
+  const nodeSupported = isSupportedNodeVersion(nodeVersion);
+  const pm = detectPackageManager(project, GLIDE_PKG_NAME);
+  const gitignorePath = path.join(project, '.gitignore');
+
+  const pkgPath = path.join(project, 'package.json');
+  if (!fs.existsSync(pkgPath)) {
+    return {
+      ok: false,
+      project,
+      dryRun,
+      nodeVersion,
+      nodeSupported,
+      stack: 'unsupported',
+      stackLabel: 'Unknown',
+      packageManager: pm.manager,
+      install: { status: 'skipped', manager: pm.manager, command: pm.displayCommand },
+      config: { status: 'skipped' },
+      gitignore: { status: 'already-ignored', file: '.gitignore' },
+      nextSteps: [],
+      error: `No package.json found in ${project}. Run this command inside your project folder.`,
+    };
+  }
+
+  let pkg: {
+    type?: unknown;
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+  };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('package.json must contain a JSON object.');
+    }
+    pkg = parsed;
+  } catch (err) {
+    return {
+      ok: false,
+      project,
+      dryRun,
+      nodeVersion,
+      nodeSupported,
+      stack: 'unsupported',
+      stackLabel: 'Unknown',
+      packageManager: pm.manager,
+      install: { status: 'skipped', manager: pm.manager, command: pm.displayCommand },
+      config: { status: 'skipped' },
+      gitignore: { status: 'already-ignored', file: '.gitignore' },
+      nextSteps: [],
+      error: `Could not read package.json: ${formatErrorMessage(err)}`,
+    };
+  }
+
+  const deps: Record<string, string> = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+  const { stack, label: stackLabel } = detectStack(deps);
+
+  if (stack === 'unsupported') {
+    return {
+      ok: false,
+      project,
+      dryRun,
+      nodeVersion,
+      nodeSupported,
+      stack,
+      stackLabel,
+      packageManager: pm.manager,
+      install: { status: 'skipped', manager: pm.manager, command: pm.displayCommand },
+      config: { status: 'skipped' },
+      gitignore: { status: 'already-ignored', file: '.gitignore' },
+      nextSteps: [],
+      error: 'Glide supports Vite (React, Vue, Svelte, plain HTML), Astro, and Next.js projects. None of those were found in package.json.',
+    };
+  }
+
+  // 1. Install @srivarsank/glide as a devDependency when Vite/Astro config will import it.
+  const alreadyInstalled = Boolean(deps[GLIDE_PKG_NAME]);
+  let install: SetupInstallStep;
+  if (alreadyInstalled) {
+    install = { status: 'already-installed', manager: pm.manager, command: pm.displayCommand };
+  } else if (stack === 'next') {
+    install = { status: 'optional-skipped', manager: pm.manager, command: pm.displayCommand };
+  } else if (options.noInstall) {
+    install = { status: 'skipped', manager: pm.manager, command: pm.displayCommand };
+  } else if (dryRun) {
+    install = { status: 'would-install', manager: pm.manager, command: pm.displayCommand };
+  } else {
+    try {
+      const runner = options.runInstall ?? defaultInstallRunner;
+      await runner(pm, project);
+      install = { status: 'installed', manager: pm.manager, command: pm.displayCommand };
+    } catch (err) {
+      return {
+        ok: false,
+        project,
+        dryRun,
+        nodeVersion,
+        nodeSupported,
+        stack,
+        stackLabel,
+        packageManager: pm.manager,
+        install: {
+          status: 'failed',
+          manager: pm.manager,
+          command: pm.displayCommand,
+          error: formatErrorMessage(err),
+        },
+        config: { status: 'skipped' },
+        gitignore: { status: 'already-ignored', file: '.gitignore' },
+        nextSteps: [`Install Glide manually with: ${pm.displayCommand}`, 'Then re-run: npx @srivarsank/glide setup'],
+        error: `Failed to install ${GLIDE_PKG_NAME} using "${pm.displayCommand}": ${formatErrorMessage(err)}`,
+      };
+    }
+  }
+
+  // 2. Patch or create Vite/Astro config (Next.js requires no config edit).
+  let configStep: SetupConfigStep;
+  if (stack === 'next') {
+    configStep = { status: 'not-needed' };
+  } else {
+    const kind: ConfigKind = stack;
+    const candidates = kind === 'astro' ? ASTRO_CONFIG_CANDIDATES : VITE_CONFIG_CANDIDATES;
+    const existingName = candidates.find(name => fs.existsSync(path.join(project, name)));
+
+    if (existingName) {
+      const fullPath = path.join(project, existingName);
+      const original = fs.readFileSync(fullPath, 'utf8');
+      const syntax = detectSyntax(existingName, original, pkg.type);
+      const patched = patchConfigSource(original, { kind, syntax });
+      if (patched.status === 'already-configured') {
+        configStep = { status: 'already-configured', file: existingName };
+      } else if (patched.status === 'patched') {
+        if (!dryRun) writeAtomic(fullPath, patched.code);
+        configStep = { status: 'patched', file: existingName };
+      } else {
+        configStep = {
+          status: 'manual-required',
+          file: existingName,
+          reason: patched.reason,
+          snippet: patched.snippet,
+        };
+      }
+    } else {
+      const useTs = Boolean(deps['typescript'] || fs.existsSync(path.join(project, 'tsconfig.json')));
+      const fileName = kind === 'astro'
+        ? 'astro.config.mjs'
+        : useTs ? 'vite.config.ts' : pkg.type === 'module' ? 'vite.config.js' : 'vite.config.mjs';
+      const content = createMinimalConfig(kind, 'esm');
+      if (!dryRun) writeAtomic(path.join(project, fileName), content);
+      configStep = { status: 'created', file: fileName };
+    }
+  }
+
+  // 3. Idempotently add glide-components.json to .gitignore.
+  const hadGitignore = fs.existsSync(gitignorePath);
+  const existingGitignore = hadGitignore ? fs.readFileSync(gitignorePath, 'utf8') : null;
+  const gitignorePatch = patchGitignoreContent(existingGitignore);
+  let gitignoreStep: SetupGitignoreStep;
+  if (gitignorePatch.status === 'already-ignored') {
+    gitignoreStep = { status: 'already-ignored', file: '.gitignore' };
+  } else if (dryRun) {
+    gitignoreStep = { status: hadGitignore ? 'would-update' : 'would-create', file: '.gitignore' };
+  } else {
+    writeAtomic(gitignorePath, gitignorePatch.content);
+    gitignoreStep = { status: hadGitignore ? 'updated' : 'created', file: '.gitignore' };
+  }
+
+  // 4. Optional AI agent skills & MCP registration.
+  let aiStep: SetupAiStep | undefined;
+  if (options.skills || options.mcp || options.withAi) {
+    let skillsResult: SetupAiStep['skills'] = { status: 'skipped', files: [] };
+    if (options.skills || options.withAi) {
+      const installed = installSkills(project, { force: true, dryRun, silent: true });
+      skillsResult = {
+        status: dryRun ? 'would-install' : 'installed',
+        files: installed.installed.map(file => path.relative(project, file).split(path.sep).join('/')),
+      };
+    }
+
+    let mcpResult: SetupAiStep['mcp'] = { status: 'skipped', agents: [] };
+    if (options.mcp || options.withAi) {
+      let agents: string[];
+      try {
+        agents = resolveMcpAgents(project, options.mcpAgent);
+      } catch (err) {
+        return {
+          ok: false,
+          project,
+          dryRun,
+          nodeVersion,
+          nodeSupported,
+          stack,
+          stackLabel,
+          packageManager: pm.manager,
+          install,
+          config: configStep,
+          gitignore: gitignoreStep,
+          ai: { skills: skillsResult, mcp: { status: 'failed', agents: [] } },
+          nextSteps: [],
+          error: formatErrorMessage(err),
+        };
+      }
+      if (dryRun) {
+        mcpResult = { status: 'would-install', agents };
+      } else {
+        const allOk = agents.map(agent => installMcpConfig(project, agent)).every(Boolean);
+        mcpResult = { status: allOk ? 'installed' : 'failed', agents };
+      }
+    }
+    aiStep = { skills: skillsResult, mcp: mcpResult };
+  }
+
+  // 5. Build clear next steps tailored to the user's stack and package manager.
+  const devCmd = devCommandFor(pm.manager);
+  const nextSteps: string[] = [];
+  if (install.status === 'skipped' || install.status === 'would-install') {
+    nextSteps.push(`Install Glide: ${pm.displayCommand}`);
+  }
+  if (configStep.status === 'manual-required') {
+    nextSteps.push(`Add glideSourceStamping() to ${configStep.file} (see snippet above)`);
+  }
+  if (stack === 'next') {
+    nextSteps.push(`Terminal 1: ${devCmd}`);
+    nextSteps.push('Terminal 2: npx @srivarsank/glide 3000');
+    nextSteps.push('Open: http://localhost:7777');
+  } else {
+    const defaultPort = stack === 'astro' ? 4321 : 5173;
+    const openHint = stack === 'astro'
+      ? `Open Glide: http://localhost:${defaultPort}/__glide/`
+      : `Open Glide: http://localhost:${defaultPort}/__glide/ (or press g + enter in Vite's terminal)`;
+    nextSteps.push(`Start your dev server: ${devCmd}`);
+    nextSteps.push(openHint);
+  }
+
+  const ok = configStep.status !== 'manual-required' && aiStep?.mcp.status !== 'failed';
+  return {
+    ok,
+    project,
+    dryRun,
+    nodeVersion,
+    nodeSupported,
+    stack,
+    stackLabel,
+    packageManager: pm.manager,
+    install,
+    config: configStep,
+    gitignore: gitignoreStep,
+    ...(aiStep ? { ai: aiStep } : {}),
+    nextSteps,
+  };
+}
+
+export function formatSetupResult(result: SetupResult, options: { color?: boolean } = {}): string {
+  const lines: string[] = [
+    formatCliHeader(packageInfo.version, result.dryRun ? 'Setup preview (dry run)' : 'Project setup', options),
+  ];
+
+  if (result.error) {
+    lines.push(formatCliStatus('error', result.error, options));
+    for (const step of result.nextSteps) {
+      lines.push(formatCliStatus('info', step, options));
+    }
+    return lines.join('\n');
+  }
+
+  if (!result.nodeSupported) {
+    lines.push(formatCliStatus('warn', `Node.js ${result.nodeVersion} detected. Glide requires Node.js 22.22 or later.`, options));
+  }
+
+  lines.push(formatCliStatus('info', `Detected ${result.stackLabel} (${result.packageManager})`, options));
+
+  if (result.install.status === 'already-installed') {
+    lines.push(formatCliStatus('ok', `${GLIDE_PKG_NAME} is already installed.`, options));
+  } else if (result.install.status === 'installed') {
+    lines.push(formatCliStatus('ok', `Installed ${GLIDE_PKG_NAME} (${result.install.command}).`, options));
+  } else if (result.install.status === 'would-install') {
+    lines.push(formatCliStatus('info', `Would install ${GLIDE_PKG_NAME} via "${result.install.command}".`, options));
+  } else if (result.install.status === 'optional-skipped') {
+    lines.push(formatCliStatus('info', 'Next.js runs with npx directly; no devDependency install required.', options));
+  } else if (result.install.status === 'skipped') {
+    lines.push(formatCliStatus('warn', `Skipped installing ${GLIDE_PKG_NAME} (--no-install). Run "${result.install.command}" before starting dev.`, options));
+  }
+
+  if (result.config.status === 'patched') {
+    lines.push(formatCliStatus('ok', `${result.dryRun ? 'Would update' : 'Updated'} ${sanitizeTerminalText(result.config.file ?? '')} with glideSourceStamping().`, options));
+  } else if (result.config.status === 'created') {
+    lines.push(formatCliStatus('ok', `${result.dryRun ? 'Would create' : 'Created'} ${sanitizeTerminalText(result.config.file ?? '')} with glideSourceStamping().`, options));
+  } else if (result.config.status === 'already-configured') {
+    lines.push(formatCliStatus('ok', `${sanitizeTerminalText(result.config.file ?? '')} already registers glideSourceStamping().`, options));
+  } else if (result.config.status === 'not-needed') {
+    lines.push(formatCliStatus('ok', 'No Next.js config edit needed.', options));
+  } else if (result.config.status === 'manual-required') {
+    lines.push(formatCliStatus('warn', `Left ${sanitizeTerminalText(result.config.file ?? 'config')} unchanged: ${result.config.reason ?? 'dynamic config.'}`, options));
+    if (result.config.snippet) {
+      lines.push('');
+      lines.push('  Add these lines manually:');
+      for (const line of result.config.snippet.split('\n')) {
+        lines.push(`    ${line}`);
+      }
+      lines.push('');
+    }
+  }
+
+  if (result.gitignore.status === 'already-ignored') {
+    lines.push(formatCliStatus('ok', 'glide-components.json is already ignored in .gitignore.', options));
+  } else if (result.gitignore.status === 'updated' || result.gitignore.status === 'created') {
+    lines.push(formatCliStatus('ok', `Added glide-components.json to ${result.gitignore.file}.`, options));
+  } else {
+    lines.push(formatCliStatus('info', `Would add glide-components.json to ${result.gitignore.file}.`, options));
+  }
+
+  if (result.ai) {
+    if (result.ai.skills.status === 'installed') {
+      lines.push(formatCliStatus('ok', 'Installed AI agent skills.', options));
+    } else if (result.ai.skills.status === 'would-install') {
+      lines.push(formatCliStatus('info', `Would install AI agent skills (${result.ai.skills.files.length} files).`, options));
+    }
+    if (result.ai.mcp.status === 'installed') {
+      lines.push(formatCliStatus('ok', `Configured Glide MCP server for: ${result.ai.mcp.agents.join(', ')}.`, options));
+    } else if (result.ai.mcp.status === 'would-install') {
+      lines.push(formatCliStatus('info', `Would configure Glide MCP server for: ${result.ai.mcp.agents.join(', ')}.`, options));
+    }
+  }
+
+  if (result.nextSteps.length > 0) {
+    lines.push('');
+    lines.push(result.dryRun ? '  Next steps (after running without --dry-run):' : '  Next steps:');
+    result.nextSteps.forEach((step, idx) => {
+      lines.push(`    ${idx + 1}. ${step}`);
+    });
+  }
+
+  if (!result.ai) {
+    lines.push('');
+    lines.push(formatCliStatus('info', 'Optional: run "npx @srivarsank/glide setup --with-ai" to also wire AI skills and MCP.', options));
+  }
+
+  return lines.join('\n');
+}
+
+const SETUP_HELP = `${formatCliHeader(packageInfo.version, 'Automatic project setup')}
+
+Usage: npx @srivarsank/glide setup [options]
+
+Detects your framework (Vite React/Vue/Svelte/HTML, Astro, or Next.js), installs
+@srivarsank/glide if needed, adds glideSourceStamping() to your Vite/Astro config
+without reformatting it, and ignores glide-components.json in .gitignore.
+
+Options:
+  --dry-run            Preview every change without installing or writing files
+  --no-install         Skip installing @srivarsank/glide if it is missing
+  --with-ai            Also install AI agent skills and register Glide's MCP server
+  --skills             Also install AI agent skills
+  --mcp [agent]        Also register MCP config (claude, cursor, vscode, or all)
+  --project <dir>      Target project folder (alias: --cwd <dir>)
+  --json               Print one JSON result object
+  -h, --help           Show this help and exit`;
+
+export async function runSetupCli(
+  args: string[] = process.argv.slice(2),
+  cwd = process.cwd(),
+): Promise<void> {
+  const parsed = parseSetupArgs(args, cwd);
+  if (parsed.help) {
+    console.log(SETUP_HELP);
+    return;
+  }
+  if (parsed.error) {
+    console.error(formatCliStatus('error', parsed.error));
+    process.exit(1);
+    return;
+  }
+  const result = await setupProject({
+    project: parsed.project,
+    dryRun: parsed.dryRun,
+    noInstall: parsed.noInstall,
+    withAi: parsed.withAi,
+    skills: parsed.skills,
+    mcp: parsed.mcp,
+    mcpAgent: parsed.mcpAgent,
+  });
+  if (parsed.json) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    console.log(formatSetupResult(result));
+  }
+  if (!result.ok) {
+    process.exit(1);
+  }
+}

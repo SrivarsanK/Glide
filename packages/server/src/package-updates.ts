@@ -299,7 +299,7 @@ function findLockfileUpward(startDir: string): DetectedPackageManager | null {
 }
 
 /** Detect the consumer package manager and whether @srivarsank/glide is dev vs prod dependency. */
-export function detectPackageManager(projectRoot: string): PackageManagerCommand {
+export function detectPackageManager(projectRoot: string, targetPkg = `${GLIDE_PKG_NAME}@latest`): PackageManagerCommand {
   let devFlag = true;
   let packageManagerField: unknown = null;
   try {
@@ -319,7 +319,6 @@ export function detectPackageManager(projectRoot: string): PackageManagerCommand
     devFlag = true;
   }
 
-  const targetPkg = `${GLIDE_PKG_NAME}@latest`;
   const localManager = lockfileManagerIn(projectRoot);
   if (localManager) {
     return commandFor(localManager, devFlag, targetPkg);

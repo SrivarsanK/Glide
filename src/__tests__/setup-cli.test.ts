@@ -1,0 +1,404 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import {
+  createMinimalConfig,
+  isGlideRegistryIgnored,
+  patchConfigSource,
+  patchGitignoreContent,
+} from '../../packages/cli/src/config-patcher.js';
+import { runCli } from '../../packages/cli/src/index.js';
+import {
+  formatSetupResult,
+  isSupportedNodeVersion,
+  parseSetupArgs,
+  setupProject,
+} from '../../packages/cli/src/setup.js';
+
+const tempDirs: string[] = [];
+
+function makeTempProject(prefix = 'glide-setup-test-'): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('patchConfigSource (Vite & Astro AST patcher)', () => {
+  test('patches single-line Vite defineConfig and is idempotent on re-run', () => {
+    const input = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+});
+`;
+    const first = patchConfigSource(input, { kind: 'vite', syntax: 'esm' });
+    expect(first.status).toBe('patched');
+    if (first.status !== 'patched') return;
+    expect(first.action).toBe('added-to-plugins');
+    expect(first.code).toContain("import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';");
+    expect(first.code).toContain('plugins: [react(), glideSourceStamping()],');
+
+    const second = patchConfigSource(first.code, { kind: 'vite', syntax: 'esm' });
+    expect(second).toEqual({ status: 'already-configured' });
+  });
+
+  test('preserves multi-line plugins formatting, comments, double quotes, and no-semicolon style', () => {
+    const input = `import { defineConfig } from "vite"
+import react from "@vitejs/plugin-react"
+import tailwindcss from "@tailwindcss/vite"
+
+export default defineConfig({
+  plugins: [
+    react(), // keep this comment
+    tailwindcss(),
+  ],
+})
+`;
+    const res = patchConfigSource(input, { kind: 'vite', syntax: 'esm' });
+    expect(res.status).toBe('patched');
+    if (res.status !== 'patched') return;
+    expect(res.code).toContain('import { glideSourceStamping } from "@srivarsank/glide/vite-plugin"\n');
+    expect(res.code).toContain('react(), // keep this comment');
+    expect(res.code).toContain('    tailwindcss(),\n    glideSourceStamping(),');
+    expect(patchConfigSource(res.code, { kind: 'vite', syntax: 'esm' })).toEqual({ status: 'already-configured' });
+  });
+
+  test('adds plugins array when Vite defineConfig has none and handles empty plugins []', () => {
+    const noPlugins = `import { defineConfig } from 'vite';
+
+export default defineConfig({
+  server: { port: 3000 },
+});
+`;
+    const res1 = patchConfigSource(noPlugins, { kind: 'vite', syntax: 'esm' });
+    expect(res1.status).toBe('patched');
+    if (res1.status === 'patched') {
+      expect(res1.action).toBe('created-plugins');
+      expect(res1.code).toContain('  server: { port: 3000 },\n  plugins: [glideSourceStamping()],');
+      expect(patchConfigSource(res1.code, { kind: 'vite', syntax: 'esm' })).toEqual({ status: 'already-configured' });
+    }
+
+    const emptyPlugins = `import { defineConfig } from 'vite';
+export default defineConfig({ plugins: [] });
+`;
+    const res2 = patchConfigSource(emptyPlugins, { kind: 'vite', syntax: 'esm' });
+    expect(res2.status).toBe('patched');
+    if (res2.status === 'patched') {
+      expect(res2.code).toContain('plugins: [glideSourceStamping()]');
+    }
+  });
+
+  test('patches function-callback Vite configs, plain exports, identifier exports, and CJS configs', () => {
+    const arrowCfg = `import { defineConfig } from 'vite';
+import vue from '@vitejs/plugin-vue';
+
+export default defineConfig(({ mode }) => ({
+  plugins: [vue()],
+}));
+`;
+    const arrowRes = patchConfigSource(arrowCfg, { kind: 'vite', syntax: 'esm' });
+    expect(arrowRes.status).toBe('patched');
+    if (arrowRes.status === 'patched') expect(arrowRes.code).toContain('plugins: [vue(), glideSourceStamping()]');
+
+    const blockCfg = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig(({ mode }) => {
+  const base = mode === 'production' ? '/app/' : '/';
+  return {
+    base,
+    plugins: [react()],
+  };
+});
+`;
+    const blockRes = patchConfigSource(blockCfg, { kind: 'vite', syntax: 'esm' });
+    expect(blockRes.status).toBe('patched');
+    if (blockRes.status === 'patched') expect(blockRes.code).toContain('plugins: [react(), glideSourceStamping()]');
+
+    const cjsCfg = `const { defineConfig } = require('vite');
+const react = require('@vitejs/plugin-react');
+
+module.exports = defineConfig({
+  plugins: [react()],
+});
+`;
+    const cjsRes = patchConfigSource(cjsCfg, { kind: 'vite', syntax: 'cjs' });
+    expect(cjsRes.status).toBe('patched');
+    if (cjsRes.status === 'patched') {
+      expect(cjsRes.code).toContain("const { glideSourceStamping } = require('@srivarsank/glide/vite-plugin');");
+      expect(cjsRes.code).toContain('plugins: [react(), glideSourceStamping()],');
+      expect(patchConfigSource(cjsRes.code, { kind: 'vite', syntax: 'cjs' })).toEqual({ status: 'already-configured' });
+    }
+  });
+
+  test('patches Astro configs with import attributes, existing vite block, or existing vite.plugins', () => {
+    const astroNoVite = `import { defineConfig } from 'astro/config';
+import sitemap from '@astrojs/sitemap';
+import meta from './src/data/meta.json' with { type: 'json' };
+
+export default defineConfig({
+  site: 'https://example.org',
+  integrations: [sitemap()],
+});
+`;
+    const r1 = patchConfigSource(astroNoVite, { kind: 'astro', syntax: 'esm' });
+    expect(r1.status).toBe('patched');
+    if (r1.status === 'patched') {
+      expect(r1.action).toBe('created-vite-block');
+      expect(r1.code).toContain("import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';");
+      expect(r1.code).toContain('vite: { plugins: [glideSourceStamping()] },');
+      expect(patchConfigSource(r1.code, { kind: 'astro', syntax: 'esm' })).toEqual({ status: 'already-configured' });
+    }
+
+    const astroWithVitePlugins = `import { defineConfig } from 'astro/config';
+import tailwindcss from '@tailwindcss/vite';
+
+export default defineConfig({
+  vite: {
+    plugins: [tailwindcss()],
+  },
+});
+`;
+    const r2 = patchConfigSource(astroWithVitePlugins, { kind: 'astro', syntax: 'esm' });
+    expect(r2.status).toBe('patched');
+    if (r2.status === 'patched') {
+      expect(r2.action).toBe('added-to-plugins');
+      expect(r2.code).toContain('plugins: [tailwindcss(), glideSourceStamping()],');
+      expect(patchConfigSource(r2.code, { kind: 'astro', syntax: 'esm' })).toEqual({ status: 'already-configured' });
+    }
+
+    const astroWithViteOnly = `import { defineConfig } from 'astro/config';
+
+export default defineConfig({
+  vite: {
+    ssr: { noExternal: ['foo'] },
+  },
+});
+`;
+    const r3 = patchConfigSource(astroWithViteOnly, { kind: 'astro', syntax: 'esm' });
+    expect(r3.status).toBe('patched');
+    if (r3.status === 'patched') {
+      expect(r3.action).toBe('created-plugins');
+      expect(r3.code).toContain('plugins: [glideSourceStamping()],');
+    }
+  });
+
+  test('reuses an existing import alias without duplicating imports and detects aliased calls', () => {
+    const partial = `import { defineConfig } from 'vite';
+import { glideSourceStamping as glide } from '@srivarsank/glide/vite-plugin';
+
+export default defineConfig({
+  plugins: [],
+});
+`;
+    const res = patchConfigSource(partial, { kind: 'vite', syntax: 'esm' });
+    expect(res.status).toBe('patched');
+    if (res.status !== 'patched') return;
+    expect(res.code.match(/@srivarsank\/glide\/vite-plugin/g)).toHaveLength(1);
+    expect(res.code).toContain('plugins: [glide()]');
+    expect(patchConfigSource(res.code, { kind: 'vite', syntax: 'esm' })).toEqual({ status: 'already-configured' });
+  });
+
+  test('returns manual-required without mangling dynamic configs', () => {
+    const dynamic = `import { defineConfig } from 'vite';
+import { buildPlugins } from './scripts/plugins';
+
+export default defineConfig({
+  plugins: buildPlugins(),
+});
+`;
+    const res = patchConfigSource(dynamic, { kind: 'vite', syntax: 'esm' });
+    expect(res.status).toBe('manual-required');
+    if (res.status === 'manual-required') {
+      expect(res.snippet).toContain('glideSourceStamping');
+    }
+  });
+
+  test('creates valid minimal configs for Vite and Astro', () => {
+    for (const kind of ['vite', 'astro'] as const) {
+      for (const syntax of ['esm', 'cjs'] as const) {
+        const code = createMinimalConfig(kind, syntax);
+        expect(patchConfigSource(code, { kind, syntax })).toEqual({ status: 'already-configured' });
+      }
+    }
+  });
+});
+
+describe('patchGitignoreContent & isGlideRegistryIgnored', () => {
+  test('appends glide-components.json idempotently and respects negations and CRLF', () => {
+    expect(isGlideRegistryIgnored('node_modules\nglide-components.json\n')).toBe(true);
+    expect(isGlideRegistryIgnored('/glide-components.json\n')).toBe(true);
+    expect(isGlideRegistryIgnored('*.json\n!glide-components.json\n')).toBe(false);
+
+    const created = patchGitignoreContent(null);
+    expect(created).toEqual({ status: 'updated', content: 'glide-components.json\n' });
+
+    const appendedCrlf = patchGitignoreContent('dist\r\nnode_modules');
+    expect(appendedCrlf).toEqual({ status: 'updated', content: 'dist\r\nnode_modules\r\nglide-components.json\r\n' });
+
+    expect(patchGitignoreContent('dist\nglide-components.json\n')).toEqual({ status: 'already-ignored' });
+  });
+});
+
+describe('setupProject & CLI integration', () => {
+  test('wires React + Vite project, updates .gitignore, respects --dry-run, and is idempotent', async () => {
+    const dir = makeTempProject('glide-setup-react-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      name: 'demo-react',
+      type: 'module',
+      dependencies: { react: '^19.0.0' },
+      devDependencies: { vite: '^7.0.0', '@vitejs/plugin-react': '^5.0.0', '@srivarsank/glide': '^3.2.1' },
+    }, null, 2));
+    const viteBefore = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+});
+`;
+    fs.writeFileSync(path.join(dir, 'vite.config.ts'), viteBefore);
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules\ndist\n');
+
+    const preview = await setupProject({ project: dir, dryRun: true, nodeVersion: '22.22.0' });
+    expect(preview.ok).toBe(true);
+    expect(preview.stack).toBe('vite');
+    expect(preview.stackLabel).toBe('React (Vite)');
+    expect(preview.config).toEqual({ status: 'patched', file: 'vite.config.ts' });
+    expect(preview.gitignore).toEqual({ status: 'would-update', file: '.gitignore' });
+    expect(fs.readFileSync(path.join(dir, 'vite.config.ts'), 'utf8')).toBe(viteBefore);
+    expect(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8')).toBe('node_modules\ndist\n');
+
+    const applied = await setupProject({ project: dir, nodeVersion: '22.22.0' });
+    expect(applied.ok).toBe(true);
+    expect(applied.config).toEqual({ status: 'patched', file: 'vite.config.ts' });
+    expect(applied.gitignore).toEqual({ status: 'updated', file: '.gitignore' });
+    expect(fs.readFileSync(path.join(dir, 'vite.config.ts'), 'utf8')).toContain('glideSourceStamping()');
+    expect(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8')).toContain('glide-components.json');
+
+    const second = await setupProject({ project: dir, nodeVersion: '22.22.0' });
+    expect(second.ok).toBe(true);
+    expect(second.config).toEqual({ status: 'already-configured', file: 'vite.config.ts' });
+    expect(second.gitignore).toEqual({ status: 'already-ignored', file: '.gitignore' });
+  });
+
+  test('installs @srivarsank/glide before patching Astro config and aborts cleanly if install fails', async () => {
+    const dir = makeTempProject('glide-setup-astro-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      name: 'demo-astro',
+      type: 'module',
+      dependencies: { astro: '^6.0.0' },
+    }, null, 2));
+    const astroBefore = `import { defineConfig } from 'astro/config';
+export default defineConfig({ site: 'https://example.com' });
+`;
+    fs.writeFileSync(path.join(dir, 'astro.config.mjs'), astroBefore);
+
+    const failed = await setupProject({
+      project: dir,
+      runInstall: async () => { throw new Error('network offline'); },
+    });
+    expect(failed.ok).toBe(false);
+    expect(failed.install.status).toBe('failed');
+    expect(fs.readFileSync(path.join(dir, 'astro.config.mjs'), 'utf8')).toBe(astroBefore);
+
+    const ranInstall = vi.fn(async () => {});
+    const ok = await setupProject({ project: dir, runInstall: ranInstall });
+    expect(ok.ok).toBe(true);
+    expect(ranInstall).toHaveBeenCalledTimes(1);
+    expect(ok.install.status).toBe('installed');
+    expect(ok.config).toEqual({ status: 'patched', file: 'astro.config.mjs' });
+    expect(fs.readFileSync(path.join(dir, 'astro.config.mjs'), 'utf8')).toContain('vite: { plugins: [glideSourceStamping()] }');
+    expect(ok.nextSteps.join('\n')).toContain('4321/__glide/');
+  });
+
+  test('creates a minimal vite.config.ts for plain HTML Vite projects without one', async () => {
+    const dir = makeTempProject('glide-setup-html-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      name: 'demo-html',
+      type: 'module',
+      devDependencies: { vite: '^8.0.0', typescript: '^5.9.0', '@srivarsank/glide': '^3.2.1' },
+    }, null, 2));
+
+    const res = await setupProject({ project: dir });
+    expect(res.ok).toBe(true);
+    expect(res.config).toEqual({ status: 'created', file: 'vite.config.ts' });
+    expect(fs.existsSync(path.join(dir, 'vite.config.ts'))).toBe(true);
+  });
+
+  test('handles Next.js projects without touching next.config and skips mandatory install', async () => {
+    const dir = makeTempProject('glide-setup-next-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      name: 'demo-next',
+      dependencies: { next: '^16.0.0', react: '^19.0.0' },
+    }, null, 2));
+
+    const res = await setupProject({ project: dir });
+    expect(res.ok).toBe(true);
+    expect(res.stack).toBe('next');
+    expect(res.install.status).toBe('optional-skipped');
+    expect(res.config).toEqual({ status: 'not-needed' });
+    expect(res.gitignore).toEqual({ status: 'created', file: '.gitignore' });
+    expect(res.nextSteps.join('\n')).toContain('npx @srivarsank/glide 3000');
+  });
+
+  test('wires AI skills and MCP configs when --with-ai is passed', async () => {
+    const dir = makeTempProject('glide-setup-ai-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      name: 'demo-ai',
+      dependencies: { next: '^16.0.0', react: '^19.0.0' },
+    }, null, 2));
+    fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '# Claude\n');
+
+    const dry = await setupProject({ project: dir, dryRun: true, withAi: true });
+    expect(dry.ai?.skills.status).toBe('would-install');
+    expect(dry.ai?.mcp).toEqual({ status: 'would-install', agents: ['claude'] });
+    expect(fs.existsSync(path.join(dir, '.mcp.json'))).toBe(false);
+
+    const real = await setupProject({ project: dir, withAi: true });
+    expect(real.ok).toBe(true);
+    expect(real.ai?.skills.status).toBe('installed');
+    expect(real.ai?.mcp).toEqual({ status: 'installed', agents: ['claude'] });
+    expect(fs.existsSync(path.join(dir, '.mcp.json'))).toBe(true);
+    expect(fs.existsSync(path.join(dir, '.claude', 'skills', 'glide', 'SKILL.md'))).toBe(true);
+  });
+
+  test('parses flags, validates Node versions, reports unsupported projects, and prints setup help', async () => {
+    expect(isSupportedNodeVersion('22.22.0')).toBe(true);
+    expect(isSupportedNodeVersion('v26.12.1')).toBe(true);
+    expect(isSupportedNodeVersion('20.19.0')).toBe(false);
+
+    const parsed = parseSetupArgs(['setup', '--dry-run', '--json', '--no-install', '--with-ai', '--project', './app'], '/tmp');
+    expect(parsed.dryRun).toBe(true);
+    expect(parsed.json).toBe(true);
+    expect(parsed.noInstall).toBe(true);
+    expect(parsed.withAi).toBe(true);
+    expect(parsed.project).toBe(path.resolve('/tmp', './app'));
+
+    const unsupportedDir = makeTempProject('glide-setup-unsupported-');
+    fs.writeFileSync(path.join(unsupportedDir, 'package.json'), JSON.stringify({ name: 'plain-node' }));
+    const unsupported = await setupProject({ project: unsupportedDir, nodeVersion: '20.10.0' });
+    expect(unsupported.ok).toBe(false);
+    expect(unsupported.nodeSupported).toBe(false);
+    expect(unsupported.stack).toBe('unsupported');
+    expect(formatSetupResult(unsupported, { color: false })).toContain('Vite');
+
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await runCli(['setup', '--help']);
+      expect(log.mock.calls.flat().join('\n')).toContain('Usage: npx @srivarsank/glide setup');
+      log.mockClear();
+      await runCli(['--help']);
+      expect(log.mock.calls.flat().join('\n')).toContain('glide setup [options]');
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
