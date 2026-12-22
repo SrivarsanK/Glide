@@ -19,12 +19,12 @@ npx @srivarsank/glide setup --with-ai
 Then start Glide and reload your AI agent window:
 
 - **Vite and Astro:** run `npm run dev` and open the printed `Glide:` URL (for example `http://localhost:5173/__glide/` or `http://localhost:4321/__glide/`).
-- **Next.js:** run `npm run dev` in Terminal 1, run `npx @srivarsank/glide 3000` in Terminal 2 (inside the same project folder), and open `http://localhost:7777`.
+- **Next.js:** run `npm run dev` in Terminal 1, run `npx @srivarsank/glide 3000` in Terminal 2 inside the same project folder (replace `3000` with the actual port Next.js prints if `3000` is busy), and open `http://localhost:7777`.
 
 ### Or connect one client manually
 
 1. Follow the [installation guide](../INSTALL.md) for your framework. Start the development server with Glide enabled and keep the printed editor URL open.
-2. Run the setup command for **one** client below from the application root. Check the resulting entry if you already have a server named `glide`. The installer replaces that entry.
+2. Run the setup command for **one** client below from the application root. Check the resulting entry if you already have a server named `glide`. The installer replaces that entry in strict JSON files (for commented JSONC `.vscode/mcp.json` files, edit an existing `glide` entry manually so comments stay intact).
 3. Reopen the project in the agent and review the configuration when prompted. Ask it to call `get_project_info` and report the framework and entry file **without editing anything**. Confirm that the result belongs to your app. A list of 18 tools can appear even when Glide is stopped.
 
 To check the setup without changing anything, run `npx @srivarsank/glide mcp status` (add `--json` for machine-readable output, `--project <dir>` for another app root). It reports which agent configs (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`) contain a `glide` entry and whether a running Glide server answers, distinguishing `running`, `stale` (a leftover run file whose server does not respond) and `stopped`.
@@ -50,10 +50,10 @@ Open the folder that contains `.cursor/mcp.json`. Look for `glide` in the editor
 ### VS Code
 
 ```sh
-npx @srivarsank/glide setup --mcp vscode
+npx @srivarsank/glide mcp install --agent vscode
 ```
 
-Glide inserts `servers.glide` into `.vscode/mcp.json` (VS Code uses `servers` rather than `mcpServers`) and supports JSONC files with comments or trailing commas while preserving existing entries. If you want to overwrite an existing strict-JSON `glide` entry, use `npx @srivarsank/glide mcp install --agent vscode`. Reload the project in VS Code, confirm `glide` appears in the MCP server list, and call `get_project_info`.
+Glide inserts `servers.glide` into `.vscode/mcp.json` (VS Code uses `servers` rather than `mcpServers`) and supports JSONC files with comments or trailing commas when adding a missing `glide` entry. If `.vscode/mcp.json` uses JSONC comments and already contains a `glide` entry, edit that entry manually so your comments stay intact. Reload the project in VS Code, confirm `glide` appears in the MCP server list, and call `get_project_info`.
 
 ### Codex CLI
 
