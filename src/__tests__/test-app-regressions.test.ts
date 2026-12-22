@@ -240,7 +240,7 @@ describe('editor', () => {
 
   test('an open note survives a save, and the posted request uses the element where it landed', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'activeCommentId',
-      'draftAnchor', 'saveComments', 'renderComments', 'openNewCommentComposer', 'escapeHtml', ...saved]);
+      'draftAnchor', 'loadComments', 'saveComments', 'renderComments', 'openNewCommentComposer', 'escapeHtml', ...saved]);
     vm.runInContext(`
       var nodes = [], focused = null;
       var writing = { selectionStart: 4, selectionEnd: 4, focus() { focused = this; }, setSelectionRange(start, end) { this.range = [start, end]; } };
@@ -290,9 +290,14 @@ describe('editor', () => {
     `, context);
     expect(vm.runInContext(`nodes.filter(item => item.id === 'temp-comment-pin' && !item.removed).pop().note`, context)).toBe('still typing');
     expect(vm.runInContext('draftAnchor.source', context)).toBe('src/App.tsx:3:12:aaaaaaaa');
+    // Another tab saved a note while this one was being written.
+    let stored = JSON.stringify([{ id: 'c_1', x: 1, y: 2, author: 'Ana', text: 'Hi', timestamp: 1 }, { id: 'c_2', x: 3, y: 4, author: 'Bo', text: 'Elsewhere', timestamp: 2 }]);
+    context.localStorage = { getItem: () => stored, setItem: (key: string, value: string) => { if (key === 'glide_canvas_comments') stored = value; } };
     vm.runInContext(`nodes.filter(item => item.handlers['#comment-post-btn']).pop().handlers['#comment-post-btn']({ stopPropagation() {} })`, context);
     expect(vm.runInContext('canvasComments[canvasComments.length - 1]', context)).toMatchObject({
       text: 'Make it blue', source: 'src/App.tsx:3:12:aaaaaaaa', tag: 'button', kind: 'request' });
+    expect(JSON.parse(stored).map((item: { text: string }) => item.text)).toEqual(['Hi', 'Elsewhere', 'Make it blue']);
+    delete context.localStorage;
 
     vm.runInContext(`
       openNewCommentComposer(4, 5, { source: 'src/App.tsx:3:40', tag: 'div' });
@@ -441,6 +446,61 @@ describe('editor', () => {
     expect(anchor().draft.gone).toBeUndefined();
   });
 
+  test('two open tabs follow the same agent edits once, and keep what the other one saved', () => {
+    const note = (id: string, line: number) => ({ id, x: 0, y: 0, author: 'Ana', text: id, timestamp: 1, source: `src/App.tsx:${line}:3`, tag: 'p', kind: 'request' });
+    const done = { note: 'Did it', at: 2 };
+    const loaded = [note('first', 4), note('second', 5), note('resolved', 6), note('removed', 7)];
+    // Since the older tab loaded those, the newer one resolved a request, removed one and added one.
+    const current = JSON.stringify([loaded[0], loaded[1], { ...loaded[2], done }, note('added', 8)]);
+    // Twice the agent deletes the element on line 4, and the ones below move up into its place.
+    const steps = ['one', 'two'].flatMap((id, i) => [
+      `applyTransactionMappings(${JSON.stringify({ success: true, transactionId: id, changedFiles: [{ path: 'src/App.tsx', oldDigest: `v${i}`, newDigest: `v${i + 1}` }],
+        deletedSourceIds: ['src/App.tsx:4:3'],
+        selectionRemaps: [5, 6, 7, 8].map(line => ({ oldSourceId: `src/App.tsx:${line}:3`, oldHash: 'aaaaaaaa', newHash: 'aaaaaaaa', newCoordinates: { line: line - 1, column: 3 } })) })})`,
+      `updateHistoryUI(${JSON.stringify([{ id: 'base' }, { id: 'one' }, { id: 'two' }].slice(0, i + 2))}, ${i + 1})`,
+    ]);
+    const follows = ['one', 'two'];
+    const expected = [
+      { ...loaded[0], gone: true, goneEntry: 'one', goneDigest: 'v1', reviveDigest: 'v0', follows },
+      { ...loaded[1], source: 'src/App.tsx:4:3:aaaaaaaa', gone: true, goneEntry: 'two', goneDigest: 'v2', reviveDigest: 'v1', follows },
+      { ...loaded[2], done, source: 'src/App.tsx:4:3:aaaaaaaa', follows },
+      { ...note('added', 8), source: 'src/App.tsx:6:3:aaaaaaaa', follows },
+    ];
+
+    // Tabs are separate processes: a lagging one still reads what was saved before the other one's last write.
+    for (const lagging of ['', 'older', 'newer']) for (const order of ['older older older older newer newer newer newer',
+      'newer newer newer newer older older older older', 'older newer older newer older newer older newer', 'newer older newer older newer older newer older']) {
+      if (lagging && order.startsWith(`${lagging} ${lagging}`)) continue;
+      let stored = current;
+      const tab = (name: string, notes: string) => {
+        const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor', 'loadComments', 'saveComments',
+          'historyStack', 'historyCurrentIndex', 'updateHistoryUI', ...saved]);
+        let seen = current;
+        context.localStorage = { getItem: () => (lagging === name ? seen : stored), setItem: (_key: string, value: string) => { seen = stored = value; } };
+        context.renderComments = () => {};
+        vm.runInContext(`canvasComments = ${notes}`, context);
+        const queue = [...steps];
+        return () => vm.runInContext(queue.shift()!, context);
+      };
+      const tabs: Record<string, () => void> = { older: tab('older', JSON.stringify(loaded)), newer: tab('newer', current) };
+      order.split(' ').forEach(name => tabs[name]());
+      expect(JSON.parse(stored), `${order}, lagging: ${lagging || 'none'}`).toEqual(expected);
+    }
+  });
+
+  test('resolving a note keeps the ones another tab saved since this one loaded', async () => {
+    const note = (id: string) => ({ id, x: 0, y: 0, author: 'Ana', text: id, timestamp: 1, kind: 'request' });
+    const steps = { user: `resolveComment('old')`, agent: `answerAgent({ id: 1, query: 'resolve-request', payload: { id: 'old', note: 'Done' } })` };
+    for (const [who, step] of Object.entries(steps)) {
+      const context = editor(['commentStore', 'canvasComments', 'activeCommentId', 'loadComments', 'saveComments', 'resolveComment', 'agentWaits', 'renderSettled', 'pendingStampRemaps', 'answerAgent', 'replyAgent']);
+      let stored = JSON.stringify([note('old'), note('new')]);
+      context.localStorage = { getItem: () => stored, setItem: (_key: string, value: string) => { stored = value; } };
+      context.renderComments = () => {};
+      await vm.runInContext(`canvasComments = [${JSON.stringify(note('old'))}]; ${step}`, context);
+      expect(JSON.parse(stored).map((item: { id: string; done?: object }) => item.id + (item.done ? ' done' : '')), who).toEqual(who === 'user' ? ['new'] : ['old done', 'new']);
+    }
+  });
+
   test('undo of a delete keeps a revived comment at its restored coordinate instead of remapping it with a shifted sibling', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor',
       'historyStack', 'historyCurrentIndex', 'updateHistoryUI', ...saved]);
@@ -484,7 +544,7 @@ describe('editor', () => {
 
   test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
-      'saveComments', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+      'loadComments', 'saveComments', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`
       var lookups = [], asked = [];
       document.getElementById = id => { lookups.push(id); return null; };

@@ -90,7 +90,7 @@ ${getEditorBodyMarkup(config)}
               return true;
             },
             // A file moves to a new version with its tree, which also settles what still holds the old lines. A .ts file has none.
-            setDigest: (file, digest) => { if (/\\.[cm]?ts$/i.test(file) || !getFileDigest(file)) setFileDigest(file, digest); },
+            setDigest: (file, digest) => { if (/\\.[cm]?ts$/i.test(file) || !getFileDigest(file)) setTreelessDigest(file, digest); },
             registerAlias: (canonical, alias) => registerSourceAlias(canonical, alias),
             captureStyleFormat: () => mutationScope.capture({ type: 'style' }).authoringRepresentation,
             showToast: (kind, message) => showToast(kind, message),
@@ -1001,6 +1001,7 @@ ${getEditorBodyMarkup(config)}
                   return;
                 }
                 if (message.type === 'file-digest') {
+                  setTreelessDigest(message.file, message.digest);
                   syncFileMetadata(message);
                   return;
                 }
@@ -1089,8 +1090,8 @@ ${getEditorBodyMarkup(config)}
                 } else if (message.type === 'status') {
                   sourceTransport.accept(message);
                   if (sourceTransport.pending() === 0) clearOptimisticInIframe(message.success);
-                  // Ignore replayed confirmations for transactions already applied (e.g. from a double-clicked Apply retry)
-                  // so applyTransactionMappings does not clone and orphan in-flight staged items.
+                  // Ignore replayed confirmations for transactions already applied (e.g. from a double-clicked Apply retry):
+                  // their moves must not be followed twice.
                   if (message.success && message.transactionId) {
                     if (appliedTransactions.has(message.transactionId)) {
                       releasePageMessages();
@@ -1685,6 +1686,13 @@ ${getEditorBodyMarkup(config)}
             if (_editTimer) { clearTimeout(_editTimer); flushPendingEdits(); }
           }
 
+          /** A version that comes without a tree. The edits still waiting were aimed at the one before. */
+          function setTreelessDigest(file, digest) {
+            const known = getFileDigest(file);
+            if (known && known !== digest) flushLiveEdits();
+            setFileDigest(file, digest);
+          }
+
           // ═══════════════════════════════════════════════════════════════
           // SOURCE HELPERS
           // ═══════════════════════════════════════════════════════════════
@@ -1913,7 +1921,7 @@ ${getEditorBodyMarkup(config)}
             const priorDigests = changedFiles.map(file => ({
               path: file.path,
               prior: (typeof getFileDigest === 'function' ? getFileDigest(file.path) : undefined)
-                || (typeof fileDigests !== 'undefined' ? fileDigests.get(normalizePathSlash(file.path)) : undefined),
+                || (typeof fileDigests !== 'undefined' ? fileDigests.get(normalizePathSlash(file.path)) : undefined) || file.oldDigest,
               next: file.newDigest
             }));
             changedFiles.forEach(file => {
@@ -1989,12 +1997,12 @@ ${getEditorBodyMarkup(config)}
                     nextSideEffectDigests = updatedDigests;
                   }
                   const nextPreview = item.previewTarget ? remap(item.previewTarget) : nextKey;
-                  stage(nextKey, propKey, {
-                    ...item,
+                  // The same object: a batch on its way finds the items it applied by identity.
+                  stage(nextKey, propKey, Object.assign(item, {
                     parsed: baseParsed,
                     ...(nextSideEffectDigests ? { sideEffectDigests: nextSideEffectDigests } : {}),
                     previewTarget: nextPreview
-                  });
+                  }));
                 });
               });
               if (typeof updateStagingBarUI === 'function') updateStagingBarUI();
@@ -2046,11 +2054,14 @@ ${getEditorBodyMarkup(config)}
               return item;
             };
             let commentsMoved = false;
-            const revivedComments = new Set();
+            const settledComments = new Set();
             if (typeof canvasComments !== 'undefined') {
+              if (typeof loadComments === 'function') loadComments();
               const detached = canvasComments.map(item => {
-                const next = applyAnchor(item);
-                if (item && item.gone && next && !next.gone) revivedComments.add(next);
+                const followed = !!message.transactionId && (item.follows || []).includes(message.transactionId);
+                let next = followed ? item : applyAnchor(item);
+                if (!followed && message.transactionId && item.source) next = { ...next, follows: (item.follows || []).concat(message.transactionId).slice(-20) };
+                if (followed || (item.gone && !next.gone)) settledComments.add(next);
                 return next;
               });
               if (detached.some((item, index) => item !== canvasComments[index])) { canvasComments = detached; commentsMoved = true; }
@@ -2068,8 +2079,8 @@ ${getEditorBodyMarkup(config)}
               return;
             }
             trackStaleStamps(remaps);
-            if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item.source && !item.gone && !revivedComments.has(item))) {
-              canvasComments = canvasComments.map(item => (item.source && !item.gone && !revivedComments.has(item) ? { ...item, source: remap(item.source) } : item));
+            if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item.source && !item.gone && !settledComments.has(item))) {
+              canvasComments = canvasComments.map(item => (item.source && !item.gone && !settledComments.has(item) ? { ...item, source: remap(item.source) } : item));
               commentsMoved = true;
             }
             if (typeof draftAnchor !== 'undefined' && draftAnchor && draftAnchor.source && !draftAnchor.gone && !draftRevived) {
@@ -7614,6 +7625,7 @@ ${getEditorBodyMarkup(config)}
               }
               if (message.query === 'resolve-request') {
                 const payload = message.payload || {};
+                loadComments();
                 canvasComments = commentStore.resolve(canvasComments, String(payload.id), typeof payload.note === 'string' ? payload.note : '', Date.now());
                 saveComments();
                 showToast('success', '✓ Your agent resolved a request');
@@ -7709,10 +7721,18 @@ ${getEditorBodyMarkup(config)}
 
           // ── COMMENTS STATE & FUNCTIONS ──
           let canvasComments = [];
-          try { canvasComments = commentStore.load(localStorage.getItem('glide_canvas_comments')); } catch(e) {}
+          loadComments();
           let activeCommentId = null;
           // The element under a note that has not been posted yet. A save moves it with the page.
           let draftAnchor = null;
+
+          /** The saved notes. Another tab may have changed them since this one loaded. */
+          function loadComments() {
+            try {
+              const stored = localStorage.getItem('glide_canvas_comments');
+              if (stored !== null) canvasComments = commentStore.load(stored);
+            } catch(e) {}
+          }
 
           function saveComments() {
             try {
@@ -7903,6 +7923,7 @@ ${getEditorBodyMarkup(config)}
               }
               const asRequest = card.querySelector('#comment-request-input');
               if (asRequest && asRequest.checked) newComment.kind = 'request';
+              loadComments();
               canvasComments.push(newComment);
               draftAnchor = null;
               tempPin.remove();
@@ -7930,6 +7951,7 @@ ${getEditorBodyMarkup(config)}
           }
 
           function resolveComment(id) {
+            loadComments();
             canvasComments = canvasComments.filter(c => c.id !== id);
             activeCommentId = null;
             saveComments();

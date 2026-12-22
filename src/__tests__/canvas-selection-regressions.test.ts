@@ -261,7 +261,7 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
     edits: StagedBatchItem[];
   }
 
-  const runApplyFlow = async (stageExtraTextEdit: boolean, replayFirstConfirmation = false) => {
+  const runApplyFlow = async (stageExtraTextEdit: boolean, replayFirstConfirmation = false, agentEditMeanwhile = false) => {
     fs.writeFileSync(file, initial, 'utf8');
     const mutations = new MutationService(root);
     const statusBranch = extract(node =>
@@ -292,6 +292,10 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
           const result = await mutations.execute(msg.batchId, ops);
           const statusMsg = { type: 'status', action: 'batch-edit', ...result, count: result.success ? result.operationResults.length : 0 };
           const deliver = vm.runInContext(`(function(message) { ${statusBranch} })`, context) as (m: Record<string, unknown>) => void;
+          if (agentEditMeanwhile && !firstStatus) {
+            vm.runInContext(`applyTransactionMappings({ success: true, changedFiles: [{ path: 'Other.tsx', oldDigest: 'o1', newDigest: 'o2' }],
+              selectionRemaps: [{ oldSourceId: 'Other.tsx:2:3', oldHash: '', newHash: 'ab12', newDigest: 'o2', newCoordinates: { line: 3, column: 3 } }] })`, context);
+          }
           if (!firstStatus) {
             firstStatus = statusMsg;
             deliver(statusMsg);
@@ -394,6 +398,9 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
     expect(replayed.errors).toEqual([]);
     expect(replayed.batchCount).toBe(2);
     expect(replayed.remainingStaged).toBe(0);
+    // An agent saves another file while the first batch is on its way: what was applied still leaves the staging list.
+    const { errors, batchCount, remainingStaged, code } = await runApplyFlow(true, false, true);
+    expect({ errors, batchCount, remainingStaged, code }).toEqual({ errors: [], batchCount: 2, remainingStaged: 0, code: mixed.code });
     expect(replayed.code).toMatch(/\{false && <button[\s\S]*data-gl-workspace-id="id-1"[\s\S]*data-gl-workspace-x="900"[\s\S]*data-gl-workspace-y="31"[^>]*>Renamed<\/button>\}/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -763,8 +770,9 @@ test('an agent edit made through Glide carries the selection and staged edits al
 test('an outside change ends a selection or copy unless the same element is still at its line', () => {
   // Looked up once: each lookup searches the whole editor script.
   const served = ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'syncFileMetadata',
-    'shouldApplyTree', 'flushLiveEdits', 'flushPendingEdits', 'dropMovedReferences', 'acceptTreeMessage', 'pageRendered'].map(fn).join(' ');
+    'shouldApplyTree', 'flushLiveEdits', 'flushPendingEdits', 'setTreelessDigest', 'dropMovedReferences', 'acceptTreeMessage', 'pageRendered'].map(fn).join(' ');
   const setDigest = extract(node => node.type === 'ObjectProperty' && node.key.name === 'setDigest');
+  const fileDigest = extract(node => node.type === 'IfStatement' && script.slice(node.start, node.consequent.start).includes("message.type === 'file-digest'"));
   const setup = () => {
     const context = vm.createContext({ createSourceMapping });
     vm.runInContext(`
@@ -779,6 +787,7 @@ test('an outside change ends a selection or copy unless the same element is stil
       function clearEditorSelection() { selectedElement = null; selectedSources = []; selectionSnapshots.clear(); }
       ${served}
       const scopeReply = { ${setDigest} };
+      const outsideTs = message => { ${fileDigest} };
       const node = (line, className) => ({ id: 'line:' + line + ':col:2:' + className.repeat(8), children: [] });
       const tree = (file, digest, ...nodes) => acceptTreeMessage({ type: 'tree', file, digest, tree: nodes });
       const select = (source, owners = [], extra = {}) => { selectedElement = { source, owners, ...extra }; selectedSources = [source]; selectionSnapshots.set(source, { owners }); };
@@ -857,6 +866,10 @@ test('an outside change ends a selection or copy unless the same element is stil
   // A file first heard of in a reply takes its version from there, and so does a .ts file, which has no tree.
   run(`scopeReply.setDigest('New.tsx', 'n1'); scopeReply.setDigest('variants.ts', 'v1'); scopeReply.setDigest('variants.ts', 'v2')`);
   expect(run(`[getFileDigest('New.tsx'), getFileDigest('variants.ts')]`)).toEqual(['n1', 'v2']);
+  // A live edit of a variant there, still waiting to be sent, leaves first on both ways a new version comes in.
+  run(`sent.length = 0; _styleTimers.set('k', { timer: null, flush() { sent.push(getFileDigest('variants.ts')); } });
+    scopeReply.setDigest('variants.ts', 'v2'); scopeReply.setDigest('variants.ts', 'v3'); outsideTs({ type: 'file-digest', file: 'variants.ts', digest: 'v4' })`);
+  expect(run(`[sent, getFileDigest('variants.ts')]`)).toEqual([['v2', 'v3'], 'v4']);
 });
 
 test('a page that lost the selected element in a save is told where it is now, with the rest of the selection', () => {

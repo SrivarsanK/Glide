@@ -1,6 +1,6 @@
 /** The tools Glide's MCP server offers. Shared so `glide mcp` can list them while Glide is not running. */
 const source = { type: 'string', description: 'An element reference: file:line:column (from get_selection, get_tree or data-gl-source).' };
-const expectedDigest = { type: 'string', description: 'The file digest from get_source. When the file changed since, the edit is refused (STALE_DIGEST). Without it, the version you last read is used.' };
+const expectedDigest = { type: 'string', description: 'The file digest from get_source. When the file changed since, the edit is refused (STALE_DIGEST). Without it, the version last read over MCP is used, whichever agent read it, so always pass it when several agents edit.' };
 
 // What the attribute writer accepts: text, true for a bare attribute, or null to remove it (never false).
 const attributeValue = { anyOf: [{ type: 'string' }, { const: true }, { type: 'null' }] };
