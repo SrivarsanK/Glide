@@ -364,7 +364,7 @@ test('a pasted image and files picked in Assets are uploaded with the session to
   };
   const upload = (name: string) => ['POST', '/__glide/upload-asset', 'session-token', { fileName: name, dataBase64: 'base64 of ' + name }];
 
-  await run(`(${listener('paste', 'triggerPaste')})`, editor)({ preventDefault() {}, clipboardData: { getData: () => '', files: [image] } });
+  await run(`${declarations('requireEditDigest')}\n(${listener('paste', 'triggerPaste')})`, editor)({ preventDefault() {}, clipboardData: { getData: () => '', files: [image] } });
   expect(uploads.splice(0)).toEqual([upload('photo.png')]);
   expect(sent).toEqual([{ type: 'clipboard-paste', file: 'src/App.tsx', line: 3, column: 5, expectedDigest: 'digest', placement: 'inside', kind: 'image-url', url: '/assets/photo.png', alt: 'A photo' }]);
 
