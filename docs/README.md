@@ -26,7 +26,7 @@ New to Glide? Start in this order:
 
 1. Run `npx @srivarsank/glide setup` inside your project folder, or read the [Installation and setup guide](INSTALL.md) (includes automatic setup and [install warnings and conflicts](INSTALL.md#install-warnings-and-conflicts)).
 2. Follow the starter guide for your framework below to make your first saved visual edit in under 5 minutes.
-3. Want to connect Claude Code, Cursor, or VS Code? Run `npx @srivarsank/glide setup --with-ai` and try [Use Glide from a coding agent](guides/mcp-workflows.md). For Codex CLI, `setup --with-ai` installs project skills and you register MCP with the `codex mcp add` command in that guide.
+3. Want to connect an AI coding agent? Run `npx @srivarsank/glide setup --with-ai` to register MCP for detected clients (or for Claude Code, Cursor, and VS Code when no client folder is detected yet), then try [Use Glide from a coding agent](guides/mcp-workflows.md). If VS Code was not detected, run `npx @srivarsank/glide mcp install --agent vscode`. For Codex CLI, `setup --with-ai` installs project skills and you register MCP with the `codex mcp add` command in that guide.
 
 ## Getting started
 
@@ -51,7 +51,7 @@ New to Glide? Start in this order:
 
 ## Bundled AI agent skills
 
-Connect Claude Code, Cursor, or VS Code with `npx @srivarsank/glide setup --with-ai` (for Codex CLI, `setup --with-ai` installs project skills and you register MCP with `codex mcp add`), then try three exercises in [Use Glide from a coding agent](guides/mcp-workflows.md).
+Run `npx @srivarsank/glide setup --with-ai` to install project skills and register MCP for detected clients (falling back to Claude Code, Cursor, and VS Code when none are detected; run `npx @srivarsank/glide mcp install --agent vscode` if VS Code was not detected, and use `codex mcp add` for Codex CLI), then try three exercises in [Use Glide from a coding agent](guides/mcp-workflows.md).
 
 | Skill | Purpose |
 | --- | --- |

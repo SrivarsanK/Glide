@@ -91,6 +91,8 @@ npx @srivarsank/glide setup --with-ai
 
 ### Start your app and open Glide
 
+**Vite and Astro:**
+
 1. Start your normal dev server:
    ```bash
    npm run dev
@@ -102,6 +104,12 @@ npx @srivarsank/glide setup --with-ai
    ```
    (Astro uses port `4321` by default: `http://localhost:4321/__glide/`.)
 3. Open that URL in your browser (on Vite you can also press `g` then `Enter` in the terminal).
+
+**Next.js (no Vite plugin is added):**
+
+1. In **Terminal 1**, start Next.js with `npm run dev` (it will not print a `Glide:` link).
+2. In **Terminal 2** (inside the same project folder), attach Glide with `npx @srivarsank/glide 3000`.
+3. Open `http://localhost:7777` in your browser.
 
 > [!NOTE]
 > When you open `http://localhost:5173/__glide/`, Glide redirects the browser tab to `http://127.0.0.1:5173/__glide/` while your app preview runs on `localhost`. This is normal and keeps scripts in your app isolated from the editor.
@@ -345,7 +353,7 @@ If you still see `ERESOLVE` from two other packages already in your project, ins
 
 ### Missing Vue or Svelte compiler when editing
 
-- **Vue:** Glide requires `@vue/compiler-sfc` 3.5 or newer, which is installed automatically by `vue@^3.5`. If you see `Editing .vue files requires @vue/compiler-sfc 3.5 or newer`, upgrade or install `vue@^3.5` (or `@vue/compiler-sfc@^3.5`).
+- **Vue:** Glide requires `@vue/compiler-sfc` 3.5 or newer, which is installed automatically by `vue@^3.5`. If you see `Editing .vue files requires @vue/compiler-sfc 3.5 or newer`, upgrade or install `vue@^3.5`; if your project also lists `@vue/compiler-sfc` directly in `package.json`, upgrade `@vue/compiler-sfc@^3.5` as well (upgrading `vue` alone can leave a direct `@vue/compiler-sfc` pin on an older version, which Glide resolves first).
 - **Svelte:** Glide requires **Svelte 5** (`svelte/compiler`). Svelte 4 projects can install Glide without any `npm install` conflict, but editing `.svelte` files requires upgrading to `svelte@^5`.
 
 <p align="center">

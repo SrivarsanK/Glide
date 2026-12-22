@@ -201,7 +201,7 @@ Edit refused bindings directly in your code editor. Vite hot-reloads the change 
 | Clicking an element highlights it, but the right panel is disabled | Restart `npm run dev` after running `npx @srivarsank/glide setup`. |
 | Canvas changed, but `.vue` file did not | Click **Apply Changes** in the bottom bar (Glide defaults to **Staged** mode). |
 | `UNSUPPORTED_OPERATION` when editing a class or style | The element uses `:class`, `:style`, or `v-bind`. Edit dynamic bindings in code. |
-| `Editing .vue files requires @vue/compiler-sfc 3.5 or newer` | Install or upgrade to Vue 3.5+ (`npm install vue@^3.5`) or `@vue/compiler-sfc@^3.5` in the project. |
+| `Editing .vue files requires @vue/compiler-sfc 3.5 or newer` | Upgrade to Vue 3.5+ (`npm install vue@^3.5`). If your `package.json` also depends directly on `@vue/compiler-sfc`, upgrade `@vue/compiler-sfc@^3.5` too because upgrading `vue` alone can leave the direct compiler dependency on an older version. |
 | `<script setup>` or `<style scoped>` did not change | Expected. Glide edits `<template>` markup only. |
 | Cannot select `<Card />` | PascalCase component tags are not editable directly. Click an HTML tag inside `Card.vue` instead. |
 | Warnings during `npm install` | See [Install warnings and conflicts](../INSTALL.md#install-warnings-and-conflicts). |

@@ -47,6 +47,14 @@ npx @srivarsank/glide mcp install --agent cursor
 
 Open the folder that contains `.cursor/mcp.json`. Look for `glide` in the editor's MCP tools, then select a canvas element and ask the agent to call `get_selection`.
 
+### VS Code
+
+```sh
+npx @srivarsank/glide mcp install --agent vscode
+```
+
+Glide writes `servers.glide` to `.vscode/mcp.json` (VS Code uses `servers` rather than `mcpServers`). Reload the project in VS Code, confirm `glide` appears in the MCP server list, and call `get_project_info`.
+
 ### Codex CLI
 
 ```sh
