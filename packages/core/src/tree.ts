@@ -33,13 +33,26 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
 
   if (isHTML || isVue || isSvelte || isAstro) {
     let templateContent = code;
+    let templateStart = 0;
+    const stamps: { pos: number; text: string }[] = [];
     if (filepath) {
-      templateContent = stampHTMLTemplate(code, filepath);
+      templateContent = stampHTMLTemplate(code, filepath, undefined, stamps);
     }
+    /** The offset in `code` of one in the stamped template. */
+    const sourceOffset = (index: number): number => {
+      let removed = 0;
+      for (const stamp of stamps) {
+        const past = templateStart + index - stamp.pos - removed;
+        if (past <= 0) break;
+        removed += Math.min(past, stamp.text.length);
+      }
+      return templateStart + index - removed;
+    };
     if (isVue) {
       try {
         const parsed = parseVueSFC(templateContent);
         templateContent = parsed.descriptor.template?.content || '';
+        templateStart = parsed.descriptor.template?.loc.start.offset ?? 0;
       } catch (e) {
         console.error('[Glide] Vue SFC parse error:', e);
       }
@@ -100,9 +113,8 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
 
           const treeNode: import('./types.js').ComponentTreeNode = {
             id,
-            // Leaves out the stamps added above, which hold the line. Authored text can look like one, so only this file's, after a tag name.
-            hash: computeNodeHash(templateContent.slice(node.startIndex!, node.endIndex! + 1)
-              .replace(/(<[^\s<>/]+) data-gl-source="([^"]*)"/g, (all, tag, source) => (source.startsWith(`${filepath}:`) ? tag : all))),
+            // From the source itself: the stamps added above hold the line, and authored text can look like one.
+            hash: computeNodeHash(code.slice(sourceOffset(node.startIndex!), sourceOffset(node.endIndex! + 1))),
             name,
             children: convertNodes(node.children || []),
             ...(className ? { className } : {}),

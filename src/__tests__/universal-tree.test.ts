@@ -110,7 +110,8 @@ describe('Universal Component Tree Parser', () => {
     expect(links('<p><Card/></p>')).toEqual(links('<p><Card/></p>'));
     expect(links('<p><Card/></p>')).not.toEqual(links('<p><Card size="2"/></p>'));
     // Only Glide's own stamps are left out, not text or a value that looks like one.
-    for (const own of ['<p> data-gl-source="N"</p>', `<p title=' data-gl-source="N"'>Text</p>`, '<p data-gl-source="N">Text</p>']) {
+    for (const own of ['<p> data-gl-source="N"</p>', `<p title=' data-gl-source="N"'>Text</p>`, '<p data-gl-source="N">Text</p>',
+      `<p title='<x data-gl-source="${file}:N">'>Text</p>`, `<p data-gl-source="${file}:N">Text</p>`]) {
       expect(links(own.replace('N', 'A')), own).not.toEqual(links(own.replace('N', 'B')));
     }
   });
