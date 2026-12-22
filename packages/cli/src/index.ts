@@ -7,8 +7,10 @@ const VERSION = packageInfo.version;
 
 export { promptOrInstallSkills, installSkills, detectAIEnvironments, getSkillsSourceDir } from './installer.js';
 export type { AIEnvironmentInfo, InstallOptions, InstallResult } from './installer.js';
-export { patchConfigSource, createMinimalConfig, isGlideRegistryIgnored, patchGitignoreContent } from './config-patcher.js';
-export type { ConfigKind, ModuleSyntax, ConfigPatchResult, GitignorePatchResult } from './config-patcher.js';
+export { patchConfigSource, createMinimalConfig } from './config-patcher.js';
+export type { ConfigKind, ModuleSyntax, ConfigPatchResult } from './config-patcher.js';
+export { isGlideRegistryIgnored, patchGitignoreContent } from './gitignore-patcher.js';
+export type { GitignorePatchResult } from './gitignore-patcher.js';
 export { setupProject, parseSetupArgs, formatSetupResult, runSetupCli } from './setup.js';
 export type {
   SetupOptions,

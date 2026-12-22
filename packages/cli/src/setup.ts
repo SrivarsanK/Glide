@@ -13,9 +13,9 @@ import {
   createMinimalConfig,
   detectModuleSyntax,
   patchConfigSource,
-  patchGitignoreContent,
   type ConfigKind,
 } from './config-patcher.js';
+import { patchGitignoreContent } from './gitignore-patcher.js';
 import { detectAIEnvironments, installSkills } from './installer.js';
 import { inspectMcpAgentConfigStatus, installMcpConfigDetailed } from './mcp.js';
 
@@ -272,46 +272,37 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
   const pm = detectPackageManager(project, GLIDE_PKG_NAME);
   const gitignorePath = path.join(project, '.gitignore');
 
+  const earlyFailure = (
+    error: string,
+    overrides: Partial<Pick<SetupResult, 'stack' | 'stackLabel' | 'install' | 'nextSteps'>> = {},
+  ): SetupResult => ({
+    ok: false,
+    project,
+    dryRun,
+    nodeVersion,
+    nodeSupported,
+    stack: overrides.stack ?? 'unsupported',
+    stackLabel: overrides.stackLabel ?? 'Unknown',
+    packageManager: pm.manager,
+    install: overrides.install ?? { status: 'skipped', manager: pm.manager, command: pm.displayCommand },
+    config: { status: 'skipped' },
+    gitignore: { status: 'already-ignored', file: '.gitignore' },
+    nextSteps: overrides.nextSteps ?? [],
+    error,
+  });
+
   let plannedMcpAgents: string[] | null = null;
   if (options.mcp || options.withAi) {
     try {
       plannedMcpAgents = resolveMcpAgents(project, options.mcpAgent);
     } catch (err) {
-      return {
-        ok: false,
-        project,
-        dryRun,
-        nodeVersion,
-        nodeSupported,
-        stack: 'unsupported',
-        stackLabel: 'Unknown',
-        packageManager: pm.manager,
-        install: { status: 'skipped', manager: pm.manager, command: pm.displayCommand },
-        config: { status: 'skipped' },
-        gitignore: { status: 'already-ignored', file: '.gitignore' },
-        nextSteps: [],
-        error: formatErrorMessage(err),
-      };
+      return earlyFailure(formatErrorMessage(err));
     }
   }
 
   const pkgPath = path.join(project, 'package.json');
   if (!fs.existsSync(pkgPath)) {
-    return {
-      ok: false,
-      project,
-      dryRun,
-      nodeVersion,
-      nodeSupported,
-      stack: 'unsupported',
-      stackLabel: 'Unknown',
-      packageManager: pm.manager,
-      install: { status: 'skipped', manager: pm.manager, command: pm.displayCommand },
-      config: { status: 'skipped' },
-      gitignore: { status: 'already-ignored', file: '.gitignore' },
-      nextSteps: [],
-      error: `No package.json found in ${project}. Run this command inside your project folder.`,
-    };
+    return earlyFailure(`No package.json found in ${project}. Run this command inside your project folder.`);
   }
 
   let pkg: {
@@ -326,42 +317,17 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     }
     pkg = parsed;
   } catch (err) {
-    return {
-      ok: false,
-      project,
-      dryRun,
-      nodeVersion,
-      nodeSupported,
-      stack: 'unsupported',
-      stackLabel: 'Unknown',
-      packageManager: pm.manager,
-      install: { status: 'skipped', manager: pm.manager, command: pm.displayCommand },
-      config: { status: 'skipped' },
-      gitignore: { status: 'already-ignored', file: '.gitignore' },
-      nextSteps: [],
-      error: `Could not read package.json: ${formatErrorMessage(err)}`,
-    };
+    return earlyFailure(`Could not read package.json: ${formatErrorMessage(err)}`);
   }
 
   const deps: Record<string, string> = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
   const { stack, label: stackLabel } = detectStack(deps);
 
   if (stack === 'unsupported') {
-    return {
-      ok: false,
-      project,
-      dryRun,
-      nodeVersion,
-      nodeSupported,
-      stack,
-      stackLabel,
-      packageManager: pm.manager,
-      install: { status: 'skipped', manager: pm.manager, command: pm.displayCommand },
-      config: { status: 'skipped' },
-      gitignore: { status: 'already-ignored', file: '.gitignore' },
-      nextSteps: [],
-      error: 'Glide supports Vite (React, Vue, Svelte, plain HTML), Astro, and Next.js projects. None of those were found in package.json.',
-    };
+    return earlyFailure(
+      'Glide supports Vite (React, Vue, Svelte, plain HTML), Astro, and Next.js projects. None of those were found in package.json.',
+      { stack, stackLabel },
+    );
   }
 
   // 1. Install @srivarsank/glide as a devDependency when Vite/Astro config will import it.
@@ -381,26 +347,20 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
       await runner(pm, project);
       install = { status: 'installed', manager: pm.manager, command: pm.displayCommand };
     } catch (err) {
-      return {
-        ok: false,
-        project,
-        dryRun,
-        nodeVersion,
-        nodeSupported,
-        stack,
-        stackLabel,
-        packageManager: pm.manager,
-        install: {
-          status: 'failed',
-          manager: pm.manager,
-          command: pm.displayCommand,
-          error: formatErrorMessage(err),
+      return earlyFailure(
+        `Failed to install ${GLIDE_PKG_NAME} using "${pm.displayCommand}": ${formatErrorMessage(err)}`,
+        {
+          stack,
+          stackLabel,
+          install: {
+            status: 'failed',
+            manager: pm.manager,
+            command: pm.displayCommand,
+            error: formatErrorMessage(err),
+          },
+          nextSteps: [`Install Glide manually with: ${pm.displayCommand}`, 'Then re-run: npx @srivarsank/glide setup'],
         },
-        config: { status: 'skipped' },
-        gitignore: { status: 'already-ignored', file: '.gitignore' },
-        nextSteps: [`Install Glide manually with: ${pm.displayCommand}`, 'Then re-run: npx @srivarsank/glide setup'],
-        error: `Failed to install ${GLIDE_PKG_NAME} using "${pm.displayCommand}": ${formatErrorMessage(err)}`,
-      };
+      );
     }
   }
 

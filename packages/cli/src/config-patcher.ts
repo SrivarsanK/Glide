@@ -1,5 +1,5 @@
 /**
- * Pure, formatting-preserving AST patcher for Vite/Astro configs and `.gitignore`.
+ * Pure, formatting-preserving AST patcher for Vite and Astro configs.
  * Performs zero filesystem I/O: all inputs and outputs are strings and discriminated results.
  */
 import * as t from '@babel/types';
@@ -13,13 +13,8 @@ export type ConfigPatchResult =
   | { status: 'already-configured' }
   | { status: 'manual-required'; reason: string; snippet: string };
 
-export type GitignorePatchResult =
-  | { status: 'updated'; content: string }
-  | { status: 'already-ignored' };
-
 const GLIDE_VITE_PLUGIN_SPECIFIER = '@srivarsank/glide/vite-plugin';
 const GLIDE_EXPORT_NAME = 'glideSourceStamping';
-const REGISTRY_FILE = 'glide-components.json';
 
 interface SpliceEdit {
   start: number;
@@ -83,20 +78,38 @@ function manualSnippet(kind: ConfigKind, syntax: ModuleSyntax): string {
   return `${importLine}\n// ...\n${pluginLine}`;
 }
 
+function unwrapTsWrapper(node: t.Node): t.Expression | null {
+  if (
+    t.isTSAsExpression(node)
+    || t.isTSSatisfiesExpression(node)
+    || t.isTSTypeAssertion(node)
+    || t.isTSNonNullExpression(node)
+    || t.isParenthesizedExpression(node)
+  ) {
+    return node.expression;
+  }
+  return null;
+}
+
+function forEachChildNode(node: t.Node, visit: (child: t.Node) => void): void {
+  for (const key of t.VISITOR_KEYS[node.type] ?? []) {
+    const value = (node as unknown as Record<string, unknown>)[key];
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item && typeof item === 'object' && 'type' in item) visit(item as t.Node);
+      }
+    } else if (value && typeof value === 'object' && 'type' in value) {
+      visit(value as t.Node);
+    }
+  }
+}
+
 function unwrapExpression(expr: t.Expression | t.Node | null | undefined): t.Expression | null {
   let current = expr;
   for (let depth = 0; depth < 12 && current; depth++) {
-    if (
-      t.isTSAsExpression(current)
-      || t.isTSSatisfiesExpression(current)
-      || t.isTSTypeAssertion(current)
-      || t.isTSNonNullExpression(current)
-      || t.isParenthesizedExpression(current)
-    ) {
-      current = current.expression;
-      continue;
-    }
-    break;
+    const inner = unwrapTsWrapper(current);
+    if (!inner) break;
+    current = inner;
   }
   return current && t.isExpression(current) ? current : null;
 }
@@ -112,22 +125,12 @@ function isDefineConfigCall(expr: t.CallExpression): boolean {
 function findSingleReturnExpression(block: t.BlockStatement): t.Expression | null {
   const returns: t.ReturnStatement[] = [];
   const walk = (node: t.Node | null | undefined) => {
-    if (!node) return;
-    if (t.isFunction(node)) return;
+    if (!node || t.isFunction(node)) return;
     if (t.isReturnStatement(node)) {
       returns.push(node);
       return;
     }
-    for (const key of t.VISITOR_KEYS[node.type] ?? []) {
-      const value = (node as unknown as Record<string, unknown>)[key];
-      if (Array.isArray(value)) {
-        for (const item of value) {
-          if (item && typeof item === 'object' && 'type' in item) walk(item as t.Node);
-        }
-      } else if (value && typeof value === 'object' && 'type' in value) {
-        walk(value as t.Node);
-      }
-    }
+    forEachChildNode(node, walk);
   };
   for (const stmt of block.body) walk(stmt);
   if (returns.length !== 1 || !returns[0].argument) return null;
@@ -186,17 +189,9 @@ function rootIdentifierOf(node: t.Node | null | undefined): string | null {
       cur = cur.object;
       continue;
     }
-    if (
-      t.isTSAsExpression(cur)
-      || t.isTSSatisfiesExpression(cur)
-      || t.isTSTypeAssertion(cur)
-      || t.isTSNonNullExpression(cur)
-      || t.isParenthesizedExpression(cur)
-    ) {
-      cur = cur.expression;
-      continue;
-    }
-    break;
+    const inner = unwrapTsWrapper(cur);
+    if (!inner) break;
+    cur = inner;
   }
   return null;
 }
@@ -251,16 +246,7 @@ function identifierIsMutated(name: string, body: t.Statement[]): boolean {
       }
     }
 
-    for (const key of t.VISITOR_KEYS[node.type] ?? []) {
-      const value = (node as unknown as Record<string, unknown>)[key];
-      if (Array.isArray(value)) {
-        for (const item of value) {
-          if (item && typeof item === 'object' && 'type' in item) walk(item as t.Node);
-        }
-      } else if (value && typeof value === 'object' && 'type' in value) {
-        walk(value as t.Node);
-      }
-    }
+    forEachChildNode(node, walk);
   };
   for (const stmt of body) walk(stmt);
   return mutated;
@@ -659,6 +645,35 @@ function buildImportSplice(
   return { start: insertPos, end: insertPos, text: `${importLine}${eol}` };
 }
 
+function buildListAppendSplices(
+  source: string,
+  containerStart: number,
+  containerEnd: number,
+  last: t.Node,
+  itemText: string,
+  eol: '\r\n' | '\n',
+): SpliceEdit[] | null {
+  if (typeof last.start !== 'number' || typeof last.end !== 'number') return null;
+  if (!source.slice(containerStart, containerEnd).includes('\n')) {
+    return [{ start: last.end, end: last.end, text: `, ${itemText}` }];
+  }
+
+  const itemIndent = lineIndentAt(source, last.start);
+  const commaPos = findNextCommaOutsideComments(source, last.end, containerEnd - 1);
+  if (commaPos >= 0) {
+    const scan = scanTrailingCommentsOnSameLine(source, commaPos + 1, containerEnd - 1);
+    return [{ start: scan.pos, end: scan.pos, text: `${eol}${itemIndent}${itemText},` }];
+  }
+  const scan = scanTrailingCommentsOnSameLine(source, last.end, containerEnd - 1);
+  if (!scan.consumedComment) {
+    return [{ start: last.end, end: last.end, text: `,${eol}${itemIndent}${itemText}` }];
+  }
+  return [
+    { start: last.end, end: last.end, text: ',' },
+    { start: scan.pos, end: scan.pos, text: `${eol}${itemIndent}${itemText}` },
+  ];
+}
+
 function buildArrayAppendSplices(
   source: string,
   arr: t.ArrayExpression,
@@ -676,28 +691,7 @@ function buildArrayAppendSplices(
     const prefix = /\s$/.test(inner) ? '' : ' ';
     return [{ start: arr.end - 1, end: arr.end - 1, text: `${prefix}${itemText}` }];
   }
-
-  const last = elements[elements.length - 1];
-  if (typeof last.start !== 'number' || typeof last.end !== 'number') return null;
-  const multiLine = source.slice(arr.start, arr.end).includes('\n');
-  if (!multiLine) {
-    return [{ start: last.end, end: last.end, text: `, ${itemText}` }];
-  }
-
-  const elemIndent = lineIndentAt(source, last.start);
-  const commaPos = findNextCommaOutsideComments(source, last.end, arr.end - 1);
-  if (commaPos >= 0) {
-    const scan = scanTrailingCommentsOnSameLine(source, commaPos + 1, arr.end - 1);
-    return [{ start: scan.pos, end: scan.pos, text: `${eol}${elemIndent}${itemText},` }];
-  }
-  const scan = scanTrailingCommentsOnSameLine(source, last.end, arr.end - 1);
-  if (!scan.consumedComment) {
-    return [{ start: last.end, end: last.end, text: `,${eol}${elemIndent}${itemText}` }];
-  }
-  return [
-    { start: last.end, end: last.end, text: ',' },
-    { start: scan.pos, end: scan.pos, text: `${eol}${elemIndent}${itemText}` },
-  ];
+  return buildListAppendSplices(source, arr.start, arr.end, elements[elements.length - 1], itemText, eol);
 }
 
 function buildObjectAppendSplices(
@@ -725,28 +719,7 @@ function buildObjectAppendSplices(
       text: `${lead}${innerIndent}${propText},${eol}${objIndent}`,
     }];
   }
-
-  const last = obj.properties[obj.properties.length - 1];
-  if (typeof last.start !== 'number' || typeof last.end !== 'number') return null;
-  const multiLine = source.slice(obj.start, obj.end).includes('\n');
-  if (!multiLine) {
-    return [{ start: last.end, end: last.end, text: `, ${propText}` }];
-  }
-
-  const propIndent = lineIndentAt(source, last.start);
-  const commaPos = findNextCommaOutsideComments(source, last.end, obj.end - 1);
-  if (commaPos >= 0) {
-    const scan = scanTrailingCommentsOnSameLine(source, commaPos + 1, obj.end - 1);
-    return [{ start: scan.pos, end: scan.pos, text: `${eol}${propIndent}${propText},` }];
-  }
-  const scan = scanTrailingCommentsOnSameLine(source, last.end, obj.end - 1);
-  if (!scan.consumedComment) {
-    return [{ start: last.end, end: last.end, text: `,${eol}${propIndent}${propText}` }];
-  }
-  return [
-    { start: last.end, end: last.end, text: ',' },
-    { start: scan.pos, end: scan.pos, text: `${eol}${propIndent}${propText}` },
-  ];
+  return buildListAppendSplices(source, obj.start, obj.end, obj.properties[obj.properties.length - 1], propText, eol);
 }
 
 function applySplices(source: string, edits: SpliceEdit[]): string {
@@ -821,36 +794,48 @@ export function patchConfigSource(
   const callExpr = `${callName}()`;
   const eol = detectEol(source);
 
-  let pluginSplices: SpliceEdit[] | null = null;
-  let action: 'added-to-plugins' | 'created-plugins' | 'created-vite-block';
-
-  if (kind === 'vite') {
-    const pluginsLookup = lookupObjectProperty(rootObj, 'plugins');
+  const planPluginsOnObject = (
+    targetObj: t.ObjectExpression,
+    propLabel: string,
+  ):
+    | { status: 'splices'; splices: SpliceEdit[] | null; action: 'added-to-plugins' | 'created-plugins' }
+    | { status: 'return'; result: ConfigPatchResult } => {
+    const pluginsLookup = lookupObjectProperty(targetObj, 'plugins');
     if (pluginsLookup.status === 'ambiguous') {
-      return { status: 'manual-required', reason: pluginsLookup.reason, snippet };
+      return { status: 'return', result: { status: 'manual-required', reason: pluginsLookup.reason, snippet } };
     }
     if (pluginsLookup.status === 'found') {
       const pluginsVal = unwrapExpression(pluginsLookup.prop.value);
       const presence = checkPluginsExprGlide(pluginsVal, body, existingImport);
       if (presence === 'present') {
-        return { status: 'already-configured' };
+        return { status: 'return', result: { status: 'already-configured' } };
       }
       if (presence === 'unresolved') {
         return {
-          status: 'manual-required',
-          reason: 'A plugin binding in `plugins` is modified after initialization; setup cannot determine whether glideSourceStamping() is already registered.',
-          snippet,
+          status: 'return',
+          result: {
+            status: 'manual-required',
+            reason: `A plugin binding in \`${propLabel}\` is modified after initialization; setup cannot determine whether glideSourceStamping() is already registered.`,
+            snippet,
+          },
         };
       }
       if (!pluginsVal || !t.isArrayExpression(pluginsVal)) {
-        return { status: 'manual-required', reason: 'The `plugins` property is not a static array literal.', snippet };
+        return { status: 'return', result: { status: 'manual-required', reason: `The \`${propLabel}\` property is not a static array literal.`, snippet } };
       }
-      pluginSplices = buildArrayAppendSplices(source, pluginsVal, callExpr, eol);
-      action = 'added-to-plugins';
-    } else {
-      pluginSplices = buildObjectAppendSplices(source, rootObj, `plugins: [${callExpr}]`, eol);
-      action = 'created-plugins';
+      return { status: 'splices', splices: buildArrayAppendSplices(source, pluginsVal, callExpr, eol), action: 'added-to-plugins' };
     }
+    return { status: 'splices', splices: buildObjectAppendSplices(source, targetObj, `plugins: [${callExpr}]`, eol), action: 'created-plugins' };
+  };
+
+  let pluginSplices: SpliceEdit[] | null = null;
+  let action: 'added-to-plugins' | 'created-plugins' | 'created-vite-block';
+
+  if (kind === 'vite') {
+    const planned = planPluginsOnObject(rootObj, 'plugins');
+    if (planned.status === 'return') return planned.result;
+    pluginSplices = planned.splices;
+    action = planned.action;
   } else {
     const viteLookup = lookupObjectProperty(rootObj, 'vite');
     if (viteLookup.status === 'ambiguous') {
@@ -874,32 +859,10 @@ export function patchConfigSource(
         }
         return { status: 'manual-required', reason: 'The `vite` property in Astro config is not a static object literal.', snippet };
       }
-      const pluginsLookup = lookupObjectProperty(viteVal, 'plugins');
-      if (pluginsLookup.status === 'ambiguous') {
-        return { status: 'manual-required', reason: pluginsLookup.reason, snippet };
-      }
-      if (pluginsLookup.status === 'found') {
-        const pluginsVal = unwrapExpression(pluginsLookup.prop.value);
-        const presence = checkPluginsExprGlide(pluginsVal, body, existingImport);
-        if (presence === 'present') {
-          return { status: 'already-configured' };
-        }
-        if (presence === 'unresolved') {
-          return {
-            status: 'manual-required',
-            reason: 'A plugin binding in `vite.plugins` is modified after initialization; setup cannot determine whether glideSourceStamping() is already registered.',
-            snippet,
-          };
-        }
-        if (!pluginsVal || !t.isArrayExpression(pluginsVal)) {
-          return { status: 'manual-required', reason: 'The `vite.plugins` property is not a static array literal.', snippet };
-        }
-        pluginSplices = buildArrayAppendSplices(source, pluginsVal, callExpr, eol);
-        action = 'added-to-plugins';
-      } else {
-        pluginSplices = buildObjectAppendSplices(source, viteVal, `plugins: [${callExpr}]`, eol);
-        action = 'created-plugins';
-      }
+      const planned = planPluginsOnObject(viteVal, 'vite.plugins');
+      if (planned.status === 'return') return planned.result;
+      pluginSplices = planned.splices;
+      action = planned.action;
     } else {
       pluginSplices = buildObjectAppendSplices(source, rootObj, `vite: { plugins: [${callExpr}] }`, eol);
       action = 'created-vite-block';
@@ -959,141 +922,4 @@ export default defineConfig({
   plugins: [${GLIDE_EXPORT_NAME}()],
 });
 `;
-}
-
-// ── .gitignore matching & idempotent patching ────────────────────────────────
-
-type GlobToken =
-  | { kind: 'star' }
-  | { kind: 'any' }
-  | { kind: 'lit'; ch: string }
-  | { kind: 'class'; negate: boolean; ranges: Array<[string, string]> };
-
-function parseGlobTokens(pattern: string): GlobToken[] {
-  const tokens: GlobToken[] = [];
-  let hasUnclosedBracket = false;
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i];
-    if (ch === '*') {
-      if (tokens[tokens.length - 1]?.kind !== 'star') tokens.push({ kind: 'star' });
-    } else if (ch === '?') {
-      tokens.push({ kind: 'any' });
-    } else if (ch === '\\') {
-      tokens.push({ kind: 'lit', ch: i + 1 < pattern.length ? pattern[++i] : '\\' });
-    } else if (ch === '[' && !hasUnclosedBracket) {
-      let j = i + 1;
-      let negate = false;
-      if (j < pattern.length && (pattern[j] === '!' || pattern[j] === '^')) {
-        negate = true;
-        j++;
-      }
-      const ranges: Array<[string, string]> = [];
-      const start = j;
-      let closed = false;
-      while (j < pattern.length) {
-        if (pattern[j] === ']' && j > start) {
-          closed = true;
-          break;
-        }
-        const lo = pattern[j] === '\\' && j + 1 < pattern.length ? pattern[++j] : pattern[j];
-        if (j + 2 < pattern.length && pattern[j + 1] === '-' && pattern[j + 2] !== ']') {
-          j += 2;
-          const hi = pattern[j] === '\\' && j + 1 < pattern.length ? pattern[++j] : pattern[j];
-          ranges.push([lo, hi]);
-        } else {
-          ranges.push([lo, lo]);
-        }
-        j++;
-      }
-      if (closed) {
-        tokens.push({ kind: 'class', negate, ranges });
-        i = j;
-      } else {
-        hasUnclosedBracket = true;
-        tokens.push({ kind: 'lit', ch: '[' });
-      }
-    } else {
-      tokens.push({ kind: 'lit', ch });
-    }
-  }
-  return tokens;
-}
-
-function tokenMatchesChar(tok: GlobToken, ch: string): boolean {
-  if (tok.kind === 'any') return true;
-  if (tok.kind === 'lit') return tok.ch === ch;
-  if (tok.kind === 'class') {
-    const inRange = tok.ranges.some(([lo, hi]) => ch >= lo && ch <= hi);
-    return tok.negate ? !inRange : inRange;
-  }
-  return false;
-}
-
-function globMatch(pattern: string, text: string): boolean {
-  const tokens = parseGlobTokens(pattern);
-  let p = 0;
-  let ti = 0;
-  let star = -1;
-  let match = 0;
-  while (ti < text.length) {
-    if (p < tokens.length && tokens[p].kind !== 'star' && tokenMatchesChar(tokens[p], text[ti])) {
-      p++;
-      ti++;
-    } else if (p < tokens.length && tokens[p].kind === 'star') {
-      star = p++;
-      match = ti;
-    } else if (star !== -1) {
-      p = star + 1;
-      ti = ++match;
-    } else {
-      return false;
-    }
-  }
-  while (p < tokens.length && tokens[p].kind === 'star') p++;
-  return p === tokens.length;
-}
-
-function stripTrailingUnescapedSpaces(rawLine: string): string {
-  let end = rawLine.length;
-  while (end > 0 && rawLine[end - 1] === ' ') end--;
-  if (end === rawLine.length) return rawLine;
-  let backslashes = 0;
-  for (let i = end - 1; i >= 0 && rawLine[i] === '\\'; i--) backslashes++;
-  return backslashes % 2 === 1 ? rawLine.slice(0, end + 1) : rawLine.slice(0, end);
-}
-
-function matchesRootFilename(pattern: string, filename: string): boolean {
-  if (!pattern || pattern.endsWith('/')) return false;
-  let normalized = pattern.startsWith('/') ? pattern.slice(1) : pattern;
-  while (normalized.startsWith('**/')) normalized = normalized.slice(3);
-  if (!normalized || normalized.includes('/')) return false;
-  return globMatch(normalized, filename);
-}
-
-/** Whether a `.gitignore` file currently ignores `glide-components.json` at the project root. */
-export function isGlideRegistryIgnored(gitignoreContent: string): boolean {
-  let ignored = false;
-  for (const rawLine of gitignoreContent.split(/\r?\n/)) {
-    const line = stripTrailingUnescapedSpaces(rawLine);
-    if (!line || line.trim() === '' || line.startsWith('#')) continue;
-    const negated = line.startsWith('!');
-    const pattern = negated ? line.slice(1) : line;
-    if (matchesRootFilename(pattern, REGISTRY_FILE)) {
-      ignored = !negated;
-    }
-  }
-  return ignored;
-}
-
-/** Idempotently append `glide-components.json` to `.gitignore` content, preserving line endings. */
-export function patchGitignoreContent(gitignoreContent: string | null): GitignorePatchResult {
-  if (gitignoreContent !== null && isGlideRegistryIgnored(gitignoreContent)) {
-    return { status: 'already-ignored' };
-  }
-  if (!gitignoreContent || gitignoreContent.length === 0) {
-    return { status: 'updated', content: `${REGISTRY_FILE}\n` };
-  }
-  const eol = detectEol(gitignoreContent);
-  const separator = gitignoreContent.endsWith('\n') ? '' : eol;
-  return { status: 'updated', content: `${gitignoreContent}${separator}${REGISTRY_FILE}${eol}` };
 }

@@ -6,10 +6,12 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   createMinimalConfig,
   detectModuleSyntax,
-  isGlideRegistryIgnored,
   patchConfigSource,
-  patchGitignoreContent,
 } from '../../packages/cli/src/config-patcher.js';
+import {
+  isGlideRegistryIgnored,
+  patchGitignoreContent,
+} from '../../packages/cli/src/gitignore-patcher.js';
 import { runCli } from '../../packages/cli/src/index.js';
 import {
   formatSetupResult,
