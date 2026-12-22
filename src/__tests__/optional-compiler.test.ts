@@ -204,6 +204,38 @@ describe('optional Vue and Svelte compiler resolution', () => {
     expect(svelteSource.code).toBe('<span>Hi</span>');
     expect(svelteSource.readOnly).toBe(true);
     expect(svelteSource.readOnlyReason).toMatch(/UNSUPPORTED_OPERATION.*Svelte 5/);
+
+    // Svelte 4 block delimiters (`{#if ...}...{/if}`) must not swallow following element spans,
+    // even when attributes hold literal `{/if}` text or block expressions contain regex literals.
+    const blockSvelteFile = path.join(srcDir, 'Block.svelte');
+    const blockSvelteCode = '<div>{#if ok}<span>A</span>{/if}<p>B</p></div>\n';
+    fs.writeFileSync(blockSvelteFile, blockSvelteCode);
+    const pReply = await handleMcp({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'get_source', arguments: { source: 'src/Block.svelte:1:33' } },
+    }, ctx) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(pReply.result.isError).toBeUndefined();
+    const pSource = JSON.parse(pReply.result.content[0].text);
+    expect(pSource.code).toBe('<p>B</p>');
+    expect(pSource.readOnly).toBe(true);
+    expect(pSource.readOnlyReason).toMatch(/UNSUPPORTED_OPERATION.*Svelte 5/);
+
+    const complexSvelteFile = path.join(srcDir, 'Complex.svelte');
+    const complexSvelteCode = '<a title="{/if}">{#if /a\\/b/.test(x)}<span>A</span>{:else}<em>C</em>{/if}<p>D</p></a>\n';
+    fs.writeFileSync(complexSvelteFile, complexSvelteCode);
+    const pCol = complexSvelteCode.indexOf('<p>D</p>') + 1;
+    const complexReply = await handleMcp({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'get_source', arguments: { source: `src/Complex.svelte:1:${pCol}` } },
+    }, ctx) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(complexReply.result.isError).toBeUndefined();
+    const complexSource = JSON.parse(complexReply.result.content[0].text);
+    expect(complexSource.code).toBe('<p>D</p>');
+    expect(complexSource.readOnly).toBe(true);
   });
 
   test('throws actionable UNSUPPORTED_OPERATION errors without leaking into process.cwd() when fallback is disabled', () => {

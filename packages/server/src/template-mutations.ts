@@ -1,5 +1,5 @@
 import { checkAttributeValue, checkRetag, layoutStyles, RETAG_TARGETS, templateAttributeName, updateClassString, type JSXMutation, type RetagSurroundings } from '@srivarsank/ast-writer';
-import { assertTransitionResult, checkTransitionName, clampShapeCount, clampShapeInner, clearNullTransitionName, computeNodeHash, detectTemplateJsAnimation, isOptionalCompilerError, mutationVariants, nameSetters, polygonPoints, transitionNameOf, type JsAnimationDetection, type TailwindTheme } from '@srivarsank/core';
+import { assertTransitionResult, checkTransitionName, clampShapeCount, clampShapeInner, clearNullTransitionName, computeNodeHash, detectTemplateJsAnimation, isOptionalCompilerError, mutationVariants, nameSetters, polygonPoints, skipBraceExpr, transitionNameOf, type JsAnimationDetection, type TailwindTheme } from '@srivarsank/core';
 import { acceptVue, listVueSpans, readVueAttribute, readVueClass, readVueTag, renameVueTag, updateVueSFCAttribute, updateVueSFCClass, updateVueSFCStyle, updateVueSFCText } from '@srivarsank/adapter-vue';
 import { assertAstroTemplate, listAstroSpans, readAstroAttributeAt, readAstroClassAt, readAstroTagAt, renameAstroTagAt, setAstroAttributeAt, setAstroClassAt, setAstroStyleAt, setAstroTextAt } from '@srivarsank/adapter-astro';
 import { acceptSvelte, listSvelteSpans, readSvelteAttributeAt, readSvelteClassAt, readSvelteTagAt, renameSvelteTagAt, setSvelteAttributeAt, setSvelteClassAt, setSvelteStyleAt, setSvelteTextAt } from '@srivarsank/adapter-svelte';
@@ -75,6 +75,83 @@ export function isTemplateFile(file: string): boolean {
   return !!writerFor(file);
 }
 
+/** Blank `{#...}`, `{/...}`, `{:...}`, and `{@...}` Svelte block delimiters while keeping every offset and newline intact. */
+function maskSvelteBlocks(code: string): string {
+  const blank = (segment: string) => segment.replace(/[^\r\n]/g, ' ');
+  const out: string[] = [];
+  let cursor = 0;
+  let i = 0;
+  const blankRange = (from: number, to: number) => {
+    if (from > cursor) out.push(code.slice(cursor, from));
+    out.push(blank(code.slice(from, to)));
+    cursor = to;
+  };
+  while (i < code.length) {
+    if (code.startsWith('<!--', i)) {
+      const close = code.indexOf('-->', i + 4);
+      i = close < 0 ? code.length : close + 3;
+      continue;
+    }
+    if (code[i] === '<' && /[a-zA-Z]/.test(code[i + 1] ?? '')) {
+      const rawMatch = /^<(script|style|textarea|title)(?=[\s/>])/i.exec(code.slice(i, i + 20));
+      let j = i + 2;
+      let quote = '';
+      let selfClosing = false;
+      while (j < code.length) {
+        const ch = code[j];
+        if (quote) {
+          if (ch === quote) quote = '';
+          j++;
+          continue;
+        }
+        if (ch === '{') {
+          const end = skipBraceExpr(code, j);
+          j = end < 0 ? code.length : end;
+          continue;
+        }
+        if (ch === '"' || ch === "'") { quote = ch; j++; continue; }
+        if (ch === '>') {
+          selfClosing = code[j - 1] === '/';
+          j++;
+          break;
+        }
+        j++;
+      }
+      if (rawMatch && !selfClosing) {
+        const closeRe = new RegExp(`</${rawMatch[1]}\\s*>`, 'gi');
+        closeRe.lastIndex = j;
+        const closeMatch = closeRe.exec(code);
+        i = closeMatch ? closeMatch.index + closeMatch[0].length : code.length;
+        continue;
+      }
+      i = j;
+      continue;
+    }
+    if (code[i] === '{') {
+      let sigilIdx = i + 1;
+      while (sigilIdx < code.length && (code[sigilIdx] === ' ' || code[sigilIdx] === '\t')) sigilIdx++;
+      const sigil = code[sigilIdx];
+      if (sigil === '/') {
+        const close = code.indexOf('}', sigilIdx + 1);
+        const end = close < 0 ? code.length : close + 1;
+        blankRange(i, end);
+        i = end;
+        continue;
+      }
+      if (sigil === '#' || sigil === ':' || sigil === '@') {
+        const end = skipBraceExpr(code, i);
+        const to = end < 0 ? code.length : end;
+        blankRange(i, to);
+        i = to;
+        continue;
+      }
+    }
+    i++;
+  }
+  if (cursor < code.length) out.push(code.slice(cursor));
+  return out.join('');
+}
+
 /** Find the exact source byte span for an element in a Vue, Svelte, Astro, or HTML template. */
 export function findTemplateElementRange(
   file: string,
@@ -92,7 +169,8 @@ export function findTemplateElementRange(
       // Svelte 4 / missing svelte/compiler still supports read-only markup inspection while refusing writes.
       if (file.toLowerCase().endsWith('.svelte')) {
         try {
-          const fallbackSpan = listAstroSpans(code, true).find(item => item.line === line && item.column === column);
+          const masked = maskSvelteBlocks(code);
+          const fallbackSpan = listAstroSpans(masked, true).find(item => item.line === line && item.column === column);
           return fallbackSpan
             ? { start: fallbackSpan.start, end: fallbackSpan.end, whole: fallbackSpan.whole !== false, readOnlyReason: err.message }
             : null;
