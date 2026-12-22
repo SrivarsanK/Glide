@@ -5,6 +5,7 @@ type PreviewClearTimeoutFn = (id: PreviewTimerId | null | undefined) => void;
 interface PreviewTextEntry {
   nodes: Node[];
   node?: ChildNode | null;
+  originalValue?: string;
   value?: string | null;
   seq?: number;
 }
@@ -60,7 +61,12 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
     optimisticTexts.forEach(function(entry, el) {
       if ((entry.seq ?? 0) > upTo) return;
       optimisticTexts.delete(el);
-      if (showsPreview(el, entry) && (!saved || entry.nodes.length > 1)) {
+      if (entry.originalValue !== undefined) {
+        const control = el as HTMLInputElement | HTMLTextAreaElement;
+        if (!saved && control.value === entry.value) {
+          control.value = entry.originalValue;
+        }
+      } else if (showsPreview(el, entry) && (!saved || entry.nodes.length > 1)) {
         el.textContent = '';
         entry.nodes.forEach(function(n) { el.appendChild(n); });
       }
@@ -79,7 +85,15 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
   function applyText(el: Element, value: string) {
     const tag = el.tagName.toLowerCase();
     if (tag === 'input' || tag === 'textarea') {
-      (el as HTMLInputElement | HTMLTextAreaElement).value = value;
+      const control = el as HTMLInputElement | HTMLTextAreaElement;
+      let textEntry = optimisticTexts.get(el) || null;
+      if (!textEntry || textEntry.originalValue === undefined || control.value !== textEntry.value) {
+        textEntry = { nodes: [], originalValue: control.value };
+      }
+      control.value = value;
+      textEntry.value = control.value;
+      textEntry.seq = ++optimisticSeq;
+      optimisticTexts.set(el, textEntry);
       return;
     }
     if (!el.children || el.children.length === 0) {
@@ -114,9 +128,21 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
     else settle();
   }
 
-  function clearElement(el: Element) {
-    if (!optimisticStyles.delete(el)) return;
-    el.removeAttribute('data-glide-optimistic');
+  function clearElement(el: Element, properties?: string[]) {
+    const entry = optimisticStyles.get(el);
+    if (!entry) return;
+    if (Array.isArray(properties) && properties.length > 0) {
+      for (let i = 0; i < properties.length; i++) {
+        delete entry.styles[properties[i]];
+      }
+      if (Object.keys(entry.styles).length === 0) {
+        optimisticStyles.delete(el);
+        el.removeAttribute('data-glide-optimistic');
+      }
+    } else {
+      optimisticStyles.delete(el);
+      el.removeAttribute('data-glide-optimistic');
+    }
     renderOptimisticStyles();
   }
 

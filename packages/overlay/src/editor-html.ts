@@ -170,6 +170,7 @@ ${getEditorBodyMarkup(config)}
 
           let gradType = 'linear';
            let isResizing = false;
+          let deferredOptimisticSettle = null;
           let isDragging = false;
           let isPendingPositionUpdate = false;
           let resizeDir = '';
@@ -1093,7 +1094,13 @@ ${getEditorBodyMarkup(config)}
                   updateHistoryUI(message.stack, message.currentIndex);
                 } else if (message.type === 'status') {
                   sourceTransport.accept(message);
-                  if (sourceTransport.pending() === 0) clearOptimisticInIframe(message.success);
+                  if (sourceTransport.pending() === 0) {
+                    if (typeof isResizing !== 'undefined' && isResizing) {
+                      deferredOptimisticSettle = message.success;
+                    } else {
+                      clearOptimisticInIframe(message.success);
+                    }
+                  }
                   // Ignore replayed confirmations for transactions already applied (e.g. from a double-clicked Apply retry):
                   // their moves must not be followed twice.
                   if (message.success && message.transactionId) {
@@ -1369,11 +1376,12 @@ ${getEditorBodyMarkup(config)}
             }, breakpoint, onlyFrame);
           }
 
-          /** Ends Instant-mode previews across every artboard: now for a failed save, after re-render for a saved one, or scoped to one element. */
-          function clearOptimisticInIframe(saved, sourceId) {
-            postToPreviewFrames(sourceId
-              ? { type: 'glide:clear-optimistic', settle: !!saved, sourceId: sourceId }
-              : { type: 'glide:clear-optimistic', settle: !!saved });
+          /** Ends Instant-mode previews across every artboard: now for a failed save, after re-render for a saved one, or scoped to one element/properties. */
+          function clearOptimisticInIframe(saved, sourceId, properties) {
+            const payload = { type: 'glide:clear-optimistic', settle: !!saved };
+            if (sourceId) payload.sourceId = sourceId;
+            if (Array.isArray(properties) && properties.length > 0) payload.properties = properties;
+            postToPreviewFrames(payload);
           }
 
           function clearPreviewInIframe(sourceId) {
@@ -3467,6 +3475,10 @@ ${getEditorBodyMarkup(config)}
               resizePointerId = null;
 
               // Commit resize — emit only the resized axes plus leading-edge offset
+              let queuedInstantResize = false;
+              const resizeProps = [];
+              if (resizesX) resizeProps.push('width');
+              if (resizesY) resizeProps.push('height');
               if (resizeFinalW > 0 || resizeFinalH > 0) {
                 const movedDx = resizeDir.includes('l') ? (startRect.width - resizeFinalW) : 0;
                 const movedDy = resizeDir.includes('t') ? (startRect.height - resizeFinalH) : 0;
@@ -3476,7 +3488,9 @@ ${getEditorBodyMarkup(config)}
                   || (resizesY && Math.abs(resizeFinalH - startRect.height) > 1);
                 if (sizeChanged) {
                   if (typeof stagingModeActive !== 'undefined' && stagingModeActive && typeof clearOptimisticInIframe === 'function') {
-                    clearOptimisticInIframe(false, selectedElement.source);
+                    clearOptimisticInIframe(false, selectedElement.source, resizeProps);
+                  } else {
+                    queuedInstantResize = true;
                   }
                   const styles = {};
                   if (resizesX) styles.width = resizeFinalW + 'px';
@@ -3499,7 +3513,7 @@ ${getEditorBodyMarkup(config)}
                   selectedRect = freshRect;
                   if (selectedRects.length > 0) selectedRects[0] = freshRect;
                 } else if (typeof clearOptimisticInIframe === 'function') {
-                  clearOptimisticInIframe(false, selectedElement.source);
+                  clearOptimisticInIframe(false, selectedElement.source, resizeProps);
                 }
 
                 // Ask iframe to re-report the element after HMR settles (gives
@@ -3516,6 +3530,13 @@ ${getEditorBodyMarkup(config)}
                     type: 'glide:resize-end',
                     source: selectedElement.source
                   }, '*');
+                }
+              }
+              if (typeof deferredOptimisticSettle !== 'undefined' && deferredOptimisticSettle !== null) {
+                const settled = deferredOptimisticSettle;
+                deferredOptimisticSettle = null;
+                if (!queuedInstantResize && typeof clearOptimisticInIframe === 'function' && (typeof sourceTransport === 'undefined' || !sourceTransport || sourceTransport.pending() === 0)) {
+                  clearOptimisticInIframe(settled);
                 }
               }
               startRect = null;
@@ -3558,8 +3579,18 @@ ${getEditorBodyMarkup(config)}
                 if (!(TOOL_CONFIGS[currentTool] && TOOL_CONFIGS[currentTool].needsBlocker) && !spaceHeld) blocker.style.display = 'none';
               }
               resizePointerId = null;
+              const cancelResizeProps = [];
+              if (resizeDir.includes('l') || resizeDir.includes('r')) cancelResizeProps.push('width');
+              if (resizeDir.includes('t') || resizeDir.includes('b')) cancelResizeProps.push('height');
               if (typeof clearOptimisticInIframe === 'function') {
-                clearOptimisticInIframe(false, selectedElement ? selectedElement.source : undefined);
+                clearOptimisticInIframe(false, selectedElement ? selectedElement.source : undefined, cancelResizeProps);
+              }
+              if (typeof deferredOptimisticSettle !== 'undefined' && deferredOptimisticSettle !== null) {
+                const settled = deferredOptimisticSettle;
+                deferredOptimisticSettle = null;
+                if (typeof clearOptimisticInIframe === 'function' && (typeof sourceTransport === 'undefined' || !sourceTransport || sourceTransport.pending() === 0)) {
+                  clearOptimisticInIframe(settled);
+                }
               }
               if (selectedElement) {
                 const rIframe = primaryPreview();

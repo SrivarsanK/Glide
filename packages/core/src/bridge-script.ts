@@ -1350,7 +1350,7 @@ export function glideBridge(
     if (e.data.type === 'glide:clear-optimistic') {
       if (e.data.sourceId) {
         var clearEl = resolveElementById(e.data.sourceId);
-        if (clearEl) bridgePreview.clearElement(clearEl);
+        if (clearEl) bridgePreview.clearElement(clearEl, Array.isArray(e.data.properties) ? e.data.properties : undefined);
       } else {
         bridgePreview.scheduleClear(!!e.data.settle);
       }

@@ -759,6 +759,106 @@ describe('Bridge Script Syntax & Integrity', () => {
     expect(el.textContent).toBe('Pending text');
   });
 
+  test('property-scoped clear keeps sibling styles and other elements, and input text previews roll back on reject', () => {
+    const scriptCode = buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 5);
+    const winListeners: Record<string, Function[]> = {};
+    const makeEl = (tagName: string, source: string, extra: Record<string, unknown> = {}) => {
+      const attrs = new Map<string, string>([['data-gl-source', source]]);
+      const item: any = {
+        tagName,
+        children: [],
+        childNodes: [],
+        style: {},
+        getAttribute: (a: string) => attrs.get(a) ?? null,
+        hasAttribute: (a: string) => attrs.has(a),
+        setAttribute: (a: string, v: string) => attrs.set(a, v),
+        removeAttribute: (a: string) => attrs.delete(a),
+        closest: () => item,
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10 }),
+        ...extra,
+      };
+      return { item, attrs };
+    };
+    const first = makeEl('DIV', 'src/App.tsx:1:1');
+    const second = makeEl('DIV', 'src/Other.tsx:1:1');
+    const input = makeEl('INPUT', 'src/Form.tsx:1:1', { value: 'Original' });
+    const all = [first.item, second.item, input.item];
+    const rules: any[] = [];
+    const sheet = {
+      cssRules: rules,
+      insertRule(text: string, index: number) {
+        const decls: Record<string, string> = {};
+        rules.splice(index, 0, { text, decls, style: { setProperty: (n: string, v: string, p: string) => { decls[n] = v + ' !' + p; } } });
+        return index;
+      },
+      deleteRule(index: number) { rules.splice(index, 1); },
+    };
+    let styleNode: any = null;
+    const timers: Function[] = [];
+    const parentWindow = { postMessage: () => {} };
+    const sandbox: any = {
+      window: {
+        __glide_initialized__: false, get top() { return {}; }, parent: parentWindow,
+        location: { href: 'http://localhost:5173/', ancestorOrigins: ['http://localhost:5173'] },
+        addEventListener: (ev: string, fn: Function) => { (winListeners[ev] ||= []).push(fn); },
+        removeEventListener: () => {},
+        getComputedStyle: () => ({ position: 'static', transform: 'none' }),
+        getSelection: () => null,
+      },
+      document: {
+        head: { appendChild: (node: any) => { styleNode = node; } }, referrer: 'http://localhost:5173/',
+        createElement: () => ({ id: '', textContent: '', appendChild: () => {}, sheet }),
+        getElementById: (id: string) => (styleNode && styleNode.id === id ? styleNode : null),
+        addEventListener: () => {},
+        readyState: 'complete',
+        body: { tagName: 'BODY', children: all, querySelectorAll: () => all },
+        documentElement: { tagName: 'HTML', setAttribute: () => {}, removeAttribute: () => {} },
+        querySelectorAll: () => all,
+        querySelector: (selector: string) => all.find(node => selector.includes(node.getAttribute('data-gl-source'))) ?? null,
+      },
+      URL, Set, Map, setTimeout: (fn: Function) => timers.push(fn), clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+      requestAnimationFrame: () => 1, cancelAnimationFrame: () => {}, Math, String, Number, Boolean, Array, Object, parseInt, isFinite, console,
+    };
+    sandbox.window.window = sandbox.window;
+    sandbox.window.document = sandbox.document;
+    new vm.Script(scriptCode).runInContext(vm.createContext(sandbox));
+    timers.length = 0;
+    const send = (data: any) => (winListeners.message || []).forEach(fn => fn({ source: parentWindow, origin: 'http://localhost:5173', data }));
+
+    // Style two distinct elements; first also gets a resize width alongside a pending color edit.
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { color: 'blue', width: '180px' } });
+    send({ type: 'glide:optimistic-style', id: 'src/Other.tsx:1:1', styles: { backgroundColor: 'red' } });
+    expect(rules).toHaveLength(2);
+
+    // Property-scoped clear drops only width on first, preserving color on first AND backgroundColor on second.
+    send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/App.tsx:1:1', properties: ['width'] });
+    expect(first.attrs.has('data-glide-optimistic')).toBe(true);
+    expect(second.attrs.has('data-glide-optimistic')).toBe(true);
+    expect(rules).toHaveLength(2);
+    expect(rules[0].decls).toEqual({ color: 'blue !important' });
+    expect(rules[1].decls).toEqual({ 'background-color': 'red !important' });
+
+    // Full scoped clear drops first while keeping second element's attribute and style rule intact.
+    send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/App.tsx:1:1' });
+    expect(first.attrs.has('data-glide-optimistic')).toBe(false);
+    expect(second.attrs.has('data-glide-optimistic')).toBe(true);
+    expect(rules).toHaveLength(1);
+    expect(rules[0].decls).toEqual({ 'background-color': 'red !important' });
+
+    // Rejected Instant text edit on <input> restores original value; accepted edit keeps new value.
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Rejected draft' });
+    expect(input.item.value).toBe('Rejected draft');
+    send({ type: 'glide:clear-optimistic', settle: false });
+    expect(input.item.value).toBe('Original');
+
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Saved value' });
+    expect(input.item.value).toBe('Saved value');
+    timers.length = 0;
+    send({ type: 'glide:clear-optimistic', settle: true });
+    timers.forEach(fn => fn());
+    expect(input.item.value).toBe('Saved value');
+  });
+
   test('an artboard takes a colour scheme inside its own document and gives it back', () => {
     const scriptCode = buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 5);
     const winListeners: Record<string, Function[]> = {};
