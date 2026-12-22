@@ -4,6 +4,7 @@
  * `glide mcp install [--agent claude|cursor|vscode|all]` adds Glide to this project's agent config.
  * `glide mcp status [--json]` reports agent configs and whether a Glide server is answering, without writing anything.
  */
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import os from 'node:os';
@@ -316,17 +317,29 @@ export function formatMcpStatus(status: McpStatus, json: boolean): string {
   return lines.join('\n');
 }
 
-/** Read-only status of `agent`'s project MCP config using the same validation rules as installation. */
-export function inspectMcpAgentConfigStatus(project: string, agent: string): McpConfigStatus {
-  const spec = CONFIGS[agent];
-  if (!spec) return 'missing';
-  return inspectAgentConfig(project, spec.file, spec.key, spec.jsonc);
+function writeMcpFileAtomic(file: string, content: string, expectedExisting: string | null): void {
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true });
+  const temp = path.join(dir, `.${path.basename(file)}.glide-tmp-${randomUUID()}`);
+  try {
+    fs.writeFileSync(temp, content, 'utf8');
+    if (expectedExisting !== null) {
+      const current = fs.readFileSync(file, 'utf8');
+      if (current !== expectedExisting) {
+        throw new Error('File changed on disk while updating it; left unchanged to avoid overwriting concurrent edits.');
+      }
+    }
+    fs.renameSync(temp, file);
+  } catch (err) {
+    try { fs.unlinkSync(temp); } catch {}
+    throw err;
+  }
 }
 
 export function installMcpConfigDetailed(
   project: string,
   agent: string,
-  options: { silent?: boolean; overwrite?: boolean; allowJsoncInsert?: boolean } = {},
+  options: { silent?: boolean; overwrite?: boolean; allowJsoncInsert?: boolean; dryRun?: boolean } = {},
 ): { ok: boolean; file: string; status: 'installed' | 'already-configured' | 'failed'; error?: string } {
   const { file: relative, key, jsonc, entry } = CONFIGS[agent];
   const file = path.join(project, relative);
@@ -372,6 +385,9 @@ export function installMcpConfigDetailed(
         if (!options.silent) console.log(formatCliStatus('info', `Preserved existing Glide entry in ${file}.`));
         return { ok: true, file, status: 'already-configured' };
       }
+      if (needsJsoncSplice) {
+        return fail(`${file} has an invalid "${key}.glide" entry, so it was left unchanged. Fix or remove that entry manually in ${file} and re-run setup.`);
+      }
       return fail(`${file} has an invalid "${key}.glide" entry, so it was left unchanged. Fix it or run "npx @srivarsank/glide mcp install --agent ${agent}" to replace it.`);
     }
   }
@@ -400,9 +416,11 @@ export function installMcpConfigDetailed(
     config[key] = { ...config[key], glide: glideEntry };
     output = JSON.stringify(config, null, 2) + '\n';
   }
+  if (options.dryRun) {
+    return { ok: true, file, status: 'installed' };
+  }
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, output);
+    writeMcpFileAtomic(file, output, rawExisting);
   } catch (err) {
     return fail(`Could not write ${file}: ${formatErrorMessage(err)}. Check that its parent path is a writable directory.`);
   }

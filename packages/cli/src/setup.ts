@@ -17,7 +17,7 @@ import {
 } from './config-patcher.js';
 import { patchGitignoreContent } from './gitignore-patcher.js';
 import { detectAIEnvironments, installSkills } from './installer.js';
-import { inspectMcpAgentConfigStatus, installMcpConfigDetailed } from './mcp.js';
+import { installMcpConfigDetailed } from './mcp.js';
 
 const MIN_NODE = [22, 22, 0] as const;
 const GLIDE_PKG_NAME = '@srivarsank/glide';
@@ -404,7 +404,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
       if (kind === 'astro') {
         fileName = 'astro.config.mjs';
       } else if (useTs) {
-        fileName = 'vite.config.ts';
+        fileName = pkg.type === 'module' ? 'vite.config.ts' : 'vite.config.mts';
       } else if (pkg.type === 'module') {
         fileName = 'vite.config.js';
       } else {
@@ -474,66 +474,44 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
 
     let mcpResult: SetupAiStep['mcp'] = { status: 'skipped', agents: [] };
     if (plannedMcpAgents) {
-      if (dryRun) {
-        const preservedAgents: string[] = [];
-        const toInstallAgents: string[] = [];
-        const mcpErrors: string[] = [];
-        for (const agent of plannedMcpAgents) {
-          const status = inspectMcpAgentConfigStatus(project, agent);
-          if (status === 'configured') {
-            preservedAgents.push(agent);
-          } else if (status === 'missing') {
-            toInstallAgents.push(agent);
-          } else if (status === 'invalid-json') {
-            mcpErrors.push(`Existing MCP config for "${agent}" is invalid or has an invalid "glide" entry, so setup would leave it unchanged. Fix it or run "npx @srivarsank/glide mcp install --agent ${agent}" to replace it.`);
-          } else {
-            mcpErrors.push(`Could not read existing MCP config for "${agent}". Check file permissions and re-run setup.`);
-          }
-        }
-        if (mcpErrors.length > 0) {
-          mcpResult = {
-            status: 'failed',
-            agents: plannedMcpAgents,
-            ...(preservedAgents.length > 0 ? { preservedAgents } : {}),
-            errors: mcpErrors,
+      const outcomes = plannedMcpAgents.map(agent => {
+        try {
+          return {
+            agent,
+            ...installMcpConfigDetailed(project, agent, {
+              silent: true,
+              overwrite: false,
+              allowJsoncInsert: true,
+              dryRun,
+            }),
           };
-          errors.push(...mcpErrors);
-        } else if (toInstallAgents.length === 0 && preservedAgents.length > 0) {
-          mcpResult = { status: 'already-configured', agents: plannedMcpAgents, preservedAgents };
-        } else {
-          mcpResult = {
-            status: 'would-install',
-            agents: toInstallAgents,
-            ...(preservedAgents.length > 0 ? { preservedAgents } : {}),
-          };
+        } catch (err) {
+          return { agent, ok: false, file: agent, status: 'failed' as const, error: formatErrorMessage(err) };
         }
+      });
+      const installedAgents = outcomes.filter(o => o.status === 'installed').map(o => o.agent);
+      const preservedAgents = outcomes.filter(o => o.status === 'already-configured').map(o => o.agent);
+      const mcpErrors = outcomes.map(o => o.error).filter((e): e is string => Boolean(e));
+      let mcpStatus: SetupAiStep['mcp']['status'];
+      if (mcpErrors.length > 0) {
+        mcpStatus = 'failed';
+      } else if (installedAgents.length === 0 && preservedAgents.length > 0) {
+        mcpStatus = 'already-configured';
+      } else if (dryRun) {
+        mcpStatus = 'would-install';
       } else {
-        const outcomes = plannedMcpAgents.map(agent => {
-          try {
-            return { agent, ...installMcpConfigDetailed(project, agent, { silent: true, overwrite: false, allowJsoncInsert: true }) };
-          } catch (err) {
-            return { agent, ok: false, file: agent, status: 'failed' as const, error: formatErrorMessage(err) };
-          }
-        });
-        const installedAgents = outcomes.filter(o => o.status === 'installed').map(o => o.agent);
-        const preservedAgents = outcomes.filter(o => o.status === 'already-configured').map(o => o.agent);
-        const mcpErrors = outcomes.map(o => o.error).filter((e): e is string => Boolean(e));
-        let mcpStatus: SetupAiStep['mcp']['status'];
-        if (mcpErrors.length > 0) {
-          mcpStatus = 'failed';
-        } else if (installedAgents.length === 0 && preservedAgents.length > 0) {
-          mcpStatus = 'already-configured';
-        } else {
-          mcpStatus = 'installed';
-        }
-        mcpResult = {
-          status: mcpStatus,
-          agents: mcpStatus === 'installed' ? installedAgents : plannedMcpAgents,
-          ...(preservedAgents.length > 0 ? { preservedAgents } : {}),
-          ...(mcpErrors.length > 0 ? { errors: mcpErrors } : {}),
-        };
-        errors.push(...mcpErrors);
+        mcpStatus = 'installed';
       }
+      const reportedAgents = mcpStatus === 'installed' || mcpStatus === 'would-install'
+        ? installedAgents
+        : plannedMcpAgents;
+      mcpResult = {
+        status: mcpStatus,
+        agents: reportedAgents,
+        ...(preservedAgents.length > 0 ? { preservedAgents } : {}),
+        ...(mcpErrors.length > 0 ? { errors: mcpErrors } : {}),
+      };
+      errors.push(...mcpErrors);
     }
     aiStep = { skills: skillsResult, mcp: mcpResult };
   }

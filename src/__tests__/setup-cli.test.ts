@@ -571,7 +571,7 @@ export default defineConfig({ site: 'https://example.com' });
     expect(ok.nextSteps.join('\n')).toContain('4321/__glide/');
   });
 
-  test('creates a minimal vite.config.ts for plain HTML Vite projects without one', async () => {
+  test('creates vite.config.ts for ESM TypeScript projects and vite.config.mts when type module is absent', async () => {
     const dir = makeTempProject('glide-setup-html-');
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
       name: 'demo-html',
@@ -583,6 +583,17 @@ export default defineConfig({ site: 'https://example.com' });
     expect(res.ok).toBe(true);
     expect(res.config).toEqual({ status: 'created', file: 'vite.config.ts' });
     expect(fs.existsSync(path.join(dir, 'vite.config.ts'))).toBe(true);
+
+    const cjsTsDir = makeTempProject('glide-setup-html-cjs-ts-');
+    fs.writeFileSync(path.join(cjsTsDir, 'package.json'), JSON.stringify({
+      name: 'demo-html-cjs-ts',
+      devDependencies: { vite: '^5.4.0', typescript: '^5.9.0', '@srivarsank/glide': '^3.2.1' },
+    }, null, 2));
+
+    const cjsTsRes = await setupProject({ project: cjsTsDir });
+    expect(cjsTsRes.ok).toBe(true);
+    expect(cjsTsRes.config).toEqual({ status: 'created', file: 'vite.config.mts' });
+    expect(fs.existsSync(path.join(cjsTsDir, 'vite.config.mts'))).toBe(true);
   });
 
   test('handles Next.js projects without touching next.config and skips mandatory install', async () => {
@@ -807,17 +818,33 @@ export default defineConfig({ site: 'https://example.com' });
     expect(unsupported.gitignore).toEqual({ status: 'skipped', file: '.gitignore' });
     expect(formatSetupResult(unsupported, { color: false })).toContain('Vite');
 
-    // Duplicate section keys in commented JSONC refuse cleanly without mutating the file.
+    // Duplicate section keys in commented JSONC refuse cleanly in BOTH dry-run and real run without mutating the file.
     const dupJsoncDir = makeTempProject('glide-setup-dup-jsonc-');
     fs.writeFileSync(path.join(dupJsoncDir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
     fs.mkdirSync(path.join(dupJsoncDir, '.vscode'), { recursive: true });
     const dupContent = '// duplicate servers\n{\n  "servers": {},\n  "servers": { "other": { "command": "x" } }\n}\n';
     const dupFile = path.join(dupJsoncDir, '.vscode', 'mcp.json');
     fs.writeFileSync(dupFile, dupContent);
+    const dupDry = await setupProject({ project: dupJsoncDir, dryRun: true, mcp: true, mcpAgent: 'vscode' });
+    expect(dupDry.ok).toBe(false);
+    expect(dupDry.ai?.mcp.status).toBe('failed');
     const dupRes = await setupProject({ project: dupJsoncDir, mcp: true, mcpAgent: 'vscode' });
     expect(dupRes.ok).toBe(false);
     expect(dupRes.ai?.mcp.status).toBe('failed');
     expect(fs.readFileSync(dupFile, 'utf8')).toBe(dupContent);
+
+    // Commented JSONC with invalid `"glide": null` points users to manual repair rather than `mcp install`.
+    const badJsoncDir = makeTempProject('glide-setup-bad-jsonc-');
+    fs.writeFileSync(path.join(badJsoncDir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    fs.mkdirSync(path.join(badJsoncDir, '.vscode'), { recursive: true });
+    const badJsoncFile = path.join(badJsoncDir, '.vscode', 'mcp.json');
+    const badJsoncRaw = '// team config\n{\n  "servers": {\n    "glide": null,\n  }\n}\n';
+    fs.writeFileSync(badJsoncFile, badJsoncRaw);
+    const badJsoncRes = await setupProject({ project: badJsoncDir, mcp: true, mcpAgent: 'vscode' });
+    expect(badJsoncRes.ok).toBe(false);
+    expect(badJsoncRes.ai?.mcp.errors?.[0]).toContain('manually');
+    expect(badJsoncRes.ai?.mcp.errors?.[0]).not.toContain('mcp install --agent vscode');
+    expect(fs.readFileSync(badJsoncFile, 'utf8')).toBe(badJsoncRaw);
 
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {

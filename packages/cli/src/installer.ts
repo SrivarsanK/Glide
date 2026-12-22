@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'node:url';
@@ -124,12 +125,30 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
         continue;
       }
       if (!options.dryRun) {
-        fs.rmSync(destSkillDir, { recursive: true, force: true });
-        fs.mkdirSync(destSkillDir, { recursive: true });
-        fs.cpSync(srcSkillDir, destSkillDir, {
-          recursive: true,
-          filter: source => !NOT_INSTALLED.has(path.basename(source)) || path.dirname(source) !== srcSkillDir,
-        });
+        fs.mkdirSync(targetDir, { recursive: true });
+        const stageDir = path.join(targetDir, `.${skill}.glide-tmp-${randomUUID()}`);
+        let backupDir: string | null = null;
+        try {
+          fs.cpSync(srcSkillDir, stageDir, {
+            recursive: true,
+            filter: source => !NOT_INSTALLED.has(path.basename(source)) || path.dirname(source) !== srcSkillDir,
+          });
+          if (fs.existsSync(destSkillDir)) {
+            backupDir = path.join(targetDir, `.${skill}.glide-bak-${randomUUID()}`);
+            fs.renameSync(destSkillDir, backupDir);
+          }
+          fs.renameSync(stageDir, destSkillDir);
+          if (backupDir) {
+            fs.rmSync(backupDir, { recursive: true, force: true });
+            backupDir = null;
+          }
+        } catch (err) {
+          fs.rmSync(stageDir, { recursive: true, force: true });
+          if (backupDir && !fs.existsSync(destSkillDir)) {
+            try { fs.renameSync(backupDir, destSkillDir); } catch {}
+          }
+          throw err;
+        }
       }
       installed.push(destSkillFile);
     }
