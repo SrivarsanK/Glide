@@ -1,5 +1,5 @@
 /**
- * @srivarsank/core — Shared types, utilities, and framework detection.
+ * @srivarsank/core â€” Shared types, utilities, and framework detection.
  */
 
 export * from './types.js';
@@ -61,6 +61,7 @@ export {
   CODE_PANEL_MAX_BYTES,
   detectCodeLanguage,
   offsetToLineColumn,
+  createLineIndex,
   createCodeHighlighter,
   type CodeLanguage,
   type CodeToken,
