@@ -134,7 +134,7 @@ describe('optional Vue and Svelte compiler resolution', () => {
     expect(registry.incomplete?.reason).toMatch(/UNSUPPORTED_OPERATION.*3\.5 or newer/);
     expect(registry.incomplete?.skippedFiles).toHaveLength(1);
 
-    // 2. maintainRegistryFile preserves an existing complete glide-components.json on disk (even with zero buckets).
+    // 2. maintainRegistryFile preserves prior complete buckets (even empty) and marks glide-components.json incomplete + notifies onUpdate.
     const existingComplete = {
       projectRoot: project,
       generatedAt: '2026-01-01T00:00:00.000Z',
@@ -144,25 +144,30 @@ describe('optional Vue and Svelte compiler resolution', () => {
     const registryPath = path.join(project, 'glide-components.json');
     fs.writeFileSync(registryPath, JSON.stringify(existingComplete, null, 2));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const stop = maintainRegistryFile(project, () => {});
+    const onUpdate = vi.fn();
+    const stop = maintainRegistryFile(project, () => {}, onUpdate);
     try {
       const onDisk = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
       expect(onDisk.buckets).toEqual([]);
-      expect(onDisk.generatedAt).toBe('2026-01-01T00:00:00.000Z');
-      expect(onDisk.incomplete).toBeUndefined();
+      expect(onDisk.incomplete?.preservedFrom).toBe('2026-01-01T00:00:00.000Z');
+      expect(onDisk.incomplete?.reason).toMatch(/UNSUPPORTED_OPERATION.*3\.5 or newer/);
+      expect(onUpdate).toHaveBeenCalledTimes(1);
     } finally {
       await stop();
       warn.mockRestore();
     }
 
-    // 3. buildComponentTree and findTemplateElementRange surface OptionalCompilerError instead of degrading.
+    // 3. buildComponentTree and findTemplateElementRange surface OptionalCompilerError for Vue < 3.5,
+    //    while Svelte 4 retains read-only markup inspection with readOnlyReason.
     let treeErr: unknown;
     try { buildComponentTree(vueCode, vueFile); } catch (e) { treeErr = e; }
     expect(isOptionalCompilerError(treeErr)).toBe(true);
     expect(() => findTemplateElementRange(vueFile, vueCode, 1, 11)).toThrow(/UNSUPPORTED_OPERATION.*3\.5 or newer/);
-    expect(() => findTemplateElementRange(svelteFile, svelteCode, 1, 1)).toThrow(/UNSUPPORTED_OPERATION.*Svelte 5/);
+    const svelteRange = findTemplateElementRange(svelteFile, svelteCode, 1, 1);
+    expect(svelteRange).toMatchObject({ start: 0, end: '<span>Hi</span>'.length, whole: true });
+    expect(svelteRange?.readOnlyReason).toMatch(/UNSUPPORTED_OPERATION.*Svelte 5/);
 
-    // 4. MCP get_tree and get_source return UNSUPPORTED_OPERATION (never INVALID_TARGET or raw fallback trees).
+    // 4. MCP get_tree/get_source surface UNSUPPORTED_OPERATION for Vue < 3.5, and allow read-only get_source on Svelte 4.
     const ctx = {
       paths: new ProjectPaths(project),
       mutations: {} as never,
@@ -194,8 +199,11 @@ describe('optional Vue and Svelte compiler resolution', () => {
       method: 'tools/call',
       params: { name: 'get_source', arguments: { source: 'src/Badge.svelte:1:1' } },
     }, ctx) as { result: { isError?: boolean; content: Array<{ text: string }> } };
-    expect(svelteSourceReply.result.isError).toBe(true);
-    expect(svelteSourceReply.result.content[0].text).toMatch(/UNSUPPORTED_OPERATION.*Svelte 5/);
+    expect(svelteSourceReply.result.isError).toBeUndefined();
+    const svelteSource = JSON.parse(svelteSourceReply.result.content[0].text);
+    expect(svelteSource.code).toBe('<span>Hi</span>');
+    expect(svelteSource.readOnly).toBe(true);
+    expect(svelteSource.readOnlyReason).toMatch(/UNSUPPORTED_OPERATION.*Svelte 5/);
   });
 
   test('throws actionable UNSUPPORTED_OPERATION errors without leaking into process.cwd() when fallback is disabled', () => {

@@ -1,15 +1,37 @@
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { buildRegistry, formatErrorMessage, formatGlideLog, isGlideDebug, watchRegistry, type ComponentRegistry } from '@srivarsank/core';
 import { ProjectPaths } from './project-paths.js';
 
-function hasCompleteRegistryOnDisk(filePath: string): boolean {
+function readPriorCompleteBuckets(
+  filePath: string,
+): { buckets: ComponentRegistry['buckets']; preservedFrom: string } | null {
   try {
-    if (!fs.existsSync(filePath)) return false;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as { buckets?: unknown; incomplete?: unknown };
-    return Boolean(parsed && typeof parsed === 'object' && Array.isArray(parsed.buckets) && !parsed.incomplete);
+    if (!fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Partial<ComponentRegistry>;
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.buckets)) return null;
+    if (!parsed.incomplete) {
+      return { buckets: parsed.buckets, preservedFrom: typeof parsed.generatedAt === 'string' ? parsed.generatedAt : '' };
+    }
+    if (typeof parsed.incomplete.preservedFrom === 'string') {
+      return { buckets: parsed.buckets, preservedFrom: parsed.incomplete.preservedFrom };
+    }
+    return null;
   } catch {
-    return false;
+    return null;
+  }
+}
+
+function writeRegistryAtomic(target: string, content: string): void {
+  const dir = path.dirname(target);
+  const temp = path.join(dir, `.${path.basename(target)}.glide-tmp-${randomUUID()}`);
+  try {
+    fs.writeFileSync(temp, content, 'utf-8');
+    fs.renameSync(temp, target);
+  } catch (err) {
+    try { fs.unlinkSync(temp); } catch {}
+    throw err;
   }
 }
 
@@ -29,6 +51,7 @@ export function maintainRegistryFile(
   const write = (registry: ComponentRegistry, verb: string) => {
     try {
       const target = paths.metadataFile(file);
+      let toWrite = registry;
       if (registry.incomplete) {
         console.warn(
           formatGlideLog(
@@ -36,14 +59,22 @@ export function maintainRegistryFile(
             `Component registry scan incomplete (${registry.incomplete.skippedFiles.length} file(s) skipped): ${registry.incomplete.reason}`,
           ),
         );
-        if (hasCompleteRegistryOnDisk(target)) {
-          log(`Preserved existing complete ${path.basename(file)} instead of overwriting with an incomplete scan.`);
-          return;
+        const prior = readPriorCompleteBuckets(target);
+        if (prior) {
+          toWrite = {
+            ...registry,
+            buckets: prior.buckets,
+            incomplete: {
+              ...registry.incomplete,
+              preservedFrom: prior.preservedFrom,
+            },
+          };
+          log(`Preserved prior complete ${path.basename(file)} buckets with incomplete marker.`);
         }
       }
-      fs.writeFileSync(target, JSON.stringify(registry, null, 2), 'utf-8');
-      onUpdate?.(registry);
-      log(`Component registry ${verb} -> ${path.basename(file)} (${registry.buckets.length} buckets)`);
+      writeRegistryAtomic(target, JSON.stringify(toWrite, null, 2));
+      onUpdate?.(toWrite);
+      log(`Component registry ${verb} -> ${path.basename(file)} (${toWrite.buckets.length} buckets)`);
     } catch (error) {
       console.warn(formatGlideLog('warn', `Registry write failed: ${formatErrorMessage(error)}`));
     }

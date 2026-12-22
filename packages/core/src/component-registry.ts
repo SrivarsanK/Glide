@@ -104,6 +104,8 @@ export interface ComponentRegistry {
   incomplete?: {
     reason: string;
     skippedFiles: string[];
+    /** ISO timestamp of the prior complete snapshot whose `buckets` were preserved on disk. */
+    preservedFrom?: string;
   };
 }
 

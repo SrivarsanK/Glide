@@ -76,14 +76,32 @@ export function isTemplateFile(file: string): boolean {
 }
 
 /** Find the exact source byte span for an element in a Vue, Svelte, Astro, or HTML template. */
-export function findTemplateElementRange(file: string, code: string, line: number, column: number): { start: number; end: number; whole: boolean } | null {
+export function findTemplateElementRange(
+  file: string,
+  code: string,
+  line: number,
+  column: number,
+): { start: number; end: number; whole: boolean; readOnlyReason?: string } | null {
   const writer = writerFor(file);
   if (!writer) return null;
   try {
     const span = writer.spans(code).find(item => item.line === line && item.column === column);
     return span ? { start: span.start, end: span.end, whole: span.whole !== false } : null;
   } catch (err) {
-    if (isOptionalCompilerError(err)) throw err;
+    if (isOptionalCompilerError(err)) {
+      // Svelte 4 / missing svelte/compiler still supports read-only markup inspection while refusing writes.
+      if (file.toLowerCase().endsWith('.svelte')) {
+        try {
+          const fallbackSpan = listAstroSpans(code, true).find(item => item.line === line && item.column === column);
+          return fallbackSpan
+            ? { start: fallbackSpan.start, end: fallbackSpan.end, whole: fallbackSpan.whole !== false, readOnlyReason: err.message }
+            : null;
+        } catch {
+          // Fall through to surface the optional compiler prerequisite error.
+        }
+      }
+      throw err;
+    }
     return null;
   }
 }
