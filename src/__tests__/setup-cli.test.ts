@@ -756,6 +756,7 @@ export default defineConfig({ site: 'https://example.com' });
     expect(parseSetupArgs(['setup', '--mcp', 'codex'], dir).error).toContain('Unknown MCP agent');
     const bad = await setupProject({ project: dir, mcp: true, mcpAgent: 'codex', runInstall });
     expect(bad.ok).toBe(false);
+    expect(bad.gitignore).toEqual({ status: 'skipped', file: '.gitignore' });
     expect(runInstall).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(dir, 'vite.config.mjs'))).toBe(false);
     expect(fs.existsSync(path.join(dir, '.gitignore'))).toBe(false);
@@ -803,7 +804,20 @@ export default defineConfig({ site: 'https://example.com' });
     expect(unsupported.ok).toBe(false);
     expect(unsupported.nodeSupported).toBe(false);
     expect(unsupported.stack).toBe('unsupported');
+    expect(unsupported.gitignore).toEqual({ status: 'skipped', file: '.gitignore' });
     expect(formatSetupResult(unsupported, { color: false })).toContain('Vite');
+
+    // Duplicate section keys in commented JSONC refuse cleanly without mutating the file.
+    const dupJsoncDir = makeTempProject('glide-setup-dup-jsonc-');
+    fs.writeFileSync(path.join(dupJsoncDir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    fs.mkdirSync(path.join(dupJsoncDir, '.vscode'), { recursive: true });
+    const dupContent = '// duplicate servers\n{\n  "servers": {},\n  "servers": { "other": { "command": "x" } }\n}\n';
+    const dupFile = path.join(dupJsoncDir, '.vscode', 'mcp.json');
+    fs.writeFileSync(dupFile, dupContent);
+    const dupRes = await setupProject({ project: dupJsoncDir, mcp: true, mcpAgent: 'vscode' });
+    expect(dupRes.ok).toBe(false);
+    expect(dupRes.ai?.mcp.status).toBe('failed');
+    expect(fs.readFileSync(dupFile, 'utf8')).toBe(dupContent);
 
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {

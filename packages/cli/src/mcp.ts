@@ -380,6 +380,9 @@ export function installMcpConfigDetailed(
   const glideEntry = entry(command, rest);
   let output: string;
   if (needsJsoncSplice && rawExisting !== null) {
+    if (isRecord(config[key]) && config[key].glide !== undefined) {
+      return fail(`${file} is not valid JSON (comments are not supported here), so it was left unchanged. Add Glide by hand: npx -y @srivarsank/glide mcp`);
+    }
     const spliced = insertGlideIntoJsonc(rawExisting, key, glideEntry);
     if (!spliced) {
       return fail(`Could not insert Glide into JSONC file ${file} safely, so it was left unchanged. Add Glide by hand: npx -y @srivarsank/glide mcp`);

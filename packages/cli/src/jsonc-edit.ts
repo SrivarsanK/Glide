@@ -218,9 +218,13 @@ export function insertGlideIntoJsonc(raw: string, sectionKey: string, entryValue
   if (rootClose < 0) return null;
   const rootProps = listJsoncObjectProperties(raw, rootOpen, rootClose);
   if (!rootProps) return null;
-  const section = rootProps.find(prop => prop.key === sectionKey);
+  const sections = rootProps.filter(prop => prop.key === sectionKey);
+  if (sections.length > 1) return null;
+  const section = sections[0];
   if (section) {
     if (raw[section.valStart] !== '{') return null;
+    const sectionProps = listJsoncObjectProperties(raw, section.valStart, section.valEnd - 1);
+    if (!sectionProps || sectionProps.some(prop => prop.key === 'glide')) return null;
     return insertPropertyIntoJsoncBlock(raw, section.valStart, section.valEnd - 1, 'glide', entryValue);
   }
   return insertPropertyIntoJsoncBlock(raw, rootOpen, rootClose, sectionKey, { glide: entryValue });

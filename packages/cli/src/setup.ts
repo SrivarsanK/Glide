@@ -286,7 +286,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     packageManager: pm.manager,
     install: overrides.install ?? { status: 'skipped', manager: pm.manager, command: pm.displayCommand },
     config: { status: 'skipped' },
-    gitignore: { status: 'already-ignored', file: '.gitignore' },
+    gitignore: { status: 'skipped', file: '.gitignore' },
     nextSteps: overrides.nextSteps ?? [],
     error,
   });
