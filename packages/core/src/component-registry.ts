@@ -20,8 +20,8 @@ import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import _traverse, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
-import { parse as parseVueSFC } from '@vue/compiler-sfc';
 import parseDOMModule from 'html-dom-parser';
+import { loadVueCompilerSfc } from './optional-compiler.js';
 import type { FrameworkId } from './types.js';
 import { detectProjectMeta } from './detect.js';
 import { findAstroFrontmatterEnd } from './utils.js';
@@ -440,7 +440,7 @@ function scanVueFile(filePath: string): ComponentBucket[] {
   let code: string;
   try { code = fs.readFileSync(filePath, 'utf-8'); } catch { return []; }
   try {
-    const template = parseVueSFC(code).descriptor.template;
+    const template = loadVueCompilerSfc({ resolveFrom: filePath }).parse(code).descriptor.template;
     return scanDomTemplate(filePath, code, template?.content ?? '', {
       baseOffset: template?.loc?.start?.offset ?? 0,
       skipTags: SCRIPT_AND_STYLE,

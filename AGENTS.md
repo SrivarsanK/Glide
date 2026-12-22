@@ -90,8 +90,9 @@ A hand check uses a local app that is not part of this repository. Rebuild Glide
 
 `npm run knip` is the check. The root workspace ignores these dependencies, and a new unused export still fails the run.
 
-- `@babel/generator`, `@babel/traverse`, `@vue/compiler-sfc`, `html-dom-parser`, `recast`, and `svelte` are dependencies of the published package. The private workspace that imports each one declares it too, and `scripts/build-single-package.js` leaves them external.
-- `lucide` and `@fontsource/inter` are loaded by path in `packages/server/src/editor-assets.ts`.
+- `@babel/generator`, `@babel/traverse`, `html-dom-parser`, and `recast` are dependencies of the published package. The private workspace that imports each one declares it too, and `scripts/build-single-package.js` leaves them external.
+- `@vue/compiler-sfc` and `svelte` are devDependencies in this repository (for tests and local development) and are lazily resolved from the user's own project `node_modules` at runtime only when editing `.vue` or `.svelte` files.
+- `lucide` and `@fontsource/inter` are devDependencies whose 6 static browser assets (`lucide.min.js` and 5 Inter `.woff2` files) are copied into `dist/assets/` at build time by `scripts/build-single-package.js` and served by `packages/server/src/editor-assets.ts` (with a dev-mode `node_modules` fallback).
 - The `@srivarsank/*` imports in `src/index.ts` are private workspaces. The build bundles them into `dist/`, so they are not dependencies of the published package.
 
 ## Gotchas

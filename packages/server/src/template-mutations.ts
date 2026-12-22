@@ -25,24 +25,34 @@ interface TemplateWriter {
 }
 
 const vueId = (line: number, column: number) => `vue:${line}:${column}`;
-const writers: Record<string, TemplateWriter> = {
-  '.vue': { label: 'Vue', spans: listVueSpans, accept: acceptVue,
-    readClass: (code, line, column) => readVueClass(code, vueId(line, column)),
-    setClass: (code, line, column, classes) => updateVueSFCClass(code, vueId(line, column), classes),
-    setStyle: (code, line, column, styles) => updateVueSFCStyle(code, vueId(line, column), styles),
-    setText: (code, line, column, text) => updateVueSFCText(code, vueId(line, column), text),
-    readAttribute: (code, line, column, name) => readVueAttribute(code, vueId(line, column), name),
-    setAttribute: (code, line, column, name, value) => updateVueSFCAttribute(code, vueId(line, column), name, value),
-    readTag: (code, line, column) => readVueTag(code, vueId(line, column)),
-    renameTag: (code, line, column, to) => renameVueTag(code, vueId(line, column), to) },
-  '.svelte': { label: 'Svelte', spans: listSvelteSpans, accept: acceptSvelte, readClass: readSvelteClassAt,
-    setClass: setSvelteClassAt, setStyle: setSvelteStyleAt, setText: setSvelteTextAt,
-    readAttribute: readSvelteAttributeAt, setAttribute: setSvelteAttributeAt, readTag: readSvelteTagAt, renameTag: renameSvelteTagAt },
-  '.astro': { label: 'Astro', spans: listAstroSpans, accept: assertAstroTemplate, readClass: readAstroClassAt,
+const writerFactories: Record<string, (file: string) => TemplateWriter> = {
+  '.vue': file => ({ label: 'Vue',
+    spans: code => listVueSpans(code, file),
+    accept: code => acceptVue(code, file),
+    readClass: (code, line, column) => readVueClass(code, vueId(line, column), file),
+    setClass: (code, line, column, classes) => updateVueSFCClass(code, vueId(line, column), classes, file),
+    setStyle: (code, line, column, styles) => updateVueSFCStyle(code, vueId(line, column), styles, file),
+    setText: (code, line, column, text) => updateVueSFCText(code, vueId(line, column), text, file),
+    readAttribute: (code, line, column, name) => readVueAttribute(code, vueId(line, column), name, file),
+    setAttribute: (code, line, column, name, value) => updateVueSFCAttribute(code, vueId(line, column), name, value, file),
+    readTag: (code, line, column) => readVueTag(code, vueId(line, column), file),
+    renameTag: (code, line, column, to) => renameVueTag(code, vueId(line, column), to, file) }),
+  '.svelte': file => ({ label: 'Svelte',
+    spans: code => listSvelteSpans(code, file),
+    accept: code => acceptSvelte(code, file),
+    readClass: (code, line, column) => readSvelteClassAt(code, line, column, file),
+    setClass: (code, line, column, classes) => setSvelteClassAt(code, line, column, classes, file),
+    setStyle: (code, line, column, styles) => setSvelteStyleAt(code, line, column, styles, file),
+    setText: (code, line, column, text) => setSvelteTextAt(code, line, column, text, file),
+    readAttribute: (code, line, column, name) => readSvelteAttributeAt(code, line, column, name, file),
+    setAttribute: (code, line, column, name, value) => setSvelteAttributeAt(code, line, column, name, value, file),
+    readTag: (code, line, column) => readSvelteTagAt(code, line, column, file),
+    renameTag: (code, line, column, to) => renameSvelteTagAt(code, line, column, to, file) }),
+  '.astro': () => ({ label: 'Astro', spans: listAstroSpans, accept: assertAstroTemplate, readClass: readAstroClassAt,
     setClass: setAstroClassAt, setStyle: setAstroStyleAt, setText: setAstroTextAt,
-    readAttribute: readAstroAttributeAt, setAttribute: setAstroAttributeAt, readTag: readAstroTagAt, renameTag: renameAstroTagAt },
+    readAttribute: readAstroAttributeAt, setAttribute: setAstroAttributeAt, readTag: readAstroTagAt, renameTag: renameAstroTagAt }),
   // Plain HTML uses the same tag scanner; it has no expressions, so braces in text are literal.
-  '.html': { label: 'HTML',
+  '.html': () => ({ label: 'HTML',
     spans: code => listAstroSpans(code, false),
     accept: code => assertAstroTemplate(code, false),
     readClass: (code, line, column) => readAstroClassAt(code, line, column, false),
@@ -52,12 +62,12 @@ const writers: Record<string, TemplateWriter> = {
     readAttribute: (code, line, column, name) => readAstroAttributeAt(code, line, column, name, false),
     setAttribute: (code, line, column, name, value) => setAstroAttributeAt(code, line, column, name, value, false),
     readTag: (code, line, column) => readAstroTagAt(code, line, column, false),
-    renameTag: (code, line, column, to) => renameAstroTagAt(code, line, column, to, false) },
+    renameTag: (code, line, column, to) => renameAstroTagAt(code, line, column, to, false) }),
 };
 
 function writerFor(file: string): TemplateWriter | undefined {
-  const extension = Object.keys(writers).find(item => file.toLowerCase().endsWith(item));
-  return extension ? writers[extension] : undefined;
+  const extension = Object.keys(writerFactories).find(item => file.toLowerCase().endsWith(item));
+  return extension ? writerFactories[extension](file) : undefined;
 }
 
 /** Whether edits to this file go through a template writer instead of the JSX writer. */

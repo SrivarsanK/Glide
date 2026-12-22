@@ -8,7 +8,7 @@ import * as t from '@babel/types';
 import { parseTSX } from './tsx-parser.js';
 import { computeNodeHash, findAstroFrontmatterEnd, stampHTMLTemplate } from './utils.js';
 import parseDOMModule from 'html-dom-parser';
-import { parse as parseVueSFC } from '@vue/compiler-sfc';
+import { loadVueCompilerSfc } from './optional-compiler.js';
 
 interface TreeDomNode {
   type?: string;
@@ -50,7 +50,7 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
     };
     if (isVue) {
       try {
-        const parsed = parseVueSFC(templateContent);
+        const parsed = loadVueCompilerSfc({ resolveFrom: filepath }).parse(templateContent);
         templateContent = parsed.descriptor.template?.content || '';
         templateStart = parsed.descriptor.template?.loc.start.offset ?? 0;
       } catch (e) {
