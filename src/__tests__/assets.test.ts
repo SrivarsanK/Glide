@@ -472,6 +472,38 @@ describe('E5 server asset routes and WS placement', () => {
       const listed = await listedPromise;
       expect(listed.assets.map((a: any) => a.webUrl)).toEqual(['/assets/hero.png', '/mark.svg']);
 
+      // Missing or stale digest is refused without mutating the file
+      const missingDigestPromise = waitFor(m => m.type === 'status' && m.transactionId === 'e5-tx-nodigest');
+      ws.send(JSON.stringify({
+        type: 'insert-asset',
+        transactionId: 'e5-tx-nodigest',
+        file: 'src/App.tsx',
+        line: 3,
+        column: 5,
+        webUrl: '/assets/hero.png',
+        alt: 'Missing digest',
+      }));
+      const missingDigest = await missingDigestPromise;
+      expect(missingDigest.success).toBe(false);
+      expect(missingDigest.error).toContain('STALE_DIGEST');
+      expect(fs.readFileSync(appPath, 'utf8')).toBe(initialApp);
+
+      const staleDigestPromise = waitFor(m => m.type === 'status' && m.transactionId === 'e5-tx-stale');
+      ws.send(JSON.stringify({
+        type: 'insert-asset',
+        transactionId: 'e5-tx-stale',
+        file: 'src/App.tsx',
+        line: 3,
+        column: 5,
+        expectedDigest: '0'.repeat(64),
+        webUrl: '/assets/hero.png',
+        alt: 'Stale digest',
+      }));
+      const staleDigest = await staleDigestPromise;
+      expect(staleDigest.success).toBe(false);
+      expect(staleDigest.error).toContain('STALE_DIGEST');
+      expect(fs.readFileSync(appPath, 'utf8')).toBe(initialApp);
+
       // Insert image into <main> with width, height, and alt
       const insertedPromise = waitFor(m => m.type === 'status' && m.transactionId === 'e5-tx-1');
       ws.send(JSON.stringify({
@@ -480,6 +512,7 @@ describe('E5 server asset routes and WS placement', () => {
         file: 'src/App.tsx',
         line: 3,
         column: 5,
+        expectedDigest: contentDigest(initialApp),
         webUrl: '/assets/hero.png',
         alt: 'Hero banner',
         width: 800,
@@ -504,6 +537,7 @@ describe('E5 server asset routes and WS placement', () => {
         file: 'src/App.tsx',
         line: 3,
         column: 5,
+        expectedDigest: contentDigest(initialApp),
         webUrl: '/assets/hero.png',
         alt: '24" Display &amp; Stand',
       }));

@@ -20,6 +20,8 @@ export interface CanvasComment {
   goneEntry?: string;
   /** History entry whose bytes match `source`. A restoration before it detaches the anchor. */
   verifiedEntry?: string;
+  /** The latest saves this anchor followed. Every open tab hears of an agent's save, and it moves the note once. */
+  follows?: string[];
   done?: { note: string; at: number };
 }
 

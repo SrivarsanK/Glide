@@ -160,7 +160,7 @@ describe('editor', () => {
 
   test('a click on the page before it re-renders a save lands on the saved coordinates', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'isSourceMatch', 'isSourceSelected', 'acceptSelection',
-      'pageRendered', 'selectOnRender', ...saved]);
+      'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', ...saved]);
     const select = (source: string) => {
       vm.runInContext('acceptSelection', context)({ source, isShift: false, rect: {}, computedStyles: {} });
       return vm.runInContext('parseSource(selectedElement.source).column', context);
@@ -177,7 +177,7 @@ describe('editor', () => {
   });
 
   test('an agent query waits for the page to show a pending save, so it reads the saved element', async () => {
-    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'selectOnRender', 'agentWaits', 'renderSettled',
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled',
       'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`var asked = []; var frameAsk = async (query, payload) => { asked.push(payload.source); return { source: payload.source }; };`, context);
     vm.runInContext(`applyTransactionMappings(${moved([[40, 42]])})`, context);
@@ -212,7 +212,7 @@ describe('editor', () => {
   });
 
   test('a relative agent request matches an absolute deletion and follows an absolute move', async () => {
-    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'selectOnRender', 'agentWaits', 'renderSettled',
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled',
       'replyAgent', 'answerAgent', ...saved]);
     const hold = `{ oldSourceId: 'C:/repo/src/App.tsx:3:10', oldHash: '00000000', newHash: 'cccccccc', newCoordinates: { line: 3, column: 12 } }`;
     vm.runInContext(`var asked = []; var frameAsk = async (query, payload) => { asked.push(payload.source); return String(payload.source).indexOf('C:/repo/') === 0 ? { source: payload.source } : null; };
@@ -240,7 +240,7 @@ describe('editor', () => {
 
   test('an open note survives a save, and the posted request uses the element where it landed', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'activeCommentId',
-      'draftAnchor', 'saveComments', 'renderComments', 'openNewCommentComposer', 'escapeHtml', ...saved]);
+      'draftAnchor', 'loadComments', 'saveComments', 'renderComments', 'openNewCommentComposer', 'escapeHtml', ...saved]);
     vm.runInContext(`
       var nodes = [], focused = null;
       var writing = { selectionStart: 4, selectionEnd: 4, focus() { focused = this; }, setSelectionRange(start, end) { this.range = [start, end]; } };
@@ -290,9 +290,14 @@ describe('editor', () => {
     `, context);
     expect(vm.runInContext(`nodes.filter(item => item.id === 'temp-comment-pin' && !item.removed).pop().note`, context)).toBe('still typing');
     expect(vm.runInContext('draftAnchor.source', context)).toBe('src/App.tsx:3:12:aaaaaaaa');
+    // Another tab saved a note while this one was being written.
+    let stored = JSON.stringify([{ id: 'c_1', x: 1, y: 2, author: 'Ana', text: 'Hi', timestamp: 1 }, { id: 'c_2', x: 3, y: 4, author: 'Bo', text: 'Elsewhere', timestamp: 2 }]);
+    context.localStorage = { getItem: () => stored, setItem: (key: string, value: string) => { if (key === 'glide_canvas_comments') stored = value; } };
     vm.runInContext(`nodes.filter(item => item.handlers['#comment-post-btn']).pop().handlers['#comment-post-btn']({ stopPropagation() {} })`, context);
     expect(vm.runInContext('canvasComments[canvasComments.length - 1]', context)).toMatchObject({
       text: 'Make it blue', source: 'src/App.tsx:3:12:aaaaaaaa', tag: 'button', kind: 'request' });
+    expect(JSON.parse(stored).map((item: { text: string }) => item.text)).toEqual(['Hi', 'Elsewhere', 'Make it blue']);
+    delete context.localStorage;
 
     vm.runInContext(`
       openNewCommentComposer(4, 5, { source: 'src/App.tsx:3:40', tag: 'div' });
@@ -441,6 +446,61 @@ describe('editor', () => {
     expect(anchor().draft.gone).toBeUndefined();
   });
 
+  test('two open tabs follow the same agent edits once, and keep what the other one saved', () => {
+    const note = (id: string, line: number) => ({ id, x: 0, y: 0, author: 'Ana', text: id, timestamp: 1, source: `src/App.tsx:${line}:3`, tag: 'p', kind: 'request' });
+    const done = { note: 'Did it', at: 2 };
+    const loaded = [note('first', 4), note('second', 5), note('resolved', 6), note('removed', 7)];
+    // Since the older tab loaded those, the newer one resolved a request, removed one and added one.
+    const current = JSON.stringify([loaded[0], loaded[1], { ...loaded[2], done }, note('added', 8)]);
+    // Twice the agent deletes the element on line 4, and the ones below move up into its place.
+    const steps = ['one', 'two'].flatMap((id, i) => [
+      `applyTransactionMappings(${JSON.stringify({ success: true, transactionId: id, changedFiles: [{ path: 'src/App.tsx', oldDigest: `v${i}`, newDigest: `v${i + 1}` }],
+        deletedSourceIds: ['src/App.tsx:4:3'],
+        selectionRemaps: [5, 6, 7, 8].map(line => ({ oldSourceId: `src/App.tsx:${line}:3`, oldHash: 'aaaaaaaa', newHash: 'aaaaaaaa', newCoordinates: { line: line - 1, column: 3 } })) })})`,
+      `updateHistoryUI(${JSON.stringify([{ id: 'base' }, { id: 'one' }, { id: 'two' }].slice(0, i + 2))}, ${i + 1})`,
+    ]);
+    const follows = ['one', 'two'];
+    const expected = [
+      { ...loaded[0], gone: true, goneEntry: 'one', goneDigest: 'v1', reviveDigest: 'v0', follows },
+      { ...loaded[1], source: 'src/App.tsx:4:3:aaaaaaaa', gone: true, goneEntry: 'two', goneDigest: 'v2', reviveDigest: 'v1', follows },
+      { ...loaded[2], done, source: 'src/App.tsx:4:3:aaaaaaaa', follows },
+      { ...note('added', 8), source: 'src/App.tsx:6:3:aaaaaaaa', follows },
+    ];
+
+    // Tabs are separate processes: a lagging one still reads what was saved before the other one's last write.
+    for (const lagging of ['', 'older', 'newer']) for (const order of ['older older older older newer newer newer newer',
+      'newer newer newer newer older older older older', 'older newer older newer older newer older newer', 'newer older newer older newer older newer older']) {
+      if (lagging && order.startsWith(`${lagging} ${lagging}`)) continue;
+      let stored = current;
+      const tab = (name: string, notes: string) => {
+        const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor', 'loadComments', 'saveComments',
+          'historyStack', 'historyCurrentIndex', 'updateHistoryUI', ...saved]);
+        let seen = current;
+        context.localStorage = { getItem: () => (lagging === name ? seen : stored), setItem: (_key: string, value: string) => { seen = stored = value; } };
+        context.renderComments = () => {};
+        vm.runInContext(`canvasComments = ${notes}`, context);
+        const queue = [...steps];
+        return () => vm.runInContext(queue.shift()!, context);
+      };
+      const tabs: Record<string, () => void> = { older: tab('older', JSON.stringify(loaded)), newer: tab('newer', current) };
+      order.split(' ').forEach(name => tabs[name]());
+      expect(JSON.parse(stored), `${order}, lagging: ${lagging || 'none'}`).toEqual(expected);
+    }
+  });
+
+  test('resolving a note keeps the ones another tab saved since this one loaded', async () => {
+    const note = (id: string) => ({ id, x: 0, y: 0, author: 'Ana', text: id, timestamp: 1, kind: 'request' });
+    const steps = { user: `resolveComment('old')`, agent: `answerAgent({ id: 1, query: 'resolve-request', payload: { id: 'old', note: 'Done' } })` };
+    for (const [who, step] of Object.entries(steps)) {
+      const context = editor(['commentStore', 'canvasComments', 'activeCommentId', 'loadComments', 'saveComments', 'resolveComment', 'agentWaits', 'renderSettled', 'pendingStampRemaps', 'answerAgent', 'replyAgent']);
+      let stored = JSON.stringify([note('old'), note('new')]);
+      context.localStorage = { getItem: () => stored, setItem: (_key: string, value: string) => { stored = value; } };
+      context.renderComments = () => {};
+      await vm.runInContext(`canvasComments = [${JSON.stringify(note('old'))}]; ${step}`, context);
+      expect(JSON.parse(stored).map((item: { id: string; done?: object }) => item.id + (item.done ? ' done' : '')), who).toEqual(who === 'user' ? ['new'] : ['old done', 'new']);
+    }
+  });
+
   test('undo of a delete keeps a revived comment at its restored coordinate instead of remapping it with a shifted sibling', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor',
       'historyStack', 'historyCurrentIndex', 'updateHistoryUI', ...saved]);
@@ -484,7 +544,7 @@ describe('editor', () => {
 
   test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
-      'saveComments', 'renderComments', 'pageRendered', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+      'loadComments', 'saveComments', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`
       var lookups = [], asked = [];
       document.getElementById = id => { lookups.push(id); return null; };
@@ -671,7 +731,7 @@ describe('editor', () => {
   });
 
   test('a duplicate is selected once the page shows it', () => {
-    const context = editor(['pageRendered', 'pendingStampRemaps', 'selectOnRender']);
+    const context = editor(['pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'pendingStampRemaps', 'selectOnRender']);
     vm.runInContext(`var posted = [];
       document.getElementById = () => ({ contentWindow: { postMessage: message => posted.push(message) } });
       selectOnRender = 'src/App.tsx:3:60';
@@ -679,9 +739,29 @@ describe('editor', () => {
     expect(vm.runInContext('posted', context)).toEqual([{ type: 'glide:select-element-by-id', id: 'src/App.tsx:3:60' }]);
   });
 
+  test('after a save that moved elements, the page is told which one is selected', () => {
+    const context = editor(['pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'pendingStampRemaps', 'selectOnRender']);
+    const posted = (code: string) => JSON.parse(vm.runInContext(`posted = []; ${code}; pageRendered(); JSON.stringify(posted)`, context));
+    vm.runInContext(`var posted = [];
+      document.getElementById = () => ({ contentWindow: { postMessage: message => posted.push(message) } });
+      selectedElement = { source: 'src/App.tsx:4:3:ab12' }; selectedSources = ['src/App.tsx:5:3:cd34', 'src/App.tsx:4:3:ab12']`, context);
+    const moved = `pendingStampRemaps = [{ oldSourceId: 'src/App.tsx:5:3', newCoordinates: { line: 4, column: 3 } }]`;
+    // A framework that rebuilt the elements finds the selection by its old line, where the next element is now.
+    expect(posted(moved)).toEqual([{ type: 'glide:select-element-by-id', id: 'src/App.tsx:4:3:ab12', refresh: true, lost: false,
+      others: ['src/App.tsx:5:3:cd34', 'src/App.tsx:4:3:ab12'], owners: { 'src/App.tsx:5:3:cd34': [], 'src/App.tsx:4:3:ab12': [] } }]);
+    expect(posted('')).toEqual([]);
+    // A copy added on the same line moves no line, but a framework may give it the selected one's element.
+    expect(posted('elementsChanged = true')).toHaveLength(1);
+    expect(posted('')).toEqual([]);
+    expect(posted(`${moved}; selectOnRender = 'src/App.tsx:9:3'`)).toEqual([{ type: 'glide:select-element-by-id', id: 'src/App.tsx:9:3' }]);
+    // A drawn object is found again by its id.
+    expect(posted(`${moved}; selectedElement.workspaceId = 'ws-1'`)).toEqual([]);
+    expect(posted(`${moved}; selectedElement = null`)).toEqual([]);
+  });
+
   test('a save that moves no stamp leaves the page stamps alone', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'isSourceMatch', 'isSourceSelected', 'acceptSelection',
-      'pageRendered', 'selectOnRender', ...saved]);
+      'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', ...saved]);
     // A class edit on its own line: nothing moves, so the page never re-renders its stamps, and none may be rewritten.
     vm.runInContext(`applyTransactionMappings(${moved([[5, 5], [40, 40]])})`, context);
     vm.runInContext('acceptSelection', context)({ source: 'src/App.tsx:3:40', isShift: false, rect: {}, computedStyles: {} });
@@ -846,7 +926,7 @@ describe('served scripts', () => {
     const stamped = [el];
     const document: any = {
       head: { appendChild: () => {} }, createElement: () => ({ id: '', textContent: '', appendChild: () => {} }),
-      addEventListener: on, removeEventListener: () => {}, readyState: 'complete',
+      addEventListener: on, removeEventListener: () => {}, readyState: 'complete', referrer: 'http://localhost:5173/',
       documentElement: { setAttribute: () => {}, removeAttribute: () => {}, hasAttribute: () => false },
       body: { children: [el], firstElementChild: el }, querySelector: () => null,
       querySelectorAll: (selector: string) => (selector === '[data-gl-source]' ? stamped : []),
@@ -857,13 +937,14 @@ describe('served scripts', () => {
     // Timers wait for flush(), as in a browser: the static freeze polls on one until the page is quiet.
     const timers: Function[] = [];
     const context = vm.createContext({ window, document, setTimeout: (fn: any) => { timers.push(fn); return null; }, clearTimeout: () => {},
-      setInterval: () => 1, clearInterval: () => {}, requestAnimationFrame, cancelAnimationFrame: () => {}, MutationObserver, Math, String, console });
+      setInterval: () => 1, clearInterval: () => {}, requestAnimationFrame, cancelAnimationFrame: () => {}, MutationObserver, Math, String, console, URL });
     Object.assign(window, { window, document, requestAnimationFrame, cancelAnimationFrame: () => {}, MutationObserver });
     vm.runInContext(code, context);
     const flush = () => { frames.splice(0).forEach(fn => fn(0)); timers.splice(0).forEach(fn => fn()); };
     const click = () => (listeners.pointerdown || listeners.mousedown || []).forEach(listener => listener({ target: el, shiftKey: false,
       ctrlKey: false, metaKey: false, button: 0, clientX: 20, clientY: 20, pointerId: 1, preventDefault() {}, stopPropagation() {} }));
-    return { messages, listeners, el, observers, flush, click, stamped };
+    const ask = (data: object) => listeners.message.forEach(fn => fn({ source: window.parent, origin: 'http://localhost:5173', data }));
+    return { messages, listeners, el, observers, flush, click, stamped, ask };
   }
 
   test.each(bridges)('the %s keeps the selection when a remount after a save moves its stamp', (_name, script) => {
@@ -896,6 +977,90 @@ describe('served scripts', () => {
     expect(kinds).toContain('selection');
     expect(kinds.indexOf('glide:dom-tree')).toBeLessThan(kinds.indexOf('selection'));
     expect(messages.find(m => m.type === 'glide:dom-tree').rendered).toBe(true);
+  });
+
+  // Until it hears of the render, the editor takes a report for the lines from before the save, and moves it once more.
+  test.each(bridges)('the %s reports a re-render before the frame loop or a scroll reports the element on its new line', (_name, script) => {
+    for (const cause of ['moved', 'scrolled']) {
+      const { messages, observers, listeners, el, flush, click } = runBridge(script(), 'Box');
+      click();
+      flush();
+      messages.length = 0;
+      // Vue updates the element in place: a new stamp, and a new position on the page.
+      el.setAttribute('data-gl-source', 'src/App.tsx:9:5');
+      observers.forEach(fn => fn([{ type: 'attributes', attributeName: 'data-gl-source', target: el }]));
+      if (cause === 'moved') el.getBoundingClientRect = () => ({ left: 10, top: 90, right: 110, bottom: 130, width: 100, height: 40 });
+      else listeners.scroll.forEach(fn => fn({}));
+      flush();
+      const seen = messages.filter(m => m.type === 'glide:dom-tree' || m.source === 'src/App.tsx:9:5');
+      expect([seen[0].type, seen[0].rendered], cause).toEqual(['glide:dom-tree', true]);
+      expect(messages.filter(m => m.type === 'glide:dom-tree'), cause).toHaveLength(1);
+    }
+  });
+
+  test.each(bridges)('the %s reports a re-render at once during a text edit, and after a drag, before the result', (_name, script) => {
+    for (const gesture of ['glide:inline-text-edit', 'glide:element-drag-end']) {
+      const { messages, observers, listeners, el, flush, click } = runBridge(script(), 'Box');
+      const handlers: Record<string, Function> = {};
+      const style = { getPropertyValue: () => '', getPropertyPriority: () => '', setProperty() {}, removeProperty() {} };
+      Object.assign(el, { textContent: 'Box', style, focus() {}, addEventListener: (type: string, fn: Function) => { handlers[type] = fn; }, removeEventListener() {} });
+      const pointer = (type: string, at: number) => listeners[type].forEach(fn => fn({ type, target: el, clientX: at, clientY: at, pointerId: 1, button: 0, buttons: 1,
+        preventDefault() {}, stopPropagation() {} }));
+      click();
+      flush();
+      if (gesture === 'glide:inline-text-edit') pointer('dblclick', 20); else pointer('pointermove', 60);
+      messages.length = 0;
+      el.setAttribute('data-gl-source', 'src/App.tsx:9:5');
+      observers.forEach(fn => fn([{ type: 'attributes', attributeName: 'data-gl-source', target: el }]));
+      flush();
+      listeners.scroll.forEach(fn => fn({}));
+      const seen = () => messages.filter(m => m.type === 'glide:dom-tree' || m.source === 'src/App.tsx:9:5').map(m => [m.type, m.rendered ?? m.refresh]);
+      // The outline follows an element being typed in; in a drag it follows the pointer.
+      const early = gesture === 'glide:inline-text-edit' ? [['glide:dom-tree', true], ['glide:element-selected', true], ['glide:overlay', true]] : [];
+      expect(seen(), gesture).toEqual(early);
+      if (gesture === 'glide:inline-text-edit') { el.textContent = 'Typed'; handlers.blur(); } else pointer('pointerup', 60);
+      // Ending either one changes the element's own attributes, so the page looks at the selection again.
+      observers.forEach(fn => fn([{ type: 'attributes', attributeName: 'style', target: el }]));
+      flush();
+      expect(seen().slice(0, early.length || 2), gesture).toEqual(early.length ? early : [['glide:dom-tree', true], [gesture, undefined]]);
+      expect(seen().filter(([type]) => type === gesture), gesture).toHaveLength(1);
+      expect(seen(), gesture).toContainEqual(['glide:overlay', true]);
+    }
+  });
+
+  test.each(bridges)('the %s lets a click that ends a text edit win over the selection from before a re-render', (_name, script) => {
+    const { messages, observers, listeners, el, flush, click, stamped, ask } = runBridge(script(), 'Box');
+    const handlers: Record<string, Function> = {};
+    const element = (source: string) => {
+      const attributes = new Map([['data-gl-source', source]]);
+      return { ...el, getAttribute: (name: string) => attributes.get(name) ?? null, hasAttribute: (name: string) => attributes.has(name),
+        setAttribute: (name: string, value: string) => attributes.set(name, value), removeAttribute: (name: string) => attributes.delete(name),
+        textContent: 'Text', style: {}, focus() {}, addEventListener: (type: string, fn: Function) => { handlers[type] = fn; }, removeEventListener() {} };
+    };
+    const text = element('src/App.tsx:12:5');
+    text.closest = (selector: string) => (/contenteditable|data-glide-bridge/.test(selector) ? null : text);
+    stamped.push(text);
+    for (const listener of listeners.dblclick) listener({ target: text, clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
+    flush();
+    messages.length = 0;
+    // Its line moved, but not its place on the page, so nothing reported it.
+    text.setAttribute('data-gl-source', 'src/App.tsx:11:5');
+    observers.forEach(fn => fn([{ type: 'attributes', attributeName: 'data-gl-source', target: text }]));
+    flush();
+    expect(messages.filter(m => m.type === 'glide:dom-tree' || m.type === 'glide:overlay')).toEqual([]);
+    const reports = () => messages.filter(m => m.type === 'glide:dom-tree' || (m.type === 'glide:overlay' && !m.isHover)).map(m => m.source ?? m.type);
+    click();
+    expect(reports()).toEqual(['glide:dom-tree', 'src/App.tsx:10:5']);
+    // The editor answers the re-render with the selection it had then.
+    ask({ type: 'glide:select-element-by-id', id: 'src/App.tsx:11:5', refresh: true, others: ['src/App.tsx:11:5'] });
+    expect(reports()).toEqual(['glide:dom-tree', 'src/App.tsx:10:5']);
+    // An answer to a later re-render counts: the editor has heard of the click by then.
+    handlers.blur();
+    observers.forEach(fn => fn([{ type: 'attributes', attributeName: 'data-gl-source', target: el }]));
+    flush();
+    messages.length = 0;
+    ask({ type: 'glide:select-element-by-id', id: 'src/App.tsx:11:5', refresh: true, others: ['src/App.tsx:11:5'] });
+    expect(reports()).toEqual(['src/App.tsx:11:5']);
   });
 
   test.each(bridges)('the %s does not report a class-only change as a re-render of the source', (_name, script) => {

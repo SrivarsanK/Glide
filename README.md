@@ -317,7 +317,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 </p>
 
 - **Exact targeting.** Elements resolve by file, line and column. JSX elements also carry a content hash so stale targets are refused (`STALE_NODE`). In Next.js dev servers, React owner stacks are traced through dev source maps and verified against the opening `<` before writing (`UNMAPPED_SOURCE`).
-- **Stale-file checks.** Every transaction carries a SHA-256 digest of each file it touches; external changes refuse safely (`STALE_DIGEST`).
+- **Stale-file checks.** Every transaction carries a SHA-256 digest of each file it touches; external changes refuse safely (`STALE_DIGEST`). MCP agents then find the element again with `get_tree`.
 - **All or nothing.** Multi-file transactions (such as writing CSS `@keyframes` alongside a component class) write through temp files and renames and undo together.
 - **Class expressions &amp; edit scopes.** In JSX, Glide edits classes inside `cn(...)`, `clsx(...)`, `cva(...)` and template literals, lets you choose a component definition, single usage, local or cross-file `cva` variant, or explicit opt-in shared `cva` base scope (updating all project users while keeping `node_modules` and out-of-root definitions read-only), and refuses edits that a condition would override.
 - **Instant or staged.** Write immediately or batch edits in Staged mode, preview Before/After, and apply in one transaction.

@@ -154,7 +154,8 @@ export function findAstroFrontmatterEnd(code: string): number {
   return 0;
 }
 
-export function stampHTMLTemplate(code: string, filepath: string, sourceAttribute: string = 'data-gl-source'): string {
+/** `insertions` receives each stamp and its offset in `code`, in order. */
+export function stampHTMLTemplate(code: string, filepath: string, sourceAttribute: string = 'data-gl-source', insertions: { pos: number; text: string }[] = []): string {
   const lowerPath = filepath.toLowerCase();
   const isAstro = lowerPath.endsWith('.astro');
   const isVue = lowerPath.endsWith('.vue');
@@ -166,7 +167,6 @@ export function stampHTMLTemplate(code: string, filepath: string, sourceAttribut
     i = findAstroFrontmatterEnd(code);
   }
 
-  const insertions: { pos: number; text: string }[] = [];
   let line = 1;
   let lineStart = 0;
   let scannedLinePos = 0;

@@ -89,7 +89,8 @@ ${getEditorBodyMarkup(config)}
               socket.send(JSON.stringify(msg));
               return true;
             },
-            setDigest: (file, digest) => setFileDigest(file, digest),
+            // A file moves to a new version with its tree, which also settles what still holds the old lines. A .ts file has none.
+            setDigest: (file, digest) => { if (/\\.[cm]?ts$/i.test(file) || !getFileDigest(file)) setTreelessDigest(file, digest); },
             registerAlias: (canonical, alias) => registerSourceAlias(canonical, alias),
             captureStyleFormat: () => mutationScope.capture({ type: 'style' }).authoringRepresentation,
             showToast: (kind, message) => showToast(kind, message),
@@ -886,7 +887,8 @@ ${getEditorBodyMarkup(config)}
                   editScopeController.reset();
                   editScopeController.request();
                 }
-                showToast('info', 'The file changed outside Glide. Glide reloaded it; make the edit again.');
+                if (pendingBatch) reportStaleEdits();
+                else showToast('info', 'The file changed outside Glide. Glide reloaded it; make the edit again.');
               },
               sameFile: (a, b) => typeof sameSourceFile === 'function' ? sameSourceFile(a, b) : normalizePathSlash(a) === normalizePathSlash(b),
               mapping: sourceMapping
@@ -977,6 +979,10 @@ ${getEditorBodyMarkup(config)}
                   showAgentActivity(message.tool, message.source);
                   return;
                 }
+                if (message.type === 'agent-edit') {
+                  acceptAgentEdit(message);
+                  return;
+                }
                 if (message.type === 'agent-query') {
                   if (['screenshot', 'inspect', 'requests', 'resolve-request'].includes(message.query)) { answerAgent(message); return; }
                   // An agent asks over MCP what the user is pointing at.
@@ -995,12 +1001,9 @@ ${getEditorBodyMarkup(config)}
                   return;
                 }
                 if (message.type === 'file-digest') {
+                  setTreelessDigest(message.file, message.digest);
                   syncFileMetadata(message);
                   return;
-                }
-                if (message.type !== 'tree') {
-                  if (message.file && message.digest) setFileDigest(message.file, message.digest);
-                  if (message.requestedFile && message.digest) setFileDigest(message.requestedFile, message.digest);
                 }
                 if (message.type === 'tree') {
                   if (!acceptTreeMessage(message)) return;
@@ -1083,8 +1086,8 @@ ${getEditorBodyMarkup(config)}
                 } else if (message.type === 'status') {
                   sourceTransport.accept(message);
                   if (sourceTransport.pending() === 0) clearOptimisticInIframe(message.success);
-                  // Ignore replayed confirmations for transactions already applied (e.g. from a double-clicked Apply retry)
-                  // so applyTransactionMappings does not clone and orphan in-flight staged items.
+                  // Ignore replayed confirmations for transactions already applied (e.g. from a double-clicked Apply retry):
+                  // their moves must not be followed twice.
                   if (message.success && message.transactionId) {
                     if (appliedTransactions.has(message.transactionId)) {
                       releasePageMessages();
@@ -1133,11 +1136,7 @@ ${getEditorBodyMarkup(config)}
                     if (continueStagedApply && getStagedCount() > 0) {
                       applyStagedEdits(true);
                     }
-                    if (selectedElement) {
-                      sourceProps.request();
-                      if (typeof refreshCodePanel === 'function') refreshCodePanel();
-                      if (typeof refreshAnimationPanel === 'function') refreshAnimationPanel();
-                    }
+                    refreshSelectionPanels();
                     if (typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof requestProjectAssets === 'function') {
                       requestProjectAssets();
                     }
@@ -1515,6 +1514,11 @@ ${getEditorBodyMarkup(config)}
             showToast('info', 'Discarded all staged changes');
           }
 
+          function reportStaleEdits() {
+            showToast('info', 'A file changed after you staged these edits, so ' + (stagedAppliedCount ? 'the rest were not' : 'none were')
+              + ' saved. Discard them and make them again.');
+          }
+
           function applyStagedEdits(continuing) {
             const isContinuation = continuing === true;
             if (!socket || socket.readyState !== WebSocket.OPEN) {
@@ -1554,6 +1558,14 @@ ${getEditorBodyMarkup(config)}
                 }
               });
             });
+
+            // The server refuses a stale edit, but only once its own transaction comes. By then the ones before it are saved.
+            const outdated = (file, digest) => (getFileDigest(file) || digest) !== digest;
+            if (regularEdits.concat(structuralEdits).some(edit => outdated(edit.file, edit.expectedDigest)
+              || Object.entries(edit.sideEffectDigests || {}).some(([file, digest]) => outdated(file, digest)))) {
+              reportStaleEdits();
+              return;
+            }
 
             // Structural actions (such as a staged drag-out detach) must each run in their own transaction.
             // Run non-structural edits first, then each structural edit one at a time after remapping.
@@ -1635,31 +1647,46 @@ ${getEditorBodyMarkup(config)}
             _pendingEdits.push({ source: target, change, ...(sideEffectFiles ? { sideEffectFiles } : {}) });
 
             if (_editTimer) clearTimeout(_editTimer);
-            _editTimer = setTimeout(() => {
-              _editTimer = null;
-              const queue = _pendingEdits.slice();
-              _pendingEdits = [];
+            _editTimer = setTimeout(flushPendingEdits, 80);
+          }
 
-              if (!socket || socket.readyState !== WebSocket.OPEN) return;
+          function flushPendingEdits() {
+            _editTimer = null;
+            const queue = _pendingEdits.slice();
+            _pendingEdits = [];
 
-              queue.forEach(item => {
-                const parsed = parseSource(item.source);
-                if (!parsed) return;
-                const targetFile = parsed.file || currentFile;
-                socket.send(JSON.stringify({
-                  type: 'edit',
-                  file: targetFile,
-                  line: parsed.line,
-                  column: parsed.column,
-                  hash: parsed.hash,
-                  selector: parsed.cstSelector || null,
-                  generation: currentGeneration,
-                  viewportWidth: iframeWidth.current,
-                  ...(item.sideEffectFiles ? { sideEffectFiles: item.sideEffectFiles } : {}),
-                  change: item.change
-                }));
-              });
-            }, 80);
+            if (!socket || socket.readyState !== WebSocket.OPEN) return;
+
+            queue.forEach(item => {
+              const parsed = parseSource(item.source);
+              if (!parsed) return;
+              const targetFile = parsed.file || currentFile;
+              socket.send(JSON.stringify({
+                type: 'edit',
+                file: targetFile,
+                line: parsed.line,
+                column: parsed.column,
+                hash: parsed.hash,
+                selector: parsed.cstSelector || null,
+                generation: currentGeneration,
+                viewportWidth: iframeWidth.current,
+                ...(item.sideEffectFiles ? { sideEffectFiles: item.sideEffectFiles } : {}),
+                change: item.change
+              }));
+            });
+          }
+
+          /** Sends the live edits still waiting, each with the file version its line number came from. */
+          function flushLiveEdits() {
+            _styleTimers.forEach(entry => { if (entry.timer) clearTimeout(entry.timer); entry.flush(); });
+            if (_editTimer) { clearTimeout(_editTimer); flushPendingEdits(); }
+          }
+
+          /** A version that comes without a tree. The edits still waiting were aimed at the one before. */
+          function setTreelessDigest(file, digest) {
+            const known = getFileDigest(file);
+            if (known && known !== digest) flushLiveEdits();
+            setFileDigest(file, digest);
           }
 
           // ═══════════════════════════════════════════════════════════════
@@ -1704,23 +1731,45 @@ ${getEditorBodyMarkup(config)}
             if (currentFile && !message.requestedFile && message.file && !sameSourceFile(message.file, currentFile)) return false;
             return true;
           }
+          // The last tree of each file, with the version it came from.
+          const fileTrees = new Map();
+          // Files changed outside Glide, with the tree from before. Until the page re-renders, its stamps hold the lines from before.
+          const movedFiles = new Map();
+          /** Ends a selection or copy in this file, unless the very same element is still at its line. */
+          function dropMovedReferences(file, before) {
+            const moved = source => {
+              if (!sameSourceFile((parseSource(source) || {}).file, file)) return false;
+              const was = sourceMapping.elementAt(before, source, currentFile);
+              return !was || was !== sourceMapping.elementAt(fileTrees.get(file).tree, source, currentFile);
+            };
+            if (glideClipboard && moved(glideClipboard.source)) glideClipboard = null;
+            if (!selectedElement || selectedElement.workspaceId) return; // a drawn object is found again by its id
+            const owners = Array.from(selectionSnapshots.values()).flatMap(snapshot => snapshot.owners || []);
+            if (!selectedSources.concat(owners.map(owner => owner.source)).some(moved)) return;
+            const frame = primaryPreview();
+            if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
+            clearEditorSelection();
+            showToast('info', file.split('/').pop() + ' changed outside Glide. Select the element again.');
+          }
           function acceptTreeMessage(message) {
+            const treeFile = normalizePathSlash(message.file || message.requestedFile);
+            const known = getFileDigest(message.file) || getFileDigest(message.requestedFile);
             const firstDigest = message.digest && message.requestedFile && !getFileDigest(message.requestedFile);
             const digestChanged = message.digest && (
               (message.file && getFileDigest(message.file) !== message.digest)
               || (message.requestedFile && getFileDigest(message.requestedFile) !== message.digest)
             );
+            // A line number is only good with the version it came from. Staged edits keep theirs, so the server
+            // refuses them after an outside change, and nothing else may carry an old line into the new version.
+            if (known && digestChanged) flushLiveEdits();
             syncFileMetadata(message);
             const applyTree = shouldApplyTree(message);
-            if (applyTree && message.digest && (message.file || message.requestedFile) && stagedEdits.size) {
-              const treeFile = message.file || message.requestedFile;
-              stagedEdits.forEach(propMap => {
-                propMap.forEach(item => {
-                  if (item.parsed && sameSourceFile(item.parsed.file, treeFile)) {
-                    item.parsed = { ...item.parsed, expectedDigest: message.digest };
-                  }
-                });
-              });
+            const last = fileTrees.get(treeFile), earlier = movedFiles.get(treeFile);
+            fileTrees.set(treeFile, { digest: message.digest, tree: message.tree });
+            if (known && digestChanged) {
+              const before = last && last.digest === known ? last.tree : null;
+              movedFiles.set(treeFile, { digest: message.digest, before: earlier && earlier.digest === known ? earlier.before : before });
+              dropMovedReferences(treeFile, before);
             }
             // The first selection in a file asks for its props before the file's digest arrives; ask again.
             if (firstDigest && selectedElement) {
@@ -1760,6 +1809,8 @@ ${getEditorBodyMarkup(config)}
 
           // Remaps of saves the page has not re-rendered yet: until it does, its stamps hold the coordinates before them.
           let pendingStampRemaps = [];
+          // A save added or deleted elements. No line has to move for a framework to reuse the selected one's element.
+          let elementsChanged = false;
           function trackStaleStamps(remaps) {
             const fileOf = id => (parseSource(id) || {}).file;
             const at = (file, point) => file + ':' + point.line + ':' + point.column;
@@ -1779,14 +1830,26 @@ ${getEditorBodyMarkup(config)}
             const moved = item => { const old = parseSource(item.oldSourceId); return !!old && at(old.file, old) !== at(old.file, item.newCoordinates); };
             pendingStampRemaps = composed.concat(remaps.filter(item => !carried.has(item.oldSourceId))).filter(moved);
           }
+          /** Names the whole selection to a page that may have rebuilt its elements, or looks for them on their old lines. */
+          function nameSelection(lost = false) {
+            const frame = primaryPreview();
+            const owners = Object.fromEntries(selectedSources.map(source => [source, ((selectionSnapshots.get(source) || {}).owners || []).map(owner => owner.source)]));
+            if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectedElement.source, refresh: true, lost, others: selectedSources, owners }, '*');
+          }
           /** The page re-rendered, so its stamps are current again. */
           function pageRendered() {
+            const moved = pendingStampRemaps.length > 0 || elementsChanged;
             pendingStampRemaps = [];
+            elementsChanged = false;
+            // A click since the outside change picked an element by its old line. After a save of Glide's own, nothing is left to check.
+            movedFiles.forEach((change, file) => { if (getFileDigest(file) === change.digest) dropMovedReferences(file, change.before); });
+            movedFiles.clear();
             // Pins drawn at startup were checked against an empty frame. The page is showing its elements now.
             if (typeof renderComments === 'function') renderComments();
             // A duplicate is selected once the page shows it, as design tools do.
             const frame = primaryPreview();
-            if (selectOnRender && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender }, '*');
+            if (selectOnRender) { if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender }, '*'); }
+            else if (moved && selectedElement && !selectedElement.workspaceId) nameSelection();
             selectOnRender = null;
           }
 
@@ -1829,8 +1892,32 @@ ${getEditorBodyMarkup(config)}
             return undefined;
           }
 
+          function requireEditDigest(file, line, column, fallbackHash) {
+            const proof = typeof ownerProofs !== 'undefined' && ownerProofs.get(file + ':' + line + ':' + column);
+            const digest = (proof && proof.digest) || getFileDigest(file);
+            if (!digest) {
+              showToast('error', 'Source mapping is not ready. Select the element again.');
+              return null;
+            }
+            return { digest, hash: (proof && proof.hash) || fallbackHash };
+          }
+
           function parseSource(source) {
             return sourceMapping.parse(source, currentFile);
+          }
+
+          function refreshSelectionPanels() {
+            if (!selectedElement) return;
+            sourceProps.request();
+            refreshCodePanel();
+            refreshAnimationPanel();
+          }
+          /** An agent saved through Glide. Follow what moved, as after a save of the editor's own. */
+          function acceptAgentEdit(message) {
+            // It was made after an outside change this editor has not heard of. The tree that follows settles the selection.
+            if (message.changedFiles.some(file => (getFileDigest(file.path) || file.oldDigest) !== file.oldDigest)) return;
+            applyTransactionMappings(message);
+            refreshSelectionPanels();
           }
 
           function applyTransactionMappings(message) {
@@ -1840,7 +1927,7 @@ ${getEditorBodyMarkup(config)}
             const priorDigests = changedFiles.map(file => ({
               path: file.path,
               prior: (typeof getFileDigest === 'function' ? getFileDigest(file.path) : undefined)
-                || (typeof fileDigests !== 'undefined' ? fileDigests.get(normalizePathSlash(file.path)) : undefined),
+                || (typeof fileDigests !== 'undefined' ? fileDigests.get(normalizePathSlash(file.path)) : undefined) || file.oldDigest,
               next: file.newDigest
             }));
             changedFiles.forEach(file => {
@@ -1854,21 +1941,24 @@ ${getEditorBodyMarkup(config)}
             });
             const remaps = message.selectionRemaps || [];
             const deleted = new Set(message.deletedSourceIds || []);
+            if (deleted.size || (message.createdSourceIds || []).length) elementsChanged = true;
             const isDeleted = source => {
               const parsed = parseSource(source);
               return parsed && deleted.has(parsed.file + ':' + parsed.line + ':' + parsed.column);
             };
-            selectedSources = selectedSources.filter(source => !isDeleted(source));
-            for (const key of Array.from(selectionSnapshots.keys())) {
-              if (isDeleted(key)) selectionSnapshots.delete(key);
+            // An element goes with the component usage that draws it, though its own line stays for the other usages.
+            const isGone = (source, item) => isDeleted(source) || ((item && item.owners) || []).some(owner => isDeleted(owner.source));
+            const stays = selectedSources.map(source => !isGone(source, selectionSnapshots.get(source)));
+            selectedSources = selectedSources.filter((source, i) => stays[i]);
+            selectedRects = selectedRects.filter((rect, i) => stays[i]);
+            for (const [key, snapshot] of Array.from(selectionSnapshots)) {
+              if (isGone(key, snapshot)) selectionSnapshots.delete(key);
             }
-            if (selectedElement && isDeleted(selectedElement.source)) {
-              selectedElement = null;
-              selectedRects = [];
-              selectedComputedStyles = null;
-              selectedComputedSource = null;
-              clearOverlay();
-              showNoSelection();
+            if (selectedElement && isGone(selectedElement.source, selectedElement)) {
+              // The page may reuse the element for the next usage, and would report that one as selected.
+              const frame = primaryPreview();
+              if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
+              clearEditorSelection();
             }
             if (glideClipboard && isDeleted(glideClipboard.source)) glideClipboard = null;
             // Another element may take a deleted one's place, so a request waiting for it must fail.
@@ -1885,22 +1975,21 @@ ${getEditorBodyMarkup(config)}
               const sameFilePath = (a, b) => (typeof sameSourceFile === 'function' ? sameSourceFile(a, b) : normalizePathSlash(a) === normalizePathSlash(b));
               const entries = Array.from(stagedEdits.entries());
               stagedEdits.clear();
+              const stage = (key, propKey, item) => {
+                if (!stagedEdits.has(key)) stagedEdits.set(key, new Map());
+                stagedEdits.get(key).set(propKey, item);
+              };
               entries.forEach(([sourceKey, propMap]) => {
-                if (isDeleted(sourceKey)) return;
                 const nextKey = remap(sourceKey);
                 const nextParsed = parseSource(nextKey);
-                const updatedMap = stagedEdits.get(nextKey) || new Map();
                 propMap.forEach((item, propKey) => {
+                  const inFile = file => !!file && sameFilePath(file, item.parsed.file);
+                  const changed = changedFiles.find(f => inFile(f.path) || inFile(f.relativePath));
+                  // Made before an outside change: this save's moves say nothing about its line.
+                  if (changed && item.parsed.expectedDigest !== changed.oldDigest) { stage(sourceKey, propKey, item); return; }
+                  if (isDeleted(sourceKey)) return;
                   const baseParsed = nextParsed ? { ...item.parsed, ...nextParsed } : { ...item.parsed };
-                  const changed = changedFiles.find(f => baseParsed.file && (
-                    (f.path && sameFilePath(f.path, baseParsed.file))
-                    || (f.relativePath && sameFilePath(f.relativePath, baseParsed.file))
-                  ));
-                  const remapDigest = !changed && baseParsed.file
-                    ? (remaps.find(r => r.newDigest && sameFilePath((parseSource(r.oldSourceId) || {}).file, baseParsed.file)) || {}).newDigest
-                    : undefined;
-                  const nextDigest = (changed && changed.newDigest) || remapDigest;
-                  if (nextDigest) baseParsed.expectedDigest = nextDigest;
+                  if (changed) baseParsed.expectedDigest = changed.newDigest;
                   let nextSideEffectDigests = item.sideEffectDigests;
                   if (item.sideEffectDigests && changedFiles.length) {
                     const updatedDigests = { ...item.sideEffectDigests };
@@ -1909,19 +1998,18 @@ ${getEditorBodyMarkup(config)}
                         (f.path && sameFilePath(f.path, seKey))
                         || (f.relativePath && sameFilePath(f.relativePath, seKey))
                       );
-                      if (seChanged && seChanged.newDigest) updatedDigests[seKey] = seChanged.newDigest;
+                      if (seChanged && seChanged.newDigest && updatedDigests[seKey] === seChanged.oldDigest) updatedDigests[seKey] = seChanged.newDigest;
                     });
                     nextSideEffectDigests = updatedDigests;
                   }
                   const nextPreview = item.previewTarget ? remap(item.previewTarget) : nextKey;
-                  updatedMap.set(propKey, {
-                    ...item,
+                  // The same object: a batch on its way finds the items it applied by identity.
+                  stage(nextKey, propKey, Object.assign(item, {
                     parsed: baseParsed,
                     ...(nextSideEffectDigests ? { sideEffectDigests: nextSideEffectDigests } : {}),
                     previewTarget: nextPreview
-                  });
+                  }));
                 });
-                if (updatedMap.size) stagedEdits.set(nextKey, updatedMap);
               });
               if (typeof updateStagingBarUI === 'function') updateStagingBarUI();
             }
@@ -1972,11 +2060,14 @@ ${getEditorBodyMarkup(config)}
               return item;
             };
             let commentsMoved = false;
-            const revivedComments = new Set();
+            const settledComments = new Set();
             if (typeof canvasComments !== 'undefined') {
+              if (typeof loadComments === 'function') loadComments();
               const detached = canvasComments.map(item => {
-                const next = applyAnchor(item);
-                if (item && item.gone && next && !next.gone) revivedComments.add(next);
+                const followed = !!message.transactionId && (item.follows || []).includes(message.transactionId);
+                let next = followed ? item : applyAnchor(item);
+                if (!followed && message.transactionId && item.source) next = { ...next, follows: (item.follows || []).concat(message.transactionId).slice(-20) };
+                if (followed || (item.gone && !next.gone)) settledComments.add(next);
                 return next;
               });
               if (detached.some((item, index) => item !== canvasComments[index])) { canvasComments = detached; commentsMoved = true; }
@@ -1994,8 +2085,8 @@ ${getEditorBodyMarkup(config)}
               return;
             }
             trackStaleStamps(remaps);
-            if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item.source && !item.gone && !revivedComments.has(item))) {
-              canvasComments = canvasComments.map(item => (item.source && !item.gone && !revivedComments.has(item) ? { ...item, source: remap(item.source) } : item));
+            if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item.source && !item.gone && !settledComments.has(item))) {
+              canvasComments = canvasComments.map(item => (item.source && !item.gone && !settledComments.has(item) ? { ...item, source: remap(item.source) } : item));
               commentsMoved = true;
             }
             if (typeof draftAnchor !== 'undefined' && draftAnchor && draftAnchor.source && !draftAnchor.gone && !draftRevived) {
@@ -2004,20 +2095,13 @@ ${getEditorBodyMarkup(config)}
             }
             if (commentsMoved && typeof saveComments === 'function') saveComments();
             selectedSources = selectedSources.map(remap);
+            const remapOwners = item => (Array.isArray(item.owners) ? { ...item, owners: item.owners.map(owner => ({ ...owner, source: remap(owner.source) })) } : item);
             if (selectionSnapshots.size) {
               const entries = Array.from(selectionSnapshots.entries());
               selectionSnapshots.clear();
-              entries.forEach(([key, snapshot]) => { selectionSnapshots.set(remap(key), snapshot); });
+              entries.forEach(([key, snapshot]) => { selectionSnapshots.set(remap(key), remapOwners(snapshot)); });
             }
-            if (selectedElement) {
-              selectedElement = {
-                ...selectedElement,
-                source: remap(selectedElement.source),
-                ...(Array.isArray(selectedElement.owners)
-                  ? { owners: selectedElement.owners.map(owner => ({ ...owner, source: remap(owner.source) })) }
-                  : {}),
-              };
-            }
+            if (selectedElement) selectedElement = { ...remapOwners(selectedElement), source: remap(selectedElement.source) };
             if (typeof editScopeController !== 'undefined' && editScopeController) editScopeController.remap(remap);
             if (selectedComputedSource) selectedComputedSource = remap(selectedComputedSource);
             if (glideClipboard && glideClipboard.source) glideClipboard.source = remap(glideClipboard.source);
@@ -3863,7 +3947,8 @@ ${getEditorBodyMarkup(config)}
             if (!data.refresh) commitFocusedField();
             const isShift = data.isShift;
             // A page that has not re-rendered a save yet reports the coordinates from before it.
-            const source = pendingStampRemaps.length ? sourceMapping.remap(data.source, pendingStampRemaps, currentFile) : data.source;
+            const current = id => (pendingStampRemaps.length ? sourceMapping.remap(id, pendingStampRemaps, currentFile) : id);
+            const source = current(data.source);
             const rect = data.rect;
 
             if (source) {
@@ -3891,7 +3976,7 @@ ${getEditorBodyMarkup(config)}
 
             // The bridges send the tag inside computedStyles on overlay messages.
             const tagName = (data.computedStyles && data.computedStyles.tagName) || data.tagName;
-            const owners = data.owners || [];
+            const owners = (data.owners || []).map(owner => ({ ...owner, source: current(owner.source) }));
             const snapshotKey = refreshed !== -1 ? selectedSources[refreshed] : source;
             selectionSnapshots.set(snapshotKey, {
               tagName: tagName,
@@ -4261,7 +4346,9 @@ ${getEditorBodyMarkup(config)}
               });
             }
             if (data.type === 'glide:clear-selection') {
-              clearEditorSelection();
+              // A rebuilt page looked on the old line. It clears the selection itself if the new one is gone too.
+              if (data.lost && selectedElement && !selectedElement.workspaceId) nameSelection(true);
+              else clearEditorSelection();
             }
             if (data.type === 'glide:element-hover-exit') {
               hoveredElement = null;
@@ -4275,10 +4362,13 @@ ${getEditorBodyMarkup(config)}
                   ? sourceMapping.remap(data.source, pendingStampRemaps, currentFile)
                   : data.source;
                 const keepExisting = selectedElement && (selectedElement.source === remapped || selectedElement.source === data.source);
+                const clicked = keepExisting ? null : selectedElement;
                 selectedElement = keepExisting
                   ? { ...selectedElement, source: remapped }
                   : { source: remapped };
                 sendEdit({ type: 'text', value: data.value }, true);
+                // A click on another element does not end a text edit. The next edit belongs to that element.
+                if (clicked) selectedElement = clicked;
               }
             }
 
@@ -6833,7 +6923,9 @@ ${getEditorBodyMarkup(config)}
               return;
             }
             const targetFile = parsed.file || currentFile;
-            const digest = typeof getFileDigest === 'function' ? getFileDigest(targetFile) : fileDigests.get(normalizePathSlash(targetFile));
+            const targetAuth = requireEditDigest(targetFile, parsed.line, parsed.column, parsed.hash);
+            if (!targetAuth) return;
+            const { digest, hash: targetHash } = targetAuth;
 
             // 2. Image files
             if (imageFile) {
@@ -6854,7 +6946,7 @@ ${getEditorBodyMarkup(config)}
                 if (!res.ok || !payload.url) throw new Error(payload.error || 'Image upload failed.');
                 socket.send(JSON.stringify({
                   type: 'clipboard-paste',
-                  file: targetFile, line: parsed.line, column: parsed.column, hash: parsed.hash,
+                  file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
                   expectedDigest: digest, placement: placement,
                   kind: 'image-url', url: payload.url, alt: alt,
                 }));
@@ -6876,7 +6968,7 @@ ${getEditorBodyMarkup(config)}
               }
               socket.send(JSON.stringify({
                 type: 'clipboard-paste',
-                file: targetFile, line: parsed.line, column: parsed.column, hash: parsed.hash,
+                file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
                 expectedDigest: digest, placement: placement,
                 kind: 'svg', content: svgSnippet, alt: alt,
               }));
@@ -6888,7 +6980,7 @@ ${getEditorBodyMarkup(config)}
             if (htmlData.trim()) {
               socket.send(JSON.stringify({
                 type: 'clipboard-paste',
-                file: targetFile, line: parsed.line, column: parsed.column, hash: parsed.hash,
+                file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
                 expectedDigest: digest, placement: placement,
                 kind: 'html', content: htmlData,
               }));
@@ -6899,7 +6991,7 @@ ${getEditorBodyMarkup(config)}
             // 5. Plain text
             socket.send(JSON.stringify({
               type: 'clipboard-paste',
-              file: targetFile, line: parsed.line, column: parsed.column, hash: parsed.hash,
+              file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
               expectedDigest: digest, placement: placement,
               kind: 'text', content: textData,
             }));
@@ -7368,6 +7460,8 @@ ${getEditorBodyMarkup(config)}
               if (animationJsLocked) return;
               const parsed = selectedElement && parseSource(selectedElement.source);
               if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
+              const targetAuth = requireEditDigest(parsed.file, parsed.line, parsed.column, parsed.hash);
+              if (!targetAuth) return;
               const trigger = document.getElementById('anim-trigger').value;
               const rep = document.getElementById('edit-representation')?.value;
               const payload = {
@@ -7375,7 +7469,8 @@ ${getEditorBodyMarkup(config)}
                 file: parsed.file,
                 line: parsed.line,
                 column: parsed.column,
-                expectedDigest: getFileDigest(parsed.file),
+                hash: targetAuth.hash,
+                expectedDigest: targetAuth.digest,
                 ...(rep ? { authoringRepresentation: rep } : {}),
                 animation: trigger === 'none' ? null : {
                   trigger,
@@ -7396,12 +7491,15 @@ ${getEditorBodyMarkup(config)}
               if (animationJsLocked) return;
               const parsed = selectedElement && parseSource(selectedElement.source);
               if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
+              const targetAuth = requireEditDigest(parsed.file, parsed.line, parsed.column, parsed.hash);
+              if (!targetAuth) return;
               socket.send(JSON.stringify({
                 type: 'apply-animation',
                 file: parsed.file,
                 line: parsed.line,
                 column: parsed.column,
-                expectedDigest: getFileDigest(parsed.file),
+                hash: targetAuth.hash,
+                expectedDigest: targetAuth.digest,
                 animation: null,
               }));
             });
@@ -7541,6 +7639,7 @@ ${getEditorBodyMarkup(config)}
               }
               if (message.query === 'resolve-request') {
                 const payload = message.payload || {};
+                loadComments();
                 canvasComments = commentStore.resolve(canvasComments, String(payload.id), typeof payload.note === 'string' ? payload.note : '', Date.now());
                 saveComments();
                 showToast('success', '✓ Your agent resolved a request');
@@ -7636,10 +7735,18 @@ ${getEditorBodyMarkup(config)}
 
           // ── COMMENTS STATE & FUNCTIONS ──
           let canvasComments = [];
-          try { canvasComments = commentStore.load(localStorage.getItem('glide_canvas_comments')); } catch(e) {}
+          loadComments();
           let activeCommentId = null;
           // The element under a note that has not been posted yet. A save moves it with the page.
           let draftAnchor = null;
+
+          /** The saved notes. Another tab may have changed them since this one loaded. */
+          function loadComments() {
+            try {
+              const stored = localStorage.getItem('glide_canvas_comments');
+              if (stored !== null) canvasComments = commentStore.load(stored);
+            } catch(e) {}
+          }
 
           function saveComments() {
             try {
@@ -7830,6 +7937,7 @@ ${getEditorBodyMarkup(config)}
               }
               const asRequest = card.querySelector('#comment-request-input');
               if (asRequest && asRequest.checked) newComment.kind = 'request';
+              loadComments();
               canvasComments.push(newComment);
               draftAnchor = null;
               tempPin.remove();
@@ -7857,6 +7965,7 @@ ${getEditorBodyMarkup(config)}
           }
 
           function resolveComment(id) {
+            loadComments();
             canvasComments = canvasComments.filter(c => c.id !== id);
             activeCommentId = null;
             saveComments();
@@ -8023,14 +8132,16 @@ ${getEditorBodyMarkup(config)}
               return;
             }
             const targetFile = parsed.file || currentFile;
-            const digest = typeof getFileDigest === 'function' ? getFileDigest(targetFile) : fileDigests.get(normalizePathSlash(targetFile));
+            const targetAuth = requireEditDigest(targetFile, parsed.line, parsed.column, parsed.hash);
+            if (!targetAuth) return;
+            const { digest, hash: targetHash } = targetAuth;
             if (target.mode === 'replace-img') {
               socket.send(JSON.stringify({
                 type: 'edit',
                 file: targetFile,
                 line: parsed.line,
                 column: parsed.column,
-                hash: parsed.hash,
+                hash: targetHash,
                 expectedDigest: digest,
                 change: { type: 'attribute', property: 'src', value: asset.webUrl },
               }));
@@ -8044,7 +8155,7 @@ ${getEditorBodyMarkup(config)}
               file: targetFile,
               line: parsed.line,
               column: parsed.column,
-              hash: parsed.hash,
+              hash: targetHash,
               expectedDigest: digest,
               webUrl: asset.webUrl,
               alt: alt,

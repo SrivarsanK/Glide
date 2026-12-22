@@ -287,6 +287,10 @@ export function glideBridge(
   // so the editor can track, highlight, and inspect any clicked element.
   // Like sendMsg() but works for ANY element — with or without sourceAttr.
   function sendMsgForAny(type: string, el: BridgeAny, isShift?: boolean, refresh?: boolean) {
+    announceRender();
+    // Held back by a drag: its end restores the element's styles, which reports the element again.
+    if (stampsDirty) return;
+    if (type === 'glide:element-selected' && !refresh) pickedSinceRender = true;
     if (type === 'glide:element-selected') rememberSlot(el);
     var src = bridgeDom.getElId(el);
     var r = el.getBoundingClientRect();
@@ -361,6 +365,24 @@ export function glideBridge(
     postResolveSource(type, el, src);
   }
 
+  var treeDirty = false;
+  // Stamped elements were added or removed, or stamps moved: the source was re-rendered. A class change may be the
+  // editor's preview, and a <style> swap is Tailwind's CSS update; neither means the stamps are current.
+  var stampsDirty = false;
+  // Newer than the selection the editor names in answer to the render.
+  var pickedSinceRender = false;
+  function sendDirtyTree() {
+    treeDirty = false;
+    if (stampsDirty) pickedSinceRender = false;
+    sendDOMTree(stampsDirty);
+    stampsDirty = false;
+  }
+  // Goes before any report with a source. Until the editor hears of a render, it takes a line for one from before
+  // the last save and moves it on, to another element. A drag holds both back until it ends.
+  function announceRender() {
+    if (stampsDirty && !isDragging) sendDirtyTree();
+  }
+
   // `rendered`: the page was just rendered from source (loaded, or elements or stamps changed), so its stamps are current.
   function sendDOMTree(rendered?: boolean) {
     var body = document.body;
@@ -417,7 +439,7 @@ export function glideBridge(
       }
       selected = replacement;
       if (selected) selected.setAttribute('__GLIDE_SELECTED_ATTR__', '');
-      else window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
+      else window.parent.postMessage({ type: 'glide:clear-selection', lost: true }, '*');
     }
     if (hovered && hovered.isConnected === false) {
       var hoverSrc = hovered.getAttribute('__GLIDE_SOURCE_ATTR__');
@@ -441,6 +463,16 @@ export function glideBridge(
     if (!type) return 'Component';
     return type.displayName || type.name || (type.render && (type.render.displayName || type.render.name))
       || (type.type && glideComponentName(type.type)) || 'Component';
+  }
+  // React keeps two records of each component and swaps them when it renders. An element, or a record of an
+  // earlier render, can point at the one that is out of date, which still names the line from before a save.
+  function glideCurrentFiber(fiber: BridgeAny): BridgeAny {
+    if (!fiber || !fiber.alternate) return fiber;
+    if (!fiber.return) return fiber.stateNode && fiber.stateNode.current === fiber.alternate ? fiber.alternate : fiber;
+    for (var child = glideCurrentFiber(fiber.return).child; child; child = child.sibling) {
+      if (child === fiber || child === fiber.alternate) return child;
+    }
+    return fiber;
   }
   function glideRootElement(fiber: BridgeAny): BridgeAny {
     for (var child = fiber.child; child; child = child.child) {
@@ -503,11 +535,12 @@ export function glideBridge(
       // React's development build records the component that created each element. The definition of
       // that component holds el, also when el is not its root, and also when el is passed to another
       // component as a child. A production build has no record: only a component whose root is el is found.
-      var dev = '_debugOwner' in el[key];
+      var own = glideCurrentFiber(el[key]);
+      var dev = '_debugOwner' in own;
       // A className reaches el through a further component only if that component has the same root.
       var anchor = el;
-      for (var fiber = dev ? el[key]._debugOwner : el[key].return, depth = 0; fiber && depth < 50 && owners.length < 6;
-        fiber = dev ? fiber._debugOwner : fiber.return, depth++) {
+      for (var fiber = glideCurrentFiber(dev ? own._debugOwner : own.return), depth = 0; fiber && depth < 50 && owners.length < 6;
+        fiber = glideCurrentFiber(dev ? fiber._debugOwner : fiber.return), depth++) {
         if (!dev && typeof fiber.type === 'string') break;
         var props = fiber.memoizedProps;
         if (!fiber.type || !props || typeof props !== 'object') { if (dev) break; continue; }
@@ -903,6 +936,7 @@ export function glideBridge(
 
     var finalR = dragEl.getBoundingClientRect();
 
+    announceRender();
     window.parent.postMessage({
       type: 'glide:element-drag-end',
       clientX: clientX,
@@ -1100,6 +1134,7 @@ export function glideBridge(
             var value = newText, before = el.previousSibling, after = el.nextSibling;
             if (value && (originalText || '').charAt(0) === ' ' && before && before.nodeType === 3 && (before.nodeValue || '').slice(-1).trim()) value = ' ' + value;
             if (value && (originalText || '').slice(-1) === ' ' && after && after.nodeType === 3 && (after.nodeValue || '').charAt(0).trim()) value += ' ';
+            announceRender();
             window.parent.postMessage({
               type: 'glide:inline-text-edit',
               source: src,
@@ -1475,13 +1510,54 @@ export function glideBridge(
     if (e.data.type === 'glide:select-element-by-id') {
       var el = resolveElementById(e.data.id);
       var isShift = e.data.isShift;
-      if (el) {
-        if (!isShift) {
-          var old = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
-          for (var i = 0; i < old.length; i++) {
-            old[i].removeAttribute('__GLIDE_SELECTED_ATTR__');
-          }
+      if (e.data.refresh) {
+        // Usages of one component share its source, so `owners` names the usages each element was picked in.
+        var usageOf = function(item: BridgeAny) { return glideOwners(item).map(function(owner) { return owner.source; }).join(); };
+        var keyOf = function(item: BridgeAny) {
+          var source = item.getAttribute('__GLIDE_SOURCE_ATTR__');
+          return source ? source + ',' + usageOf(item) : item;
+        };
+        var find = function(id: string) {
+          var found = resolveElementById(id);
+          var usage = ((e.data.owners || {})[id] || []).map(stripSourceHash).join();
+          if (!found || !usage) return found;
+          var source = found.getAttribute('__GLIDE_SOURCE_ATTR__');
+          // None may match: that usage is gone, or React has not taken over a server-rendered page yet.
+          return [found].concat(Array.from(document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]'))).find(function(item: BridgeAny) {
+            return item.getAttribute('__GLIDE_SOURCE_ATTR__') === source && usageOf(item) === usage;
+          }) || null;
+        };
+        var drawn = !!el;
+        el = find(e.data.id);
+        // The user selected another element since the render this answers.
+        if (pickedSinceRender && selected && el !== selected) return;
+        if (!el) {
+          // The page may still be drawing the element, unless it had one and lost it, or now shows another usage in its place.
+          if (selected ? !drawn : !e.data.lost) return;
+          document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]').forEach(function(item) { item.removeAttribute('__GLIDE_SELECTED_ATTR__'); });
+          selected = null;
+          window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
+          return;
         }
+        // A page that rebuilt its elements lost its marks, may have guessed one by its old line, and may
+        // have reused a marked element for another source. A right mark stays: of repeated rows, it is the picked one.
+        var others = (e.data.others || []).map(find).filter(Boolean);
+        var wanted = others.concat(el).map(keyOf);
+        var kept: BridgeAny[] = [];
+        document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]').forEach(function(item: BridgeAny) {
+          if (item !== selected && wanted.indexOf(keyOf(item)) !== -1) kept.push(keyOf(item));
+          else item.removeAttribute('__GLIDE_SELECTED_ATTR__');
+        });
+        others.forEach(function(other: BridgeAny) {
+          if (kept.indexOf(keyOf(other)) === -1) other.setAttribute('__GLIDE_SELECTED_ATTR__', '');
+        });
+      } else if (el && !isShift) {
+        var old = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
+        for (var i = 0; i < old.length; i++) {
+          old[i].removeAttribute('__GLIDE_SELECTED_ATTR__');
+        }
+      }
+      if (el) {
         if (isShift && el.hasAttribute('__GLIDE_SELECTED_ATTR__')) {
           el.removeAttribute('__GLIDE_SELECTED_ATTR__');
           sendMsg('glide:element-deselected', el, isShift);
@@ -1491,7 +1567,7 @@ export function glideBridge(
           selected = el;
           el.setAttribute('__GLIDE_SELECTED_ATTR__', '');
           if (e.data.scrollIntoView) el.scrollIntoView({ behavior: 'instant', block: 'nearest' });
-          sendMsg('glide:element-selected', el, isShift);
+          sendMsg('glide:element-selected', el, isShift, e.data.refresh);
         }
       }
     }
@@ -1595,10 +1671,6 @@ export function glideBridge(
   // animation frame. Telemetry must never feed back into another DOM refresh.
   if (typeof MutationObserver !== 'undefined') {
     var mutationFrame: BridgeAny = null;
-    var treeDirty = false;
-    // Stamped elements were added or removed, or stamps moved: the source was re-rendered. A class change may be the
-    // editor's preview, and a <style> swap is Tailwind's CSS update; neither means the stamps are current.
-    var stampsDirty = false;
     function stamped(node: BridgeAny): boolean {
       return node.nodeType === 1 && (node.hasAttribute('__GLIDE_SOURCE_ATTR__') || !!node.querySelector('[__GLIDE_SOURCE_ATTR__]'));
     }
@@ -1627,7 +1699,7 @@ export function glideBridge(
         if (isDragging || win.__glide_inline_editing__) return;
         sendReadyState();
         // The tree goes first: it tells the editor the page re-rendered, so the stamps that follow are current.
-        if (treeDirty) { treeDirty = false; sendDOMTree(stampsDirty); stampsDirty = false; }
+        if (treeDirty) sendDirtyTree();
         applyWorkspaceLayerFlags();
         applyEmptyFrameGuides();
         win.__glide_update_selection_node__();
