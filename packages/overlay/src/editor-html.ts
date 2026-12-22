@@ -1825,9 +1825,10 @@ ${getEditorBodyMarkup(config)}
             pendingStampRemaps = composed.concat(remaps.filter(item => !carried.has(item.oldSourceId))).filter(moved);
           }
           /** Names the whole selection to a page that may have rebuilt its elements, or looks for them on their old lines. */
-          function nameSelection() {
+          function nameSelection(lost = false) {
             const frame = primaryPreview();
-            if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectedElement.source, refresh: true, others: selectedSources }, '*');
+            const owners = Object.fromEntries(selectedSources.map(source => [source, ((selectionSnapshots.get(source) || {}).owners || []).map(owner => owner.source)]));
+            if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectedElement.source, refresh: true, lost, others: selectedSources, owners }, '*');
           }
           /** The page re-rendered, so its stamps are current again. */
           function pageRendered() {
@@ -2071,20 +2072,13 @@ ${getEditorBodyMarkup(config)}
             }
             if (commentsMoved && typeof saveComments === 'function') saveComments();
             selectedSources = selectedSources.map(remap);
+            const remapOwners = item => (Array.isArray(item.owners) ? { ...item, owners: item.owners.map(owner => ({ ...owner, source: remap(owner.source) })) } : item);
             if (selectionSnapshots.size) {
               const entries = Array.from(selectionSnapshots.entries());
               selectionSnapshots.clear();
-              entries.forEach(([key, snapshot]) => { selectionSnapshots.set(remap(key), snapshot); });
+              entries.forEach(([key, snapshot]) => { selectionSnapshots.set(remap(key), remapOwners(snapshot)); });
             }
-            if (selectedElement) {
-              selectedElement = {
-                ...selectedElement,
-                source: remap(selectedElement.source),
-                ...(Array.isArray(selectedElement.owners)
-                  ? { owners: selectedElement.owners.map(owner => ({ ...owner, source: remap(owner.source) })) }
-                  : {}),
-              };
-            }
+            if (selectedElement) selectedElement = { ...remapOwners(selectedElement), source: remap(selectedElement.source) };
             if (typeof editScopeController !== 'undefined' && editScopeController) editScopeController.remap(remap);
             if (selectedComputedSource) selectedComputedSource = remap(selectedComputedSource);
             if (glideClipboard && glideClipboard.source) glideClipboard.source = remap(glideClipboard.source);
@@ -3930,7 +3924,8 @@ ${getEditorBodyMarkup(config)}
             if (!data.refresh) commitFocusedField();
             const isShift = data.isShift;
             // A page that has not re-rendered a save yet reports the coordinates from before it.
-            const source = pendingStampRemaps.length ? sourceMapping.remap(data.source, pendingStampRemaps, currentFile) : data.source;
+            const current = id => (pendingStampRemaps.length ? sourceMapping.remap(id, pendingStampRemaps, currentFile) : id);
+            const source = current(data.source);
             const rect = data.rect;
 
             if (source) {
@@ -3958,7 +3953,7 @@ ${getEditorBodyMarkup(config)}
 
             // The bridges send the tag inside computedStyles on overlay messages.
             const tagName = (data.computedStyles && data.computedStyles.tagName) || data.tagName;
-            const owners = data.owners || [];
+            const owners = (data.owners || []).map(owner => ({ ...owner, source: current(owner.source) }));
             const snapshotKey = refreshed !== -1 ? selectedSources[refreshed] : source;
             selectionSnapshots.set(snapshotKey, {
               tagName: tagName,
@@ -4329,7 +4324,7 @@ ${getEditorBodyMarkup(config)}
             }
             if (data.type === 'glide:clear-selection') {
               // A rebuilt page looked on the old line. It clears the selection itself if the new one is gone too.
-              if (data.lost && selectedElement && !selectedElement.workspaceId) nameSelection();
+              if (data.lost && selectedElement && !selectedElement.workspaceId) nameSelection(true);
               else clearEditorSelection();
             }
             if (data.type === 'glide:element-hover-exit') {
@@ -4344,10 +4339,13 @@ ${getEditorBodyMarkup(config)}
                   ? sourceMapping.remap(data.source, pendingStampRemaps, currentFile)
                   : data.source;
                 const keepExisting = selectedElement && (selectedElement.source === remapped || selectedElement.source === data.source);
+                const clicked = keepExisting ? null : selectedElement;
                 selectedElement = keepExisting
                   ? { ...selectedElement, source: remapped }
                   : { source: remapped };
                 sendEdit({ type: 'text', value: data.value }, true);
+                // A click on another element does not end a text edit. The next edit belongs to that element.
+                if (clicked) selectedElement = clicked;
               }
             }
 

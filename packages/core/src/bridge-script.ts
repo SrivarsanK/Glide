@@ -288,6 +288,9 @@ export function glideBridge(
   // Like sendMsg() but works for ANY element — with or without sourceAttr.
   function sendMsgForAny(type: string, el: BridgeAny, isShift?: boolean, refresh?: boolean) {
     announceRender();
+    // Held back by a drag: its end restores the element's styles, which reports the element again.
+    if (stampsDirty) return;
+    if (type === 'glide:element-selected' && !refresh) pickedSinceRender = true;
     if (type === 'glide:element-selected') rememberSlot(el);
     var src = bridgeDom.getElId(el);
     var r = el.getBoundingClientRect();
@@ -366,15 +369,18 @@ export function glideBridge(
   // Stamped elements were added or removed, or stamps moved: the source was re-rendered. A class change may be the
   // editor's preview, and a <style> swap is Tailwind's CSS update; neither means the stamps are current.
   var stampsDirty = false;
+  // Newer than the selection the editor names in answer to the render.
+  var pickedSinceRender = false;
   function sendDirtyTree() {
     treeDirty = false;
+    if (stampsDirty) pickedSinceRender = false;
     sendDOMTree(stampsDirty);
     stampsDirty = false;
   }
   // Goes before any report with a source. Until the editor hears of a render, it takes a line for one from before
-  // the last save and moves it on, to another element. A drag or a text edit holds the tree back until it ends.
+  // the last save and moves it on, to another element. A drag holds both back until it ends.
   function announceRender() {
-    if (stampsDirty && !isDragging && !win.__glide_inline_editing__) sendDirtyTree();
+    if (stampsDirty && !isDragging) sendDirtyTree();
   }
 
   // `rendered`: the page was just rendered from source (loaded, or elements or stamps changed), so its stamps are current.
@@ -1492,21 +1498,36 @@ export function glideBridge(
 
     if (e.data.type === 'glide:select-element-by-id') {
       var el = resolveElementById(e.data.id);
+      // The user selected another element since the render this answers.
+      if (e.data.refresh && pickedSinceRender && selected && el !== selected) return;
       var isShift = e.data.isShift;
       if (el) {
         if (e.data.refresh) {
           // A page that rebuilt its elements lost its marks, may have guessed one by its old line, and may
           // have reused a marked element for another source. A right mark stays: of repeated rows, it is the picked one.
-          var sourceOf = function(item: BridgeAny) { return item.getAttribute('__GLIDE_SOURCE_ATTR__') || item; };
-          var others = (e.data.others || []).map(resolveElementById).filter(Boolean);
-          var wanted = others.concat(el).map(sourceOf);
-          var keptSources: BridgeAny[] = [];
+          // Usages of one component share its source, so `owners` names the usages each element was picked in.
+          var keyOf = function(item: BridgeAny) {
+            var source = item.getAttribute('__GLIDE_SOURCE_ATTR__');
+            return source ? [source].concat(glideOwners(item).map(function(owner) { return owner.source; })).join() : item;
+          };
+          var find = function(id: string) {
+            var found = resolveElementById(id);
+            var usages = ((e.data.owners || {})[id] || []).map(stripSourceHash);
+            if (!found || !usages.length) return found;
+            var key = [found.getAttribute('__GLIDE_SOURCE_ATTR__')].concat(usages).join();
+            return keyOf(found) === key ? found : Array.prototype.find.call(document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]'),
+              function(item: BridgeAny) { return keyOf(item) === key; }) || found;
+          };
+          var others = (e.data.others || []).map(find).filter(Boolean);
+          el = find(e.data.id);
+          var wanted = others.concat(el).map(keyOf);
+          var kept: BridgeAny[] = [];
           document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]').forEach(function(item: BridgeAny) {
-            if (item !== selected && wanted.indexOf(sourceOf(item)) !== -1) keptSources.push(sourceOf(item));
+            if (item !== selected && wanted.indexOf(keyOf(item)) !== -1) kept.push(keyOf(item));
             else item.removeAttribute('__GLIDE_SELECTED_ATTR__');
           });
           others.forEach(function(other: BridgeAny) {
-            if (keptSources.indexOf(sourceOf(other)) === -1) other.setAttribute('__GLIDE_SELECTED_ATTR__', '');
+            if (kept.indexOf(keyOf(other)) === -1) other.setAttribute('__GLIDE_SELECTED_ATTR__', '');
           });
         } else if (!isShift) {
           var old = document.querySelectorAll('[__GLIDE_SELECTED_ATTR__]');
@@ -1525,7 +1546,7 @@ export function glideBridge(
           if (e.data.scrollIntoView) el.scrollIntoView({ behavior: 'instant', block: 'nearest' });
           sendMsg('glide:element-selected', el, isShift, e.data.refresh);
         }
-      } else if (e.data.refresh && !selected) {
+      } else if (e.data.lost && !selected) {
         window.parent.postMessage({ type: 'glide:clear-selection' }, '*');
       }
     }

@@ -364,6 +364,27 @@ describe('Bridge Script Syntax & Integrity', () => {
     row.setAttribute('data-gl-source', 'src/App.tsx:9:1');
     expect(select({ id: 'src/App.tsx:2:1', refresh: true, others: ['src/App.tsx:1:1', 'src/App.tsx:2:1'] })).toEqual(['H1', 'P']);
 
+    // Two <Card>s draw the same source line. React may hand the picked one's element to its neighbour, so the usage decides.
+    const card = (tag: string, line: number) => {
+      const node = makeEl('src/Card.tsx:3:3', tag, tag);
+      const usage = { type: function Card() {}, child: { type: 'section', stateNode: node }, memoizedProps: { 'data-gl-source': `src/App.tsx:${line}:3` } };
+      all.push(Object.assign(node, { __reactFiber$x: { _debugOwner: usage } }));
+      return node;
+    };
+    const [one] = [card('ONE', 9), card('TWO', 10)];
+    const usage = (line: number) => ({ 'src/Card.tsx:3:3': [`src/App.tsx:${line}:3:ab12`] });
+    const pick = (line: number) => ({ id: 'src/Card.tsx:3:3', refresh: true, others: ['src/Card.tsx:3:3'], owners: usage(line) });
+    expect(select(pick(10))).toEqual(['TWO']);
+    expect(select(pick(9))).toEqual(['ONE']);
+    for (const [line, tag] of [[9, 'ONE'], [10, 'TWO']] as const) {
+      expect(select({ id: 'src/App.tsx:2:1', refresh: true, others: ['src/Card.tsx:3:3', 'src/App.tsx:2:1'], owners: usage(line) })).toEqual(['P', tag]);
+    }
+    // A page without React's records still finds the source.
+    delete (one as any).__reactFiber$x;
+    expect(select(pick(9))).toEqual(['ONE']);
+    all.splice(-2);
+    select({ id: 'src/App.tsx:2:1' });
+
     // 4. A rebuilt page that lost the element tells the editor, which names it by its new line. Only a page
     // that cannot find that one either has nothing selected.
     const replies = (data: object) => { messages.length = 0; select(data); return messages.map(m => [m.type, !!m.lost]); };
@@ -373,7 +394,9 @@ describe('Bridge Script Syntax & Integrity', () => {
     messages.length = 0;
     sandbox.window.__glide_update_selection_node__();
     expect(messages.map(m => [m.type, !!m.lost])).toEqual([['glide:clear-selection', true]]);
-    expect(replies({ id: 'src/App.tsx:40:1', refresh: true })).toEqual([['glide:clear-selection', false]]);
+    // A page that just loaded had nothing to lose: its app may not have drawn the element yet.
+    expect(replies({ id: 'src/App.tsx:40:1', refresh: true })).toEqual([]);
+    expect(replies({ id: 'src/App.tsx:40:1', refresh: true, lost: true })).toEqual([['glide:clear-selection', false]]);
   });
 
   test('proxy bridge shares the unified bridge implementation with Vite bridge', () => {

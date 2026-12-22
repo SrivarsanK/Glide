@@ -687,8 +687,8 @@ describe('editor', () => {
       selectedElement = { source: 'src/App.tsx:4:3:ab12' }; selectedSources = ['src/App.tsx:5:3:cd34', 'src/App.tsx:4:3:ab12']`, context);
     const moved = `pendingStampRemaps = [{ oldSourceId: 'src/App.tsx:5:3', newCoordinates: { line: 4, column: 3 } }]`;
     // A framework that rebuilt the elements finds the selection by its old line, where the next element is now.
-    expect(posted(moved)).toEqual([{ type: 'glide:select-element-by-id', id: 'src/App.tsx:4:3:ab12', refresh: true,
-      others: ['src/App.tsx:5:3:cd34', 'src/App.tsx:4:3:ab12'] }]);
+    expect(posted(moved)).toEqual([{ type: 'glide:select-element-by-id', id: 'src/App.tsx:4:3:ab12', refresh: true, lost: false,
+      others: ['src/App.tsx:5:3:cd34', 'src/App.tsx:4:3:ab12'], owners: { 'src/App.tsx:5:3:cd34': [], 'src/App.tsx:4:3:ab12': [] } }]);
     expect(posted('')).toEqual([]);
     expect(posted(`${moved}; selectOnRender = 'src/App.tsx:9:3'`)).toEqual([{ type: 'glide:select-element-by-id', id: 'src/App.tsx:9:3' }]);
     // A drawn object is found again by its id.
@@ -863,7 +863,7 @@ describe('served scripts', () => {
     const stamped = [el];
     const document: any = {
       head: { appendChild: () => {} }, createElement: () => ({ id: '', textContent: '', appendChild: () => {} }),
-      addEventListener: on, removeEventListener: () => {}, readyState: 'complete',
+      addEventListener: on, removeEventListener: () => {}, readyState: 'complete', referrer: 'http://localhost:5173/',
       documentElement: { setAttribute: () => {}, removeAttribute: () => {}, hasAttribute: () => false },
       body: { children: [el], firstElementChild: el }, querySelector: () => null,
       querySelectorAll: (selector: string) => (selector === '[data-gl-source]' ? stamped : []),
@@ -874,13 +874,14 @@ describe('served scripts', () => {
     // Timers wait for flush(), as in a browser: the static freeze polls on one until the page is quiet.
     const timers: Function[] = [];
     const context = vm.createContext({ window, document, setTimeout: (fn: any) => { timers.push(fn); return null; }, clearTimeout: () => {},
-      setInterval: () => 1, clearInterval: () => {}, requestAnimationFrame, cancelAnimationFrame: () => {}, MutationObserver, Math, String, console });
+      setInterval: () => 1, clearInterval: () => {}, requestAnimationFrame, cancelAnimationFrame: () => {}, MutationObserver, Math, String, console, URL });
     Object.assign(window, { window, document, requestAnimationFrame, cancelAnimationFrame: () => {}, MutationObserver });
     vm.runInContext(code, context);
     const flush = () => { frames.splice(0).forEach(fn => fn(0)); timers.splice(0).forEach(fn => fn()); };
     const click = () => (listeners.pointerdown || listeners.mousedown || []).forEach(listener => listener({ target: el, shiftKey: false,
       ctrlKey: false, metaKey: false, button: 0, clientX: 20, clientY: 20, pointerId: 1, preventDefault() {}, stopPropagation() {} }));
-    return { messages, listeners, el, observers, flush, click, stamped };
+    const ask = (data: object) => listeners.message.forEach(fn => fn({ source: window.parent, origin: 'http://localhost:5173', data }));
+    return { messages, listeners, el, observers, flush, click, stamped, ask };
   }
 
   test.each(bridges)('the %s keeps the selection when a remount after a save moves its stamp', (_name, script) => {
@@ -934,7 +935,7 @@ describe('served scripts', () => {
     }
   });
 
-  test.each(bridges)('the %s reports a re-render held back during a drag or a text edit before the result', (_name, script) => {
+  test.each(bridges)('the %s reports a re-render at once during a text edit, and after a drag, before the result', (_name, script) => {
     for (const gesture of ['glide:inline-text-edit', 'glide:element-drag-end']) {
       const { messages, observers, listeners, el, flush, click } = runBridge(script(), 'Box');
       const handlers: Record<string, Function> = {};
@@ -950,11 +951,53 @@ describe('served scripts', () => {
       observers.forEach(fn => fn([{ type: 'attributes', attributeName: 'data-gl-source', target: el }]));
       flush();
       listeners.scroll.forEach(fn => fn({}));
-      expect(messages.map(m => m.type), gesture).not.toContain('glide:dom-tree');
+      const seen = () => messages.filter(m => m.type === 'glide:dom-tree' || m.source === 'src/App.tsx:9:5').map(m => [m.type, m.rendered ?? m.refresh]);
+      // The outline follows an element being typed in; in a drag it follows the pointer.
+      const early = gesture === 'glide:inline-text-edit' ? [['glide:dom-tree', true], ['glide:element-selected', true], ['glide:overlay', true]] : [];
+      expect(seen(), gesture).toEqual(early);
       if (gesture === 'glide:inline-text-edit') { el.textContent = 'Typed'; handlers.blur(); } else pointer('pointerup', 60);
-      const seen = messages.filter(m => m.type === 'glide:dom-tree' || m.type === gesture);
-      expect(seen.map(m => [m.type, m.rendered ?? m.source]), gesture).toEqual([['glide:dom-tree', true], [gesture, 'src/App.tsx:9:5']]);
+      // Ending either one changes the element's own attributes, so the page looks at the selection again.
+      observers.forEach(fn => fn([{ type: 'attributes', attributeName: 'style', target: el }]));
+      flush();
+      expect(seen().slice(0, early.length || 2), gesture).toEqual(early.length ? early : [['glide:dom-tree', true], [gesture, undefined]]);
+      expect(seen().filter(([type]) => type === gesture), gesture).toHaveLength(1);
+      expect(seen(), gesture).toContainEqual(['glide:overlay', true]);
     }
+  });
+
+  test.each(bridges)('the %s lets a click that ends a text edit win over the selection from before a re-render', (_name, script) => {
+    const { messages, observers, listeners, el, flush, click, stamped, ask } = runBridge(script(), 'Box');
+    const handlers: Record<string, Function> = {};
+    const element = (source: string) => {
+      const attributes = new Map([['data-gl-source', source]]);
+      return { ...el, getAttribute: (name: string) => attributes.get(name) ?? null, hasAttribute: (name: string) => attributes.has(name),
+        setAttribute: (name: string, value: string) => attributes.set(name, value), removeAttribute: (name: string) => attributes.delete(name),
+        textContent: 'Text', style: {}, focus() {}, addEventListener: (type: string, fn: Function) => { handlers[type] = fn; }, removeEventListener() {} };
+    };
+    const text = element('src/App.tsx:12:5');
+    text.closest = (selector: string) => (/contenteditable|data-glide-bridge/.test(selector) ? null : text);
+    stamped.push(text);
+    for (const listener of listeners.dblclick) listener({ target: text, clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
+    flush();
+    messages.length = 0;
+    // Its line moved, but not its place on the page, so nothing reported it.
+    text.setAttribute('data-gl-source', 'src/App.tsx:11:5');
+    observers.forEach(fn => fn([{ type: 'attributes', attributeName: 'data-gl-source', target: text }]));
+    flush();
+    expect(messages.filter(m => m.type === 'glide:dom-tree' || m.type === 'glide:overlay')).toEqual([]);
+    const reports = () => messages.filter(m => m.type === 'glide:dom-tree' || (m.type === 'glide:overlay' && !m.isHover)).map(m => m.source ?? m.type);
+    click();
+    expect(reports()).toEqual(['glide:dom-tree', 'src/App.tsx:10:5']);
+    // The editor answers the re-render with the selection it had then.
+    ask({ type: 'glide:select-element-by-id', id: 'src/App.tsx:11:5', refresh: true, others: ['src/App.tsx:11:5'] });
+    expect(reports()).toEqual(['glide:dom-tree', 'src/App.tsx:10:5']);
+    // An answer to a later re-render counts: the editor has heard of the click by then.
+    handlers.blur();
+    observers.forEach(fn => fn([{ type: 'attributes', attributeName: 'data-gl-source', target: el }]));
+    flush();
+    messages.length = 0;
+    ask({ type: 'glide:select-element-by-id', id: 'src/App.tsx:11:5', refresh: true, others: ['src/App.tsx:11:5'] });
+    expect(reports()).toEqual(['src/App.tsx:11:5']);
   });
 
   test.each(bridges)('the %s does not report a class-only change as a re-render of the source', (_name, script) => {

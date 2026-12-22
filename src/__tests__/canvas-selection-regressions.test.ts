@@ -93,13 +93,13 @@ test('deselecting one of two selected elements restores the other one\'s tag, st
     ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('acceptSelection')}
     const rectA = { x: 0, y: 0, width: 100, height: 40 };
     const rectB = { x: 0, y: 50, width: 80, height: 20 };
-    acceptSelection({ source: 'App.tsx:1:1', rect: rectA, owners: ['Hero'], computedStyles: { tagName: 'h1', color: 'rgb(10, 20, 30)' }, textContent: 'Title' });
-    acceptSelection({ source: 'App.tsx:2:1', rect: rectB, isShift: true, owners: ['Card'], computedStyles: { tagName: 'p', color: 'rgb(99, 0, 0)' }, textContent: 'Body' });
+    acceptSelection({ source: 'App.tsx:1:1', rect: rectA, owners: [{ name: 'Hero' }], computedStyles: { tagName: 'h1', color: 'rgb(10, 20, 30)' }, textContent: 'Title' });
+    acceptSelection({ source: 'App.tsx:2:1', rect: rectB, isShift: true, owners: [{ name: 'Card' }], computedStyles: { tagName: 'p', color: 'rgb(99, 0, 0)' }, textContent: 'Body' });
     populated.length = 0;
     let data = { type: 'glide:element-deselected', source: 'App.tsx:2:1' };
     (function() { ${branch('glide:element-deselected')} })();
   `, context);
-  expect(vm.runInContext('selectedElement', context)).toMatchObject({ source: 'App.tsx:1:1', tagName: 'h1', owners: ['Hero'] });
+  expect(vm.runInContext('selectedElement', context)).toMatchObject({ source: 'App.tsx:1:1', tagName: 'h1', owners: [{ name: 'Hero' }] });
   expect(vm.runInContext('selectedComputedStyles', context)).toEqual({ tagName: 'h1', color: 'rgb(10, 20, 30)' });
   expect(vm.runInContext('selectedComputedSource', context)).toBe('App.tsx:1:1');
   expect(vm.runInContext('populated', context)).toEqual([
@@ -127,22 +127,26 @@ test('deselecting after a source remap keeps the remaining element\'s snapshot a
     function showNoSelection() {} function clearOverlay() {} function setFileDigest() {} function trackStaleStamps() {}
     ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('applyTransactionMappings')} ${fn('acceptSelection')}
     const rect = { x: 0, y: 0, width: 10, height: 10 };
-    acceptSelection({ source: 'App.tsx:1:1', rect, computedStyles: { tagName: 'h1', color: 'red' }, textContent: 'Hello' });
+    const owners = [{ name: 'Card', source: 'App.tsx:7:1', props: {}, root: true }];
+    acceptSelection({ source: 'App.tsx:1:1', rect, owners, computedStyles: { tagName: 'h1', color: 'red' }, textContent: 'Hello' });
     acceptSelection({ source: 'App.tsx:2:1', rect, isShift: true, computedStyles: { tagName: 'p', color: 'blue' }, textContent: 'World' });
-    applyTransactionMappings({
-      success: true,
-      selectionRemaps: [
-        { oldSourceId: 'App.tsx:1:1', oldHash: '', newHash: 'aa11', newCoordinates: { line: 2, column: 1 } },
-        { oldSourceId: 'App.tsx:2:1', oldHash: '', newHash: 'bb22', newCoordinates: { line: 3, column: 1 } },
-      ],
-    });
+    const selectionRemaps = [
+      { oldSourceId: 'App.tsx:1:1', oldHash: '', newHash: 'aa11', newCoordinates: { line: 2, column: 1 } },
+      { oldSourceId: 'App.tsx:2:1', oldHash: '', newHash: 'bb22', newCoordinates: { line: 3, column: 1 } },
+      { oldSourceId: 'App.tsx:7:1', oldHash: '', newHash: 'cc33', newCoordinates: { line: 8, column: 1 } },
+    ];
+    applyTransactionMappings({ success: true, selectionRemaps });
     const data = { type: 'glide:element-deselected', source: 'App.tsx:3:1:bb22' };
     (function() { ${branch('glide:element-deselected')} })();
   `, context);
-  expect(vm.runInContext('selectedElement', context)).toMatchObject({ source: 'App.tsx:2:1:aa11', tagName: 'h1' });
+  // "This <Card>" is saved at the owner, so the owner moves with the save too.
+  expect(vm.runInContext('selectedElement', context)).toMatchObject({ source: 'App.tsx:2:1:aa11', tagName: 'h1', owners: [{ name: 'Card', source: 'App.tsx:8:1:cc33' }] });
   expect(vm.runInContext('selectedComputedStyles', context)).toEqual({ tagName: 'h1', color: 'red' });
   expect(vm.runInContext('selectedComputedSource', context)).toBe('App.tsx:2:1:aa11');
   expect(vm.runInContext('selectionSnapshots.size', context)).toBe(1);
+  // Until the page re-renders the save, it reports the owner on its old line as well.
+  vm.runInContext(`pendingStampRemaps = selectionRemaps; acceptSelection({ source: 'App.tsx:1:1', rect, owners, refresh: true, computedStyles: { tagName: 'h1', color: 'red' } });`, context);
+  expect(vm.runInContext('selectedElement', context)).toMatchObject({ source: 'App.tsx:2:1:aa11', owners: [{ source: 'App.tsx:8:1:cc33' }] });
   vm.runInContext(`applyTransactionMappings({ success: true, deletedSourceIds: ['App.tsx:2:1'] });`, context);
   expect(vm.runInContext('selectionSnapshots.size', context)).toBe(0);
   expect(vm.runInContext('selectedComputedStyles', context)).toBeNull();
@@ -497,6 +501,9 @@ test('inline text edit preserves selectedElement owners/tagName and remaps stale
     change: { type: 'text', value: 'Updated' },
     fromPage: true,
   }]);
+  // A click on another element left the text edit open until now: the text goes to its own element, the next edit to that one.
+  vm.runInContext(`selectedElement = { source: 'App.tsx:9:3', tagName: 'footer' }; (function() { ${inlineBranch} })();`, context);
+  expect(vm.runInContext('[sent[1].selected.source, selectedElement.source]', context)).toEqual(['App.tsx:4:3:abcd', 'App.tsx:9:3']);
 });
 
 test('notes saved on the page origin move to the editor once, keeping only well-formed ones', async () => {
@@ -844,13 +851,15 @@ test('a page that lost the selected element in a save is told where it is now, w
   vm.runInContext(`
     const posted = [], primaryPreview = () => ({ contentWindow: { postMessage(message) { posted.push(message); } } });
     let selectedElement = { source: 'App.tsx:9:3' }, selectedSources = ['App.tsx:8:3', 'App.tsx:9:3'];
+    const selectionSnapshots = new Map([['App.tsx:8:3', { owners: [{ source: 'App.tsx:20:5' }, { source: 'Page.tsx:4:7' }] }]]);
     function clearEditorSelection() { selectedElement = null; selectedSources = []; }
     ${fn('nameSelection')}
     const receive = data => { ${branch('glide:clear-selection')} };
     receive({ type: 'glide:clear-selection', lost: true });
   `, context);
   expect(vm.runInContext('posted', context)).toEqual([
-    { type: 'glide:select-element-by-id', id: 'App.tsx:9:3', refresh: true, others: ['App.tsx:8:3', 'App.tsx:9:3'] },
+    { type: 'glide:select-element-by-id', id: 'App.tsx:9:3', refresh: true, lost: true, others: ['App.tsx:8:3', 'App.tsx:9:3'],
+      owners: { 'App.tsx:8:3': ['App.tsx:20:5', 'Page.tsx:4:7'], 'App.tsx:9:3': [] } },
   ]);
   expect(vm.runInContext('selectedSources.length', context)).toBe(2);
   // Not there either, or the user cleared it on the page.
