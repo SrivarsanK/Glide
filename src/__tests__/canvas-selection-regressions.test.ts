@@ -1088,3 +1088,29 @@ test('inactive home iframe HMR reload preserves the active mirror overlay', () =
     overlayClears: 1,
   });
 });
+
+test('non-tree messages such as source-props and element-source never overwrite a known file digest', () => {
+  const wsMessageCall = extract(node =>
+    node.type === 'CallExpression'
+    && node.callee?.type === 'MemberExpression'
+    && node.callee.object?.name === 'socket'
+    && node.callee.property?.name === 'addEventListener'
+    && node.arguments?.[0]?.value === 'message',
+  );
+  const context = vm.createContext({ createSourceMapping });
+  vm.runInContext(`
+    const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
+    const pendingElementSources = new Map();
+    let currentFile = 'App.tsx';
+    const listeners = {};
+    const socket = { addEventListener(type, handler) { (listeners[type] = listeners[type] || []).push(handler); } };
+    const sourceProps = { accept() {} };
+    function acceptEditScopes() {}
+    ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('setFileDigest')} ${fn('getFileDigest')}
+    setFileDigest('App.tsx', 'digest-b');
+    ${wsMessageCall};
+    listeners.message.forEach(handler => handler({ data: JSON.stringify({ type: 'source-props', requestId: 1, file: 'App.tsx', digest: 'digest-a', success: true, props: [] }) }));
+    listeners.message.forEach(handler => handler({ data: JSON.stringify({ type: 'element-source', requestId: 2, file: 'App.tsx', digest: 'digest-c', success: true, code: '<p />' }) }));
+  `, context);
+  expect(vm.runInContext(`getFileDigest('App.tsx')`, context)).toBe('digest-b');
+});

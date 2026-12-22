@@ -1005,10 +1005,6 @@ ${getEditorBodyMarkup(config)}
                   syncFileMetadata(message);
                   return;
                 }
-                if (message.type !== 'tree') {
-                  if (message.file && message.digest) setFileDigest(message.file, message.digest);
-                  if (message.requestedFile && message.digest) setFileDigest(message.requestedFile, message.digest);
-                }
                 if (message.type === 'tree') {
                   if (!acceptTreeMessage(message)) return;
                   currentFile = message.file;
