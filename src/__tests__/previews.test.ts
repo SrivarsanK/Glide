@@ -3,7 +3,7 @@ import { parse } from '@babel/parser';
 import { describe, expect, test } from 'vitest';
 import { glideBridge } from '../../packages/core/src/bridge-script.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
-import { previewWidths } from '../../packages/overlay/src/previews.js';
+import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames } from '../../packages/overlay/src/previews.js';
 
 describe('preview widths', () => {
   test('picks a width under the first breakpoint, then the theme', () => {
@@ -29,6 +29,31 @@ describe('preview widths', () => {
       { name: 'base', width: 699 },
       { name: 'sm', width: 700 },
     ]);
+  });
+
+  test('filters artboard preview targets by breakpoint min-width', () => {
+    expect(breakpointMinWidth('', null)).toBe(0);
+    expect(breakpointMinWidth('md', null)).toBe(768);
+    expect(breakpointMinWidth('lg', [['lg', '60rem']])).toBe(960);
+    expect(breakpointMinWidth('unknown-bp', null)).toBeNull();
+
+    const makeFrame = (name: string, width: number) => ({
+      name,
+      style: { width: `${width}px` },
+      contentWindow: { postMessage() {} },
+    });
+    const home = makeFrame('home', 1440);
+    const unstyledHome = { name: 'unstyled', style: {}, contentWindow: { postMessage() {} } };
+    const mobile = makeFrame('mobile', 375);
+    const tablet = makeFrame('tablet', 768);
+    const frames = [home, mobile, tablet];
+
+    expect(artboardFrameWidth(home, home, 800)).toBe(1440);
+    expect(artboardFrameWidth(unstyledHome, unstyledHome, 1280)).toBe(1280);
+    expect(artboardFrameWidth(mobile, home, 1280)).toBe(375);
+    expect(previewTargetFrames(frames, home, 1280, '', null).map((f: any) => f.name)).toEqual(['home', 'mobile', 'tablet']);
+    expect(previewTargetFrames(frames, home, 1280, 'md', null).map((f: any) => f.name)).toEqual(['home', 'tablet']);
+    expect(previewTargetFrames(frames, home, 1280, 'lg', null).map((f: any) => f.name)).toEqual(['home']);
   });
 });
 
@@ -144,4 +169,60 @@ test('the editor reaches the preview through one helper and can show mirrors', (
   expect(html).toContain('id="btn-breakpoints"');
   expect(html).toContain('id="breakpoint-mirrors"');
   expect(html.match(/document\.getElementById\('app-iframe'\)/g)).toHaveLength(1);
+});
+
+test('optimistic and staged previews broadcast to matching artboards and clear across every artboard', () => {
+  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
+  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'homePreview', 'primaryPreview',
+    'artboardFrames', 'postToPreviewFrames', 'applyOptimisticStyle', 'previewStyleInIframe',
+    'clearOptimisticInIframe', 'clearPreviewInIframe'];
+  const functions = names.map(name => declared(script, name)).join('\n');
+  const sent: Record<string, unknown[]> = { home: [], mobile: [], tablet: [] };
+  const makeFrame = (key: string, width: number) => ({
+    style: { width: `${width}px` },
+    isConnected: true,
+    contentWindow: { postMessage(msg: unknown) { sent[key].push(msg); } },
+  });
+  const home = makeFrame('home', 1440);
+  const mobile = makeFrame('mobile', 375);
+  const tablet = makeFrame('tablet', 768);
+  const host = { querySelectorAll: () => [mobile, tablet] };
+  const context = vm.createContext({
+    document: { getElementById: (id: string) => (id === 'app-iframe' ? home : id === 'breakpoint-mirrors' ? host : null) },
+  });
+  vm.runInContext(`
+    var activeArtboard = null;
+    const iframeWidth = { current: 1440 };
+    let projectBreakpoints = [['sm', '40rem'], ['md', '48rem'], ['lg', '64rem']];
+    const mobile = document.getElementById('breakpoint-mirrors').querySelectorAll()[0];
+    activeArtboard = mobile;
+    ${functions}
+    applyOptimisticStyle('App.tsx:2:1', { padding: '16px' });
+    applyOptimisticStyle('App.tsx:2:1', { color: 'blue' }, 'md');
+    applyOptimisticStyle('App.tsx:2:1', { backgroundColor: 'red' }, 'lg');
+    clearOptimisticInIframe(true);
+    previewStyleInIframe('App.tsx:2:1', { opacity: '0.5' }, 'md');
+    clearPreviewInIframe('App.tsx:2:1');
+  `, context);
+
+  expect(sent.mobile).toEqual([
+    { type: 'glide:optimistic-style', id: 'App.tsx:2:1', styles: { padding: '16px' } },
+    { type: 'glide:clear-optimistic', settle: true },
+    { type: 'glide:clear-preview', sourceId: 'App.tsx:2:1' },
+  ]);
+  expect(sent.tablet).toEqual([
+    { type: 'glide:optimistic-style', id: 'App.tsx:2:1', styles: { padding: '16px' } },
+    { type: 'glide:optimistic-style', id: 'App.tsx:2:1', styles: { color: 'blue' } },
+    { type: 'glide:clear-optimistic', settle: true },
+    { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { opacity: '0.5' } },
+    { type: 'glide:clear-preview', sourceId: 'App.tsx:2:1' },
+  ]);
+  expect(sent.home).toEqual([
+    { type: 'glide:optimistic-style', id: 'App.tsx:2:1', styles: { padding: '16px' } },
+    { type: 'glide:optimistic-style', id: 'App.tsx:2:1', styles: { color: 'blue' } },
+    { type: 'glide:optimistic-style', id: 'App.tsx:2:1', styles: { backgroundColor: 'red' } },
+    { type: 'glide:clear-optimistic', settle: true },
+    { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { opacity: '0.5' } },
+    { type: 'glide:clear-preview', sourceId: 'App.tsx:2:1' },
+  ]);
 });

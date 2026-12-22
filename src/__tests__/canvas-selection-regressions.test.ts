@@ -335,6 +335,7 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
       const document = { getElementById: () => null };
       const window = {};
       function primaryPreview() { return null; }
+      ${fn('postToPreviewFrames')}
       function previewStyleInIframe() {} function clearPreviewInIframe() {} function clearOptimisticInIframe() {}
       function clearOverlay() {} function showNoSelection() {} function renderSnapGuides() {} function highlightMirrors() {}
       function updateStagingBarUI() {} function showSaveFlash() {} function releasePageMessages() {} function trackStaleStamps() {}
@@ -563,7 +564,7 @@ test('edits the page reports wait for Apply even in Instant mode; edits made in 
     function parseSource(source) { return { file: 'App.tsx', line: 2, column: 1 }; }
     function applyOptimisticStyle() {}
     function clearTimeout() {} function setTimeout(fn) { fn(); }
-    ${fn('sendEdit')} ${fn('flushPendingEdits')} ${fn('sendPositionChange')}
+    ${fn('postToPreviewFrames')} ${fn('sendEdit')} ${fn('flushPendingEdits')} ${fn('sendPositionChange')}
     sendEdit({ type: 'text', value: 'From page' }, true);
     sendPositionChange('App.tsx:2:1', { left: '4px', top: '8px' }, 'static', true);
     sendEdit({ type: 'text', value: 'From editor' });
@@ -938,7 +939,7 @@ test('staged Before/After previews style, layout, text, and call-site scope targ
     function showToast() {} function updateStagingBarUI() {}
     ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')}
     var activeArtboard = null;
-    ${fn('homePreview')} ${fn('primaryPreview')} ${fn('previewStyleInIframe')} ${fn('clearPreviewInIframe')} ${fn('stageEdit')} ${fn('togglePreviewMode')}
+    ${fn('homePreview')} ${fn('primaryPreview')} ${fn('postToPreviewFrames')} ${fn('previewStyleInIframe')} ${fn('clearPreviewInIframe')} ${fn('stageEdit')} ${fn('togglePreviewMode')}
     setFileDigest('Parent.tsx', 'dig-p');
     setFileDigest('App.tsx', 'dig-a');
     stageEdit('Parent.tsx:10:5', { type: 'style', value: { color: 'red' } }, 'Button.tsx:4:3');

@@ -13,7 +13,7 @@ import { getEditorBaseStyles } from './editor-base-styles.js';
 import { getEditorBodyMarkup } from './editor-markup.js';
 import { snapArtboard, placeArtboard, readArtboardLayout } from './artboard-layout.js';
 import { createEditorNavigation } from './editor-navigation.js';
-import { previewWidths } from './previews.js';
+import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames } from './previews.js';
 import { routeParams, fillRoute } from './artboards.js';
 import { createLayerSeparation } from './layer-separation.js';
 import { resolveLivePreviewUrl } from './live-preview.js';
@@ -208,6 +208,9 @@ ${getEditorBodyMarkup(config)}
           let displaced = null;
           let mirrorFollowPrimary = false;
           ${previewWidths.toString()}
+          ${breakpointMinWidth.toString()}
+          ${artboardFrameWidth.toString()}
+          ${previewTargetFrames.toString()}
           ${routeParams.toString()}
           ${fillRoute.toString()}
           ${snapArtboard.toString()}
@@ -1276,15 +1279,25 @@ ${getEditorBodyMarkup(config)}
             });
           }
 
-          function applyOptimisticStyle(source, styles) {
-            const iframe = primaryPreview();
-            if (iframe && iframe.contentWindow) {
-              iframe.contentWindow.postMessage({
-                type: 'glide:optimistic-style',
-                id: source,
-                styles: styles
-              }, '*');
-            }
+          function postToPreviewFrames(payload, breakpoint) {
+            const frames = typeof artboardFrames === 'function' ? artboardFrames() : [primaryPreview()];
+            const home = typeof homePreview === 'function' ? homePreview() : primaryPreview();
+            const width = typeof iframeWidth !== 'undefined' && iframeWidth ? iframeWidth.current : 0;
+            const bps = typeof projectBreakpoints !== 'undefined' ? projectBreakpoints : null;
+            const targets = typeof previewTargetFrames === 'function'
+              ? previewTargetFrames(frames, home, width, breakpoint, bps)
+              : frames.filter(frame => frame && frame.contentWindow);
+            targets.forEach(frame => {
+              frame.contentWindow.postMessage(payload, '*');
+            });
+          }
+
+          function applyOptimisticStyle(source, styles, breakpoint) {
+            postToPreviewFrames({
+              type: 'glide:optimistic-style',
+              id: source,
+              styles: styles
+            }, breakpoint);
           }
 
           let _editTimer = null;
@@ -1340,33 +1353,24 @@ ${getEditorBodyMarkup(config)}
             }
           }
 
-          function previewStyleInIframe(sourceId, styles) {
-            const iframe = primaryPreview();
-            if (iframe && iframe.contentWindow) {
-              iframe.contentWindow.postMessage({
-                type: 'glide:preview-style',
-                sourceId: sourceId,
-                styles: styles
-              }, '*');
-            }
+          function previewStyleInIframe(sourceId, styles, breakpoint) {
+            postToPreviewFrames({
+              type: 'glide:preview-style',
+              sourceId: sourceId,
+              styles: styles
+            }, breakpoint);
           }
 
-          /** Ends Instant-mode previews: now for a failed save, after the page re-renders for a saved one. */
+          /** Ends Instant-mode previews across every artboard: now for a failed save, after re-render for a saved one. */
           function clearOptimisticInIframe(saved) {
-            const iframe = primaryPreview();
-            if (iframe && iframe.contentWindow) {
-              iframe.contentWindow.postMessage({ type: 'glide:clear-optimistic', settle: !!saved }, '*');
-            }
+            postToPreviewFrames({ type: 'glide:clear-optimistic', settle: !!saved });
           }
 
           function clearPreviewInIframe(sourceId) {
-            const iframe = primaryPreview();
-            if (iframe && iframe.contentWindow) {
-              iframe.contentWindow.postMessage({
-                type: 'glide:clear-preview',
-                sourceId: sourceId || undefined
-              }, '*');
-            }
+            postToPreviewFrames({
+              type: 'glide:clear-preview',
+              sourceId: sourceId || undefined
+            });
           }
 
           function getStagedCount() {
@@ -1448,20 +1452,17 @@ ${getEditorBodyMarkup(config)}
             });
 
             if (change.type === 'class' && change.property) {
-              previewStyleInIframe(domTarget, { [change.property]: change.value });
+              previewStyleInIframe(domTarget, { [change.property]: change.value }, change.breakpoint);
             } else if (['multi-class', 'style', 'layout'].includes(change.type) && typeof change.value === 'object') {
-              previewStyleInIframe(domTarget, change.value);
+              previewStyleInIframe(domTarget, change.value, change.breakpoint);
             } else if (change.type === 'text') {
-              const iframe = primaryPreview();
-              if (iframe && iframe.contentWindow) {
-                iframe.contentWindow.postMessage({
-                  type: 'glide:preview-text',
-                  source: domTarget,
-                  value: change.value
-                }, '*');
-              }
+              postToPreviewFrames({
+                type: 'glide:preview-text',
+                source: domTarget,
+                value: change.value
+              });
             } else if (change.property) {
-              previewStyleInIframe(domTarget, { [change.property]: change.value });
+              previewStyleInIframe(domTarget, { [change.property]: change.value }, change.breakpoint);
             }
 
             previewState = 'after';
@@ -1481,26 +1482,25 @@ ${getEditorBodyMarkup(config)}
                 propMap.forEach((item) => {
                   const domTarget = item.previewTarget || source;
                   const ch = item.change;
+                  const bp = ch.breakpoint || '';
+                  const bucketKey = JSON.stringify([domTarget, bp]);
                   if (ch.type === 'text') {
                     textByTarget.set(domTarget, ch.value);
                   } else if (['multi-class', 'style', 'layout'].includes(ch.type) && ch.value && typeof ch.value === 'object') {
-                    if (!stylesByTarget.has(domTarget)) stylesByTarget.set(domTarget, {});
-                    Object.assign(stylesByTarget.get(domTarget), ch.value);
+                    if (!stylesByTarget.has(bucketKey)) stylesByTarget.set(bucketKey, { domTarget, breakpoint: bp, styles: {} });
+                    Object.assign(stylesByTarget.get(bucketKey).styles, ch.value);
                   } else if (ch.property) {
-                    if (!stylesByTarget.has(domTarget)) stylesByTarget.set(domTarget, {});
-                    stylesByTarget.get(domTarget)[ch.property] = ch.value;
+                    if (!stylesByTarget.has(bucketKey)) stylesByTarget.set(bucketKey, { domTarget, breakpoint: bp, styles: {} });
+                    stylesByTarget.get(bucketKey).styles[ch.property] = ch.value;
                   }
                 });
               });
-              stylesByTarget.forEach((styles, domTarget) => {
-                if (Object.keys(styles).length > 0) previewStyleInIframe(domTarget, styles);
+              stylesByTarget.forEach(({ domTarget, breakpoint, styles }) => {
+                if (Object.keys(styles).length > 0) previewStyleInIframe(domTarget, styles, breakpoint || undefined);
               });
-              const iframe = primaryPreview();
-              if (iframe && iframe.contentWindow) {
-                textByTarget.forEach((value, domTarget) => {
-                  iframe.contentWindow.postMessage({ type: 'glide:preview-text', source: domTarget, value }, '*');
-                });
-              }
+              textByTarget.forEach((value, domTarget) => {
+                postToPreviewFrames({ type: 'glide:preview-text', source: domTarget, value });
+              });
             }
             updateStagingBarUI();
           }
@@ -1631,17 +1631,14 @@ ${getEditorBodyMarkup(config)}
 
             // Apply optimistically immediately
             if (change.type === 'class' && change.property) {
-              applyOptimisticStyle(selectedElement.source, { [change.property]: change.value });
+              applyOptimisticStyle(selectedElement.source, { [change.property]: change.value }, change.breakpoint);
             }
             if (change.type === 'text') {
-              const iframe = primaryPreview();
-              if (iframe && iframe.contentWindow) {
-                iframe.contentWindow.postMessage({
-                  type: 'glide:optimistic-text',
-                  source: selectedElement.source,
-                  value: change.value
-                }, '*');
-              }
+              postToPreviewFrames({
+                type: 'glide:optimistic-text',
+                source: selectedElement.source,
+                value: change.value
+              });
             }
 
             _pendingEdits.push({ source: target, change, ...(sideEffectFiles ? { sideEffectFiles } : {}) });
@@ -2233,15 +2230,12 @@ ${getEditorBodyMarkup(config)}
             const change = { type: 'text', value: newText };
 
             // 1. Optimistic live update to canvas
-            const iframe = primaryPreview();
-            if (iframe && iframe.contentWindow) {
-              iframe.contentWindow.postMessage({
-                type: 'glide:optimistic-text',
-                source: source,
-                id: source,
-                value: newText
-              }, '*');
-            }
+            postToPreviewFrames({
+              type: 'glide:optimistic-text',
+              source: source,
+              id: source,
+              value: newText
+            });
 
             // 2. In-memory update of tree node
             if (node) {
@@ -3337,7 +3331,8 @@ ${getEditorBodyMarkup(config)}
               if (resizesX) previewStyles.width = resizeFinalW + 'px';
               if (resizesY) previewStyles.height = resizeFinalH + 'px';
               if (Object.keys(previewStyles).length > 0) {
-                applyOptimisticStyle(selectedElement.source, previewStyles);
+                const resizeBp = typeof mutationScope !== 'undefined' ? mutationScope.capture({ type: 'style' }).breakpoint : undefined;
+                applyOptimisticStyle(selectedElement.source, previewStyles, resizeBp);
               }
 
               const propX = document.getElementById('prop-x');
@@ -6697,7 +6692,7 @@ ${getEditorBodyMarkup(config)}
             if (!socket || socket.readyState !== WebSocket.OPEN) return;
 
             // Apply optimistically immediately
-            applyOptimisticStyle(source, styles);
+            applyOptimisticStyle(source, styles, change.breakpoint);
 
             const { value, ...scope } = change;
             delete scope.tokens;
