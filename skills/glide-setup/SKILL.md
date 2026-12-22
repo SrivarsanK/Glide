@@ -15,14 +15,33 @@ For Vite and Astro projects, Glide needs two things: the package and its Vite pl
 ## Before you start
 
 - **Node.js 22.22 or later.** Check with `node -v`.
-- **A Vite-based project** (Vite 6–8, Astro, SvelteKit) **or a Next.js dev server**:
+- **A Vite-based project** (Vite 5+, Astro, SvelteKit) **or a Next.js dev server**:
   - For Vite/Astro, look for `vite` or `astro` in `package.json` and install the `glideSourceStamping()` plugin.
+  - For Vue 3 projects, `@vue/compiler-sfc` is loaded lazily from the project (included with `vue`).
+  - For Svelte projects, **Svelte 5** (`svelte/compiler`) is loaded lazily from the project (Svelte 4 installs cleanly with no conflicts, but `.svelte` editing requires Svelte 5).
   - For Next.js, skip the Vite plugin: start the dev server and attach Glide with `npx @srivarsank/glide 3000` (React resolves elements via owner stacks and dev source maps; production builds are never editable by Glide, and Vue/Svelte/Astro still require `glideSourceStamping()` in Vite).
   - Plain Webpack projects without React dev owner stacks are not supported.
-- **The package manager**: use the one whose lockfile is present (`package-lock.json` → npm,
-  `pnpm-lock.yaml` → pnpm, `yarn.lock` → yarn, `bun.lock` / `bun.lockb` → bun).
+- **The package manager**: use the one whose lockfile is present (`package-lock.json` -> npm,
+  `pnpm-lock.yaml` -> pnpm, `yarn.lock` -> yarn, `bun.lock` / `bun.lockb` -> bun).
 
-## Steps
+## Automatic setup (fastest)
+
+Run one command from the project root to detect the stack and package manager, install `@srivarsank/glide` if missing, splice `glideSourceStamping()` into `vite.config.*` or `astro.config.*` without reformatting, and add `glide-components.json` to `.gitignore`:
+
+```bash
+npx @srivarsank/glide setup
+```
+
+Useful flags:
+
+- `--dry-run`: preview every change without installing packages or writing files
+- `--no-install`: patch config and `.gitignore` only, without running the package manager
+- `--with-ai`: also install the bundled AI skills and register Glide's MCP server
+- `--json`: output one machine-readable JSON result object
+
+If a config file is too dynamic to patch safely, `glide setup` leaves it untouched and prints the exact lines to add manually.
+
+## Manual steps
 
 ### 1. Install the package
 
@@ -72,12 +91,12 @@ Start the dev server as usual (`npm run dev`). Vite prints the Glide URL directl
   ➜  Glide:   http://localhost:5173/__glide/  (React · Tailwind v4 · MCP)
 ```
 
-Tell the user to open `http://localhost:5173/__glide/` (or press `g + enter` in Vite's terminal). Opening `http://localhost:5173/__glide/` automatically redirects to the isolated loopback IP origin (`127.0.0.1` or `[::1]`) while the app stays on `localhost`, keeping app scripts origin-isolated from the editor.
+Tell the user to open `http://localhost:5173/__glide/` (or press `g + enter` in Vite's terminal; Astro uses port `4321`). Opening `http://localhost:5173/__glide/` automatically redirects to the isolated loopback IP origin (`127.0.0.1` or `[::1]`) while the app stays on `localhost`, keeping app scripts origin-isolated from the editor.
 
 ### 5. Check that it works
 
 Ask the user to click an element in the preview. A working setup shows a selection outline and an
-active properties panel, and a change in the panel changes the source file.
+active properties panel, and a change in the panel (plus clicking **Apply Changes** in Staged mode) changes the source file.
 
 ## Optional
 
@@ -115,11 +134,13 @@ active properties panel, and a change in the panel changes the source file.
 
 | The user sees | Cause | Fix |
 |:---|:---|:---|
-| No `Glide:` line in the terminal | The plugin is not in the config that the dev server uses | Check the import and the plugin list; restart the dev server |
+| No `Glide:` line in the terminal | The plugin is not in the config that the dev server uses | Run `npx @srivarsank/glide setup` (or check the import and plugin list) and restart the dev server |
 | Elements select, but the properties panel is inactive | No source stamps | Same as above. A dev server that was already running must be restarted |
+| Canvas changes, but the file on disk does not | Fresh installs default to Staged mode | Click **Apply Changes** in the bottom bar or switch to Instant mode |
+| `npm warn EBADENGINE`, `allow-scripts`, or `npm audit` warnings on install | Warnings from the project's own `package.json` or other packages (Glide has 0 install scripts, 0 runtime vulns, no upper Node cap, Vite `>=5` optional peer, and no hard Vue/Svelte deps) | Check which package each warning names before running `npm audit fix --force` |
+| `Editing .vue/.svelte files requires ...` | Project does not have Vue 3 (`@vue/compiler-sfc`) or Svelte 5 (`svelte/compiler`) installed | Install `vue` v3 or `svelte@^5` in the project |
 | "Could not reach dev server" at port 7777 | The separate command points at the wrong port | Type the app's address in the editor's URL field and press Enter, or restart with the port as argument |
 | The editor says "Disconnected" | It was opened from a host that is not allowed | Open the printed address. Other hosts need `remoteAccess` in `glide.config.json` |
-| A Svelte or Astro page fails to compile after the plugin was added | An old Glide version stamped tags that it must not | Update `@srivarsank/glide` |
 | A save gives `UNSUPPORTED_OPERATION` | Glide cannot make that edit exactly | Not a setup problem. See the `glide` skill |
 
 A script checks your Node.js version, Vite/Astro/Next.js setup (`vite.config.{ts,js,cjs,mjs,mts,cts}`, `astro.config.{mjs,js,cjs,ts,mts,cts}`, or plugin-free Next.js), `.gitignore`, and installed skills:

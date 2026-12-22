@@ -5,25 +5,31 @@
   &nbsp;·&nbsp;
   <a href="../INSTALL.md"><b>Install guide</b></a>
   &nbsp;·&nbsp;
+  <a href="#before-you-start"><b>Before you start</b></a>
+  &nbsp;·&nbsp;
   <a href="#setup"><b>Setup</b></a>
   &nbsp;·&nbsp;
   <a href="#your-first-visual-edit"><b>First edit</b></a>
   &nbsp;·&nbsp;
-  <a href="#what-is-editable-vs-refused"><b>Boundaries</b></a>
+  <a href="#what-glide-can-and-cannot-edit"><b>Limits</b></a>
 </p>
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-# Plain HTML + Vite Starter Guide
+# Plain HTML + Vite starter guide
 
-Glide can edit a plain HTML page served by Vite. You don't need React, Vue, Svelte, Astro, or Tailwind. Changes are written back to the HTML file.
+Edit a plain HTML page visually in **Glide** (`@srivarsank/glide`) without React, Vue, Svelte, Astro, or Tailwind. Changes write straight back to your `.html` file.
 
-## Prerequisites
+<p align="center">
+  <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
-- Node.js `>= 22.22.0`.
-- Vite 6, 7, or 8 and a framework-free project with an `index.html` entry. The example below uses Vite 8.
+## Before you start
+
+- **Node.js `22.22.0` or newer.** Check with `node -v`.
+- **Vite 5 or newer** with an `index.html` file and no UI framework in `package.json`.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
@@ -31,34 +37,47 @@ Glide can edit a plain HTML page served by Vite. You don't need React, Vue, Svel
 
 ## Setup
 
-### 1. Create the project
-
-For a new project:
+### 1. Create a tiny project (or use your existing HTML + Vite folder)
 
 ```bash
 mkdir glide-html-test
 cd glide-html-test
 npm init -y
 npm pkg set type=module scripts.dev=vite
-npm install -D vite@8 @srivarsank/glide
+npm install -D vite
 ```
 
-In an existing framework-free Vite project, install only `@srivarsank/glide` as a dev dependency and keep your existing Vite version.
+### 2. Run automatic setup
 
-### 2. Add the Vite plugin
-
-Create `vite.config.ts`, or add the plugin to your existing config:
-
-```ts
-import { defineConfig } from 'vite';
-import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
-
-export default defineConfig({
-  plugins: [glideSourceStamping()],
-});
+```bash
+npx @srivarsank/glide setup
 ```
 
-### 3. Add a page and ignore the component index
+Because this project has no `vite.config.*` yet, `glide setup` installs `@srivarsank/glide`, creates a minimal `vite.config.js` (or `vite.config.ts`) with `glideSourceStamping()`, and adds `glide-components.json` to `.gitignore`.
+
+<details>
+<summary><strong>Prefer to create <code>vite.config.js</code> by hand?</strong></summary>
+
+<br>
+
+1. Install Glide:
+   ```bash
+   npm install -D @srivarsank/glide
+   ```
+2. Create `vite.config.js`:
+   ```js
+   import { defineConfig } from 'vite';
+   import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
+
+   export default defineConfig({
+     plugins: [glideSourceStamping()],
+   });
+   ```
+3. Add `glide-components.json` to `.gitignore`.
+
+</details>
+
+### 3. Add a page (if you created a fresh folder)
 
 Create `index.html` in the project root:
 
@@ -78,22 +97,21 @@ Create `index.html` in the project root:
 </html>
 ```
 
-Add the generated component index to `.gitignore`:
-
-```gitignore
-glide-components.json
-```
-
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Your First Visual Edit
+## Your first visual edit
 
-1. Run `npm run dev`. Open the exact `http://127.0.0.1:<port>/__glide/` address printed in your terminal (usually `http://127.0.0.1:5173/__glide/`).
-2. Open the `/` preview and select the heading. Set the topbar writeback toggle to **Staged** so the whole replacement is saved in one change.
-3. In **Design**, replace the heading text with `Hello from Glide`, then click **Apply Changes**.
-4. Open the **WATCH AST** drawer (shortcut **D**) and confirm that the staged edit changed only the heading text in `index.html`:
+1. Start Vite:
+   ```bash
+   npm run dev
+   ```
+2. Open the `Glide:` URL printed in your terminal (usually `http://localhost:5173/__glide/`, or press `g` then `Enter`).
+3. Click the **Welcome to Vite** heading on the canvas.
+4. In the right **Design** panel, change the text to `Hello from Glide`.
+5. Click **Apply Changes** in the bottom bar (Glide defaults to **Staged** mode; switch the topbar toggle to **Instant** if you want edits to save immediately).
+6. Open **WATCH AST** (press `D` or click **AST DIFF**) and check the exact diff in `index.html`:
 
 ```diff
      <main>
@@ -103,13 +121,17 @@ glide-components.json
      </main>
 ```
 
-## What is editable vs. refused
+<p align="center">
+  <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
+## What Glide can and cannot edit
 
 | Editable inside `<body>` | Refused (`UNSUPPORTED_OPERATION`) or not selectable |
 | --- | --- |
-| Static `class`, inline `style`, and supported static attributes | `<html>`, `<head>`, and `<body>` are not stamped and can't be selected for write-back. |
-| Literal text with no child elements | Text edits on elements with child tags, and text or child inserts inside void elements such as `<img>` and `<input>`. |
-| Retagging supported elements; inserting, deleting, and moving elements inside `<body>` | Retagging void elements, inserting children into `<textarea>` or `<title>`, and deleting or moving unclosed tags. |
-| | JSX-only operations such as group, ungroup, duplicate, clipboard paste, and pasteboard detach/attach. |
+| Static `class`, inline `style`, and allowlisted HTML attributes | `<html>`, `<head>`, and `<body>` stay unmapped and cannot be edited. |
+| Plain text with no nested child tags | Text edits on elements with child tags, or inserting children into void elements like `<img>` and `<input>`. |
+| Changing tags (`retag`), inserting, deleting, and moving elements | Retagging void elements, inserting children into `<textarea>` or `<title>`, and deleting or moving unclosed tags. |
+| | JSX-only operations (`group`, `ungroup`, `duplicate`, clipboard paste, pasteboard). |
 
-Glide stamps HTML entry pages only when it detects no framework. If React, Vue, Svelte, or Astro is present in `package.json`, edit the framework's source files instead of its `index.html` mount point. See [Static HTML write-back rules](../../skills/glide/references/framework-adapters.md#5-static-html-html) and the [installation guide](../INSTALL.md) for details.
+Glide edits `index.html` only when no UI framework (React, Vue, Svelte, or Astro) is in `package.json`. If a framework is present, edit that framework's components instead. See [Install warnings and conflicts](../INSTALL.md#install-warnings-and-conflicts) if `npm install` prints warnings.

@@ -8,8 +8,20 @@ Select a button in your running app, ask your coding agent to adjust its spacing
 
 ## Connect the project
 
+### Fast way (one command)
+
+If you have not set up Glide yet, run one command from your project folder to wire Glide, install the three bundled AI skills, and register the 18-tool MCP server for detected agents (Claude Code, Cursor, VS Code):
+
+```bash
+npx @srivarsank/glide setup --with-ai
+```
+
+Then start your dev server (`npm run dev`), open the printed Glide editor URL, and reload your AI agent window.
+
+### Or connect one client manually
+
 1. Follow the [installation guide](../INSTALL.md) for your framework. Start the development server with Glide enabled and keep the printed editor URL open.
-2. Run the setup command for **one** client from the application root. Check the resulting entry if you already have a server named `glide`. The installer replaces that entry.
+2. Run the setup command for **one** client below from the application root. Check the resulting entry if you already have a server named `glide`. The installer replaces that entry.
 3. Reopen the project in the agent and review the configuration when prompted. Ask it to call `get_project_info` and report the framework and entry file **without editing anything**. Confirm that the result belongs to your app. A list of 18 tools can appear even when Glide is stopped.
 
 To check the setup without changing anything, run `npx @srivarsank/glide mcp status` (add `--json` for machine-readable output, `--project <dir>` for another app root). It reports which agent configs (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`) contain a `glide` entry and whether a running Glide server answers, distinguishing `running`, `stale` (a leftover run file whose server does not respond) and `stopped`.

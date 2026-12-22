@@ -5,13 +5,13 @@
   &nbsp;·&nbsp;
   <a href="../INSTALL.md"><b>Install guide</b></a>
   &nbsp;·&nbsp;
-  <a href="#prerequisites"><b>Prerequisites</b></a>
+  <a href="#before-you-start"><b>Before you start</b></a>
   &nbsp;·&nbsp;
-  <a href="#minimal-vite--vue-setup"><b>Minimal Vite + Vue setup</b></a>
+  <a href="#setup"><b>Setup</b></a>
   &nbsp;·&nbsp;
-  <a href="#your-first-edit"><b>Your first edit</b></a>
+  <a href="#your-first-edit"><b>First edit</b></a>
   &nbsp;·&nbsp;
-  <a href="#vue-write-back-boundaries"><b>Boundaries</b></a>
+  <a href="#what-glide-can-and-cannot-edit"><b>Limits</b></a>
   &nbsp;·&nbsp;
   <a href="#troubleshooting"><b>Troubleshooting</b></a>
 </p>
@@ -20,27 +20,20 @@
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-# Vue 3 + Vite + Glide Starter Guide
+# Vue 3 + Vite starter guide
 
-Run **Glide** (`@srivarsank/glide`) in a Vue 3 + Vite project by placing `glideSourceStamping()` next to `vue()` in your Vite config (`vite.config.ts` or `vite.config.js`). Glide parses Vue Single File Components with `@vue/compiler-sfc` and edits only the selected `<template>` element; `<script setup>` and `<style>` blocks stay untouched. See [Framework adapters & write-back rules](../../skills/glide/references/framework-adapters.md) for the full Vue write-back boundaries.
-
-<p align="center">
-  <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
-</p>
-
-## Prerequisites
-
-- **Node.js `>= 22.22.0`** (check with `node -v`, matching `package.json`).
-- **Vite 6, 7, or 8** (the Vue plugin must be compatible).
-- **Vue 3**.
+Set up **Glide** (`@srivarsank/glide`) in a Vue 3 + Vite app and save your first visual edit straight into a `.vue` file. Glide edits only the `<template>` element you selected and leaves your `<script setup>` and `<style>` blocks untouched.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Minimal Vite + Vue Setup
+## Before you start
 
-Use an existing Vue 3 + Vite project, or scaffold a minimal TypeScript project (which creates `vite.config.ts`):
+- **Node.js `22.22.0` or newer.** Check with `node -v`.
+- **Vite 5 or newer** and **Vue 3** (Vue 3 includes `@vue/compiler-sfc`, which Glide loads automatically from your project when editing `.vue` files).
+
+Need a fresh Vue project to test on? Create one:
 
 ```bash
 npm create vite@latest glide-vue-test -- --template vue-ts
@@ -48,43 +41,51 @@ cd glide-vue-test
 npm install
 ```
 
-### 1. Install Glide
+(Already have a Vue 3 + Vite project? Start at Setup below.)
+
+<p align="center">
+  <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
+## Setup
+
+### 1. Run automatic setup
+
+Run one command inside your project folder:
 
 ```bash
-npm install -D @srivarsank/glide
+npx @srivarsank/glide setup
 ```
 
-(`@vitejs/plugin-vue` is installed by the Vue template; add it with `npm install -D @vitejs/plugin-vue` if your project does not have it.)
+This installs `@srivarsank/glide`, adds `glideSourceStamping()` next to `vue()` in your `vite.config.ts` (or `vite.config.js`), and adds `glide-components.json` to `.gitignore`.
 
-### 2. Add the Vite Plugin
+<details>
+<summary><strong>Prefer to edit your Vite config by hand?</strong></summary>
 
-Update the existing `vite.config.ts` created by the scaffold and keep `vue()` in place:
+<br>
 
-```ts
-// vite.config.ts
-import { defineConfig } from 'vite';
-import vue from '@vitejs/plugin-vue';
-import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
+1. Install Glide:
+   ```bash
+   npm install -D @srivarsank/glide
+   ```
+2. Update your existing `vite.config.ts` (keep `vue()` in place; if you scaffolded with JavaScript, edit the existing `vite.config.js` instead of creating a second `.ts` file because Vite loads `.js` first):
+   ```ts
+   // vite.config.ts
+   import { defineConfig } from 'vite';
+   import vue from '@vitejs/plugin-vue';
+   import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
 
-export default defineConfig({
-  plugins: [vue(), glideSourceStamping()],
-});
-```
+   export default defineConfig({
+     plugins: [vue(), glideSourceStamping()],
+   });
+   ```
+3. Add `glide-components.json` to `.gitignore`.
 
-> [!NOTE]
-> The export name is **`glideSourceStamping`**, not `glide`. Keep `vue()` next to it. If you scaffolded with `--template vue` (JavaScript), edit the existing `vite.config.js` instead of creating a second `vite.config.ts`, because Vite loads `.js` before `.ts`.
+</details>
 
-### 3. Ignore `glide-components.json`
+### 2. Add a sample component (optional for existing apps)
 
-Glide writes a live component index to `glide-components.json` in the project root while it runs. Add it to `.gitignore`:
-
-```gitignore
-glide-components.json
-```
-
-### 4. Add a sample SFC and render it in `App.vue`
-
-Create `src/components/Card.vue` with a `<script setup lang="ts">` block, a static `<template>`, and a `<style scoped>` block:
+If you are using the test project, create `src/components/Card.vue`:
 
 ```vue
 <!-- src/components/Card.vue -->
@@ -112,7 +113,7 @@ defineProps({
 </style>
 ```
 
-Then replace `src/App.vue` (which renders the scaffold's `HelloWorld` component by default) so `<Card />` renders on the canvas:
+Replace `src/App.vue` so `<Card />` renders on the page:
 
 ```vue
 <!-- src/App.vue -->
@@ -127,80 +128,66 @@ import Card from './components/Card.vue';
 </template>
 ```
 
-### 5. Start the dev server and open `/__glide/`
+### 3. Start your dev server and open Glide
 
 ```bash
 npm run dev
 ```
 
-Vite prints the Glide editor URL below `Local:` in your terminal, for example:
-
-```text
-  ➜  Local:   http://localhost:5173/
-  ➜  Glide:   http://localhost:5173/__glide/  (Vue · Tailwind v4 · MCP)
-```
-
-Open `http://localhost:5173/__glide/` (or press `g + enter` in Vite's terminal). Opening `http://localhost:5173/__glide/` automatically redirects to the isolated loopback IP origin (`127.0.0.1` or `[::1]`) while your app loads on `localhost`, keeping app scripts origin-isolated from the editor session.
+Vite prints the Glide URL right under `Local:` (usually `http://localhost:5173/__glide/`). Open it in your browser, or press `g` then `Enter` in Vite's terminal.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Your First Edit
+## Your first edit
 
-`src/components/Card.vue` uses a static `<template>` without directives such as `v-for`, `v-if`, `:class`, or `v-text`, so every template element can be selected and edited.
+1. Click the **Get Started** button on the canvas.
+2. In the right **Design** panel, make one change:
+   - Change the button text under **Content** from `Get Started` to `Start Building`, **or**
+   - Under **Spacing -> Padding**, set **Padding Top** (the top box inside Padding) to `12`.
+3. Click **Apply Changes** in the bottom bar (Glide starts in **Staged** mode so you can review edits first; switch the topbar toggle to **Instant** to save right away).
+4. Open the **WATCH AST** drawer at the bottom (press `D` or click **AST DIFF**) to see the exact diff in `src/components/Card.vue`:
 
-1. Click the **Get Started** `<button>` on the canvas.
-2. In the **Design** inspector tab, make one edit: either update the button's literal text in the **Content** section (for example, `Get Started` to `Start Building`), or set Padding Top under **Spacing** (the top input in the Padding box; its tooltip reads "Padding Top") to `12` (Glide appends `px`).
-3. Click **Apply Changes** in the staged edits bar (a fresh editor defaults to **Staged** mode; switch the topbar writeback toggle to **Instant** to write directly).
-4. Inspect the **`WATCH AST`** diff drawer (toggle with **`D`**) to see the exact SFC diff.
-
-If you made the literal text edit, the diff is:
+For a text edit:
 
 ```diff
 -    <button class="cta" type="button">Get Started</button>
 +    <button class="cta" type="button">Start Building</button>
 ```
 
-If you made the **Spacing** edit instead (without Tailwind configured, Glide writes an inline `style` attribute with that single property), the diff is:
+For a **Spacing** edit (when Tailwind is not installed, Glide writes an inline `style` attribute):
 
 ```diff
 -    <button class="cta" type="button">Get Started</button>
 +    <button class="cta" type="button" style="padding-top: 12px">Get Started</button>
 ```
 
-Only the edited template line changes. The `<script setup lang="ts">` and `<style scoped>` blocks stay untouched.
+Only that single line in `<template>` changed. `<script setup lang="ts">` and `<style scoped>` stayed untouched.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Vue Write-back Boundaries
+## What Glide can and cannot edit
 
-Vue SFCs are edited through the adapter in `packages/adapters/vue/src/index.ts`, which parses the SFC with `@vue/compiler-sfc`. Edits apply to the selected `<template>` element only; `<script>` and `<style>` blocks stay untouched.
+### Supported in `.vue` `<template>`
 
-Supported edits:
+- Static `class` and static `style` attributes
+- Plain text (elements with one literal text segment)
+- Static HTML attributes (`href`, `alt`, `title`, `id`, and similar)
+- Changing an HTML tag (`retag`)
+- Inserting, deleting, and moving elements (components can be deleted or moved)
 
-- static `class`
-- static `style`
-- one literal text segment
-- static attributes
-- `retag`
-- `insert`, `delete`, and `move` (a component can be deleted or moved)
+### Refused (`UNSUPPORTED_OPERATION`) so your code stays safe
 
-Refused (`UNSUPPORTED_OPERATION`):
+- Dynamic bindings: `:class`, `:style`, `v-bind`, `v-text`, `v-html`
+- Duplicate attributes or template preprocessors (such as Pug)
+- Editing attributes/tags on a component tag (`<Card />`), or inserting children into a component
+- Moving elements across `v-for`, `v-slot`, or `slot-scope`
+- JSX-only actions: `group`, `duplicate`, `extract_component`, pasteboard detach/attach, and inserting new images from the Assets board
 
-- `:class`, `:style`, or `v-bind`
-- `v-text` or `v-html`
-- duplicate attributes
-- template preprocessors (e.g. Pug)
-- attribute or `retag` edits on a component tag
-- inserting into a component
-- moves across `v-for`, `v-slot`, or `slot-scope`
-- JSX-only operations: `group`, `duplicate`, `extract_component`, pasteboard (`detach`/`attach`), and `insert-asset`
-
-> [!NOTE]
-> `@vue/compiler-sfc` strips `v-pre` during parsing, so literal text edits on elements with `v-pre` are not refused by the Vue adapter. For the full rules, see [Framework adapters & write-back rules](../../skills/glide/references/framework-adapters.md).
+Edit refused bindings directly in your code editor. Vite hot-reloads the change back into Glide right away. For full adapter rules, see [Framework adapters and write-back rules](../../skills/glide/references/framework-adapters.md).
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
@@ -208,9 +195,12 @@ Refused (`UNSUPPORTED_OPERATION`):
 
 ## Troubleshooting
 
-| Symptom | Cause & Solution |
+| What you see | How to fix it |
 | --- | --- |
-| Edit does nothing on a Vue element | The dev server was not restarted after adding the plugin, or the element uses a dynamic binding such as `:class` or `:style`. Restart the dev server and edit dynamic bindings in source. |
-| `UNSUPPORTED_OPERATION` when editing a bound class or style | The Vue template uses `:class`, `:style`, or `v-bind`. Edit the file in source. |
-| `<script setup>` or `<style scoped>` did not change after an edit | Expected: those blocks are never edited. Only `<template>` markup changes. |
-| Element not selectable | The element is a PascalCase component tag such as `<Card />` or `<PlanCard />` (PascalCase component tags are not stamped on canvas; select an HTML element inside the component's own template instead). Note that kebab-case component tags such as `<plan-list>` are stamped and can fall through to the child root, targeting the parent usage. |
+| Clicking an element highlights it, but the right panel is disabled | Restart `npm run dev` after running `npx @srivarsank/glide setup`. |
+| Canvas changed, but `.vue` file did not | Click **Apply Changes** in the bottom bar (Glide defaults to **Staged** mode). |
+| `UNSUPPORTED_OPERATION` when editing a class or style | The element uses `:class`, `:style`, or `v-bind`. Edit dynamic bindings in code. |
+| `Editing .vue files requires @vue/compiler-sfc` | Install Vue 3 (`npm install vue`) or `@vue/compiler-sfc` in the project. |
+| `<script setup>` or `<style scoped>` did not change | Expected. Glide edits `<template>` markup only. |
+| Cannot select `<Card />` | PascalCase component tags are not editable directly. Click an HTML tag inside `Card.vue` instead. |
+| Warnings during `npm install` | See [Install warnings and conflicts](../INSTALL.md#install-warnings-and-conflicts). |

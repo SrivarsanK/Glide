@@ -4,7 +4,7 @@
 
 <p align="center">
   <img alt="Node.js 22.22 or later" src="https://img.shields.io/badge/node-%E2%89%A5%2022.22-272930?style=for-the-badge&logo=nodedotjs&logoColor=F5F6F8&labelColor=0E0F12">
-  <img alt="Vite 6 to 8" src="https://img.shields.io/badge/vite-6%20%7C%207%20%7C%208-16181F?style=for-the-badge&logo=vite&logoColor=F5F6F8&labelColor=0E0F12">
+  <img alt="Vite 5 or later" src="https://img.shields.io/badge/vite-%E2%89%A5%205-16181F?style=for-the-badge&logo=vite&logoColor=F5F6F8&labelColor=0E0F12">
   <img alt="Next.js Dev Servers" src="https://img.shields.io/badge/Next.js-dev%20server-16181F?style=for-the-badge&logo=nextdotjs&logoColor=F5F6F8&labelColor=0E0F12">
   <img alt="18 MCP Tools" src="https://img.shields.io/badge/MCP-18%20tools-272930?style=for-the-badge&labelColor=0E0F12">
 </p>
@@ -14,54 +14,127 @@
   &nbsp;·&nbsp;
   <a href="README.md"><b>Docs index</b></a>
   &nbsp;·&nbsp;
-  <a href="#quick-start-vite--astro"><b>Vite &amp; Astro</b></a>
+  <a href="#automatic-setup-recommended"><b>Auto setup</b></a>
   &nbsp;·&nbsp;
-  <a href="#standalone-mode--nextjs-dev-servers"><b>Next.js &amp; Proxy</b></a>
+  <a href="#manual-setup"><b>Manual</b></a>
   &nbsp;·&nbsp;
-  <a href="#ai-agent-skills--mcp-server"><b>Skills &amp; MCP</b></a>
+  <a href="#nextjs-no-config-edit-needed"><b>Next.js</b></a>
   &nbsp;·&nbsp;
-  <a href="#configuration-optional"><b>Config</b></a>
+  <a href="#install-warnings-and-conflicts"><b>Install conflicts</b></a>
   &nbsp;·&nbsp;
   <a href="#troubleshooting"><b>Troubleshooting</b></a>
 </p>
 
-# Glide Installation & Integration Guide
+# Glide installation and setup guide
 
-> Doc version: Glide 3.2.1 · Checked 2026-12-20 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+> Doc version: Glide 3.2.1 · Checked 2026-12-23 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
-Add **Glide** (`@srivarsank/glide`), a local code-native visual editor, to Vite projects (React, Vue, Svelte, Astro, or plain HTML) or Next.js dev servers.
+Add **Glide** (`@srivarsank/glide`) to your web project in under a minute. Glide lets you click any element on your running app, edit styles or text visually, and save the exact change straight into your code file.
 
 > [!TIP]
-> **For AI Agents:** See [skills/glide-setup/SKILL.md](../skills/glide-setup/SKILL.md) for autonomous setup, preflight checks, and troubleshooting.
+> **Using an AI coding agent?** See [skills/glide-setup/SKILL.md](../skills/glide-setup/SKILL.md) for autonomous setup and diagnostics.
 
 <p align="center">
   <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Requirements
+## Before you start
 
-- **Node.js 22.22.0 or later** (`node -v`)
-- **Vite 6, 7, or 8** (including Astro and SvelteKit), **or** a **Next.js** dev server (standalone mode, no Vite plugin required)
+Check two things in your terminal before installing:
+
+1. **Node.js 22.22.0 or newer.** Run `node -v` to check. If your version is older than `v22.22.0`, install Node 22 LTS or newer from [nodejs.org](https://nodejs.org/) (or via `nvm` / `fnm` / `volta`).
+2. **A supported framework:**
+
+| Your project | How Glide connects | Extra compiler needed? |
+| --- | --- | --- |
+| **React + Vite** (Vite 5+) | Vite plugin (`glideSourceStamping()`) | None |
+| **Vue 3 + Vite** (Vite 5+) | Vite plugin (`glideSourceStamping()`) | Included with `vue` (`@vue/compiler-sfc`) |
+| **Svelte 5 / SvelteKit** (Vite 5+) | Vite plugin (`glideSourceStamping()`) | Included with `svelte` v5 (Svelte 4 is read-only) |
+| **Astro** | Vite plugin inside `astro.config.*` | None |
+| **Plain HTML + Vite** | Vite plugin (`glideSourceStamping()`) | None |
+| **Next.js** | Standalone CLI (`npx @srivarsank/glide 3000`) | None (no config edit needed) |
 
 <p align="center">
   <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Quick Start (Vite & Astro)
+## Automatic setup (recommended)
 
-### 1. Install
+Open a terminal inside your project folder (the folder with `package.json`) and run one command:
+
+```bash
+npx @srivarsank/glide setup
+```
+
+### What `glide setup` does for you
+
+- Detects your framework (React, Vue, Svelte, Astro, plain HTML, or Next.js) and your package manager (`npm`, `pnpm`, `yarn`, or `bun`).
+- Installs `@srivarsank/glide` as a dev dependency if it is not installed yet (for Vite and Astro projects).
+- Adds `glideSourceStamping()` to your existing `vite.config.*` or `astro.config.*` without reformatting your file or removing existing plugins. If your config is too dynamic to patch safely, Glide leaves it untouched and prints the exact two lines to paste.
+- Adds `glide-components.json` to `.gitignore` so temporary component metadata stays out of Git.
+
+Want to check what it will change before touching any file? Run a preview first:
+
+```bash
+npx @srivarsank/glide setup --dry-run
+```
+
+Want to wire AI agent skills and Glide's MCP server at the same time?
+
+```bash
+npx @srivarsank/glide setup --with-ai
+```
+
+> [!NOTE]
+> **Why doesn't `npm install` edit your config automatically?**
+> Modern package managers (`npm` 11+, `pnpm` 10+, and `bun`) block package install scripts by default for supply-chain security, and editing config files during `npm install` breaks CI builds. Keeping zero install scripts avoids `allow-scripts` warnings, and running `npx @srivarsank/glide setup` puts you in control.
+
+### Start your app and open Glide
+
+1. Start your normal dev server:
+   ```bash
+   npm run dev
+   ```
+2. Look for the `Glide:` link printed below `Local:` in your terminal:
+   ```text
+     ➜  Local:   http://localhost:5173/
+     ➜  Glide:   http://localhost:5173/__glide/  (React · Tailwind v4 · MCP)
+   ```
+   (Astro uses port `4321` by default: `http://localhost:4321/__glide/`.)
+3. Open that URL in your browser (on Vite you can also press `g` then `Enter` in the terminal).
+
+> [!NOTE]
+> When you open `http://localhost:5173/__glide/`, Glide redirects the browser tab to `http://127.0.0.1:5173/__glide/` while your app preview runs on `localhost`. This is normal and keeps scripts in your app isolated from the editor.
+
+### Your first visual edit (60 seconds)
+
+1. Click any text, button, or card on the canvas. A blue outline appears around the element.
+2. In the right **Design** panel, change a value (such as background color, padding, or text content).
+3. Look at the bottom bar and click **Apply Changes**. Glide starts in **Staged** mode by default so you can preview edits before writing them to disk. Switch the topbar toggle from **Staged** to **Instant** if you want every change to save right away.
+4. Click **AST DIFF** at the bottom (or press `D`) to see the exact lines changed in your source file.
+
+<p align="center">
+  <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
+## Manual setup
+
+If you prefer to wire Glide by hand instead of running `npx @srivarsank/glide setup`, follow these three steps.
+
+### 1. Install Glide as a dev dependency
 
 ```bash
 npm install -D @srivarsank/glide
 ```
 
-### 2. Add the Vite Plugin
+### 2. Add `glideSourceStamping()` to your config
 
 > [!IMPORTANT]
-> The export name is **`glideSourceStamping`**, not `glide`. Keep your existing framework plugin in place.
+> The import name is **`glideSourceStamping`**, not `glide`. Keep your existing framework plugins (such as `react()`, `vue()`, or `svelte()`) in place. In production builds (`npm run build`), `glideSourceStamping()` does nothing at all.
+
+**React** (`vite.config.ts`):
 
 ```ts
-// vite.config.ts
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
@@ -71,140 +144,149 @@ export default defineConfig({
 });
 ```
 
-For a complete React setup with Tailwind v4 and a first visual edit, see the [React + Vite + Tailwind v4 starter guide](guides/react-vite-starter.md).
-
-For Tailwind v3 projects using a root config file, see the [Tailwind CSS v3 + Glide starter guide](guides/tailwind-v3-starter.md).
-
 <details>
-<summary><strong>Vue, Svelte, Astro, and plain HTML examples</strong></summary>
+<summary><strong>Vue 3, Svelte 5 / SvelteKit, Astro, and plain HTML configs</strong></summary>
 
-**Vue** (`vite.config.ts`):
+<br>
+
+**Vue 3** (`vite.config.ts`):
+
 ```ts
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
 
-export default defineConfig({ plugins: [vue(), glideSourceStamping()] });
+export default defineConfig({
+  plugins: [vue(), glideSourceStamping()],
+});
 ```
 
-For a step-by-step walkthrough with a sample Single File Component and Vue write-back boundaries, see the [Vue 3 + Vite + Glide starter guide](guides/vue-starter.md).
+**Svelte 5** (`vite.config.ts`):
 
-**Svelte** (`vite.config.ts`):
 ```ts
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
 
-export default defineConfig({ plugins: [svelte(), glideSourceStamping()] });
+export default defineConfig({
+  plugins: [svelte(), glideSourceStamping()],
+});
 ```
 
-SvelteKit uses `sveltekit()` from `@sveltejs/kit/vite` instead of `svelte()`. For a step-by-step walkthrough, see the [Svelte 5 & SvelteKit starter guide](guides/svelte-starter.md).
+For **SvelteKit**, keep `sveltekit()` from `@sveltejs/kit/vite` instead of `svelte()`.
 
 **Astro** (`astro.config.mjs`):
-```ts
+
+```js
 import { defineConfig } from 'astro/config';
 import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
 
 export default defineConfig({
-  vite: { plugins: [glideSourceStamping()] },
+  vite: {
+    plugins: [glideSourceStamping()],
+  },
 });
 ```
 
-New to Glide with Astro? The [Astro + Glide starter guide](guides/astro-starter.md) walks through a first edit and lists which Astro template syntax Glide can write back.
-
 **Plain HTML** (`vite.config.ts`, no framework plugin needed):
+
 ```ts
 import { defineConfig } from 'vite';
 import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
 
-export default defineConfig({ plugins: [glideSourceStamping()] });
+export default defineConfig({
+  plugins: [glideSourceStamping()],
+});
 ```
-
-For a step-by-step walkthrough with a first static HTML edit, see the [Plain HTML + Vite starter guide](guides/html-starter.md).
 
 </details>
 
-In production builds, `glideSourceStamping()` is a complete no-op: zero `data-gl-source` attributes, bridge scripts, or editor assets are emitted.
+### 3. Ignore `glide-components.json` in `.gitignore`
 
-### 3. Ignore the Generated Component Index
-
-Add `glide-components.json` to `.gitignore`:
+While Glide runs, it creates `glide-components.json` in your project root to index components. Add one line to `.gitignore`:
 
 ```gitignore
 glide-components.json
 ```
 
-### 4. Start Your Dev Server & Open `/__glide/`
+### Framework walkthroughs
 
-```bash
-npm run dev
-```
+Pick a full step-by-step guide with a sample edit for your stack:
 
-Vite prints the Glide editor URL directly below `Local:` in your terminal:
-
-```text
-  ➜  Local:   http://localhost:5173/
-  ➜  Glide:   http://localhost:5173/__glide/  (React · Tailwind v4 · MCP)
-```
-
-> [!NOTE]
-> Open `http://localhost:5173/__glide/` (or press `g + enter` in Vite's terminal). Glide automatically redirects the editor to an isolated loopback IP origin (`127.0.0.1` or `[::1]`) while loading your app on `localhost`, keeping app scripts origin-isolated from the editor session.
-
-Once loaded, the **Hybrid Studio** workspace gives you a `40px` single-row topbar (branch/file menu, `Dev Target` port/URL popover, route switcher, `55`-preset Figma frame picker, Guides popover, `Instant | Staged`, `Live` preview, `-`/`+`/`Fit` zoom, and **Carbon Obsidian Dark** / **Daylight Ash Light** theme toggle), a `42px` 8-bit icon rail (`24×24` pixel-stepped SVGs for Layers, Pages, Assets, History, MCP Hub, and Code), `Design` / `Code` / `Tokens` inspector tabs, a collapsible `WATCH AST` diff drawer (`D`), and footer `Changelog` + multi-release npm `Updater` controls. See the [17-callout workspace map](../.github/assets/docs/editor-guide.png).
+- [React + Vite + Tailwind v4](guides/react-vite-starter.md)
+- [Tailwind CSS v3 + Vite](guides/tailwind-v3-starter.md)
+- [Vue 3 + Vite](guides/vue-starter.md)
+- [Svelte 5 and SvelteKit](guides/svelte-starter.md)
+- [Astro](guides/astro-starter.md)
+- [Plain HTML + Vite](guides/html-starter.md)
+- [Next.js + Tailwind v4](guides/nextjs-tailwind-v4.md)
 
 <p align="center">
   <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Standalone Mode & Next.js Dev Servers
+## Next.js (no config edit needed)
 
-### Next.js (No Vite Plugin Needed)
+Next.js does not use Vite, so you do not need to install a plugin or edit `next.config.*`.
 
-Start your Next.js dev server, then attach Glide to its port in a second terminal:
+1. Optional: run `npx @srivarsank/glide setup` once to add `glide-components.json` to `.gitignore`.
+2. In **Terminal 1**, start Next.js in dev mode:
+   ```bash
+   npm run dev
+   ```
+3. In **Terminal 2** (inside the same project folder), attach Glide to port `3000`:
+   ```bash
+   npx @srivarsank/glide 3000
+   ```
+4. Open `http://localhost:7777` in your browser.
 
-```bash
-npx @srivarsank/glide 3000
-```
+Two things to know on Next.js:
 
-In development, Glide resolves elements through React's owner stack and your dev server's source maps. Component call sites (such as `<Card>`) stay read-only; edit the element in the component's own file. Production builds are not editable by Glide (both owner stacks and `glideSourceStamping()` are dev-only), and Vue, Svelte, and Astro still require `glideSourceStamping()` in Vite.
+- Glide works only against `next dev` (production builds strip React dev source maps).
+- Click concrete HTML elements (`<button>`, `<h1>`, `<div>`) inside components. Clicking a component tag like `<Card />` selects it, but editing it stays read-only (`UNMAPPED_SOURCE`) until you edit inside `Card.tsx`.
 
-For a step-by-step walkthrough with a minimal App Router + Tailwind v4 (`@theme`) setup, see the [Next.js + Tailwind v4 quick-test guide](guides/nextjs-tailwind-v4.md).
-
-### Standalone Proxy Mode for Vite
-
-To run the editor on its own port (`http://localhost:7777`, which redirects to `http://127.0.0.1:7777/` for loopback origin isolation while the proxied app stays on `localhost`) instead of `/__glide/`:
-
-```bash
-npx @srivarsank/glide              # auto-detects common dev server ports
-npx @srivarsank/glide 5173         # explicit target port
-npx @srivarsank/glide -p 7778 5173 # custom editor port (--port also accepted)
-```
-
-Keep `glideSourceStamping()` in your Vite config so elements stay stamped. Pass `glideSourceStamping({ editor: false })` if you want to disable `/__glide/` while keeping source stamping active.
+See the [Next.js + Tailwind v4 walkthrough](guides/nextjs-tailwind-v4.md) for a full example.
 
 <p align="center">
   <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## AI Agent Skills & MCP Server
+## Standalone proxy mode (port 7777)
 
-[Connect a coding agent and try three MCP workflows](guides/mcp-workflows.md) with Claude Code, Cursor, Codex CLI or Windsurf.
-
-<p align="center">
-  <img src="../.github/assets/docs/mcp-agents.svg" alt="Glide MCP server and agent skills connecting coding agents to Glide's 18-tool local server and shared undo stack." width="100%">
-</p>
-
-Install the three bundled coding-agent skills (`glide`, `glide-component-segregator`, `glide-setup`):
+For Vite projects, `/__glide/` on your dev server port is the easiest option because everything runs in one terminal. If you prefer running Glide in a second terminal on port `7777`:
 
 ```bash
+npx @srivarsank/glide              # auto-detects your running dev server port
+npx @srivarsank/glide 5173         # point at an explicit port
+npx @srivarsank/glide -p 7778 5173 # use port 7778 for Glide, targeting 5173
+```
+
+Keep `glideSourceStamping()` in your Vite or Astro config so elements remain editable. Pass `glideSourceStamping({ editor: false })` if you want to turn off `/__glide/` while keeping source stamping active.
+
+<p align="center">
+  <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
+## AI agent skills and MCP server
+
+Glide includes three skills for coding agents (`glide`, `glide-component-segregator`, `glide-setup`) and an 18-tool local MCP server that shares the same undo stack as the visual canvas.
+
+Wire both skills and MCP in one command:
+
+```bash
+npx @srivarsank/glide setup --with-ai
+```
+
+Or run each installer separately:
+
+```bash
+# Install agent skills into .agents/skills (and .claude/skills / .cursor/rules when present)
 npx @srivarsank/glide install-skills --agent all
-npx @srivarsank/glide install-skills --dry-run --json   # preview without writing
-```
 
-Register Glide's 18-tool stdio MCP server for Claude Code (`.mcp.json`), Cursor (`.cursor/mcp.json`), and VS Code (`.vscode/mcp.json`), and inspect configured entries and live reachability:
-
-```bash
+# Register the 18-tool MCP server for Claude Code, Cursor, and VS Code
 npx @srivarsank/glide mcp install --agent all
+
+# Check configured clients and live server reachability (read-only)
 npx @srivarsank/glide mcp status
 ```
 
@@ -214,21 +296,64 @@ For Codex CLI:
 codex mcp add glide -- npx -y @srivarsank/glide mcp
 ```
 
-Or run the MCP bridge directly in any stdio-compatible client:
-
-```bash
-npx -y @srivarsank/glide mcp
-```
-
-Glide is listed in the Official MCP Registry as `io.github.SrivarsanK/glide` (manifest in [`server.json`](../server.json)).
+See [Use Glide from a coding agent](guides/mcp-workflows.md) for three hands-on workflows.
 
 <p align="center">
   <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Configuration (Optional)
+## Install warnings and conflicts
 
-Create `glide.config.json` (or `.ts`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs`) in your project root:
+When you run `npm install -D @srivarsank/glide`, npm audits your entire project at the same time and prints warnings from every package in your `package.json`, not just Glide. Here is how to read and fix each common warning:
+
+### `npm warn EBADENGINE Unsupported engine`
+
+Look at the `package:` line inside the warning:
+
+```text
+npm warn EBADENGINE   package: 'your-app@0.0.1',
+npm warn EBADENGINE   required: { node: '>=22.23.4 <25' },
+npm warn EBADENGINE   current: { node: 'v26.12.1', npm: '11.16.0' }
+```
+
+- **If `package:` is your own project or another library** (for example `your-app@0.0.1`): your project's `package.json` `"engines"` field disagrees with your installed Node version. Either switch Node versions to match your project (for example with `nvm use 22`) or widen `"engines.node"` in your project's `package.json`.
+- **If `package:` is `@srivarsank/glide`:** your Node version is older than `22.22.0`. Upgrade to Node 22.22+ (Glide has no upper Node version cap).
+
+### `npm warn allow-scripts`
+
+```text
+npm warn allow-scripts 1 package has install scripts not yet covered by allowScripts:
+npm warn allow-scripts   workerd@1.20261127.1 (install: (install scripts present))
+```
+
+Glide has **zero install scripts** across all of its runtime dependencies, so it never triggers `allow-scripts`. Any package listed under `allow-scripts` (such as `workerd`, `esbuild`, or `sharp`) comes from another dependency in your project. Review it with `npm approve-scripts --allow-scripts-pending` only if you trust that package.
+
+### `N vulnerabilities (moderate, high)`
+
+`npm install` prints the audit total for your whole `node_modules` tree. Run `npm audit` to see which dependency actually owns each alert. Glide's own runtime dependencies ship with zero vulnerabilities. Avoid blindly running `npm audit fix --force`, because `--force` can downgrade major framework versions (for example downgrading Astro or Vite).
+
+### `ERESOLVE unable to resolve dependency tree`
+
+Glide avoids peer dependency clashes in three ways:
+
+- `vite` is an optional peer dependency matching `>=5.0.0`.
+- Vue (`@vue/compiler-sfc`) and Svelte (`svelte`) compilers are **not** bundled as hard dependencies. Glide loads them lazily from your project only when you edit `.vue` or `.svelte` files, so React, Next.js, Astro, and HTML projects never pull in Vue or Svelte packages.
+- Editor icons (`lucide.js`) and Inter fonts are bundled inside Glide's `dist/assets/` instead of adding thousands of files to your `node_modules`.
+
+If you still see `ERESOLVE` from two other packages already in your project, inspect which two packages conflict in the npm error lines first. As a last resort on npm, you can pass `--legacy-peer-deps` to `npm install -D @srivarsank/glide --legacy-peer-deps`.
+
+### Missing Vue or Svelte compiler when editing
+
+- **Vue:** Glide uses `@vue/compiler-sfc`, which is installed automatically by `vue` v3. If you see `Editing .vue files requires @vue/compiler-sfc`, run `npm install vue` (or `npm install -D @vue/compiler-sfc`).
+- **Svelte:** Glide requires **Svelte 5** (`svelte/compiler`). Svelte 4 projects can install Glide without any `npm install` conflict, but editing `.svelte` files requires upgrading to `svelte@^5`.
+
+<p align="center">
+  <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
+## Configuration (optional)
+
+Most projects need no Glide config file at all. If you want to customize ports, default artboard size, or remote access, create `glide.config.json` (or `.ts`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs`) in your project root:
 
 ```json
 {
@@ -243,7 +368,7 @@ Create `glide.config.json` (or `.ts`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs`) in 
 }
 ```
 
-Additional optional `GlideConfig` keys include `selfWriteDebounceMs`, `maxGapDetection`, `maxDistanceIndicator`, `sourceAttribute`, `hoverAttribute`, `selectedAttribute`, `editorTheme` (default studio palette; the topbar theme toggle switches between Carbon Obsidian Dark and Daylight Ash Light in `localStorage`), and `sidebarWidth`.
+Additional optional `GlideConfig` keys include `selfWriteDebounceMs`, `maxGapDetection`, `maxDistanceIndicator`, `sourceAttribute`, `hoverAttribute`, `selectedAttribute`, `editorTheme`, and `sidebarWidth`.
 
 To allow connections from a remote dev host (such as a container or LAN address), configure `remoteAccess`:
 
@@ -264,22 +389,22 @@ To allow connections from a remote dev host (such as a container or LAN address)
   <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Auto-Generated Files
+## Auto-generated files
 
 | File | Purpose | Commit to Git? |
-|---|---|---|
-| `glide-components.json` | Live component registry (refreshes within 300 ms while Glide runs) | No — add to `.gitignore` |
+| --- | --- | --- |
+| `glide-components.json` | Live component index (refreshes within 300 ms while Glide runs) | No. Add to `.gitignore` (`glide setup` does this for you). |
 
-Glide writes drag and resize changes directly into your source files. There is no `glide-positions.json` sidecar file; older projects that still have one can delete it.
+Glide writes every visual edit directly into your source files. There is no `glide-positions.json` sidecar file; older projects that still have one can delete it.
 
 <p align="center">
   <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Package Exports
+## Package exports
 
-| Import Path | Export | Purpose |
-|---|---|---|
+| Import path | Export | Purpose |
+| --- | --- | --- |
 | `@srivarsank/glide` | `GlideServer`, adapters, AST writers | Programmatic API |
 | `@srivarsank/glide/vite-plugin` | `glideSourceStamping()` | Vite plugin (source stamping, bridge injection, `/__glide/` editor) |
 | `@srivarsank/glide/babel-plugin` | default export | Babel plugin for JSX `data-gl-source` stamping |
@@ -290,13 +415,14 @@ Glide writes drag and resize changes directly into your source files. There is n
 
 ## Troubleshooting
 
-| Problem | Cause & Solution |
-|---|---|
-| `{ glide } is not exported` | Import `{ glideSourceStamping }` from `@srivarsank/glide/vite-plugin`. |
-| No `Glide:` line on startup | Add `glideSourceStamping()` to the active Vite/Astro config and restart `npm run dev`. |
-| Elements select, properties disabled | The dev server was not restarted after adding the plugin, or a Next.js page is running a production build. Restart `npm run dev`. |
-| `UNMAPPED_SOURCE` (Next.js) | The owner-stack position is a component call site or the source map is stale. Re-select the element or edit the component file directly. |
-| `STALE_DIGEST` / `STALE_NODE` | The file changed on disk after selection. Re-select the element on the canvas. |
-| `UNSUPPORTED_OPERATION` | Target uses a dynamic binding (`:class`, `class:list`, `{...spread}`) or an unsupported template operation. Edit directly in source. |
-| Editor says `Disconnected` | Open the `Glide:` (or standalone `Editor:`) URL printed in your terminal (or check the **Dev Target** port popover in the topbar), or allow the host via `remoteAccess` in `glide.config.json`. |
-| Port conflict on `7777` | Run `npx @srivarsank/glide -p 8888`, set `PORT=8888`, or set `"port"` in `glide.config.json`. |
+| What you see | Why it happened | How to fix it |
+| --- | --- | --- |
+| Canvas changed, but my code file did not | Glide defaults to **Staged** mode so edits wait for confirmation | Click **Apply Changes** in the bottom bar, or switch the topbar toggle to **Instant**. |
+| `{ glide } is not exported` | Wrong import name in config | Import `{ glideSourceStamping }` from `@srivarsank/glide/vite-plugin` (or run `npx @srivarsank/glide setup`). |
+| No `Glide:` line when starting dev server | Plugin is missing from the active Vite or Astro config | Run `npx @srivarsank/glide setup` and restart `npm run dev`. |
+| Elements highlight, but right panel is disabled | Dev server was not restarted after setup, or Next.js is running a production build | Stop and restart `npm run dev`. |
+| `UNMAPPED_SOURCE` (Next.js) | You clicked a component wrapper like `<Card />` or the source map is stale | Click an inner HTML tag (`<button>`, `<h1>`), or edit the component file directly. |
+| `STALE_DIGEST` or `STALE_NODE` | The file was edited outside Glide after you selected the element | Click the element again on the canvas to refresh it, then retry. |
+| `UNSUPPORTED_OPERATION` | The element uses a dynamic class/style (like `:class`, `class:list`, `{...spread}`) or a missing Vue/Svelte 5 compiler | Edit dynamic bindings in code; for Vue/Svelte check that `vue` v3 or `svelte` v5 is installed. |
+| Editor says `Disconnected` | Opened from a host that is not allowed | Open the exact `Glide:` URL printed in your terminal, or configure `remoteAccess` in `glide.config.json`. |
+| Port `7777` is already in use | Another process is using port `7777` | Run `npx @srivarsank/glide -p 8888`, set `PORT=8888`, or set `"port"` in `glide.config.json`. |
