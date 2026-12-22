@@ -24,13 +24,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          HEAD: ${{ github.event.workflow_run.head_repository.owner.login }}:${{ github.event.workflow_run.head_branch }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
-          # GitHub does not name the pull request of a fork's run. Matching its head also skips an outdated commit.
-          pr=$(gh pr list --base main --limit 200 --json number,headRefOid --jq "[.[] | select(.headRefOid == \"$HEAD_SHA\") | .number][0] // empty")
-          if [ -z "$pr" ]; then
+          # GitHub does not name the pull request of a fork's run, but a branch has at most one open into main.
+          found=$(gh api --method GET "repos/$GH_REPO/pulls" -f state=open -f base=main -f head="$HEAD" --jq '.[] | "\(.number) \(.head.sha)"')
+          pr=${found% *}
+          if [ "${found#* }" != "$HEAD_SHA" ]; then
             echo "No open pull request is at $HEAD_SHA."
             exit 0
           fi
