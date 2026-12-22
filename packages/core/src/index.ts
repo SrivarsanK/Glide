@@ -22,7 +22,7 @@ export {
 } from './theme-writer.js';
 export { ensureViewTransition, findMainStylesheet, checkTransitionName, transitionNameUses, nameSetters, transitionNameOf, clearNullTransitionName, assertTransitionResult } from './view-transition.js';
 export { computeNodeHash, decodeHtmlAttributeEntities, escapeTemplateClass, findAstroFrontmatterEnd, stampHTMLTemplate, formattingWhitespace } from './utils.js';
-export { loadVueCompilerSfc, loadSvelteCompiler, clearOptionalCompilerCache, type OptionalCompilerOptions, type VueCompilerSfcModule, type VueSfcParseResult, type SvelteCompilerModule } from './optional-compiler.js';
+export { loadVueCompilerSfc, loadSvelteCompiler, clearOptionalCompilerCache, OptionalCompilerError, isOptionalCompilerError, type OptionalCompilerOptions, type VueCompilerSfcModule, type VueSfcParseResult, type SvelteCompilerModule } from './optional-compiler.js';
 export { parseJsonc } from './jsonc.js';
 export { parseSourceRef, type ParsedSourceRef, type ParseSourceRefOptions } from './source-ref.js';
 export { REGEX_PREFIX_KEYWORDS, scanRegexLiteral, skipTemplateString, skipBraceExpr, sameAstroTag } from './js-template-scan.js';

@@ -21,7 +21,7 @@ import chokidar, { type FSWatcher } from 'chokidar';
 import _traverse, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import parseDOMModule from 'html-dom-parser';
-import { loadVueCompilerSfc } from './optional-compiler.js';
+import { isOptionalCompilerError, loadVueCompilerSfc } from './optional-compiler.js';
 import type { FrameworkId } from './types.js';
 import { detectProjectMeta } from './detect.js';
 import { findAstroFrontmatterEnd } from './utils.js';
@@ -100,6 +100,11 @@ export interface ComponentRegistry {
   generatedAt: string;
   framework: FrameworkId;
   buckets: ComponentBucket[];
+  /** Present when files were skipped because an optional framework compiler was missing or unsupported. */
+  incomplete?: {
+    reason: string;
+    skippedFiles: string[];
+  };
 }
 
 export interface RegistryOptions {
@@ -439,8 +444,9 @@ function scanDomTemplate(
 function scanVueFile(filePath: string): ComponentBucket[] {
   let code: string;
   try { code = fs.readFileSync(filePath, 'utf-8'); } catch { return []; }
+  const compiler = loadVueCompilerSfc({ resolveFrom: filePath });
   try {
-    const template = loadVueCompilerSfc({ resolveFrom: filePath }).parse(code).descriptor.template;
+    const template = compiler.parse(code).descriptor.template;
     return scanDomTemplate(filePath, code, template?.content ?? '', {
       baseOffset: template?.loc?.start?.offset ?? 0,
       skipTags: SCRIPT_AND_STYLE,
@@ -492,6 +498,7 @@ function scanSourceFile(filePath: string): ComponentBucket[] {
     if (ext === '.html') return scanHtmlFile(filePath);
     if (['.jsx', '.tsx', '.js', '.ts'].includes(ext)) return scanJsxFile(filePath);
   } catch (e) {
+    if (isOptionalCompilerError(e)) throw e;
     console.warn(`[Glide registry] Failed to scan ${filePath}: ${e}`);
   }
   return [];
@@ -510,10 +517,27 @@ export function buildRegistry(opts: RegistryOptions): ComponentRegistry {
   const meta = detectProjectMeta(projectRoot);
   const sourceFiles = opts.sourceFiles ?? collectSourceFiles(meta.srcDir);
   const buckets: ComponentBucket[] = [];
+  const skippedFiles: string[] = [];
+  let incompleteReason: string | null = null;
   for (const file of sourceFiles) {
-    buckets.push(...scanSourceFile(file));
+    try {
+      buckets.push(...scanSourceFile(file));
+    } catch (err) {
+      if (isOptionalCompilerError(err)) {
+        skippedFiles.push(normalizeRegistryPath(file));
+        incompleteReason ??= err.message;
+      } else {
+        console.warn(`[Glide registry] Failed to scan ${file}: ${err}`);
+      }
+    }
   }
-  return { projectRoot, generatedAt: new Date().toISOString(), framework: meta.framework, buckets };
+  return {
+    projectRoot,
+    generatedAt: new Date().toISOString(),
+    framework: meta.framework,
+    buckets,
+    ...(incompleteReason ? { incomplete: { reason: incompleteReason, skippedFiles } } : {}),
+  };
 }
 
 /**

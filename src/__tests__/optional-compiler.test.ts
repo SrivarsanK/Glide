@@ -1,14 +1,21 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
+  buildComponentTree,
+  buildRegistry,
   clearOptionalCompilerCache,
+  isOptionalCompilerError,
   loadSvelteCompiler,
   loadVueCompilerSfc,
-} from '../../packages/core/src/optional-compiler.js';
+} from '../../packages/core/src/index.js';
 import { setSvelteTextAt } from '../../packages/adapters/svelte/src/template.js';
 import { updateVueSFCAttribute } from '../../packages/adapters/vue/src/index.js';
+import { handleMcp } from '../../packages/server/src/mcp.js';
+import { ProjectPaths } from '../../packages/server/src/project-paths.js';
+import { maintainRegistryFile } from '../../packages/server/src/registry-file.js';
+import { findTemplateElementRange } from '../../packages/server/src/template-mutations.js';
 
 const tempDirs: string[] = [];
 
@@ -97,6 +104,98 @@ describe('optional Vue and Svelte compiler resolution', () => {
     expect(() => updateVueSFCAttribute('<template><Card /></template>', 'Card.vue:1:11', 'class', 'p-4', vueFile)).toThrow(
       /UNSUPPORTED_OPERATION: Editing \.vue files requires @vue\/compiler-sfc 3\.5 or newer/,
     );
+  });
+
+  test('propagates optional compiler unavailability through registry, tree, and MCP discovery', async () => {
+    const project = makeTempDir('glide-opt-discovery-');
+    fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ name: 'demo-vue', dependencies: { vue: '3.3.13' } }));
+    const vuePkgDir = path.join(project, 'node_modules', '@vue', 'compiler-sfc');
+    fs.mkdirSync(vuePkgDir, { recursive: true });
+    fs.writeFileSync(path.join(vuePkgDir, 'package.json'), JSON.stringify({ name: '@vue/compiler-sfc', version: '3.3.13', main: 'index.cjs' }));
+    fs.writeFileSync(path.join(vuePkgDir, 'index.cjs'), 'exports.version = "3.3.13"; exports.parse = () => ({ errors: [], descriptor: { template: null } });\n');
+
+    const svelteDir = path.join(project, 'node_modules', 'svelte');
+    fs.mkdirSync(svelteDir, { recursive: true });
+    fs.writeFileSync(path.join(svelteDir, 'package.json'), JSON.stringify({ name: 'svelte', version: '4.2.0', exports: { './compiler': './compiler.cjs' } }));
+    fs.writeFileSync(path.join(svelteDir, 'compiler.cjs'), 'exports.parse = () => ({ html: {} });\n');
+
+    const srcDir = path.join(project, 'src');
+    fs.mkdirSync(srcDir, { recursive: true });
+    const vueFile = path.join(srcDir, 'Card.vue');
+    const svelteFile = path.join(srcDir, 'Badge.svelte');
+    const vueCode = '<template><div>Hi</div></template>\n';
+    const svelteCode = '<span>Hi</span>\n';
+    fs.writeFileSync(vueFile, vueCode);
+    fs.writeFileSync(svelteFile, svelteCode);
+
+    // 1. Registry reports incomplete scan instead of silently omitting Vue components.
+    const registry = buildRegistry({ projectRoot: project, sourceFiles: [vueFile] });
+    expect(registry.buckets).toEqual([]);
+    expect(registry.incomplete?.reason).toMatch(/UNSUPPORTED_OPERATION.*3\.5 or newer/);
+    expect(registry.incomplete?.skippedFiles).toHaveLength(1);
+
+    // 2. maintainRegistryFile preserves an existing complete glide-components.json on disk.
+    const existingComplete = {
+      projectRoot: project,
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      framework: 'vue',
+      buckets: [{ name: 'Card', file: vueFile, exportType: 'sfc', line: 1, column: 0, elements: [], cssFiles: [] }],
+    };
+    const registryPath = path.join(project, 'glide-components.json');
+    fs.writeFileSync(registryPath, JSON.stringify(existingComplete, null, 2));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stop = maintainRegistryFile(project, () => {});
+    try {
+      const onDisk = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+      expect(onDisk.buckets).toHaveLength(1);
+      expect(onDisk.buckets[0].name).toBe('Card');
+      expect(onDisk.incomplete).toBeUndefined();
+    } finally {
+      await stop();
+      warn.mockRestore();
+    }
+
+    // 3. buildComponentTree and findTemplateElementRange surface OptionalCompilerError instead of degrading.
+    let treeErr: unknown;
+    try { buildComponentTree(vueCode, vueFile); } catch (e) { treeErr = e; }
+    expect(isOptionalCompilerError(treeErr)).toBe(true);
+    expect(() => findTemplateElementRange(vueFile, vueCode, 1, 11)).toThrow(/UNSUPPORTED_OPERATION.*3\.5 or newer/);
+    expect(() => findTemplateElementRange(svelteFile, svelteCode, 1, 1)).toThrow(/UNSUPPORTED_OPERATION.*Svelte 5/);
+
+    // 4. MCP get_tree and get_source return UNSUPPORTED_OPERATION (never INVALID_TARGET or raw fallback trees).
+    const ctx = {
+      paths: new ProjectPaths(project),
+      mutations: {} as never,
+      lastRead: new Map<string, string>(),
+      entryFile: () => vueFile,
+      askEditor: async () => null,
+    };
+    const treeReply = await handleMcp({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'get_tree', arguments: { file: 'src/Card.vue' } },
+    }, ctx) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(treeReply.result.isError).toBe(true);
+    expect(treeReply.result.content[0].text).toMatch(/UNSUPPORTED_OPERATION.*3\.5 or newer/);
+
+    const vueSourceReply = await handleMcp({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'get_source', arguments: { source: 'src/Card.vue:1:11' } },
+    }, ctx) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(vueSourceReply.result.isError).toBe(true);
+    expect(vueSourceReply.result.content[0].text).toMatch(/UNSUPPORTED_OPERATION.*3\.5 or newer/);
+
+    const svelteSourceReply = await handleMcp({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'get_source', arguments: { source: 'src/Badge.svelte:1:1' } },
+    }, ctx) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(svelteSourceReply.result.isError).toBe(true);
+    expect(svelteSourceReply.result.content[0].text).toMatch(/UNSUPPORTED_OPERATION.*Svelte 5/);
   });
 
   test('throws actionable UNSUPPORTED_OPERATION errors without leaking into process.cwd() when fallback is disabled', () => {

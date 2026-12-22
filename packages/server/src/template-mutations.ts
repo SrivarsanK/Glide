@@ -1,5 +1,5 @@
 import { checkAttributeValue, checkRetag, layoutStyles, RETAG_TARGETS, templateAttributeName, updateClassString, type JSXMutation, type RetagSurroundings } from '@srivarsank/ast-writer';
-import { assertTransitionResult, checkTransitionName, clampShapeCount, clampShapeInner, clearNullTransitionName, computeNodeHash, detectTemplateJsAnimation, mutationVariants, nameSetters, polygonPoints, transitionNameOf, type JsAnimationDetection, type TailwindTheme } from '@srivarsank/core';
+import { assertTransitionResult, checkTransitionName, clampShapeCount, clampShapeInner, clearNullTransitionName, computeNodeHash, detectTemplateJsAnimation, isOptionalCompilerError, mutationVariants, nameSetters, polygonPoints, transitionNameOf, type JsAnimationDetection, type TailwindTheme } from '@srivarsank/core';
 import { acceptVue, listVueSpans, readVueAttribute, readVueClass, readVueTag, renameVueTag, updateVueSFCAttribute, updateVueSFCClass, updateVueSFCStyle, updateVueSFCText } from '@srivarsank/adapter-vue';
 import { assertAstroTemplate, listAstroSpans, readAstroAttributeAt, readAstroClassAt, readAstroTagAt, renameAstroTagAt, setAstroAttributeAt, setAstroClassAt, setAstroStyleAt, setAstroTextAt } from '@srivarsank/adapter-astro';
 import { acceptSvelte, listSvelteSpans, readSvelteAttributeAt, readSvelteClassAt, readSvelteTagAt, renameSvelteTagAt, setSvelteAttributeAt, setSvelteClassAt, setSvelteStyleAt, setSvelteTextAt } from '@srivarsank/adapter-svelte';
@@ -82,7 +82,8 @@ export function findTemplateElementRange(file: string, code: string, line: numbe
   try {
     const span = writer.spans(code).find(item => item.line === line && item.column === column);
     return span ? { start: span.start, end: span.end, whole: span.whole !== false } : null;
-  } catch {
+  } catch (err) {
+    if (isOptionalCompilerError(err)) throw err;
     return null;
   }
 }

@@ -30,6 +30,24 @@ export interface OptionalCompilerOptions {
   allowFallback?: boolean;
 }
 
+/** Raised when an optional framework compiler (`@vue/compiler-sfc` >= 3.5 or `svelte/compiler` v5) is missing or incompatible. */
+export class OptionalCompilerError extends Error {
+  readonly code = 'UNSUPPORTED_OPERATION';
+  readonly compiler: 'vue' | 'svelte';
+
+  constructor(compiler: 'vue' | 'svelte', message: string) {
+    super(message);
+    this.name = 'OptionalCompilerError';
+    this.compiler = compiler;
+  }
+}
+
+/** Whether `error` indicates a missing or unsupported optional Vue/Svelte compiler prerequisite. */
+export function isOptionalCompilerError(error: unknown): error is OptionalCompilerError {
+  return error instanceof OptionalCompilerError
+    || (error instanceof Error && error.name === 'OptionalCompilerError');
+}
+
 interface ResolvedModule {
   mod: unknown;
   version: string | null;
@@ -99,6 +117,7 @@ function tryRequireFrom(
 }
 
 function loadOptionalCompiler<T>(
+  compiler: 'vue' | 'svelte',
   specifier: string,
   hostPackages: readonly string[],
   validate: (mod: unknown) => mod is T,
@@ -137,7 +156,7 @@ function loadOptionalCompiler<T>(
     }
   }
 
-  throw new Error(missingMessage);
+  throw new OptionalCompilerError(compiler, missingMessage);
 }
 
 function parseMajorMinor(version: string | null): [number, number] | null {
@@ -151,7 +170,8 @@ function assertSupportedVueCompilerVersion(version: string | null): void {
   const parsed = parseMajorMinor(version);
   if (!parsed || parsed[0] < 3 || (parsed[0] === 3 && parsed[1] < 5)) {
     const found = version ? ` Found ${version};` : '';
-    throw new Error(
+    throw new OptionalCompilerError(
+      'vue',
       `UNSUPPORTED_OPERATION: Editing .vue files requires @vue/compiler-sfc 3.5 or newer (Vue 3.5+).${found} Upgrade vue or @vue/compiler-sfc in this project.`,
     );
   }
@@ -168,6 +188,7 @@ function isSvelteCompiler(mod: unknown): mod is SvelteCompilerModule {
 /** Lazily resolve `@vue/compiler-sfc` (>= 3.5) from the user's project (or Glide's fallback) only when touching `.vue` files. */
 export function loadVueCompilerSfc(options: OptionalCompilerOptions = {}): VueCompilerSfcModule {
   return loadOptionalCompiler(
+    'vue',
     '@vue/compiler-sfc',
     ['vue/package.json', '@vitejs/plugin-vue/package.json', 'nuxt/package.json'],
     isVueCompilerSfc,
@@ -180,6 +201,7 @@ export function loadVueCompilerSfc(options: OptionalCompilerOptions = {}): VueCo
 /** Lazily resolve `svelte/compiler` from the user's project (or Glide's fallback) only when touching `.svelte` files. */
 export function loadSvelteCompiler(options: OptionalCompilerOptions = {}): SvelteCompilerModule {
   return loadOptionalCompiler(
+    'svelte',
     'svelte/compiler',
     ['svelte/package.json', '@sveltejs/vite-plugin-svelte/package.json', '@sveltejs/kit/package.json'],
     isSvelteCompiler,

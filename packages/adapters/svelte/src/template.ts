@@ -2,7 +2,7 @@
  * Compiler-based Svelte template edits. Elements are found by the exact position
  * of their opening tag in the parsed template, never by a text search.
  */
-import { escapeTemplateClass, formattingWhitespace, loadSvelteCompiler, mergeInlineStyle } from '@srivarsank/core';
+import { escapeTemplateClass, formattingWhitespace, isOptionalCompilerError, loadSvelteCompiler, mergeInlineStyle, OptionalCompilerError } from '@srivarsank/core';
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 
@@ -69,23 +69,19 @@ function maskPreprocessedStyles(code: string): string {
   );
 }
 
-function isUnsupportedCompilerError(error: unknown): boolean {
-  return error instanceof Error && error.message.startsWith('UNSUPPORTED_OPERATION:');
-}
-
 function parseSvelte(code: string, resolveFrom?: string): SvelteRootAst {
   const { parse } = loadSvelteCompiler({ resolveFrom });
   const run = (src: string): SvelteRootAst => {
     const ast = parse(src, { modern: true }) as unknown as SvelteRootAst;
     if (!ast || typeof ast !== 'object' || !ast.fragment) {
-      throw new Error('UNSUPPORTED_OPERATION: Editing .svelte files requires Svelte 5. Upgrade to svelte@^5 or edit this file in source.');
+      throw new OptionalCompilerError('svelte', 'UNSUPPORTED_OPERATION: Editing .svelte files requires Svelte 5. Upgrade to svelte@^5 or edit this file in source.');
     }
     return ast;
   };
   try {
     return run(code);
   } catch (err) {
-    if (isUnsupportedCompilerError(err)) throw err;
+    if (isOptionalCompilerError(err)) throw err;
     const masked = maskPreprocessedStyles(code);
     if (masked === code) throw err;
     return run(masked);
@@ -96,7 +92,7 @@ function collectNodes(code: string, includeComponents: boolean, resolveFrom?: st
   let root: SvelteRootAst;
   try { root = parseSvelte(code, resolveFrom); }
   catch (err) {
-    if (isUnsupportedCompilerError(err)) throw err;
+    if (isOptionalCompilerError(err)) throw err;
     throw new Error('UNSUPPORTED_OPERATION: A valid Svelte component is required.');
   }
   const found: SvelteElementNode[] = [];
@@ -141,7 +137,7 @@ function replace(code: string, start: number, end: number, text: string, resolve
   const result = code.slice(0, start) + text + code.slice(end);
   try { parseSvelte(result, resolveFrom); }
   catch (err) {
-    if (isUnsupportedCompilerError(err)) throw err;
+    if (isOptionalCompilerError(err)) throw err;
     throw new Error('INVALID_OUTPUT: The edit produced an invalid Svelte component.');
   }
   return result;
@@ -265,7 +261,7 @@ export function listSvelteSpans(code: string, resolveFrom?: string): SvelteSpan[
   let root: SvelteRootAst;
   try { root = parseSvelte(code, resolveFrom); }
   catch (err) {
-    if (isUnsupportedCompilerError(err)) throw err;
+    if (isOptionalCompilerError(err)) throw err;
     throw new Error('UNSUPPORTED_OPERATION: A valid Svelte component is required.');
   }
   const result: SvelteSpan[] = [];
@@ -318,7 +314,7 @@ export function listSvelteSpans(code: string, resolveFrom?: string): SvelteSpan[
 export function acceptSvelte(code: string, resolveFrom?: string): void {
   try { parseSvelte(code, resolveFrom); }
   catch (err) {
-    if (isUnsupportedCompilerError(err)) throw err;
+    if (isOptionalCompilerError(err)) throw err;
     throw new Error('INVALID_OUTPUT: The edit produced an invalid Svelte component.');
   }
 }
