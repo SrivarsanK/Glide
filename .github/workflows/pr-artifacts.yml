@@ -1,0 +1,40 @@
+name: PR Artifacts
+
+on:
+  # Runs from main once CI has passed, because CI on a fork only gets a read-only token.
+  # This token can write, so never check out or run pull request code here.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  editor-screenshot:
+    name: Attach the editor screenshot
+    if: github.repository == 'SrivarsanK/Glide' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write # gh-pr-artifact needs it to upload an image
+      pull-requests: write
+    steps:
+      - name: Publish to the pull request's Artifacts tab
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          # GitHub does not name the pull request of a fork's run. Matching its head also skips an outdated commit.
+          pr=$(gh pr list --base main --limit 200 --json number,headRefOid --jq "[.[] | select(.headRefOid == \"$HEAD_SHA\") | .number][0] // empty")
+          if [ -z "$pr" ]; then
+            echo "No open pull request is at $HEAD_SHA."
+            exit 0
+          fi
+          gh run download "$RUN_ID" --name editor-screenshot --dir report
+          printf '%s\n' "The editor built from $HEAD_SHA, captured by \`npm run test:consumer\` in [this CI run]($RUN_URL)." '' '![Glide editor with a button selected](./editor.png)' > report/report.md
+          gh extension install github/gh-pr-artifact --pin v0.5.1
+          gh pr-artifact publish "$pr" --name editor-screenshot --body-file report/report.md --attach report/editor.png --commit "$HEAD_SHA"

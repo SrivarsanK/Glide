@@ -55,4 +55,16 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Browser acceptance checks
+        env:
+          GLIDE_ACCEPTANCE_SCREENSHOT: ${{ runner.temp }}/editor.png
         run: npm run test:consumer && npm run test:hosted && npm run test:freeze
+
+      # pr-artifacts.yml attaches it to the pull request.
+      - name: Upload editor screenshot
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: editor-screenshot
+          path: ${{ runner.temp }}/editor.png
+          if-no-files-found: error
+          retention-days: 7
