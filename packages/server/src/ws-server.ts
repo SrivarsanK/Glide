@@ -884,7 +884,7 @@ export class GlideServer {
     ws.send(JSON.stringify({ type: 'status', action: message.type, ...result,
       count: result.success ? result.operationResults.length : 0 }));
     if (result.success) {
-      ws.send(JSON.stringify({ type: 'HISTORY_UPDATE', ...this.history.getState() }));
+      this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
       const themeFile = result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path));
       if (themeFile) this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
     }

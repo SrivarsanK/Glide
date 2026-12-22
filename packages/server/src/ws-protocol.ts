@@ -747,7 +747,7 @@ async function handleGitBranchMessage(ws: WebSocket, message: any, ctx: GlideWsC
       finalizeEditorChanges(ctx.projectPaths.root,
         state.stack.slice(0, state.currentIndex + 1).flatMap(entry => entry.diffs), commitMessage);
       ctx.history.clear();
-      ws.send(JSON.stringify({ type: 'HISTORY_UPDATE', ...ctx.history.getState() }));
+      ctx.broadcast({ type: 'HISTORY_UPDATE', ...ctx.history.getState() });
       let branch: string | undefined;
       try {
         const cwd = findGitRoot(ctx.projectPaths.root);
@@ -815,7 +815,7 @@ async function handleHistoryMessage(ws: WebSocket, message: any, ctx: GlideWsCon
         const firstRelFile = formatRelativeProjectPath(ctx.projectPaths.root, result.changedFiles[0].path);
         console.log(formatGlideLog(action === 'redo' ? 'redo' : 'undo', firstRelFile));
       }
-      ws.send(JSON.stringify({ type: 'HISTORY_UPDATE', ...ctx.history.getState() }));
+      ctx.broadcast({ type: 'HISTORY_UPDATE', ...ctx.history.getState() });
       if (result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path))) {
         ctx.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(ctx.projectPaths.root)) });
       }

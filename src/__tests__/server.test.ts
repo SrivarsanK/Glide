@@ -347,3 +347,33 @@ test('unsupported theme message echoes transactionId on its status error reply',
   expect(reply.transactionId).toBe('theme-unsupported-1');
   expect(reply.error).toContain('UNSUPPORTED_OPERATION');
 });
+
+test('broadcasts HISTORY_UPDATE to every open editor tab on edit and undo', async () => {
+  const f = await startTestProject();
+  const tab1 = await f.connect();
+  const tab2 = await f.connect();
+  const nextHistory = (client: typeof tab2) => new Promise<any>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for HISTORY_UPDATE')), 5000);
+    const onMsg = (raw: Buffer) => {
+      const msg = JSON.parse(raw.toString('utf8'));
+      if (msg.type === 'HISTORY_UPDATE') {
+        clearTimeout(timer);
+        client.off('message', onMsg);
+        resolve(msg);
+      }
+    };
+    client.on('message', onMsg);
+  });
+
+  const afterEdit = nextHistory(tab2);
+  expect((await request(tab1, f.edit({ type: 'text', value: 'Tab1' }))).success).toBe(true);
+  const editHistory = await afterEdit;
+  expect(editHistory.stack).toHaveLength(1);
+  expect(editHistory.currentIndex).toBe(0);
+
+  const afterUndo = nextHistory(tab2);
+  expect((await request(tab1, { type: 'undo', transactionId: 'undo-broadcast' })).success).toBe(true);
+  const undoHistory = await afterUndo;
+  expect(undoHistory.stack).toHaveLength(1);
+  expect(undoHistory.currentIndex).toBe(-1);
+});
