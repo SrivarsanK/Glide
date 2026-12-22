@@ -52,7 +52,7 @@ cd glide-next-test
 npx @srivarsank/glide setup
 ```
 
-For Next.js, `glide setup` confirms no `next.config.*` edit is needed and adds `glide-components.json` to `.gitignore` for you.
+For Next.js, `glide setup` confirms no `next.config.*` edit is needed and adds `glide-components.json` to `.gitignore` for you. If you skip `glide setup`, add `glide-components.json` to `.gitignore` manually so Glide's generated component index stays out of Git.
 
 ### 2. Add sample styles and a card (optional for existing apps)
 
@@ -122,10 +122,11 @@ Open `http://localhost:7777` in your browser. Glide redirects the editor tab to 
 
 ### 1. Edit spacing on the button
 
-1. Click the **Get Started** button on the canvas.
-2. In the right **Design** panel, go to **Spacing -> Margin** and change **Margin Top** from `24` (`mt-6`) to `32`.
-3. Click **Apply Changes** in the bottom bar (Glide starts in **Staged** mode so you can review edits before saving; switch the topbar toggle to **Instant** to save on every change).
-4. Look at the **WATCH AST** drawer at the bottom (press `D` or click **AST DIFF** if closed):
+1. Check the topbar writeback toggle and select **Staged** mode so you can review edits before saving (Glide remembers the last mode you chose; if you previously switched to **Instant**, edits save immediately before clicking **Apply Changes**).
+2. Click the **Get Started** button on the canvas.
+3. In the right **Design** panel, go to **Spacing -> Margin** and change **Margin Top** from `24` (`mt-6`) to `32`.
+4. Click **Apply Changes** in the bottom bar to write the staged edit to disk (switch the topbar toggle to **Instant** whenever you want edits to save on every change).
+5. Look at the **WATCH AST** drawer at the bottom (press `D` or click **AST DIFF** if closed):
 
 ```diff
 -          className="mt-6 rounded-lg bg-brand px-5 py-2.5 text-sm font-medium text-white"

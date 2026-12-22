@@ -154,7 +154,7 @@ Vite prints the Glide URL right under `Local:` (usually `http://localhost:5173/_
 
 ## Your first visual edit
 
-Glide starts in **Staged** mode so you can review edits before saving them to disk. Click **Apply Changes** in the bottom bar to save, or switch the topbar toggle to **Instant** to save on every change.
+Before making your first edit, check the topbar writeback toggle and select **Staged** mode so you can review edits before saving them to disk (Glide remembers your last chosen mode, so if you previously switched to **Instant**, edits write immediately without waiting for **Apply Changes**). You can switch to **Instant** anytime to save on every change.
 
 ### 1. Edit spacing on a normal `className`
 

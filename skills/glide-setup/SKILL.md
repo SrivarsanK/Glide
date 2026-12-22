@@ -17,7 +17,7 @@ For Vite and Astro projects, Glide needs two things: the package and its Vite pl
 - **Node.js 22.22 or later.** Check with `node -v`.
 - **A Vite-based project** (Vite 5+, Astro, SvelteKit) **or a Next.js dev server**:
   - For Vite/Astro, look for `vite` or `astro` in `package.json` and install the `glideSourceStamping()` plugin.
-  - For Vue 3 projects, `@vue/compiler-sfc` is loaded lazily from the project (included with `vue`).
+  - For Vue 3.5+ projects, `@vue/compiler-sfc` (>= 3.5) is loaded lazily from the project (included with `vue@^3.5`; Vue 3.3 and older compilers are refused).
   - For Svelte projects, **Svelte 5** (`svelte/compiler`) is loaded lazily from the project (Svelte 4 installs cleanly with no conflicts, but `.svelte` editing requires Svelte 5).
   - For Next.js, skip the Vite plugin: start the dev server and attach Glide with `npx @srivarsank/glide 3000` (React resolves elements via owner stacks and dev source maps; production builds are never editable by Glide, and Vue/Svelte/Astro still require `glideSourceStamping()` in Vite).
   - Plain Webpack projects without React dev owner stacks are not supported.
@@ -138,7 +138,7 @@ active properties panel, and a change in the panel (plus clicking **Apply Change
 | Elements select, but the properties panel is inactive | No source stamps | Same as above. A dev server that was already running must be restarted |
 | Canvas changes, but the file on disk does not | Fresh installs default to Staged mode | Click **Apply Changes** in the bottom bar or switch to Instant mode |
 | `npm warn EBADENGINE`, `allow-scripts`, or `npm audit` warnings on install | Warnings from the project's own `package.json` or other packages (Glide has 0 install scripts, 0 runtime vulns, no upper Node cap, Vite `>=5` optional peer, and no hard Vue/Svelte deps) | Check which package each warning names before running `npm audit fix --force` |
-| `Editing .vue/.svelte files requires ...` | Project does not have Vue 3 (`@vue/compiler-sfc`) or Svelte 5 (`svelte/compiler`) installed | Install `vue` v3 or `svelte@^5` in the project |
+| `Editing .vue/.svelte files requires ...` | Project does not have Vue 3.5+ (`@vue/compiler-sfc` >= 3.5) or Svelte 5 (`svelte/compiler`) installed | Install or upgrade to `vue@^3.5` or `svelte@^5` in the project |
 | "Could not reach dev server" at port 7777 | The separate command points at the wrong port | Type the app's address in the editor's URL field and press Enter, or restart with the port as argument |
 | The editor says "Disconnected" | It was opened from a host that is not allowed | Open the printed address. Other hosts need `remoteAccess` in `glide.config.json` |
 | A save gives `UNSUPPORTED_OPERATION` | Glide cannot make that edit exactly | Not a setup problem. See the `glide` skill |

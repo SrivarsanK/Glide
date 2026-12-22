@@ -124,10 +124,11 @@ const title = 'Glide + Astro';
 
 ### 2. Edit the heading text
 
-1. Pick `/glide-test` in the topbar route switcher and click the `<h1>`.
-2. In the right **Design** panel, change its text to `Hello from Glide`.
-3. Click **Apply Changes** in the bottom bar (Glide starts in **Staged** mode so you can review edits before saving; switch the topbar toggle to **Instant** to save on every change).
-4. Open the **WATCH AST** drawer (press `D` or click **AST DIFF**) to see the exact diff in `src/pages/glide-test.astro`:
+1. Check the topbar writeback toggle and select **Staged** mode so you can review the edit before saving (Glide remembers the last mode you chose; if you previously selected **Instant**, edits save immediately).
+2. Pick `/glide-test` in the topbar route switcher and click the `<h1>`.
+3. In the right **Design** panel, change its text to `Hello from Glide`.
+4. Click **Apply Changes** in the bottom bar to write the edit to disk (switch the topbar toggle to **Instant** whenever you want edits to save on every change).
+5. Open the **WATCH AST** drawer (press `D` or click **AST DIFF**) to see the exact diff in `src/pages/glide-test.astro`:
 
 ```diff
      <main class="card">

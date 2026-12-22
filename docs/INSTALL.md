@@ -48,7 +48,7 @@ Check two things in your terminal before installing:
 | Your project | How Glide connects | Extra compiler needed? |
 | --- | --- | --- |
 | **React + Vite** (Vite 5+) | Vite plugin (`glideSourceStamping()`) | None |
-| **Vue 3 + Vite** (Vite 5+) | Vite plugin (`glideSourceStamping()`) | Included with `vue` (`@vue/compiler-sfc`) |
+| **Vue 3.5+ + Vite** (Vite 5+) | Vite plugin (`glideSourceStamping()`) | Included with `vue` (`@vue/compiler-sfc` 3.5+) |
 | **Svelte 5 / SvelteKit** (Vite 5+) | Vite plugin (`glideSourceStamping()`) | Included with `svelte` v5 (Svelte 4 is read-only) |
 | **Astro** | Vite plugin inside `astro.config.*` | None |
 | **Plain HTML + Vite** | Vite plugin (`glideSourceStamping()`) | None |
@@ -108,10 +108,11 @@ npx @srivarsank/glide setup --with-ai
 
 ### Your first visual edit (60 seconds)
 
-1. Click any text, button, or card on the canvas. A blue outline appears around the element.
-2. In the right **Design** panel, change a value (such as background color, padding, or text content).
-3. Look at the bottom bar and click **Apply Changes**. Glide starts in **Staged** mode by default so you can preview edits before writing them to disk. Switch the topbar toggle from **Staged** to **Instant** if you want every change to save right away.
-4. Click **AST DIFF** at the bottom (or press `D`) to see the exact lines changed in your source file.
+1. Check the topbar writeback toggle and select **Staged** mode so you can review edits before saving (Glide remembers the last mode you chose, so if you previously switched to **Instant**, edits save immediately).
+2. Click any text, button, or card on the canvas. A blue outline appears around the element.
+3. In the right **Design** panel, change a value (such as background color, padding, or text content).
+4. Look at the bottom bar and click **Apply Changes** to write the staged edit to disk. Switch the topbar toggle to **Instant** whenever you want edits to save right away.
+5. Click **AST DIFF** at the bottom (or press `D`) to see the exact lines changed in your source file.
 
 <p align="center">
   <img src="../.github/assets/docs/divider.svg" alt="" width="100%">
@@ -344,7 +345,7 @@ If you still see `ERESOLVE` from two other packages already in your project, ins
 
 ### Missing Vue or Svelte compiler when editing
 
-- **Vue:** Glide uses `@vue/compiler-sfc`, which is installed automatically by `vue` v3. If you see `Editing .vue files requires @vue/compiler-sfc`, run `npm install vue` (or `npm install -D @vue/compiler-sfc`).
+- **Vue:** Glide requires `@vue/compiler-sfc` 3.5 or newer, which is installed automatically by `vue@^3.5`. If you see `Editing .vue files requires @vue/compiler-sfc 3.5 or newer`, upgrade or install `vue@^3.5` (or `@vue/compiler-sfc@^3.5`).
 - **Svelte:** Glide requires **Svelte 5** (`svelte/compiler`). Svelte 4 projects can install Glide without any `npm install` conflict, but editing `.svelte` files requires upgrading to `svelte@^5`.
 
 <p align="center">
@@ -423,6 +424,6 @@ Glide writes every visual edit directly into your source files. There is no `gli
 | Elements highlight, but right panel is disabled | Dev server was not restarted after setup, or Next.js is running a production build | Stop and restart `npm run dev`. |
 | `UNMAPPED_SOURCE` (Next.js) | You clicked a component wrapper like `<Card />` or the source map is stale | Click an inner HTML tag (`<button>`, `<h1>`), or edit the component file directly. |
 | `STALE_DIGEST` or `STALE_NODE` | The file was edited outside Glide after you selected the element | Click the element again on the canvas to refresh it, then retry. |
-| `UNSUPPORTED_OPERATION` | The element uses a dynamic class/style (like `:class`, `class:list`, `{...spread}`) or a missing Vue/Svelte 5 compiler | Edit dynamic bindings in code; for Vue/Svelte check that `vue` v3 or `svelte` v5 is installed. |
+| `UNSUPPORTED_OPERATION` | The element uses a dynamic class/style (like `:class`, `class:list`, `{...spread}`) or a missing/older Vue/Svelte compiler | Edit dynamic bindings in code; for Vue/Svelte check that `vue@^3.5` or `svelte@^5` is installed. |
 | Editor says `Disconnected` | Opened from a host that is not allowed | Open the exact `Glide:` URL printed in your terminal, or configure `remoteAccess` in `glide.config.json`. |
 | Port `7777` is already in use | Another process is using port `7777` | Run `npx @srivarsank/glide -p 8888`, set `PORT=8888`, or set `"port"` in `glide.config.json`. |

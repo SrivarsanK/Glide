@@ -20,9 +20,9 @@
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-# Vue 3 + Vite starter guide
+# Vue 3.5+ + Vite starter guide
 
-Set up **Glide** (`@srivarsank/glide`) in a Vue 3 + Vite app and save your first visual edit straight into a `.vue` file. Glide edits only the `<template>` element you selected and leaves your `<script setup>` and `<style>` blocks untouched.
+Set up **Glide** (`@srivarsank/glide`) in a Vue 3.5+ + Vite app and save your first visual edit straight into a `.vue` file. Glide edits only the `<template>` element you selected and leaves your `<script setup>` and `<style>` blocks untouched.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
@@ -31,7 +31,7 @@ Set up **Glide** (`@srivarsank/glide`) in a Vue 3 + Vite app and save your first
 ## Before you start
 
 - **Node.js `22.22.0` or newer.** Check with `node -v`.
-- **Vite 5 or newer** and **Vue 3** (Vue 3 includes `@vue/compiler-sfc`, which Glide loads automatically from your project when editing `.vue` files).
+- **Vite 5 or newer** and **Vue 3.5 or newer** (Vue 3.5+ includes `@vue/compiler-sfc` >= 3.5, which Glide loads automatically from your project when editing `.vue` files; older Vue 3 compilers are refused).
 
 Need a fresh Vue project to test on? Create one:
 
@@ -142,12 +142,13 @@ Vite prints the Glide URL right under `Local:` (usually `http://localhost:5173/_
 
 ## Your first edit
 
-1. Click the **Get Started** button on the canvas.
-2. In the right **Design** panel, make one change:
+1. Check the topbar writeback toggle and select **Staged** mode so you can review the edit before saving (Glide remembers the last mode you chose; in **Instant** mode edits save immediately).
+2. Click the **Get Started** button on the canvas.
+3. In the right **Design** panel, make one change:
    - Change the button text under **Content** from `Get Started` to `Start Building`, **or**
    - Under **Spacing -> Padding**, set **Padding Top** (the top box inside Padding) to `12`.
-3. Click **Apply Changes** in the bottom bar (Glide starts in **Staged** mode so you can review edits first; switch the topbar toggle to **Instant** to save right away).
-4. Open the **WATCH AST** drawer at the bottom (press `D` or click **AST DIFF**) to see the exact diff in `src/components/Card.vue`:
+4. Click **Apply Changes** in the bottom bar to write the edit to disk (switch the topbar toggle to **Instant** whenever you want edits to save right away).
+5. Open the **WATCH AST** drawer at the bottom (press `D` or click **AST DIFF**) to see the exact diff in `src/components/Card.vue`:
 
 For a text edit:
 
@@ -200,7 +201,7 @@ Edit refused bindings directly in your code editor. Vite hot-reloads the change 
 | Clicking an element highlights it, but the right panel is disabled | Restart `npm run dev` after running `npx @srivarsank/glide setup`. |
 | Canvas changed, but `.vue` file did not | Click **Apply Changes** in the bottom bar (Glide defaults to **Staged** mode). |
 | `UNSUPPORTED_OPERATION` when editing a class or style | The element uses `:class`, `:style`, or `v-bind`. Edit dynamic bindings in code. |
-| `Editing .vue files requires @vue/compiler-sfc` | Install Vue 3 (`npm install vue`) or `@vue/compiler-sfc` in the project. |
+| `Editing .vue files requires @vue/compiler-sfc 3.5 or newer` | Install or upgrade to Vue 3.5+ (`npm install vue@^3.5`) or `@vue/compiler-sfc@^3.5` in the project. |
 | `<script setup>` or `<style scoped>` did not change | Expected. Glide edits `<template>` markup only. |
 | Cannot select `<Card />` | PascalCase component tags are not editable directly. Click an HTML tag inside `Card.vue` instead. |
 | Warnings during `npm install` | See [Install warnings and conflicts](../INSTALL.md#install-warnings-and-conflicts). |

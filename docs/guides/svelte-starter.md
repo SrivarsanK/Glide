@@ -155,10 +155,11 @@ Create a small component (`src/lib/ProfileCard.svelte` in SvelteKit or `src/Prof
 
 (If you use `<style lang="scss">`, install `sass` and enable `vitePreprocess()` in `svelte.config.js`. Glide keeps preprocessed `<style>` blocks untouched.)
 
-1. Click the `<h2>` heading on the canvas.
-2. In the right **Design** panel, open **Content** and change the text to `Glide + Svelte 5`.
-3. Click **Apply Changes** in the bottom bar (Glide starts in **Staged** mode so you can review edits first; switch the topbar toggle to **Instant** to save right away).
-4. Open the **WATCH AST** drawer at the bottom (press `D` or click **AST DIFF**) to see the exact diff:
+1. Check the topbar writeback toggle and select **Staged** mode so you can review the edit before saving (Glide remembers the last mode you chose; in **Instant** mode edits save immediately).
+2. Click the `<h2>` heading on the canvas.
+3. In the right **Design** panel, open **Content** and change the text to `Glide + Svelte 5`.
+4. Click **Apply Changes** in the bottom bar to write the edit to disk (switch the topbar toggle to **Instant** whenever you want edits to save right away).
+5. Open the **WATCH AST** drawer at the bottom (press `D` or click **AST DIFF**) to see the exact diff:
 
 ```diff
   <section class="card">

@@ -108,10 +108,11 @@ Create `index.html` in the project root:
    npm run dev
    ```
 2. Open the `Glide:` URL printed in your terminal (usually `http://localhost:5173/__glide/`, or press `g` then `Enter`).
-3. Click the **Welcome to Vite** heading on the canvas.
-4. In the right **Design** panel, change the text to `Hello from Glide`.
-5. Click **Apply Changes** in the bottom bar (Glide defaults to **Staged** mode; switch the topbar toggle to **Instant** if you want edits to save immediately).
-6. Open **WATCH AST** (press `D` or click **AST DIFF**) and check the exact diff in `index.html`:
+3. Check the topbar writeback toggle and select **Staged** mode so you can review the edit before saving (Glide remembers the last mode you chose; in **Instant** mode edits save immediately).
+4. Click the **Welcome to Vite** heading on the canvas.
+5. In the right **Design** panel, change the text to `Hello from Glide`.
+6. Click **Apply Changes** in the bottom bar to write the edit to disk (switch the topbar toggle to **Instant** whenever you want edits to save immediately).
+7. Open **WATCH AST** (press `D` or click **AST DIFF**) and check the exact diff in `index.html`:
 
 ```diff
      <main>

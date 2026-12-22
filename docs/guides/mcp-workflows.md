@@ -10,13 +10,16 @@ Select a button in your running app, ask your coding agent to adjust its spacing
 
 ### Fast way (one command)
 
-If you have not set up Glide yet, run one command from your project folder to wire Glide, install the three bundled AI skills, and register the 18-tool MCP server for detected agents (or for Claude Code, Cursor, and VS Code when no agent folders exist yet):
+If you have not set up Glide yet, run one command from your project folder to wire Glide, install missing bundled AI skills (any existing skill directories are preserved; run `npx @srivarsank/glide install-skills` if you want to overwrite them), and register the 18-tool MCP server for detected agents (or for Claude Code, Cursor, and VS Code when no agent folders exist yet):
 
 ```bash
 npx @srivarsank/glide setup --with-ai
 ```
 
-Then start your dev server (`npm run dev`), open the printed Glide editor URL, and reload your AI agent window.
+Then start Glide and reload your AI agent window:
+
+- **Vite and Astro:** run `npm run dev` and open the printed `Glide:` URL (for example `http://localhost:5173/__glide/` or `http://localhost:4321/__glide/`).
+- **Next.js:** run `npm run dev` in Terminal 1, run `npx @srivarsank/glide 3000` in Terminal 2 (inside the same project folder), and open `http://localhost:7777`.
 
 ### Or connect one client manually
 

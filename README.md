@@ -71,7 +71,7 @@ Click any element on your running app, change colors, spacing, layout, or text l
 <p>
   <img src=".github/assets/brand/bubbles/one-click.svg" height="20" alt="1 Click">
   &nbsp;
-  Works with <b>Vite 5+</b> (React, Vue 3, Svelte 5, Astro, and plain HTML) and <a href="#nextjs-and-other-dev-servers">Next.js dev servers</a>. Requires <b>Node.js 22.22 or later</b> (check with <code>node -v</code>).
+  Works with <b>Vite 5+</b> (React, Vue 3.5+, Svelte 5, Astro, and plain HTML) and <a href="#nextjs-and-other-dev-servers">Next.js dev servers</a>. Requires <b>Node.js 22.22 or later</b> (check with <code>node -v</code>).
 </p>
 
 <p align="center">
@@ -127,7 +127,7 @@ export default defineConfig({
 });
 ```
 
-**Vue 3** (`vite.config.ts`)
+**Vue 3.5+** (`vite.config.ts`)
 
 ```ts
 import { defineConfig } from 'vite';

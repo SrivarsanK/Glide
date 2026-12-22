@@ -164,10 +164,11 @@ Open the `Glide:` URL printed in your terminal (usually `http://localhost:5173/_
 
 ### 1. Apply your custom color to the button
 
-1. Click **Get started** on the canvas.
-2. In **Design -> Fill**, click the color swatch and choose your project swatch named `brand`.
-3. Click **Apply Changes** in the bottom bar (Glide defaults to **Staged** mode; switch to **Instant** in the topbar to save immediately).
-4. Open **WATCH AST** (press `D` or click **AST DIFF**): Glide swaps `bg-slate-600` for `bg-brand` without disturbing the other classes:
+1. Check the topbar writeback toggle and select **Staged** mode so you can review the edit before saving (Glide remembers the last mode you chose; in **Instant** mode edits save immediately).
+2. Click **Get started** on the canvas.
+3. In **Design -> Fill**, click the color swatch and choose your project swatch named `brand`.
+4. Click **Apply Changes** in the bottom bar to write the edit to disk (switch to **Instant** in the topbar whenever you want edits to save immediately).
+5. Open **WATCH AST** (press `D` or click **AST DIFF**): Glide swaps `bg-slate-600` for `bg-brand` without disturbing the other classes:
 
 ```diff
 -      <button type="button" class="rounded-md bg-slate-600 px-4 py-2 font-display text-white">Get started</button>

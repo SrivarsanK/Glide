@@ -26,7 +26,7 @@ New to Glide? Start in this order:
 
 1. Run `npx @srivarsank/glide setup` inside your project folder, or read the [Installation and setup guide](INSTALL.md) (includes automatic setup and [install warnings and conflicts](INSTALL.md#install-warnings-and-conflicts)).
 2. Follow the starter guide for your framework below to make your first saved visual edit in under 5 minutes.
-3. Want to connect Claude Code, Cursor, VS Code, or Codex? Run `npx @srivarsank/glide setup --with-ai` and try [Use Glide from a coding agent](guides/mcp-workflows.md).
+3. Want to connect Claude Code, Cursor, or VS Code? Run `npx @srivarsank/glide setup --with-ai` and try [Use Glide from a coding agent](guides/mcp-workflows.md). For Codex CLI, `setup --with-ai` installs project skills and you register MCP with the `codex mcp add` command in that guide.
 
 ## Getting started
 
@@ -36,7 +36,7 @@ New to Glide? Start in this order:
 | [React + Vite + Tailwind v4 starter](guides/react-vite-starter.md) | Set up Glide on React + Vite, edit static and `cn()` classes, update a Tailwind v4 color token, and check the code diff |
 | [Tailwind CSS v3 + Vite starter](guides/tailwind-v3-starter.md) | Set up Glide with Tailwind v3 and PostCSS, apply a custom swatch, and edit a token in `tailwind.config.ts` |
 | [Next.js + Tailwind v4 starter](guides/nextjs-tailwind-v4.md) | Attach Glide to `next dev` with zero config edits (`npx @srivarsank/glide 3000`), make a first edit, and understand Next.js boundaries |
-| [Vue 3 + Vite starter](guides/vue-starter.md) | Set up Glide on Vue 3, edit a `<template>` element without touching `<script setup>` or `<style>`, and review Vue limits |
+| [Vue 3.5+ + Vite starter](guides/vue-starter.md) | Set up Glide on Vue 3.5+, edit a `<template>` element without touching `<script setup>` or `<style>`, and review Vue limits |
 | [Svelte 5 and SvelteKit starter](guides/svelte-starter.md) | Set up Glide on Svelte 5 or SvelteKit, see automatic route discovery, make a first edit, and review Svelte limits |
 | [Astro starter](guides/astro-starter.md) | Wire Glide into `astro.config.mjs`, make a first edit on a `.astro` page, and learn which Astro syntax is static vs. read-only |
 | [Plain HTML + Vite starter](guides/html-starter.md) | Edit plain `index.html` pages visually with no UI framework |
@@ -51,7 +51,7 @@ New to Glide? Start in this order:
 
 ## Bundled AI agent skills
 
-Connect Claude Code, Cursor, Codex CLI, or VS Code with `npx @srivarsank/glide setup --with-ai`, then try three exercises in [Use Glide from a coding agent](guides/mcp-workflows.md).
+Connect Claude Code, Cursor, or VS Code with `npx @srivarsank/glide setup --with-ai` (for Codex CLI, `setup --with-ai` installs project skills and you register MCP with `codex mcp add`), then try three exercises in [Use Glide from a coding agent](guides/mcp-workflows.md).
 
 | Skill | Purpose |
 | --- | --- |
