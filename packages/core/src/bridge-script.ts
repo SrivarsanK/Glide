@@ -1522,11 +1522,10 @@ export function glideBridge(
           var usage = ((e.data.owners || {})[id] || []).map(stripSourceHash).join();
           if (!found || !usage) return found;
           var source = found.getAttribute('__GLIDE_SOURCE_ATTR__');
-          var same = [found].concat(Array.from(document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]')).filter(function(item: BridgeAny) {
-            return item.getAttribute('__GLIDE_SOURCE_ATTR__') === source;
-          }));
-          // Without React's records, as in a page that is still loading, the source is all there is.
-          return same.find(function(item) { return usageOf(item) === usage; }) || same.find(function(item) { return !usageOf(item); }) || null;
+          // None may match: that usage is gone, or React has not taken over a server-rendered page yet.
+          return [found].concat(Array.from(document.querySelectorAll('[__GLIDE_SOURCE_ATTR__]'))).find(function(item: BridgeAny) {
+            return item.getAttribute('__GLIDE_SOURCE_ATTR__') === source && usageOf(item) === usage;
+          }) || null;
         };
         var drawn = !!el;
         el = find(e.data.id);

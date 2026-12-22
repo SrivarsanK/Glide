@@ -371,7 +371,8 @@ describe('Bridge Script Syntax & Integrity', () => {
       all.push(Object.assign(node, { __reactFiber$x: { _debugOwner: usage } }));
       return node;
     };
-    const [one, two] = [card('ONE', 9), card('TWO', 10)];
+    const [one, wrapper, two] = [card('ONE', 9), card('WRAPPER', 10), card('TWO', 10)];
+    wrapper.setAttribute('data-gl-source', 'src/Card.tsx:2:1');
     const usage = (line: number) => ({ 'src/Card.tsx:3:3': [`src/App.tsx:${line}:3:ab12`] });
     const pick = (line: number) => ({ id: 'src/Card.tsx:3:3', refresh: true, others: ['src/Card.tsx:3:3'], owners: usage(line) });
     expect(select(pick(10))).toEqual(['TWO']);
@@ -379,25 +380,32 @@ describe('Bridge Script Syntax & Integrity', () => {
     for (const [line, tag] of [[9, 'ONE'], [10, 'TWO']] as const) {
       expect(select({ id: 'src/App.tsx:2:1', refresh: true, others: ['src/Card.tsx:3:3', 'src/App.tsx:2:1'], owners: usage(line) })).toEqual(['P', tag]);
     }
-    // The named usage is gone and another one has the mark: nothing is selected, rather than the neighbour.
+    // The named usage is gone and another one has the mark: nothing is selected, rather than the neighbour
+    // or a card that library code created, which has no usage in source.
+    const library = card('LIBRARY', 12);
+    delete (library as any).__reactFiber$x._debugOwner.memoizedProps['data-gl-source'];
     messages.length = 0;
     expect(select(pick(11))).toEqual([]);
     expect(messages.map(m => m.type)).toEqual(['glide:clear-selection']);
+    all.splice(-1);
     // With nothing selected yet, the page may still be drawing that usage.
     messages.length = 0;
     expect(select(pick(11))).toEqual([]);
     expect(messages).toEqual([]);
     expect(select({ ...pick(11), lost: true })).toEqual([]);
     expect(messages.map(m => m.type)).toEqual(['glide:clear-selection']);
-    // A page without React's records still finds the source.
-    const records = (one as any).__reactFiber$x;
-    delete (one as any).__reactFiber$x;
-    expect(select(pick(9))).toEqual(['ONE']);
-    (one as any).__reactFiber$x = records;
+    // A server-rendered page has no records until React takes over. It cannot tell the cards apart, so the editor keeps what it knows.
+    const records = [one, two].map((node: any) => node.__reactFiber$x);
+    [one, two].forEach((node: any) => { delete node.__reactFiber$x; });
+    messages.length = 0;
+    expect(select(pick(10))).toEqual([]);
+    expect(messages).toEqual([]);
+    [one, two].forEach((node: any, i) => { node.__reactFiber$x = records[i]; });
+    expect(select(pick(10))).toEqual(['TWO']);
     // A click on the other card wins over a selection named before it, though both have one source.
     documentListeners.pointerdown.forEach(fn => fn({ target: two, shiftKey: false, metaKey: false, ctrlKey: false, pointerId: 2, clientX: 1, clientY: 1, preventDefault() {}, stopPropagation() {} }));
     expect(select(pick(9))).toEqual(['TWO']);
-    all.splice(-2);
+    all.splice(-3);
     select({ id: 'src/App.tsx:2:1' });
 
     // 4. A rebuilt page that lost the element tells the editor, which names it by its new line. Only a page

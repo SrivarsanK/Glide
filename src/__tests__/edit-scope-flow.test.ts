@@ -598,7 +598,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), selectionSnapshots = new Map();
     const stagedEdits = new Map(), _styleTimers = new Map(), _pendingEdits = [];
     let currentFile = 'src/main.tsx', selectedElement = { source: 'src/Button.tsx:3:10', owners };
-    let selectedSources = ['src/Button.tsx:3:10'], selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
+    let selectedSources = ['src/Button.tsx:3:10'], selectedRects = [], selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
     function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} function updateStagingBarUI() {}
     const elements = { 'source-mapping-error': { hidden: false }, 'edit-scope-row': { style: {} }, 'edit-scope': { value: '', options: [],
       replaceChildren(...options) { this.options = options; } } };
@@ -947,7 +947,7 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
     const stagedEdits = new Map(), selectionSnapshots = new Map(), _styleTimers = new Map(), _pendingEdits = [];
     const sent = [], toasts = [], iframePosts = [];
-    let selectedSources = [];
+    let selectedSources = [], selectedRects = [];
     let currentFile = 'src/Button.tsx', currentGeneration = 0, pendingBatch = null, stagingModeActive = true;
     let previewState = 'after', selectedElement = { source: 'src/Button.tsx:3:10' };
     let selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
@@ -1086,7 +1086,7 @@ test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
     const stagedEdits = new Map(), selectionSnapshots = new Map(), _styleTimers = new Map(), _pendingEdits = [];
-    let selectedSources = [], currentFile = 'src/Button.tsx', selectedElement = { source: 'src/Button.tsx:3:10' };
+    let selectedSources = [], selectedRects = [], currentFile = 'src/Button.tsx', selectedElement = { source: 'src/Button.tsx:3:10' };
     let selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
     function updateStagingBarUI() {} function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {}
     function clearTimeout() {}

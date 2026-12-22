@@ -71,7 +71,7 @@ test('the served editor executes the typed mapper and consumes successful transa
   const context = vm.createContext({});
   vm.runInContext(`${initializer}
     let currentFile = 'App.tsx';
-    let selectedSources = ['App.tsx:1:1:aaaaaaaa'];
+    let selectedSources = ['App.tsx:1:1:aaaaaaaa'], selectedRects = [];
     let selectedElement = { source: selectedSources[0] };
     let selectedComputedStyles = { tagName: 'button' };
     let selectedComputedSource = selectedSources[0];

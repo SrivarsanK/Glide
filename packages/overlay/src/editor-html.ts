@@ -1934,7 +1934,9 @@ ${getEditorBodyMarkup(config)}
             };
             // An element goes with the component usage that draws it, though its own line stays for the other usages.
             const isGone = (source, item) => isDeleted(source) || ((item && item.owners) || []).some(owner => isDeleted(owner.source));
-            selectedSources = selectedSources.filter(source => !isGone(source, selectionSnapshots.get(source)));
+            const stays = selectedSources.map(source => !isGone(source, selectionSnapshots.get(source)));
+            selectedSources = selectedSources.filter((source, i) => stays[i]);
+            selectedRects = selectedRects.filter((rect, i) => stays[i]);
             for (const [key, snapshot] of Array.from(selectionSnapshots)) {
               if (isGone(key, snapshot)) selectionSnapshots.delete(key);
             }

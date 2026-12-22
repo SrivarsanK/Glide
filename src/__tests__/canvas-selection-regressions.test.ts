@@ -152,6 +152,12 @@ test('deselecting after a source remap keeps the remaining element\'s snapshot a
   expect(vm.runInContext('selectionSnapshots.size', context)).toBe(0);
   expect(vm.runInContext('selectedComputedStyles', context)).toBeNull();
   expect(vm.runInContext('selectedComputedSource', context)).toBeNull();
+  // Of two, the card of the first is deleted: the second stays, with its own rectangle.
+  vm.runInContext(`pendingStampRemaps = [];
+    acceptSelection({ source: 'App.tsx:1:1', rect, owners, computedStyles: { tagName: 'h1' } });
+    acceptSelection({ source: 'App.tsx:2:1', rect: { ...rect, y: 20 }, isShift: true, computedStyles: { tagName: 'p' } });
+    applyTransactionMappings({ success: true, deletedSourceIds: ['App.tsx:7:1'] });`, context);
+  expect(vm.runInContext('[selectedElement.source, selectedSources, selectedRects.map(item => item.y)]', context)).toEqual(['App.tsx:2:1', ['App.tsx:2:1'], [20]]);
   // The <Card> it was picked in is deleted. Its line in the component stays, and the page may reuse its element for the next card.
   vm.runInContext(`pendingStampRemaps = []; posted.length = 0; elementsChanged = false;
     acceptSelection({ source: 'App.tsx:1:1', rect, owners, computedStyles: { tagName: 'h1' } });
