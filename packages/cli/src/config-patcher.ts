@@ -32,6 +32,8 @@ interface ExistingGlideImport {
   namespaceName?: string;
   /** Existing ESM named import declaration from `@srivarsank/glide/vite-plugin` we can append to. */
   namedImportNode?: t.ImportDeclaration;
+  /** End offset of an existing CJS `require(...)` binding so TDZ ordering can be verified. */
+  cjsDeclEnd?: number;
 }
 
 function detectEol(source: string): '\r\n' | '\n' {
@@ -132,24 +134,148 @@ function findSingleReturnExpression(block: t.BlockStatement): t.Expression | nul
   return unwrapExpression(returns[0].argument);
 }
 
-function resolveIdentifierInit(name: string, body: t.Statement[]): t.Expression | null {
-  const matches: t.Expression[] = [];
+interface ResolvedBinding {
+  init: t.Expression;
+  stmtStart: number;
+}
+
+function resolveIdentifierBinding(name: string, body: t.Statement[]): ResolvedBinding | null {
+  const matches: ResolvedBinding[] = [];
   for (const stmt of body) {
     const decl = t.isExportNamedDeclaration(stmt) ? stmt.declaration : stmt;
     if (!t.isVariableDeclaration(decl)) continue;
     for (const item of decl.declarations) {
       if (t.isIdentifier(item.id, { name }) && item.init) {
-        matches.push(item.init);
+        matches.push({ init: item.init, stmtStart: typeof stmt.start === 'number' ? stmt.start : 0 });
       }
     }
   }
   return matches.length === 1 ? matches[0] : null;
 }
 
-function resolveConfigObject(body: t.Statement[]): t.ObjectExpression | null {
+function patternBindsName(pattern: t.Node | null | undefined, name: string): boolean {
+  if (!pattern) return false;
+  if (t.isIdentifier(pattern)) return pattern.name === name;
+  if (t.isAssignmentPattern(pattern)) return patternBindsName(pattern.left, name);
+  if (t.isRestElement(pattern)) return patternBindsName(pattern.argument, name);
+  if (t.isArrayPattern(pattern)) return pattern.elements.some(el => patternBindsName(el, name));
+  if (t.isObjectPattern(pattern)) {
+    return pattern.properties.some(prop =>
+      t.isRestElement(prop) ? patternBindsName(prop.argument, name) : patternBindsName(prop.value, name),
+    );
+  }
+  return false;
+}
+
+function blockDeclaresName(stmts: t.Statement[], name: string): boolean {
+  for (const stmt of stmts) {
+    if (t.isVariableDeclaration(stmt)) {
+      if (stmt.declarations.some(d => patternBindsName(d.id, name))) return true;
+    } else if ((t.isFunctionDeclaration(stmt) || t.isClassDeclaration(stmt)) && stmt.id?.name === name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function rootIdentifierOf(node: t.Node | null | undefined): string | null {
+  let cur = node;
+  for (let depth = 0; depth < 16 && cur; depth++) {
+    if (t.isIdentifier(cur)) return cur.name;
+    if (t.isMemberExpression(cur) || t.isOptionalMemberExpression(cur)) {
+      cur = cur.object;
+      continue;
+    }
+    if (
+      t.isTSAsExpression(cur)
+      || t.isTSSatisfiesExpression(cur)
+      || t.isTSTypeAssertion(cur)
+      || t.isTSNonNullExpression(cur)
+      || t.isParenthesizedExpression(cur)
+    ) {
+      cur = cur.expression;
+      continue;
+    }
+    break;
+  }
+  return null;
+}
+
+function lvalMutatesName(node: t.Node | null | undefined, name: string): boolean {
+  if (!node) return false;
+  if (rootIdentifierOf(node) === name) return true;
+  if (t.isAssignmentPattern(node)) return lvalMutatesName(node.left, name);
+  if (t.isRestElement(node)) return lvalMutatesName(node.argument, name);
+  if (t.isArrayPattern(node)) return node.elements.some(el => lvalMutatesName(el, name));
+  if (t.isObjectPattern(node)) {
+    return node.properties.some(prop =>
+      t.isRestElement(prop) ? lvalMutatesName(prop.argument, name) : lvalMutatesName(prop.value, name),
+    );
+  }
+  return false;
+}
+
+/** Detect reassignments, property writes, deletes, mutating method calls, or helper calls targeting `name`. */
+function identifierIsMutated(name: string, body: t.Statement[]): boolean {
+  let mutated = false;
+  const walk = (node: t.Node | null | undefined) => {
+    if (!node || mutated) return;
+    if (t.isFunction(node) && node.params.some(param => patternBindsName(param, name))) return;
+    if (t.isBlockStatement(node) && blockDeclaresName(node.body, name)) return;
+    if (t.isCatchClause(node) && patternBindsName(node.param, name)) return;
+
+    if (t.isAssignmentExpression(node) && lvalMutatesName(node.left, name)) {
+      mutated = true;
+      return;
+    }
+    if (t.isUpdateExpression(node) && rootIdentifierOf(node.argument) === name) {
+      mutated = true;
+      return;
+    }
+    if (t.isUnaryExpression(node, { operator: 'delete' }) && rootIdentifierOf(node.argument) === name) {
+      mutated = true;
+      return;
+    }
+    if ((t.isForInStatement(node) || t.isForOfStatement(node)) && !t.isVariableDeclaration(node.left) && lvalMutatesName(node.left, name)) {
+      mutated = true;
+      return;
+    }
+    if (t.isCallExpression(node)) {
+      if ((t.isMemberExpression(node.callee) || t.isOptionalMemberExpression(node.callee)) && rootIdentifierOf(node.callee.object) === name) {
+        mutated = true;
+        return;
+      }
+      if (!isDefineConfigCall(node) && node.arguments.some(arg => rootIdentifierOf(arg) === name)) {
+        mutated = true;
+        return;
+      }
+    }
+
+    for (const key of t.VISITOR_KEYS[node.type] ?? []) {
+      const value = (node as unknown as Record<string, unknown>)[key];
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item && typeof item === 'object' && 'type' in item) walk(item as t.Node);
+        }
+      } else if (value && typeof value === 'object' && 'type' in value) {
+        walk(value as t.Node);
+      }
+    }
+  };
+  for (const stmt of body) walk(stmt);
+  return mutated;
+}
+
+type ConfigTargetResult =
+  | { status: 'ok'; obj: t.ObjectExpression; firstUseStmtStart: number }
+  | { status: 'manual'; reason: string };
+
+function resolveConfigTarget(body: t.Statement[]): ConfigTargetResult {
   let rootExpr: t.Expression | null = null;
+  let firstUseStmtStart = 0;
   for (const stmt of body) {
     if (t.isExportDefaultDeclaration(stmt)) {
+      firstUseStmtStart = typeof stmt.start === 'number' ? stmt.start : 0;
       if (t.isExpression(stmt.declaration)) {
         rootExpr = stmt.declaration;
       } else if (t.isFunctionDeclaration(stmt.declaration)) {
@@ -169,6 +295,7 @@ function resolveConfigObject(body: t.Statement[]): t.ObjectExpression | null {
           && t.isIdentifier(stmt.expression.left.property, { name: 'default' }))
       )
     ) {
+      firstUseStmtStart = typeof stmt.start === 'number' ? stmt.start : 0;
       rootExpr = stmt.expression.right;
     }
   }
@@ -176,16 +303,31 @@ function resolveConfigObject(body: t.Statement[]): t.ObjectExpression | null {
   let current = unwrapExpression(rootExpr);
   const visitedNames = new Set<string>();
   for (let depth = 0; depth < 8 && current; depth++) {
-    if (t.isObjectExpression(current)) return current;
+    if (t.isObjectExpression(current)) return { status: 'ok', obj: current, firstUseStmtStart };
     if (t.isIdentifier(current)) {
-      if (visitedNames.has(current.name)) return null;
+      if (visitedNames.has(current.name)) {
+        return { status: 'manual', reason: 'Config export is dynamic or uses a custom helper that setup cannot patch safely.' };
+      }
       visitedNames.add(current.name);
-      current = unwrapExpression(resolveIdentifierInit(current.name, body));
+      if (identifierIsMutated(current.name, body)) {
+        return {
+          status: 'manual',
+          reason: `The exported config variable "${current.name}" is modified after initialization; setup cannot patch it safely.`,
+        };
+      }
+      const binding = resolveIdentifierBinding(current.name, body);
+      if (!binding) {
+        return { status: 'manual', reason: 'Config export is dynamic or uses a custom helper that setup cannot patch safely.' };
+      }
+      firstUseStmtStart = Math.min(firstUseStmtStart, binding.stmtStart);
+      current = unwrapExpression(binding.init);
       continue;
     }
     if (t.isCallExpression(current) && isDefineConfigCall(current) && current.arguments.length >= 1) {
       const first = current.arguments[0];
-      if (!t.isExpression(first)) return null;
+      if (!t.isExpression(first)) {
+        return { status: 'manual', reason: 'Config export is dynamic or uses a custom helper that setup cannot patch safely.' };
+      }
       current = unwrapExpression(first);
       continue;
     }
@@ -199,19 +341,64 @@ function resolveConfigObject(body: t.Statement[]): t.ObjectExpression | null {
       current = findSingleReturnExpression(current.body);
       continue;
     }
-    return null;
+    return { status: 'manual', reason: 'Config export is dynamic or uses a custom helper that setup cannot patch safely.' };
   }
-  return current && t.isObjectExpression(current) ? current : null;
+  return current && t.isObjectExpression(current)
+    ? { status: 'ok', obj: current, firstUseStmtStart }
+    : { status: 'manual', reason: 'Config export is dynamic or uses a custom helper that setup cannot patch safely.' };
 }
 
-function findObjectProperty(obj: t.ObjectExpression, keyName: string): t.ObjectProperty | null {
-  for (const prop of obj.properties) {
-    if (!t.isObjectProperty(prop) || prop.computed) continue;
-    if (t.isIdentifier(prop.key, { name: keyName }) || t.isStringLiteral(prop.key, { value: keyName })) {
-      return prop;
-    }
+type PropertyLookupResult =
+  | { status: 'found'; prop: t.ObjectProperty }
+  | { status: 'missing' }
+  | { status: 'ambiguous'; reason: string };
+
+function staticPropertyKeyName(key: t.Node, computed: boolean): string | null {
+  if (!computed) {
+    if (t.isIdentifier(key)) return key.name;
+    if (t.isStringLiteral(key)) return key.value;
+    if (t.isNumericLiteral(key)) return String(key.value);
+    return null;
+  }
+  const keyExpr = unwrapExpression(key);
+  if (!keyExpr) return null;
+  if (t.isStringLiteral(keyExpr)) return keyExpr.value;
+  if (t.isNumericLiteral(keyExpr)) return String(keyExpr.value);
+  if (t.isTemplateLiteral(keyExpr) && keyExpr.expressions.length === 0 && keyExpr.quasis.length === 1) {
+    return keyExpr.quasis[0].value.cooked ?? keyExpr.quasis[0].value.raw;
   }
   return null;
+}
+
+function lookupObjectProperty(obj: t.ObjectExpression, keyName: string): PropertyLookupResult {
+  const matches: t.ObjectProperty[] = [];
+  for (const prop of obj.properties) {
+    if (t.isSpreadElement(prop)) {
+      return { status: 'ambiguous', reason: 'The config object uses a spread; setup cannot patch it safely.' };
+    }
+    if (t.isObjectMethod(prop)) {
+      const name = staticPropertyKeyName(prop.key, prop.computed);
+      if (name === null) {
+        return { status: 'ambiguous', reason: 'The config object uses a computed property key; setup cannot patch it safely.' };
+      }
+      if (name === keyName) {
+        return { status: 'ambiguous', reason: `The \`${keyName}\` property is defined as a method or accessor; setup cannot patch it safely.` };
+      }
+      continue;
+    }
+    if (t.isObjectProperty(prop)) {
+      const name = staticPropertyKeyName(prop.key, prop.computed);
+      if (name === null) {
+        return { status: 'ambiguous', reason: 'The config object uses a computed property key; setup cannot patch it safely.' };
+      }
+      if (name === keyName) matches.push(prop);
+    }
+  }
+  if (matches.length > 1) {
+    return { status: 'ambiguous', reason: `The config object defines duplicate \`${keyName}\` properties; setup cannot patch it safely.` };
+  }
+  if (matches.length === 1) return { status: 'found', prop: matches[0] };
+  return { status: 'missing' };
 }
 
 function findExistingGlideImport(body: t.Statement[]): ExistingGlideImport {
@@ -255,10 +442,12 @@ function findExistingGlideImport(body: t.Statement[]): ExistingGlideImport {
               && t.isIdentifier(prop.value)
             ) {
               result.localName = prop.value.name;
+              if (typeof stmt.end === 'number') result.cjsDeclEnd = stmt.end;
             }
           }
         } else if (t.isIdentifier(decl.id)) {
           result.namespaceName = decl.id.name;
+          if (typeof stmt.end === 'number') result.cjsDeclEnd = stmt.end;
         }
       }
     }
@@ -266,39 +455,60 @@ function findExistingGlideImport(body: t.Statement[]): ExistingGlideImport {
   return result;
 }
 
-function astContainsGlideCall(root: t.Node, localName: string | undefined, namespaceName: string | undefined): boolean {
-  let found = false;
-  const walk = (node: t.Node | null | undefined) => {
-    if (!node || found) return;
-    if (t.isCallExpression(node)) {
-      if (localName && t.isIdentifier(node.callee, { name: localName })) {
-        found = true;
-        return;
-      }
-      if (
-        namespaceName
-        && t.isMemberExpression(node.callee)
-        && !node.callee.computed
-        && t.isIdentifier(node.callee.object, { name: namespaceName })
-        && t.isIdentifier(node.callee.property, { name: GLIDE_EXPORT_NAME })
-      ) {
-        found = true;
-        return;
-      }
-    }
-    for (const key of t.VISITOR_KEYS[node.type] ?? []) {
-      const value = (node as unknown as Record<string, unknown>)[key];
-      if (Array.isArray(value)) {
-        for (const item of value) {
-          if (item && typeof item === 'object' && 'type' in item) walk(item as t.Node);
-        }
-      } else if (value && typeof value === 'object' && 'type' in value) {
-        walk(value as t.Node);
-      }
-    }
-  };
-  walk(root);
-  return found;
+function isDirectGlideCall(node: t.Expression, existing: ExistingGlideImport): boolean {
+  if (!t.isCallExpression(node)) return false;
+  if (existing.localName && t.isIdentifier(node.callee, { name: existing.localName })) return true;
+  if (
+    existing.namespaceName
+    && t.isMemberExpression(node.callee)
+    && !node.callee.computed
+    && t.isIdentifier(node.callee.object, { name: existing.namespaceName })
+    && t.isIdentifier(node.callee.property, { name: GLIDE_EXPORT_NAME })
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** Check whether an expression directly contributes a `glideSourceStamping()` plugin option (never descending into object methods or closures). */
+function pluginsExprContainsGlide(
+  expr: t.Expression | null,
+  body: t.Statement[],
+  existing: ExistingGlideImport,
+  seenIds = new Set<string>(),
+): boolean {
+  if (!expr || (!existing.localName && !existing.namespaceName)) return false;
+  const node = unwrapExpression(expr);
+  if (!node) return false;
+  if (isDirectGlideCall(node, existing)) return true;
+  if (t.isAwaitExpression(node)) return pluginsExprContainsGlide(node.argument, body, existing, seenIds);
+  if (t.isArrayExpression(node)) {
+    return node.elements.some(el => {
+      if (!el) return false;
+      const item = t.isSpreadElement(el) ? el.argument : el;
+      return pluginsExprContainsGlide(item, body, existing, seenIds);
+    });
+  }
+  if (t.isConditionalExpression(node)) {
+    return (
+      pluginsExprContainsGlide(node.consequent, body, existing, seenIds)
+      || pluginsExprContainsGlide(node.alternate, body, existing, seenIds)
+    );
+  }
+  if (t.isLogicalExpression(node)) {
+    if (node.operator === '&&') return pluginsExprContainsGlide(node.right, body, existing, seenIds);
+    return (
+      pluginsExprContainsGlide(node.left, body, existing, seenIds)
+      || pluginsExprContainsGlide(node.right, body, existing, seenIds)
+    );
+  }
+  if (t.isIdentifier(node)) {
+    if (seenIds.has(node.name) || identifierIsMutated(node.name, body)) return false;
+    seenIds.add(node.name);
+    const binding = resolveIdentifierBinding(node.name, body);
+    return binding ? pluginsExprContainsGlide(binding.init, body, existing, seenIds) : false;
+  }
+  return false;
 }
 
 function findNextCommaOutsideComments(source: string, from: number, limit: number): number {
@@ -326,10 +536,49 @@ function findNextCommaOutsideComments(source: string, from: number, limit: numbe
   return -1;
 }
 
-function lineEndBeforeNewline(source: string, offset: number, limit: number): number {
+interface TrailingLineScan {
+  pos: number;
+  nextCodePos: number;
+  hasCodeAfterOnLine: boolean;
+  consumedComment: boolean;
+}
+
+/**
+ * Advance past horizontal whitespace and complete trailing comments (including multiline `/* ... *\/`
+ * blocks) without stepping past a subsequent code token on the same line.
+ */
+function scanTrailingCommentsOnSameLine(source: string, offset: number, limit: number): TrailingLineScan {
   let i = offset;
-  while (i < limit && source[i] !== '\r' && source[i] !== '\n') i++;
-  return i;
+  let lastSafe = offset;
+  let consumedComment = false;
+  while (i < limit) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === ' ' || ch === '\t') {
+      i++;
+      continue;
+    }
+    if (ch === '\r' || ch === '\n') {
+      return { pos: lastSafe, nextCodePos: lastSafe, hasCodeAfterOnLine: false, consumedComment };
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < limit && source[i] !== '\r' && source[i] !== '\n') i++;
+      return { pos: i, nextCodePos: i, hasCodeAfterOnLine: false, consumedComment: true };
+    }
+    if (ch === '/' && next === '*') {
+      const closeIdx = source.indexOf('*/', i + 2);
+      if (closeIdx === -1 || closeIdx + 2 > limit) {
+        return { pos: limit, nextCodePos: limit, hasCodeAfterOnLine: false, consumedComment: true };
+      }
+      i = closeIdx + 2;
+      lastSafe = i;
+      consumedComment = true;
+      continue;
+    }
+    return { pos: lastSafe, nextCodePos: i, hasCodeAfterOnLine: true, consumedComment };
+  }
+  return { pos: lastSafe, nextCodePos: lastSafe, hasCodeAfterOnLine: false, consumedComment };
 }
 
 function buildImportSplice(
@@ -337,6 +586,7 @@ function buildImportSplice(
   program: t.Program,
   syntax: ModuleSyntax,
   existing: ExistingGlideImport,
+  firstUseStmtStart: number,
   eol: '\r\n' | '\n',
 ): SpliceEdit | null {
   const { body, directives } = program;
@@ -368,6 +618,7 @@ function buildImportSplice(
         t.isVariableDeclaration(stmt)
         && stmt.declarations.some(d => t.isCallExpression(d.init) && t.isIdentifier(d.init.callee, { name: 'require' }))
         && typeof stmt.end === 'number'
+        && stmt.end <= firstUseStmtStart
       ) {
         anchorEnd = stmt.end;
       }
@@ -375,14 +626,20 @@ function buildImportSplice(
   }
 
   if (anchorEnd !== null) {
-    const pos = lineEndBeforeNewline(source, anchorEnd, source.length);
-    return { start: pos, end: pos, text: `${eol}${importLine}` };
+    const scan = scanTrailingCommentsOnSameLine(source, anchorEnd, source.length);
+    if (scan.hasCodeAfterOnLine) {
+      return { start: scan.pos, end: scan.nextCodePos, text: `${eol}${importLine}${eol}` };
+    }
+    return { start: scan.pos, end: scan.pos, text: `${eol}${importLine}` };
   }
 
   const lastDirective = directives[directives.length - 1];
   if (lastDirective && typeof lastDirective.end === 'number') {
-    const end = lineEndBeforeNewline(source, lastDirective.end, source.length);
-    return { start: end, end, text: `${eol}${importLine}` };
+    const scan = scanTrailingCommentsOnSameLine(source, lastDirective.end, source.length);
+    if (scan.hasCodeAfterOnLine) {
+      return { start: scan.pos, end: scan.nextCodePos, text: `${eol}${importLine}${eol}` };
+    }
+    return { start: scan.pos, end: scan.pos, text: `${eol}${importLine}` };
   }
 
   let insertPos = 0;
@@ -421,16 +678,16 @@ function buildArrayAppendSplices(
   const elemIndent = lineIndentAt(source, last.start);
   const commaPos = findNextCommaOutsideComments(source, last.end, arr.end - 1);
   if (commaPos >= 0) {
-    const insertPos = lineEndBeforeNewline(source, commaPos + 1, arr.end - 1);
-    return [{ start: insertPos, end: insertPos, text: `${eol}${elemIndent}${itemText},` }];
+    const scan = scanTrailingCommentsOnSameLine(source, commaPos + 1, arr.end - 1);
+    return [{ start: scan.pos, end: scan.pos, text: `${eol}${elemIndent}${itemText},` }];
   }
-  const lineEnd = lineEndBeforeNewline(source, last.end, arr.end - 1);
-  if (lineEnd === last.end) {
+  const scan = scanTrailingCommentsOnSameLine(source, last.end, arr.end - 1);
+  if (!scan.consumedComment) {
     return [{ start: last.end, end: last.end, text: `,${eol}${elemIndent}${itemText}` }];
   }
   return [
     { start: last.end, end: last.end, text: ',' },
-    { start: lineEnd, end: lineEnd, text: `${eol}${elemIndent}${itemText}` },
+    { start: scan.pos, end: scan.pos, text: `${eol}${elemIndent}${itemText}` },
   ];
 }
 
@@ -470,16 +727,16 @@ function buildObjectAppendSplices(
   const propIndent = lineIndentAt(source, last.start);
   const commaPos = findNextCommaOutsideComments(source, last.end, obj.end - 1);
   if (commaPos >= 0) {
-    const insertPos = lineEndBeforeNewline(source, commaPos + 1, obj.end - 1);
-    return [{ start: insertPos, end: insertPos, text: `${eol}${propIndent}${propText},` }];
+    const scan = scanTrailingCommentsOnSameLine(source, commaPos + 1, obj.end - 1);
+    return [{ start: scan.pos, end: scan.pos, text: `${eol}${propIndent}${propText},` }];
   }
-  const lineEnd = lineEndBeforeNewline(source, last.end, obj.end - 1);
-  if (lineEnd === last.end) {
+  const scan = scanTrailingCommentsOnSameLine(source, last.end, obj.end - 1);
+  if (!scan.consumedComment) {
     return [{ start: last.end, end: last.end, text: `,${eol}${propIndent}${propText}` }];
   }
   return [
     { start: last.end, end: last.end, text: ',' },
-    { start: lineEnd, end: lineEnd, text: `${eol}${propIndent}${propText}` },
+    { start: scan.pos, end: scan.pos, text: `${eol}${propIndent}${propText}` },
   ];
 }
 
@@ -513,20 +770,6 @@ export function detectModuleSyntax(source: string, fileName: string, pkgType: un
   return pkgType === 'module' ? 'esm' : 'cjs';
 }
 
-function pluginsExprContainsGlide(
-  expr: t.Expression | null,
-  body: t.Statement[],
-  existing: ExistingGlideImport,
-): boolean {
-  if (!expr || (!existing.localName && !existing.namespaceName)) return false;
-  if (astContainsGlideCall(expr, existing.localName, existing.namespaceName)) return true;
-  if (t.isIdentifier(expr)) {
-    const init = unwrapExpression(resolveIdentifierInit(expr.name, body));
-    if (init && astContainsGlideCall(init, existing.localName, existing.namespaceName)) return true;
-  }
-  return false;
-}
-
 /**
  * Surgically add `glideSourceStamping()` to a Vite or Astro config without reformatting the file.
  * Returns `already-configured` when idempotent, or `manual-required` when the config is too dynamic to patch safely.
@@ -546,11 +789,20 @@ export function patchConfigSource(
 
   const body = ast.program.body;
   const existingImport = findExistingGlideImport(body);
-  const rootObj = resolveConfigObject(body);
-  if (!rootObj) {
+  const target = resolveConfigTarget(body);
+  if (target.status === 'manual') {
+    return { status: 'manual-required', reason: target.reason, snippet };
+  }
+  const { obj: rootObj, firstUseStmtStart } = target;
+
+  if (
+    syntax === 'cjs'
+    && typeof existingImport.cjsDeclEnd === 'number'
+    && existingImport.cjsDeclEnd > firstUseStmtStart
+  ) {
     return {
       status: 'manual-required',
-      reason: 'Config export is dynamic or uses a custom helper that setup cannot patch safely.',
+      reason: 'The existing Glide require() appears after the config object; move it above the export or add glideSourceStamping() manually.',
       snippet,
     };
   }
@@ -564,9 +816,12 @@ export function patchConfigSource(
   let action: 'added-to-plugins' | 'created-plugins' | 'created-vite-block';
 
   if (kind === 'vite') {
-    const pluginsProp = findObjectProperty(rootObj, 'plugins');
-    if (pluginsProp) {
-      const pluginsVal = unwrapExpression(pluginsProp.value);
+    const pluginsLookup = lookupObjectProperty(rootObj, 'plugins');
+    if (pluginsLookup.status === 'ambiguous') {
+      return { status: 'manual-required', reason: pluginsLookup.reason, snippet };
+    }
+    if (pluginsLookup.status === 'found') {
+      const pluginsVal = unwrapExpression(pluginsLookup.prop.value);
       if (pluginsExprContainsGlide(pluginsVal, body, existingImport)) {
         return { status: 'already-configured' };
       }
@@ -580,18 +835,34 @@ export function patchConfigSource(
       action = 'created-plugins';
     }
   } else {
-    const viteProp = findObjectProperty(rootObj, 'vite');
-    if (viteProp) {
-      const viteVal = unwrapExpression(viteProp.value);
+    const viteLookup = lookupObjectProperty(rootObj, 'vite');
+    if (viteLookup.status === 'ambiguous') {
+      return { status: 'manual-required', reason: viteLookup.reason, snippet };
+    }
+    if (viteLookup.status === 'found') {
+      const viteVal = unwrapExpression(viteLookup.prop.value);
       if (!viteVal || !t.isObjectExpression(viteVal)) {
-        if (pluginsExprContainsGlide(viteVal, body, existingImport)) {
-          return { status: 'already-configured' };
+        if (viteVal && t.isIdentifier(viteVal) && !identifierIsMutated(viteVal.name, body)) {
+          const viteBinding = resolveIdentifierBinding(viteVal.name, body);
+          const viteObj = unwrapExpression(viteBinding?.init);
+          if (viteObj && t.isObjectExpression(viteObj)) {
+            const boundPlugins = lookupObjectProperty(viteObj, 'plugins');
+            if (
+              boundPlugins.status === 'found'
+              && pluginsExprContainsGlide(unwrapExpression(boundPlugins.prop.value), body, existingImport)
+            ) {
+              return { status: 'already-configured' };
+            }
+          }
         }
         return { status: 'manual-required', reason: 'The `vite` property in Astro config is not a static object literal.', snippet };
       }
-      const pluginsProp = findObjectProperty(viteVal, 'plugins');
-      if (pluginsProp) {
-        const pluginsVal = unwrapExpression(pluginsProp.value);
+      const pluginsLookup = lookupObjectProperty(viteVal, 'plugins');
+      if (pluginsLookup.status === 'ambiguous') {
+        return { status: 'manual-required', reason: pluginsLookup.reason, snippet };
+      }
+      if (pluginsLookup.status === 'found') {
+        const pluginsVal = unwrapExpression(pluginsLookup.prop.value);
         if (pluginsExprContainsGlide(pluginsVal, body, existingImport)) {
           return { status: 'already-configured' };
         }
@@ -615,7 +886,7 @@ export function patchConfigSource(
   }
 
   const edits: SpliceEdit[] = [...pluginSplices];
-  const importSplice = buildImportSplice(source, ast.program, syntax, existingImport, eol);
+  const importSplice = buildImportSplice(source, ast.program, syntax, existingImport, firstUseStmtStart, eol);
   if (importSplice) edits.push(importSplice);
 
   const patched = applySplices(source, edits);

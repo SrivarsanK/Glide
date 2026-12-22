@@ -15,6 +15,7 @@ export interface VueSfcParseResult {
 }
 
 export interface VueCompilerSfcModule {
+  version?: string;
   parse(source: string): VueSfcParseResult;
 }
 
@@ -27,6 +28,11 @@ export interface OptionalCompilerOptions {
   resolveFrom?: string;
   /** Fall back to Glide's own module graph when the project has no copy (default: true). */
   allowFallback?: boolean;
+}
+
+interface ResolvedModule {
+  mod: unknown;
+  version: string | null;
 }
 
 const ownRequire = createRequire(import.meta.url);
@@ -48,9 +54,28 @@ function toDirectory(candidate: string | undefined): string | null {
   }
 }
 
-function tryRequireFrom(req: NodeRequire, specifier: string, hostPackages: readonly string[]): unknown | null {
+function readResolvedVersion(req: NodeRequire, mod: unknown, pkgJsonSpecifier?: string): string | null {
+  const exportedVersion = (mod as { version?: unknown } | null)?.version;
+  if (typeof exportedVersion === 'string' && exportedVersion.trim()) return exportedVersion.trim();
+  if (!pkgJsonSpecifier) return null;
   try {
-    return req(specifier);
+    const pkgPath = req.resolve(pkgJsonSpecifier);
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+    return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function tryRequireFrom(
+  req: NodeRequire,
+  specifier: string,
+  hostPackages: readonly string[],
+  pkgJsonSpecifier?: string,
+): ResolvedModule | null {
+  try {
+    const mod = req(specifier);
+    return { mod, version: readResolvedVersion(req, mod, pkgJsonSpecifier) };
   } catch (error) {
     if (!isModuleNotFound(error)) throw error;
   }
@@ -62,8 +87,10 @@ function tryRequireFrom(req: NodeRequire, specifier: string, hostPackages: reado
     } catch {
       continue;
     }
+    const hostReq = createRequire(hostPkgPath);
     try {
-      return createRequire(hostPkgPath)(specifier);
+      const mod = hostReq(specifier);
+      return { mod, version: readResolvedVersion(hostReq, mod, pkgJsonSpecifier) };
     } catch (error) {
       if (!isModuleNotFound(error)) throw error;
     }
@@ -77,6 +104,7 @@ function loadOptionalCompiler<T>(
   validate: (mod: unknown) => mod is T,
   missingMessage: string,
   options: OptionalCompilerOptions = {},
+  versionCheck?: { pkgJsonSpecifier: string; assertSupported: (version: string | null) => void },
 ): T {
   const bases: string[] = [];
   const fromDir = toDirectory(options.resolveFrom);
@@ -90,24 +118,43 @@ function loadOptionalCompiler<T>(
     const key = `${specifier}\0${base}`;
     if (compilerCache.has(key)) return compilerCache.get(key) as T;
     const projectRequire = createRequire(path.join(base, '__glide_resolve__.cjs'));
-    const loaded = tryRequireFrom(projectRequire, specifier, hostPackages);
-    if (loaded && validate(loaded)) {
-      compilerCache.set(key, loaded);
-      return loaded;
+    const loaded = tryRequireFrom(projectRequire, specifier, hostPackages, versionCheck?.pkgJsonSpecifier);
+    if (loaded && validate(loaded.mod)) {
+      versionCheck?.assertSupported(loaded.version);
+      compilerCache.set(key, loaded.mod);
+      return loaded.mod;
     }
   }
 
   if (options.allowFallback !== false) {
     const fallbackKey = `${specifier}\0__own__`;
     if (compilerCache.has(fallbackKey)) return compilerCache.get(fallbackKey) as T;
-    const loaded = tryRequireFrom(ownRequire, specifier, hostPackages);
-    if (loaded && validate(loaded)) {
-      compilerCache.set(fallbackKey, loaded);
-      return loaded;
+    const loaded = tryRequireFrom(ownRequire, specifier, hostPackages, versionCheck?.pkgJsonSpecifier);
+    if (loaded && validate(loaded.mod)) {
+      versionCheck?.assertSupported(loaded.version);
+      compilerCache.set(fallbackKey, loaded.mod);
+      return loaded.mod;
     }
   }
 
   throw new Error(missingMessage);
+}
+
+function parseMajorMinor(version: string | null): [number, number] | null {
+  if (!version) return null;
+  const match = /^v?(\d+)\.(\d+)/.exec(version.trim());
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2])];
+}
+
+function assertSupportedVueCompilerVersion(version: string | null): void {
+  const parsed = parseMajorMinor(version);
+  if (!parsed || parsed[0] < 3 || (parsed[0] === 3 && parsed[1] < 5)) {
+    const found = version ? ` Found ${version};` : '';
+    throw new Error(
+      `UNSUPPORTED_OPERATION: Editing .vue files requires @vue/compiler-sfc 3.5 or newer (Vue 3.5+).${found} Upgrade vue or @vue/compiler-sfc in this project.`,
+    );
+  }
 }
 
 function isVueCompilerSfc(mod: unknown): mod is VueCompilerSfcModule {
@@ -118,14 +165,15 @@ function isSvelteCompiler(mod: unknown): mod is SvelteCompilerModule {
   return Boolean(mod) && typeof (mod as SvelteCompilerModule).parse === 'function';
 }
 
-/** Lazily resolve `@vue/compiler-sfc` from the user's project (or Glide's fallback) only when touching `.vue` files. */
+/** Lazily resolve `@vue/compiler-sfc` (>= 3.5) from the user's project (or Glide's fallback) only when touching `.vue` files. */
 export function loadVueCompilerSfc(options: OptionalCompilerOptions = {}): VueCompilerSfcModule {
   return loadOptionalCompiler(
     '@vue/compiler-sfc',
     ['vue/package.json', '@vitejs/plugin-vue/package.json', 'nuxt/package.json'],
     isVueCompilerSfc,
-    'UNSUPPORTED_OPERATION: Editing .vue files requires @vue/compiler-sfc (included with Vue 3). Install vue or @vue/compiler-sfc in this project.',
+    'UNSUPPORTED_OPERATION: Editing .vue files requires @vue/compiler-sfc 3.5 or newer (included with Vue 3.5+). Install vue@^3.5 or @vue/compiler-sfc@^3.5 in this project.',
     options,
+    { pkgJsonSpecifier: '@vue/compiler-sfc/package.json', assertSupported: assertSupportedVueCompilerVersion },
   );
 }
 

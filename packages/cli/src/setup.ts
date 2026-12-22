@@ -64,19 +64,26 @@ export interface SetupInstallStep {
 }
 
 export interface SetupConfigStep {
-  status: 'patched' | 'created' | 'already-configured' | 'not-needed' | 'manual-required' | 'skipped';
+  status: 'patched' | 'created' | 'already-configured' | 'not-needed' | 'manual-required' | 'skipped' | 'failed';
   file?: string;
   reason?: string;
   snippet?: string;
+  error?: string;
 }
 
 export interface SetupGitignoreStep {
-  status: 'updated' | 'created' | 'already-ignored' | 'would-update' | 'would-create';
+  status: 'updated' | 'created' | 'already-ignored' | 'would-update' | 'would-create' | 'skipped' | 'failed';
   file: string;
+  error?: string;
 }
 
 export interface SetupAiStep {
-  skills: { status: 'installed' | 'would-install' | 'skipped'; files: string[] };
+  skills: {
+    status: 'installed' | 'already-installed' | 'would-install' | 'skipped' | 'failed';
+    files: string[];
+    skippedFiles?: string[];
+    error?: string;
+  };
   mcp: { status: 'installed' | 'would-install' | 'skipped' | 'failed'; agents: string[]; errors?: string[] };
 }
 
@@ -133,6 +140,7 @@ export function parseSetupArgs(args: string[], cwd = process.cwd()): ParsedSetup
   let help = false;
 
   const rest = args[0] === 'setup' ? args.slice(1) : args;
+  json = rest.includes('--json');
   const fail = (error: string): ParsedSetupArgs => ({
     project: path.resolve(cwd, projectArg ?? '.'),
     dryRun, json, noInstall, withAi, skills, mcp, mcpAgent, help, error,
@@ -393,6 +401,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
 
   // 2. Patch or create Vite/Astro config (Next.js requires no config edit).
   let configStep: SetupConfigStep;
+  const errors: string[] = [];
   if (stack === 'next') {
     configStep = { status: 'not-needed' };
   } else {
@@ -402,21 +411,27 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
 
     if (existingName) {
       const fullPath = path.join(project, existingName);
-      const original = fs.readFileSync(fullPath, 'utf8');
-      const syntax = detectModuleSyntax(original, existingName, pkg.type);
-      const patched = patchConfigSource(original, { kind, syntax });
-      if (patched.status === 'already-configured') {
-        configStep = { status: 'already-configured', file: existingName };
-      } else if (patched.status === 'patched') {
-        if (!dryRun) writeAtomic(fullPath, patched.code);
-        configStep = { status: 'patched', file: existingName };
-      } else {
-        configStep = {
-          status: 'manual-required',
-          file: existingName,
-          reason: patched.reason,
-          snippet: patched.snippet,
-        };
+      try {
+        const original = fs.readFileSync(fullPath, 'utf8');
+        const syntax = detectModuleSyntax(original, existingName, pkg.type);
+        const patched = patchConfigSource(original, { kind, syntax });
+        if (patched.status === 'already-configured') {
+          configStep = { status: 'already-configured', file: existingName };
+        } else if (patched.status === 'patched') {
+          if (!dryRun) writeAtomic(fullPath, patched.code);
+          configStep = { status: 'patched', file: existingName };
+        } else {
+          configStep = {
+            status: 'manual-required',
+            file: existingName,
+            reason: patched.reason,
+            snippet: patched.snippet,
+          };
+        }
+      } catch (err) {
+        const msg = `Could not update ${existingName}: ${formatErrorMessage(err)}. Check file permissions and re-run setup.`;
+        configStep = { status: 'failed', file: existingName, error: msg };
+        errors.push(msg);
       }
     } else {
       const useTs = Boolean(deps['typescript'] || fs.existsSync(path.join(project, 'tsconfig.json')));
@@ -424,35 +439,62 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
         ? 'astro.config.mjs'
         : useTs ? 'vite.config.ts' : pkg.type === 'module' ? 'vite.config.js' : 'vite.config.mjs';
       const content = createMinimalConfig(kind, 'esm');
-      if (!dryRun) writeAtomic(path.join(project, fileName), content);
-      configStep = { status: 'created', file: fileName };
+      try {
+        if (!dryRun) writeAtomic(path.join(project, fileName), content);
+        configStep = { status: 'created', file: fileName };
+      } catch (err) {
+        const msg = `Could not create ${fileName}: ${formatErrorMessage(err)}. Check directory permissions and re-run setup.`;
+        configStep = { status: 'failed', file: fileName, error: msg };
+        errors.push(msg);
+      }
     }
   }
 
   // 3. Idempotently add glide-components.json to .gitignore.
-  const hadGitignore = fs.existsSync(gitignorePath);
-  const existingGitignore = hadGitignore ? fs.readFileSync(gitignorePath, 'utf8') : null;
-  const gitignorePatch = patchGitignoreContent(existingGitignore);
   let gitignoreStep: SetupGitignoreStep;
-  if (gitignorePatch.status === 'already-ignored') {
-    gitignoreStep = { status: 'already-ignored', file: '.gitignore' };
-  } else if (dryRun) {
-    gitignoreStep = { status: hadGitignore ? 'would-update' : 'would-create', file: '.gitignore' };
-  } else {
-    writeAtomic(gitignorePath, gitignorePatch.content);
-    gitignoreStep = { status: hadGitignore ? 'updated' : 'created', file: '.gitignore' };
+  try {
+    const hadGitignore = fs.existsSync(gitignorePath);
+    const existingGitignore = hadGitignore ? fs.readFileSync(gitignorePath, 'utf8') : null;
+    const gitignorePatch = patchGitignoreContent(existingGitignore);
+    if (gitignorePatch.status === 'already-ignored') {
+      gitignoreStep = { status: 'already-ignored', file: '.gitignore' };
+    } else if (dryRun) {
+      gitignoreStep = { status: hadGitignore ? 'would-update' : 'would-create', file: '.gitignore' };
+    } else {
+      writeAtomic(gitignorePath, gitignorePatch.content);
+      gitignoreStep = { status: hadGitignore ? 'updated' : 'created', file: '.gitignore' };
+    }
+  } catch (err) {
+    const msg = `Could not update .gitignore: ${formatErrorMessage(err)}. Add "glide-components.json" to .gitignore manually.`;
+    gitignoreStep = { status: 'failed', file: '.gitignore', error: msg };
+    errors.push(msg);
   }
 
-  // 4. Optional AI agent skills & MCP registration.
+  // 4. Optional AI agent skills & MCP registration (preserves existing skill directories).
   let aiStep: SetupAiStep | undefined;
   if (options.skills || options.mcp || options.withAi) {
     let skillsResult: SetupAiStep['skills'] = { status: 'skipped', files: [] };
     if (options.skills || options.withAi) {
-      const installed = installSkills(project, { force: true, dryRun, silent: true });
-      skillsResult = {
-        status: dryRun ? 'would-install' : 'installed',
-        files: installed.installed.map(file => path.relative(project, file).split(path.sep).join('/')),
-      };
+      try {
+        const installed = installSkills(project, { force: false, dryRun, silent: true });
+        const toRel = (file: string) => path.relative(project, file).split(path.sep).join('/');
+        const installedFiles = installed.installed.map(toRel);
+        const skippedFiles = installed.skipped.map(toRel);
+        const status = installedFiles.length === 0 && skippedFiles.length > 0
+          ? 'already-installed'
+          : dryRun
+            ? 'would-install'
+            : 'installed';
+        skillsResult = {
+          status,
+          files: installedFiles,
+          ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
+        };
+      } catch (err) {
+        const msg = `Could not install AI agent skills: ${formatErrorMessage(err)}. Check that .agents/skills is writable.`;
+        skillsResult = { status: 'failed', files: [], error: msg };
+        errors.push(msg);
+      }
     }
 
     let mcpResult: SetupAiStep['mcp'] = { status: 'skipped', agents: [] };
@@ -460,13 +502,20 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
       if (dryRun) {
         mcpResult = { status: 'would-install', agents: plannedMcpAgents };
       } else {
-        const outcomes = plannedMcpAgents.map(agent => installMcpConfigDetailed(project, agent, { silent: true }));
-        const errors = outcomes.map(o => o.error).filter((e): e is string => Boolean(e));
+        const outcomes = plannedMcpAgents.map(agent => {
+          try {
+            return installMcpConfigDetailed(project, agent, { silent: true });
+          } catch (err) {
+            return { ok: false, file: agent, error: formatErrorMessage(err) };
+          }
+        });
+        const mcpErrors = outcomes.map(o => o.error).filter((e): e is string => Boolean(e));
         mcpResult = {
-          status: errors.length === 0 ? 'installed' : 'failed',
+          status: mcpErrors.length === 0 ? 'installed' : 'failed',
           agents: plannedMcpAgents,
-          ...(errors.length > 0 ? { errors } : {}),
+          ...(mcpErrors.length > 0 ? { errors: mcpErrors } : {}),
         };
+        errors.push(...mcpErrors);
       }
     }
     aiStep = { skills: skillsResult, mcp: mcpResult };
@@ -494,7 +543,11 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     nextSteps.push(openHint);
   }
 
-  const ok = configStep.status !== 'manual-required' && aiStep?.mcp.status !== 'failed';
+  const ok = configStep.status !== 'manual-required'
+    && configStep.status !== 'failed'
+    && gitignoreStep.status !== 'failed'
+    && aiStep?.skills.status !== 'failed'
+    && aiStep?.mcp.status !== 'failed';
   return {
     ok,
     project,
@@ -509,6 +562,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     gitignore: gitignoreStep,
     ...(aiStep ? { ai: aiStep } : {}),
     nextSteps,
+    ...(errors.length > 0 ? { error: errors.join(' ') } : {}),
   };
 }
 
@@ -517,7 +571,7 @@ export function formatSetupResult(result: SetupResult, options: { color?: boolea
     formatCliHeader(packageInfo.version, result.dryRun ? 'Setup preview (dry run)' : 'Project setup', options),
   ];
 
-  if (result.error) {
+  if (result.error && (result.stack === 'unsupported' || result.install.status === 'failed')) {
     lines.push(formatCliStatus('error', result.error, options));
     for (const step of result.nextSteps) {
       lines.push(formatCliStatus('info', step, options));
@@ -561,21 +615,32 @@ export function formatSetupResult(result: SetupResult, options: { color?: boolea
       }
       lines.push('');
     }
+  } else if (result.config.status === 'failed') {
+    lines.push(formatCliStatus('error', result.config.error ?? `Failed to update ${sanitizeTerminalText(result.config.file ?? 'config')}.`, options));
   }
 
   if (result.gitignore.status === 'already-ignored') {
     lines.push(formatCliStatus('ok', 'glide-components.json is already ignored in .gitignore.', options));
   } else if (result.gitignore.status === 'updated' || result.gitignore.status === 'created') {
     lines.push(formatCliStatus('ok', `Added glide-components.json to ${result.gitignore.file}.`, options));
-  } else {
+  } else if (result.gitignore.status === 'failed') {
+    lines.push(formatCliStatus('error', result.gitignore.error ?? `Failed to update ${result.gitignore.file}.`, options));
+  } else if (result.gitignore.status !== 'skipped') {
     lines.push(formatCliStatus('info', `Would add glide-components.json to ${result.gitignore.file}.`, options));
   }
 
   if (result.ai) {
     if (result.ai.skills.status === 'installed') {
-      lines.push(formatCliStatus('ok', 'Installed AI agent skills.', options));
+      const msg = result.ai.skills.skippedFiles?.length
+        ? 'Installed missing AI agent skills (existing skill folders preserved; run "npx @srivarsank/glide install-skills" to replace them).'
+        : 'Installed AI agent skills.';
+      lines.push(formatCliStatus('ok', msg, options));
+    } else if (result.ai.skills.status === 'already-installed') {
+      lines.push(formatCliStatus('ok', 'AI agent skills are already installed (left existing folders unchanged; run "npx @srivarsank/glide install-skills" to replace them).', options));
     } else if (result.ai.skills.status === 'would-install') {
       lines.push(formatCliStatus('info', `Would install AI agent skills (${result.ai.skills.files.length} files).`, options));
+    } else if (result.ai.skills.status === 'failed') {
+      lines.push(formatCliStatus('error', result.ai.skills.error ?? 'Failed to install AI agent skills.', options));
     }
     if (result.ai.mcp.status === 'installed') {
       lines.push(formatCliStatus('ok', `Configured Glide MCP server for: ${result.ai.mcp.agents.join(', ')}.`, options));
@@ -633,7 +698,16 @@ export async function runSetupCli(
     return;
   }
   if (parsed.error) {
-    console.error(formatCliStatus('error', parsed.error));
+    if (parsed.json) {
+      console.log(JSON.stringify({
+        ok: false,
+        project: parsed.project,
+        dryRun: parsed.dryRun,
+        error: parsed.error,
+      }, null, 2));
+    } else {
+      console.error(formatCliStatus('error', parsed.error));
+    }
     process.exit(1);
     return;
   }

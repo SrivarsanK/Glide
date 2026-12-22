@@ -306,6 +306,162 @@ export default defineConfig({ plugins: [] });
       expect(patched.code).toContain('plugins: [glideSourceStamping()]');
     }
   });
+
+  test('refuses spreads, mutated config identifiers, duplicate keys, and dynamic computed keys', () => {
+    const spreadVite = `import { defineConfig } from 'vite';
+import base from './vite.base';
+export default defineConfig({ ...base, plugins: [] });
+`;
+    expect(patchConfigSource(spreadVite, { kind: 'vite', syntax: 'esm' }).status).toBe('manual-required');
+
+    const spreadAstroVite = `import { defineConfig } from 'astro/config';
+import baseVite from './vite.base';
+export default defineConfig({ vite: { ...baseVite } });
+`;
+    expect(patchConfigSource(spreadAstroVite, { kind: 'astro', syntax: 'esm' }).status).toBe('manual-required');
+
+    const mutatedExport = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+const config = { plugins: [] };
+config.plugins = [react()];
+export default config;
+`;
+    expect(patchConfigSource(mutatedExport, { kind: 'vite', syntax: 'esm' }).status).toBe('manual-required');
+
+    const mutatedAssign = `import { defineConfig } from 'vite';
+const config = { plugins: [] };
+Object.assign(config, { plugins: [] });
+export default defineConfig(config);
+`;
+    expect(patchConfigSource(mutatedAssign, { kind: 'vite', syntax: 'esm' }).status).toBe('manual-required');
+
+    // Unmodified identifier export (including shadowed inner parameter) still patches cleanly.
+    const unmodifiedExport = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+const config = {
+  plugins: [react(), { name: 'noop', configResolved(config) { config.x = 1; } }],
+};
+export default defineConfig(config);
+`;
+    const unmodifiedRes = patchConfigSource(unmodifiedExport, { kind: 'vite', syntax: 'esm' });
+    expect(unmodifiedRes.status).toBe('patched');
+
+    // Static computed key ['plugins'] is patched in place; duplicate or dynamic keys are refused.
+    const staticComputed = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+export default defineConfig({ ['plugins']: [react()] });
+`;
+    const computedRes = patchConfigSource(staticComputed, { kind: 'vite', syntax: 'esm' });
+    expect(computedRes.status).toBe('patched');
+    if (computedRes.status === 'patched') {
+      expect(computedRes.code).toContain("['plugins']: [react(), glideSourceStamping()]");
+      expect(patchConfigSource(computedRes.code, { kind: 'vite', syntax: 'esm' })).toEqual({ status: 'already-configured' });
+    }
+
+    const duplicatePlugins = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+export default defineConfig({ plugins: [], plugins: [react()] });
+`;
+    expect(patchConfigSource(duplicatePlugins, { kind: 'vite', syntax: 'esm' }).status).toBe('manual-required');
+
+    const dynamicComputed = `import { defineConfig } from 'vite';
+const key = 'plugins';
+export default defineConfig({ [key]: [] });
+`;
+    expect(patchConfigSource(dynamicComputed, { kind: 'vite', syntax: 'esm' }).status).toBe('manual-required');
+  });
+
+  test('inserts outside multiline block comments and places CJS require before same-line module.exports', () => {
+    const multilineBlockComment = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [
+    react(), /* note
+    continued */
+  ],
+});
+`;
+    const blockRes = patchConfigSource(multilineBlockComment, { kind: 'vite', syntax: 'esm' });
+    expect(blockRes.status).toBe('patched');
+    if (blockRes.status === 'patched') {
+      expect(blockRes.code).toContain('continued */\n    glideSourceStamping(),');
+      expect(patchConfigSource(blockRes.code, { kind: 'vite', syntax: 'esm' })).toEqual({ status: 'already-configured' });
+    }
+
+    const noCommaBlockComment = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [
+    react() /* note
+    continued */
+  ],
+});
+`;
+    const noCommaRes = patchConfigSource(noCommaBlockComment, { kind: 'vite', syntax: 'esm' });
+    expect(noCommaRes.status).toBe('patched');
+    if (noCommaRes.status === 'patched') {
+      expect(noCommaRes.code).toContain('react(), /* note\n    continued */\n    glideSourceStamping()');
+      expect(patchConfigSource(noCommaRes.code, { kind: 'vite', syntax: 'esm' })).toEqual({ status: 'already-configured' });
+    }
+
+    const sameLineCjs = `const { defineConfig } = require('vite'); module.exports = defineConfig({ plugins: [] });`;
+    const sameLineRes = patchConfigSource(sameLineCjs, { kind: 'vite', syntax: 'cjs' });
+    expect(sameLineRes.status).toBe('patched');
+    if (sameLineRes.status === 'patched') {
+      expect(sameLineRes.code.indexOf("require('@srivarsank/glide/vite-plugin')")).toBeLessThan(
+        sameLineRes.code.indexOf('module.exports'),
+      );
+      // Verify the patched CJS module evaluates without ReferenceError.
+      const mod = { exports: null as unknown };
+      const fakeRequire = (id: string) => {
+        if (id === 'vite') return { defineConfig: (c: unknown) => c };
+        if (id === '@srivarsank/glide/vite-plugin') return { glideSourceStamping: () => ({ name: 'glide' }) };
+        throw new Error(`unexpected require ${id}`);
+      };
+      new Function('require', 'module', 'exports', sameLineRes.code)(fakeRequire, mod, {});
+      expect((mod.exports as { plugins: Array<{ name: string }> }).plugins).toEqual([{ name: 'glide' }]);
+    }
+
+    const cjsBeforeRequire = `const cfg = { plugins: [] };
+const { defineConfig } = require('vite');
+module.exports = defineConfig(cfg);
+`;
+    const beforeReqRes = patchConfigSource(cjsBeforeRequire, { kind: 'vite', syntax: 'cjs' });
+    expect(beforeReqRes.status).toBe('patched');
+    if (beforeReqRes.status === 'patched') {
+      expect(beforeReqRes.code.indexOf("require('@srivarsank/glide/vite-plugin')")).toBeLessThan(
+        beforeReqRes.code.indexOf('const cfg'),
+      );
+    }
+  });
+
+  test('ignores nested non-plugin calls inside plugin objects when checking already-configured', () => {
+    const nestedUnused = `import { defineConfig } from 'vite';
+import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
+
+export default defineConfig({
+  plugins: [
+    { name: 'other', config() { const unused = () => glideSourceStamping(); return unused; } },
+  ],
+});
+`;
+    const res = patchConfigSource(nestedUnused, { kind: 'vite', syntax: 'esm' });
+    expect(res.status).toBe('patched');
+    if (res.status === 'patched') {
+      expect(patchConfigSource(res.code, { kind: 'vite', syntax: 'esm' })).toEqual({ status: 'already-configured' });
+    }
+
+    const conditionalPlugin = `import { defineConfig } from 'vite';
+import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
+
+export default defineConfig(({ command }) => ({
+  plugins: [command === 'serve' && glideSourceStamping()],
+}));
+`;
+    expect(patchConfigSource(conditionalPlugin, { kind: 'vite', syntax: 'esm' })).toEqual({ status: 'already-configured' });
+  });
 });
 
 describe('patchGitignoreContent & isGlideRegistryIgnored', () => {
@@ -444,6 +600,55 @@ export default defineConfig({ site: 'https://example.com' });
     expect(real.ai?.mcp).toEqual({ status: 'installed', agents: ['claude'] });
     expect(fs.existsSync(path.join(dir, '.mcp.json'))).toBe(true);
     expect(fs.existsSync(path.join(dir, '.claude', 'skills', 'glide', 'SKILL.md'))).toBe(true);
+
+    // Existing customized skill folders are preserved on re-run instead of wiped.
+    const customSkillFile = path.join(dir, '.agents', 'skills', 'glide', 'SKILL.md');
+    const customExtraFile = path.join(dir, '.agents', 'skills', 'glide', 'team-notes.md');
+    fs.writeFileSync(customSkillFile, '# Custom Glide Skill\n');
+    fs.writeFileSync(customExtraFile, 'keep me\n');
+    const rerun = await setupProject({ project: dir, withAi: true });
+    expect(rerun.ok).toBe(true);
+    expect(rerun.ai?.skills.status).toBe('already-installed');
+    expect(fs.readFileSync(customSkillFile, 'utf8')).toBe('# Custom Glide Skill\n');
+    expect(fs.readFileSync(customExtraFile, 'utf8')).toBe('keep me\n');
+  });
+
+  test('returns structured JSON on CLI argument errors and filesystem failures without unhandled rejects', async () => {
+    const dir = makeTempProject('glide-setup-json-errors-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    // Regular file at `.cursor` blocks creating `.cursor/mcp.json`.
+    fs.writeFileSync(path.join(dir, '.cursor'), 'not a directory\n');
+
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      await runCli(['setup', '--json', '--mcp', 'bogus', '--project', dir]);
+      expect(err).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledTimes(1);
+      const argErr = JSON.parse(log.mock.calls[0][0]);
+      expect(argErr.ok).toBe(false);
+      expect(argErr.error).toContain('Unknown MCP agent');
+      expect(exit).toHaveBeenCalledWith(1);
+
+      log.mockClear();
+      err.mockClear();
+      exit.mockClear();
+
+      await runCli(['setup', '--mcp', 'cursor', '--json', '--project', dir]);
+      expect(err).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledTimes(1);
+      const fsErr = JSON.parse(log.mock.calls[0][0]);
+      expect(fsErr.ok).toBe(false);
+      expect(fsErr.gitignore).toEqual({ status: 'created', file: '.gitignore' });
+      expect(fsErr.ai.mcp.status).toBe('failed');
+      expect(fsErr.error).toContain('.cursor');
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally {
+      log.mockRestore();
+      err.mockRestore();
+      exit.mockRestore();
+    }
   });
 
   test('rejects invalid --mcp agent before installing or mutating files and keeps --with-ai --json stdout pure JSON', async () => {

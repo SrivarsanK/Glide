@@ -9,7 +9,7 @@ import * as net from 'node:net';
 import os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
-import { formatCliStatus, offlineMcpReply, parseJsonc, sanitizeTerminalText } from '@srivarsank/core';
+import { formatCliStatus, formatErrorMessage, offlineMcpReply, parseJsonc, sanitizeTerminalText } from '@srivarsank/core';
 import packageInfo from '../../../package.json' with { type: 'json' };
 
 const TLS_ERROR_CODES = new Set([
@@ -328,7 +328,13 @@ export function installMcpConfigDetailed(
     return { ok: false, file, error };
   };
   if (fs.existsSync(file)) {
-    try { config = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(file, 'utf8');
+    } catch (err) {
+      return fail(`Could not read ${file}: ${formatErrorMessage(err)}. Check that the path is a readable file and run this again.`);
+    }
+    try { config = JSON.parse(raw); } catch {
       return fail(`${file} is not valid JSON (comments are not supported here), so it was left unchanged. Add Glide by hand: npx -y @srivarsank/glide mcp`);
     }
     // `[]` or `null` parse, but the servers would be dropped when written back.
@@ -342,8 +348,12 @@ export function installMcpConfigDetailed(
   // Native Windows runs npx through cmd.
   const [command, ...rest] = process.platform === 'win32' ? ['cmd', '/c', 'npx', '-y', '@srivarsank/glide', 'mcp'] : ['npx', '-y', '@srivarsank/glide', 'mcp'];
   config[key] = { ...config[key], glide: entry(command, rest) };
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
+  } catch (err) {
+    return fail(`Could not write ${file}: ${formatErrorMessage(err)}. Check that its parent path is a writable directory.`);
+  }
   if (!options.silent) console.log(formatCliStatus('ok', `Added Glide to ${file}.`));
   return { ok: true, file };
 }

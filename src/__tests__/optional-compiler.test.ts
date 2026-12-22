@@ -8,6 +8,7 @@ import {
   loadVueCompilerSfc,
 } from '../../packages/core/src/optional-compiler.js';
 import { setSvelteTextAt } from '../../packages/adapters/svelte/src/template.js';
+import { updateVueSFCAttribute } from '../../packages/adapters/vue/src/index.js';
 
 const tempDirs: string[] = [];
 
@@ -29,10 +30,10 @@ describe('optional Vue and Svelte compiler resolution', () => {
     const project = makeTempDir('glide-opt-vue-direct-');
     const pkgDir = path.join(project, 'node_modules', '@vue', 'compiler-sfc');
     fs.mkdirSync(pkgDir, { recursive: true });
-    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: '@vue/compiler-sfc', main: 'index.cjs' }));
+    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: '@vue/compiler-sfc', version: '3.5.0', main: 'index.cjs' }));
     fs.writeFileSync(
       path.join(pkgDir, 'index.cjs'),
-      'exports.parse = (src) => ({ errors: [], descriptor: { template: { content: "CUSTOM:" + src, loc: { start: { offset: 0 } } } } });\n',
+      'exports.version = "3.5.0";\nexports.parse = (src) => ({ errors: [], descriptor: { template: { content: "CUSTOM:" + src, loc: { start: { offset: 0 } } } } });\n',
     );
     const componentFile = path.join(project, 'src', 'Card.vue');
     fs.mkdirSync(path.dirname(componentFile), { recursive: true });
@@ -48,7 +49,7 @@ describe('optional Vue and Svelte compiler resolution', () => {
     fs.mkdirSync(nestedSfcDir, { recursive: true });
     fs.writeFileSync(path.join(vueDir, 'package.json'), JSON.stringify({ name: 'vue', version: '3.5.0', main: 'index.cjs' }));
     fs.writeFileSync(path.join(vueDir, 'index.cjs'), 'module.exports = {};\n');
-    fs.writeFileSync(path.join(nestedSfcDir, 'package.json'), JSON.stringify({ name: '@vue/compiler-sfc', main: 'index.cjs' }));
+    fs.writeFileSync(path.join(nestedSfcDir, 'package.json'), JSON.stringify({ name: '@vue/compiler-sfc', version: '3.5.12', main: 'index.cjs' }));
     fs.writeFileSync(
       path.join(nestedSfcDir, 'index.cjs'),
       'exports.parse = () => ({ errors: [], descriptor: { template: { content: "PNPM_VUE", loc: { start: { offset: 0 } } } } });\n',
@@ -75,6 +76,26 @@ describe('optional Vue and Svelte compiler resolution', () => {
     expect(typeof compiler.parse).toBe('function');
     expect(() => setSvelteTextAt('<h1>Hello</h1>', 1, 1, 'Hi', svelteFile)).toThrow(
       /UNSUPPORTED_OPERATION: Editing \.svelte files requires Svelte 5/,
+    );
+  });
+
+  test('refuses @vue/compiler-sfc older than 3.5 before parsing (even when fallback is enabled)', () => {
+    const project = makeTempDir('glide-opt-vue-old-');
+    const pkgDir = path.join(project, 'node_modules', '@vue', 'compiler-sfc');
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: '@vue/compiler-sfc', version: '3.3.13', main: 'index.cjs' }));
+    fs.writeFileSync(
+      path.join(pkgDir, 'index.cjs'),
+      'exports.version = "3.3.13";\nexports.parse = () => ({ errors: [], descriptor: { template: { content: "", ast: { type: 1, tag: "template", tagType: 0, props: [], children: [] }, loc: { start: { offset: 0 } } } } });\n',
+    );
+    const vueFile = path.join(project, 'src', 'Card.vue');
+    fs.mkdirSync(path.dirname(vueFile), { recursive: true });
+
+    expect(() => loadVueCompilerSfc({ resolveFrom: vueFile })).toThrow(
+      /UNSUPPORTED_OPERATION: Editing \.vue files requires @vue\/compiler-sfc 3\.5 or newer.*3\.3\.13/,
+    );
+    expect(() => updateVueSFCAttribute('<template><Card /></template>', 'Card.vue:1:11', 'class', 'p-4', vueFile)).toThrow(
+      /UNSUPPORTED_OPERATION: Editing \.vue files requires @vue\/compiler-sfc 3\.5 or newer/,
     );
   });
 
