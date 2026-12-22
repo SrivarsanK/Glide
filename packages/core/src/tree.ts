@@ -100,7 +100,9 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
 
           const treeNode: import('./types.js').ComponentTreeNode = {
             id,
-            hash: computeNodeHash(templateContent.slice(node.startIndex!, node.endIndex! + 1).replace(/ data-gl-source="[^"]*"/g, '')),
+            // Leaves out the stamps added above, which hold the line. Authored text can look like one, so only this file's, after a tag name.
+            hash: computeNodeHash(templateContent.slice(node.startIndex!, node.endIndex! + 1)
+              .replace(/(<[^\s<>/]+) data-gl-source="([^"]*)"/g, (all, tag, source) => (source.startsWith(`${filepath}:`) ? tag : all))),
             name,
             children: convertNodes(node.children || []),
             ...(className ? { className } : {}),

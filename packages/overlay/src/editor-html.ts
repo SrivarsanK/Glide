@@ -89,7 +89,8 @@ ${getEditorBodyMarkup(config)}
               socket.send(JSON.stringify(msg));
               return true;
             },
-            setDigest: (file, digest) => setFileDigest(file, digest),
+            // A file moves to a new version with its tree, which also settles what still holds the old lines. A .ts file has none.
+            setDigest: (file, digest) => { if (/\\.[cm]?ts$/i.test(file) || !getFileDigest(file)) setFileDigest(file, digest); },
             registerAlias: (canonical, alias) => registerSourceAlias(canonical, alias),
             captureStyleFormat: () => mutationScope.capture({ type: 'style' }).authoringRepresentation,
             showToast: (kind, message) => showToast(kind, message),
@@ -1823,6 +1824,11 @@ ${getEditorBodyMarkup(config)}
             const moved = item => { const old = parseSource(item.oldSourceId); return !!old && at(old.file, old) !== at(old.file, item.newCoordinates); };
             pendingStampRemaps = composed.concat(remaps.filter(item => !carried.has(item.oldSourceId))).filter(moved);
           }
+          /** Names the whole selection to a page that may have rebuilt its elements, or looks for them on their old lines. */
+          function nameSelection() {
+            const frame = primaryPreview();
+            if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectedElement.source, refresh: true, others: selectedSources }, '*');
+          }
           /** The page re-rendered, so its stamps are current again. */
           function pageRendered() {
             const moved = pendingStampRemaps.length > 0;
@@ -1833,11 +1839,9 @@ ${getEditorBodyMarkup(config)}
             // Pins drawn at startup were checked against an empty frame. The page is showing its elements now.
             if (typeof renderComments === 'function') renderComments();
             // A duplicate is selected once the page shows it, as design tools do.
-            // Otherwise name the selection again: a page that rebuilt its elements looks for it on its old line.
-            const wanted = selectOnRender ? { id: selectOnRender }
-              : moved && selectedElement && !selectedElement.workspaceId ? { id: selectedElement.source, refresh: true, others: selectedSources } : null;
             const frame = primaryPreview();
-            if (wanted && frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', ...wanted }, '*');
+            if (selectOnRender) { if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender }, '*'); }
+            else if (moved && selectedElement && !selectedElement.workspaceId) nameSelection();
             selectOnRender = null;
           }
 
@@ -1973,7 +1977,7 @@ ${getEditorBodyMarkup(config)}
                         (f.path && sameFilePath(f.path, seKey))
                         || (f.relativePath && sameFilePath(f.relativePath, seKey))
                       );
-                      if (seChanged && seChanged.newDigest) updatedDigests[seKey] = seChanged.newDigest;
+                      if (seChanged && seChanged.newDigest && updatedDigests[seKey] === seChanged.oldDigest) updatedDigests[seKey] = seChanged.newDigest;
                     });
                     nextSideEffectDigests = updatedDigests;
                   }
@@ -4324,7 +4328,9 @@ ${getEditorBodyMarkup(config)}
               });
             }
             if (data.type === 'glide:clear-selection') {
-              clearEditorSelection();
+              // A rebuilt page looked on the old line. It clears the selection itself if the new one is gone too.
+              if (data.lost && selectedElement && !selectedElement.workspaceId) nameSelection();
+              else clearEditorSelection();
             }
             if (data.type === 'glide:element-hover-exit') {
               hoveredElement = null;

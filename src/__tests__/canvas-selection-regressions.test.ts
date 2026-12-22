@@ -701,6 +701,15 @@ test('applyTransactionMappings remaps stagedEdits keys, coordinates, and expecte
     ['App.tsx:4:1:bb22', 'fresh', 4, 'd3'],
     ['App.tsx:7:1', 'stale', 7, 'd0'],
   ]);
+
+  // The same for a file an edit also writes to: one made before an outside save there stays stale after a later save.
+  vm.runInContext(`
+    stagedEdits.clear();
+    stagedEdits.set('App.tsx:2:1', new Map(['v1', 'v2'].map(digest => [digest, { ...staleEdit(2), sideEffectDigests: { 'variants.ts': digest } }])));
+    applyTransactionMappings({ success: true, changedFiles: [{ path: 'variants.ts', oldDigest: 'v2', newDigest: 'v3' }] });
+  `, context);
+  expect(JSON.parse(vm.runInContext(`JSON.stringify([...stagedEdits.get('App.tsx:2:1')].map(([was, item]) => [was, item.sideEffectDigests['variants.ts']]))`, context)))
+    .toEqual([['v1', 'v1'], ['v2', 'v3']]);
 });
 
 test('an agent edit made through Glide carries the selection and staged edits along, unless it was made on a version the editor has not seen', () => {
@@ -735,6 +744,7 @@ test('an outside change ends a selection or copy unless the same element is stil
   // Looked up once: each lookup searches the whole editor script.
   const served = ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'syncFileMetadata',
     'shouldApplyTree', 'flushLiveEdits', 'flushPendingEdits', 'dropMovedReferences', 'acceptTreeMessage', 'pageRendered'].map(fn).join(' ');
+  const setDigest = extract(node => node.type === 'ObjectProperty' && node.key.name === 'setDigest');
   const setup = () => {
     const context = vm.createContext({ createSourceMapping });
     vm.runInContext(`
@@ -748,6 +758,7 @@ test('an outside change ends a selection or copy unless the same element is stil
       function showToast() {}
       function clearEditorSelection() { selectedElement = null; selectedSources = []; selectionSnapshots.clear(); }
       ${served}
+      const scopeReply = { ${setDigest} };
       const node = (line, className) => ({ id: 'line:' + line + ':col:2:' + className.repeat(8), children: [] });
       const tree = (file, digest, ...nodes) => acceptTreeMessage({ type: 'tree', file, digest, tree: nodes });
       const select = (source, owners = [], extra = {}) => { selectedElement = { source, owners, ...extra }; selectedSources = [source]; selectionSnapshots.set(source, { owners }); };
@@ -816,6 +827,35 @@ test('an outside change ends a selection or copy unless the same element is stil
   run(`_styleTimers.set('k', { timer: null, flush() { sent.push(getFileDigest('App.tsx')); } }); tree('App.tsx', 'a2', node(9, 'a'))`);
   expect(run('sent')).toEqual(['a1']);
   expect(run(`getFileDigest('App.tsx')`)).toBe('a2');
+
+  // An edit scope reply can read the outside save from disk before its tree arrives. The version still moves with
+  // the tree, which also settles the edits and the selection that hold old lines.
+  run = setup();
+  run(`select('App.tsx:4:3'); _styleTimers.set('k', { timer: null, flush() { sent.push(getFileDigest('App.tsx')); } });
+    scopeReply.setDigest('App.tsx', 'a2'); tree('App.tsx', 'a2', node(9, 'a'))`);
+  expect(run('[selectedElement, sent]')).toEqual([null, ['a1']]);
+  // A file first heard of in a reply takes its version from there, and so does a .ts file, which has no tree.
+  run(`scopeReply.setDigest('New.tsx', 'n1'); scopeReply.setDigest('variants.ts', 'v1'); scopeReply.setDigest('variants.ts', 'v2')`);
+  expect(run(`[getFileDigest('New.tsx'), getFileDigest('variants.ts')]`)).toEqual(['n1', 'v2']);
+});
+
+test('a page that lost the selected element in a save is told where it is now, with the rest of the selection', () => {
+  const context = vm.createContext({});
+  vm.runInContext(`
+    const posted = [], primaryPreview = () => ({ contentWindow: { postMessage(message) { posted.push(message); } } });
+    let selectedElement = { source: 'App.tsx:9:3' }, selectedSources = ['App.tsx:8:3', 'App.tsx:9:3'];
+    function clearEditorSelection() { selectedElement = null; selectedSources = []; }
+    ${fn('nameSelection')}
+    const receive = data => { ${branch('glide:clear-selection')} };
+    receive({ type: 'glide:clear-selection', lost: true });
+  `, context);
+  expect(vm.runInContext('posted', context)).toEqual([
+    { type: 'glide:select-element-by-id', id: 'App.tsx:9:3', refresh: true, others: ['App.tsx:8:3', 'App.tsx:9:3'] },
+  ]);
+  expect(vm.runInContext('selectedSources.length', context)).toBe(2);
+  // Not there either, or the user cleared it on the page.
+  vm.runInContext(`receive({ type: 'glide:clear-selection' }); receive({ type: 'glide:clear-selection', lost: true })`, context);
+  expect(vm.runInContext('[selectedElement, posted.length]', context)).toEqual([null, 1]);
 });
 
 test('Apply saves nothing when the editor already knows that a staged edit is stale', () => {

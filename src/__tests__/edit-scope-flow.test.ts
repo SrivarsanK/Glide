@@ -953,7 +953,7 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
     // Applying mappings for changedFiles updates staged sideEffectDigests too.
     applyTransactionMappings({
       success: true,
-      changedFiles: [{ path: 'C:/repo/src/button-variants.ts', relativePath: 'src/button-variants.ts', newDigest: 'var-2' }],
+      changedFiles: [{ path: 'C:/repo/src/button-variants.ts', relativePath: 'src/button-variants.ts', oldDigest: 'var-1', newDigest: 'var-2' }],
       selectionRemaps: [],
     });
 

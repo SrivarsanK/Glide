@@ -160,7 +160,7 @@ describe('editor', () => {
 
   test('a click on the page before it re-renders a save lands on the saved coordinates', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'isSourceMatch', 'isSourceSelected', 'acceptSelection',
-      'pageRendered', 'movedFiles', 'selectOnRender', ...saved]);
+      'pageRendered', 'nameSelection', 'movedFiles', 'selectOnRender', ...saved]);
     const select = (source: string) => {
       vm.runInContext('acceptSelection', context)({ source, isShift: false, rect: {}, computedStyles: {} });
       return vm.runInContext('parseSource(selectedElement.source).column', context);
@@ -177,7 +177,7 @@ describe('editor', () => {
   });
 
   test('an agent query waits for the page to show a pending save, so it reads the saved element', async () => {
-    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled',
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled',
       'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`var asked = []; var frameAsk = async (query, payload) => { asked.push(payload.source); return { source: payload.source }; };`, context);
     vm.runInContext(`applyTransactionMappings(${moved([[40, 42]])})`, context);
@@ -212,7 +212,7 @@ describe('editor', () => {
   });
 
   test('a relative agent request matches an absolute deletion and follows an absolute move', async () => {
-    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled',
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled',
       'replyAgent', 'answerAgent', ...saved]);
     const hold = `{ oldSourceId: 'C:/repo/src/App.tsx:3:10', oldHash: '00000000', newHash: 'cccccccc', newCoordinates: { line: 3, column: 12 } }`;
     vm.runInContext(`var asked = []; var frameAsk = async (query, payload) => { asked.push(payload.source); return String(payload.source).indexOf('C:/repo/') === 0 ? { source: payload.source } : null; };
@@ -484,7 +484,7 @@ describe('editor', () => {
 
   test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
-      'saveComments', 'renderComments', 'pageRendered', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+      'saveComments', 'renderComments', 'pageRendered', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`
       var lookups = [], asked = [];
       document.getElementById = id => { lookups.push(id); return null; };
@@ -671,7 +671,7 @@ describe('editor', () => {
   });
 
   test('a duplicate is selected once the page shows it', () => {
-    const context = editor(['pageRendered', 'movedFiles', 'pendingStampRemaps', 'selectOnRender']);
+    const context = editor(['pageRendered', 'nameSelection', 'movedFiles', 'pendingStampRemaps', 'selectOnRender']);
     vm.runInContext(`var posted = [];
       document.getElementById = () => ({ contentWindow: { postMessage: message => posted.push(message) } });
       selectOnRender = 'src/App.tsx:3:60';
@@ -680,7 +680,7 @@ describe('editor', () => {
   });
 
   test('after a save that moved elements, the page is told which one is selected', () => {
-    const context = editor(['pageRendered', 'movedFiles', 'pendingStampRemaps', 'selectOnRender']);
+    const context = editor(['pageRendered', 'nameSelection', 'movedFiles', 'pendingStampRemaps', 'selectOnRender']);
     const posted = (code: string) => JSON.parse(vm.runInContext(`posted = []; ${code}; pageRendered(); JSON.stringify(posted)`, context));
     vm.runInContext(`var posted = [];
       document.getElementById = () => ({ contentWindow: { postMessage: message => posted.push(message) } });
@@ -698,7 +698,7 @@ describe('editor', () => {
 
   test('a save that moves no stamp leaves the page stamps alone', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'isSourceMatch', 'isSourceSelected', 'acceptSelection',
-      'pageRendered', 'movedFiles', 'selectOnRender', ...saved]);
+      'pageRendered', 'nameSelection', 'movedFiles', 'selectOnRender', ...saved]);
     // A class edit on its own line: nothing moves, so the page never re-renders its stamps, and none may be rewritten.
     vm.runInContext(`applyTransactionMappings(${moved([[5, 5], [40, 40]])})`, context);
     vm.runInContext('acceptSelection', context)({ source: 'src/App.tsx:3:40', isShift: false, rect: {}, computedStyles: {} });
@@ -913,6 +913,48 @@ describe('served scripts', () => {
     expect(kinds).toContain('selection');
     expect(kinds.indexOf('glide:dom-tree')).toBeLessThan(kinds.indexOf('selection'));
     expect(messages.find(m => m.type === 'glide:dom-tree').rendered).toBe(true);
+  });
+
+  // Until it hears of the render, the editor takes a report for the lines from before the save, and moves it once more.
+  test.each(bridges)('the %s reports a re-render before the frame loop or a scroll reports the element on its new line', (_name, script) => {
+    for (const cause of ['moved', 'scrolled']) {
+      const { messages, observers, listeners, el, flush, click } = runBridge(script(), 'Box');
+      click();
+      flush();
+      messages.length = 0;
+      // Vue updates the element in place: a new stamp, and a new position on the page.
+      el.setAttribute('data-gl-source', 'src/App.tsx:9:5');
+      observers.forEach(fn => fn([{ type: 'attributes', attributeName: 'data-gl-source', target: el }]));
+      if (cause === 'moved') el.getBoundingClientRect = () => ({ left: 10, top: 90, right: 110, bottom: 130, width: 100, height: 40 });
+      else listeners.scroll.forEach(fn => fn({}));
+      flush();
+      const seen = messages.filter(m => m.type === 'glide:dom-tree' || m.source === 'src/App.tsx:9:5');
+      expect([seen[0].type, seen[0].rendered], cause).toEqual(['glide:dom-tree', true]);
+      expect(messages.filter(m => m.type === 'glide:dom-tree'), cause).toHaveLength(1);
+    }
+  });
+
+  test.each(bridges)('the %s reports a re-render held back during a drag or a text edit before the result', (_name, script) => {
+    for (const gesture of ['glide:inline-text-edit', 'glide:element-drag-end']) {
+      const { messages, observers, listeners, el, flush, click } = runBridge(script(), 'Box');
+      const handlers: Record<string, Function> = {};
+      const style = { getPropertyValue: () => '', getPropertyPriority: () => '', setProperty() {}, removeProperty() {} };
+      Object.assign(el, { textContent: 'Box', style, focus() {}, addEventListener: (type: string, fn: Function) => { handlers[type] = fn; }, removeEventListener() {} });
+      const pointer = (type: string, at: number) => listeners[type].forEach(fn => fn({ type, target: el, clientX: at, clientY: at, pointerId: 1, button: 0, buttons: 1,
+        preventDefault() {}, stopPropagation() {} }));
+      click();
+      flush();
+      if (gesture === 'glide:inline-text-edit') pointer('dblclick', 20); else pointer('pointermove', 60);
+      messages.length = 0;
+      el.setAttribute('data-gl-source', 'src/App.tsx:9:5');
+      observers.forEach(fn => fn([{ type: 'attributes', attributeName: 'data-gl-source', target: el }]));
+      flush();
+      listeners.scroll.forEach(fn => fn({}));
+      expect(messages.map(m => m.type), gesture).not.toContain('glide:dom-tree');
+      if (gesture === 'glide:inline-text-edit') { el.textContent = 'Typed'; handlers.blur(); } else pointer('pointerup', 60);
+      const seen = messages.filter(m => m.type === 'glide:dom-tree' || m.type === gesture);
+      expect(seen.map(m => [m.type, m.rendered ?? m.source]), gesture).toEqual([['glide:dom-tree', true], [gesture, 'src/App.tsx:9:5']]);
+    }
   });
 
   test.each(bridges)('the %s does not report a class-only change as a re-render of the source', (_name, script) => {

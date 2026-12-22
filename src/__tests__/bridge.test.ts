@@ -360,6 +360,20 @@ describe('Bridge Script Syntax & Integrity', () => {
     const row = makeEl('src/App.tsx:1:1', 'LI', 'Second row');
     all.push(row);
     expect(select({ id: 'src/App.tsx:2:1', refresh: true, others: ['src/App.tsx:1:1'] })).toEqual(['P', 'LI']);
+    // Frameworks reuse elements, so a save can leave a mark on one that now shows another source.
+    row.setAttribute('data-gl-source', 'src/App.tsx:9:1');
+    expect(select({ id: 'src/App.tsx:2:1', refresh: true, others: ['src/App.tsx:1:1', 'src/App.tsx:2:1'] })).toEqual(['H1', 'P']);
+
+    // 4. A rebuilt page that lost the element tells the editor, which names it by its new line. Only a page
+    // that cannot find that one either has nothing selected.
+    const replies = (data: object) => { messages.length = 0; select(data); return messages.map(m => [m.type, !!m.lost]); };
+    expect(replies({ id: 'src/App.tsx:40:1', refresh: true })).toEqual([]);
+    Object.assign(elB, { isConnected: false });
+    all.splice(all.indexOf(elB), 1);
+    messages.length = 0;
+    sandbox.window.__glide_update_selection_node__();
+    expect(messages.map(m => [m.type, !!m.lost])).toEqual([['glide:clear-selection', true]]);
+    expect(replies({ id: 'src/App.tsx:40:1', refresh: true })).toEqual([['glide:clear-selection', false]]);
   });
 
   test('proxy bridge shares the unified bridge implementation with Vite bridge', () => {
