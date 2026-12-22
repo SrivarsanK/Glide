@@ -128,16 +128,33 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
         fs.mkdirSync(targetDir, { recursive: true });
         const stageDir = path.join(targetDir, `.${skill}.glide-tmp-${randomUUID()}`);
         let backupDir: string | null = null;
+        let preservedExisting = false;
         try {
           fs.cpSync(srcSkillDir, stageDir, {
             recursive: true,
             filter: source => !NOT_INSTALLED.has(path.basename(source)) || path.dirname(source) !== srcSkillDir,
           });
           if (fs.existsSync(destSkillDir)) {
-            backupDir = path.join(targetDir, `.${skill}.glide-bak-${randomUUID()}`);
-            fs.renameSync(destSkillDir, backupDir);
+            if (!options.force) {
+              try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+              preservedExisting = true;
+            } else {
+              backupDir = path.join(targetDir, `.${skill}.glide-bak-${randomUUID()}`);
+              fs.renameSync(destSkillDir, backupDir);
+            }
           }
-          fs.renameSync(stageDir, destSkillDir);
+          if (!preservedExisting) {
+            try {
+              fs.renameSync(stageDir, destSkillDir);
+            } catch (renameErr) {
+              if (!options.force && fs.existsSync(destSkillDir)) {
+                try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+                preservedExisting = true;
+              } else {
+                throw renameErr;
+              }
+            }
+          }
           if (backupDir) {
             try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
             backupDir = null;
@@ -148,6 +165,10 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
             try { fs.renameSync(backupDir, destSkillDir); } catch {}
           }
           throw err;
+        }
+        if (preservedExisting) {
+          skipped.push(destSkillFile);
+          continue;
         }
       }
       installed.push(destSkillFile);

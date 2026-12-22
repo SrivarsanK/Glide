@@ -3,7 +3,6 @@
  * Installs `@srivarsank/glide` if missing (for Vite/Astro), patches the config file via AST without
  * reformatting, adds `glide-components.json` to `.gitignore`, and optionally installs AI skills & MCP.
  */
-import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { formatCliHeader, formatCliStatus, formatErrorMessage, sanitizeTerminalText } from '@srivarsank/core';
@@ -16,6 +15,7 @@ import {
   type ConfigKind,
 } from './config-patcher.js';
 import { patchGitignoreContent } from './gitignore-patcher.js';
+import { writeFileAtomic } from './atomic-write.js';
 import { detectAIEnvironments, installSkills } from './installer.js';
 import { installMcpConfigDetailed } from './mcp.js';
 
@@ -204,19 +204,6 @@ export function parseSetupArgs(args: string[], cwd = process.cwd()): ParsedSetup
   };
 }
 
-function writeAtomic(filePath: string, content: string): void {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
-  const temp = path.join(dir, `.${path.basename(filePath)}.glide-tmp-${randomUUID()}`);
-  try {
-    fs.writeFileSync(temp, content, 'utf8');
-    fs.renameSync(temp, filePath);
-  } catch (err) {
-    try { fs.unlinkSync(temp); } catch {}
-    throw err;
-  }
-}
-
 async function defaultInstallRunner(pm: PackageManagerCommand, projectRoot: string): Promise<void> {
   await executePackageManagerCommand(pm, projectRoot, { timeoutMs: 180000 });
 }
@@ -383,7 +370,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
         if (patched.status === 'already-configured') {
           configStep = { status: 'already-configured', file: existingName };
         } else if (patched.status === 'patched') {
-          if (!dryRun) writeAtomic(fullPath, patched.code);
+          if (!dryRun) writeFileAtomic(fullPath, patched.code, { expectedExisting: original });
           configStep = { status: 'patched', file: existingName };
         } else {
           configStep = {
@@ -412,7 +399,13 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
       }
       const content = createMinimalConfig(kind, 'esm');
       try {
-        if (!dryRun) writeAtomic(path.join(project, fileName), content);
+        if (!dryRun) {
+          const concurrentConfig = candidates.find(name => fs.existsSync(path.join(project, name)));
+          if (concurrentConfig) {
+            throw new Error(`Another config file (${concurrentConfig}) appeared on disk while creating ${fileName}; left unchanged.`);
+          }
+          writeFileAtomic(path.join(project, fileName), content, { expectedExisting: null });
+        }
         configStep = { status: 'created', file: fileName };
       } catch (err) {
         const msg = `Could not create ${fileName}: ${formatErrorMessage(err)}. Check directory permissions and re-run setup.`;
@@ -433,7 +426,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     } else if (dryRun) {
       gitignoreStep = { status: hadGitignore ? 'would-update' : 'would-create', file: '.gitignore' };
     } else {
-      writeAtomic(gitignorePath, gitignorePatch.content);
+      writeFileAtomic(gitignorePath, gitignorePatch.content, { expectedExisting: existingGitignore });
       gitignoreStep = { status: hadGitignore ? 'updated' : 'created', file: '.gitignore' };
     }
   } catch (err) {

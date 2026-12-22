@@ -13,6 +13,7 @@ import {
   patchGitignoreContent,
 } from '../../packages/cli/src/gitignore-patcher.js';
 import { runCli } from '../../packages/cli/src/index.js';
+import { writeFileAtomic } from '../../packages/cli/src/atomic-write.js';
 import {
   formatSetupResult,
   isSupportedNodeVersion,
@@ -845,6 +846,35 @@ export default defineConfig({ site: 'https://example.com' });
     expect(badJsoncRes.ai?.mcp.errors?.[0]).toContain('manually');
     expect(badJsoncRes.ai?.mcp.errors?.[0]).not.toContain('mcp install --agent vscode');
     expect(fs.readFileSync(badJsoncFile, 'utf8')).toBe(badJsoncRaw);
+
+    // Atomic writes reject concurrent edits and concurrent creates without leaving temp files behind.
+    const atomicDir = makeTempProject('glide-atomic-guard-');
+    const atomicFile = path.join(atomicDir, 'vite.config.ts');
+    fs.writeFileSync(atomicFile, 'export default { original: true };\n');
+    expect(() => writeFileAtomic(atomicFile, 'export default { patched: true };\n', { expectedExisting: 'stale snapshot' }))
+      .toThrow(/changed on disk/);
+    expect(fs.readFileSync(atomicFile, 'utf8')).toBe('export default { original: true };\n');
+    expect(() => writeFileAtomic(atomicFile, 'export default { created: true };\n', { expectedExisting: null }))
+      .toThrow(/appeared on disk/);
+    expect(fs.readFileSync(atomicFile, 'utf8')).toBe('export default { original: true };\n');
+    expect(fs.readdirSync(atomicDir).filter(name => name.includes('.glide-tmp-'))).toEqual([]);
+
+    // Existing restrictive MCP config permissions (0600 on POSIX) are preserved across atomic replacement,
+    // and newly created MCP configs start with 0600.
+    if (process.platform !== 'win32') {
+      const permDir = makeTempProject('glide-setup-mcp-perm-');
+      fs.writeFileSync(path.join(permDir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+      const mcpFile = path.join(permDir, '.mcp.json');
+      fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers: { secret: { command: 'node', env: { TOKEN: 'x' } } } }), { mode: 0o600 });
+      fs.chmodSync(mcpFile, 0o600);
+      const permRes = await setupProject({ project: permDir, mcp: true, mcpAgent: 'claude' });
+      expect(permRes.ok).toBe(true);
+      expect(fs.statSync(mcpFile).mode & 0o777).toBe(0o600);
+
+      const newMcpRes = await setupProject({ project: permDir, mcp: true, mcpAgent: 'cursor' });
+      expect(newMcpRes.ok).toBe(true);
+      expect(fs.statSync(path.join(permDir, '.cursor', 'mcp.json')).mode & 0o777).toBe(0o600);
+    }
 
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {

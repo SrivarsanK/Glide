@@ -4,7 +4,6 @@
  * `glide mcp install [--agent claude|cursor|vscode|all]` adds Glide to this project's agent config.
  * `glide mcp status [--json]` reports agent configs and whether a Glide server is answering, without writing anything.
  */
-import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import os from 'node:os';
@@ -13,6 +12,7 @@ import * as readline from 'node:readline';
 import { formatCliStatus, formatErrorMessage, offlineMcpReply, parseJsonc, sanitizeTerminalText } from '@srivarsank/core';
 import packageInfo from '../../../package.json' with { type: 'json' };
 import { insertGlideIntoJsonc } from './jsonc-edit.js';
+import { writeFileAtomic } from './atomic-write.js';
 
 const TLS_ERROR_CODES = new Set([
   'DEPTH_ZERO_SELF_SIGNED_CERT',
@@ -317,27 +317,6 @@ export function formatMcpStatus(status: McpStatus, json: boolean): string {
   return lines.join('\n');
 }
 
-function writeMcpFileAtomic(file: string, content: string, expectedExisting: string | null): void {
-  const dir = path.dirname(file);
-  fs.mkdirSync(dir, { recursive: true });
-  const temp = path.join(dir, `.${path.basename(file)}.glide-tmp-${randomUUID()}`);
-  try {
-    fs.writeFileSync(temp, content, 'utf8');
-    if (expectedExisting !== null) {
-      const current = fs.readFileSync(file, 'utf8');
-      if (current !== expectedExisting) {
-        throw new Error('File changed on disk while updating it; left unchanged to avoid overwriting concurrent edits.');
-      }
-    } else if (fs.existsSync(file)) {
-      throw new Error('File appeared on disk while updating it; left unchanged to avoid overwriting concurrent edits.');
-    }
-    fs.renameSync(temp, file);
-  } catch (err) {
-    try { fs.unlinkSync(temp); } catch {}
-    throw err;
-  }
-}
-
 export function installMcpConfigDetailed(
   project: string,
   agent: string,
@@ -422,7 +401,7 @@ export function installMcpConfigDetailed(
     return { ok: true, file, status: 'installed' };
   }
   try {
-    writeMcpFileAtomic(file, output, rawExisting);
+    writeFileAtomic(file, output, { expectedExisting: rawExisting, newFileMode: 0o600 });
   } catch (err) {
     return fail(`Could not write ${file}: ${formatErrorMessage(err)}. Check that its parent path is a writable directory.`);
   }
