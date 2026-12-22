@@ -96,4 +96,23 @@ describe('Universal Component Tree Parser', () => {
     expect(root.children[0].id).toBe('src/Counter.svelte:6:9');
     expect(root.children[0].text).toBe('Count: {count}');
   });
+
+  test.each(['page.html', 'App.vue', 'App.svelte', 'App.astro'])('names what an element in %s holds, attributes included', file => {
+    const links = (...lines: string[]) => {
+      const markup = `<main>\n${lines.join('\n')}\n</main>`;
+      return buildComponentTree(file.endsWith('.vue') ? `<template>\n${markup}\n</template>` : markup, file)[0].children.map(node => node.hash);
+    };
+    const [a, b] = links('<a href="/a">Open</a>', '<a href="/b">Open</a>');
+    expect(a).toMatch(/^[0-9a-f]{8}$/);
+    expect(a).not.toBe(b);
+    // The same element keeps its hash on another line, and with a component inside, which has no stamp.
+    expect(links('<a href="/b">Open</a>', '<a href="/a">Open</a>')).toEqual([b, a]);
+    expect(links('<p><Card/></p>')).toEqual(links('<p><Card/></p>'));
+    expect(links('<p><Card/></p>')).not.toEqual(links('<p><Card size="2"/></p>'));
+    // Only Glide's own stamps are left out, not text or a value that looks like one.
+    for (const own of ['<p> data-gl-source="N"</p>', `<p title=' data-gl-source="N"'>Text</p>`, '<p data-gl-source="N">Text</p>',
+      `<p title='<x data-gl-source="${file}:N">'>Text</p>`, `<p data-gl-source="${file}:N">Text</p>`]) {
+      expect(links(own.replace('N', 'A')), own).not.toEqual(links(own.replace('N', 'B')));
+    }
+  });
 });

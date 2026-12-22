@@ -92,6 +92,7 @@ export class GlideServer {
   private editors = new Set<WebSocket>();
   private agentQueries = new Map<number, (result: any) => void>();
   private agentQuerySequence = 0;
+  private readonly agentReads = new Map<string, string>();
   private wss: WebSocketServer | null = null;
   private server: Server | null = null;
   private ipv6Server: Server | null = null;
@@ -260,10 +261,14 @@ export class GlideServer {
         console.log(formatGlideLog('mcp', item.params.name, { detail: sourceArg }));
       }
     }
-    const reply = await handleMcp(body, { paths: this.projectPaths, mutations: this.mutations,
+    const reply = await handleMcp(body, { paths: this.projectPaths, mutations: this.mutations, lastRead: this.agentReads,
       entryFile: () => findProjectEntryFile(this.projectPaths.root), askEditor: (query, payload) => this.askEditor(query, payload),
       // The write is recorded as Glide's own, so the watcher stays quiet; tell open editors here instead.
-      committed: file => { this.announceDrift(file); this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() }); },
+      committed: (files, result) => {
+        this.broadcast({ ...result, type: 'agent-edit' });
+        for (const file of files) this.announceDrift(file);
+        this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
+      },
       ownerEditError: (file, line, column) => this.ownerEditError(file, line, column),
       ownerProof: (file, line, column) => this.ownerProofFor(file, line, column) });
     if (reply === null) return send(202);
@@ -361,16 +366,18 @@ export class GlideServer {
             digest: contentDigest(diskContent),
             generation: this.fileGenerations.get(normPath) || 0,
           });
-        } else if (kind === 'jsx') {
+        } else if (kind === 'jsx' || kind === 'template') {
           const code = diskContent;
-          const elements = parseJSXElements(code, filePath);
-          this.broadcast({
-            type: 'scene_update',
-            file: filePath,
-            relativeFile: this.projectPaths.relative(filePath),
-            elements,
-            generation: this.fileGenerations.get(normPath) || 0
-          });
+          if (kind === 'jsx') {
+            const elements = parseJSXElements(code, filePath);
+            this.broadcast({
+              type: 'scene_update',
+              file: filePath,
+              relativeFile: this.projectPaths.relative(filePath),
+              elements,
+              generation: this.fileGenerations.get(normPath) || 0
+            });
+          }
 
           // Proactively update component tree if valid
           try {
@@ -380,7 +387,7 @@ export class GlideServer {
               file: filePath,
               relativeFile: this.projectPaths.relative(filePath),
               tree,
-              workspaceObjects: listWorkspaceObjects(code, filePath),
+              workspaceObjects: kind === 'jsx' ? listWorkspaceObjects(code, filePath) : [],
               digest: contentDigest(code),
               generation: this.fileGenerations.get(normPath) || 0
             });
@@ -877,7 +884,7 @@ export class GlideServer {
     ws.send(JSON.stringify({ type: 'status', action: message.type, ...result,
       count: result.success ? result.operationResults.length : 0 }));
     if (result.success) {
-      ws.send(JSON.stringify({ type: 'HISTORY_UPDATE', ...this.history.getState() }));
+      this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
       const themeFile = result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path));
       if (themeFile) this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
     }

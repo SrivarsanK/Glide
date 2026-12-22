@@ -26,6 +26,7 @@ import {
 } from '@srivarsank/ast-writer';
 import { getEditorHTML } from '@srivarsank/overlay';
 import { GlideServer } from '@srivarsank/server';
+import { contentDigest } from '../../packages/server/src/mutation-service.js';
 import { transformTemplateBatch } from '../../packages/server/src/template-mutations.js';
 
 const tempDirs: string[] = [];
@@ -319,11 +320,24 @@ describe('E4 GlideServer WS end-to-end transactions, read-back, undo, and JS ref
         easing: 'cubic-bezier(0.34,1.56,0.64,1)',
         repeat: '1',
       };
+      const missingDigest = await send({
+        type: 'apply-animation',
+        file: 'src/App.tsx',
+        line: 2,
+        column: 10,
+        animation: spec,
+      });
+      expect(missingDigest.success).toBe(false);
+      expect(missingDigest.error).toMatch(/STALE_DIGEST/);
+      expect(fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8')).toBe(originalApp);
+      expect(fs.readFileSync(path.join(root, 'src/index.css'), 'utf8')).toBe(originalCss);
+
       const applied = await send({
         type: 'apply-animation',
         file: 'src/App.tsx',
         line: 2,
         column: 10,
+        expectedDigest: contentDigest(originalApp),
         animation: spec,
       });
       expect(applied.success).toBe(true);
@@ -397,11 +411,28 @@ describe('E4 GlideServer WS end-to-end transactions, read-back, undo, and JS ref
       expect(jsInspect.success).toBe(true);
       expect(jsInspect.jsAnimation?.library).toBe('framer-motion');
 
+      // Outside shift makes the old digest fail with STALE_DIGEST before inspecting whatever moved onto that line.
+      const shiftedApp = originalApp.replace('      <div className="card">Static</div>\n', '      <h1>Inserted</h1>\n      <div className="card">Static</div>\n');
+      fs.writeFileSync(path.join(root, 'src/App.tsx'), shiftedApp, 'utf8');
+      const staleRefused = await send({
+        type: 'apply-animation',
+        file: 'src/App.tsx',
+        line: 5,
+        column: 7,
+        expectedDigest: contentDigest(originalApp),
+        animation: { trigger: 'enter', preset: 'fade', duration: '500ms', delay: '0ms', easing: 'ease-out', repeat: '1' },
+      });
+      expect(staleRefused.success).toBe(false);
+      expect(staleRefused.error).toMatch(/STALE_DIGEST/);
+      expect(fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8')).toBe(shiftedApp);
+      fs.writeFileSync(path.join(root, 'src/App.tsx'), originalApp, 'utf8');
+
       const jsRefused = await send({
         type: 'apply-animation',
         file: 'src/App.tsx',
         line: 6,
         column: 7,
+        expectedDigest: contentDigest(originalApp),
         animation: { trigger: 'enter', preset: 'fade', duration: '500ms', delay: '0ms', easing: 'ease-out', repeat: '1' },
       });
       expect(jsRefused.success).toBe(false);
@@ -415,10 +446,12 @@ describe('E4 GlideServer WS end-to-end transactions, read-back, undo, and JS ref
         file: 'src/App.tsx',
         line: 5,
         column: 7,
+        expectedDigest: contentDigest(originalApp),
         animation: { trigger: 'enter', preset: 'blur', duration: '450ms', delay: '50ms', easing: 'ease-out', repeat: '1' },
       });
       expect(applied.success).toBe(true);
-      expect(fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8')).toContain('glide-anim-blur-450ms-d50ms');
+      const afterAnimated = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+      expect(afterAnimated).toContain('glide-anim-blur-450ms-d50ms');
       expect(fs.readFileSync(path.join(root, 'src/styles.css'), 'utf8')).toContain('@media (prefers-reduced-motion: no-preference)');
 
       const inspected = await send({
@@ -443,6 +476,7 @@ describe('E4 GlideServer WS end-to-end transactions, read-back, undo, and JS ref
         file: 'src/App.tsx',
         line: 5,
         column: 7,
+        expectedDigest: contentDigest(afterAnimated),
         animation: null,
       });
       expect(cleared.success).toBe(true);
@@ -474,6 +508,7 @@ describe('E4 GlideServer WS end-to-end transactions, read-back, undo, and JS ref
         file: 'src/App.tsx',
         line: 2,
         column: 10,
+        expectedDigest: contentDigest(originalApp),
         animation: { trigger: 'in-view', preset: 'fade', duration: '500ms', delay: '0ms', easing: 'ease-out', repeat: '1' },
       });
       expect(applied.success).toBe(true);

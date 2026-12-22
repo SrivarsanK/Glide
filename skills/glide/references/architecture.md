@@ -54,11 +54,13 @@ File watcher in ws-server.ts (Glide's own writes are ignored by digest)
             │
             ▼
 For `.tsx`/`.jsx`/`.js`/`.mjs`/`.cjs`: `scene_update` and `tree` are broadcast with a new generation
+For `.vue`/`.svelte`/`.astro`/`.html`: `tree` is broadcast with a new generation
 For `.ts`/`.mts`/`.cts`: `file-digest` is broadcast with `file`, `relativeFile`, `digest`, and `generation`
 For `.css` / `tailwind.config.*`: `theme` is broadcast with refreshed tokens
             │
             ▼
 Editor requests fresh geometry from the active artboard (no full reload)
+A selection in the file ends unless the same element is still at its line; staged edits keep the old digest and are refused
 ```
 
 ---
@@ -67,7 +69,7 @@ Editor requests fresh geometry from the active artboard (no full reload)
 
 - **One at a time.** Transactions run in sequence.
 - **Idempotent.** A repeated transaction ID returns the first result. The same ID with different content gives `TRANSACTION_CONFLICT`.
-- **Digest gate.** Each operation has `expectedDigest` (SHA-256 of the file). A mismatch gives `STALE_DIGEST`.
+- **Digest gate.** Each operation has `expectedDigest` (SHA-256 of the file). A mismatch gives `STALE_DIGEST`. The digest is the one the line number came from, never a newer one.
 - **Element gate (JSX).** An optional hash on the element gives `STALE_NODE` if the element changed.
 - **Atomic write.** Each file is written to a temp file, checked again, then renamed. A failure restores the files already written (including multi-file edits such as CSS keyframe animations).
 - **Path safety.** Files must be in the project, not in `.git` or `node_modules`, and not a symlink escape or a hard link.
@@ -134,6 +136,7 @@ The first message must be `hello` with the session token from the editor page. O
 | `open_component` / `open_component_status` | Both | Open a file in the code editor |
 | `agent-query` / `agent-query-result` | Both | Server → Client live MCP canvas queries (`get_selection`, `capture_screenshot`, `inspect_element`, `get_requests`, `resolve_request`) and Client → Server replies |
 | `agent-activity` | Server → Client | Live MCP tool-call presence broadcast shown in `#agent-badge` |
+| `agent-edit` | Server → Client | An MCP edit was saved: `changedFiles`, `selectionRemaps` and `deletedSourceIds`, sent before the new `tree` so the selection and staged edits follow |
 | `undo`, `redo` (also `UNDO`, `REDO`), `JUMP_TO_HISTORY`, `GET_HISTORY` | Client → Server | History; replies with `HISTORY_UPDATE` (and `status` on undo/redo) |
 | `git-branch-create`, `git-branch-finalize`, `git-branch-publish` | Client → Server | Git sandbox, commit, push, and PR publish; reply `git-status` |
 | `set-target-port` / `target-port` | Both | Point standalone proxy server at a different local dev server port |

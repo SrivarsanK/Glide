@@ -253,13 +253,32 @@ test('multi-element paste undoes in one step, large SVG writes asset file, and t
     ws.send(JSON.stringify({ type: 'clipboard-paste', file: 'App.vue', line: 1, column: 11, kind: 'text', content: 'Hi' }));
     expect((await vueRefusal).error).toMatch(/templates is not supported/);
 
-    // Large SVG (> 4 KB) saves sanitized asset file and inserts <img>
+    // Missing or stale digest is refused before writing any large SVG asset to disk
     const bigSvg = `<svg viewBox="0 0 100 100"><script>x()</script><path d="M 0 0 ${'L 1 1 '.repeat(900)}" /></svg>`;
-    const pasted = nextMsg(m => m.type === 'status' && m.action === 'edit');
     const mainPos = at(app, '<main');
+    const assetsDir = path.join(root, 'public/assets');
+    const missingDigest = nextMsg(m => m.type === 'status' && m.action === 'clipboard-paste');
     ws.send(JSON.stringify({
       type: 'clipboard-paste', file: 'App.tsx', line: mainPos.line, column: mainPos.column,
-      kind: 'svg', content: bigSvg, alt: 'Large diagram',
+      kind: 'svg', content: bigSvg, alt: 'Missing digest',
+    }));
+    expect((await missingDigest).error).toMatch(/STALE_DIGEST/);
+    expect(fs.readdirSync(assetsDir)).toEqual(['hero.svg']);
+
+    const staleDigest = nextMsg(m => m.type === 'status' && m.action === 'clipboard-paste');
+    ws.send(JSON.stringify({
+      type: 'clipboard-paste', file: 'App.tsx', line: mainPos.line, column: mainPos.column,
+      expectedDigest: '0'.repeat(64), kind: 'svg', content: bigSvg, alt: 'Stale digest',
+    }));
+    expect((await staleDigest).error).toMatch(/STALE_DIGEST/);
+    expect(fs.readdirSync(assetsDir)).toEqual(['hero.svg']);
+    expect(fs.readFileSync(appFile, 'utf8')).toBe(app);
+
+    // Large SVG (> 4 KB) saves sanitized asset file and inserts <img> when digest matches
+    const pasted = nextMsg(m => m.type === 'status' && m.action === 'edit');
+    ws.send(JSON.stringify({
+      type: 'clipboard-paste', file: 'App.tsx', line: mainPos.line, column: mainPos.column,
+      expectedDigest: contentDigest(app), kind: 'svg', content: bigSvg, alt: 'Large diagram',
     }));
     expect((await pasted).success).toBe(true);
     const afterBig = fs.readFileSync(appFile, 'utf8');

@@ -24,6 +24,7 @@ function project(code = 'const App = () => (\n  <main>\n    <h1 className="text-
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ dependencies: { react: '19' } }));
   fs.writeFileSync(path.join(root, 'App.tsx'), code);
   const ctx = { paths: new ProjectPaths(root), mutations: new MutationService(root), entryFile: () => path.join(root, 'App.tsx'),
+    lastRead: new Map<string, string>(),
     askEditor: async () => { throw new Error('NO_EDITOR: Open the Glide editor so the agent can see the live page.'); } };
   return { root, ctx, read: () => fs.readFileSync(path.join(root, 'App.tsx'), 'utf8') };
 }
@@ -58,11 +59,41 @@ test('reads the tree and an element, then edits through the safe write path', as
   expect(read()).toContain('>Hello</h1>');
 });
 
+test('an edit without a version uses the one the agent last read, never the one on disk now', async () => {
+  const { root, ctx, read } = project('const App = () => (\n  <main>\n    <h1>Hi</h1>\n    <p>Body</p>\n    <p>Foot</p>\n  </main>\n);\n');
+  const file = path.join(root, 'App.tsx');
+  // The user saves a line above the element between the agent's read and its edit.
+  for (const readTool of [{ name: 'get_source', args: { source: 'App.tsx:4:5' } }, { name: 'get_tree', args: { file: 'App.tsx' } }]) {
+    const before = read();
+    expect((await call(ctx, readTool.name, readTool.args)).error).toBe(false);
+    fs.writeFileSync(file, before.replace('    <h1>', '    <nav>Menu</nav>\n    <h1>'));
+    const saved = read();
+    const refused = await call(ctx, 'update_styles', { source: 'App.tsx:4:5', styles: { width: '9px' } });
+    // Its old position holds another element now, so reading that again would send the retry to the wrong one.
+    expect(refused.text).toMatch(/STALE_DIGEST.*get_tree/s);
+    expect(refused.text).not.toMatch(/get_source/);
+    expect(read()).toBe(saved);
+    fs.writeFileSync(file, before);
+  }
+  // Its own edits keep working in a row while no element moves, and stop once one does.
+  expect((await call(ctx, 'get_tree', { file: 'App.tsx' })).error).toBe(false);
+  expect((await call(ctx, 'set_text', { source: 'App.tsx:4:5', text: 'One' })).error).toBe(false);
+  expect((await call(ctx, 'set_text', { source: 'App.tsx:5:5', text: 'Two' })).error).toBe(false);
+  expect((await call(ctx, 'delete_element', { source: 'App.tsx:3:5' })).error).toBe(false);
+  expect((await call(ctx, 'set_text', { source: 'App.tsx:4:5', text: 'Three' })).text).toMatch(/STALE_DIGEST/);
+  expect(read()).toContain('<p>One</p>');
+  expect(read()).toContain('<p>Two</p>');
+  // The tree gives it the new place.
+  expect((await call(ctx, 'get_tree', { file: 'App.tsx' })).data.elements[0].children[0]).toMatchObject({ text: 'One', source: 'App.tsx:3:5' });
+  expect((await call(ctx, 'set_text', { source: 'App.tsx:3:5', text: 'Three' })).error).toBe(false);
+  expect(read()).toContain('<p>Three</p>');
+});
+
 test('edit refusals come back as readable tool errors', async () => {
   const { ctx } = project();
   const stale = await call(ctx, 'update_styles', { source: 'App.tsx:3:5', styles: { color: 'red' }, expectedDigest: 'old' });
   expect(stale).toMatchObject({ error: true });
-  expect(stale.text).toMatch(/STALE_DIGEST.*get_source/s);
+  expect(stale.text).toMatch(/STALE_DIGEST.*get_tree/s);
   expect((await call(ctx, 'get_source', { source: 'App.tsx:99:1' })).text).toMatch(/INVALID_TARGET/);
   expect((await call(ctx, 'get_source', { source: '../outside.tsx:1:1' })).error).toBe(true);
   expect((await call(ctx, 'get_selection')).text).toMatch(/NO_EDITOR/);
@@ -101,7 +132,7 @@ test('template source returns exact element slices across HTML, Vue, Svelte, and
   expect(css.data).toMatchObject({ excerpt: { fromLine: 1, toLine: 3 } });
 
   const committed: string[] = [];
-  const edited = await call({ ...ctx, committed: (file: string) => committed.push(path.basename(file)) }, 'set_text', { source: 'App.tsx:3:5', text: 'Yo' });
+  const edited = await call({ ...ctx, committed: (files: string[]) => committed.push(...files.map(file => path.basename(file))) }, 'set_text', { source: 'App.tsx:3:5', text: 'Yo' });
   expect(edited.error, edited.text).toBe(false);
   expect(committed).toEqual(['App.tsx']);
 });
@@ -153,6 +184,32 @@ test('capture_screenshot returns an image, and both live tools refuse without an
   const broken = { ...ctx, askEditor: async () => ({ error: 'The capture failed. A cross-origin image can block the canvas.' }) };
   expect((await call(broken, 'capture_screenshot')).text).toMatch(/cross-origin/);
 });
+
+test('open editors hear what an agent edit moved before they get the new tree', async () => {
+  const { root } = project();
+  const file = path.join(root, 'App.tsx'), before = fs.readFileSync(file, 'utf8');
+  server = new GlideServer(7996, 5173, DEFAULT_CONFIG, root);
+  await server.start();
+  const run = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/.cache/glide/mcp.json'), 'utf8'));
+  const editor = await connectLocal(7996);
+  const messages: any[] = [];
+  const tree = new Promise<any>(resolve => editor.on('message', data => {
+    const message = JSON.parse(String(data));
+    messages.push(message);
+    if (message.type === 'tree') resolve(message);
+  }));
+  const reply = await fetch(run.url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${run.token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'delete_element', arguments: { source: 'App.tsx:3:5' } } }) });
+  expect((await reply.json()).result.isError).toBeUndefined();
+  const { digest } = await tree;
+  const order = messages.map(message => message.type).filter(type => type === 'agent-edit' || type === 'tree');
+  expect(order).toEqual(['agent-edit', 'tree']);
+  expect(messages.find(message => message.type === 'agent-edit')).toMatchObject({
+    success: true, changedFiles: [{ relativePath: 'App.tsx', oldDigest: contentDigest(before), newDigest: digest }],
+    deletedSourceIds: expect.arrayContaining([expect.stringMatching(/App\.tsx:3:5$/)]),
+  });
+  editor.close();
+}, 15000);
 
 test('a fake editor returns the screenshot through agent-query', async () => {
   const { root } = project();

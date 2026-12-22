@@ -19,7 +19,7 @@ interface TreeDomNode {
   endIndex?: number | null;
   children?: TreeDomNode[];
 }
-type ParseDOMFn = (html: string, options?: { withStartIndices?: boolean }) => TreeDomNode[];
+type ParseDOMFn = (html: string, options?: { withStartIndices?: boolean; withEndIndices?: boolean }) => TreeDomNode[];
 type TraverseFn = typeof _traverse.default;
 
 const traverse = ((_traverse as unknown as { default?: TraverseFn }).default ?? _traverse) as unknown as TraverseFn;
@@ -33,13 +33,26 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
 
   if (isHTML || isVue || isSvelte || isAstro) {
     let templateContent = code;
+    let templateStart = 0;
+    const stamps: { pos: number; text: string }[] = [];
     if (filepath) {
-      templateContent = stampHTMLTemplate(code, filepath);
+      templateContent = stampHTMLTemplate(code, filepath, undefined, stamps);
     }
+    /** The offset in `code` of one in the stamped template. */
+    const sourceOffset = (index: number): number => {
+      let removed = 0;
+      for (const stamp of stamps) {
+        const past = templateStart + index - stamp.pos - removed;
+        if (past <= 0) break;
+        removed += Math.min(past, stamp.text.length);
+      }
+      return templateStart + index - removed;
+    };
     if (isVue) {
       try {
         const parsed = parseVueSFC(templateContent);
         templateContent = parsed.descriptor.template?.content || '';
+        templateStart = parsed.descriptor.template?.loc.start.offset ?? 0;
       } catch (e) {
         console.error('[Glide] Vue SFC parse error:', e);
       }
@@ -49,7 +62,7 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
       if (fmEnd > 0) templateContent = templateContent.slice(0, fmEnd).replace(/[^\n]/g, ' ') + templateContent.slice(fmEnd);
     }
 
-    const dom = parseDOM(templateContent);
+    const dom = parseDOM(templateContent, { withStartIndices: true, withEndIndices: true });
 
     function convertNodes(nodes: TreeDomNode[]): import('./types.js').ComponentTreeNode[] {
       const result: import('./types.js').ComponentTreeNode[] = [];
@@ -65,7 +78,8 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
 
           let id = node.attribs?.['data-gl-source'] || '';
           if (!id) {
-            id = `line:${node.startIndex || 0}:col:${node.endIndex || 0}:${Math.random().toString(36).substring(7)}`;
+            // A component tag has no stamp. Line 0 keeps it from being taken for a source position.
+            id = `line:0:col:0:${Math.random().toString(36).substring(7)}`;
           }
 
           const name = node.name;
@@ -99,6 +113,8 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
 
           const treeNode: import('./types.js').ComponentTreeNode = {
             id,
+            // From the source itself: the stamps added above hold the line, and authored text can look like one.
+            hash: computeNodeHash(code.slice(sourceOffset(node.startIndex!), sourceOffset(node.endIndex! + 1))),
             name,
             children: convertNodes(node.children || []),
             ...(className ? { className } : {}),

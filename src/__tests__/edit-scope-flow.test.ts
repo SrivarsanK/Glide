@@ -32,7 +32,7 @@ test('with a production build of React, the bridge reports the components whose 
   const script = buildBridgeScript(DEFAULT_CONFIG.sourceAttribute, DEFAULT_CONFIG.hoverAttribute,
     DEFAULT_CONFIG.selectedAttribute, DEFAULT_CONFIG.snapThresholdPx);
   const context = vm.createContext({});
-  vm.runInContext(functions(script, ['glideComponentName', 'glideRootElement', 'glideOwners']), context);
+  vm.runInContext(functions(script, ['glideComponentName', 'glideCurrentFiber', 'glideRootElement', 'glideOwners']), context);
   // <Page><div><IconButton id="c" /></div></Page>, where IconButton renders <Button size="lg"> and Button a <button>.
   const el: any = {};
   const host: any = { type: 'button', stateNode: el, memoizedProps: {} };
@@ -57,7 +57,7 @@ test('with a development build, the bridge reports the component that holds an i
   const script = buildBridgeScript(DEFAULT_CONFIG.sourceAttribute, DEFAULT_CONFIG.hoverAttribute,
     DEFAULT_CONFIG.selectedAttribute, DEFAULT_CONFIG.snapThresholdPx);
   const context = vm.createContext({});
-  vm.runInContext(functions(script, ['glideComponentName', 'glideRootElement', 'glideOwners']), context);
+  vm.runInContext(functions(script, ['glideComponentName', 'glideCurrentFiber', 'glideRootElement', 'glideOwners']), context);
   const owners = (el: any) => JSON.parse(JSON.stringify(vm.runInContext('glideOwners', context)(el)));
   // Page renders <Panel><em /></Panel>; Panel renders <Field />; Field renders <label><input /></label>.
   const label: any = {}, input: any = {}, em: any = {};
@@ -82,6 +82,34 @@ test('with a development build, the bridge reports the component that holds an i
   // A component that library code created has no usage in source.
   delete field.memoizedProps['data-gl-source'];
   expect(owners(input)).toEqual([]);
+});
+
+test.each(['development', 'production'])('with a %s build, the bridge reads a usage from the tree React shows now', build => {
+  const script = buildBridgeScript(DEFAULT_CONFIG.sourceAttribute, DEFAULT_CONFIG.hoverAttribute,
+    DEFAULT_CONFIG.selectedAttribute, DEFAULT_CONFIG.snapThresholdPx);
+  const context = vm.createContext({});
+  vm.runInContext(functions(script, ['glideComponentName', 'glideCurrentFiber', 'glideRootElement', 'glideOwners']), context);
+  // React keeps two trees and swaps them when it renders. The element keeps pointing into the one it was created with.
+  const el: any = {}, container: any = {};
+  const tree = (line: number) => {
+    const root: any = { stateNode: container }, nav: any = { type: 'nav', return: root };
+    const card: any = { type: function Card() {}, return: root, memoizedProps: { 'data-gl-source': `src/App.tsx:${line}:3` } };
+    const host: any = { type: 'section', stateNode: el, return: card, memoizedProps: {}, ...(build === 'development' ? { _debugOwner: card } : {}) };
+    root.child = nav; nav.sibling = card; card.child = host;
+    return [root, nav, card, host];
+  };
+  const first = tree(9), second = tree(10);
+  first.forEach((fiber, i) => { fiber.alternate = second[i]; second[i].alternate = fiber; });
+  el.__reactFiber$abc = first[3];
+  const usage = () => vm.runInContext('glideOwners', context)(el).map((owner: any) => owner.source);
+  container.current = first[0];
+  expect([...usage()]).toEqual(['src/App.tsx:9:3']);
+  container.current = second[0];
+  expect([...usage()]).toEqual(['src/App.tsx:10:3']);
+  if (build === 'production') return;
+  // Another component can create the element in a later render, when it is passed on as a child.
+  second[3]._debugOwner = { ...second[2], alternate: null, memoizedProps: { 'data-gl-source': 'src/App.tsx:20:3' } };
+  expect([...usage()]).toEqual(['src/App.tsx:20:3']);
 });
 
 test('an unstamped element sends at most eight bounded React frames, or a React 18 source', () => {
@@ -570,7 +598,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), selectionSnapshots = new Map();
     const stagedEdits = new Map(), _styleTimers = new Map(), _pendingEdits = [];
     let currentFile = 'src/main.tsx', selectedElement = { source: 'src/Button.tsx:3:10', owners };
-    let selectedSources = ['src/Button.tsx:3:10'], selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
+    let selectedSources = ['src/Button.tsx:3:10'], selectedRects = [], selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
     function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} function updateStagingBarUI() {}
     const elements = { 'source-mapping-error': { hidden: false }, 'edit-scope-row': { style: {} }, 'edit-scope': { value: '', options: [],
       replaceChildren(...options) { this.options = options; } } };
@@ -616,7 +644,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
   expect(vm.runInContext('getFileDigest("./src/Button.tsx")', remapCtx)).toBe('d-btn-2');
 
   // 2. Overlay guards: unsolicited non-current tree keeps currentFile/stagedEdits intact while syncing digests;
-  // requested current-file tree re-stamps staged edits; file-digest syncs metadata only; scene_update reloads only the active file.
+  // a staged edit keeps the version its line number came from; file-digest syncs metadata only; scene_update reloads only the active file.
   const guardCtx = vm.createContext({ createSourceMapping });
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
@@ -625,14 +653,14 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
       ['src/About.tsx:1:1', new Map([['k', { parsed: { file: 'src/About.tsx', expectedDigest: 'd-about-orig' } }]])],
     ]);
     let currentFile = 'C:/repo/src/About.tsx', currentGeneration = 0, selectedElement = null, lastRequestedTreeFile = 'src/About.tsx';
-    const sourceProps = { request() {} };
+    const sourceProps = { request() {} }, fileTrees = new Map(), movedFiles = new Map(), _styleTimers = new Map(), _editTimer = null, glideClipboard = null;
     const warnings = [], previewPosts = [], sent = [];
     const console = { warn(...args) { warnings.push(args); } };
     const primaryPreview = () => ({ contentWindow: { postMessage(msg) { previewPosts.push(msg); } } });
     const WebSocket = { OPEN: 1 };
     const socket = { readyState: 1, send(raw) { sent.push(JSON.parse(raw)); } };
     ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest',
-      'syncFileMetadata', 'shouldApplyTree', 'acceptTreeMessage', 'handleSceneUpdateMessage'])}
+      'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'dropMovedReferences', 'acceptTreeMessage', 'handleSceneUpdateMessage'])}
     function dispatchTree(msg) {
       const ok = acceptTreeMessage(msg);
       if (ok) currentFile = msg.file;
@@ -676,7 +704,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     guardCtx,
   )).toBe(true);
   expect(vm.runInContext('getFileDigest("src/About.tsx")', guardCtx)).toBe('d-about-2');
-  expect(vm.runInContext('stagedEdits.get("src/About.tsx:1:1").get("k").parsed.expectedDigest', guardCtx)).toBe('d-about-2');
+  expect(vm.runInContext('stagedEdits.get("src/About.tsx:1:1").get("k").parsed.expectedDigest', guardCtx)).toBe('d-about-orig');
 
   expect(vm.runInContext(
     `acceptTreeMessage({ type: 'tree', file: 'C:/repo/src/About.tsx', requestedFile: 'src/About.tsx', tree: null, error: 'missing' })`,
@@ -698,7 +726,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
   expect(vm.runInContext('sameSourceFile("src/variants.ts", "C:/repo/src/variants.ts")', guardCtx)).toBe(true);
 
   // 3. Handler wiring, authenticated reconnect currentFile, and removal of digestOnly / handleFileDigestMessage.
-  expect(script).toMatch(/if \(message\.type === 'file-digest'\) \{\s*syncFileMetadata\(message\);\s*return;\s*\}/);
+  expect(script).toMatch(/if \(message\.type === 'file-digest'\) \{\s*setTreelessDigest\(message\.file, message\.digest\);\s*syncFileMetadata\(message\);\s*return;\s*\}/);
   expect(script).toContain('if (!acceptTreeMessage(message)) return;');
   expect(script).toContain('handleSceneUpdateMessage(message);');
   expect(script).toContain("{ type: 'get-tree', ...(currentFile ? { file: currentFile } : {}) }");
@@ -919,7 +947,7 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
     const stagedEdits = new Map(), selectionSnapshots = new Map(), _styleTimers = new Map(), _pendingEdits = [];
     const sent = [], toasts = [], iframePosts = [];
-    let selectedSources = [];
+    let selectedSources = [], selectedRects = [];
     let currentFile = 'src/Button.tsx', currentGeneration = 0, pendingBatch = null, stagingModeActive = true;
     let previewState = 'after', selectedElement = { source: 'src/Button.tsx:3:10' };
     let selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
@@ -953,7 +981,7 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
     // Applying mappings for changedFiles updates staged sideEffectDigests too.
     applyTransactionMappings({
       success: true,
-      changedFiles: [{ path: 'C:/repo/src/button-variants.ts', relativePath: 'src/button-variants.ts', newDigest: 'var-2' }],
+      changedFiles: [{ path: 'C:/repo/src/button-variants.ts', relativePath: 'src/button-variants.ts', oldDigest: 'var-1', newDigest: 'var-2' }],
       selectionRemaps: [],
     });
 
@@ -1058,7 +1086,7 @@ test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
     const stagedEdits = new Map(), selectionSnapshots = new Map(), _styleTimers = new Map(), _pendingEdits = [];
-    let selectedSources = [], currentFile = 'src/Button.tsx', selectedElement = { source: 'src/Button.tsx:3:10' };
+    let selectedSources = [], selectedRects = [], currentFile = 'src/Button.tsx', selectedElement = { source: 'src/Button.tsx:3:10' };
     let selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
     function updateStagingBarUI() {} function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {}
     function clearTimeout() {}
@@ -1068,10 +1096,10 @@ test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and
       ['k1', { parsed: { file: 'src/Button.tsx', line: 3, column: 10, hash: null, expectedDigest: 'btn-1' }, change: { type: 'class', property: 'marginTop', value: '8px' }, previewTarget: 'src/Button.tsx:3:10' }],
     ]));
 
-    // With selectionRemaps empty (no remapDigest fallback) and empty path, relativePath refreshes staged expectedDigest.
+    // With selectionRemaps empty and empty path, relativePath refreshes staged expectedDigest.
     applyTransactionMappings({
       success: true,
-      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', newDigest: 'btn-2' }],
+      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', oldDigest: 'btn-1', newDigest: 'btn-2' }],
       selectionRemaps: [],
     });
 
@@ -1095,7 +1123,7 @@ test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and
 
     applyTransactionMappings({
       success: true,
-      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', newDigest: 'btn-3' }],
+      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', oldDigest: 'btn-2', newDigest: 'btn-3' }],
       selectionRemaps: [
         { oldSourceId: 'src/Button.tsx:3:10', oldHash: 'aaaa1111', newHash: 'bbbb2222', newDigest: 'btn-3', newCoordinates: { line: 5, column: 10 } },
       ],
@@ -1107,7 +1135,7 @@ test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and
   vm.runInContext(`
     applyTransactionMappings({
       success: true,
-      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', newDigest: 'btn-4' }],
+      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', oldDigest: 'btn-3', newDigest: 'btn-4' }],
       selectionRemaps: [],
     });
   `, ctx);
