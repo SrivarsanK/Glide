@@ -939,7 +939,7 @@ test('staged Before/After previews style, layout, text, and call-site scope targ
     function showToast() {} function updateStagingBarUI() {}
     ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')}
     var activeArtboard = null;
-    ${fn('homePreview')} ${fn('primaryPreview')} ${fn('postToPreviewFrames')} ${fn('previewStyleInIframe')} ${fn('clearPreviewInIframe')} ${fn('stageEdit')} ${fn('togglePreviewMode')}
+    ${fn('homePreview')} ${fn('primaryPreview')} ${fn('postToPreviewFrames')} ${fn('previewStyleInIframe')} ${fn('clearPreviewInIframe')} ${fn('applyStagedPreviews')} ${fn('stageEdit')} ${fn('togglePreviewMode')}
     setFileDigest('Parent.tsx', 'dig-p');
     setFileDigest('App.tsx', 'dig-a');
     stageEdit('Parent.tsx:10:5', { type: 'style', value: { color: 'red' } }, 'Button.tsx:4:3');

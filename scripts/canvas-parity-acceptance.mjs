@@ -373,20 +373,41 @@ try {
   assert.ok(artboardFrames.some(b => b.width >= 1024), `Expected at least one >=1024px artboard, got ${artboardFrames.map(b => b.width)}`);
   assert.ok(artboardFrames.some(b => b.width < 1024), `Expected at least one <1024px artboard, got ${artboardFrames.map(b => b.width)}`);
 
-  // Select #card-a and trigger a base optimistic style edit in Instant mode; measure time to reflect on every artboard.
+  // Install per-frame MutationObservers before dispatch so latency measures browser preview application,
+  // excluding Playwright IPC round-trips and sequential polling sleeps.
   const homeFrame = await getHomeFrame();
   const cardASource = (await sourceOf(homeFrame, '#card-a')).raw;
-  const started = performance.now();
-  await page.evaluate((src) => {
+  for (const board of artboardFrames) {
+    await board.frame.evaluate(() => {
+      window.__glideParityAppliedAt = null;
+      const el = document.getElementById('card-a');
+      const obs = new MutationObserver(() => {
+        if (getComputedStyle(el).paddingTop === '32px') {
+          window.__glideParityAppliedAt = performance.timeOrigin + performance.now();
+          obs.disconnect();
+        }
+      });
+      obs.observe(el, { attributes: true, attributeFilter: ['data-glide-optimistic', 'style', 'class'] });
+      window.__glideParityObs = obs;
+    });
+  }
+
+  const dispatchedAt = await page.evaluate((src) => {
+    const t0 = performance.timeOrigin + performance.now();
     applyOptimisticStyle(src, { paddingTop: '32px' });
+    return t0;
   }, cardASource);
 
   const latencies = [];
   for (const board of artboardFrames) {
     await waitFor(async () => {
-      return await board.frame.evaluate(() => getComputedStyle(document.getElementById('card-a')).paddingTop === '32px');
+      return await board.frame.evaluate(() => typeof window.__glideParityAppliedAt === 'number');
     }, `artboard ${board.width}px optimistic update`, 2000);
-    latencies.push({ width: board.width, ms: Math.round(performance.now() - started) });
+    const appliedAt = await board.frame.evaluate(() => {
+      if (window.__glideParityObs) window.__glideParityObs.disconnect();
+      return window.__glideParityAppliedAt;
+    });
+    latencies.push({ width: board.width, ms: Math.max(0, Math.round(appliedAt - dispatchedAt)) });
   }
   const maxLatency = Math.max(...latencies.map(l => l.ms));
   assert.ok(maxLatency < 100, `Expected every artboard optimistic preview < 100ms, got ${JSON.stringify(latencies)}`);

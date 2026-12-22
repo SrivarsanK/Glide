@@ -410,7 +410,11 @@ ${getEditorBodyMarkup(config)}
             const route = spec.kind === 'route';
             column.querySelector('.breakpoint-label').textContent = spec.name + ' · ' + spec.width;
             mirror.title = spec.name;
+            const prevWidth = mirror.style.width;
             mirror.style.width = spec.width + 'px';
+            if (prevWidth && prevWidth !== mirror.style.width && typeof reconcileStagedPreviews === 'function') {
+              reconcileStagedPreviews();
+            }
             mirror.dataset.fit = route && !spec.height ? '1' : '';
             mirror.style.height = route && spec.height ? spec.height + 'px' : route && mirror.dataset.documentHeight ? mirror.dataset.documentHeight + 'px' : homeHeight;
             if (route && !mirror.getAttribute('src')) {
@@ -1470,37 +1474,52 @@ ${getEditorBodyMarkup(config)}
             if (fromPage && !stagingModeActive) showToast('info', 'Edits made on the page are staged. Click Apply to save them.');
           }
 
+          function applyStagedPreviews() {
+            const stylesByTarget = new Map();
+            const textByTarget = new Map();
+            stagedEdits.forEach((propMap, source) => {
+              propMap.forEach((item) => {
+                const domTarget = item.previewTarget || source;
+                const ch = item.change;
+                const bp = ch.breakpoint || '';
+                const bucketKey = JSON.stringify([domTarget, bp]);
+                if (ch.type === 'text') {
+                  textByTarget.set(domTarget, ch.value);
+                } else if (['multi-class', 'style', 'layout'].includes(ch.type) && ch.value && typeof ch.value === 'object') {
+                  if (!stylesByTarget.has(bucketKey)) stylesByTarget.set(bucketKey, { domTarget, breakpoint: bp, styles: {} });
+                  Object.assign(stylesByTarget.get(bucketKey).styles, ch.value);
+                } else if (ch.property) {
+                  if (!stylesByTarget.has(bucketKey)) stylesByTarget.set(bucketKey, { domTarget, breakpoint: bp, styles: {} });
+                  stylesByTarget.get(bucketKey).styles[ch.property] = ch.value;
+                }
+              });
+            });
+            const bps = typeof projectBreakpoints !== 'undefined' ? projectBreakpoints : null;
+            Array.from(stylesByTarget.values()).sort((a, b) => {
+              const wa = typeof breakpointMinWidth === 'function' ? (breakpointMinWidth(a.breakpoint, bps) ?? 0) : 0;
+              const wb = typeof breakpointMinWidth === 'function' ? (breakpointMinWidth(b.breakpoint, bps) ?? 0) : 0;
+              return wa - wb;
+            }).forEach(({ domTarget, breakpoint, styles }) => {
+              if (Object.keys(styles).length > 0) previewStyleInIframe(domTarget, styles, breakpoint || undefined);
+            });
+            textByTarget.forEach((value, domTarget) => {
+              postToPreviewFrames({ type: 'glide:preview-text', source: domTarget, value });
+            });
+          }
+
+          function reconcileStagedPreviews() {
+            if (typeof stagedEdits === 'undefined' || !stagedEdits.size || previewState !== 'after') return;
+            clearPreviewInIframe();
+            applyStagedPreviews();
+          }
+
           function togglePreviewMode() {
             if (previewState === 'after') {
               previewState = 'before';
               clearPreviewInIframe();
             } else {
               previewState = 'after';
-              const stylesByTarget = new Map();
-              const textByTarget = new Map();
-              stagedEdits.forEach((propMap, source) => {
-                propMap.forEach((item) => {
-                  const domTarget = item.previewTarget || source;
-                  const ch = item.change;
-                  const bp = ch.breakpoint || '';
-                  const bucketKey = JSON.stringify([domTarget, bp]);
-                  if (ch.type === 'text') {
-                    textByTarget.set(domTarget, ch.value);
-                  } else if (['multi-class', 'style', 'layout'].includes(ch.type) && ch.value && typeof ch.value === 'object') {
-                    if (!stylesByTarget.has(bucketKey)) stylesByTarget.set(bucketKey, { domTarget, breakpoint: bp, styles: {} });
-                    Object.assign(stylesByTarget.get(bucketKey).styles, ch.value);
-                  } else if (ch.property) {
-                    if (!stylesByTarget.has(bucketKey)) stylesByTarget.set(bucketKey, { domTarget, breakpoint: bp, styles: {} });
-                    stylesByTarget.get(bucketKey).styles[ch.property] = ch.value;
-                  }
-                });
-              });
-              stylesByTarget.forEach(({ domTarget, breakpoint, styles }) => {
-                if (Object.keys(styles).length > 0) previewStyleInIframe(domTarget, styles, breakpoint || undefined);
-              });
-              textByTarget.forEach((value, domTarget) => {
-                postToPreviewFrames({ type: 'glide:preview-text', source: domTarget, value });
-              });
+              applyStagedPreviews();
             }
             updateStagingBarUI();
           }
@@ -2302,9 +2321,11 @@ ${getEditorBodyMarkup(config)}
           function setIframeWidth(px) {
             const frame = homePreview();
             if (frame && Number.isFinite(px) && px >= 100 && px <= 4000) {
+              const prevWidth = frame.style.width;
               frame.style.width = px + 'px';
               iframeWidth.current = px;
               if (typeof renderBreakpointMirrors === 'function') renderBreakpointMirrors();
+              if (prevWidth !== frame.style.width && typeof reconcileStagedPreviews === 'function') reconcileStagedPreviews();
               drawRulers();
               if (typeof studioShell !== 'undefined' && studioShell) studioShell.syncViewport(px, parseInt(frame.style.height, 10) || frame.clientHeight || ${config.defaultViewport.height});
             }

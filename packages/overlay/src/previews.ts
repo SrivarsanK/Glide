@@ -34,7 +34,7 @@ export function breakpointMinWidth(breakpoint, breakpoints) {
       if (!match) continue;
       const amount = Number(match[1]);
       if (Number.isFinite(amount) && amount > 0) {
-        return Math.round(match[2].toLowerCase() === 'px' ? amount : amount * 16);
+        return match[2].toLowerCase() === 'px' ? amount : amount * 16;
       }
     }
   }

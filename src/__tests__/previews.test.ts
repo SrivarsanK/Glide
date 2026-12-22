@@ -35,6 +35,7 @@ describe('preview widths', () => {
     expect(breakpointMinWidth('', null)).toBe(0);
     expect(breakpointMinWidth('md', null)).toBe(768);
     expect(breakpointMinWidth('lg', [['lg', '60rem']])).toBe(960);
+    expect(breakpointMinWidth('lg', [['lg', '1024.25px']])).toBe(1024.25);
     expect(breakpointMinWidth('unknown-bp', null)).toBeNull();
 
     const makeFrame = (name: string, width: number) => ({
@@ -54,6 +55,8 @@ describe('preview widths', () => {
     expect(previewTargetFrames(frames, home, 1280, '', null).map((f: any) => f.name)).toEqual(['home', 'mobile', 'tablet']);
     expect(previewTargetFrames(frames, home, 1280, 'md', null).map((f: any) => f.name)).toEqual(['home', 'tablet']);
     expect(previewTargetFrames(frames, home, 1280, 'lg', null).map((f: any) => f.name)).toEqual(['home']);
+    const at1024 = makeFrame('exact', 1024);
+    expect(previewTargetFrames([at1024, home], home, 1440, 'lg', [['lg', '1024.25px']]).map((f: any) => f.name)).toEqual(['home']);
   });
 });
 
@@ -224,5 +227,50 @@ test('optimistic and staged previews broadcast to matching artboards and clear a
     { type: 'glide:clear-optimistic', settle: true },
     { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { opacity: '0.5' } },
     { type: 'glide:clear-preview', sourceId: 'App.tsx:2:1' },
+  ]);
+});
+
+test('reconcileStagedPreviews clears and re-filters staged previews when an artboard changes width', () => {
+  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
+  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'homePreview', 'primaryPreview',
+    'artboardFrames', 'postToPreviewFrames', 'previewStyleInIframe', 'clearPreviewInIframe',
+    'applyStagedPreviews', 'reconcileStagedPreviews'];
+  const functions = names.map(name => declared(script, name)).join('\n');
+  const sent: Record<string, unknown[]> = { home: [], route: [] };
+  const makeFrame = (key: string, width: number) => ({
+    style: { width: `${width}px` },
+    isConnected: true,
+    contentWindow: { postMessage(msg: unknown) { sent[key].push(msg); } },
+  });
+  const home = makeFrame('home', 1440);
+  const route = makeFrame('route', 1200);
+  const host = { querySelectorAll: () => [route] };
+  const context = vm.createContext({
+    document: { getElementById: (id: string) => (id === 'app-iframe' ? home : id === 'breakpoint-mirrors' ? host : null) },
+  });
+  vm.runInContext(`
+    var activeArtboard = null;
+    const iframeWidth = { current: 1440 };
+    let projectBreakpoints = [['md', '48rem'], ['lg', '64rem']];
+    let previewState = 'after';
+    const stagedEdits = new Map([[
+      'App.tsx:2:1',
+      new Map([['lg:color', { previewTarget: 'App.tsx:2:1', change: { type: 'class', property: 'color', value: 'red', breakpoint: 'lg' } }]]),
+    ]]);
+    ${functions}
+    // Route starts at 1200px (receives lg), then shrinks to 800px and reconciles.
+    applyStagedPreviews();
+    document.getElementById('breakpoint-mirrors').querySelectorAll()[0].style.width = '800px';
+    reconcileStagedPreviews();
+  `, context);
+
+  expect(sent.route).toEqual([
+    { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'red' } },
+    { type: 'glide:clear-preview', sourceId: undefined },
+  ]);
+  expect(sent.home).toEqual([
+    { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'red' } },
+    { type: 'glide:clear-preview', sourceId: undefined },
+    { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'red' } },
   ]);
 });
