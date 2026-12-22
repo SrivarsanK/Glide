@@ -20,8 +20,8 @@ All editor web fonts bundled under `packages/server/assets/fonts/` and `dist/ass
 - **Pixelify Sans** (`pixelify-sans-{400,500,600,700}.woff2`) — Copyright 2022 The Pixelify Sans Project Authors (https://github.com/eifetx/Pixelify-Sans)
 - **Silkscreen** (`silkscreen-{400,700}.woff2`) — Copyright 2022 The Silkscreen Project Authors (https://github.com/googlefonts/silkscreen)
 - **Geist & Geist Mono** (`geist-wght.woff2`, `geist-mono-wght.woff2`) — Copyright 2023 Vercel, Inc. (https://github.com/vercel/geist-font)
-- **Inter** (`inter-{300,400,500,600,700}.woff2`, copied from `@fontsource/inter` at build time) — Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+- **Inter** (`inter-{300,400,500,600,700}.woff2`, copied from `@fontsource/inter` at build time; full license text shipped in `dist/assets/fonts/LICENSE-inter.txt`): Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
 
-Editor icons bundled as `dist/assets/lucide.js` (copied from `lucide/dist/umd/lucide.min.js` at build time):
+Editor icons bundled as `dist/assets/lucide.js` (copied from `lucide/dist/umd/lucide.min.js` at build time; full license text shipped in `dist/assets/LICENSE-lucide.txt`):
 
-- **Lucide** — ISC License, Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2026 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2026 (https://github.com/lucide-icons/lucide)
+- **Lucide**: ISC License, Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2026 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2026 (https://github.com/lucide-icons/lucide)

@@ -271,13 +271,15 @@ async function runBuild() {
     fs.cpSync(serverAssetsDir, distAssetsDir, { recursive: true });
   }
   fs.copyFileSync(require.resolve('lucide/dist/umd/lucide.min.js'), path.join(distAssetsDir, 'lucide.js'));
+  fs.copyFileSync(require.resolve('lucide/LICENSE'), path.join(distAssetsDir, 'LICENSE-lucide.txt'));
   for (const weight of [300, 400, 500, 600, 700]) {
     fs.copyFileSync(
       require.resolve(`@fontsource/inter/files/inter-latin-${weight}-normal.woff2`),
       path.join(distFontsDir, `inter-${weight}.woff2`),
     );
   }
-  console.log('Copied editor assets (brandkit fonts, lucide.js, Inter latin subset) to dist/assets/');
+  fs.copyFileSync(require.resolve('@fontsource/inter/LICENSE'), path.join(distFontsDir, 'LICENSE-inter.txt'));
+  console.log('Copied editor assets (brandkit fonts, lucide.js, Inter latin subset, and licenses) to dist/assets/');
 
   console.log('Packaging AI agent skills...');
   const skillsSrcDir = path.join(projectRoot, 'skills');
