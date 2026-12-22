@@ -95,6 +95,59 @@ function skillsInstalled(projectRoot: string): boolean {
   return Object.values(SKILL_FOLDERS).some(target => fs.existsSync(path.join(projectRoot, target.folder, 'glide', 'SKILL.md')));
 }
 
+/** Publish a staged skill directory atomically, never replacing an existing directory (even an empty one) unless `force` is true. */
+export function publishSkillDirectory(stageDir: string, destSkillDir: string, force: boolean): 'installed' | 'skipped' {
+  const targetDir = path.dirname(destSkillDir);
+  const skill = path.basename(destSkillDir);
+  let backupDir: string | null = null;
+  let createdDestDir = false;
+  try {
+    if (!force) {
+      // Claim destSkillDir atomically with mkdir (no recursive flag) so an existing directory,
+      // even an empty one created concurrently, can never be replaced.
+      try {
+        fs.mkdirSync(destSkillDir);
+        createdDestDir = true;
+      } catch (mkdirErr: unknown) {
+        if ((mkdirErr as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
+          try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+          return 'skipped';
+        }
+        throw mkdirErr;
+      }
+      const entries = fs.readdirSync(stageDir).sort((a, b) => {
+        if (a === 'SKILL.md') return 1;
+        if (b === 'SKILL.md') return -1;
+        return a.localeCompare(b);
+      });
+      for (const entry of entries) {
+        fs.renameSync(path.join(stageDir, entry), path.join(destSkillDir, entry));
+      }
+      try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+      return 'installed';
+    }
+    if (fs.existsSync(destSkillDir)) {
+      backupDir = path.join(targetDir, `.${skill}.glide-bak-${randomUUID()}`);
+      fs.renameSync(destSkillDir, backupDir);
+    }
+    fs.renameSync(stageDir, destSkillDir);
+    if (backupDir) {
+      try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
+      backupDir = null;
+    }
+    return 'installed';
+  } catch (err) {
+    try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+    if (createdDestDir) {
+      try { fs.rmSync(destSkillDir, { recursive: true, force: true }); } catch {}
+    }
+    if (backupDir && !fs.existsSync(destSkillDir)) {
+      try { fs.renameSync(backupDir, destSkillDir); } catch {}
+    }
+    throw err;
+  }
+}
+
 /**
  * Copy the Glide skills into the project folders that AI agents read.
  * A skill that is already there is left alone unless `force` is set; with `force`
@@ -127,46 +180,16 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
       if (!options.dryRun) {
         fs.mkdirSync(targetDir, { recursive: true });
         const stageDir = path.join(targetDir, `.${skill}.glide-tmp-${randomUUID()}`);
-        let backupDir: string | null = null;
-        let preservedExisting = false;
         try {
           fs.cpSync(srcSkillDir, stageDir, {
             recursive: true,
             filter: source => !NOT_INSTALLED.has(path.basename(source)) || path.dirname(source) !== srcSkillDir,
           });
-          if (fs.existsSync(destSkillDir)) {
-            if (!options.force) {
-              try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
-              preservedExisting = true;
-            } else {
-              backupDir = path.join(targetDir, `.${skill}.glide-bak-${randomUUID()}`);
-              fs.renameSync(destSkillDir, backupDir);
-            }
-          }
-          if (!preservedExisting) {
-            try {
-              fs.renameSync(stageDir, destSkillDir);
-            } catch (renameErr) {
-              if (!options.force && fs.existsSync(destSkillDir)) {
-                try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
-                preservedExisting = true;
-              } else {
-                throw renameErr;
-              }
-            }
-          }
-          if (backupDir) {
-            try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
-            backupDir = null;
-          }
         } catch (err) {
           try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
-          if (backupDir && !fs.existsSync(destSkillDir)) {
-            try { fs.renameSync(backupDir, destSkillDir); } catch {}
-          }
           throw err;
         }
-        if (preservedExisting) {
+        if (publishSkillDirectory(stageDir, destSkillDir, Boolean(options.force)) === 'skipped') {
           skipped.push(destSkillFile);
           continue;
         }

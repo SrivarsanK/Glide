@@ -14,6 +14,7 @@ import {
 } from '../../packages/cli/src/gitignore-patcher.js';
 import { runCli } from '../../packages/cli/src/index.js';
 import { writeFileAtomic } from '../../packages/cli/src/atomic-write.js';
+import { publishSkillDirectory } from '../../packages/cli/src/installer.js';
 import {
   formatSetupResult,
   isSupportedNodeVersion,
@@ -846,6 +847,63 @@ export default defineConfig({ site: 'https://example.com' });
     expect(badJsoncRes.ai?.mcp.errors?.[0]).toContain('manually');
     expect(badJsoncRes.ai?.mcp.errors?.[0]).not.toContain('mcp install --agent vscode');
     expect(fs.readFileSync(badJsoncFile, 'utf8')).toBe(badJsoncRaw);
+
+    // Existing CommonJS-loaded Vite configs (without "type": "module" or using .cjs/.cts) require ESM migration
+    // instead of writing a static import that Vite's CJS config loader rejects, while .mts/.mjs stay patchable.
+    for (const fileName of ['vite.config.ts', 'vite.config.js', 'vite.config.cjs', 'vite.config.cts']) {
+      const cjsDir = makeTempProject('glide-setup-cjs-existing-');
+      fs.writeFileSync(path.join(cjsDir, 'package.json'), JSON.stringify({
+        name: 'demo-cjs',
+        devDependencies: { vite: '^5.4.21', '@srivarsank/glide': '^3.2.1' },
+      }));
+      const before = fileName.endsWith('.cjs') || fileName.endsWith('.cts')
+        ? "const { defineConfig } = require('vite');\nmodule.exports = defineConfig({ plugins: [] });\n"
+        : "import { defineConfig } from 'vite';\nexport default defineConfig({ plugins: [] });\n";
+      const cfgPath = path.join(cjsDir, fileName);
+      fs.writeFileSync(cfgPath, before);
+      const res = await setupProject({ project: cjsDir });
+      expect(res.ok).toBe(false);
+      expect(res.config.status).toBe('manual-required');
+      if (res.config.status === 'manual-required') {
+        expect(res.config.reason).toContain('ESM-only');
+        expect(res.config.snippet).toContain("import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';");
+      }
+      expect(fs.readFileSync(cfgPath, 'utf8')).toBe(before);
+    }
+
+    for (const fileName of ['vite.config.mts', 'vite.config.mjs']) {
+      const esmDir = makeTempProject('glide-setup-explicit-esm-');
+      fs.writeFileSync(path.join(esmDir, 'package.json'), JSON.stringify({
+        name: 'demo-explicit-esm',
+        devDependencies: { vite: '^5.4.21', '@srivarsank/glide': '^3.2.1' },
+      }));
+      const cfgPath = path.join(esmDir, fileName);
+      fs.writeFileSync(cfgPath, "import { defineConfig } from 'vite';\nexport default defineConfig({ plugins: [] });\n");
+      const res = await setupProject({ project: esmDir });
+      expect(res.ok).toBe(true);
+      expect(res.config).toEqual({ status: 'patched', file: fileName });
+      expect(fs.readFileSync(cfgPath, 'utf8')).toContain('glideSourceStamping()');
+    }
+
+    // Non-force skill publication preserves an existing empty skill directory (even one created after pre-check),
+    // while force publication replaces it.
+    const emptySkillDir = makeTempProject('glide-setup-empty-skill-');
+    const skillParent = path.join(emptySkillDir, '.claude', 'skills');
+    const racedEmptySkill = path.join(skillParent, 'glide');
+    const stage1 = path.join(skillParent, '.glide.glide-tmp-test1');
+    fs.mkdirSync(racedEmptySkill, { recursive: true });
+    fs.mkdirSync(stage1, { recursive: true });
+    fs.writeFileSync(path.join(stage1, 'SKILL.md'), '# Glide\n');
+    expect(publishSkillDirectory(stage1, racedEmptySkill, false)).toBe('skipped');
+    expect(fs.readdirSync(racedEmptySkill)).toEqual([]);
+    expect(fs.existsSync(stage1)).toBe(false);
+
+    const stage2 = path.join(skillParent, '.glide.glide-tmp-test2');
+    fs.mkdirSync(stage2, { recursive: true });
+    fs.writeFileSync(path.join(stage2, 'SKILL.md'), '# Glide forced\n');
+    expect(publishSkillDirectory(stage2, racedEmptySkill, true)).toBe('installed');
+    expect(fs.readFileSync(path.join(racedEmptySkill, 'SKILL.md'), 'utf8')).toBe('# Glide forced\n');
+    expect(fs.existsSync(stage2)).toBe(false);
 
     // Atomic writes reject concurrent edits and concurrent creates without leaving temp files behind.
     const atomicDir = makeTempProject('glide-atomic-guard-');

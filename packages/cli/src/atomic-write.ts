@@ -31,7 +31,7 @@ export function writeFileAtomic(filePath: string, content: string, options: Atom
       if (current !== options.expectedExisting) {
         throw new Error('File changed on disk while updating it; left unchanged to avoid overwriting concurrent edits.');
       }
-      if (process.platform !== 'win32') {
+      if (process.platform !== 'win32' && existingMode !== 0o600) {
         fs.chmodSync(temp, existingMode);
       }
       fs.renameSync(temp, filePath);
@@ -53,10 +53,29 @@ export function writeFileAtomic(filePath: string, content: string, options: Atom
         throw new Error('File appeared on disk while creating it; left unchanged to avoid overwriting concurrent edits.');
       }
       if (code && LINK_UNSUPPORTED_CODES.has(code)) {
-        if (fs.existsSync(filePath)) {
-          throw new Error('File appeared on disk while creating it; left unchanged to avoid overwriting concurrent edits.');
+        // Fallback for filesystems without hardlinks: open exclusively with O_CREAT | O_EXCL so creation never clobbers.
+        let fd: number;
+        try {
+          fd = options.newFileMode !== undefined
+            ? fs.openSync(filePath, 'wx', options.newFileMode)
+            : fs.openSync(filePath, 'wx');
+        } catch (openErr: unknown) {
+          if ((openErr as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
+            throw new Error('File appeared on disk while creating it; left unchanged to avoid overwriting concurrent edits.');
+          }
+          throw openErr;
         }
-        fs.renameSync(temp, filePath);
+        try {
+          fs.writeFileSync(fd, content, 'utf8');
+          if (options.newFileMode !== undefined && process.platform !== 'win32') {
+            fs.fchmodSync(fd, options.newFileMode);
+          }
+        } catch (writeErr) {
+          try { fs.closeSync(fd); } catch {}
+          try { fs.unlinkSync(filePath); } catch {}
+          throw writeErr;
+        }
+        fs.closeSync(fd);
         return;
       }
       throw linkErr;

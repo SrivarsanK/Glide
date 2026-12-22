@@ -11,6 +11,8 @@ import packageInfo from '../../../package.json' with { type: 'json' };
 import {
   createMinimalConfig,
   detectModuleSyntax,
+  isRuntimeEsmConfig,
+  manualSnippet,
   patchConfigSource,
   type ConfigKind,
 } from './config-patcher.js';
@@ -369,6 +371,19 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
         const patched = patchConfigSource(original, { kind, syntax });
         if (patched.status === 'already-configured') {
           configStep = { status: 'already-configured', file: existingName };
+        } else if (!isRuntimeEsmConfig(existingName, pkg.type)) {
+          const ext = path.extname(existingName).toLowerCase();
+          const isTsExt = ext === '.ts' || ext === '.cts';
+          const esmName = `${kind}.config.${isTsExt ? 'mts' : 'mjs'}`;
+          const reason = ext === '.cjs' || ext === '.cts'
+            ? `${existingName} is loaded as CommonJS, and @srivarsank/glide/vite-plugin is ESM-only. Migrate it to ${esmName} (ESM) and add glideSourceStamping().`
+            : `${existingName} is loaded as CommonJS because package.json does not set "type": "module", and @srivarsank/glide/vite-plugin is ESM-only. Rename it to ${esmName} (or add "type": "module" to package.json) and add glideSourceStamping() using ESM syntax.`;
+          configStep = {
+            status: 'manual-required',
+            file: existingName,
+            reason,
+            snippet: manualSnippet(kind, 'esm'),
+          };
         } else if (patched.status === 'patched') {
           if (!dryRun) writeFileAtomic(fullPath, patched.code, { expectedExisting: original });
           configStep = { status: 'patched', file: existingName };

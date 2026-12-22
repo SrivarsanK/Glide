@@ -68,7 +68,7 @@ function detectIndentUnit(source: string): string {
   return match[1].startsWith('\t') ? '\t' : match[1].length >= 4 ? '    ' : '  ';
 }
 
-function manualSnippet(kind: ConfigKind, syntax: ModuleSyntax): string {
+export function manualSnippet(kind: ConfigKind, syntax: ModuleSyntax): string {
   const importLine = syntax === 'cjs'
     ? `const { ${GLIDE_EXPORT_NAME} } = require('${GLIDE_VITE_PLUGIN_SPECIFIER}');`
     : `import { ${GLIDE_EXPORT_NAME} } from '${GLIDE_VITE_PLUGIN_SPECIFIER}';`;
@@ -729,6 +729,14 @@ function applySplices(source: string, edits: SpliceEdit[]): string {
     out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
   }
   return out;
+}
+
+/** Whether Vite/Astro/Node will load this config file as ESM at runtime (required by Glide's ESM-only plugin entry). */
+export function isRuntimeEsmConfig(fileName: string, pkgType: unknown): boolean {
+  const ext = fileName.slice(fileName.lastIndexOf('.')).toLowerCase();
+  if (ext === '.mjs' || ext === '.mts') return true;
+  if (ext === '.cjs' || ext === '.cts') return false;
+  return pkgType === 'module';
 }
 
 /** Infer whether a config file uses ESM or CommonJS syntax from extension, AST statements, and package.json type. */
