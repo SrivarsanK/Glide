@@ -236,6 +236,45 @@ describe('optional Vue and Svelte compiler resolution', () => {
     const complexSource = JSON.parse(complexReply.result.content[0].text);
     expect(complexSource.code).toBe('<p>D</p>');
     expect(complexSource.readOnly).toBe(true);
+
+    // Regex interpolations (`{/[}]/.test(x)}`, `{/if/.test(x)}`) and strings containing `{@` stay intact.
+    const regexSvelteFile = path.join(srcDir, 'RegexInterp.svelte');
+    const regexSvelteCode = `<div>{/[}]/.test(x) ? '</div>' : ''}<p>B</p></div>\n`;
+    fs.writeFileSync(regexSvelteFile, regexSvelteCode);
+    const divReply = await handleMcp({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: { name: 'get_source', arguments: { source: 'src/RegexInterp.svelte:1:1' } },
+    }, ctx) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(divReply.result.isError).toBeUndefined();
+    const divSource = JSON.parse(divReply.result.content[0].text);
+    expect(divSource.code).toBe(`<div>{/[}]/.test(x) ? '</div>' : ''}<p>B</p></div>`);
+    expect(divSource.readOnly).toBe(true);
+
+    const strSvelteFile = path.join(srcDir, 'StrInterp.svelte');
+    const strSvelteCode = '<div>{"{@ literal"}</div><p>B</p>\n';
+    fs.writeFileSync(strSvelteFile, strSvelteCode);
+    const strReply = await handleMcp({
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'get_source', arguments: { source: 'src/StrInterp.svelte:1:26' } },
+    }, ctx) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(strReply.result.isError).toBeUndefined();
+    const strSource = JSON.parse(strReply.result.content[0].text);
+    expect(strSource.code).toBe('<p>B</p>');
+    expect(strSource.readOnly).toBe(true);
+
+    // When the read-only Svelte 4 fallback finds no element at the requested coordinates, rethrow the Svelte 5 error.
+    const missReply = await handleMcp({
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'tools/call',
+      params: { name: 'get_source', arguments: { source: 'src/Block.svelte:1:99' } },
+    }, ctx) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(missReply.result.isError).toBe(true);
+    expect(missReply.result.content[0].text).toMatch(/UNSUPPORTED_OPERATION.*Svelte 5/);
   });
 
   test('throws actionable UNSUPPORTED_OPERATION errors without leaking into process.cwd() when fallback is disabled', () => {

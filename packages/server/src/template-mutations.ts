@@ -129,20 +129,35 @@ function maskSvelteBlocks(code: string): string {
     }
     if (code[i] === '{') {
       let sigilIdx = i + 1;
-      while (sigilIdx < code.length && (code[sigilIdx] === ' ' || code[sigilIdx] === '\t')) sigilIdx++;
+      while (sigilIdx < code.length && /\s/.test(code[sigilIdx])) sigilIdx++;
       const sigil = code[sigilIdx];
       if (sigil === '/') {
-        const close = code.indexOf('}', sigilIdx + 1);
-        const end = close < 0 ? code.length : close + 1;
-        blankRange(i, end);
-        i = end;
-        continue;
+        const kwMatch = /^\/(?:if|each|await|key|snippet)(?=[\s}])/.exec(code.slice(sigilIdx, sigilIdx + 12));
+        if (kwMatch) {
+          let end = sigilIdx + kwMatch[0].length;
+          while (end < code.length && /\s/.test(code[end])) end++;
+          if (code[end] === '}') {
+            blankRange(i, end + 1);
+            i = end + 1;
+            continue;
+          }
+        }
       }
-      if (sigil === '#' || sigil === ':' || sigil === '@') {
+      if (
+        (sigil === '#' && /^#(?:if|each|await|key|snippet)(?![a-zA-Z0-9_$])/.test(code.slice(sigilIdx, sigilIdx + 12)))
+        || (sigil === ':' && /^:(?:else|then|catch)(?![a-zA-Z0-9_$])/.test(code.slice(sigilIdx, sigilIdx + 12)))
+        || (sigil === '@' && /^@(?:html|debug|const|render|attach)(?![a-zA-Z0-9_$])/.test(code.slice(sigilIdx, sigilIdx + 12)))
+      ) {
         const end = skipBraceExpr(code, i);
         const to = end < 0 ? code.length : end;
         blankRange(i, to);
         i = to;
+        continue;
+      }
+      // Skip ordinary `{...}` interpolations intact so strings like `{"{@ literal"}` or regexes like `{/[}]/}` stay untouched.
+      const exprEnd = skipBraceExpr(code, i);
+      if (exprEnd > i) {
+        i = exprEnd;
         continue;
       }
     }
@@ -171,9 +186,9 @@ export function findTemplateElementRange(
         try {
           const masked = maskSvelteBlocks(code);
           const fallbackSpan = listAstroSpans(masked, true).find(item => item.line === line && item.column === column);
-          return fallbackSpan
-            ? { start: fallbackSpan.start, end: fallbackSpan.end, whole: fallbackSpan.whole !== false, readOnlyReason: err.message }
-            : null;
+          if (fallbackSpan) {
+            return { start: fallbackSpan.start, end: fallbackSpan.end, whole: fallbackSpan.whole !== false, readOnlyReason: err.message };
+          }
         } catch {
           // Fall through to surface the optional compiler prerequisite error.
         }
