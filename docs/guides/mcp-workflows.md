@@ -10,7 +10,7 @@ Select a button in your running app, ask your coding agent to adjust its spacing
 
 ### Fast way (one command)
 
-If you have not set up Glide yet, run one command from your project folder to wire Glide, install missing bundled AI skills, and register the 18-tool MCP server for detected agents (or for Claude Code, Cursor, and VS Code when no agent folders exist yet). Existing skill directories and existing `glide` MCP entries are preserved (use `npx @srivarsank/glide install-skills` or `npx @srivarsank/glide mcp install --agent <client>` when you want to overwrite them):
+If you have not set up Glide yet, run one command from your project folder to wire Glide, install missing bundled AI skills, and register the 18-tool MCP server for detected clients (detected via files or folders like `CLAUDE.md`, `.claude`, `.cursorrules`, `.cursor`, or `.vscode`, falling back to Claude Code, Cursor, and VS Code only when no supported client is detected). Existing skill directories and existing `glide` MCP entries are preserved (use `npx @srivarsank/glide install-skills` or `npx @srivarsank/glide mcp install --agent <client>` when you want to overwrite them):
 
 ```bash
 npx @srivarsank/glide setup --with-ai
@@ -50,10 +50,10 @@ Open the folder that contains `.cursor/mcp.json`. Look for `glide` in the editor
 ### VS Code
 
 ```sh
-npx @srivarsank/glide mcp install --agent vscode
+npx @srivarsank/glide setup --mcp vscode
 ```
 
-Glide writes `servers.glide` to `.vscode/mcp.json` (VS Code uses `servers` rather than `mcpServers`). Reload the project in VS Code, confirm `glide` appears in the MCP server list, and call `get_project_info`.
+Glide inserts `servers.glide` into `.vscode/mcp.json` (VS Code uses `servers` rather than `mcpServers`) and supports JSONC files with comments or trailing commas while preserving existing entries. If you want to overwrite an existing strict-JSON `glide` entry, use `npx @srivarsank/glide mcp install --agent vscode`. Reload the project in VS Code, confirm `glide` appears in the MCP server list, and call `get_project_info`.
 
 ### Codex CLI
 

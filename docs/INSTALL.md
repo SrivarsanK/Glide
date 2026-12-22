@@ -107,8 +107,8 @@ npx @srivarsank/glide setup --with-ai
 
 **Next.js (no Vite plugin is added):**
 
-1. In **Terminal 1**, start Next.js with `npm run dev` (it will not print a `Glide:` link).
-2. In **Terminal 2** (inside the same project folder), attach Glide with `npx @srivarsank/glide 3000`.
+1. In **Terminal 1**, start Next.js with `npm run dev` (it will not print a `Glide:` link) and note the port it prints (usually `3000`, or `3001` if `3000` is busy).
+2. In **Terminal 2** (inside the same project folder), attach Glide to that port: `npx @srivarsank/glide <port>` (for example `npx @srivarsank/glide 3000`, substituting the actual port printed by Next.js).
 3. Open `http://localhost:7777` in your browser.
 
 > [!NOTE]
@@ -239,11 +239,11 @@ Pick a full step-by-step guide with a sample edit for your stack:
 Next.js does not use Vite, so you do not need to install a plugin or edit `next.config.*`.
 
 1. Optional: run `npx @srivarsank/glide setup` once to add `glide-components.json` to `.gitignore`.
-2. In **Terminal 1**, start Next.js in dev mode:
+2. In **Terminal 1**, start Next.js in dev mode and note the port it prints (usually `3000`, or `3001` if `3000` is busy):
    ```bash
    npm run dev
    ```
-3. In **Terminal 2** (inside the same project folder), attach Glide to port `3000`:
+3. In **Terminal 2** (inside the same project folder), attach Glide using the port printed by Next.js (replace `3000` if Next.js started on another port):
    ```bash
    npx @srivarsank/glide 3000
    ```
