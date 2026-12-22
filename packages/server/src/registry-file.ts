@@ -7,7 +7,7 @@ function hasCompleteRegistryOnDisk(filePath: string): boolean {
   try {
     if (!fs.existsSync(filePath)) return false;
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as { buckets?: unknown; incomplete?: unknown };
-    return Boolean(parsed && typeof parsed === 'object' && Array.isArray(parsed.buckets) && parsed.buckets.length > 0 && !parsed.incomplete);
+    return Boolean(parsed && typeof parsed === 'object' && Array.isArray(parsed.buckets) && !parsed.incomplete);
   } catch {
     return false;
   }

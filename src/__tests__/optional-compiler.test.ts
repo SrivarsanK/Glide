@@ -134,12 +134,12 @@ describe('optional Vue and Svelte compiler resolution', () => {
     expect(registry.incomplete?.reason).toMatch(/UNSUPPORTED_OPERATION.*3\.5 or newer/);
     expect(registry.incomplete?.skippedFiles).toHaveLength(1);
 
-    // 2. maintainRegistryFile preserves an existing complete glide-components.json on disk.
+    // 2. maintainRegistryFile preserves an existing complete glide-components.json on disk (even with zero buckets).
     const existingComplete = {
       projectRoot: project,
       generatedAt: '2026-01-01T00:00:00.000Z',
       framework: 'vue',
-      buckets: [{ name: 'Card', file: vueFile, exportType: 'sfc', line: 1, column: 0, elements: [], cssFiles: [] }],
+      buckets: [],
     };
     const registryPath = path.join(project, 'glide-components.json');
     fs.writeFileSync(registryPath, JSON.stringify(existingComplete, null, 2));
@@ -147,8 +147,8 @@ describe('optional Vue and Svelte compiler resolution', () => {
     const stop = maintainRegistryFile(project, () => {});
     try {
       const onDisk = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
-      expect(onDisk.buckets).toHaveLength(1);
-      expect(onDisk.buckets[0].name).toBe('Card');
+      expect(onDisk.buckets).toEqual([]);
+      expect(onDisk.generatedAt).toBe('2026-01-01T00:00:00.000Z');
       expect(onDisk.incomplete).toBeUndefined();
     } finally {
       await stop();

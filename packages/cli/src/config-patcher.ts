@@ -470,45 +470,54 @@ function isDirectGlideCall(node: t.Expression, existing: ExistingGlideImport): b
   return false;
 }
 
+type GlidePresence = 'present' | 'absent' | 'unresolved';
+
+function combineGlidePresence(items: GlidePresence[]): GlidePresence {
+  if (items.includes('present')) return 'present';
+  if (items.includes('unresolved')) return 'unresolved';
+  return 'absent';
+}
+
 /** Check whether an expression directly contributes a `glideSourceStamping()` plugin option (never descending into object methods or closures). */
-function pluginsExprContainsGlide(
+function checkPluginsExprGlide(
   expr: t.Expression | null,
   body: t.Statement[],
   existing: ExistingGlideImport,
   seenIds = new Set<string>(),
-): boolean {
-  if (!expr || (!existing.localName && !existing.namespaceName)) return false;
+): GlidePresence {
+  if (!expr || (!existing.localName && !existing.namespaceName)) return 'absent';
   const node = unwrapExpression(expr);
-  if (!node) return false;
-  if (isDirectGlideCall(node, existing)) return true;
-  if (t.isAwaitExpression(node)) return pluginsExprContainsGlide(node.argument, body, existing, seenIds);
+  if (!node) return 'absent';
+  if (isDirectGlideCall(node, existing)) return 'present';
+  if (t.isAwaitExpression(node)) return checkPluginsExprGlide(node.argument, body, existing, seenIds);
   if (t.isArrayExpression(node)) {
-    return node.elements.some(el => {
-      if (!el) return false;
+    return combineGlidePresence(node.elements.map(el => {
+      if (!el) return 'absent';
       const item = t.isSpreadElement(el) ? el.argument : el;
-      return pluginsExprContainsGlide(item, body, existing, seenIds);
-    });
+      return checkPluginsExprGlide(item, body, existing, seenIds);
+    }));
   }
   if (t.isConditionalExpression(node)) {
-    return (
-      pluginsExprContainsGlide(node.consequent, body, existing, seenIds)
-      || pluginsExprContainsGlide(node.alternate, body, existing, seenIds)
-    );
+    return combineGlidePresence([
+      checkPluginsExprGlide(node.consequent, body, existing, seenIds),
+      checkPluginsExprGlide(node.alternate, body, existing, seenIds),
+    ]);
   }
   if (t.isLogicalExpression(node)) {
-    if (node.operator === '&&') return pluginsExprContainsGlide(node.right, body, existing, seenIds);
-    return (
-      pluginsExprContainsGlide(node.left, body, existing, seenIds)
-      || pluginsExprContainsGlide(node.right, body, existing, seenIds)
-    );
+    if (node.operator === '&&') return checkPluginsExprGlide(node.right, body, existing, seenIds);
+    return combineGlidePresence([
+      checkPluginsExprGlide(node.left, body, existing, seenIds),
+      checkPluginsExprGlide(node.right, body, existing, seenIds),
+    ]);
   }
   if (t.isIdentifier(node)) {
-    if (seenIds.has(node.name) || identifierIsMutated(node.name, body)) return false;
+    if (seenIds.has(node.name)) return 'absent';
+    if (identifierIsMutated(node.name, body)) return 'unresolved';
     seenIds.add(node.name);
     const binding = resolveIdentifierBinding(node.name, body);
-    return binding ? pluginsExprContainsGlide(binding.init, body, existing, seenIds) : false;
+    return binding ? checkPluginsExprGlide(binding.init, body, existing, seenIds) : 'absent';
   }
-  return false;
+  return 'absent';
 }
 
 function findNextCommaOutsideComments(source: string, from: number, limit: number): number {
@@ -822,8 +831,16 @@ export function patchConfigSource(
     }
     if (pluginsLookup.status === 'found') {
       const pluginsVal = unwrapExpression(pluginsLookup.prop.value);
-      if (pluginsExprContainsGlide(pluginsVal, body, existingImport)) {
+      const presence = checkPluginsExprGlide(pluginsVal, body, existingImport);
+      if (presence === 'present') {
         return { status: 'already-configured' };
+      }
+      if (presence === 'unresolved') {
+        return {
+          status: 'manual-required',
+          reason: 'A plugin binding in `plugins` is modified after initialization; setup cannot determine whether glideSourceStamping() is already registered.',
+          snippet,
+        };
       }
       if (!pluginsVal || !t.isArrayExpression(pluginsVal)) {
         return { status: 'manual-required', reason: 'The `plugins` property is not a static array literal.', snippet };
@@ -849,7 +866,7 @@ export function patchConfigSource(
             const boundPlugins = lookupObjectProperty(viteObj, 'plugins');
             if (
               boundPlugins.status === 'found'
-              && pluginsExprContainsGlide(unwrapExpression(boundPlugins.prop.value), body, existingImport)
+              && checkPluginsExprGlide(unwrapExpression(boundPlugins.prop.value), body, existingImport) === 'present'
             ) {
               return { status: 'already-configured' };
             }
@@ -863,8 +880,16 @@ export function patchConfigSource(
       }
       if (pluginsLookup.status === 'found') {
         const pluginsVal = unwrapExpression(pluginsLookup.prop.value);
-        if (pluginsExprContainsGlide(pluginsVal, body, existingImport)) {
+        const presence = checkPluginsExprGlide(pluginsVal, body, existingImport);
+        if (presence === 'present') {
           return { status: 'already-configured' };
+        }
+        if (presence === 'unresolved') {
+          return {
+            status: 'manual-required',
+            reason: 'A plugin binding in `vite.plugins` is modified after initialization; setup cannot determine whether glideSourceStamping() is already registered.',
+            snippet,
+          };
         }
         if (!pluginsVal || !t.isArrayExpression(pluginsVal)) {
           return { status: 'manual-required', reason: 'The `vite.plugins` property is not a static array literal.', snippet };

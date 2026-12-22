@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as vm from 'node:vm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   createMinimalConfig,
@@ -413,14 +414,14 @@ export default defineConfig({
       expect(sameLineRes.code.indexOf("require('@srivarsank/glide/vite-plugin')")).toBeLessThan(
         sameLineRes.code.indexOf('module.exports'),
       );
-      // Verify the patched CJS module evaluates without ReferenceError.
+      // Verify the patched CJS module evaluates without ReferenceError in an isolated VM context.
       const mod = { exports: null as unknown };
       const fakeRequire = (id: string) => {
         if (id === 'vite') return { defineConfig: (c: unknown) => c };
         if (id === '@srivarsank/glide/vite-plugin') return { glideSourceStamping: () => ({ name: 'glide' }) };
         throw new Error(`unexpected require ${id}`);
       };
-      new Function('require', 'module', 'exports', sameLineRes.code)(fakeRequire, mod, {});
+      vm.runInNewContext(sameLineRes.code, { require: fakeRequire, module: mod, exports: {} });
       expect((mod.exports as { plugins: Array<{ name: string }> }).plugins).toEqual([{ name: 'glide' }]);
     }
 
@@ -461,6 +462,23 @@ export default defineConfig(({ command }) => ({
 }));
 `;
     expect(patchConfigSource(conditionalPlugin, { kind: 'vite', syntax: 'esm' })).toEqual({ status: 'already-configured' });
+
+    // Mutated plugin bindings cannot prove Glide is absent and must require manual setup (Vite and Astro).
+    const mutatedPlugins = `import { defineConfig } from 'vite';
+import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
+const plugins = [glideSourceStamping()];
+plugins.push(other());
+export default defineConfig({ plugins: [...plugins] });
+`;
+    expect(patchConfigSource(mutatedPlugins, { kind: 'vite', syntax: 'esm' }).status).toBe('manual-required');
+
+    const astroMutatedPlugins = `import { defineConfig } from 'astro/config';
+import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
+const plugins = [glideSourceStamping()];
+plugins.push(other());
+export default defineConfig({ vite: { plugins: [...plugins] } });
+`;
+    expect(patchConfigSource(astroMutatedPlugins, { kind: 'astro', syntax: 'esm' }).status).toBe('manual-required');
   });
 });
 
@@ -621,6 +639,70 @@ export default defineConfig({ site: 'https://example.com' });
     expect(fs.readFileSync(customSkillFile, 'utf8')).toBe('# Custom Glide Skill\n');
     expect(fs.readFileSync(customExtraFile, 'utf8')).toBe('keep me\n');
     expect(JSON.parse(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8'))).toEqual(customMcp);
+  });
+
+  test('preserves skill folders missing SKILL.md, installs into JSONC .vscode/mcp.json, and rejects invalid glide entries', async () => {
+    // 1. Existing skill directory without SKILL.md is preserved during setup --with-ai.
+    const skillDir = makeTempProject('glide-setup-skill-dir-');
+    fs.writeFileSync(path.join(skillDir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    const customDir = path.join(skillDir, '.agents', 'skills', 'glide');
+    fs.mkdirSync(customDir, { recursive: true });
+    fs.writeFileSync(path.join(customDir, 'team-notes.md'), 'do not wipe\n');
+
+    const skillRes = await setupProject({ project: skillDir, skills: true });
+    expect(skillRes.ok).toBe(true);
+    expect(fs.readFileSync(path.join(customDir, 'team-notes.md'), 'utf8')).toBe('do not wipe\n');
+    expect(fs.existsSync(path.join(customDir, 'SKILL.md'))).toBe(false);
+    expect(fs.existsSync(path.join(skillDir, '.agents', 'skills', 'glide-setup', 'SKILL.md'))).toBe(true);
+
+    // 2. JSONC .vscode/mcp.json with comments and trailing commas gets Glide inserted without losing comments.
+    const vscodeDir = makeTempProject('glide-setup-vscode-jsonc-');
+    fs.writeFileSync(path.join(vscodeDir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    fs.mkdirSync(path.join(vscodeDir, '.vscode'), { recursive: true });
+    const vscodeMcp = path.join(vscodeDir, '.vscode', 'mcp.json');
+    fs.writeFileSync(vscodeMcp, [
+      '{',
+      '  // Team MCP servers',
+      '  "servers": {',
+      '    "existing": { "type": "stdio", "command": "node", "args": ["tool.js"] }, // keep comment',
+      '  },',
+      '}',
+      '',
+    ].join('\n'));
+
+    const dryJsonc = await setupProject({ project: vscodeDir, dryRun: true, mcp: true, mcpAgent: 'vscode' });
+    expect(dryJsonc.ok).toBe(true);
+    expect(dryJsonc.ai?.mcp).toEqual({ status: 'would-install', agents: ['vscode'] });
+
+    const realJsonc = await setupProject({ project: vscodeDir, mcp: true, mcpAgent: 'vscode' });
+    expect(realJsonc.ok).toBe(true);
+    expect(realJsonc.ai?.mcp).toEqual({ status: 'installed', agents: ['vscode'] });
+    const updatedJsonc = fs.readFileSync(vscodeMcp, 'utf8');
+    expect(updatedJsonc).toContain('// Team MCP servers');
+    expect(updatedJsonc).toContain('// keep comment');
+    expect(updatedJsonc).toContain('"existing"');
+    expect(updatedJsonc).toContain('"glide"');
+
+    const rerunJsonc = await setupProject({ project: vscodeDir, mcp: true, mcpAgent: 'vscode' });
+    expect(rerunJsonc.ok).toBe(true);
+    expect(rerunJsonc.ai?.mcp).toEqual({ status: 'already-configured', agents: ['vscode'], preservedAgents: ['vscode'] });
+
+    // 3. Invalid glide entry (`null`) fails in both dry-run and real run while preserving the file.
+    const invalidDir = makeTempProject('glide-setup-invalid-glide-entry-');
+    fs.writeFileSync(path.join(invalidDir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    const invalidMcpPath = path.join(invalidDir, '.mcp.json');
+    const invalidMcpRaw = '{"mcpServers":{"glide":null}}\n';
+    fs.writeFileSync(invalidMcpPath, invalidMcpRaw);
+
+    const dryInvalid = await setupProject({ project: invalidDir, dryRun: true, mcp: true, mcpAgent: 'claude' });
+    expect(dryInvalid.ok).toBe(false);
+    expect(dryInvalid.ai?.mcp.status).toBe('failed');
+
+    const realInvalid = await setupProject({ project: invalidDir, mcp: true, mcpAgent: 'claude' });
+    expect(realInvalid.ok).toBe(false);
+    expect(realInvalid.ai?.mcp.status).toBe('failed');
+    expect(realInvalid.ai?.mcp.errors?.[0]).toContain('invalid "mcpServers.glide"');
+    expect(fs.readFileSync(invalidMcpPath, 'utf8')).toBe(invalidMcpRaw);
   });
 
   test('returns structured JSON on CLI argument errors and filesystem failures without unhandled rejects', async () => {
