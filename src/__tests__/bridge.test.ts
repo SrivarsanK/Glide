@@ -747,6 +747,16 @@ describe('Bridge Script Syntax & Integrity', () => {
     nodes[0].nodeValue = 'Current';
     send({ type: 'glide:clear-optimistic', settle: false });
     expect(el.textContent).toBe('Current');
+
+    // A scoped clear drops only the target element's optimistic style without touching pending optimistic text.
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { width: '180px' } });
+    send({ type: 'glide:optimistic-text', source: 'src/App.tsx:1:1', value: 'Pending text' });
+    expect(attrs.has('data-glide-optimistic')).toBe(true);
+    expect(rules).toHaveLength(1);
+    send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/App.tsx:1:1' });
+    expect(attrs.has('data-glide-optimistic')).toBe(false);
+    expect(rules).toHaveLength(0);
+    expect(el.textContent).toBe('Pending text');
   });
 
   test('an artboard takes a colour scheme inside its own document and gives it back', () => {

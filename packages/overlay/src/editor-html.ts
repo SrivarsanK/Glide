@@ -1369,9 +1369,11 @@ ${getEditorBodyMarkup(config)}
             }, breakpoint, onlyFrame);
           }
 
-          /** Ends Instant-mode previews across every artboard: now for a failed save, after re-render for a saved one. */
-          function clearOptimisticInIframe(saved) {
-            postToPreviewFrames({ type: 'glide:clear-optimistic', settle: !!saved });
+          /** Ends Instant-mode previews across every artboard: now for a failed save, after re-render for a saved one, or scoped to one element. */
+          function clearOptimisticInIframe(saved, sourceId) {
+            postToPreviewFrames(sourceId
+              ? { type: 'glide:clear-optimistic', settle: !!saved, sourceId: sourceId }
+              : { type: 'glide:clear-optimistic', settle: !!saved });
           }
 
           function clearPreviewInIframe(sourceId) {
@@ -3438,7 +3440,7 @@ ${getEditorBodyMarkup(config)}
                   || (resizesY && Math.abs(resizeFinalH - startRect.height) > 1);
                 if (sizeChanged) {
                   if (typeof stagingModeActive !== 'undefined' && stagingModeActive && typeof clearOptimisticInIframe === 'function') {
-                    clearOptimisticInIframe(false);
+                    clearOptimisticInIframe(false, selectedElement.source);
                   }
                   const styles = {};
                   if (resizesX) styles.width = resizeFinalW + 'px';
@@ -3461,7 +3463,7 @@ ${getEditorBodyMarkup(config)}
                   selectedRect = freshRect;
                   if (selectedRects.length > 0) selectedRects[0] = freshRect;
                 } else if (typeof clearOptimisticInIframe === 'function') {
-                  clearOptimisticInIframe(false);
+                  clearOptimisticInIframe(false, selectedElement.source);
                 }
 
                 // Ask iframe to re-report the element after HMR settles (gives
@@ -3520,7 +3522,9 @@ ${getEditorBodyMarkup(config)}
                 if (!(TOOL_CONFIGS[currentTool] && TOOL_CONFIGS[currentTool].needsBlocker) && !spaceHeld) blocker.style.display = 'none';
               }
               resizePointerId = null;
-              if (typeof clearOptimisticInIframe === 'function') clearOptimisticInIframe(false);
+              if (typeof clearOptimisticInIframe === 'function') {
+                clearOptimisticInIframe(false, selectedElement ? selectedElement.source : undefined);
+              }
               if (selectedElement) {
                 const rIframe = primaryPreview();
                 if (rIframe && rIframe.contentWindow) {

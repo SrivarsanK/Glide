@@ -114,6 +114,12 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
     else settle();
   }
 
+  function clearElement(el: Element) {
+    if (!optimisticStyles.delete(el)) return;
+    el.removeAttribute('data-glide-optimistic');
+    renderOptimisticStyles();
+  }
+
   function settleIfPending() {
     if (optimisticSettle) settle();
   }
@@ -121,6 +127,7 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
   return {
     applyText: applyText,
     applyStyle: applyStyle,
+    clearElement: clearElement,
     scheduleClear: scheduleClear,
     settleIfPending: settleIfPending,
   };

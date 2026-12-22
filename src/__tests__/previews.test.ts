@@ -644,7 +644,7 @@ test('resize pointercancel and no-change pointerup clear optimistic styles acros
     function clearTimeout() {} function setTimeout() { return 1; }
     function drawOverlay() {}
     function primaryPreview() { return null; }
-    function clearOptimisticInIframe(settle) { cleared.push(settle); }
+    function clearOptimisticInIframe(settle, sourceId) { cleared.push({ settle, sourceId }); }
     function sendPositionChange(src, styles) { committed.push({ src, styles }); }
     ${cancelListener};
 
@@ -669,7 +669,7 @@ test('resize pointercancel and no-change pointerup clear optimistic styles acros
     // 3. Staged resize commit clears optimistic resize rules before staging so Before/Discard roll back cleanly.
     const events = [];
     let stagingModeActive = true;
-    clearOptimisticInIframe = (settle) => { events.push({ kind: 'clear', settle }); };
+    clearOptimisticInIframe = (settle, sourceId) => { events.push({ kind: 'clear', settle, sourceId }); };
     sendPositionChange = (src, styles) => { events.push({ kind: 'commit', src, styles }); };
     isResizing = true;
     startRect = { x: 100, y: 50, width: 120, height: 21 };
@@ -692,16 +692,16 @@ test('resize pointercancel and no-change pointerup clear optimistic styles acros
   `, context);
 
   expect(vm.runInContext('afterNoChangeUp', context)).toEqual({
-    cleared: [false],
+    cleared: [{ settle: false, sourceId: 'App.tsx:2:1' }],
     committed: 0,
     selectedWidth: 120,
   });
   expect(vm.runInContext('afterCancel', context)).toEqual({
-    cleared: [false],
+    cleared: [{ settle: false, sourceId: 'App.tsx:2:1' }],
     isResizing: false,
   });
   expect(vm.runInContext('afterStagedUp', context)).toEqual([
-    { kind: 'clear', settle: false },
+    { kind: 'clear', settle: false, sourceId: 'App.tsx:2:1' },
     { kind: 'commit', src: 'App.tsx:2:1', styles: { width: '180px' } },
   ]);
   expect(vm.runInContext('afterInstantUp', context)).toEqual([

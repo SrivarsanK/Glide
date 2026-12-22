@@ -1348,7 +1348,12 @@ export function glideBridge(
     // A failed save drops its previews now. A saved one waits for the page to re-render from source, which
     // can not be told apart from other page updates: the next one, or a second, whichever comes first.
     if (e.data.type === 'glide:clear-optimistic') {
-      bridgePreview.scheduleClear(!!e.data.settle);
+      if (e.data.sourceId) {
+        var clearEl = resolveElementById(e.data.sourceId);
+        if (clearEl) bridgePreview.clearElement(clearEl);
+      } else {
+        bridgePreview.scheduleClear(!!e.data.settle);
+      }
     }
     if (e.data.type === 'glide:preview-style') {
       var pid = e.data.sourceId || e.data.source || e.data.id;
