@@ -732,6 +732,9 @@ test('an agent edit made through Glide carries the selection and staged edits al
 });
 
 test('an outside change ends a selection or copy unless the same element is still at its line', () => {
+  // Looked up once: each lookup searches the whole editor script.
+  const served = ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'syncFileMetadata',
+    'shouldApplyTree', 'flushLiveEdits', 'flushPendingEdits', 'dropMovedReferences', 'acceptTreeMessage', 'pageRendered'].map(fn).join(' ');
   const setup = () => {
     const context = vm.createContext({ createSourceMapping });
     vm.runInContext(`
@@ -744,8 +747,7 @@ test('an outside change ends a selection or copy unless the same element is stil
       const sourceProps = { request() {} };
       function showToast() {}
       function clearEditorSelection() { selectedElement = null; selectedSources = []; selectionSnapshots.clear(); }
-      ${['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'syncFileMetadata',
-        'shouldApplyTree', 'flushLiveEdits', 'flushPendingEdits', 'dropMovedReferences', 'acceptTreeMessage', 'pageRendered'].map(fn).join(' ')}
+      ${served}
       const node = (line, className) => ({ id: 'line:' + line + ':col:2:' + className.repeat(8), children: [] });
       const tree = (file, digest, ...nodes) => acceptTreeMessage({ type: 'tree', file, digest, tree: nodes });
       const select = (source, owners = [], extra = {}) => { selectedElement = { source, owners, ...extra }; selectedSources = [source]; selectionSnapshots.set(source, { owners }); };
