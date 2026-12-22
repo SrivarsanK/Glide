@@ -7,8 +7,11 @@ import { afterEach, describe, expect, test } from 'vitest';
 const read = (name: string) => fs.readFileSync(path.resolve(__dirname, '../../.github/workflows', name), 'utf8');
 const publisher = read('pr-artifacts.yml');
 const script = publisher.split('run: |\n')[1].replace(/^ {10}/gm, '');
-// The guards use only == and &&, which mean the same in JavaScript.
-const guard = (source: string, github: object) => new Function('github', `return ${source}`)(github);
+/** Evaluates an `if:` made of `github.path == 'value'` parts joined by &&, and throws on anything else. */
+const guard = (source: string, github: object) => source.split(' && ').every(part => {
+  const [, keys, value] = part.match(/^github\.([\w.]+) == '([^']*)'$/)!;
+  return keys.split('.').reduce((at: any, key) => at[key], github) === value;
+});
 
 const SHA = 'a'.repeat(40);
 const hasBash = spawnSync('bash', ['-c', 'exit 0']).status === 0;
@@ -72,6 +75,8 @@ describe('pr-artifacts workflow', () => {
         expect(result.published).toEqual([`pr-artifact publish ${number} --name editor-screenshot --body-file report/report.md --attach report/editor.png --commit ${SHA}`]);
         expect(result.report).toContain('](./editor.png)');
         expect(result.report).toContain('https://example.test/run/7');
+        // The pull request's code made the image, and the report is posted in this repository's name.
+        expect(result.report).toContain('not a verified result');
       }
     });
 
