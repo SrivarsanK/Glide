@@ -62,3 +62,29 @@ export function previewTargetFrames(frames, homeFrame, homeWidth, breakpoint, br
   if (minWidth === null) return list;
   return list.filter(frame => artboardFrameWidth(frame, homeFrame, homeWidth) >= minWidth);
 }
+
+/** Expected recipient origin for postMessage to an artboard iframe, or null when missing or cross-origin vs home. */
+export function previewFrameOrigin(frame, homeFrame, baseHref) {
+  const urlOf = (item) => {
+    if (!item) return '';
+    const src = item.src && item.src !== 'about:blank' ? item.src : '';
+    const attr = item.getAttribute && item.getAttribute('data-glide-src');
+    return src || attr || '';
+  };
+  const originOf = (url) => {
+    if (!url) return '';
+    try {
+      const parsed = new URL(url, baseHref || undefined);
+      return parsed.origin && parsed.origin !== 'null' ? parsed.origin : '';
+    } catch (e) {
+      return '';
+    }
+  };
+  const frameOrigin = originOf(urlOf(frame));
+  if (!frameOrigin) return null;
+  if (homeFrame && frame !== homeFrame) {
+    const homeOrigin = originOf(urlOf(homeFrame));
+    if (!homeOrigin || frameOrigin !== homeOrigin) return null;
+  }
+  return frameOrigin;
+}

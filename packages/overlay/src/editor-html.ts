@@ -13,7 +13,7 @@ import { getEditorBaseStyles } from './editor-base-styles.js';
 import { getEditorBodyMarkup } from './editor-markup.js';
 import { snapArtboard, placeArtboard, readArtboardLayout } from './artboard-layout.js';
 import { createEditorNavigation } from './editor-navigation.js';
-import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames } from './previews.js';
+import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames, previewFrameOrigin } from './previews.js';
 import { routeParams, fillRoute } from './artboards.js';
 import { createLayerSeparation } from './layer-separation.js';
 import { resolveLivePreviewUrl } from './live-preview.js';
@@ -211,6 +211,7 @@ ${getEditorBodyMarkup(config)}
           ${breakpointMinWidth.toString()}
           ${artboardFrameWidth.toString()}
           ${previewTargetFrames.toString()}
+          ${previewFrameOrigin.toString()}
           ${routeParams.toString()}
           ${fillRoute.toString()}
           ${snapArtboard.toString()}
@@ -1283,16 +1284,21 @@ ${getEditorBodyMarkup(config)}
             });
           }
 
-          function postToPreviewFrames(payload, breakpoint) {
-            const frames = typeof artboardFrames === 'function' ? artboardFrames() : [primaryPreview()];
+          function postToPreviewFrames(payload, breakpoint, onlyFrame) {
+            const frames = onlyFrame ? [onlyFrame] : (typeof artboardFrames === 'function' ? artboardFrames() : [primaryPreview()]);
             const home = typeof homePreview === 'function' ? homePreview() : primaryPreview();
             const width = typeof iframeWidth !== 'undefined' && iframeWidth ? iframeWidth.current : 0;
             const bps = typeof projectBreakpoints !== 'undefined' ? projectBreakpoints : null;
             const targets = typeof previewTargetFrames === 'function'
               ? previewTargetFrames(frames, home, width, breakpoint, bps)
               : frames.filter(frame => frame && frame.contentWindow);
+            const baseHref = typeof window !== 'undefined' && window.location ? window.location.href : '';
+            const homeHasUrl = !!(home && (home.src || (home.getAttribute && home.getAttribute('data-glide-src'))));
             targets.forEach(frame => {
-              frame.contentWindow.postMessage(payload, '*');
+              const origin = typeof previewFrameOrigin === 'function' ? previewFrameOrigin(frame, home, baseHref) : null;
+              const frameHasUrl = !!(frame && (frame.src || (frame.getAttribute && frame.getAttribute('data-glide-src'))));
+              if (!origin && (baseHref || homeHasUrl || frameHasUrl)) return;
+              frame.contentWindow.postMessage(payload, origin || '*');
             });
           }
 
@@ -1357,12 +1363,12 @@ ${getEditorBodyMarkup(config)}
             }
           }
 
-          function previewStyleInIframe(sourceId, styles, breakpoint) {
+          function previewStyleInIframe(sourceId, styles, breakpoint, onlyFrame) {
             postToPreviewFrames({
               type: 'glide:preview-style',
               sourceId: sourceId,
               styles: styles
-            }, breakpoint);
+            }, breakpoint, onlyFrame);
           }
 
           /** Ends Instant-mode previews across every artboard: now for a failed save, after re-render for a saved one. */
@@ -1455,7 +1461,11 @@ ${getEditorBodyMarkup(config)}
               });
             });
 
-            if (change.type === 'class' && change.property) {
+            const wasBefore = previewState !== 'after';
+            previewState = 'after';
+            if (typeof applyStagedPreviews === 'function') {
+              applyStagedPreviews(wasBefore ? null : domTarget);
+            } else if (change.type === 'class' && change.property) {
               previewStyleInIframe(domTarget, { [change.property]: change.value }, change.breakpoint);
             } else if (['multi-class', 'style', 'layout'].includes(change.type) && typeof change.value === 'object') {
               previewStyleInIframe(domTarget, change.value, change.breakpoint);
@@ -1469,17 +1479,17 @@ ${getEditorBodyMarkup(config)}
               previewStyleInIframe(domTarget, { [change.property]: change.value }, change.breakpoint);
             }
 
-            previewState = 'after';
             updateStagingBarUI();
             if (fromPage && !stagingModeActive) showToast('info', 'Edits made on the page are staged. Click Apply to save them.');
           }
 
-          function applyStagedPreviews() {
+          function applyStagedPreviews(filterTarget, onlyFrame) {
             const stylesByTarget = new Map();
             const textByTarget = new Map();
             stagedEdits.forEach((propMap, source) => {
               propMap.forEach((item) => {
                 const domTarget = item.previewTarget || source;
+                if (filterTarget && domTarget !== filterTarget) return;
                 const ch = item.change;
                 const bp = ch.breakpoint || '';
                 const bucketKey = JSON.stringify([domTarget, bp]);
@@ -1500,11 +1510,16 @@ ${getEditorBodyMarkup(config)}
               const wb = typeof breakpointMinWidth === 'function' ? (breakpointMinWidth(b.breakpoint, bps) ?? 0) : 0;
               return wa - wb;
             }).forEach(({ domTarget, breakpoint, styles }) => {
-              if (Object.keys(styles).length > 0) previewStyleInIframe(domTarget, styles, breakpoint || undefined);
+              if (Object.keys(styles).length > 0) previewStyleInIframe(domTarget, styles, breakpoint || undefined, onlyFrame);
             });
             textByTarget.forEach((value, domTarget) => {
-              postToPreviewFrames({ type: 'glide:preview-text', source: domTarget, value });
+              postToPreviewFrames({ type: 'glide:preview-text', source: domTarget, value }, undefined, onlyFrame);
             });
+          }
+
+          function replayStagedPreviewsForFrame(frame) {
+            if (!frame || typeof stagedEdits === 'undefined' || !stagedEdits.size || previewState !== 'after') return;
+            applyStagedPreviews(null, frame);
           }
 
           function reconcileStagedPreviews() {
@@ -2248,23 +2263,21 @@ ${getEditorBodyMarkup(config)}
             if (!source) return;
             const change = { type: 'text', value: newText };
 
-            // 1. Optimistic live update to canvas
-            postToPreviewFrames({
-              type: 'glide:optimistic-text',
-              source: source,
-              id: source,
-              value: newText
-            });
-
-            // 2. In-memory update of tree node
+            // 1. In-memory update of tree node
             if (node) {
               node.text = newText;
             }
 
-            // 3. Staged Mode or Direct Mode
+            // 2. Staged Mode (single rollback path via glide:preview-text) or Direct Mode (optimistic + WS)
             if (stagingModeActive) {
               stageEdit(source, change);
             } else {
+              postToPreviewFrames({
+                type: 'glide:optimistic-text',
+                source: source,
+                id: source,
+                value: newText
+              });
               if (socket && socket.readyState === WebSocket.OPEN) {
                 const parsed = parseSource(source);
                 if (parsed) {
@@ -2284,13 +2297,14 @@ ${getEditorBodyMarkup(config)}
               }
             }
 
-            // 4. Select element in iframe so properties panel is in sync
+            // 3. Select element in active iframe so properties panel is in sync
+            const iframe = primaryPreview();
             if (iframe && iframe.contentWindow) {
-              iframe.contentWindow.postMessage({
+              postToPreviewFrames({
                 type: 'glide:select-element-by-id',
                 id: source,
                 isShift: false
-              }, '*');
+              }, undefined, iframe);
             }
 
             renderLayersTree(layerTree);
@@ -3431,21 +3445,23 @@ ${getEditorBodyMarkup(config)}
                   if (movedDx) styles.left = Math.round(resizeInitialLeft + movedDx) + 'px';
                   if (movedDy) styles.top = Math.round(resizeInitialTop + movedDy) + 'px';
                   sendPositionChange(selectedElement.source, styles);
-                }
 
-                // ── Immediately update local rects so canvas handles redraw
-                // at the correct new size (before HMR fires). This prevents
-                // a second resize from starting with stale startRect dimensions.
-                const newX = resizeDir.includes('l') ? startRect.x + (startRect.width - resizeFinalW) : startRect.x;
-                const newY = resizeDir.includes('t') ? startRect.y + (startRect.height - resizeFinalH) : startRect.y;
-                const freshRect = {
-                  x: newX,
-                  y: newY,
-                  width: resizesX ? resizeFinalW : startRect.width,
-                  height: resizesY ? resizeFinalH : startRect.height
-                };
-                selectedRect = freshRect;
-                if (selectedRects.length > 0) selectedRects[0] = freshRect;
+                  // ── Immediately update local rects so canvas handles redraw
+                  // at the correct new size (before HMR fires). This prevents
+                  // a second resize from starting with stale startRect dimensions.
+                  const newX = resizeDir.includes('l') ? startRect.x + (startRect.width - resizeFinalW) : startRect.x;
+                  const newY = resizeDir.includes('t') ? startRect.y + (startRect.height - resizeFinalH) : startRect.y;
+                  const freshRect = {
+                    x: newX,
+                    y: newY,
+                    width: resizesX ? resizeFinalW : startRect.width,
+                    height: resizesY ? resizeFinalH : startRect.height
+                  };
+                  selectedRect = freshRect;
+                  if (selectedRects.length > 0) selectedRects[0] = freshRect;
+                } else if (typeof clearOptimisticInIframe === 'function') {
+                  clearOptimisticInIframe(false);
+                }
 
                 // Ask iframe to re-report the element after HMR settles (gives
                 // fresh computed styles and confirms actual rendered dimensions)
@@ -3503,6 +3519,7 @@ ${getEditorBodyMarkup(config)}
                 if (!(TOOL_CONFIGS[currentTool] && TOOL_CONFIGS[currentTool].needsBlocker) && !spaceHeld) blocker.style.display = 'none';
               }
               resizePointerId = null;
+              if (typeof clearOptimisticInIframe === 'function') clearOptimisticInIframe(false);
               if (selectedElement) {
                 const rIframe = primaryPreview();
                 if (rIframe && rIframe.contentWindow) {
@@ -4087,6 +4104,7 @@ ${getEditorBodyMarkup(config)}
             if (action === 'ready') {
               syncArtboard(sender);
               if (typeof requestArtboardTree === 'function') requestArtboardTree(sender);
+              if (typeof replayStagedPreviewsForFrame === 'function') replayStagedPreviewsForFrame(sender);
               return;
             }
             if (action === 'size') {
@@ -4115,6 +4133,7 @@ ${getEditorBodyMarkup(config)}
               }
               syncArtboard(sender);
               if (typeof sender !== 'undefined' && sender && sender !== homePreview() && typeof requestArtboardTree === 'function') requestArtboardTree(sender);
+              if (typeof replayStagedPreviewsForFrame === 'function') replayStagedPreviewsForFrame(sender);
               syncMirrorInput();
               importPageNotes();
               const loadingEl = document.getElementById('canvas-loading');

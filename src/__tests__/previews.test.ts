@@ -3,7 +3,8 @@ import { parse } from '@babel/parser';
 import { describe, expect, test } from 'vitest';
 import { glideBridge } from '../../packages/core/src/bridge-script.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
-import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames } from '../../packages/overlay/src/previews.js';
+import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
+import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames, previewFrameOrigin } from '../../packages/overlay/src/previews.js';
 
 describe('preview widths', () => {
   test('picks a width under the first breakpoint, then the theme', () => {
@@ -273,4 +274,398 @@ test('reconcileStagedPreviews clears and re-filters staged previews when an artb
     { type: 'glide:clear-preview', sourceId: undefined },
     { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'red' } },
   ]);
+});
+
+test('previewFrameOrigin and postToPreviewFrames bind targetOrigin and block cross-origin or unloaded frames', () => {
+  const baseHref = 'http://localhost:5173/__glide/';
+  const makeFrame = (src: string, attr?: string) => ({
+    src,
+    getAttribute: (name: string) => (name === 'data-glide-src' ? (attr ?? null) : null),
+  });
+  const home = makeFrame('http://localhost:5173/');
+  const sameMirror = makeFrame('http://localhost:5173/about');
+  const relativeMirror = makeFrame('', '/pricing');
+  const evilMirror = makeFrame('https://evil.example/phish', '/pricing');
+  const blankMirror = makeFrame('about:blank');
+  const dataMirror = makeFrame('data:text/html,<script></script>');
+  const emptyHome = makeFrame('');
+
+  expect(previewFrameOrigin(home, home, baseHref)).toBe('http://localhost:5173');
+  expect(previewFrameOrigin(sameMirror, home, baseHref)).toBe('http://localhost:5173');
+  expect(previewFrameOrigin(relativeMirror, home, baseHref)).toBe('http://localhost:5173');
+  expect(previewFrameOrigin(evilMirror, home, baseHref)).toBeNull();
+  expect(previewFrameOrigin(blankMirror, home, baseHref)).toBeNull();
+  expect(previewFrameOrigin(dataMirror, home, baseHref)).toBeNull();
+  expect(previewFrameOrigin(sameMirror, emptyHome, baseHref)).toBeNull();
+
+  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
+  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
+    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames'];
+  const functions = names.map(name => declared(script, name)).join('\n');
+  const sent: Record<string, Array<{ msg: unknown; origin: string }>> = { home: [], same: [], evil: [], unloaded: [] };
+  const frameWithPost = (key: string, width: number, src: string, attr?: string) => ({
+    src,
+    style: { width: `${width}px` },
+    isConnected: true,
+    getAttribute: (name: string) => (name === 'data-glide-src' ? (attr ?? null) : null),
+    contentWindow: { postMessage(msg: unknown, origin: string) { sent[key].push({ msg, origin }); } },
+  });
+  const fHome = frameWithPost('home', 1440, 'http://localhost:5173/');
+  const fSame = frameWithPost('same', 768, '', '/about');
+  const fEvil = frameWithPost('evil', 768, 'https://evil.example/');
+  const fUnloaded = frameWithPost('unloaded', 768, '');
+  const host = { querySelectorAll: () => [fSame, fEvil, fUnloaded] };
+
+  const context = vm.createContext({
+    URL,
+    window: { location: { href: baseHref } },
+    document: { getElementById: (id: string) => (id === 'app-iframe' ? fHome : id === 'breakpoint-mirrors' ? host : null) },
+  });
+  vm.runInContext(`
+    var activeArtboard = null;
+    const iframeWidth = { current: 1440 };
+    let projectBreakpoints = null;
+    ${functions}
+    postToPreviewFrames({ type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Secret draft' });
+  `, context);
+
+  expect(sent.home).toEqual([{ msg: { type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Secret draft' }, origin: 'http://localhost:5173' }]);
+  expect(sent.same).toEqual([{ msg: { type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Secret draft' }, origin: 'http://localhost:5173' }]);
+  expect(sent.evil).toEqual([]);
+  expect(sent.unloaded).toEqual([]);
+
+  // Without window.location (non-browser VM), an explicit cross-origin URL still gets blocked rather than falling back to '*'.
+  sent.home.length = sent.evil.length = 0;
+  const noLocationCtx = vm.createContext({
+    URL,
+    document: { getElementById: (id: string) => (id === 'app-iframe' ? fHome : id === 'breakpoint-mirrors' ? { querySelectorAll: () => [fEvil] } : null) },
+  });
+  vm.runInContext(`
+    var activeArtboard = null;
+    const iframeWidth = { current: 1440 };
+    let projectBreakpoints = null;
+    ${functions}
+    postToPreviewFrames({ type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Draft' });
+  `, noLocationCtx);
+  expect(sent.home).toEqual([{ msg: { type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Draft' }, origin: 'http://localhost:5173' }]);
+  expect(sent.evil).toEqual([]);
+});
+
+test('stageEdit applies staged styles in ascending breakpoint order and restores all targets when leaving Before mode', () => {
+  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
+  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
+    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'previewStyleInIframe',
+    'clearPreviewInIframe', 'applyStagedPreviews', 'stageEdit', 'togglePreviewMode',
+    'normalizePathSlash', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource'];
+  const functions = names.map(name => declared(script, name)).join('\n');
+  const sent: Record<string, unknown[]> = { home: [], mobile: [] };
+  const makeFrame = (key: string, width: number) => ({
+    src: 'http://localhost:5173/',
+    style: { width: `${width}px` },
+    isConnected: true,
+    getAttribute: () => null,
+    contentWindow: { postMessage(msg: unknown) { sent[key].push(msg); } },
+  });
+  const home = makeFrame('home', 1440);
+  const mobile = makeFrame('mobile', 375);
+  const host = { querySelectorAll: () => [mobile] };
+
+  const context = vm.createContext({
+    URL,
+    sent,
+    createSourceMapping,
+    window: { location: { href: 'http://localhost:5173/__glide/' } },
+    document: { getElementById: (id: string) => (id === 'app-iframe' ? home : id === 'breakpoint-mirrors' ? host : null) },
+  });
+  vm.runInContext(`
+    var activeArtboard = null;
+    const iframeWidth = { current: 1440 };
+    let projectBreakpoints = [['md', '48rem'], ['lg', '64rem']];
+    let currentFile = 'App.tsx', pendingBatch = null, previewState = 'after', stagingModeActive = true;
+    const sourceFileAliases = new Map(), fileDigests = new Map(), stagedEdits = new Map();
+    const sourceMapping = createSourceMapping();
+    const mutationScope = {
+      capture: (c) => c,
+      entries: (c) => [{ key: (c.breakpoint || 'base') + ':' + (c.property || c.type), change: c }],
+    };
+    function showToast() {} function updateStagingBarUI() {}
+    ${functions}
+    setFileDigest('App.tsx', 'd1');
+
+    // Stage lg FIRST, then base SECOND on the same target: wide artboard must still see base before lg.
+    stageEdit('App.tsx:2:1', { type: 'class', property: 'color', value: 'red', breakpoint: 'lg' });
+    sent.home.length = sent.mobile.length = 0;
+    stageEdit('App.tsx:2:1', { type: 'class', property: 'color', value: 'blue' });
+    const afterBaseStage = { home: sent.home.slice(), mobile: sent.mobile.slice() };
+
+    // Toggle to Before, then stage a second target: both targets must replay when returning to After.
+    togglePreviewMode();
+    sent.home.length = sent.mobile.length = 0;
+    stageEdit('App.tsx:3:1', { type: 'text', value: 'Hello' });
+    const afterLeavingBefore = { home: sent.home.slice(), mobile: sent.mobile.slice(), previewState };
+  `, context);
+
+  expect(vm.runInContext('afterBaseStage', context)).toEqual({
+    home: [
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue' } },
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'red' } },
+    ],
+    mobile: [
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue' } },
+    ],
+  });
+  expect(vm.runInContext('afterLeavingBefore', context)).toEqual({
+    previewState: 'after',
+    home: [
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue' } },
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'red' } },
+      { type: 'glide:preview-text', source: 'App.tsx:3:1', value: 'Hello' },
+    ],
+    mobile: [
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue' } },
+      { type: 'glide:preview-text', source: 'App.tsx:3:1', value: 'Hello' },
+    ],
+  });
+});
+
+test('replayStagedPreviewsForFrame replays staged edits only to the newly ready artboard in width order', () => {
+  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
+  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
+    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'previewStyleInIframe',
+    'applyStagedPreviews', 'replayStagedPreviewsForFrame', 'onPageMessage'];
+  const functions = names.map(name => declared(script, name)).join('\n');
+  const sent: Record<string, unknown[]> = { home: [], wideMirror: [], narrowMirror: [] };
+  const makeFrame = (key: string, width: number) => ({
+    src: 'http://localhost:5173/',
+    style: { width: `${width}px` },
+    isConnected: true,
+    getAttribute: () => null,
+    contentWindow: { postMessage(msg: unknown) { sent[key].push(msg); } },
+  });
+  const home = makeFrame('home', 1440);
+  const wideMirror = makeFrame('wideMirror', 1280);
+  const narrowMirror = makeFrame('narrowMirror', 375);
+  const host = { querySelectorAll: () => [wideMirror, narrowMirror] };
+
+  const context = vm.createContext({
+    URL,
+    home,
+    wideMirror,
+    narrowMirror,
+    window: { location: { href: 'http://localhost:5173/__glide/' } },
+    document: { getElementById: (id: string) => (id === 'app-iframe' ? home : id === 'breakpoint-mirrors' ? host : null) },
+  });
+  vm.runInContext(`
+    var activeArtboard = null;
+    const iframeWidth = { current: 1440 }, WebSocket = { OPEN: 1 };
+    const socket = { readyState: 0, send() {} };
+    let projectBreakpoints = [['md', '48rem'], ['lg', '64rem']];
+    let previewState = 'after', lastBridgeHref = '', zoomLevel = 1, currentFile = 'App.tsx', mirrorFollowPrimary = false;
+    const stagedEdits = new Map([[
+      'App.tsx:2:1',
+      new Map([
+        ['lg:color', { previewTarget: 'App.tsx:2:1', change: { type: 'class', property: 'color', value: 'red', breakpoint: 'lg' } }],
+        ['base:color', { previewTarget: 'App.tsx:2:1', change: { type: 'class', property: 'color', value: 'blue' } }],
+        ['text', { previewTarget: 'App.tsx:2:1', change: { type: 'text', value: 'Updated' } }],
+      ]),
+    ]]);
+    function stageLocked() { return false; }
+    function syncArtboard() {}
+    function requestArtboardTree() {}
+    function holdPageMessage() { return false; }
+    function activateArtboard() {}
+    function resetNavigationState() {}
+    function syncMirrorInput() {}
+    function syncMirrorSrc() {}
+    function highlightMirrors() {}
+    function importPageNotes() {}
+    function parseSource() { return null; }
+    ${functions}
+    // Inactive mirrors report ready via action === 'ready'.
+    onPageMessage({ source: wideMirror.contentWindow, origin: 'http://localhost:5173', data: { type: 'glide:ready' } });
+    onPageMessage({ source: narrowMirror.contentWindow, origin: 'http://localhost:5173', data: { type: 'glide:ready' } });
+    // Active home artboard reloads and reports ready via data.type === 'glide:ready'.
+    onPageMessage({ source: home.contentWindow, origin: 'http://localhost:5173', data: { type: 'glide:ready', href: 'http://localhost:5173/' } });
+    // Before mode must not replay previews when a mirror reports ready.
+    previewState = 'before';
+    onPageMessage({ source: wideMirror.contentWindow, origin: 'http://localhost:5173', data: { type: 'glide:ready' } });
+  `, context);
+
+  expect(sent.home.filter((m: any) => String(m.type).startsWith('glide:preview-'))).toEqual([
+    { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue' } },
+    { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'red' } },
+    { type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Updated' },
+  ]);
+  expect(sent.wideMirror).toEqual([
+    { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue' } },
+    { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'red' } },
+    { type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Updated' },
+  ]);
+  expect(sent.narrowMirror).toEqual([
+    { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue' } },
+    { type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Updated' },
+  ]);
+});
+
+test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Staged mode, and sends optimistic text in Instant mode', () => {
+  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
+  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
+    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'sendLayerTextEdit'];
+  const functions = names.map(name => declared(script, name)).join('\n');
+  const sent: Record<string, Array<{ msg: unknown; origin: string }>> = { home: [], mirror: [] };
+  const makeFrame = (key: string, width: number) => ({
+    src: 'http://localhost:5173/',
+    style: { width: `${width}px` },
+    isConnected: true,
+    getAttribute: () => null,
+    contentWindow: { postMessage(msg: unknown, origin: string) { sent[key].push({ msg, origin }); } },
+  });
+  const home = makeFrame('home', 1440);
+  const mirror = makeFrame('mirror', 375);
+  const host = { querySelectorAll: () => [mirror] };
+
+  const context = vm.createContext({
+    URL,
+    sent,
+    window: { location: { href: 'http://localhost:5173/__glide/' } },
+    document: { getElementById: (id: string) => (id === 'app-iframe' ? home : id === 'breakpoint-mirrors' ? host : null) },
+  });
+  vm.runInContext(`
+    var activeArtboard = null;
+    const iframeWidth = { current: 1440 }, WebSocket = { OPEN: 1 };
+    let projectBreakpoints = null, stagingModeActive = true, currentFile = 'App.tsx', currentGeneration = 1, layerTree = [];
+    const stagedCalls = [], wsSent = [];
+    const socket = { readyState: 1, send(raw) { wsSent.push(JSON.parse(raw)); } };
+    function stageEdit(source, change) { stagedCalls.push({ source, change }); }
+    function parseSource(source) { return { file: 'App.tsx', line: 2, column: 1, hash: 'aa11' }; }
+    function renderLayersTree() {}
+    function showToast() {}
+    ${functions}
+    const node = { text: 'Before' };
+    sendLayerTextEdit('App.tsx:2:1:aa11', 'Staged Text', node);
+    const stagedResult = {
+      nodeText: node.text,
+      stagedCalls: stagedCalls.slice(),
+      wsCount: wsSent.length,
+      home: JSON.parse(JSON.stringify(sent.home)),
+      mirror: JSON.parse(JSON.stringify(sent.mirror)),
+    };
+    sent.home.length = sent.mirror.length = 0;
+    stagingModeActive = false;
+    sendLayerTextEdit('App.tsx:2:1:aa11', 'Instant Text', node);
+    const instantResult = {
+      nodeText: node.text,
+      wsSent: wsSent.slice(),
+      home: JSON.parse(JSON.stringify(sent.home)),
+      mirror: JSON.parse(JSON.stringify(sent.mirror)),
+    };
+  `, context);
+
+  expect(vm.runInContext('stagedResult', context)).toEqual({
+    nodeText: 'Staged Text',
+    stagedCalls: [{ source: 'App.tsx:2:1:aa11', change: { type: 'text', value: 'Staged Text' } }],
+    wsCount: 0,
+    home: [{ msg: { type: 'glide:select-element-by-id', id: 'App.tsx:2:1:aa11', isShift: false }, origin: 'http://localhost:5173' }],
+    mirror: [],
+  });
+  expect(vm.runInContext('instantResult', context)).toEqual({
+    nodeText: 'Instant Text',
+    wsSent: [{
+      type: 'edit',
+      file: 'App.tsx',
+      line: 2,
+      column: 1,
+      hash: 'aa11',
+      selector: null,
+      generation: 1,
+      viewportWidth: 1440,
+      change: { type: 'text', value: 'Instant Text' },
+    }],
+    home: [
+      { msg: { type: 'glide:optimistic-text', source: 'App.tsx:2:1:aa11', id: 'App.tsx:2:1:aa11', value: 'Instant Text' }, origin: 'http://localhost:5173' },
+      { msg: { type: 'glide:select-element-by-id', id: 'App.tsx:2:1:aa11', isShift: false }, origin: 'http://localhost:5173' },
+    ],
+    mirror: [
+      { msg: { type: 'glide:optimistic-text', source: 'App.tsx:2:1:aa11', id: 'App.tsx:2:1:aa11', value: 'Instant Text' }, origin: 'http://localhost:5173' },
+    ],
+  });
+});
+
+test('resize pointercancel and no-change pointerup clear optimistic styles across artboards', () => {
+  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
+  const ast = parse(script);
+  const extract = (predicate: (node: any) => boolean): string => {
+    let found: any;
+    const walk = (node: any) => {
+      if (!node || typeof node !== 'object' || found) return;
+      if (predicate(node)) { found = node; return; }
+      for (const value of Object.values(node)) {
+        if (Array.isArray(value)) value.forEach(walk);
+        else if (value && typeof value === 'object') walk(value);
+      }
+    };
+    walk(ast);
+    if (!found) throw new Error('Missing resize handler branch');
+    return script.slice(found.start, found.end);
+  };
+  const upBranch = extract(node =>
+    node.type === 'IfStatement'
+    && script.slice(node.start, node.consequent.start).includes('isResizing && startRect && selectedElement')
+    && script.slice(node.start, node.end).includes('sendPositionChange'),
+  );
+  const cancelListener = extract(node =>
+    node.type === 'CallExpression'
+    && node.callee?.type === 'MemberExpression'
+    && node.callee.object?.name === 'document'
+    && node.callee.property?.name === 'addEventListener'
+    && node.arguments?.[0]?.value === 'pointercancel',
+  );
+
+  const context = vm.createContext({});
+  vm.runInContext(`
+    const cleared = [], committed = [], listeners = {};
+    const blocker = { style: { display: 'block' }, hasPointerCapture: () => false, releasePointerCapture() {} };
+    const canvasContainer = { style: {}, hasPointerCapture: () => false, releasePointerCapture() {} };
+    const document = {
+      getElementById: (id) => (id === 'iframe-blocker' ? blocker : null),
+      addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    };
+    const window = {};
+    const TOOL_CONFIGS = { select: { needsBlocker: false, cursor: 'default' } };
+    let currentTool = 'select', spaceHeld = false, isDrawingShape = false, isPanning = false;
+    function clearTimeout() {} function setTimeout() { return 1; }
+    function drawOverlay() {}
+    function primaryPreview() { return null; }
+    function clearOptimisticInIframe(settle) { cleared.push(settle); }
+    function sendPositionChange(src, styles) { committed.push({ src, styles }); }
+    ${cancelListener};
+
+    // 1. No-change pointerup (<= 1px delta): clears optimistic style immediately, commits nothing, preserves selectedRect.
+    let isResizing = true, isPendingPositionUpdate = false;
+    let selectedElement = { source: 'App.tsx:2:1' };
+    let selectedRect = { x: 100, y: 50, width: 120, height: 21 };
+    let selectedRects = [selectedRect];
+    let startRect = { x: 100, y: 50, width: 120, height: 21 };
+    let resizeInitialLeft = 0, resizeInitialTop = 0, resizeFinalW = 121, resizeFinalH = 21, resizeDir = 'mr', resizePointerId = null;
+    (function() { ${upBranch} })();
+    const afterNoChangeUp = { cleared: cleared.slice(), committed: committed.length, selectedWidth: selectedRect.width };
+
+    // 2. pointercancel mid-resize: clears optimistic style immediately and exits resize state.
+    cleared.length = 0;
+    isResizing = true;
+    startRect = { x: 100, y: 50, width: 120, height: 21 };
+    resizeDir = 'mr';
+    listeners.pointercancel.forEach(fn => fn({ pointerId: 1 }));
+    const afterCancel = { cleared: cleared.slice(), isResizing };
+  `, context);
+
+  expect(vm.runInContext('afterNoChangeUp', context)).toEqual({
+    cleared: [false],
+    committed: 0,
+    selectedWidth: 120,
+  });
+  expect(vm.runInContext('afterCancel', context)).toEqual({
+    cleared: [false],
+    isResizing: false,
+  });
 });
