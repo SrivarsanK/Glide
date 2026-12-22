@@ -1491,7 +1491,7 @@ export function glideBridge(
           selected = el;
           el.setAttribute('__GLIDE_SELECTED_ATTR__', '');
           if (e.data.scrollIntoView) el.scrollIntoView({ behavior: 'instant', block: 'nearest' });
-          sendMsg('glide:element-selected', el, isShift);
+          sendMsg('glide:element-selected', el, isShift, e.data.refresh);
         }
       }
     }

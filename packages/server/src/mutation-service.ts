@@ -71,7 +71,7 @@ export function matchesSideEffectDigestKey(
 export interface MutationResult {
   transactionId: string;
   success: boolean;
-  changedFiles: { path: string; relativePath: string; newDigest: string; revisionId: string }[];
+  changedFiles: { path: string; relativePath: string; oldDigest: string; newDigest: string; revisionId: string }[];
   operationResults: { operationId: string; ok: boolean; error?: string }[];
   selectionRemaps: HistoryRemap[];
   error?: string;
@@ -546,6 +546,7 @@ export class MutationService {
         changedFiles: written.map(buffer => ({
           path: buffer.file,
           relativePath: this.paths.relative(buffer.file),
+          oldDigest: contentDigest(buffer.before),
           newDigest: contentDigest(buffer.after),
           revisionId: randomUUID(),
         })),

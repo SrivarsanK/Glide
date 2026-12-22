@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { GlideServer, isIgnoredWatchPath } from '../../packages/server/src/ws-server.js';
+import { contentDigest } from '../../packages/server/src/mutation-service.js';
 import { maintainRegistryFile } from '../../packages/server/src/registry-file.js';
 import { connectLocal } from './ws-client.js';
 import { startTestProject, closeTestProjects, request } from './server-fixture.js';
@@ -315,6 +316,21 @@ test('JUMP_TO_HISTORY rejects missing/invalid index without redoing, handles no-
   expect(selfWrites.has(normKey)).toBe(false);
   const historyAfterDrift = await driftUpdate;
   expect(historyAfterDrift.stack[0]?.stale).toBe(true);
+});
+
+test.each(['App.vue', 'App.svelte', 'App.astro', 'page.html'])('an outside change to %s sends open editors its new version and positions', async name => {
+  const f = await startTestProject(), client = await f.connect();
+  const code = name.endsWith('.vue') ? '<template>\n  <p>Body</p>\n</template>\n' : '<main>\n  <p>Body</p>\n</main>\n';
+  f.write(name, code);
+  const drift = new Promise<any>(resolve => client.on('message', (raw: Buffer) => {
+    const message = JSON.parse(raw.toString('utf8'));
+    if (message.type === 'tree' && message.relativeFile === name) resolve(message);
+  }));
+  (f.server as any).announceDrift(fs.realpathSync.native(path.join(f.root, name)));
+  const message = await drift;
+  expect(message.digest).toBe(contentDigest(code));
+  expect(JSON.stringify(message.tree)).toContain(`${name}:2:3`);
+  expect(message.requestedFile).toBeUndefined();
 });
 
 test('unsupported theme message echoes transactionId on its status error reply', async () => {

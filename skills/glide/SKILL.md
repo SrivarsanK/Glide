@@ -94,9 +94,11 @@ moved off the page to keep for later. It never renders. Do not delete it as dead
 - Elements animated with JavaScript libraries (Framer Motion, GSAP, AOS, React Spring `animated.*`, Svelte transitions, Vue `v-motion`) are detected and kept read-only in the Animation panel.
 - Effects (shadows, blurs, rotation, strokes), inline `<svg>` shapes and pen paths, Asset board new-image inserts (JSX-only; templates update `<img>` `src`), **Tokens** tab theme edits, and system clipboard paste (JSX-only) write source markup and classes through the same atomic writer.
 
-**Expect a conflict after you write.** Each canvas edit carries a digest of the file. If you change
-a file after the user selected an element in it, their next save is refused with `STALE_DIGEST` and
-nothing is written. This is the safety working. Tell the user to select the element again.
+**Expect a conflict after you write a file yourself.** Each canvas edit carries a digest of the file.
+When a file changes outside Glide, a selection in it ends unless the same element is still at its line,
+and edits already staged in it are refused with `STALE_DIGEST` and nothing is written. This is the safety
+working. Tell the user to select the element again, and to discard and redo staged edits. Edits made with
+the Glide MCP tools carry the selection and staged edits along.
 
 ## What Glide can save
 

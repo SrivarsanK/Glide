@@ -1004,6 +1004,16 @@ describe('Bridge Script Syntax & Integrity', () => {
     expect(selectedMsg?.isUnstamped).toBe(false);
     expect(overlayMsg?.isUnstamped).toBe(false);
     expect(overlayMsg?.computedStyles?.borderRadius).toBe('12px');
+    expect(overlayMsg?.refresh).toBeFalsy();
+
+    // The editor names its selection again after a save. The answer is not a click: that would take focus from the panel.
+    messages.length = 0;
+    windowListeners.message.forEach(fn => fn({
+      source: parentWindow,
+      origin: 'http://localhost:5173',
+      data: { type: 'glide:select-element-by-id', id: 'src/App.tsx:4:3', refresh: true },
+    }));
+    expect(messages.find(m => m.type === 'glide:overlay')).toMatchObject({ source: 'src/App.tsx:4:3', refresh: true });
   });
 
   test('workspace hide and lock flags match relative stamps from absolute home-artboard keys on path boundaries only', () => {

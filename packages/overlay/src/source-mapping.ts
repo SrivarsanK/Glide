@@ -12,6 +12,11 @@ export interface SelectionRemap {
   newCoordinates: { line: number; column: number };
 }
 
+interface TreeNode {
+  id: string;
+  children?: TreeNode[];
+}
+
 /** Self-contained so the same typed implementation can run in the served shell. */
 export function createSourceMapping() {
   function parse(source: unknown, currentFile?: string | null): SourceReference | null {
@@ -46,5 +51,17 @@ export function createSourceMapping() {
     return match ? match.oldSourceId : source;
   }
 
-  return { parse, remap, unmap };
+  /** The element at a source position in a file's layer tree, with everything in it, as text to compare. */
+  function elementAt(nodes: TreeNode[] | null | undefined, source: unknown, currentFile?: string | null): string | null {
+    const target = parse(source, currentFile);
+    if (!target) return null;
+    for (const node of nodes || []) {
+      const here = parse(node.id, target.file);
+      if (here && here.line === target.line && here.column === target.column) return JSON.stringify(node);
+      const inside = elementAt(node.children, source, currentFile);
+      if (inside) return inside;
+    }
+    return null;
+  }
+  return { parse, remap, unmap, elementAt };
 }

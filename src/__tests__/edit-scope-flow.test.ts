@@ -616,7 +616,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
   expect(vm.runInContext('getFileDigest("./src/Button.tsx")', remapCtx)).toBe('d-btn-2');
 
   // 2. Overlay guards: unsolicited non-current tree keeps currentFile/stagedEdits intact while syncing digests;
-  // requested current-file tree re-stamps staged edits; file-digest syncs metadata only; scene_update reloads only the active file.
+  // a staged edit keeps the version its line number came from; file-digest syncs metadata only; scene_update reloads only the active file.
   const guardCtx = vm.createContext({ createSourceMapping });
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
@@ -625,14 +625,14 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
       ['src/About.tsx:1:1', new Map([['k', { parsed: { file: 'src/About.tsx', expectedDigest: 'd-about-orig' } }]])],
     ]);
     let currentFile = 'C:/repo/src/About.tsx', currentGeneration = 0, selectedElement = null, lastRequestedTreeFile = 'src/About.tsx';
-    const sourceProps = { request() {} };
+    const sourceProps = { request() {} }, fileTrees = new Map(), movedFiles = new Map(), _styleTimers = new Map(), _editTimer = null, glideClipboard = null;
     const warnings = [], previewPosts = [], sent = [];
     const console = { warn(...args) { warnings.push(args); } };
     const primaryPreview = () => ({ contentWindow: { postMessage(msg) { previewPosts.push(msg); } } });
     const WebSocket = { OPEN: 1 };
     const socket = { readyState: 1, send(raw) { sent.push(JSON.parse(raw)); } };
     ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest',
-      'syncFileMetadata', 'shouldApplyTree', 'acceptTreeMessage', 'handleSceneUpdateMessage'])}
+      'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'dropMovedReferences', 'acceptTreeMessage', 'handleSceneUpdateMessage'])}
     function dispatchTree(msg) {
       const ok = acceptTreeMessage(msg);
       if (ok) currentFile = msg.file;
@@ -676,7 +676,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     guardCtx,
   )).toBe(true);
   expect(vm.runInContext('getFileDigest("src/About.tsx")', guardCtx)).toBe('d-about-2');
-  expect(vm.runInContext('stagedEdits.get("src/About.tsx:1:1").get("k").parsed.expectedDigest', guardCtx)).toBe('d-about-2');
+  expect(vm.runInContext('stagedEdits.get("src/About.tsx:1:1").get("k").parsed.expectedDigest', guardCtx)).toBe('d-about-orig');
 
   expect(vm.runInContext(
     `acceptTreeMessage({ type: 'tree', file: 'C:/repo/src/About.tsx', requestedFile: 'src/About.tsx', tree: null, error: 'missing' })`,
@@ -1068,10 +1068,10 @@ test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and
       ['k1', { parsed: { file: 'src/Button.tsx', line: 3, column: 10, hash: null, expectedDigest: 'btn-1' }, change: { type: 'class', property: 'marginTop', value: '8px' }, previewTarget: 'src/Button.tsx:3:10' }],
     ]));
 
-    // With selectionRemaps empty (no remapDigest fallback) and empty path, relativePath refreshes staged expectedDigest.
+    // With selectionRemaps empty and empty path, relativePath refreshes staged expectedDigest.
     applyTransactionMappings({
       success: true,
-      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', newDigest: 'btn-2' }],
+      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', oldDigest: 'btn-1', newDigest: 'btn-2' }],
       selectionRemaps: [],
     });
 
@@ -1095,7 +1095,7 @@ test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and
 
     applyTransactionMappings({
       success: true,
-      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', newDigest: 'btn-3' }],
+      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', oldDigest: 'btn-2', newDigest: 'btn-3' }],
       selectionRemaps: [
         { oldSourceId: 'src/Button.tsx:3:10', oldHash: 'aaaa1111', newHash: 'bbbb2222', newDigest: 'btn-3', newCoordinates: { line: 5, column: 10 } },
       ],
@@ -1107,7 +1107,7 @@ test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and
   vm.runInContext(`
     applyTransactionMappings({
       success: true,
-      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', newDigest: 'btn-4' }],
+      changedFiles: [{ path: '', relativePath: 'src/Button.tsx', oldDigest: 'btn-3', newDigest: 'btn-4' }],
       selectionRemaps: [],
     });
   `, ctx);

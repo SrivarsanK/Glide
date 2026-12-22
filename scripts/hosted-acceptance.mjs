@@ -260,6 +260,44 @@ try {
   assert.equal(read(), diskBefore, 'nothing was written from Live Preview');
   await page.locator('#btn-live-preview-close').click();
   console.log('PASS: Live Preview loads on the preview origin, runs unfrozen, and is never trusted by the editor');
+
+  // A file saved outside Glide puts another element on the line an edit was aimed at. Neither may take the edit.
+  await page.locator('#mode-btn-staged').click();
+  const hostedButton = frame.getByRole('button', { name: 'Hosted button' });
+  const saveOutside = async label => {
+    const code = read().replace('document.body.append(<button', `document.body.append(<a style={{ width: '50px' }}>${label}</a>);\ndocument.body.append(<button`);
+    fs.writeFileSync(path.join(project, 'App.tsx'), code);
+    await frame.getByText(label, { exact: true }).waitFor();
+    return code;
+  };
+  const pickButton = async () => {
+    await page.evaluate(() => { document.getElementById('toast-container').textContent = ''; }); // a notice covers the button
+    await hostedButton.click();
+    await page.waitForFunction(() => selectedElement && selectedElement.source && !/Reading/.test(document.getElementById('source-props').textContent));
+  };
+  const stageWidth = async value => {
+    await pickButton();
+    await page.locator('#prop-w').fill(value);
+    await page.locator('#prop-w').press('Enter');
+    await page.waitForFunction(() => getStagedCount() === 1);
+  };
+  await stageWidth('311');
+  const savedOutside = await saveOutside('First');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.evaluate(() => applyStagedEdits());
+    await page.waitForFunction(() => pendingBatch === null);
+    assert.equal(read(), savedOutside, 'a staged edit made before an outside save is refused, however often it is applied');
+    assert.equal(await page.evaluate(() => getStagedCount()), 1, 'and it stays staged');
+  }
+  await page.evaluate(() => discardStagedEdits());
+  await pickButton();
+  await saveOutside('Second');
+  await page.waitForFunction(() => selectedElement === null, undefined, { timeout: 5000 });
+  await stageWidth('322');
+  await page.evaluate(() => applyStagedEdits());
+  await waitForSource(code => /<button[^>]*322/.test(code), 'the edit on the element selected again');
+  assert.equal(read().match(/322/g).length, 1);
+  console.log('PASS: an outside save never moves an edit onto another element');
   assert.deepEqual(errors, [], 'no browser errors');
   console.log('PASS: no browser errors');
 } finally {

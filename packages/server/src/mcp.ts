@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import * as t from '@babel/types';
 import { buildComponentTree, detectProjectMeta, listRoutes, loadTailwindTheme, MCP_TOOLS, MCP_INSTRUCTIONS, MCP_PROTOCOLS, MCP_GUIDE, parseSourceRef, parseTSX, sourceKind } from '@srivarsank/core';
 import type { ComponentTreeNode } from '@srivarsank/core';
-import { contentDigest, type MutationService } from './mutation-service.js';
+import { contentDigest, type MutationResult, type MutationService } from './mutation-service.js';
 import { readInstalledGlideVersion } from './package-updates.js';
 import type { ProjectPaths } from './project-paths.js';
 import { findTemplateElementRange, isTemplateFile } from './template-mutations.js';
@@ -12,11 +12,16 @@ import { findTemplateElementRange, isTemplateFile } from './template-mutations.j
 export interface McpContext {
   paths: ProjectPaths;
   mutations: MutationService;
+  /**
+   * The version of each file the agent's references belong to, for edits sent without one.
+   * shortcut: every agent shares it, so one agent's read counts for another. Upgrade when agents are told apart.
+   */
+  lastRead: Map<string, string>;
   entryFile(): string | null;
   /** Asks the open editor a question; rejects when no editor is connected. */
   askEditor(query: string, payload?: unknown): Promise<any>;
-  /** Called after an edit is saved, so an open editor can reload what changed. */
-  committed?(file: string): void;
+  /** Called after an edit is saved, so an open editor can follow what moved and reload what changed. */
+  committed?(files: string[], result: MutationResult): void;
   /** Set when a position came from a React fiber. Returns the refusal, or null when the edit may proceed. */
   ownerEditError?(file: string, line: number, column: number): string | null;
   /** Digest and element hash frozen when that fiber position was proved. */
@@ -76,6 +81,7 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
   const root = ctx.paths.root;
   const relative = (file: string) => path.relative(root, file).split(path.sep).join('/');
   const read = (file: string) => { const full = ctx.paths.sourceFile(file); return { full, code: fs.readFileSync(full, 'utf8') }; };
+  const readDigest = (full: string, code: string) => { const digest = contentDigest(code); ctx.lastRead.set(full, digest); return digest; };
   // Template stamps are project-relative; JSX stamps are absolute. Both spellings go in one request.
   // A second lookup would run after this one returns, and can land on the element that replaced a deleted one.
   const live = async (query: string, source: unknown, extra: object = {}) => {
@@ -129,7 +135,7 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
           ...(node.className ? { className: node.className } : {}), ...(node.text ? { text: node.text } : {}),
           ...(node.children.length ? { children: node.children.map(visit) } : {}) };
       };
-      return { file, digest: contentDigest(code), elements: buildComponentTree(code, full).map(visit) };
+      return { file, digest: readDigest(full, code), elements: buildComponentTree(code, full).map(visit) };
     }
     case 'get_source': {
       const ref = parseReference(args.source);
@@ -140,17 +146,17 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
           if (!element && t.isJSXElement(node) && node.loc?.start.line === ref.line && node.loc.start.column + 1 === ref.column) element = node;
         });
         if (!element) throw new Error(`INVALID_TARGET: No element starts at ${ref.line}:${ref.column} in ${relative(full)}.`);
-        return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: contentDigest(code), code: code.slice(element.start!, element.end!) };
+        return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: readDigest(full, code), code: code.slice(element.start!, element.end!) };
       }
       if (isTemplateFile(full)) {
         const range = findTemplateElementRange(full, code, ref.line, ref.column);
         if (!range) throw new Error(`INVALID_TARGET: No element starts at ${ref.line}:${ref.column} in ${relative(full)}.`);
         if (range.whole) {
-          return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: contentDigest(code), code: code.slice(range.start, range.end) };
+          return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: readDigest(full, code), code: code.slice(range.start, range.end) };
         }
       }
       const text = code.split('\n').slice(ref.line - 1, ref.line + 19).join('\n');
-      return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: contentDigest(code), code: text,
+      return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: readDigest(full, code), code: text,
         excerpt: { fromLine: ref.line, toLine: ref.line + text.split('\n').length - 1 } };
     }
     case 'get_guide': return MCP_GUIDE;
@@ -177,19 +183,19 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
       const blocked = ctx.ownerEditError?.(relative(full), ref.line, ref.column);
       if (blocked) throw new Error(blocked);
       const proof = ctx.ownerProof?.(relative(full), ref.line, ref.column);
+      const expectedDigest = proof?.digest ?? (typeof args.expectedDigest === 'string' ? args.expectedDigest : ctx.lastRead.get(full) ?? contentDigest(code));
       const result = await ctx.mutations.execute(`mcp-${Date.now()}-${Math.random().toString(36).slice(2)}`, [{
         operationId: 'mcp', filePath: relative(full),
-        expectedDigest: proof?.digest ?? (typeof args.expectedDigest === 'string' ? args.expectedDigest : contentDigest(code)),
+        expectedDigest,
         hash: proof?.hash, line: ref.line, column: ref.column, change: change as any }]);
       if (!result.success) {
         const hint = /STALE/.test(result.error ?? '') ? ' Read the element again with get_source and retry.' : '';
         throw new Error((result.error ?? 'The edit was refused.') + hint);
       }
-      if (result.changedFiles.length) {
-        for (const changed of result.changedFiles) ctx.committed?.(changed.path);
-      } else {
-        ctx.committed?.(full);
-      }
+      // The agent's other references are still good only if this edit moved no element.
+      const inPlace = result.selectionRemaps.every(({ oldSourceId, newCoordinates }) => oldSourceId.endsWith(`:${newCoordinates.line}:${newCoordinates.column}`));
+      ctx.lastRead.set(full, (inPlace && result.changedFiles.find(file => file.path === full)?.newDigest) || expectedDigest);
+      ctx.committed?.(result.changedFiles.length ? result.changedFiles.map(file => file.path) : [full], result);
       // Line numbers after the element may have moved; get_tree or get_source gives the new references.
       return {
         ok: true,

@@ -364,6 +364,8 @@ describe('Mutation transactions', () => {
     }]);
     expect(ok.success, ok.error).toBe(true);
     expect(ok.changedFiles.map(item => item.relativePath)).toEqual(expect.arrayContaining(['A.tsx', 'src/app.css']));
+    // The editor compares this with the version a staged edit was made against.
+    expect(ok.changedFiles.find(item => item.relativePath === 'A.tsx')!.oldDigest).toBe(contentDigest(jsx));
   });
 
   test('parseTSX and read/write paths use non-JSX TypeScript parsing for .ts/.mts/.cts generic syntax', async () => {
