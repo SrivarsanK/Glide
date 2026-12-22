@@ -33,6 +33,7 @@ import { contentDigest, type MutationService } from './mutation-service.js';
 import { handleInspectScopes } from './edit-scopes.js';
 import type { ProjectPaths } from './project-paths.js';
 import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js';
+import { checkOwnerEditError } from './next-owner.js';
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { formatRelativeProjectPath } from './mutation-log.js';
 import { listProjectAssets, saveUploadedAssetBuffer } from './assets.js';
@@ -319,12 +320,38 @@ function handleElementSource(ws: WebSocket, message: any, ctx: GlideWsContext): 
   }
 }
 
+function requireEditTarget(
+  file: string,
+  message: any,
+  ctx: GlideWsContext,
+): { line: number; column: number; expectedDigest: string; hash: string | undefined } {
+  const line = Number(message.line);
+  const column = Number(message.column);
+  if (!Number.isInteger(line) || line < 1 || !Number.isInteger(column) || column < 1) {
+    throw new Error('INVALID_TARGET: Source coordinates are missing.');
+  }
+  const ownerError = checkOwnerEditError(ctx.projectPaths, ctx.ownerReadonly, ctx.ownerProof, file, line, column);
+  if (ownerError) throw new Error(ownerError);
+  const key = ctx.ownerKey(file, line, column);
+  const proof = key ? ctx.ownerProof.get(key) : undefined;
+  const expectedDigest = proof?.digest
+    ?? (typeof message.expectedDigest === 'string' && message.expectedDigest ? message.expectedDigest : '');
+  if (!expectedDigest) {
+    throw new Error('STALE_DIGEST: File version is required. Reload the source tree and try again.');
+  }
+  if (!proof && contentDigest(fs.readFileSync(file, 'utf8')) !== expectedDigest) {
+    throw new Error('STALE_DIGEST: File changed before operation. Reload the source tree and try again.');
+  }
+  return { line, column, expectedDigest, hash: proof?.hash ?? message.hash };
+}
+
 async function handleClipboardPaste(ws: WebSocket, message: any, ctx: GlideWsContext): Promise<void> {
   try {
     const file = ctx.projectPaths.sourceFile(message.file);
     if (isTemplateFile(file)) {
       throw new Error('UNSUPPORTED_OPERATION: Pasting into Vue, Svelte, Astro, and HTML templates is not supported yet. Edit in source.');
     }
+    const { line, column, expectedDigest, hash } = requireEditTarget(file, message, ctx);
     const kind = message.kind;
     const alt = typeof message.alt === 'string' ? message.alt : '';
     let markup = '';
@@ -350,18 +377,15 @@ async function handleClipboardPaste(ws: WebSocket, message: any, ctx: GlideWsCon
     } else {
       throw new Error('INVALID_OPERATION: Unknown clipboard paste kind.');
     }
-    const expectedDigest = typeof message.expectedDigest === 'string' && message.expectedDigest
-      ? message.expectedDigest
-      : contentDigest(fs.readFileSync(file, 'utf8'));
     await ctx.handleSourceMutation(ws, {
       type: 'edit',
       transactionId: message.transactionId || randomUUID(),
       operationId: 'clipboard-paste',
       file: message.file,
-      line: message.line,
-      column: message.column,
+      line,
+      column,
       expectedDigest,
-      hash: message.hash,
+      hash,
       change: {
         type: 'insert-markup',
         markup,
@@ -371,7 +395,13 @@ async function handleClipboardPaste(ws: WebSocket, message: any, ctx: GlideWsCon
       },
     });
   } catch (error: any) {
-    ws.send(JSON.stringify({ type: 'status', action: 'clipboard-paste', success: false, error: error.message }));
+    ws.send(JSON.stringify({
+      type: 'status',
+      action: 'clipboard-paste',
+      ...(message.transactionId ? { transactionId: message.transactionId } : {}),
+      success: false,
+      error: error.message,
+    }));
   }
 }
 
@@ -381,6 +411,7 @@ async function handleInsertAsset(ws: WebSocket, message: any, ctx: GlideWsContex
     if (isTemplateFile(file)) {
       throw new Error('UNSUPPORTED_OPERATION: Inserting new images into Vue, Svelte, Astro, and HTML templates is not supported yet; drop onto an existing <img> to replace its src, or add the tag in source.');
     }
+    const { line, column, expectedDigest, hash } = requireEditTarget(file, message, ctx);
     const webUrl = String(message.webUrl ?? '');
     if (!/^\/(?!\/)[A-Za-z0-9._~%/+-]+$/.test(webUrl) || webUrl.includes('..')) {
       throw new Error('INVALID_ASSET: Asset URL must be a safe project-relative static path starting with /.');
@@ -392,18 +423,15 @@ async function handleInsertAsset(ws: WebSocket, message: any, ctx: GlideWsContex
     if (width !== null) attrs.push(`width=${JSON.stringify(String(width))}`);
     if (height !== null) attrs.push(`height=${JSON.stringify(String(height))}`);
     const markup = `<img ${attrs.join(' ')} />`;
-    const expectedDigest = typeof message.expectedDigest === 'string' && message.expectedDigest
-      ? message.expectedDigest
-      : contentDigest(fs.readFileSync(file, 'utf8'));
     await ctx.handleSourceMutation(ws, {
       type: 'edit',
       transactionId: message.transactionId || randomUUID(),
       operationId: 'insert-asset',
       file: message.file,
-      line: message.line,
-      column: message.column,
+      line,
+      column,
       expectedDigest,
-      hash: message.hash,
+      hash,
       change: {
         type: 'insert-markup',
         markup,
@@ -413,7 +441,13 @@ async function handleInsertAsset(ws: WebSocket, message: any, ctx: GlideWsContex
       },
     });
   } catch (error: any) {
-    ws.send(JSON.stringify({ type: 'status', action: 'insert-asset', success: false, error: error.message }));
+    ws.send(JSON.stringify({
+      type: 'status',
+      action: 'insert-asset',
+      ...(message.transactionId ? { transactionId: message.transactionId } : {}),
+      success: false,
+      error: error.message,
+    }));
   }
 }
 
@@ -448,17 +482,11 @@ function handleInspectAnimation(ws: WebSocket, message: any, ctx: GlideWsContext
 async function handleApplyAnimation(ws: WebSocket, message: any, ctx: GlideWsContext): Promise<void> {
   try {
     const file = ctx.projectPaths.sourceFile(message.file);
-    const line = Number(message.line), column = Number(message.column);
-    if (!Number.isInteger(line) || line < 1 || !Number.isInteger(column) || column < 1) {
-      throw new Error('INVALID_TARGET: Source coordinates are missing.');
-    }
+    const { line, column, expectedDigest, hash } = requireEditTarget(file, message, ctx);
     const inspected = ctx.inspectAnimationAt(file, line, column);
     if (inspected.jsAnimation) {
       throw new Error(`UNSUPPORTED_OPERATION: ${inspected.jsAnimation.reason} Edit JavaScript animations in source.`);
     }
-    const expectedDigest = typeof message.expectedDigest === 'string' && message.expectedDigest
-      ? message.expectedDigest
-      : contentDigest(fs.readFileSync(file, 'utf8'));
     const rawAnim = message.animation;
     if (rawAnim === null || rawAnim === undefined || rawAnim.trigger === 'none') {
       await ctx.handleSourceMutation(ws, {
@@ -469,7 +497,7 @@ async function handleApplyAnimation(ws: WebSocket, message: any, ctx: GlideWsCon
         line,
         column,
         expectedDigest,
-        hash: message.hash,
+        hash,
         change: { type: 'class', property: 'animation', value: '' },
       });
       return;
@@ -488,7 +516,7 @@ async function handleApplyAnimation(ws: WebSocket, message: any, ctx: GlideWsCon
       line,
       column,
       expectedDigest,
-      hash: message.hash,
+      hash,
       change: {
         type: 'class',
         property: 'animation',
@@ -497,7 +525,13 @@ async function handleApplyAnimation(ws: WebSocket, message: any, ctx: GlideWsCon
       },
     });
   } catch (error: any) {
-    ws.send(JSON.stringify({ type: 'status', action: 'apply-animation', success: false, error: error.message }));
+    ws.send(JSON.stringify({
+      type: 'status',
+      action: 'apply-animation',
+      ...(message.transactionId ? { transactionId: message.transactionId } : {}),
+      success: false,
+      error: error.message,
+    }));
   }
 }
 

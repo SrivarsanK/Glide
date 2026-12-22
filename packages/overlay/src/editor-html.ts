@@ -1896,6 +1896,16 @@ ${getEditorBodyMarkup(config)}
             return undefined;
           }
 
+          function requireEditDigest(file, line, column, fallbackHash) {
+            const proof = typeof ownerProofs !== 'undefined' && ownerProofs.get(file + ':' + line + ':' + column);
+            const digest = (proof && proof.digest) || getFileDigest(file);
+            if (!digest) {
+              showToast('error', 'Source mapping is not ready. Select the element again.');
+              return null;
+            }
+            return { digest, hash: (proof && proof.hash) || fallbackHash };
+          }
+
           function parseSource(source) {
             return sourceMapping.parse(source, currentFile);
           }
@@ -6917,7 +6927,9 @@ ${getEditorBodyMarkup(config)}
               return;
             }
             const targetFile = parsed.file || currentFile;
-            const digest = typeof getFileDigest === 'function' ? getFileDigest(targetFile) : fileDigests.get(normalizePathSlash(targetFile));
+            const targetAuth = requireEditDigest(targetFile, parsed.line, parsed.column, parsed.hash);
+            if (!targetAuth) return;
+            const { digest, hash: targetHash } = targetAuth;
 
             // 2. Image files
             if (imageFile) {
@@ -6938,7 +6950,7 @@ ${getEditorBodyMarkup(config)}
                 if (!res.ok || !payload.url) throw new Error(payload.error || 'Image upload failed.');
                 socket.send(JSON.stringify({
                   type: 'clipboard-paste',
-                  file: targetFile, line: parsed.line, column: parsed.column, hash: parsed.hash,
+                  file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
                   expectedDigest: digest, placement: placement,
                   kind: 'image-url', url: payload.url, alt: alt,
                 }));
@@ -6960,7 +6972,7 @@ ${getEditorBodyMarkup(config)}
               }
               socket.send(JSON.stringify({
                 type: 'clipboard-paste',
-                file: targetFile, line: parsed.line, column: parsed.column, hash: parsed.hash,
+                file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
                 expectedDigest: digest, placement: placement,
                 kind: 'svg', content: svgSnippet, alt: alt,
               }));
@@ -6972,7 +6984,7 @@ ${getEditorBodyMarkup(config)}
             if (htmlData.trim()) {
               socket.send(JSON.stringify({
                 type: 'clipboard-paste',
-                file: targetFile, line: parsed.line, column: parsed.column, hash: parsed.hash,
+                file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
                 expectedDigest: digest, placement: placement,
                 kind: 'html', content: htmlData,
               }));
@@ -6983,7 +6995,7 @@ ${getEditorBodyMarkup(config)}
             // 5. Plain text
             socket.send(JSON.stringify({
               type: 'clipboard-paste',
-              file: targetFile, line: parsed.line, column: parsed.column, hash: parsed.hash,
+              file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
               expectedDigest: digest, placement: placement,
               kind: 'text', content: textData,
             }));
@@ -7452,6 +7464,8 @@ ${getEditorBodyMarkup(config)}
               if (animationJsLocked) return;
               const parsed = selectedElement && parseSource(selectedElement.source);
               if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
+              const targetAuth = requireEditDigest(parsed.file, parsed.line, parsed.column, parsed.hash);
+              if (!targetAuth) return;
               const trigger = document.getElementById('anim-trigger').value;
               const rep = document.getElementById('edit-representation')?.value;
               const payload = {
@@ -7459,7 +7473,8 @@ ${getEditorBodyMarkup(config)}
                 file: parsed.file,
                 line: parsed.line,
                 column: parsed.column,
-                expectedDigest: getFileDigest(parsed.file),
+                hash: targetAuth.hash,
+                expectedDigest: targetAuth.digest,
                 ...(rep ? { authoringRepresentation: rep } : {}),
                 animation: trigger === 'none' ? null : {
                   trigger,
@@ -7480,12 +7495,15 @@ ${getEditorBodyMarkup(config)}
               if (animationJsLocked) return;
               const parsed = selectedElement && parseSource(selectedElement.source);
               if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
+              const targetAuth = requireEditDigest(parsed.file, parsed.line, parsed.column, parsed.hash);
+              if (!targetAuth) return;
               socket.send(JSON.stringify({
                 type: 'apply-animation',
                 file: parsed.file,
                 line: parsed.line,
                 column: parsed.column,
-                expectedDigest: getFileDigest(parsed.file),
+                hash: targetAuth.hash,
+                expectedDigest: targetAuth.digest,
                 animation: null,
               }));
             });
@@ -8118,14 +8136,16 @@ ${getEditorBodyMarkup(config)}
               return;
             }
             const targetFile = parsed.file || currentFile;
-            const digest = typeof getFileDigest === 'function' ? getFileDigest(targetFile) : fileDigests.get(normalizePathSlash(targetFile));
+            const targetAuth = requireEditDigest(targetFile, parsed.line, parsed.column, parsed.hash);
+            if (!targetAuth) return;
+            const { digest, hash: targetHash } = targetAuth;
             if (target.mode === 'replace-img') {
               socket.send(JSON.stringify({
                 type: 'edit',
                 file: targetFile,
                 line: parsed.line,
                 column: parsed.column,
-                hash: parsed.hash,
+                hash: targetHash,
                 expectedDigest: digest,
                 change: { type: 'attribute', property: 'src', value: asset.webUrl },
               }));
@@ -8139,7 +8159,7 @@ ${getEditorBodyMarkup(config)}
               file: targetFile,
               line: parsed.line,
               column: parsed.column,
-              hash: parsed.hash,
+              hash: targetHash,
               expectedDigest: digest,
               webUrl: asset.webUrl,
               alt: alt,
