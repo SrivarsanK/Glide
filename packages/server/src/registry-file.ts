@@ -93,11 +93,16 @@ export function maintainRegistryFile(
       } catch {
         // Write-only or missing file: no restore source available.
       }
+      const json = JSON.stringify(toWrite, null, 2);
       try {
-        writeFile(target, JSON.stringify(toWrite, null, 2), 'utf-8');
+        writeFile(target, json, 'utf-8');
       } catch (writeError) {
         if (priorRaw !== null) {
-          try { writeFile(target, priorRaw, 'utf-8'); } catch { /* best effort */ }
+          try {
+            // Undo only our own partial write. Anything else on disk is a newer index from another process.
+            const onDisk = fs.readFileSync(target);
+            if (Buffer.from(json).subarray(0, onDisk.length).equals(onDisk)) writeFile(target, priorRaw, 'utf-8');
+          } catch { /* best effort */ }
         }
         throw writeError;
       }

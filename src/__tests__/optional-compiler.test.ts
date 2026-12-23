@@ -156,6 +156,27 @@ describe('optional Vue and Svelte compiler resolution', () => {
     expect(registry.incomplete?.reason).toMatch(/parser defect/);
   });
 
+  test('maintainRegistryFile keeps an index that another process published during its failed write', async () => {
+    const dir = makeTempDir('glide-reg-race-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo-race' }));
+    const index = path.join(dir, 'glide-components.json');
+    fs.writeFileSync(index, JSON.stringify({ generatedAt: 'older', buckets: [] }));
+    const newer = JSON.stringify({ generatedAt: 'newer', buckets: [] });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let calls = 0;
+    const stop = maintainRegistryFile(dir, () => {}, undefined, (filePath, data, encoding) => {
+      if (++calls > 1) return fs.writeFileSync(filePath, data, encoding);
+      fs.writeFileSync(filePath, newer);
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    });
+    try {
+      expect(fs.readFileSync(index, 'utf8')).toBe(newer);
+    } finally {
+      await stop();
+      warn.mockRestore();
+    }
+  });
+
   test('propagates optional compiler unavailability through registry, tree, and MCP discovery', async () => {
     const project = makeTempDir('glide-opt-discovery-');
     fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ name: 'demo-vue', dependencies: { vue: '3.3.13' } }));
@@ -431,7 +452,7 @@ describe('optional Vue and Svelte compiler resolution', () => {
     const stopTransient = maintainRegistryFile(transientDir, () => {}, undefined, (filePath, data, encoding) => {
       transientCalls++;
       if (transientCalls === 1) {
-        fs.writeFileSync(filePath, '{"projectRoot":', encoding);
+        fs.writeFileSync(filePath, data.slice(0, 20), encoding);
         throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
       }
       fs.writeFileSync(filePath, data, encoding);
@@ -448,7 +469,7 @@ describe('optional Vue and Svelte compiler resolution', () => {
     const injectedWrite = (filePath: string, data: string, encoding: BufferEncoding) => {
       writeAttempts++;
       if (writeAttempts === 2) {
-        fs.writeFileSync(filePath, '{"projectRoot":', encoding);
+        fs.writeFileSync(filePath, data.slice(0, 20), encoding);
         throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
       }
       if (writeAttempts === 3) {
