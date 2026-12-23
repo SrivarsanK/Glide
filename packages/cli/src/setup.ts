@@ -17,7 +17,7 @@ import {
   type ConfigKind,
 } from './config-patcher.js';
 import { patchGitignoreContent } from './gitignore-patcher.js';
-import { writeFileAtomic } from './atomic-write.js';
+import { assertContainedPath, writeFileAtomic } from './atomic-write.js';
 import { detectAIEnvironments, installSkills } from './installer.js';
 import { installMcpConfigDetailed } from './mcp.js';
 
@@ -84,6 +84,7 @@ export interface SetupAiStep {
     status: 'installed' | 'already-installed' | 'would-install' | 'skipped' | 'failed';
     files: string[];
     skippedFiles?: string[];
+    warnings?: string[];
     error?: string;
   };
   mcp: {
@@ -366,6 +367,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     if (existingName) {
       const fullPath = path.join(project, existingName);
       try {
+        assertContainedPath(fullPath, project);
         const original = fs.readFileSync(fullPath, 'utf8');
         const syntax = detectModuleSyntax(original, existingName, pkg.type);
         const patched = patchConfigSource(original, { kind, syntax });
@@ -385,7 +387,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
             snippet: manualSnippet(kind, 'esm'),
           };
         } else if (patched.status === 'patched') {
-          if (!dryRun) writeFileAtomic(fullPath, patched.code, { expectedExisting: original });
+          if (!dryRun) writeFileAtomic(fullPath, patched.code, { expectedExisting: original, containWithin: project });
           configStep = { status: 'patched', file: existingName };
         } else {
           configStep = {
@@ -414,12 +416,14 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
       }
       const content = createMinimalConfig(kind, 'esm');
       try {
+        const targetConfigPath = path.join(project, fileName);
+        assertContainedPath(targetConfigPath, project);
         if (!dryRun) {
           const concurrentConfig = candidates.find(name => fs.existsSync(path.join(project, name)));
           if (concurrentConfig) {
             throw new Error(`Another config file (${concurrentConfig}) appeared on disk while creating ${fileName}; left unchanged.`);
           }
-          writeFileAtomic(path.join(project, fileName), content, { expectedExisting: null });
+          writeFileAtomic(targetConfigPath, content, { expectedExisting: null, containWithin: project });
         }
         configStep = { status: 'created', file: fileName };
       } catch (err) {
@@ -433,6 +437,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
   // 3. Idempotently add glide-components.json to .gitignore.
   let gitignoreStep: SetupGitignoreStep;
   try {
+    assertContainedPath(gitignorePath, project);
     const hadGitignore = fs.existsSync(gitignorePath);
     const existingGitignore = hadGitignore ? fs.readFileSync(gitignorePath, 'utf8') : null;
     const gitignorePatch = patchGitignoreContent(existingGitignore);
@@ -441,7 +446,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     } else if (dryRun) {
       gitignoreStep = { status: hadGitignore ? 'would-update' : 'would-create', file: '.gitignore' };
     } else {
-      writeFileAtomic(gitignorePath, gitignorePatch.content, { expectedExisting: existingGitignore });
+      writeFileAtomic(gitignorePath, gitignorePatch.content, { expectedExisting: existingGitignore, containWithin: project });
       gitignoreStep = { status: hadGitignore ? 'updated' : 'created', file: '.gitignore' };
     }
   } catch (err) {
@@ -456,7 +461,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     let skillsResult: SetupAiStep['skills'] = { status: 'skipped', files: [] };
     if (options.skills || options.withAi) {
       try {
-        const installed = installSkills(project, { force: false, dryRun, silent: true });
+        const installed = installSkills(project, { force: false, dryRun, silent: true, containWithin: project });
         const toRel = (file: string) => path.relative(project, file).split(path.sep).join('/');
         const installedFiles = installed.installed.map(toRel);
         const skippedFiles = installed.skipped.map(toRel);
@@ -472,6 +477,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
           status: skillsStatus,
           files: installedFiles,
           ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
+          ...(installed.warnings?.length ? { warnings: installed.warnings } : {}),
         };
       } catch (err) {
         const detail = formatErrorMessage(err);
@@ -493,6 +499,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
               overwrite: false,
               allowJsoncInsert: true,
               dryRun,
+              containWithin: project,
             }),
           };
         } catch (err) {
@@ -649,6 +656,9 @@ export function formatSetupResult(result: SetupResult, options: { color?: boolea
       lines.push(formatCliStatus('info', `Would install AI agent skills (${result.ai.skills.files.length} files)${preserved}.`, options));
     } else if (result.ai.skills.status === 'failed') {
       lines.push(formatCliStatus('error', result.ai.skills.error ?? 'Failed to install AI agent skills.', options));
+    }
+    for (const warning of result.ai.skills.warnings ?? []) {
+      lines.push(formatCliStatus('warn', warning, options));
     }
     if (result.ai.mcp.status === 'installed') {
       const preserved = result.ai.mcp.preservedAgents?.length

@@ -12,7 +12,7 @@ import * as readline from 'node:readline';
 import { formatCliStatus, formatErrorMessage, offlineMcpReply, parseJsonc, sanitizeTerminalText } from '@srivarsank/core';
 import packageInfo from '../../../package.json' with { type: 'json' };
 import { insertGlideIntoJsonc } from './jsonc-edit.js';
-import { writeFileAtomic } from './atomic-write.js';
+import { assertContainedPath, writeFileAtomic } from './atomic-write.js';
 
 const TLS_ERROR_CODES = new Set([
   'DEPTH_ZERO_SELF_SIGNED_CERT',
@@ -320,7 +320,7 @@ export function formatMcpStatus(status: McpStatus, json: boolean): string {
 export function installMcpConfigDetailed(
   project: string,
   agent: string,
-  options: { silent?: boolean; overwrite?: boolean; allowJsoncInsert?: boolean; dryRun?: boolean } = {},
+  options: { silent?: boolean; overwrite?: boolean; allowJsoncInsert?: boolean; dryRun?: boolean; containWithin?: string } = {},
 ): { ok: boolean; file: string; status: 'installed' | 'already-configured' | 'failed'; error?: string } {
   const { file: relative, key, jsonc, entry } = CONFIGS[agent];
   const file = path.join(project, relative);
@@ -331,6 +331,13 @@ export function installMcpConfigDetailed(
     if (!options.silent) console.error(formatCliStatus('error', error));
     return { ok: false, file, status: 'failed' as const, error };
   };
+  if (options.containWithin) {
+    try {
+      assertContainedPath(file, options.containWithin);
+    } catch (err) {
+      return fail(`Could not write ${file}: ${formatErrorMessage(err)}`);
+    }
+  }
   if (fs.existsSync(file)) {
     try {
       rawExisting = fs.readFileSync(file, 'utf8');
@@ -401,7 +408,11 @@ export function installMcpConfigDetailed(
     return { ok: true, file, status: 'installed' };
   }
   try {
-    writeFileAtomic(file, output, { expectedExisting: rawExisting, newFileMode: 0o600 });
+    writeFileAtomic(file, output, {
+      expectedExisting: rawExisting,
+      newFileMode: 0o600,
+      ...(options.containWithin ? { containWithin: options.containWithin } : {}),
+    });
   } catch (err) {
     return fail(`Could not write ${file}: ${formatErrorMessage(err)}. Check that its parent path is a writable directory.`);
   }
