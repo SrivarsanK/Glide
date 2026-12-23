@@ -1144,11 +1144,7 @@ function handleServerMessage(message) {
     } else {
       console.error('[Glide] Server error:', message.error);
       workspaceCanvas.refresh();
-      if (message.error && message.error.includes('STALE_GENERATION')) {
-        if (currentFile) {
-          transport.send({ type: 'get-tree', file: currentFile });
-        }
-      } else if (message.error && /^NOTHING_TO_(UNDO|REDO):/.test(message.error)) {
+      if (message.error && /^NOTHING_TO_(UNDO|REDO):/.test(message.error)) {
         showToast('info', message.error.replace(/^[A-Z_]+: /, ''));
       } else if (!(message.action === 'batch-edit' && message.error && message.error.startsWith('STALE_DIGEST'))) {
         // An edit's stale digest is explained by the transport, which reloads the file.
