@@ -30,6 +30,8 @@ export function configsFromDevScript(scripts: Record<string, unknown>, kind: Con
     const files: string[] = [];
     const roots: string[] = [];
     for (let i = 0; i < args.length; i++) {
+      // Vite ignores everything after a bare --.
+      if (args[i] === '--') clear = false;
       const [name, ...inline] = args[i].split('=');
       if (!name.startsWith('-')) {
         const isRoot = kind === 'vite' && i === 0
@@ -63,22 +65,30 @@ export function configsFromDevScript(scripts: Record<string, unknown>, kind: Con
       const raw = command.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? [];
       const words = raw.map(word => word.replace(/"([^"]*)"|'([^']*)'/g, (_, double, single) => double ?? single));
       if (words[0] === 'cd') moved = true;
-      const at = words.findIndex(word => program.test(path.win32.basename(word)));
+      const runner = words.findIndex((word, index) => SCRIPT_RUNNER.test(word) || (index === 0 && SCRIPT_PREFIX.test(word)));
+      const runsScripts = runner !== -1 && !words.some(word => /^(?:exec|x|dlx)$/.test(word));
+      const at = words.findIndex((word, index) => program.test(path.win32.basename(word))
+        // Words in quotes are a command, unless they are the path of the program.
+        && (!/\s/.test(word) || path.win32.isAbsolute(word))
+        && !(runsScripts && index > runner && scripts[word] !== undefined));
       // A whole command in quotes, as concurrently takes them.
       for (const word of at === -1 ? words : words.slice(0, at)) if (/\s/.test(word)) readScript(word);
+      // Another folder has its own configs and scripts.
+      if (moved && (at !== -1 || runner !== -1)) clear = false;
       if (at !== -1) {
-        if (moved) clear = false;
         readServer(words.slice(at + 1), at > 0 && /^["']/.test(raw[at]));
         continue;
       }
-      const runner = words.findIndex((word, index) => SCRIPT_RUNNER.test(word) || (index === 0 && SCRIPT_PREFIX.test(word)));
+      const runsMany = /^(?:run-|npm-run-all)/.test(words[runner]);
+      let named = false;
       for (const [index, word] of words.entries()) {
         const argument = runner !== -1 && index > runner;
         if (!argument && !SCRIPT_PREFIX.test(word)) continue;
         const name = word.replace(SCRIPT_PREFIX, '');
         const matches = Object.keys(scripts).filter(key => name.endsWith('*') ? key.startsWith(name.replace(/\*+$/, '')) : key === name);
-        // This can name another package, or pass a config to the script that runs.
-        if (argument && /^-|^workspace|\s/.test(name) && !HARMLESS_RUNNER_FLAG.test(name)) clear = false;
+        // This can name another package, or pass a config or a root folder to the script that runs.
+        if (argument && (/^-|^workspace|\s/.test(name) || (named && !runsMany)) && !HARMLESS_RUNNER_FLAG.test(name)) clear = false;
+        if (matches.length > 0) named = true;
         if (name.includes('*') && matches.length === 0) clear = false;
         for (const match of matches) {
           if (started.has(match)) continue;

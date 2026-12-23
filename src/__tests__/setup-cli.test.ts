@@ -728,16 +728,23 @@ export default defineConfig({ site: 'https://example.com' });
     ['vite', 'npm run client -- --config b.mjs', 'manual-required', undefined],
     ['vite', 'pnpm --filter web dev', 'manual-required', undefined],
     ['vite', 'npm run api && npm run loop && vite', 'created', 'vite.config.js'],
+    ['vite', 'npm run client frontend', 'manual-required', undefined],
+    ['vite', 'cd frontend && npm run client', 'manual-required', undefined],
+    ['vite', 'npm run vite', 'patched', 'b.mjs'],
+    ['vite', 'run-p vite api', 'patched', 'b.mjs'],
+    ['vite', 'pnpm exec vite', 'created', 'vite.config.js'],
+    ['vite', 'concurrently "node api.js" "vite --config frontend/vite.js"', 'patched', 'frontend/vite.js'],
+    ['vite', 'vite -- --config a.mjs', 'manual-required', undefined],
   ])('%s: "%s" is %s (%s)', async (kind, dev, status, file) => {
     const dir = makeTempProject('glide-setup-dev-command-');
     const source = 'export default { plugins: [], vite: { plugins: [] } };\n';
-    const configs = ['a.mjs', 'b.mjs', 'frontend/a.mjs', `frontend/${kind}.config.mjs`];
+    const configs = ['a.mjs', 'b.mjs', 'frontend/a.mjs', 'frontend/vite.js', `frontend/${kind}.config.mjs`];
     for (const folder of ['frontend', 'empty']) fs.mkdirSync(path.join(dir, folder));
     for (const config of configs) fs.writeFileSync(path.join(dir, config), source);
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
       name: 'demo-dev-command', type: 'module',
       // Only a script that dev runs counts, so the unclear one is never read.
-      scripts: { dev, client: 'vite --config a.mjs', api: 'node api.js', loop: 'npm run dev', unused: 'cd x && vite --config b.mjs' },
+      scripts: { dev, client: 'vite --config a.mjs', api: 'node api.js', loop: 'npm run dev', vite: 'vite --config b.mjs', unused: 'cd x && vite --config b.mjs' },
       devDependencies: { [kind]: '^8.0.0', '@srivarsank/glide': '^3.2.1' },
     }));
     const { config } = await setupProject({ project: dir });
@@ -762,6 +769,29 @@ export default defineConfig({ site: 'https://example.com' });
       spy.mockRestore();
       syncBuiltinESMExports();
     }
+  });
+
+  test.each([
+    // Babel ends a node before its parenthesis, so an insert there makes a comma expression that drops the plugin.
+    ['a last plugin in parentheses', 'export default { plugins: [react(), (isDev && legacy())] };'],
+    ['a last plugin in parentheses, over several lines', 'export default {\n  plugins: [\n    react(),\n    (legacy() as any)\n  ],\n};'],
+    ['a local config with the name of an outer one', 'const config = { plugins: [] };\nexport default defineConfig(() => { const config = { plugins: [b()] }; return config; });'],
+    ['a local config in a nested block', 'const config = { plugins: [] };\nexport default function () { try { const config = { plugins: [b()] }; return config; } catch {} }'],
+    ['a parameter with the name of an outer config', 'const config = { plugins: [] };\nexport default defineConfig((config) => config);'],
+    ['local plugins with the name of outer ones', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst plugins = [glideSourceStamping()];\nexport default defineConfig(() => { const plugins = [b()]; return { plugins }; });"],
+    ['local plugins that can hold Glide', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nexport default defineConfig(() => { const own = [glideSourceStamping()]; return { plugins: [...own] }; });"],
+  ])('leaves a config alone that has %s', (_name, source) => {
+    expect(patchConfigSource(source, { kind: 'vite', syntax: 'esm' }).status).toBe('manual-required');
+  });
+
+  test('patches an outer config that a function returns', () => {
+    const result = patchConfigSource('const config = { plugins: [a()] };\nexport default defineConfig(() => { function log() { const config = 1; } return config; });', { kind: 'vite', syntax: 'esm' });
+    expect(result).toMatchObject({ status: 'patched', code: expect.stringContaining('[a(), glideSourceStamping()]') });
+  });
+
+  test('does not take an outer Astro vite block for the local one', () => {
+    const source = "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst vite = { plugins: [glideSourceStamping()] };\nexport default defineConfig(() => { const vite = {}; return { vite }; });";
+    expect(patchConfigSource(source, { kind: 'astro', syntax: 'esm' }).status).toBe('manual-required');
   });
 
   test('reads the dev script after the install, which can take minutes', async () => {

@@ -142,7 +142,21 @@ interface ResolvedBinding {
   stmtStart: number;
 }
 
-function resolveIdentifierBinding(name: string, body: t.Statement[]): ResolvedBinding | null {
+/** Whether the function itself binds `name`. Functions inside it have their own scope. */
+function functionBindsName(fn: t.Function, name: string): boolean {
+  let binds = fn.params.some(param => patternBindsName(param, name));
+  const walk = (node: t.Node) => {
+    if (binds || t.isFunction(node)) return;
+    binds = t.isBlockStatement(node) && blockDeclaresName(node.body, name);
+    forEachChildNode(node, walk);
+  };
+  walk(fn.body);
+  return binds;
+}
+
+/** Find the one top-level variable `name`. `functions` are the functions around the use, which can bind the name too. */
+function resolveIdentifierBinding(name: string, body: t.Statement[], functions: t.Function[]): ResolvedBinding | null {
+  if (functions.some(fn => functionBindsName(fn, name))) return null;
   const matches: ResolvedBinding[] = [];
   for (const stmt of body) {
     const decl = t.isExportNamedDeclaration(stmt) ? stmt.declaration : stmt;
@@ -253,18 +267,20 @@ function identifierIsMutated(name: string, body: t.Statement[]): boolean {
 }
 
 type ConfigTargetResult =
-  | { status: 'ok'; obj: t.ObjectExpression; firstUseStmtStart: number }
+  | { status: 'ok'; obj: t.ObjectExpression; firstUseStmtStart: number; functions: t.Function[] }
   | { status: 'manual'; reason: string };
 
 function resolveConfigTarget(body: t.Statement[]): ConfigTargetResult {
   let rootExpr: t.Expression | null = null;
   let firstUseStmtStart = 0;
+  const functions: t.Function[] = [];
   for (const stmt of body) {
     if (t.isExportDefaultDeclaration(stmt)) {
       firstUseStmtStart = typeof stmt.start === 'number' ? stmt.start : 0;
       if (t.isExpression(stmt.declaration)) {
         rootExpr = stmt.declaration;
       } else if (t.isFunctionDeclaration(stmt.declaration)) {
+        functions.push(stmt.declaration);
         rootExpr = findSingleReturnExpression(stmt.declaration.body);
       }
       break;
@@ -289,7 +305,7 @@ function resolveConfigTarget(body: t.Statement[]): ConfigTargetResult {
   let current = unwrapExpression(rootExpr);
   const visitedNames = new Set<string>();
   for (let depth = 0; depth < 8 && current; depth++) {
-    if (t.isObjectExpression(current)) return { status: 'ok', obj: current, firstUseStmtStart };
+    if (t.isObjectExpression(current)) return { status: 'ok', obj: current, firstUseStmtStart, functions };
     if (t.isIdentifier(current)) {
       if (visitedNames.has(current.name)) {
         return { status: 'manual', reason: 'Config export is dynamic or uses a custom helper that setup cannot patch safely.' };
@@ -301,7 +317,7 @@ function resolveConfigTarget(body: t.Statement[]): ConfigTargetResult {
           reason: `The exported config variable "${current.name}" is modified after initialization; setup cannot patch it safely.`,
         };
       }
-      const binding = resolveIdentifierBinding(current.name, body);
+      const binding = resolveIdentifierBinding(current.name, body, functions);
       if (!binding) {
         return { status: 'manual', reason: 'Config export is dynamic or uses a custom helper that setup cannot patch safely.' };
       }
@@ -318,19 +334,21 @@ function resolveConfigTarget(body: t.Statement[]): ConfigTargetResult {
       continue;
     }
     if (t.isArrowFunctionExpression(current)) {
+      functions.push(current);
       current = t.isBlockStatement(current.body)
         ? findSingleReturnExpression(current.body)
         : unwrapExpression(current.body);
       continue;
     }
     if (t.isFunctionExpression(current)) {
+      functions.push(current);
       current = findSingleReturnExpression(current.body);
       continue;
     }
     return { status: 'manual', reason: 'Config export is dynamic or uses a custom helper that setup cannot patch safely.' };
   }
   return current && t.isObjectExpression(current)
-    ? { status: 'ok', obj: current, firstUseStmtStart }
+    ? { status: 'ok', obj: current, firstUseStmtStart, functions }
     : { status: 'manual', reason: 'Config export is dynamic or uses a custom helper that setup cannot patch safely.' };
 }
 
@@ -469,39 +487,41 @@ function checkPluginsExprGlide(
   expr: t.Expression | null,
   body: t.Statement[],
   existing: ExistingGlideImport,
+  functions: t.Function[],
   seenIds = new Set<string>(),
 ): GlidePresence {
   if (!expr || (!existing.localName && !existing.namespaceName)) return 'absent';
   const node = unwrapExpression(expr);
   if (!node) return 'absent';
   if (isDirectGlideCall(node, existing)) return 'present';
-  if (t.isAwaitExpression(node)) return checkPluginsExprGlide(node.argument, body, existing, seenIds);
+  if (t.isAwaitExpression(node)) return checkPluginsExprGlide(node.argument, body, existing, functions, seenIds);
   if (t.isArrayExpression(node)) {
     return combineGlidePresence(node.elements.map(el => {
       if (!el) return 'absent';
       const item = t.isSpreadElement(el) ? el.argument : el;
-      return checkPluginsExprGlide(item, body, existing, seenIds);
+      return checkPluginsExprGlide(item, body, existing, functions, seenIds);
     }));
   }
   if (t.isConditionalExpression(node)) {
     return combineGlidePresence([
-      checkPluginsExprGlide(node.consequent, body, existing, seenIds),
-      checkPluginsExprGlide(node.alternate, body, existing, seenIds),
+      checkPluginsExprGlide(node.consequent, body, existing, functions, seenIds),
+      checkPluginsExprGlide(node.alternate, body, existing, functions, seenIds),
     ]);
   }
   if (t.isLogicalExpression(node)) {
-    if (node.operator === '&&') return checkPluginsExprGlide(node.right, body, existing, seenIds);
+    if (node.operator === '&&') return checkPluginsExprGlide(node.right, body, existing, functions, seenIds);
     return combineGlidePresence([
-      checkPluginsExprGlide(node.left, body, existing, seenIds),
-      checkPluginsExprGlide(node.right, body, existing, seenIds),
+      checkPluginsExprGlide(node.left, body, existing, functions, seenIds),
+      checkPluginsExprGlide(node.right, body, existing, functions, seenIds),
     ]);
   }
   if (t.isIdentifier(node)) {
     if (seenIds.has(node.name)) return 'absent';
     if (identifierIsMutated(node.name, body)) return 'unresolved';
     seenIds.add(node.name);
-    const binding = resolveIdentifierBinding(node.name, body);
-    return binding ? checkPluginsExprGlide(binding.init, body, existing, seenIds) : 'absent';
+    const binding = resolveIdentifierBinding(node.name, body, functions);
+    // The file imports Glide, so a value from elsewhere can hold it.
+    return binding ? checkPluginsExprGlide(binding.init, body, existing, [], seenIds) : 'unresolved';
   }
   return 'absent';
 }
@@ -653,7 +673,8 @@ function buildListAppendSplices(
   itemText: string,
   eol: '\r\n' | '\n',
 ): SpliceEdit[] | null {
-  if (typeof last.start !== 'number' || typeof last.end !== 'number') return null;
+  // The end of a node in parentheses is before the closing one, so an insert there would land inside them.
+  if (typeof last.start !== 'number' || typeof last.end !== 'number' || last.extra?.parenthesized) return null;
   if (!source.slice(containerStart, containerEnd).includes('\n')) {
     return [{ start: last.end, end: last.end, text: `, ${itemText}` }];
   }
@@ -788,7 +809,7 @@ export function patchConfigSource(
   if (target.status === 'manual') {
     return { status: 'manual-required', reason: target.reason, snippet };
   }
-  const { obj: rootObj, firstUseStmtStart } = target;
+  const { obj: rootObj, firstUseStmtStart, functions } = target;
 
   if (
     syntax === 'cjs'
@@ -819,7 +840,7 @@ export function patchConfigSource(
     }
     if (pluginsLookup.status === 'found') {
       const pluginsVal = unwrapExpression(pluginsLookup.prop.value);
-      const presence = checkPluginsExprGlide(pluginsVal, body, existingImport);
+      const presence = checkPluginsExprGlide(pluginsVal, body, existingImport, functions);
       if (presence === 'present') {
         return { status: 'return', result: { status: 'already-configured' } };
       }
@@ -828,7 +849,7 @@ export function patchConfigSource(
           status: 'return',
           result: {
             status: 'manual-required',
-            reason: `A plugin binding in \`${propLabel}\` is modified after initialization; setup cannot determine whether glideSourceStamping() is already registered.`,
+            reason: `A plugin binding in \`${propLabel}\` is modified after initialization or comes from elsewhere; setup cannot determine whether glideSourceStamping() is already registered.`,
             snippet,
           },
         };
@@ -858,13 +879,13 @@ export function patchConfigSource(
       const viteVal = unwrapExpression(viteLookup.prop.value);
       if (!viteVal || !t.isObjectExpression(viteVal)) {
         if (viteVal && t.isIdentifier(viteVal) && !identifierIsMutated(viteVal.name, body)) {
-          const viteBinding = resolveIdentifierBinding(viteVal.name, body);
+          const viteBinding = resolveIdentifierBinding(viteVal.name, body, functions);
           const viteObj = unwrapExpression(viteBinding?.init);
           if (viteObj && t.isObjectExpression(viteObj)) {
             const boundPlugins = lookupObjectProperty(viteObj, 'plugins');
             if (
               boundPlugins.status === 'found'
-              && checkPluginsExprGlide(unwrapExpression(boundPlugins.prop.value), body, existingImport) === 'present'
+              && checkPluginsExprGlide(unwrapExpression(boundPlugins.prop.value), body, existingImport, []) === 'present'
             ) {
               return { status: 'already-configured' };
             }
