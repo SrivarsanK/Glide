@@ -25,6 +25,7 @@ import { dispatchGlideWsMessage, type GlideWsContext } from './ws-protocol.js';
 import type { EditCallback, EditChange, EditMessage } from '@srivarsank/core';
 
 export function findProjectEntryFile(projectDir: string): string | null {
+  let preservedFallback: string | null = null;
   try {
     const regPath = path.join(projectDir, 'glide-components.json');
     if (fs.existsSync(regPath)) {
@@ -34,9 +35,16 @@ export function findProjectEntryFile(projectDir: string): string | null {
         && reg.incomplete && typeof reg.incomplete === 'object'
         && reg.incomplete.preservedFrom !== undefined,
       );
-      if (reg && !hasPreservedBuckets && Array.isArray(reg.buckets) && reg.buckets.length > 0 && typeof reg.buckets[0]?.file === 'string') {
-        if (fs.existsSync(reg.buckets[0].file)) {
-          return reg.buckets[0].file;
+      if (reg && Array.isArray(reg.buckets) && reg.buckets.length > 0) {
+        if (!hasPreservedBuckets) {
+          if (typeof reg.buckets[0]?.file === 'string' && fs.existsSync(reg.buckets[0].file)) {
+            return reg.buckets[0].file;
+          }
+        } else {
+          const existing = reg.buckets.find((b: { file?: unknown } | null) => typeof b?.file === 'string' && fs.existsSync(b.file));
+          if (existing?.file) {
+            preservedFallback = existing.file;
+          }
         }
       }
     }
@@ -49,6 +57,10 @@ export function findProjectEntryFile(projectDir: string): string | null {
     'src/App.svelte',
     'src/routes/+page.svelte',
     'src/pages/index.astro',
+    'src/app/page.tsx',
+    'src/app/page.jsx',
+    'app/page.tsx',
+    'app/page.jsx',
     'src/main.tsx',
     'src/main.jsx',
     'src/index.tsx',
@@ -63,7 +75,7 @@ export function findProjectEntryFile(projectDir: string): string | null {
     }
   }
 
-  return null;
+  return preservedFallback;
 }
 
 export { buildGlideBridgeInlineScript, rewriteProxiedHtml, isDevServerUpgrade };

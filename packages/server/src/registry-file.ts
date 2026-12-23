@@ -32,6 +32,7 @@ export function maintainRegistryFile(
     if (isGlideDebug()) console.log(formatGlideLog('debug', message));
   },
   onUpdate?: (registry: ComponentRegistry) => void,
+  writeFile: (filePath: string, data: string, encoding: BufferEncoding) => void = fs.writeFileSync,
 ): () => Promise<void> {
   const paths = new ProjectPaths(projectRoot);
   const file = path.join(paths.root, 'glide-components.json');
@@ -66,7 +67,7 @@ export function maintainRegistryFile(
           log(`Preserved prior complete ${path.basename(file)} buckets with incomplete marker.`);
         }
       }
-      fs.writeFileSync(target, JSON.stringify(toWrite, null, 2), 'utf-8');
+      writeFile(target, JSON.stringify(toWrite, null, 2), 'utf-8');
       if (!registry.incomplete) {
         lastComplete = { buckets: registry.buckets, preservedFrom: registry.generatedAt };
       } else if (preserved) {
