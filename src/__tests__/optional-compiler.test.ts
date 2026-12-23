@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
@@ -128,6 +129,31 @@ describe('optional Vue and Svelte compiler resolution', () => {
     expect(reg.buckets).toEqual([]);
     expect(reg.incomplete?.skippedFiles).toHaveLength(1);
     expect(reg.incomplete?.reason).toMatch(/broken compiler module/);
+  });
+
+  test('reports a broken project compiler instead of treating it as absent', () => {
+    const project = makeTempDir('glide-opt-vue-broken-');
+    const pkgDir = path.join(project, 'node_modules', '@vue', 'compiler-sfc');
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: '@vue/compiler-sfc', version: '3.5.13', main: 'index.cjs' }));
+    const vueFile = path.join(project, 'Card.vue');
+    fs.writeFileSync(vueFile, '<template><div>Hi</div></template>\n');
+    const scan = () => {
+      clearOptionalCompilerCache();
+      delete createRequire(import.meta.url).cache[path.join(fs.realpathSync.native(pkgDir), 'index.cjs')];
+      return buildRegistry({ projectRoot: project, sourceFiles: [vueFile] });
+    };
+
+    // The compiler is installed, but one of its own dependencies is not. Glide's fallback compiler must not hide that.
+    fs.writeFileSync(path.join(pkgDir, 'index.cjs'), 'require("glide-missing-internal-dependency");\n');
+    expect(scan().incomplete?.reason).toMatch(/Failed to load @vue\/compiler-sfc.*glide-missing-internal-dependency/);
+
+    // It loads, then throws while parsing.
+    fs.writeFileSync(path.join(pkgDir, 'index.cjs'), 'exports.version = "3.5.13"; exports.parse = () => { throw new Error("parser defect"); };\n');
+    const registry = scan();
+    expect(registry.buckets).toEqual([]);
+    expect(registry.incomplete?.skippedFiles).toHaveLength(1);
+    expect(registry.incomplete?.reason).toMatch(/parser defect/);
   });
 
   test('propagates optional compiler unavailability through registry, tree, and MCP discovery', async () => {

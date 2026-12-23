@@ -21,7 +21,8 @@ import chokidar, { type FSWatcher } from 'chokidar';
 import _traverse, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import parseDOMModule from 'html-dom-parser';
-import { isOptionalCompilerError, loadVueCompilerSfc } from './optional-compiler.js';
+import { isOptionalCompilerError, loadVueCompilerSfc, OptionalCompilerError } from './optional-compiler.js';
+import { formatErrorMessage } from './terminal.js';
 import type { FrameworkId } from './types.js';
 import { detectProjectMeta } from './detect.js';
 import { findAstroFrontmatterEnd } from './utils.js';
@@ -447,15 +448,19 @@ function scanVueFile(filePath: string): ComponentBucket[] {
   let code: string;
   try { code = fs.readFileSync(filePath, 'utf-8'); } catch { return []; }
   const compiler = loadVueCompilerSfc({ resolveFrom: filePath });
+  let template;
   try {
-    const template = compiler.parse(code).descriptor.template;
-    return scanDomTemplate(filePath, code, template?.content ?? '', {
-      baseOffset: template?.loc?.start?.offset ?? 0,
-      skipTags: SCRIPT_AND_STYLE,
-      exportType: 'sfc',
-      ext: '.vue',
-    });
-  } catch { return []; }
+    template = compiler.parse(code).descriptor.template;
+  } catch (error) {
+    // The compiler returns syntax errors in the file, so a throw is the compiler failing, not a file without components.
+    throw new OptionalCompilerError('vue', `UNSUPPORTED_OPERATION: @vue/compiler-sfc failed on ${path.basename(filePath)}: ${formatErrorMessage(error)}`);
+  }
+  return scanDomTemplate(filePath, code, template?.content ?? '', {
+    baseOffset: template?.loc?.start?.offset ?? 0,
+    skipTags: SCRIPT_AND_STYLE,
+    exportType: 'sfc',
+    ext: '.vue',
+  });
 }
 
 function scanSvelteFile(filePath: string): ComponentBucket[] {

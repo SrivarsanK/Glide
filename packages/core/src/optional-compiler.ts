@@ -97,6 +97,23 @@ function wrapCompilerLoadError(compiler: 'vue' | 'svelte', specifier: string, er
   );
 }
 
+/** Load the compiler that `req` finds, or null when there is none. One that is found but fails to run is an error. */
+function requireCompiler(compiler: 'vue' | 'svelte', req: NodeRequire, specifier: string, pkgVersion: string | null): ResolvedModule | null {
+  let entry: string;
+  try {
+    entry = req.resolve(specifier);
+  } catch (error) {
+    if (isModuleNotFound(error)) return null;
+    throw wrapCompilerLoadError(compiler, specifier, error);
+  }
+  try {
+    const mod = req(entry);
+    return { mod, version: readExportedVersion(mod) ?? pkgVersion };
+  } catch (error) {
+    throw wrapCompilerLoadError(compiler, specifier, error);
+  }
+}
+
 function tryRequireFrom(
   compiler: 'vue' | 'svelte',
   req: NodeRequire,
@@ -107,12 +124,8 @@ function tryRequireFrom(
   // Check package.json version before requiring compiler code so incompatible versions are rejected without executing them.
   const directPkgVersion = readPackageJsonVersion(req, versionCheck?.pkgJsonSpecifier);
   if (directPkgVersion !== null) versionCheck?.assertSupported(directPkgVersion);
-  try {
-    const mod = req(specifier);
-    return { mod, version: readExportedVersion(mod) ?? directPkgVersion };
-  } catch (error) {
-    if (!isModuleNotFound(error)) throw wrapCompilerLoadError(compiler, specifier, error);
-  }
+  const direct = requireCompiler(compiler, req, specifier, directPkgVersion);
+  if (direct) return direct;
   // Strict package managers (pnpm) keep transitive compilers beside the framework package, not hoisted at root.
   for (const hostPkg of hostPackages) {
     let hostPkgPath: string;
@@ -124,12 +137,8 @@ function tryRequireFrom(
     const hostReq = createRequire(hostPkgPath);
     const hostPkgVersion = readPackageJsonVersion(hostReq, versionCheck?.pkgJsonSpecifier);
     if (hostPkgVersion !== null) versionCheck?.assertSupported(hostPkgVersion);
-    try {
-      const mod = hostReq(specifier);
-      return { mod, version: readExportedVersion(mod) ?? hostPkgVersion };
-    } catch (error) {
-      if (!isModuleNotFound(error)) throw wrapCompilerLoadError(compiler, specifier, error);
-    }
+    const hosted = requireCompiler(compiler, hostReq, specifier, hostPkgVersion);
+    if (hosted) return hosted;
   }
   return null;
 }
