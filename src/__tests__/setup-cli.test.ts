@@ -735,6 +735,22 @@ export default defineConfig({ site: 'https://example.com' });
     ['vite', 'pnpm exec vite', 'created', 'vite.config.js'],
     ['vite', 'concurrently "node api.js" "vite --config frontend/vite.js"', 'patched', 'frontend/vite.js'],
     ['vite', 'vite -- --config a.mjs', 'manual-required', undefined],
+    ['vite', 'concurrently npm:client "vite"', 'manual-required', undefined],
+    ['vite', 'concurrently npm:api "vite"', 'created', 'vite.config.js'],
+    ['vite', 'concurrently "npm:client frontend"', 'manual-required', undefined],
+    // A package tool can start the program in another folder, or keep its flags.
+    ['vite', 'npm exec -- vite --config a.mjs', 'patched', 'a.mjs'],
+    ['vite', 'npm exec vite --config a.mjs', 'manual-required', undefined],
+    ['vite', 'npm --workspace frontend exec -- vite --config a.mjs', 'manual-required', undefined],
+    ['vite', 'npx -y vite --config a.mjs', 'patched', 'a.mjs'],
+    ['vite', 'npx --workspace frontend vite --config a.mjs', 'manual-required', undefined],
+    ['vite', 'npx concurrently -k "vite"', 'created', 'vite.config.js'],
+    ['vite', 'npx cross-env DEBUG=1 vite --config a.mjs', 'patched', 'a.mjs'],
+    ['vite', 'pnpm exec --filter frontend vite --config a.mjs', 'manual-required', undefined],
+    ['vite', 'npm --workspace frontend exec -- npx vite', 'manual-required', undefined],
+    ['vite', 'yarn workspace frontend exec vite', 'manual-required', undefined],
+    ['vite', 'bunx --bun vite --config a.mjs', 'patched', 'a.mjs'],
+    ['vite', 'pushd frontend && vite', 'manual-required', undefined],
   ])('%s: "%s" is %s (%s)', async (kind, dev, status, file) => {
     const dir = makeTempProject('glide-setup-dev-command-');
     const source = 'export default { plugins: [], vite: { plugins: [] } };\n';

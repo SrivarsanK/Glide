@@ -7,6 +7,9 @@ const VALUE_FLAG = /^(?:-[cdflm]|--(?:config|port|host|base|mode|logLevel|open|d
 const SCRIPT_RUNNER = /^(?:npm|pnpm|yarn|bun|run-p|run-s|npm-run-all|--run)$/;
 /** How concurrently names a script: `npm:client`. */
 const SCRIPT_PREFIX = /^(?:npm|pnpm|yarn|bun):/;
+const PACKAGE_TOOL = /^(?:npm|npx|pnpm|pnpx|yarn|bun|bunx)$/;
+/** The ways to start a program that keep the folder and pass every flag on. Another program can come in between, such as cross-env. */
+const PLAIN_LAUNCH = /^(?:npm exec --|npx(?: -y| --yes)?|pnpx|pnpm(?: exec| dlx)?|yarn(?: run| exec| dlx)?|bunx(?: --bun)?|bun(?: --bun| run| x)*)(?: (?!-|workspace|(?:exec|dlx|run|x) ).+)?$/;
 const HARMLESS_RUNNER_FLAG = /^(?:-[spl]|--(?:silent|parallel|sequential|print-label))$/;
 
 export function inFolder(folder: string, file: string): string {
@@ -58,43 +61,50 @@ export function configsFromDevScript(scripts: Record<string, unknown>, kind: Con
     for (const file of files) configs.add(inFolder(kind === 'astro' ? root : './', file));
   }
 
+  /** Read the package scripts that a name or a pattern stands for, and say whether there are any. */
+  function follow(name: string): boolean {
+    const matches = Object.keys(scripts).filter(key => name.endsWith('*') ? key.startsWith(name.replace(/\*+$/, '')) : key === name);
+    if (name.includes('*') && matches.length === 0) clear = false;
+    for (const match of matches) {
+      if (started.has(match)) continue;
+      started.add(match);
+      readScript(scripts[match]);
+    }
+    return matches.length > 0;
+  }
+
   function readScript(script: unknown): void {
     if (typeof script !== 'string') return;
     let moved = false;
     for (const command of script.match(/(?:"[^"]*"|'[^']*'|[^"'&|;()])+/g) ?? []) {
       const raw = command.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? [];
       const words = raw.map(word => word.replace(/"([^"]*)"|'([^']*)'/g, (_, double, single) => double ?? single));
-      if (words[0] === 'cd') moved = true;
+      if (words[0] === 'cd' || words[0] === 'pushd') moved = true;
       const runner = words.findIndex((word, index) => SCRIPT_RUNNER.test(word) || (index === 0 && SCRIPT_PREFIX.test(word)));
       const runsScripts = runner !== -1 && !words.some(word => /^(?:exec|x|dlx)$/.test(word));
       const at = words.findIndex((word, index) => program.test(path.win32.basename(word))
         // Words in quotes are a command, unless they are the path of the program.
         && (!/\s/.test(word) || path.win32.isAbsolute(word))
         && !(runsScripts && index > runner && scripts[word] !== undefined));
-      // A whole command in quotes, as concurrently takes them.
-      for (const word of at === -1 ? words : words.slice(0, at)) if (/\s/.test(word)) readScript(word);
+      // Whole commands in quotes and script names, as concurrently takes them.
+      for (const word of at === -1 ? words : words.slice(0, at)) {
+        if (/\s/.test(word)) readScript(word);
+        else if (SCRIPT_PREFIX.test(word)) follow(word.replace(SCRIPT_PREFIX, ''));
+      }
       // Another folder has its own configs and scripts.
       if (moved && (at !== -1 || runner !== -1)) clear = false;
       if (at !== -1) {
+        if (words.slice(0, at).some((word, index) => PACKAGE_TOOL.test(word) && !PLAIN_LAUNCH.test(words.slice(index, at).join(' ')))) clear = false;
         readServer(words.slice(at + 1), at > 0 && /^["']/.test(raw[at]));
         continue;
       }
+      if (runner === -1) continue;
       const runsMany = /^(?:run-|npm-run-all)/.test(words[runner]);
-      let named = false;
-      for (const [index, word] of words.entries()) {
-        const argument = runner !== -1 && index > runner;
-        if (!argument && !SCRIPT_PREFIX.test(word)) continue;
-        const name = word.replace(SCRIPT_PREFIX, '');
-        const matches = Object.keys(scripts).filter(key => name.endsWith('*') ? key.startsWith(name.replace(/\*+$/, '')) : key === name);
+      let named = SCRIPT_PREFIX.test(words[runner]);
+      for (const word of words.slice(runner + 1)) {
         // This can name another package, or pass a config or a root folder to the script that runs.
-        if (argument && (/^-|^workspace|\s/.test(name) || (named && !runsMany)) && !HARMLESS_RUNNER_FLAG.test(name)) clear = false;
-        if (matches.length > 0) named = true;
-        if (name.includes('*') && matches.length === 0) clear = false;
-        for (const match of matches) {
-          if (started.has(match)) continue;
-          started.add(match);
-          readScript(scripts[match]);
-        }
+        if ((/^-|^workspace|\s/.test(word) || (named && !runsMany)) && !HARMLESS_RUNNER_FLAG.test(word)) clear = false;
+        if (follow(word)) named = true;
       }
     }
   }
