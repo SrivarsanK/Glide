@@ -793,6 +793,12 @@ async function handleGitBranchMessage(ws: WebSocket, message: ClientMessage<'git
   }
 }
 
+/** Run a step that follows a saved change. Its failure is logged, because it cannot turn the saved change into a failed one. */
+export async function afterCommit(name: string, step: () => unknown): Promise<void> {
+  try { await step(); }
+  catch (error) { console.warn(formatGlideLog('warn', `Post-commit ${name} failed: ${formatErrorMessage(error)}`)); }
+}
+
 async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo' | 'UNDO' | 'redo' | 'REDO' | 'JUMP_TO_HISTORY'>, ctx: GlideWsContext): Promise<void> {
   const transactionId = message.transactionId || randomUUID();
   const action = message.type === 'JUMP_TO_HISTORY' ? message.index : message.type.toLowerCase() as 'undo' | 'redo';
@@ -808,17 +814,18 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
   }
   try {
     const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action);
-    if (result.success) {
-      if (result.changedFiles.length > 0) {
-        const firstRelFile = formatRelativeProjectPath(ctx.projectPaths.root, result.changedFiles[0].path);
-        console.log(formatGlideLog(action === 'redo' ? 'redo' : 'undo', firstRelFile));
-      }
+    sendMessage(ws, { type: 'status', action, ...result });
+    if (!result.success) return;
+    if (result.changedFiles.length > 0) await afterCommit('log', () => {
+      const firstRelFile = formatRelativeProjectPath(ctx.projectPaths.root, result.changedFiles[0].path);
+      console.log(formatGlideLog(action === 'redo' ? 'redo' : 'undo', firstRelFile));
+    });
+    await afterCommit('update', () => {
       ctx.broadcast({ type: 'HISTORY_UPDATE', ...ctx.history.getState() });
       if (result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path))) {
         ctx.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(ctx.projectPaths.root)) });
       }
-    }
-    sendMessage(ws, { type: 'status', action, ...result });
+    });
   } catch (err: any) {
     sendMessage(ws, { type: 'status', action, transactionId, success: false, error: err.message });
   }
