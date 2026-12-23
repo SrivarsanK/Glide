@@ -94,8 +94,9 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `server.test.ts`: WebSocket server lifecycles, message validation, and broadcast handlers.
 - `server-security.test.ts`: Localhost binding, `Host`/`Origin` checks, session handshake, and escape attempts.
 - `source-map-resolve.test.ts`: React owner-stack source-map resolution and opening-tag verification (`UNMAPPED_SOURCE`).
-- `staged-edits.test.ts`: `StagedPatch` / `BatchEditMessage` serialization (`packages/core/src/staged-edits.ts`) and server rejection of digest-less/empty `batch-edit` requests.
+- `staged-edits.test.ts`: `StagedPatch` serialization into `batch-edit` (`packages/core/src/staged-edits.ts`) and server rejection of digest-less/empty `batch-edit` requests.
 - `stress.test.ts`: Concurrency, burst requests, history jump validation, and revision-checked write stress tests.
+- `ws-messages.test.ts`: Field checks on editor requests, refusals that name the field, and unknown message types.
 - *Test Helpers*: `server-fixture.ts`, `ws-client.ts`.
 
 ### 4. Overlay & Browser Runtime (`packages/overlay`)
