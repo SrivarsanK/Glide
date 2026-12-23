@@ -6,6 +6,7 @@ import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames, previewFrameOrigin } from '../../packages/overlay/src/previews.js';
+import { declarations } from './editor-script.js';
 
 describe('preview widths', () => {
   test('picks a width under the first breakpoint, then the theme', () => {
@@ -986,5 +987,61 @@ test('flushPendingEdits rolls back optimistic style and text previews with versi
   expect(vm.runInContext('afterRefusal', context)).toEqual([
     { settle: false, sourceId: 'App.tsx:4:1', properties: ['padding'], options: { onlyVersion: 5 } },
     { settle: false, sourceId: 'App.tsx:5:1', properties: undefined, options: { clearText: true, onlyVersion: 6 } },
+  ]);
+});
+
+test('sendStylePropsChange sends all merged previewVersions and status settles saved and rolledBack versions independently', () => {
+  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
+  const functions = declarations('applyOptimisticStyle', 'sendStylePropsChange');
+  const sent: any[] = [];
+  const cleared: any[] = [];
+  const timers: Array<() => void> = [];
+  const statusStart = script.indexOf("} else if (message.type === 'status') {");
+  const statusEnd = script.indexOf('// Ignore replayed confirmations', statusStart);
+  const statusSnippet = script.slice(statusStart + '} else if (message.type === \'status\') {'.length, statusEnd);
+
+  const context = vm.createContext({ sent, cleared, timers });
+  vm.runInContext(`
+    const WebSocket = { OPEN: 1 };
+    const iframeWidth = { current: 1440 };
+    const _styleTimers = new Map();
+    let currentFile = 'App.tsx', currentGeneration = 1, stagingModeActive = false;
+    let optimisticPreviewVersion = 0, isResizing = false, resizeDir = '', selectedElement = null, resizeSource = null;
+    let selectedComputedStyles = { inlineStyle: '' };
+    const mutationScope = { capture: c => c };
+    const scopedEdit = (source, change) => ({ source, change });
+    const parseSource = () => ({ file: 'App.tsx', line: 2, column: 1, hash: 'aa' });
+    const postToPreviewFrames = () => {};
+    const clearTimeout = () => {};
+    const setTimeout = (fn) => { timers.push(fn); return timers.length; };
+    const socket = { readyState: 1, send(raw) { sent.push(JSON.parse(raw)); return true; } };
+    function clearOptimisticInIframe(settle, sourceId, properties, options) {
+      cleared.push({ settle, sourceId, properties, options });
+    }
+    ${functions}
+
+    // Merge two debounced properties in the same scope into one edit -> flush must carry BOTH preview versions [1, 2].
+    sendStylePropsChange('App.tsx:2:1', { paddingTop: '12px' });
+    sendStylePropsChange('App.tsx:2:1', { marginBottom: '8px' });
+    timers[timers.length - 1]();
+
+    // Status handler rolls back cancelled queued versions and settles saved versions separately even while pending() > 0.
+    let acceptResult = { accepted: true, savedVersions: [1, 2], rolledBackVersions: [3] };
+    let pendingCount = 1;
+    const sourceTransport = { accept: () => acceptResult, pending: () => pendingCount };
+    function handleStatus(message) { ${statusSnippet} }
+    handleStatus({ type: 'status', transactionId: 'tx-1', success: true });
+
+    // A status with no preview versions (e.g. theme or staged batch) emits no optimistic clear.
+    acceptResult = { accepted: true, savedVersions: [], rolledBackVersions: [] };
+    pendingCount = 0;
+    handleStatus({ type: 'status', transactionId: 'tx-2', success: true });
+  `, context);
+
+  expect(sent).toHaveLength(1);
+  expect(sent[0].previewVersions).toEqual([1, 2]);
+  expect(cleared).toEqual([
+    { settle: false, sourceId: undefined, properties: undefined, options: { versions: [3] } },
+    { settle: true, sourceId: undefined, properties: undefined, options: { versions: [1, 2] } },
   ]);
 });

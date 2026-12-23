@@ -1096,22 +1096,26 @@ ${getEditorBodyMarkup(config)}
                   updateHistoryUI(message.stack, message.currentIndex);
                 } else if (message.type === 'status') {
                   const acceptedStatus = sourceTransport.accept(message);
-                  if (sourceTransport.pending() === 0) {
-                    const clearOpts = {};
-                    if (acceptedStatus && typeof acceptedStatus.previewVersion === 'number') {
-                      clearOpts.upToVersion = acceptedStatus.previewVersion;
+                  const clearExclude = {};
+                  if (typeof isResizing !== 'undefined' && isResizing) {
+                    const activeResizeTarget = (selectedElement && selectedElement.source) || resizeSource;
+                    const activeResizeProps = [];
+                    if (resizeDir.includes('l') || resizeDir.includes('r')) activeResizeProps.push('width');
+                    if (resizeDir.includes('t') || resizeDir.includes('b')) activeResizeProps.push('height');
+                    if (activeResizeTarget && activeResizeProps.length > 0) {
+                      clearExclude.excludeSourceId = activeResizeTarget;
+                      clearExclude.excludeProperties = activeResizeProps;
                     }
-                    if (typeof isResizing !== 'undefined' && isResizing) {
-                      const activeResizeTarget = (selectedElement && selectedElement.source) || resizeSource;
-                      const activeResizeProps = [];
-                      if (resizeDir.includes('l') || resizeDir.includes('r')) activeResizeProps.push('width');
-                      if (resizeDir.includes('t') || resizeDir.includes('b')) activeResizeProps.push('height');
-                      if (activeResizeTarget && activeResizeProps.length > 0) {
-                        clearOpts.excludeSourceId = activeResizeTarget;
-                        clearOpts.excludeProperties = activeResizeProps;
-                      }
+                  }
+                  if (acceptedStatus && (Array.isArray(acceptedStatus.savedVersions) || Array.isArray(acceptedStatus.rolledBackVersions))) {
+                    if (Array.isArray(acceptedStatus.rolledBackVersions) && acceptedStatus.rolledBackVersions.length > 0) {
+                      clearOptimisticInIframe(false, undefined, undefined, { ...clearExclude, versions: acceptedStatus.rolledBackVersions });
                     }
-                    clearOptimisticInIframe(message.success, undefined, undefined, Object.keys(clearOpts).length ? clearOpts : undefined);
+                    if (Array.isArray(acceptedStatus.savedVersions) && acceptedStatus.savedVersions.length > 0) {
+                      clearOptimisticInIframe(true, undefined, undefined, { ...clearExclude, versions: acceptedStatus.savedVersions });
+                    }
+                  } else if (!acceptedStatus && sourceTransport.pending() === 0 && !message.transactionId) {
+                    clearOptimisticInIframe(message.success, undefined, undefined, Object.keys(clearExclude).length ? clearExclude : undefined);
                   }
                   // Ignore replayed confirmations for transactions already applied (e.g. from a double-clicked Apply retry):
                   // their moves must not be followed twice.
@@ -1400,6 +1404,7 @@ ${getEditorBodyMarkup(config)}
             if (options && options.clearText) payload.clearText = true;
             if (options && typeof options.onlyVersion === 'number') payload.onlyVersion = options.onlyVersion;
             if (options && typeof options.upToVersion === 'number') payload.upToVersion = options.upToVersion;
+            if (options && Array.isArray(options.versions)) payload.versions = options.versions;
             if (options && options.excludeSourceId) payload.excludeSourceId = options.excludeSourceId;
             if (options && Array.isArray(options.excludeProperties) && options.excludeProperties.length > 0) {
               payload.excludeProperties = options.excludeProperties;
@@ -6900,7 +6905,6 @@ ${getEditorBodyMarkup(config)}
               target: pending ? pending.target : scoped.source,
               previewTarget: source,
               propVersions,
-              ...(typeof styleVersion === 'number' ? { previewVersion: styleVersion } : {}),
               change,
               ...(mergedSideEffectFiles.length ? { sideEffectFiles: mergedSideEffectFiles } : {}),
               deferred: false,
@@ -6923,6 +6927,7 @@ ${getEditorBodyMarkup(config)}
               if (!socket || socket.readyState !== WebSocket.OPEN) { rollbackEntry(); return; }
               const parsed = parseSource(entry.target);
               if (!parsed) { rollbackEntry(); return; }
+              const previewVersions = Array.from(new Set(Object.values(entry.propVersions || {}).filter(v => typeof v === 'number')));
               const admitted = socket.send(JSON.stringify({
                 type: 'edit',
                 file: parsed.file || currentFile,
@@ -6931,7 +6936,7 @@ ${getEditorBodyMarkup(config)}
                 hash: parsed.hash,
                 generation: currentGeneration,
                 viewportWidth: iframeWidth.current,
-                ...(typeof entry.previewVersion === 'number' ? { previewVersion: entry.previewVersion } : {}),
+                ...(previewVersions.length ? { previewVersions } : {}),
                 ...(entry.sideEffectFiles ? { sideEffectFiles: entry.sideEffectFiles } : {}),
                 change: entry.change
               }));

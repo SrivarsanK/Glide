@@ -356,3 +356,84 @@ test('remaps queued edits targeting a file modified as an external side effect a
     });
   }
 });
+
+test('returns per-request savedVersions and separate rolledBackVersions for cancelled queued edits', () => {
+  const sent: any[] = [], errors: string[] = [], rejected: string[] = [];
+  let seq = 0;
+  const transport = createMutationTransport({
+    send: value => sent.push(JSON.parse(value)),
+    digest: () => 'd1',
+    currentFile: () => 'src/App.tsx',
+    id: () => `tx-${++seq}`,
+    error: msg => errors.push(msg),
+    rejected: id => rejected.push(id),
+    mapping: createSourceMapping(),
+  });
+  transport.connected();
+
+  // Case 1: Active request succeeds with merged previewVersions [10, 11]; queued edit [12] fails remap and cancels.
+  transport.send(JSON.stringify({
+    type: 'edit', file: 'src/App.tsx', line: 1, column: 1, previewVersions: [10, 11],
+    change: { type: 'style', value: { color: 'red', padding: '8px' } },
+  }));
+  transport.send(JSON.stringify({
+    type: 'edit', file: 'src/App.tsx', line: 2, column: 1, previewVersion: 12,
+    change: { type: 'text', value: 'Cancelled' },
+  }));
+  // Wire payload must not leak previewVersion or previewVersions.
+  expect(sent[0].edits[0].previewVersion).toBeUndefined();
+  expect(sent[0].edits[0].previewVersions).toBeUndefined();
+
+  const remapCancelResult = transport.accept({
+    type: 'status',
+    transactionId: sent[0].batchId,
+    success: true,
+    changedFiles: [{ path: 'src/App.tsx', newDigest: 'd2' }],
+    selectionRemaps: [],
+  });
+  expect(remapCancelResult).toEqual({
+    accepted: true,
+    savedVersions: [10, 11],
+    rolledBackVersions: [12],
+  });
+  expect(rejected).toEqual(['tx-2']);
+
+  // Case 2: Immediate edit [20] succeeds without emitting a global cutoff covering an unsent earlier draft (e.g. v19).
+  transport.send(JSON.stringify({
+    type: 'edit', file: 'src/App.tsx', line: 3, column: 1, previewVersion: 20,
+    change: { type: 'text', value: 'Immediate' },
+  }));
+  const immediateResult = transport.accept({
+    type: 'status',
+    transactionId: sent[1].batchId,
+    success: true,
+    changedFiles: [{ path: 'src/App.tsx', newDigest: 'd3' }],
+    selectionRemaps: [],
+  });
+  expect(immediateResult).toEqual({
+    accepted: true,
+    savedVersions: [20],
+    rolledBackVersions: [],
+  });
+
+  // Case 3: Active request [30] fails while queued [31] is pending -> both roll back together.
+  transport.send(JSON.stringify({
+    type: 'edit', file: 'src/App.tsx', line: 4, column: 1, previewVersion: 30,
+    change: { type: 'text', value: 'Fail A' },
+  }));
+  transport.send(JSON.stringify({
+    type: 'edit', file: 'src/App.tsx', line: 5, column: 1, previewVersion: 31,
+    change: { type: 'text', value: 'Fail B' },
+  }));
+  const failResult = transport.accept({
+    type: 'status',
+    transactionId: sent[2].batchId,
+    success: false,
+    error: 'STALE_DIGEST: changed',
+  });
+  expect(failResult).toEqual({
+    accepted: true,
+    savedVersions: [],
+    rolledBackVersions: [30, 31],
+  });
+});
