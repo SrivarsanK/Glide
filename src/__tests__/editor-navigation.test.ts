@@ -63,8 +63,8 @@ function harness({ zoomMenuOpen = false } = {}) {
       getElementById: (id: string) => ({ click: () => calls.click(id), style: { display: 'none' } }),
       querySelector: (query: string) => zoomMenuOpen && query.includes(':popover-open') ? {} : null,
     },
-    socket: { readyState: 1, send: (value: string) => calls.send(JSON.parse(value)) },
-    WebSocket: { OPEN: 1 }, showToast: calls.toast, setTool: calls.tool,
+    transport: { isOpen: () => true, send: calls.send },
+    showToast: calls.toast, setTool: calls.tool,
     selectedElement: null, selectedSources: [],
     spaceHeld: false, isDragging: false, canvasContainer: (() => { const classes = new Set<string>(); return { style: { cursor: 'default' }, classes, classList: { add: (name: string) => classes.add(name), remove: (name: string) => classes.delete(name) } }; })(),
   });

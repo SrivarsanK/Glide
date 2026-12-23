@@ -45,27 +45,25 @@ async function waitForArtboardSettled(frame) {
   }, 'artboard frozen with zero optimistic rules');
 }
 
+let editorSocket;
+
 async function sendWsTransaction(page, buildMsg) {
-  const txId = `parity-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-  const result = await page.evaluate(({ txId, msg }) => {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('WS timeout for ' + msg.type)), 8000);
-      const onMessage = (ev) => {
-        try {
-          const data = JSON.parse(ev.data);
-          if (data.type === 'status' && data.transactionId === txId) {
-            clearTimeout(timer);
-            socket.removeEventListener('message', onMessage);
-            resolve(data);
-          }
-        } catch {}
-      };
-      socket.addEventListener('message', onMessage);
-      const digest = getFileDigest('src/App.tsx');
-      socket.send(JSON.stringify({ ...msg, transactionId: txId, expectedDigest: digest }));
-    });
-  }, { txId, msg: buildMsg() });
-  assert.equal(result.success, true, `Transaction ${buildMsg().type} failed: ${result.error || 'unknown'}`);
+  const message = { ...buildMsg(), transactionId: `parity-${Date.now()}-${Math.random().toString(16).slice(2, 8)}` };
+  let result;
+  const replied = editorSocket.waitForEvent('framereceived', {
+    timeout: 8000,
+    predicate: ({ payload }) => {
+      const reply = JSON.parse(String(payload));
+      if (reply.type !== 'status' || reply.transactionId !== message.transactionId) return false;
+      result = reply;
+      return true;
+    },
+  });
+  await page.evaluate(msg => transport.send({ ...msg, expectedDigest: getFileDigest('src/App.tsx') }), message);
+  await replied;
+  assert.equal(result.success, true, `Transaction ${message.type} failed: ${result.error || 'unknown'}`);
+  // The next transaction names the new digest, which the page has once it has read this reply.
+  await page.waitForFunction(() => transport.pending() === 0);
   return result;
 }
 
@@ -172,6 +170,7 @@ root.append(
   const freshPage = await browser.newPage({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1 });
   const errors = [];
   page.on('pageerror', err => errors.push(err.message));
+  page.on('websocket', socket => { if (socket.url().endsWith('/__glide/ws')) editorSocket = socket; });
 
   for (let attempt = 0; attempt < 20; attempt++) {
     await page.goto(`http://localhost:${port}/__glide/`);

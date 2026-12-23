@@ -312,7 +312,7 @@ test('Ctrl+V reaches the browser paste event, and pasting the last Glide copy pa
 
   const onPaste = run(`(${listener('paste', 'triggerPaste')})`, {
     ...stubs, document: { activeElement: null }, glideClipboard: { token: 'copy-token-1' },
-    looksLikeSvgText: () => false, socket: null, WebSocket: { OPEN: 1 },
+    looksLikeSvgText: () => false, transport: { isOpen: () => false },
   });
   const paste = (html: string) => {
     const event = { cancelled: false, preventDefault() { event.cancelled = true; }, clipboardData: { getData: (type: string) => (type === 'text/html' ? html : '') } };
@@ -320,7 +320,7 @@ test('Ctrl+V reaches the browser paste event, and pasting the last Glide copy pa
   };
   expect(await paste('<!--glide-clipboard:copy-token-1--><div>A</div>')).toBe(true);
   expect(calls).toEqual(['copy', 'paste']);
-  // Another copy's marker is not Glide's last copy: it is pasted as outside HTML, which waits for the socket.
+  // Another copy's marker is not Glide's last copy: it is pasted as outside HTML, which waits for the connection.
   expect(await paste('<!--glide-clipboard:other-token--><div>A</div>')).toBe(false);
   expect(calls).toEqual(['copy', 'paste']);
 });
@@ -356,7 +356,7 @@ test('a pasted image and files picked in Assets are uploaded with the session to
     },
     readBlobBase64: async (file: { name: string }) => 'base64 of ' + file.name, glideSessionToken: 'session-token',
     showToast: (kind: string, message: string) => toasts.push([kind, message]),
-    socket: { readyState: 1, send: (data: string) => sent.push(JSON.parse(data)) }, WebSocket: { OPEN: 1 },
+    transport: { isOpen: () => true, send: (message: object) => sent.push(message) },
     document: { activeElement: null }, window: { prompt: () => 'A photo' }, glideClipboard: null, looksLikeSvgText: () => null,
     selectedElement: { source: 'src/App.tsx:3:5' }, selectedElementTag: () => 'div', PASTE_CONTAINERS: ['div'],
     parseSource: () => ({ file: 'src/App.tsx', line: 3, column: 5 }), getFileDigest: () => 'digest', ownerProofs: new Map(),

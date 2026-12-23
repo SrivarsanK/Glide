@@ -5,13 +5,13 @@ type HistoryType = 'undo' | 'UNDO' | 'redo' | 'REDO' | 'JUMP_TO_HISTORY';
 type QueuedMessage = ClientMessage<'batch-edit' | 'theme' | HistoryType>;
 type MutationMessage = QueuedMessage | ClientMessage<'edit' | StructuralType>;
 /** What a control adds for the transport, which takes it off before sending. */
-interface LocalFields { previewVersion?: number; previewVersions?: number[]; sideEffectFiles?: string[] }
+export interface LocalFields { previewVersion?: number; previewVersions?: number[]; sideEffectFiles?: string[] }
 
 interface Mapping {
   parse(source: unknown, currentFile?: string | null): { file: string; line: number; column: number; hash: string | null } | null;
   remap(source: string, remaps: HistoryRemap[], currentFile?: string | null): string;
 }
-interface TransportOptions {
+export interface TransportOptions {
   send(data: string): void;
   digest(file: string): string | undefined;
   currentFile(): string | null;

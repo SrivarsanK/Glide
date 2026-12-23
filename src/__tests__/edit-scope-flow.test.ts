@@ -10,6 +10,7 @@ import { createEditScope } from '../../packages/overlay/src/edit-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { DEFAULT_CONFIG } from '../../packages/core/src/index.js';
+import { servedTransport } from './editor-script.js';
 import { closeTestProjects, request, startTestProject } from './server-fixture.js';
 
 afterEach(closeTestProjects);
@@ -376,8 +377,8 @@ test('quick style changes carry the format, so Inline is refused for a usage sco
     const iframeWidth = { current: 800 };
     const mutationScope = createMutationScope(() => ({ authoringRepresentation: representation || undefined }));
     let selectedElement = { source: 'src/Button.tsx:3:10', owners };
-    const sent = [], toasts = [], WebSocket = { OPEN: 1 };
-    const socket = { readyState: 1, send(value) { sent.push(JSON.parse(value)); } };
+    const sent = [], toasts = [];
+    const transport = { isOpen: () => true, send(message) { sent.push(message); } };
     const elements = { 'source-mapping-error': { hidden: false }, 'edit-scope-row': { style: {} }, 'edit-scope': { value: '', options: [],
       replaceChildren(...options) { this.options = options; } } };
     const document = { getElementById: id => elements[id], createElement: () => ({}) };
@@ -392,11 +393,7 @@ test('quick style changes carry the format, so Inline is refused for a usage sco
       },
       getSelected: () => selectedElement,
       parseSource: source => parseSource(source),
-      send: msg => {
-        if (socket.readyState !== WebSocket.OPEN) return false;
-        socket.send(JSON.stringify(msg));
-        return true;
-      },
+      send: message => { transport.send(message); return true; },
       setDigest: (file, digest) => fileDigests.set(normalizePathSlash(file), digest),
       registerAlias: () => {},
       captureStyleFormat: () => mutationScope.capture({ type: 'style' }).authoringRepresentation,
@@ -603,7 +600,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     const elements = { 'source-mapping-error': { hidden: false }, 'edit-scope-row': { style: {} }, 'edit-scope': { value: '', options: [],
       replaceChildren(...options) { this.options = options; } } };
     const document = { getElementById: id => elements[id], createElement: () => ({ value: '', textContent: '', disabled: false }) };
-    const socket = { readyState: 1, send() {} };
+    const transport = { isOpen: () => true, send() {} };
     ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource'])}
     const editScopeController = createEditScope({
       dom: { row: elements['edit-scope-row'], select: elements['edit-scope'], mappingError: elements['source-mapping-error'], createOption: () => document.createElement() },
@@ -657,8 +654,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     const warnings = [], previewPosts = [], sent = [];
     const console = { warn(...args) { warnings.push(args); } };
     const primaryPreview = () => ({ contentWindow: { postMessage(msg) { previewPosts.push(msg); } } });
-    const WebSocket = { OPEN: 1 };
-    const socket = { readyState: 1, send(raw) { sent.push(JSON.parse(raw)); } };
+    const transport = { isOpen: () => true, send(message) { sent.push(message); } };
     ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest',
       'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'dropMovedReferences', 'acceptTreeMessage', 'handleSceneUpdateMessage'])}
     function dispatchTree(msg) {
@@ -935,16 +931,12 @@ test('server inspect-scopes resolves cross-file cva through barrels and reports 
 test('served editor skips get-tree on .ts stale events, refreshes staged sideEffectDigests, and keeps element vs cva-base staged keys separate', () => {
   const html = getEditorHTML();
   const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)![1];
-  const transportStart = script.indexOf('if (!sourceTransport) sourceTransport =');
-  const initializer = script.slice(transportStart, script.indexOf('socket.send =', transportStart));
 
   const ctx = vm.createContext({ createSourceMapping, createMutationScope });
   vm.runInContext(`
-    ${functions(script, ['createMutationTransport'])}
-    let sourceTransport = null;
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
     const stagedEdits = new Map(), selectionSnapshots = new Map(), _styleTimers = new Map(), _pendingEdits = [];
-    const sent = [], toasts = [], iframePosts = [];
+    const toasts = [], iframePosts = [], ownerProofs = new Map();
     let selectedSources = [], selectedRects = [];
     let currentFile = 'src/Button.tsx', pendingBatch = null, stagingModeActive = true;
     let previewState = 'after', selectedElement = { source: 'src/Button.tsx:3:10' };
@@ -953,11 +945,6 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
     const mutationScope = createMutationScope(() => ({ authoringRepresentation: 'tailwind' }));
     const crypto = { randomUUID: () => 'tx-1' };
     const primaryPreview = () => ({ contentWindow: { postMessage(msg) { iframePosts.push(msg); } } });
-    const socket = {
-      readyState: 1,
-      send(raw) { sent.push(JSON.parse(raw)); },
-      sendRaw(raw) { sent.push(JSON.parse(raw)); },
-    };
     const showToast = (kind, msg) => toasts.push(kind + ':' + msg);
     function updateStagingBarUI() {} function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} function previewStyleInIframe() {}
     let scopeResets = 0, scopeRequests = 0;
@@ -969,8 +956,7 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
     ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'stageEdit', 'applyTransactionMappings'])}
     setFileDigest('src/Button.tsx', 'btn-1');
     setFileDigest('src/button-variants.ts', 'var-1');
-    ${initializer}
-    sourceTransport.connected();
+    ${servedTransport()}
 
     // Staging both own marginTop and cva-base marginTop creates two separate non-colliding entries.
     stageEdit('src/Button.tsx:3:10', { type: 'class', property: 'marginTop', value: '8px', classTarget: { kind: 'element' } });
@@ -984,13 +970,13 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
     });
 
     // STALE_DIGEST naming Button.tsx + button-variants.ts sends get-tree ONLY for Button.tsx and refreshes scopes.
-    sourceTransport.send(JSON.stringify({
+    transport.send({
       type: 'edit', file: 'src/Button.tsx', line: 3, column: 10,
       sideEffectFiles: ['src/button-variants.ts'],
       change: { type: 'class', property: 'paddingTop', value: '8px' },
-    }));
+    });
     sent.length = 0;
-    sourceTransport.accept({ type: 'status', transactionId: 'edit:tx-1', success: false, error: 'STALE_DIGEST: stale' });
+    receive({ type: 'status', transactionId: 'edit:tx-1', success: false, error: 'STALE_DIGEST: stale' });
   `, ctx);
 
   expect(vm.runInContext('stagedEdits.get("src/Button.tsx:3:10").size', ctx)).toBe(2);

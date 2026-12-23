@@ -407,7 +407,7 @@ document.body.append(
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
       if (predicate(readCva(rel))) {
-        await page.waitForFunction(() => typeof sourceTransport === 'object' && sourceTransport.pending() === 0, undefined, { timeout: 5000 });
+        await page.waitForFunction(() => transport.pending() === 0, undefined, { timeout: 5000 });
         return;
       }
       await new Promise(r => setTimeout(r, 100));
@@ -544,7 +544,7 @@ document.body.append(
     await page.evaluate(() => { const tc = document.getElementById('toast-container'); if (tc) tc.textContent = ''; });
     await setInputChange('#prop-pl', '16');
     await page.waitForFunction(() => /px-8|Edit that case in source/i.test(document.getElementById('toast-container')?.textContent || ''), undefined, { timeout: 5000 });
-    await page.waitForFunction(() => typeof sourceTransport === 'object' && sourceTransport.pending() === 0, undefined, { timeout: 5000 });
+    await page.waitForFunction(() => transport.pending() === 0, undefined, { timeout: 5000 });
     assert.equal(readCva('src/button-variants.ts'), variantInitial, 'runtime override refusal leaves button-variants.ts untouched');
     console.log('PASS: runtime conditional override refuses cva-base edit cleanly');
 

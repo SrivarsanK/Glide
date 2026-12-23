@@ -56,7 +56,7 @@ test('hovering another component never requests its tree or replaces the active 
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map();
     let currentFile = 'src/App.tsx', layerTree = [{}], lastRequestedTreeFile = null;
-    const sent = [], WebSocket = { OPEN: 1 }, socket = { readyState: 1, send(value) { sent.push(value); } };
+    const sent = [], transport = { isOpen: () => true, send(value) { sent.push(value); } };
     ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('parseSource')} ${fn('updateLayersPanel')}
     for (let i = 0; i < 20; i++) updateLayersPanel({ type: 'glide:element-hovered', source: 'src/Header.tsx:1:1' });
   `, context);
@@ -195,7 +195,7 @@ test('resolved relative and absolute file aliases do not repeatedly reload the t
     const sourceFileAliases = new Map([['src/App.tsx', 'C:/project/src/App.tsx']]);
     const document = { querySelectorAll() { return []; } };
     let currentFile = 'C:/project/src/App.tsx', layerTree = [{}], lastRequestedTreeFile = null;
-    const sent = [], WebSocket = { OPEN: 1 }, socket = { readyState: 1, send(value) { sent.push(value); } };
+    const sent = [], transport = { isOpen: () => true, send(value) { sent.push(value); } };
     ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('parseSource')} ${fn('updateLayersPanel')}
     for (let i = 0; i < 20; i++) updateLayersPanel({ type: 'glide:element-selected', source: 'src/App.tsx:1:1' });
   `, context);
@@ -208,8 +208,8 @@ test.each(['Other.tsx', 'App.tsx'])('dragging over %s preserves file boundaries'
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map();
     let currentFile = 'UnrelatedPanel.tsx', isDragging = true, isPendingPositionUpdate = false;
     let selectedRect, selectedRects = [{}];
-    const sent = [], positions = [], window = {}, WebSocket = { OPEN: 1 };
-    const socket = { readyState: 1, send(value) { sent.push(JSON.parse(value)); } };
+    const sent = [], positions = [], window = {};
+    const transport = { isOpen: () => true, send(message) { sent.push(message); } };
     const document = { getElementById() { return null; } };
     function clearTimeout() {} function setTimeout() { return 1; }
     function renderSnapGuides() {} function drawOverlay() {}
@@ -319,7 +319,7 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
       const mutationScope = createMutationScope(() => ({}));
       const sourceFileAliases = new Map(), fileDigests = new Map(), stagedEdits = new Map(), selectionSnapshots = new Map();
       const _styleTimers = new Map(), _pendingEdits = [];
-      const iframeWidth = { current: 1440 }, WebSocket = { OPEN: 1 };
+      const iframeWidth = { current: 1440 };
       const STAGED_STRUCTURAL_TYPES = new Set([
         'delete', 'duplicate', 'paste', 'insert', 'group', 'ungroup',
         'reorder', 'reparent', 'arrange', 'detach', 'attach',
@@ -332,7 +332,6 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
       let isDragging = true, isPendingPositionUpdate = false;
       let selectedElement = null, selectedSources = [], selectedRects = [], selectedComputedStyles = null, selectedComputedSource = null, glideClipboard = null;
       let duplicateTransaction = null, insertTransaction = null, selectOnRender = null, selectOnRenderTimer = null;
-      const sourceTransport = { accept() {}, pending: () => 0 };
       const workspaceCanvas = { refresh() {} };
       const document = { getElementById: () => null };
       const window = {};
@@ -342,10 +341,9 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
       function clearOverlay() {} function showNoSelection() {} function renderSnapGuides() {} function highlightMirrors() {}
       function updateStagingBarUI() {} function showSaveFlash() {} function releasePageMessages() {} function trackStaleStamps() {}
       function showToast(kind, text) { toasts.push({ kind, text }); }
-      const socket = {
-        readyState: 1,
-        send(raw) {
-          const msg = JSON.parse(raw);
+      const transport = {
+        isOpen: () => true, accept() {}, pending: () => 0,
+        send(msg) {
           if (msg.type === 'batch-edit') {
             sentBatches.push(msg);
             runServerBatch(msg);
@@ -415,8 +413,8 @@ test('workspace mutations carry the file digest the server checks', () => {
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
     let currentFile = 'src/App.tsx';
-    const sent = [], toasts = [], WebSocket = { OPEN: 1 };
-    const socket = { readyState: 1, send(value) { sent.push(JSON.parse(value)); } };
+    const sent = [], toasts = [];
+    const transport = { isOpen: () => true, send(message) { sent.push(message); } };
     function showToast(kind, message) { toasts.push(message); }
     ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('getFileDigest')} ${fn('parseSource')} ${fn('mutateWorkspace')}
     mutateWorkspace('src/App.tsx:4:7', { type: 'detach', workspaceId: 'one', x: 0, y: 0 });
@@ -558,8 +556,8 @@ test('edits the page reports wait for Apply even in Instant mode; edits made in 
   vm.runInContext(`
     let stagingModeActive = false, selectedElement = { source: 'App.tsx:2:1' }, selectedComputedStyles = null, _editTimer = null, _pendingEdits = [];
     let currentFile = 'App.tsx';
-    const iframeWidth = { current: 800 }, WebSocket = { OPEN: 1 }, staged = [], sent = [];
-    const socket = { readyState: 1, send(value) { sent.push(JSON.parse(value)); } };
+    const iframeWidth = { current: 800 }, staged = [], sent = [];
+    const transport = { isOpen: () => true, send(message) { sent.push(message); } };
     const mutationScope = { capture: change => change };
     const document = { getElementById: () => null };
     function primaryPreview() { return document.getElementById('app-iframe'); }
@@ -585,8 +583,8 @@ test('preview glide:shortcut messages cannot trigger undo or redo writes, while 
   const shortcutBranch = branch('glide:shortcut');
   const context = vm.createContext({});
   vm.runInContext(`
-    const sent = [], dispatched = [], WebSocket = { OPEN: 1 };
-    const socket = { readyState: 1, send(value) { sent.push(JSON.parse(value)); } };
+    const sent = [], dispatched = [];
+    const transport = { isOpen: () => true, send(message) { sent.push(message); } };
     function showToast() {}
     class KeyboardEvent { constructor(type, init) { this.type = type; this.key = init?.key; } }
     const document = { body: { dispatchEvent(ev) { dispatched.push(ev.key); } } };
@@ -903,8 +901,8 @@ test('Apply saves nothing when the editor already knows that a staged edit is st
   const context = vm.createContext({ createSourceMapping, crypto: { randomUUID: () => 'id' } });
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), stagedEdits = new Map();
-    const sent = [], toasts = [], WebSocket = { OPEN: 1 }, iframeWidth = { current: 1440 }, STAGED_STRUCTURAL_TYPES = new Set(['delete']);
-    const socket = { readyState: 1, send(raw) { sent.push(JSON.parse(raw).edits.map(edit => edit.change.type)); } };
+    const sent = [], toasts = [], iframeWidth = { current: 1440 }, STAGED_STRUCTURAL_TYPES = new Set(['delete']);
+    const transport = { isOpen: () => true, send(message) { sent.push(message.edits.map(edit => edit.change.type)); } };
     let currentFile = 'App.tsx', pendingBatch = null, stagedAppliedCount = 0;
     function showToast(kind, text) { toasts.push(text); }
     ${['normalizePathSlash', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'reportStaleEdits', 'applyStagedEdits'].map(fn).join(' ')}
@@ -1097,27 +1095,17 @@ test('inactive home iframe HMR reload preserves the active mirror overlay', () =
 });
 
 test('non-tree messages such as source-props and element-source never overwrite a known file digest', () => {
-  const wsMessageCall = extract(node =>
-    node.type === 'CallExpression'
-    && node.callee?.type === 'MemberExpression'
-    && node.callee.object?.name === 'socket'
-    && node.callee.property?.name === 'addEventListener'
-    && node.arguments?.[0]?.value === 'message',
-  );
   const context = vm.createContext({ createSourceMapping });
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
     const pendingElementSources = new Map();
     let currentFile = 'App.tsx';
-    const listeners = {};
-    const socket = { addEventListener(type, handler) { (listeners[type] = listeners[type] || []).push(handler); } };
     const sourceProps = { accept() {} };
     function acceptEditScopes() {}
-    ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('setFileDigest')} ${fn('getFileDigest')}
+    ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('handleServerMessage')}
     setFileDigest('App.tsx', 'digest-b');
-    ${wsMessageCall};
-    listeners.message.forEach(handler => handler({ data: JSON.stringify({ type: 'source-props', requestId: 1, file: 'App.tsx', digest: 'digest-a', success: true, props: [] }) }));
-    listeners.message.forEach(handler => handler({ data: JSON.stringify({ type: 'element-source', requestId: 2, file: 'App.tsx', digest: 'digest-c', success: true, code: '<p />' }) }));
+    handleServerMessage({ type: 'source-props', requestId: 1, file: 'App.tsx', digest: 'digest-a', success: true, props: [] });
+    handleServerMessage({ type: 'element-source', requestId: 2, file: 'App.tsx', digest: 'digest-c', success: true, code: '<p />' });
   `, context);
   expect(vm.runInContext(`getFileDigest('App.tsx')`, context)).toBe('digest-b');
 });
