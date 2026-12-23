@@ -3,7 +3,7 @@
  * of their opening tag in the parsed template, never by a text search.
  */
 import { parse } from 'svelte/compiler';
-import { escapeTemplateClass, formattingWhitespace, mergeInlineStyle } from '@srivarsank/core';
+import { createLineIndex, escapeTemplateClass, formattingWhitespace, mergeInlineStyle } from '@srivarsank/core';
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 
@@ -105,16 +105,10 @@ function elements(code: string): SvelteElementNode[] {
   return collectNodes(code, false);
 }
 
-function position(code: string, offset: number): { line: number; column: number } {
-  const before = code.slice(0, offset);
-  return { line: before.split('\n').length, column: offset - before.lastIndexOf('\n') };
-}
-
 function target(code: string, line: number, column: number): SvelteElementNode | null {
-  return elements(code).find(node => {
-    const at = position(code, node.start);
-    return at.line === line && at.column === column;
-  }) ?? null;
+  const offset = createLineIndex(code).offsetAt(line, column);
+  if (offset < 0) return null;
+  return elements(code).find(node => node.start === offset) ?? null;
 }
 
 function escape(value: string): string {
@@ -247,6 +241,7 @@ export function listSvelteSpans(code: string): SvelteSpan[] {
   let root: SvelteRootAst;
   try { root = parseSvelte(code); }
   catch { throw new Error('UNSUPPORTED_OPERATION: A valid Svelte component is required.'); }
+  const index = createLineIndex(code);
   const result: SvelteSpan[] = [];
   const walk = (node: unknown, scopes: number[]) => {
     if (!node || typeof node !== 'object') return;
@@ -271,7 +266,7 @@ export function listSvelteSpans(code: string): SvelteSpan[] {
     }
     if (ast.type === 'RegularElement' || ast.type === 'Component' || ast.type === 'TitleElement' || ast.type === 'SlotElement') {
       const nodeEnd = typeof ast.end === 'number' ? ast.end : nodeStart;
-      const at = position(code, nodeStart);
+      const at = index.position(nodeStart);
       const name = String(ast.name);
       const selfClosing = code.slice(nodeEnd - 2, nodeEnd) === '/>';
       const closeMatch = selfClosing ? null : matchClosingTag(code.slice(nodeStart, nodeEnd), name);
@@ -301,7 +296,8 @@ export function acceptSvelte(code: string): void {
 
 /** Every template element in document order, with the one-based position of its opening tag. */
 export function listSvelteElements(code: string): { line: number; column: number }[] {
-  return elements(code).map(node => position(code, node.start));
+  const index = createLineIndex(code);
+  return elements(code).map(node => index.position(node.start));
 }
 
 /** The static class of the element at line:column, or null when no such element exists. */

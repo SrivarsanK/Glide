@@ -57,7 +57,7 @@ jobs:
       - name: Browser acceptance checks
         env:
           GLIDE_ACCEPTANCE_SCREENSHOT: ${{ runner.temp }}/editor.png
-        run: npm run test:consumer && npm run test:hosted && npm run test:freeze
+        run: npm run test:consumer && npm run test:hosted && npm run test:freeze && npm run test:parity
 
       # pr-artifacts.yml attaches it to the pull request.
       - name: Upload editor screenshot

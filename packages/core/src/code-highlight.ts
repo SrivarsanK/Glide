@@ -49,6 +49,37 @@ export function offsetToLineColumn(code: string, offset: number): { line: number
   return { line, column: clamped - lineStart + 1 };
 }
 
+/** Build an O(n) newline offset table for O(log lines) offset-to-position and O(1) position-to-offset lookups. */
+export function createLineIndex(code: string): {
+  position(offset: number): { line: number; column: number };
+  offsetAt(line: number, column: number): number;
+} {
+  const starts = [0];
+  for (let i = 0; i < code.length; i++) {
+    if (code.charCodeAt(i) === 10) starts.push(i + 1);
+  }
+  return {
+    position(offset: number) {
+      const clamped = Math.max(0, Math.min(code.length, offset));
+      let lo = 0;
+      let hi = starts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (starts[mid] <= clamped) lo = mid;
+        else hi = mid - 1;
+      }
+      return { line: lo + 1, column: clamped - starts[lo] + 1 };
+    },
+    offsetAt(line: number, column: number) {
+      if (!Number.isInteger(line) || !Number.isInteger(column) || line < 1 || line > starts.length || column < 1) return -1;
+      const start = starts[line - 1];
+      const end = line < starts.length ? starts[line] - 1 : code.length;
+      const offset = start + column - 1;
+      return offset <= end ? offset : -1;
+    },
+  };
+}
+
 /**
  * Self-contained syntax tokenizer embedded into the editor page and tested in Vitest.
  * Guarantee: concatenating every token's `text` on a line reproduces the exact input line.
