@@ -903,6 +903,7 @@ function connectSocket() {
 
   socket.addEventListener('close', () => {
     sourceTransport.disconnected();
+    if (portChanges.length) changeTargetPort(portChanges.at(-1));
     updateConnectionState('disconnected');
     dot.classList.add('error');
     statusEl.textContent = 'Disconnected — retrying…';
@@ -5429,8 +5430,12 @@ function renderLayersTree(tree) {
 // fetch() with no-cors resolves for any live server (even if CORS
 // blocks the response body) and rejects only on connection refused.
 let proxyTargetPort = __glideBoot.targetPort;
-/** The newest load that waits for the server to change to its port. */
-let pendingTargetLoad = null;
+/** The port of the newest address. An address that names no port uses it. */
+let previewPort = proxyTargetPort;
+/** The port changes that the server has not answered, oldest first. */
+let portChanges = [];
+/** The newest change that the server accepted. It loads once every change is answered. */
+let acceptedChange = null;
 let loadRetry;
 
 function probePort(port, timeoutMs) {
@@ -5606,36 +5611,39 @@ function loadApp(url) {
 
   // The proxy shows one dev server port. An address with another port moves the proxy first;
   // without this the preview kept showing the old port, whatever the field said.
-  let wanted = null;
   try {
     const asked = new URL(url);
-    if (!__glideBoot.hosted && ['localhost', '127.0.0.1'].includes(asked.hostname) && asked.port) wanted = Number(asked.port);
+    if (!__glideBoot.hosted && ['localhost', '127.0.0.1'].includes(asked.hostname) && asked.port) previewPort = Number(asked.port);
   } catch (e) {}
-  // While a port change is unanswered or was rejected, ask again: proxyTargetPort may be about to change.
-  if (wanted && (pendingTargetLoad || wanted !== proxyTargetPort)) {
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
-      // Not connected yet (first load): try again when the socket is ready.
-      loadRetry = setTimeout(function() { loadApp(url); }, 300);
-      return;
-    }
-    pendingTargetLoad = { port: wanted, load: function() { _doLoadApp(proxyUrl, iframe, loading, statusEl); } };
-    socket.send(JSON.stringify({ type: 'set-target-port', port: wanted }));
-    return;
-  }
-  pendingTargetLoad = null;
-  _doLoadApp(proxyUrl, iframe, loading, statusEl);
+  const load = function() { _doLoadApp(proxyUrl, iframe, loading, statusEl); };
+  // An unanswered change can still move the proxy, so then even the last known port is asked for.
+  if (portChanges.length || previewPort !== proxyTargetPort) changeTargetPort({ port: previewPort, load });
+  else load();
 }
 
-/** The server answered set-target-port. An answer for another port belongs to an address that was replaced. */
-function targetPortAnswered(message) {
-  if (!message.success) {
-    showToast('error', message.error || 'The preview port could not be changed.');
+/** Ask the server to proxy another port. Without a connection, ask when there is one. */
+function changeTargetPort(change) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
+    // The answers are lost, and the server may have moved or not.
+    if (portChanges.length) proxyTargetPort = null;
+    portChanges = [];
+    loadRetry = setTimeout(function() { changeTargetPort(change); }, 300);
     return;
   }
+  portChanges.push(change);
+  socket.send(JSON.stringify({ type: 'set-target-port', port: change.port }));
+}
+
+/** The server answers port changes in order. A page that loads before the last answer can come from the wrong app. */
+function targetPortAnswered(message) {
+  const change = portChanges.shift();
   proxyTargetPort = message.port;
-  if (pendingTargetLoad?.port !== message.port) return;
-  pendingTargetLoad.load();
-  pendingTargetLoad = null;
+  if (message.success) acceptedChange = change;
+  else showToast('error', message.error || 'The preview port could not be changed.');
+  if (portChanges.length) return;
+  previewPort = proxyTargetPort;
+  acceptedChange?.load();
+  acceptedChange = null;
 }
 
 // ═══════════════════════════════════════════════════════════════

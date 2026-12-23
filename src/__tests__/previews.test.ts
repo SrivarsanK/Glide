@@ -6,7 +6,7 @@ import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames, previewFrameOrigin } from '../../packages/overlay/src/previews.js';
-import { declarations, run } from './editor-script.js';
+import { declarations, listener, run } from './editor-script.js';
 
 describe('preview widths', () => {
   test('picks a width under the first breakpoint, then the theme', () => {
@@ -1058,10 +1058,12 @@ describe('overlapping preview navigations', () => {
     const timers = new Map<number, () => void>();
     const shown: string[] = [];
     let nextTimer = 1;
-    const { loadApp, targetPortAnswered } = run(`
-      let proxyTargetPort = 3000, pendingTargetLoad = null, loadRetry, activeArtboard = null;
-      ${declarations('loadApp', 'targetPortAnswered')}
-      ({ loadApp, targetPortAnswered })`, {
+    const { loadApp, targetPortAnswered, closed } = run(`
+      let proxyTargetPort = 3000, previewPort = 3000, portChanges = [], acceptedChange = null, loadRetry, activeArtboard = null;
+      ${declarations('loadApp', 'changeTargetPort', 'targetPortAnswered')}
+      ({ loadApp, targetPortAnswered, closed: ${listener('close', 'changeTargetPort')} })`, {
+      sourceTransport: { disconnected() {} }, updateConnectionState() {}, connectSocket() {},
+      dot: { classList: { add() {} } }, statusEl: {},
       __glideBoot: { hosted: false, localOnly: false, appBase: '' },
       WebSocket: { OPEN: 1 }, URL, socket,
       document: { getElementById: () => null },
@@ -1073,12 +1075,19 @@ describe('overlapping preview navigations', () => {
     return {
       socket, shown,
       open: (port: number, path: string) => loadApp(`http://localhost:${port}${path}`),
+      openPath: (path: string) => loadApp(path),
       /** Port 1 stands for one that the server rejects. */
-      answerAll() {
-        for (const port of server.requests.splice(0)) {
-          if (port !== 1) server.port = port;
-          targetPortAnswered({ type: 'target-port', success: port !== 1, port: server.port });
-        }
+      answerNext() {
+        const port = server.requests.shift()!;
+        if (port !== 1) server.port = port;
+        targetPortAnswered({ type: 'target-port', success: port !== 1, port: server.port });
+      },
+      answerAll() { while (server.requests.length) this.answerNext(); },
+      /** The connection drops after the server moved its port and before the answers arrive. */
+      drop() {
+        for (const port of server.requests.splice(0)) server.port = port;
+        socket.readyState = 3;
+        closed();
       },
       runTimers() {
         const due = [...timers.values()];
@@ -1105,12 +1114,87 @@ describe('overlapping preview navigations', () => {
 
     page.open(4000, '/valid');
     page.open(1, '/rejected');
+    page.answerNext();
+    expect(page.shown).toEqual(['5000/new']);
+    // The server is on port 4000 now, so the preview has to be too.
+    page.answerNext();
+    expect(page.shown).toEqual(['5000/new', '4000/valid']);
+  });
+
+  test('an address waits for every port change before it, also when an earlier one names its port', () => {
+    const page = preview();
+    page.open(4000, '/first');
+    page.open(3000, '/second');
+    page.open(4000, '/third');
+    page.answerNext();
+    page.answerNext();
+    expect(page.shown).toEqual([]);
+    page.answerNext();
+    expect(page.shown).toEqual(['4000/third']);
+  });
+
+  test('a path without a port loads from the app that the preview is moving to', () => {
+    const page = preview();
+    page.open(4000, '/app');
+    page.openPath('/about');
+    expect(page.shown).toEqual([]);
+    page.answerAll();
+    expect(page.shown).toEqual(['4000/about']);
+    page.openPath('/more');
+    expect(page.shown).toEqual(['4000/about', '4000/more']);
+  });
+
+  test('after a refused port, a path without a port loads at once from the current app', () => {
+    const page = preview();
+    page.open(1, '/rejected');
+    page.answerAll();
+    page.openPath('/about');
+    expect(page.shown).toEqual(['3000/about']);
+  });
+
+  test('a port change whose answer is lost with the connection is asked for again', () => {
+    const page = preview();
+    page.open(4000, '/app');
+    page.drop();
+    page.runTimers();
+    expect(page.shown).toEqual([]);
+    page.socket.readyState = 1;
+    page.runTimers();
+    page.answerAll();
+    expect(page.shown).toEqual(['4000/app']);
+  });
+
+  test('an address opened while the connection closes is not replaced by the one before it', () => {
+    const page = preview();
+    page.open(4000, '/old');
+    page.socket.readyState = 2;
+    page.open(5000, '/new');
+    page.drop();
+    page.socket.readyState = 1;
+    page.runTimers();
     page.answerAll();
     expect(page.shown).toEqual(['5000/new']);
+  });
 
-    page.open(4000, '/after');
+  test('a path without a port keeps the port that waits for the connection', () => {
+    const page = preview();
+    page.socket.readyState = 0;
+    page.open(4000, '/app');
+    page.openPath('/about');
+    page.socket.readyState = 1;
+    page.runTimers();
     page.answerAll();
-    expect(page.shown).toEqual(['5000/new', '4000/after']);
+    expect(page.shown).toEqual(['4000/about']);
+  });
+
+  test('after a lost answer the port from before is asked for too', () => {
+    const page = preview();
+    page.open(4000, '/app');
+    page.drop();
+    page.socket.readyState = 1;
+    page.open(3000, '/back');
+    page.answerAll();
+    expect(page.shown).toEqual(['3000/back']);
   });
 
   test('a retry from before the socket opened does not replace a newer address', () => {
