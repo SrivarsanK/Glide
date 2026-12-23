@@ -1,7 +1,7 @@
 import _generate from '@babel/generator';
 import * as t from '@babel/types';
-import type { ClassTarget, ExternalSymbolResolver, TailwindTheme } from '@srivarsank/core';
-import { readClassExpression, type BindingScope, type ClassPiece, type VariantOption } from './class-expression.js';
+import type { ClassTarget, ExternalSymbolResolver, TailwindTheme, VariantOption } from '@srivarsank/core';
+import { readClassExpression, type BindingScope, type ClassPiece } from './class-expression.js';
 import { spreadOmitsProp } from './prop-flow.js';
 import { DEFAULT_THEME, getNewClass, isImportantClass, planClassEdit, refuseCenterStroke, updateClassString, type ClassEditPlan } from './tailwind-class-plan.js';
 

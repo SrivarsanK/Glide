@@ -31,14 +31,6 @@ export interface EditChange extends MutationScope {
   source?: string;
 }
 
-export interface EditMessage {
-  type: 'edit';
-  file: string;
-  line: number;
-  column: number;
-  change: EditChange;
-}
-
 export type EditCallback = (
   file: string,
   line: number,

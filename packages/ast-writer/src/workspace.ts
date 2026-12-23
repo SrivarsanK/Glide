@@ -1,23 +1,6 @@
 import * as t from '@babel/types';
-import { parseTSX } from '@srivarsank/core';
+import { parseTSX, type WorkspaceObject, type WorkspacePreview } from '@srivarsank/core';
 import { dormantElement, workspaceAttribute } from './structure.js';
-
-export interface WorkspacePreview {
-  tagName: string;
-  text: string;
-  styles: Record<string, string | number>;
-  children: WorkspacePreview[];
-}
-
-export interface WorkspaceObject extends WorkspacePreview {
-  id: string;
-  file: string;
-  source: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
 
 /** Derive pasteboard previews from inactive authored JSX, without evaluating code. */
 export function listWorkspaceObjects(code: string, file: string): WorkspaceObject[] {

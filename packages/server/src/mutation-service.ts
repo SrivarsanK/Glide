@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { transformJSXTransaction, v3ColorVariable, writeV3Animation, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
-import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseTSX, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type AnimationFormat, type AnimationSpec, type ExternalSymbolResolver, type HistoryRemap, type ModuleResolver, type TailwindTheme } from '@srivarsank/core';
+import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseTSX, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type ExternalSymbolResolver, type HistoryRemap, type ModuleResolver, type MutationResult, type MutationScope, type SourceChange, type TailwindTheme, type ThemeTokenWrite } from '@srivarsank/core';
 import { createFileSymbolResolver } from './external-symbols.js';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
@@ -27,16 +27,11 @@ function retryBusy(rename: typeof fs.renameSync): typeof fs.renameSync {
   };
 }
 
-export interface ThemeChange {
+interface ThemeChange extends ThemeTokenWrite {
   type: 'theme';
-  kind: 'color' | 'font';
-  name: string;
-  value: string;
-  /** Edit the token's `.dark` variable instead of the `:root` one. */
-  mode?: 'dark';
 }
 
-export interface MutationOperation extends Pick<JSXMutation, 'breakpoint' | 'pseudoState' | 'authoringRepresentation'> {
+export interface MutationOperation extends MutationScope {
   operationId: string;
   filePath: string;
   expectedDigest: string;
@@ -44,10 +39,10 @@ export interface MutationOperation extends Pick<JSXMutation, 'breakpoint' | 'pse
   column: number;
   hash?: string;
   sideEffectDigests?: Record<string, string>;
-  change: JSXMutation['change'] | ThemeChange;
+  change: SourceChange | ThemeChange;
 }
 
-function isThemeChange(change: MutationOperation['change'] | undefined): change is ThemeChange {
+export function isThemeChange(change: MutationOperation['change'] | undefined): change is ThemeChange {
   return !!change && change.type === 'theme' && 'kind' in change && (change.kind === 'color' || change.kind === 'font');
 }
 
@@ -66,18 +61,6 @@ export function matchesSideEffectDigestKey(
   const k = key.replace(/\\/g, '/').replace(/^\.\//, '');
   if (caseInsensitive) return k.toLowerCase() === absNorm.toLowerCase() || k.toLowerCase() === relNorm.toLowerCase();
   return k === absNorm || k === relNorm;
-}
-
-export interface MutationResult {
-  transactionId: string;
-  success: boolean;
-  changedFiles: { path: string; relativePath: string; oldDigest: string; newDigest: string; revisionId: string }[];
-  operationResults: { operationId: string; ok: boolean; error?: string }[];
-  selectionRemaps: HistoryRemap[];
-  error?: string;
-  deletedSourceIds?: string[];
-  /** Elements the transaction made, named as the editor sent the file. */
-  createdSourceIds?: string[];
 }
 
 interface BufferState {
@@ -472,9 +455,7 @@ export class MutationService {
       }
       if (!restoration) {
         for (const op of operations) {
-          const effect = !isThemeChange(op.change)
-            ? (op.change as { animationEffect?: { spec: AnimationSpec; format: AnimationFormat } } | undefined)?.animationEffect
-            : undefined;
+          const effect = isThemeChange(op.change) ? undefined : op.change?.animationEffect;
           if (!effect) continue;
           const spec = checkedAnimationSpec(effect.spec);
           if (effect.format === 'tailwind-v4') {

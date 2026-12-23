@@ -38,6 +38,7 @@ export type { ComponentRegistry, ComponentBucket, RegistryElement, RegistryOptio
 export { camelToKebab, kebabToCamel, parseInlineStyle, mergeInlineStyle } from './style-utils.js';
 export { polygonPoints, clampShapeCount, clampShapeInner, penPath, drawnShape, type DrawnShape, type ShapeAttrs } from './shapes.js';
 export * from './staged-edits.js';
+export * from './protocol.js';
 export { resolveComponentDefinition } from './resolve.js';
 export type { ResolveComponentOptions } from './resolve.js';
 export { createModuleResolver } from './module-resolve.js';

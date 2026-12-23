@@ -6,7 +6,7 @@
 
 import * as t from '@babel/types';
 import _generate from '@babel/generator';
-import type { ExternalSymbolResolver } from '@srivarsank/core';
+import type { ExternalSymbolResolver, VariantOption } from '@srivarsank/core';
 import { analyzeObjectProperties, callSiteField, CLASS_HELPERS, cvaDefinition, propertyName, spreadOmitsProp, unwrapTS, type CvaDefinitionResult, type CvaResolutionContext } from './prop-flow.js';
 
 const generate = (_generate as any).default || _generate;
@@ -48,7 +48,6 @@ export interface ClassPiece {
   rewrite(keep: (name: string) => boolean, add?: string, map?: (name: string) => string[] | null): void;
 }
 
-export interface VariantOption { group: string; option: string }
 
 export interface ClassExpression {
   pieces: ClassPiece[];

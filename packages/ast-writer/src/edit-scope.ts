@@ -6,8 +6,8 @@
 
 import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
-import { parseTSX, type ClassTarget, type ExternalSymbolResolver } from '@srivarsank/core';
-import { readClassExpression, type VariantOption } from './class-expression.js';
+import { parseTSX, type ClassTarget, type ExternalSymbolResolver, type VariantOption } from '@srivarsank/core';
+import { readClassExpression } from './class-expression.js';
 import { hasOverridingSpread } from './element-mutate.js';
 import { callSiteField, CLASS_HELPERS, createComponentPropContext, cvaDefinition, effectiveObjectProperties, elementForwardsClassName, resolveCvaCallValue, resolvePropOrigin, type CallSiteField, type ComponentPropContext, type CvaResolutionContext, type PropScope } from './prop-flow.js';
 

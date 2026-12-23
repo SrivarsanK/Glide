@@ -1,48 +1,7 @@
 import * as t from '@babel/types';
 import traverseModule, { type Binding, type NodePath, type Scope } from '@babel/traverse';
-import { drawnShape, parseTSXExpression, type DrawnShape, type ShapeAttrs } from '@srivarsank/core';
+import { drawnShape, parseTSXExpression, type DrawnShape, type ShapeAttrs, type StructuralChange } from '@srivarsank/core';
 import { checkAttributeValue, isEditableAttribute, setAttribute } from './props.js';
-
-export interface StructuralChange {
-  type: string;
-  source?: string;
-  sources?: string[];
-  parentId?: string;
-  siblingId?: string;
-  position?: 'before' | 'after';
-  newIndex?: number;
-  action?: string;
-  elementType?: string;
-  width?: number;
-  height?: number;
-  x?: number;
-  y?: number;
-  detached?: boolean;
-  workspaceId?: string;
-  tagName?: string;
-  /** Attributes a retag sets (or removes with null) before checking the new tag, in one transaction. */
-  attributes?: Record<string, string | true | null>;
-  /** False when the user clicked instead of dragging, so the size is only a default. */
-  drawn?: boolean;
-  /** Line direction. Horizontal and vertical lines are a 1px edge; a diagonal is svg. */
-  axis?: string;
-  x1?: number;
-  y1?: number;
-  x2?: number;
-  y2?: number;
-  sides?: number;
-  inner?: number;
-  /** Pen points in the viewBox, `x,y` pairs separated by spaces. */
-  anchors?: string;
-  /** The component name an `extract` change creates. */
-  name?: string;
-  /** One JSX element (or JSX fragment of elements) an `insert-markup` change adds to the target. */
-  markup?: string;
-  /** Where `insert-markup` puts the markup relative to the target: inside (default) or after it as siblings. */
-  placement?: 'inside' | 'after';
-  /** A page link writes the cross-document rule when this is `dissolve`. */
-  pageTransition?: 'dissolve' | 'none';
-}
 
 export const structuralKinds = new Set(['delete', 'duplicate', 'paste', 'insert', 'group', 'ungroup', 'reorder', 'reparent', 'arrange', 'detach', 'attach', 'workspace-position', 'retag', 'extract', 'insert-markup']);
 

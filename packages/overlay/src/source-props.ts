@@ -1,8 +1,10 @@
+import type { ClientMessage, ServerMessage, SourceChange, SourceProps } from '@srivarsank/core';
+
 /** Self-contained typed inspector embedded into the served editor. */
 export function createSourceProps(options: {
-  container: HTMLElement; send(message: any): void; selected(): string | null;
-  parse(source: string): any; digest(file: string): string | undefined;
-  edit(source: string, change: any, digest: string): void;
+  container: HTMLElement; send(message: ClientMessage): void; selected(): string | null;
+  parse(source: string): { file: string; line: number; column: number } | null; digest(file: string): string | undefined;
+  edit(source: string, change: SourceChange, digest: string): void;
 }) {
   let requestId = 0;
   let requestedSource: string | null = null;
@@ -15,11 +17,11 @@ export function createSourceProps(options: {
     options.container.textContent = 'Reading authored props…';
     options.send({ type: 'inspect-props', ...parsed, expectedDigest: options.digest(parsed.file), requestId: ++requestId });
   }
-  function accept(message: any) {
+  function accept(message: ServerMessage) {
     if (message.type !== 'source-props' || message.requestId !== requestId || requestedSource !== options.selected()) return;
     const container = options.container;
     container.replaceChildren();
-    if (!message.success) { container.textContent = message.error; return; }
+    if (message.success === false) { container.textContent = message.error; return; }
     const caption = document.createElement('p');
     caption.textContent = message.scope === 'call-site'
       ? 'Call-site props · affects every runtime instance of this authored call site.'
@@ -34,7 +36,7 @@ export function createSourceProps(options: {
       const input = document.createElement(prop.kind === 'enum' ? 'select' : 'input') as HTMLInputElement | HTMLSelectElement;
       input.className = 'props-input'; input.setAttribute('aria-label', prop.name);
       if (prop.kind === 'enum') {
-        for (const value of prop.choices) {
+        for (const value of prop.choices ?? []) {
           const option = document.createElement('option'); option.value = JSON.stringify(value); option.textContent = String(value); input.append(option);
         }
         input.value = JSON.stringify(prop.value);
@@ -76,12 +78,12 @@ export function createSourceProps(options: {
   const attributes = ['href', 'target', 'rel', 'id', 'type', 'title', 'alt', 'src', 'name', 'placeholder', 'role', 'disabled',
     'popover', 'popoverTarget', 'popoverTargetAction', 'aria-label', 'aria-describedby', 'aria-hidden', 'aria-expanded', 'aria-current'];
   const editable = (name: string) => attributes.includes(name) || /^aria-[a-z]+$/.test(name);
-  function addRow(message: any) {
+  function addRow(message: SourceProps & { digest: string }) {
     const row = document.createElement('div'); row.className = 'props-row';
     const name = document.createElement('input'); name.className = 'props-input'; name.setAttribute('aria-label', 'Attribute to add');
     name.placeholder = 'attribute';
     const suggestions = document.createElement('datalist'); suggestions.id = 'glide-attribute-names-' + requestId;
-    const present = message.props.map((prop: any) => prop.name);
+    const present = message.props.map(prop => prop.name);
     for (const attribute of attributes.filter(item => !present.includes(item))) suggestions.append(new Option(attribute, attribute));
     name.setAttribute('list', suggestions.id);
     const value = document.createElement('input'); value.className = 'props-input'; value.setAttribute('aria-label', 'Attribute value');

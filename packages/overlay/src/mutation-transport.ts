@@ -1,6 +1,15 @@
+import type { ClientMessage, HistoryRemap, ServerMessage, SourceEdit } from '@srivarsank/core';
+
+type StructuralType = 'insert' | 'reorder' | 'reparent' | 'group' | 'ungroup' | 'arrange';
+type HistoryType = 'undo' | 'UNDO' | 'redo' | 'REDO' | 'JUMP_TO_HISTORY';
+type QueuedMessage = ClientMessage<'batch-edit' | 'theme' | HistoryType>;
+type MutationMessage = QueuedMessage | ClientMessage<'edit' | StructuralType>;
+/** What a control adds for the transport, which takes it off before sending. */
+interface LocalFields { previewVersion?: number; previewVersions?: number[]; sideEffectFiles?: string[] }
+
 interface Mapping {
   parse(source: unknown, currentFile?: string | null): { file: string; line: number; column: number; hash: string | null } | null;
-  remap(source: string, remaps: any[], currentFile?: string | null): string;
+  remap(source: string, remaps: HistoryRemap[], currentFile?: string | null): string;
 }
 interface TransportOptions {
   send(data: string): void;
@@ -17,15 +26,19 @@ interface TransportOptions {
 
 /** Self-contained browser migration boundary for every served mutation control. */
 export function createMutationTransport(options: TransportOptions) {
-  type Request = { id: string; message: any; history: boolean; previewVersions: number[] };
+  type Request = { id: string; message: QueuedMessage; history: boolean; previewVersions: number[] };
   let active: Request | null = null;
   const queue: Request[] = [];
   let ready = false;
   const structural = ['insert', 'reorder', 'reparent', 'group', 'ungroup', 'arrange'];
   const history = ['undo', 'UNDO', 'redo', 'REDO', 'JUMP_TO_HISTORY'];
+  const isMutation = (message: ClientMessage): message is MutationMessage =>
+    ['edit', 'batch-edit', 'theme', ...structural, ...history].includes(message.type);
+  const isStructural = (message: ClientMessage): message is ClientMessage<StructuralType> => structural.includes(message.type);
+  const isHistory = (message: ClientMessage): message is ClientMessage<HistoryType> => history.includes(message.type);
+  const editsOf = (request: Request): SourceEdit[] => request.message.type === 'batch-edit' ? request.message.edits : [];
   const matchFile = options.sameFile || ((a: string, b: string) => a === b);
-  function collectPreviewVersions(source: any, into: number[]) {
-    if (!source || typeof source !== 'object') return;
+  function collectPreviewVersions(source: LocalFields, into: number[]) {
     if (typeof source.previewVersion === 'number' && into.indexOf(source.previewVersion) === -1) {
       into.push(source.previewVersion);
     }
@@ -51,13 +64,13 @@ export function createMutationTransport(options: TransportOptions) {
     if (active) options.send(JSON.stringify(active.message));
   }
   function send(payload: string): boolean {
-    const message = JSON.parse(payload);
-    if (!['edit', 'batch-edit', 'theme', ...structural, ...history].includes(message.type)) {
+    const message: ClientMessage & LocalFields = JSON.parse(payload);
+    if (!isMutation(message)) {
       options.send(payload);
       return true;
     }
     try {
-      if (history.includes(message.type)) {
+      if (isHistory(message)) {
         if (active || queue.length) throw new Error('Wait for source changes before changing history.');
         const id = message.transactionId || options.id();
         queue.push({ id, history: true, message: { ...message, transactionId: id }, previewVersions: [] });
@@ -69,24 +82,26 @@ export function createMutationTransport(options: TransportOptions) {
         queue.push({ id, history: false, message: { ...message, transactionId: id }, previewVersions: [] });
       } else {
         if (active?.history) throw new Error('Wait for history restoration before editing.');
-        let edits = message.type === 'batch-edit' ? message.edits : [message];
-        if (structural.includes(message.type)) {
+        let edits: (SourceEdit & LocalFields)[];
+        if (isStructural(message)) {
           const source = message.type === 'insert' ? message.parentId : message.type === 'group' ? message.selectedIds?.[0]
             : message.sourceId || message.targetId || message.groupId;
           const parsed = options.mapping.parse(source, message.file || options.currentFile());
           if (!parsed) throw new Error('Select an authored source target before changing structure.');
-          edits = [{ ...parsed, change: { ...message, parentId: message.newParentId || message.parentId, sources: message.selectedIds } }];
+          edits = [{ ...parsed, hash: parsed.hash ?? undefined, change: { ...message, parentId: message.newParentId || message.parentId, sources: message.selectedIds } }];
+        } else {
+          edits = message.type === 'batch-edit' ? message.edits : [message];
         }
         if (!Array.isArray(edits) || !edits.length) throw new Error('No source changes to apply.');
-        const id = message.batchId || message.transactionId || options.id();
+        const id = (message.type === 'batch-edit' && message.batchId) || message.transactionId || options.id();
         if (active?.id === id) { transmit(); return true; }
         if (queue.some(item => item.id === id)) return true;
         const previewVersions: number[] = [];
         collectPreviewVersions(message, previewVersions);
-        const captured = edits.map((edit: any, index: number) => {
+        const captured = edits.map((edit, index) => {
           const file = edit.file || options.currentFile();
           const digest = edit.expectedDigest || (file && options.digest(file));
-          if (!digest) throw new Error('Source mapping is not ready. Select the element again.');
+          if (!file || !digest) throw new Error('Source mapping is not ready. Select the element again.');
           collectPreviewVersions(edit, previewVersions);
           const sideEffectDigests: Record<string, string> =
             edit.sideEffectDigests && typeof edit.sideEffectDigests === 'object' && !Array.isArray(edit.sideEffectDigests)
@@ -100,7 +115,7 @@ export function createMutationTransport(options: TransportOptions) {
               sideEffectDigests[seFile] = seDigest;
             }
           }
-          const next: any = { ...edit, file, expectedDigest: digest, operationId: edit.operationId || `${id}:${index}` };
+          const next = { ...edit, file, expectedDigest: digest, operationId: edit.operationId || `${id}:${index}` };
           delete next.sideEffectFiles;
           delete next.previewVersion;
           delete next.previewVersions;
@@ -112,18 +127,18 @@ export function createMutationTransport(options: TransportOptions) {
       if (!active) transmit();
       return true;
     } catch (error) {
-      const id = message.batchId || message.transactionId;
+      const id = (message.type === 'batch-edit' && message.batchId) || message.transactionId;
       if (id) options.rejected?.(id);
       options.error(error instanceof Error ? error.message : String(error));
       return false;
     }
   }
-  function accept(message: any): { accepted: true; savedVersions: number[]; rolledBackVersions: number[] } | undefined {
+  function accept(message: ServerMessage): { accepted: true; savedVersions: number[]; rolledBackVersions: number[] } | undefined {
     if (message.type !== 'status' || !active || message.transactionId !== active.id) return undefined;
     const completed = active;
     active = null;
     if (!message.success) {
-      const files = [...new Set<string>((completed.message.edits || []).flatMap((edit: any) => [
+      const files = [...new Set<string>(editsOf(completed).flatMap(edit => [
         edit.file,
         ...(edit.sideEffectDigests && typeof edit.sideEffectDigests === 'object' ? Object.keys(edit.sideEffectDigests) : []),
       ]).filter(Boolean))];
@@ -139,12 +154,12 @@ export function createMutationTransport(options: TransportOptions) {
     const changedFiles = Array.isArray(message.changedFiles) ? message.changedFiles : [];
     const fileChanged = (file: string) =>
       changedFiles.length === 0
-      || changedFiles.some((cf: any) => cf && (
+      || changedFiles.some(cf => cf && (
         (cf.path && matchFile(cf.path, file))
         || (cf.relativePath && matchFile(cf.relativePath, file))
       ));
     const priorDigestFor = (file: string): string | undefined => {
-      for (const item of completed.message.edits || []) {
+      for (const item of editsOf(completed)) {
         if (matchFile(item.file, file)) return item.expectedDigest;
         if (item.sideEffectDigests && typeof item.sideEffectDigests === 'object') {
           for (const [seFile, seDigest] of Object.entries(item.sideEffectDigests)) {
@@ -164,10 +179,10 @@ export function createMutationTransport(options: TransportOptions) {
       || parsedDeleted.some(item => matchFile(item.file, parsed.file) && item.line === parsed.line && item.column === parsed.column);
     let rolledBackVersions: number[] = [];
     try {
-      for (const request of queue) for (const edit of request.message.edits || []) {
+      for (const request of queue) for (const edit of editsOf(request)) {
         if (changedFiles.length && edit.sideEffectDigests && typeof edit.sideEffectDigests === 'object') {
           for (const key of Object.keys(edit.sideEffectDigests)) {
-            const changed = changedFiles.find((cf: any) => cf && (
+            const changed = changedFiles.find(cf => cf && (
               (cf.path && matchFile(cf.path, key))
               || (cf.relativePath && matchFile(cf.relativePath, key))
             ));
@@ -181,9 +196,9 @@ export function createMutationTransport(options: TransportOptions) {
           if (!parsed) throw new Error('The queued target could not be remapped safely.');
           if (isDeleted(parsed)) throw new Error('The queued target was deleted. Select another element.');
           const id = `${parsed.file}:${parsed.line}:${parsed.column}`;
-          const remap = remaps.find((item: any) => item.oldSourceId === id
+          const remap = remaps.find(item => item.oldSourceId === id
             && (!parsed.hash || parsed.hash === item.oldHash))
-            || remaps.find((item: any) => {
+            || remaps.find(item => {
               const rp = options.mapping.parse(item.oldSourceId);
               return !!rp && matchFile(rp.file, parsed.file) && rp.line === parsed.line && rp.column === parsed.column
                 && (!parsed.hash || parsed.hash === item.oldHash);
@@ -197,12 +212,12 @@ export function createMutationTransport(options: TransportOptions) {
         const source = `${edit.file}:${edit.line}:${edit.column}${edit.hash ? ':' + edit.hash : ''}`;
         const { source: updatedSource, remap } = mapReference(source);
         const mapped = options.mapping.parse(updatedSource)!;
-        edit.line = mapped.line; edit.column = mapped.column; edit.hash = mapped.hash;
+        edit.line = mapped.line; edit.column = mapped.column; edit.hash = mapped.hash ?? undefined;
         edit.expectedDigest = remap.newDigest;
-        for (const key of ['source', 'parentId', 'siblingId']) {
+        for (const key of ['source', 'parentId', 'siblingId'] as const) {
           if (edit.change[key]) edit.change[key] = mapReference(edit.change[key]).source;
         }
-        if (edit.change.sources) edit.change.sources = edit.change.sources.map((ref: string) => mapReference(ref).source);
+        if (edit.change.sources) edit.change.sources = edit.change.sources.map(ref => mapReference(ref).source);
       }
     } catch (error) {
       rolledBackVersions = cancelQueue();

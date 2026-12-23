@@ -1,3 +1,5 @@
+import type { ClassTarget, ClientMessage, CvaScope, ServerMessage } from '@srivarsank/core';
+
 interface EditScopeSourcePoint {
   file: string;
   line: number;
@@ -17,52 +19,13 @@ export interface EditScopeSelection {
   owners?: EditScopeOwner[];
 }
 
-type EditScopeClassTarget =
-  | { kind: 'element' }
-  | { kind: 'cva-base'; definition: string }
-  | { kind: 'cva-variant'; definition: string; group: string; option: string };
-
 export interface EditScopeChange {
   type: string;
   property?: string;
   value?: unknown;
   authoringRepresentation?: string;
-  classTarget?: EditScopeClassTarget;
+  classTarget?: ClassTarget;
   variant?: { group: string; option: string };
-}
-
-interface EditScopeVariantInfo {
-  group: string;
-  option: string;
-  definition: string;
-  shared?: boolean;
-}
-
-interface EditScopeCvaInfo {
-  target: Exclude<EditScopeClassTarget, { kind: 'element' }>;
-  definition: string;
-  shared: boolean;
-  externalFile?: string;
-  sideEffectFiles?: string[];
-  disabledReason?: string;
-}
-
-interface EditScopeFileInfo {
-  file: string;
-  canonicalFile?: string;
-  relativeFile?: string;
-  aliases?: string[];
-  digest: string;
-}
-
-export interface EditScopeReply {
-  type: string;
-  requestId: number;
-  success: boolean;
-  forwards?: boolean[];
-  variants?: EditScopeVariantInfo[];
-  cvaScopes?: EditScopeCvaInfo[];
-  files?: EditScopeFileInfo[];
 }
 
 interface EditScopeDomOption {
@@ -86,7 +49,7 @@ interface EditScopeDom {
 export interface EditScopeEntry {
   element: string;
   source: string;
-  classTarget?: EditScopeClassTarget;
+  classTarget?: ClassTarget;
   variant?: { group: string; option: string };
   sideEffectFiles?: string[];
   label: string;
@@ -98,7 +61,7 @@ export interface EditScopeOptions {
   dom: EditScopeDom;
   getSelected: () => EditScopeSelection | null;
   parseSource: (source: string) => EditScopeSourcePoint | null;
-  send: (message: Record<string, unknown>) => boolean;
+  send: (message: ClientMessage) => boolean;
   setDigest: (file: string, digest: string) => void;
   registerAlias: (canonical: string, alias: string) => void;
   captureStyleFormat: () => string | undefined;
@@ -129,9 +92,9 @@ export function createEditScope(options: EditScopeOptions) {
       && pa.column === pb.column;
   }
 
-  function buildLevels(selected: EditScopeSelection | null): Array<Record<string, unknown>> {
+  function buildLevels(selected: EditScopeSelection | null): ClientMessage<'inspect-scopes'>['levels'] {
     const owners = selected?.owners || [];
-    const levels: Array<Record<string, unknown>> = [];
+    const levels: ClientMessage<'inspect-scopes'>['levels'] = [];
     for (const source of [selected?.source, ...owners.map(owner => owner.source)]) {
       const parsed = source ? options.parseSource(source) : null;
       if (!parsed || parsed.cstSelector) break;
@@ -169,7 +132,7 @@ export function createEditScope(options: EditScopeOptions) {
     }
   }
 
-  function accept(message: EditScopeReply): void {
+  function accept(message: ServerMessage): void {
     const selected = options.getSelected();
     if (message.type !== 'edit-scopes' || message.requestId !== editScopeRequest || !selected || !message.success) return;
     for (const item of message.files || []) {
@@ -183,7 +146,7 @@ export function createEditScope(options: EditScopeOptions) {
       }
       options.setDigest(item.file, item.digest);
     }
-    const rawCvaScopes: EditScopeCvaInfo[] = Array.isArray(message.cvaScopes)
+    const rawCvaScopes: CvaScope[] = Array.isArray(message.cvaScopes)
       ? message.cvaScopes
       : (message.variants || []).map(variant => ({
           target: {
