@@ -264,12 +264,25 @@ interface ProjectManifest {
 /** The configs that the Vite or Astro commands in the dev script load. Undefined stands for the default file names. */
 function configsFromDevScript(script: unknown, kind: ConfigKind): (string | undefined)[] {
   if (typeof script !== 'string') return [];
-  // Each piece after the first starts with the arguments of one command.
-  const commands = script.split(new RegExp(`(?:^|[\\s"'/])${kind}(?=[\\s"';&|]|$)`)).slice(1);
-  const configs = commands.filter(args => !/^\s+(?:build|preview)\b/.test(args)).map(args => {
-    const flag = /^[^&|;]*?\s(?:--config|-c)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s"']+))/.exec(args);
-    return flag?.[1] ?? flag?.[2] ?? flag?.[3];
-  });
+  const configs: (string | undefined)[] = [];
+  for (const command of script.match(/(?:"[^"]*"|'[^']*'|[^"'&|;])+/g) ?? []) {
+    const words = (command.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? []).map(word => word.replace(/["']/g, ''));
+    for (let i = 0; i < words.length; i++) {
+      if (/\s/.test(words[i])) {
+        // A whole command in quotes, as concurrently takes them.
+        configs.push(...configsFromDevScript(words[i], kind));
+      } else if (path.posix.basename(words[i]) === kind && !['build', 'preview'].includes(words[i + 1])) {
+        const flag = words.findIndex((word, at) => at > i && /^(?:--config|-c)(?:=|$)/.test(word));
+        if (flag === -1) {
+          configs.push(undefined);
+          continue;
+        }
+        const inline = words[flag].indexOf('=');
+        configs.push(inline === -1 ? words[flag + 1] : words[flag].slice(inline + 1));
+        i = inline === -1 ? flag + 1 : flag;
+      }
+    }
+  }
   return [...new Set(configs)];
 }
 
@@ -574,7 +587,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     nextSteps.push(`Install Glide: ${pm.displayCommand}`);
   }
   if (configStep.status === 'manual-required') {
-    nextSteps.push(`Add glideSourceStamping() to ${configStep.file} (see snippet above)`);
+    nextSteps.push(`Add glideSourceStamping() to ${configStep.file ?? 'the config that serves your app'} (see snippet above)`);
   }
   if (stack === 'next') {
     nextSteps.push(`Terminal 1: ${devCmd}`);

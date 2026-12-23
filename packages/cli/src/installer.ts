@@ -205,10 +205,11 @@ alwaysApply: false
 # Glide
 - This project uses the Glide visual editor. Before a UI change, read \`.agents/skills/glide/SKILL.md\`.
 - To find a component by name, read \`.agents/skills/glide-component-segregator/SKILL.md\`.
-`, 'utf-8');
+`, { encoding: 'utf-8', flag: options.force ? 'w' : 'wx' });
         installed.push(cursorMdcFile);
-      } catch {
-        // Non-critical
+      } catch (err) {
+        // Written by someone else since the check above. Any other failure is non-critical.
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') skipped.push(cursorMdcFile);
       }
     }
   }

@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
@@ -651,11 +652,49 @@ export default defineConfig({ site: 'https://example.com' });
       writeDev(dev);
       const res = await setupProject({ project: dir });
       expect(res).toMatchObject({ ok: false, config: { status: 'manual-required', reason: expect.stringContaining('config/vite.mts') } });
+      expect(res.nextSteps).toContain('Add glideSourceStamping() to the config that serves your app (see snippet above)');
       expect([selected, other].map(file => fs.readFileSync(file, 'utf8'))).toEqual([source, source]);
     }
     expect(fs.readdirSync(dir).filter(name => name.startsWith('vite.config'))).toEqual([]);
     writeDev('vite build --config config/other.mts && vite --config config/vite.mts');
     expect((await setupProject({ project: dir })).config).toEqual({ status: 'patched', file: 'config/vite.mts' });
+
+    // A quoted path can contain the word "vite", and a quoted command keeps its own flags.
+    fs.writeFileSync(path.join(dir, 'config', 'vite custom.mts'), source);
+    for (const flag of ['--config "config/vite custom.mts"', "-c 'config/vite custom.mts'", '--config="config/vite custom.mts"']) {
+      fs.writeFileSync(path.join(dir, 'config', 'vite custom.mts'), source);
+      writeDev(`cross-env DEBUG=1 vite ${flag}`);
+      expect((await setupProject({ project: dir })).config).toEqual({ status: 'patched', file: 'config/vite custom.mts' });
+    }
+    fs.writeFileSync(selected, source);
+    writeDev('concurrently -n web,api "./node_modules/.bin/vite --config config/vite.mts" "node api.js"');
+    expect((await setupProject({ project: dir })).config).toEqual({ status: 'patched', file: 'config/vite.mts' });
+    fs.writeFileSync(path.join(dir, 'vitest.config.mts'), source);
+    writeDev('concurrently "vite" "vitest --config vitest.config.mts"');
+    expect((await setupProject({ project: dir })).config).toEqual({ status: 'created', file: 'vite.config.mjs' });
+    expect(fs.readFileSync(path.join(dir, 'vitest.config.mts'), 'utf8')).toBe(source);
+  });
+
+  test('keeps a Cursor rule that appears while setup installs the skills', async () => {
+    const dir = makeTempProject('glide-setup-cursor-race-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    fs.mkdirSync(path.join(dir, '.cursor'));
+    const rule = path.join(dir, '.cursor', 'rules', 'glide.mdc');
+    const mkdir = fs.mkdirSync;
+    const spy = vi.spyOn(fs.default, 'mkdirSync').mockImplementation(((target: fs.PathLike, options?: fs.MakeDirectoryOptions) => {
+      const made = mkdir(target, options);
+      if (path.resolve(String(target)) === path.dirname(rule)) fs.writeFileSync(rule, 'team rule');
+      return made;
+    }) as typeof fs.mkdirSync);
+    syncBuiltinESMExports();
+    try {
+      const res = await setupProject({ project: dir, skills: true });
+      expect(fs.readFileSync(rule, 'utf8')).toBe('team rule');
+      expect(res.ai?.skills.skippedFiles).toContain('.cursor/rules/glide.mdc');
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
   });
 
   test('reads the module type from the package.json nearest to the config, as Vite does', async () => {
