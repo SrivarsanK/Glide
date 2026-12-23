@@ -63,7 +63,7 @@ function editor(names: string[]) {
   const context = vm.createContext({ createSourceMapping, createMutationScope, createComments, setTimeout, clearTimeout });
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), ownerProofs = new Map(), selectionSnapshots = new Map();
-    let currentFile = 'src/App.tsx', currentGeneration = 0, editScope = null, representation = '', stagingModeActive = false;
+    let currentFile = 'src/App.tsx', editScope = null, representation = '', stagingModeActive = false;
     let selectedElement = null, selectedSources = [], selectedRects = [], selectedRect = null, selectedComputedStyles = null, selectedComputedSource = null;
     const iframeWidth = { current: 800 };
     const mutationScope = createMutationScope(() => ({ authoringRepresentation: representation || undefined }));

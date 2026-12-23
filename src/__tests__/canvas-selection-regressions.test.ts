@@ -327,7 +327,7 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
       ]);
       const toasts = [], sentBatches = [];
       const appliedTransactions = new Set();
-      let currentFile = 'App.tsx', currentGeneration = 1, stagingModeActive = false, pendingStampRemaps = [];
+      let currentFile = 'App.tsx', stagingModeActive = false, pendingStampRemaps = [];
       let pendingBatch = null, stagedAppliedCount = 0, previewState = 'after';
       let isDragging = true, isPendingPositionUpdate = false;
       let selectedElement = null, selectedSources = [], selectedRects = [], selectedComputedStyles = null, selectedComputedSource = null, glideClipboard = null;
@@ -557,7 +557,7 @@ test('edits the page reports wait for Apply even in Instant mode; edits made in 
   const context = vm.createContext({});
   vm.runInContext(`
     let stagingModeActive = false, selectedElement = { source: 'App.tsx:2:1' }, selectedComputedStyles = null, _editTimer = null, _pendingEdits = [];
-    let currentFile = 'App.tsx', currentGeneration = 1;
+    let currentFile = 'App.tsx';
     const iframeWidth = { current: 800 }, WebSocket = { OPEN: 1 }, staged = [], sent = [];
     const socket = { readyState: 1, send(value) { sent.push(JSON.parse(value)); } };
     const mutationScope = { capture: change => change };
@@ -905,7 +905,7 @@ test('Apply saves nothing when the editor already knows that a staged edit is st
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), stagedEdits = new Map();
     const sent = [], toasts = [], WebSocket = { OPEN: 1 }, iframeWidth = { current: 1440 }, STAGED_STRUCTURAL_TYPES = new Set(['delete']);
     const socket = { readyState: 1, send(raw) { sent.push(JSON.parse(raw).edits.map(edit => edit.change.type)); } };
-    let currentFile = 'App.tsx', currentGeneration = 1, pendingBatch = null, stagedAppliedCount = 0;
+    let currentFile = 'App.tsx', pendingBatch = null, stagedAppliedCount = 0;
     function showToast(kind, text) { toasts.push(text); }
     ${['normalizePathSlash', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'reportStaleEdits', 'applyStagedEdits'].map(fn).join(' ')}
     const stage = (file, type, expectedDigest, extra = {}) => stagedEdits.set(file + ':4:3', new Map([[type, { change: { type }, parsed: { file, line: 4, column: 3, hash: null, expectedDigest }, ...extra }]]));

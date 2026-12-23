@@ -652,7 +652,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
       ['src/Other.tsx:1:1', new Map([['k', { parsed: { file: 'src/Other.tsx', expectedDigest: 'd-other-orig' } }]])],
       ['src/About.tsx:1:1', new Map([['k', { parsed: { file: 'src/About.tsx', expectedDigest: 'd-about-orig' } }]])],
     ]);
-    let currentFile = 'C:/repo/src/About.tsx', currentGeneration = 0, selectedElement = null, lastRequestedTreeFile = 'src/About.tsx';
+    let currentFile = 'C:/repo/src/About.tsx', selectedElement = null, lastRequestedTreeFile = 'src/About.tsx';
     const sourceProps = { request() {} }, fileTrees = new Map(), movedFiles = new Map(), _styleTimers = new Map(), _editTimer = null, glideClipboard = null;
     const warnings = [], previewPosts = [], sent = [];
     const console = { warn(...args) { warnings.push(args); } };
@@ -682,20 +682,17 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
   );
   expect(vm.runInContext('previewPosts', guardCtx)).toEqual([{ type: 'glide:request-scene-nodes' }]);
   expect(vm.runInContext('sent', guardCtx)).toEqual([]);
-  expect(vm.runInContext('currentGeneration', guardCtx)).toBe(0);
 
   vm.runInContext(
     `handleSceneUpdateMessage({ type: 'scene_update', file: 'C:/repo/src/About.tsx', relativeFile: 'src/About.tsx', generation: 7 })`,
     guardCtx,
   );
-  expect(vm.runInContext('currentGeneration', guardCtx)).toBe(7);
   expect(vm.runInContext('sent', guardCtx)).toEqual([{ type: 'get-tree', file: 'C:/repo/src/About.tsx' }]);
 
   vm.runInContext(
     `currentFile = 'src/About.tsx'; sent.length = 0; handleSceneUpdateMessage({ type: 'scene_update', file: 'C:/repo/src/About.tsx', relativeFile: 'src/About.tsx', generation: 8 })`,
     guardCtx,
   );
-  expect(vm.runInContext('currentGeneration', guardCtx)).toBe(8);
   expect(vm.runInContext('sent', guardCtx)).toEqual([{ type: 'get-tree', file: 'src/About.tsx' }]);
   vm.runInContext(`currentFile = 'C:/repo/src/About.tsx'`, guardCtx);
 
@@ -949,7 +946,7 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
     const stagedEdits = new Map(), selectionSnapshots = new Map(), _styleTimers = new Map(), _pendingEdits = [];
     const sent = [], toasts = [], iframePosts = [];
     let selectedSources = [], selectedRects = [];
-    let currentFile = 'src/Button.tsx', currentGeneration = 0, pendingBatch = null, stagingModeActive = true;
+    let currentFile = 'src/Button.tsx', pendingBatch = null, stagingModeActive = true;
     let previewState = 'after', selectedElement = { source: 'src/Button.tsx:3:10' };
     let selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
     const iframeWidth = { current: 800 };

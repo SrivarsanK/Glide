@@ -102,7 +102,6 @@ let selectedComputedStyles = null;
 // The element the computed styles and the inspector's tag describe; a deselection can leave them behind.
 let selectedComputedSource = null;
 const componentRootSources = new Set();
-let currentGeneration = 0;
 const expandedNodeIds = new Set();
 
 // Phase 2 state
@@ -1008,7 +1007,6 @@ function connectSocket() {
       if (message.type === 'tree') {
         if (!acceptTreeMessage(message)) return;
         currentFile = message.file;
-        currentGeneration = message.generation || 0;
         workspaceCanvas.update(message.file, message.workspaceObjects || []);
         if (selectedElement && selectedElement.workspaceId) {
           const updatedWs = workspaceCanvas.getSelected();
@@ -1159,9 +1157,6 @@ function connectSocket() {
           refreshSelectionPanels();
           if (typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof requestProjectAssets === 'function') {
             requestProjectAssets();
-          }
-          if (typeof message.generation === 'number') {
-            currentGeneration = message.generation;
           }
           if (currentFile && socket && socket.readyState === WebSocket.OPEN) {
             socket.send(JSON.stringify({ type: 'get-tree', file: currentFile }));
@@ -1625,9 +1620,6 @@ function applyStagedEdits(continuing) {
         line: item.parsed.line,
         column: item.parsed.column,
         hash: item.parsed.hash,
-        selector: item.parsed.cstSelector || null,
-        generation: currentGeneration,
-        viewportWidth: iframeWidth.current,
         ...(item.sideEffectFiles ? { sideEffectFiles: item.sideEffectFiles } : {}),
         ...(item.sideEffectDigests ? { sideEffectDigests: item.sideEffectDigests } : {}),
         change: item.change
@@ -1774,9 +1766,6 @@ function flushPendingEdits() {
       line: parsed.line,
       column: parsed.column,
       hash: parsed.hash,
-      selector: parsed.cstSelector || null,
-      generation: currentGeneration,
-      viewportWidth: iframeWidth.current,
       ...(typeof item.previewVersion === 'number' ? { previewVersion: item.previewVersion } : {}),
       ...(item.sideEffectFiles ? { sideEffectFiles: item.sideEffectFiles } : {}),
       change: item.change
@@ -1878,9 +1867,6 @@ function handleSceneUpdateMessage(message) {
     registerSourceAlias(message.file, message.relativeFile);
   }
   const activeFile = !message.file || (currentFile && sameSourceFile(message.file, currentFile));
-  if (typeof message.generation === 'number' && (!currentFile || activeFile)) {
-    currentGeneration = message.generation;
-  }
   // Request fresh scene nodes with bounding rects from iframe bridge
   const ifr = primaryPreview();
   if (ifr && ifr.contentWindow) {
@@ -2306,9 +2292,6 @@ function sendLayerTextEdit(source, newText, node) {
       line: parsed.line,
       column: parsed.column,
       hash: parsed.hash,
-      selector: parsed.cstSelector || null,
-      generation: currentGeneration,
-      viewportWidth: iframeWidth.current,
       ...(previewVersion !== undefined ? { previewVersion } : {}),
       change: change
     }));
@@ -6714,7 +6697,6 @@ function sendStyleChange(source, property, value) {
     file: targetFile,
     line: parsed.line,
     column: parsed.column,
-    viewportWidth: iframeWidth.current,
     ...(scoped.sideEffectFiles ? { sideEffectFiles: scoped.sideEffectFiles } : {}),
     change: scoped.change
   }));
@@ -6872,8 +6854,6 @@ function sendStylePropsChange(source, styles, tokens) {
       line: parsed.line,
       column: parsed.column,
       hash: parsed.hash,
-      generation: currentGeneration,
-      viewportWidth: iframeWidth.current,
       ...(previewVersions.length ? { previewVersions } : {}),
       ...(entry.sideEffectFiles ? { sideEffectFiles: entry.sideEffectFiles } : {}),
       change: entry.change
@@ -6905,8 +6885,6 @@ function sendMultiClassChange(source, styles) {
     line: parsed.line,
     column: parsed.column,
     hash: parsed.hash,
-    generation: currentGeneration,
-    viewportWidth: iframeWidth.current,
     ...(scoped.sideEffectFiles ? { sideEffectFiles: scoped.sideEffectFiles } : {}),
     change: scoped.change
   }));
@@ -6927,8 +6905,6 @@ function sendPositionChange(source, styles, layoutPosition, fromPage, previewVer
     line: parsed.line,
     column: parsed.column,
     hash: parsed.hash,
-    generation: currentGeneration,
-    viewportWidth: iframeWidth.current,
     ...(typeof previewVersion === 'number' ? { previewVersion } : {}),
     change
   })) !== false;
@@ -7154,8 +7130,6 @@ function triggerDuplicate() {
     file: parsed.file,
     line: parsed.line,
     column: parsed.column,
-    generation: currentGeneration,
-    viewportWidth: iframeWidth.current,
     change: { type: 'duplicate', source: target.source }
   }));
   const menu = document.getElementById('glide-context-menu');
@@ -7174,8 +7148,6 @@ function triggerDelete() {
     file: parsed.file,
     line: parsed.line,
     column: parsed.column,
-    generation: currentGeneration,
-    viewportWidth: iframeWidth.current,
     change: { type: 'delete', source: target.source }
   }));
   const menu = document.getElementById('glide-context-menu');
@@ -7193,8 +7165,6 @@ function triggerPaste() {
     file: parsed.file,
     line: parsed.line,
     column: parsed.column,
-    generation: currentGeneration,
-    viewportWidth: iframeWidth.current,
     change: { type: 'paste', source: glideClipboard.source }
   }));
   const menu = document.getElementById('glide-context-menu');
@@ -7215,8 +7185,6 @@ function triggerGroup() {
     file: parsed.file,
     line: parsed.line,
     column: parsed.column,
-    generation: currentGeneration,
-    viewportWidth: iframeWidth.current,
     change: {
       type: 'group',
       sources: selectedSources
@@ -7232,7 +7200,7 @@ document.getElementById('selected-tag-picker').addEventListener('change', event 
   const parsed = selectedElement && parseSource(selectedElement.source);
   if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
   socket.send(JSON.stringify({ type: 'edit', file: parsed.file, line: parsed.line, column: parsed.column,
-    expectedDigest: getFileDigest(parsed.file), generation: currentGeneration,
+    expectedDigest: getFileDigest(parsed.file),
     change: { type: 'retag', tagName: event.target.value } }));
   // Show the tag the source has until the save re-renders it; a refused change leaves it as it was.
   event.target.value = event.target.dataset.current || event.target.value;
@@ -7426,7 +7394,7 @@ document.getElementById('interaction-apply').addEventListener('click', () => {
   // One retag carries the tag and its link attributes, so the interaction is a single exact edit.
   interactionDirty = false;
   socket.send(JSON.stringify({ type: 'edit', file: parsed.file, line: parsed.line, column: parsed.column,
-    expectedDigest: getFileDigest(parsed.file), generation: currentGeneration,
+    expectedDigest: getFileDigest(parsed.file),
     change: interactions.plan(choice, interactionInfo) }));
 });
 
@@ -7664,7 +7632,7 @@ document.getElementById('btn-extract').addEventListener('click', () => {
   // Staged edits keep the positions they were made at; extraction would move them.
   if (stagedEdits.size) { showToast('info', 'Apply or discard the staged changes first, then extract.'); return; }
   socket.send(JSON.stringify({ type: 'edit', file: parsed.file, line: parsed.line, column: parsed.column,
-    expectedDigest: getFileDigest(parsed.file), generation: currentGeneration, change: { type: 'extract', name } }));
+    expectedDigest: getFileDigest(parsed.file), change: { type: 'extract', name } }));
 });
 
 function triggerUngroup() {
@@ -7680,8 +7648,6 @@ function triggerUngroup() {
     file: parsed.file,
     line: parsed.line,
     column: parsed.column,
-    generation: currentGeneration,
-    viewportWidth: iframeWidth.current,
     change: {
       type: 'ungroup',
       source: selectedElement.source

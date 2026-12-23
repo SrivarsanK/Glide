@@ -544,7 +544,7 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
   vm.runInContext(`
     var activeArtboard = null;
     const iframeWidth = { current: 1440 }, WebSocket = { OPEN: 1 };
-    let projectBreakpoints = null, stagingModeActive = true, currentFile = 'App.tsx', currentGeneration = 1, layerTree = [];
+    let projectBreakpoints = null, stagingModeActive = true, currentFile = 'App.tsx', layerTree = [];
     const stagedCalls = [], wsSent = [], toasts = [];
     const socket = { readyState: 1, send(raw) { wsSent.push(JSON.parse(raw)); } };
     function stageEdit(source, change) { stagedCalls.push({ source, change }); }
@@ -607,9 +607,6 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
       line: 2,
       column: 1,
       hash: 'aa11',
-      selector: null,
-      generation: 1,
-      viewportWidth: 1440,
       change: { type: 'text', value: 'Instant Text' },
     }],
     home: [
@@ -955,7 +952,7 @@ test('flushPendingEdits rolls back optimistic style and text previews with versi
   vm.runInContext(`
     const WebSocket = { OPEN: 1 };
     const iframeWidth = { current: 1440 };
-    let currentFile = 'App.tsx', currentGeneration = 1, _editTimer = null;
+    let currentFile = 'App.tsx', _editTimer = null;
     let socket = { readyState: 3, send() { return true; } };
     let _pendingEdits = [
       { source: 'App.tsx:2:1', previewTarget: 'App.tsx:2:1', previewVersion: 3, change: { type: 'class', property: 'color', value: 'red' } },
@@ -1009,7 +1006,7 @@ test('sendStylePropsChange sends all merged previewVersions and status settles s
     const WebSocket = { OPEN: 1 };
     const iframeWidth = { current: 1440 };
     const _styleTimers = new Map();
-    let currentFile = 'App.tsx', currentGeneration = 1, stagingModeActive = false;
+    let currentFile = 'App.tsx', stagingModeActive = false;
     let optimisticPreviewVersion = 0, isResizing = false, resizeDir = '', selectedElement = null, resizeSource = null;
     let selectedComputedStyles = { inlineStyle: '' };
     const mutationScope = { capture: c => c };
