@@ -959,7 +959,7 @@ export default defineConfig({ site: 'https://example.com' });
     expect(publishSkillDirectory(stageEdited, editedDir, false)).toBe('skipped');
     expect(fs.readFileSync(path.join(editedDir, 'SKILL.md'), 'utf8')).toBe('# User customized\n');
 
-    // An active per-owner lock prevents both non-force recovery AND forced replacement from overlapping a live run,
+    // An active per-owner lock reports retryable contention for BOTH non-force and force runs (never silently skipping),
     // and reclaiming a dead owner's lock never displaces a coexisting live owner's lock.
     const lockedDir = path.join(skillParent, 'glide-locked');
     fs.mkdirSync(lockedDir, { recursive: true });
@@ -971,7 +971,8 @@ export default defineConfig({ site: 'https://example.com' });
     const stageLocked = path.join(skillParent, '.glide-locked.glide-tmp-1');
     fs.mkdirSync(stageLocked, { recursive: true });
     fs.writeFileSync(path.join(stageLocked, 'SKILL.md'), '# Intruder\n');
-    expect(publishSkillDirectory(stageLocked, lockedDir, false)).toBe('skipped');
+    expect(() => publishSkillDirectory(stageLocked, lockedDir, false)).toThrow(/currently updating/);
+    expect(fs.existsSync(stageLocked)).toBe(false);
     expect(fs.existsSync(deadLockFile)).toBe(false);
     expect(fs.existsSync(liveLockFile)).toBe(true);
     expect(fs.existsSync(path.join(lockedDir, 'SKILL.md'))).toBe(false);
@@ -985,6 +986,19 @@ export default defineConfig({ site: 'https://example.com' });
     expect(fs.existsSync(liveLockFile)).toBe(true);
     expect(fs.existsSync(path.join(lockedDir, 'SKILL.md'))).toBe(false);
     expect(fs.existsSync(path.join(lockedDir, '.glide-installing'))).toBe(true);
+
+    // End-to-end setupProject --skills reports retryable failure (not already-installed) when a live lock is active.
+    const contendProj = makeTempProject('glide-setup-contend-skill-');
+    fs.writeFileSync(path.join(contendProj, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    const contendSkillsDir = path.join(contendProj, '.agents', 'skills');
+    fs.mkdirSync(contendSkillsDir, { recursive: true });
+    const contendLock = path.join(contendSkillsDir, '.glide.glide-lock-active');
+    fs.writeFileSync(contendLock, JSON.stringify({ ownerId: 'active', pid: process.pid }) + '\n');
+    const contendRes = await setupProject({ project: contendProj, skills: true });
+    expect(contendRes.ok).toBe(false);
+    expect(contendRes.ai?.skills.status).toBe('failed');
+    expect(contendRes.ai?.skills.error).toContain('currently updating');
+    fs.unlinkSync(contendLock);
 
     // Once the live publisher releases its lock, a lone dead lock is reclaimed and recovery completes.
     fs.unlinkSync(liveLockFile);

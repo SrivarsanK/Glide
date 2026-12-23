@@ -93,7 +93,7 @@ describe('optional Vue and Svelte compiler resolution', () => {
     fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: '@vue/compiler-sfc', version: '3.3.13', main: 'index.cjs' }));
     fs.writeFileSync(
       path.join(pkgDir, 'index.cjs'),
-      'exports.version = "3.3.13";\nexports.parse = () => ({ errors: [], descriptor: { template: { content: "", ast: { type: 1, tag: "template", tagType: 0, props: [], children: [] }, loc: { start: { offset: 0 } } } } });\n',
+      'throw new Error("MUST_NOT_EXECUTE_INCOMPATIBLE_VUE_COMPILER");\n',
     );
     const vueFile = path.join(project, 'src', 'Card.vue');
     fs.mkdirSync(path.dirname(vueFile), { recursive: true });
@@ -287,7 +287,7 @@ describe('optional Vue and Svelte compiler resolution', () => {
     );
   });
 
-  test('maintainRegistryFile preserves restrictive POSIX permissions on existing glide-components.json', async () => {
+  test('maintainRegistryFile preserves restrictive POSIX permissions and honors read-only glide-components.json', async () => {
     if (process.platform === 'win32') return;
     const dir = makeTempDir('glide-reg-perm-');
     fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
@@ -304,6 +304,27 @@ describe('optional Vue and Svelte compiler resolution', () => {
       expect(JSON.stringify(updated.buckets)).toContain('App.tsx');
     } finally {
       await stop();
+    }
+
+    // A read-only (0400) registry file is not overwritten when writeFileSync honors OS write permissions.
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const roDir = makeTempDir('glide-reg-ro-');
+      fs.mkdirSync(path.join(roDir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(roDir, 'src', 'App.tsx'), 'export function App() { return <div>Hi</div>; }\n');
+      const roFile = path.join(roDir, 'glide-components.json');
+      const seeded = JSON.stringify({ generatedAt: '2026-01-01T00:00:00.000Z', buckets: [] });
+      fs.writeFileSync(roFile, seeded, { mode: 0o400 });
+      fs.chmodSync(roFile, 0o400);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const stopRo = maintainRegistryFile(roDir);
+      try {
+        expect(fs.readFileSync(roFile, 'utf8')).toBe(seeded);
+        expect(fs.statSync(roFile).mode & 0o777).toBe(0o400);
+      } finally {
+        await stopRo();
+        warn.mockRestore();
+        fs.chmodSync(roFile, 0o600);
+      }
     }
   });
 });
