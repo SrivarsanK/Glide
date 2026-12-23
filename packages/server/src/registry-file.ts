@@ -27,7 +27,7 @@ function writeRegistryAtomic(target: string, content: string): void {
   let existingMode: number | null = null;
   let hasExisting = false;
   try {
-    const fd = fs.openSync(target, 'r+');
+    const fd = fs.openSync(target, 'r');
     try {
       existingMode = fs.fstatSync(fd).mode & 0o777;
       hasExisting = true;
