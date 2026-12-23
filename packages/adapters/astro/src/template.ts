@@ -5,6 +5,7 @@
  */
 import {
   REGEX_PREFIX_KEYWORDS,
+  createLineIndex,
   decodeHtmlAttributeEntities,
   escapeTemplateClass,
   findAstroFrontmatterEnd,
@@ -100,11 +101,6 @@ function tagStarts(code: string, expressions = true): number[] {
   return tree(code, expressions).map(node => node.start);
 }
 
-function position(code: string, offset: number): { line: number; column: number } {
-  const before = code.slice(0, offset);
-  return { line: before.split('\n').length, column: offset - before.lastIndexOf('\n') };
-}
-
 function tryReadTag(code: string, start: number, anyName = false): Tag | null {
   const match = /^<([a-zA-Z][a-zA-Z0-9.-]*)(?=[\s/>])/.exec(code.slice(start, start + 128));
   if (!match) return null;
@@ -178,11 +174,9 @@ function readTag(code: string, start: number, anyName = false): Tag {
 }
 
 function target(code: string, line: number, column: number, expressions = true): Tag | null {
-  const start = tagStarts(code, expressions).find(offset => {
-    const at = position(code, offset);
-    return at.line === line && at.column === column;
-  });
-  return start === undefined ? null : readTag(code, start);
+  const offset = createLineIndex(code).offsetAt(line, column);
+  if (offset < 0) return null;
+  return tagStarts(code, expressions).includes(offset) ? readTag(code, offset) : null;
 }
 
 function staticAttribute(tag: Tag, name: string): Attribute | null {
@@ -620,8 +614,9 @@ export function listAstroSpans(code: string, expressions = true): AstroSpan[] {
   // Whether `/` starts a regex depends on context the scanner cannot see, so an element counts as inside an
   // expression when either reading says it is. Refusing too much is safe; editing inside JavaScript is not.
   const owned = expressions ? new Set([...expressionStarts(code, true), ...expressionStarts(code, false)]) : null;
+  const index = createLineIndex(code);
   return tree(code, expressions).map(node => {
-    const at = position(code, node.start);
+    const at = index.position(node.start);
     const tag = tryReadTag(code, node.start, true);
     if (!tag) throw new Error('UNSUPPORTED_OPERATION: This tag has a form Glide cannot read safely. Edit it in source.');
     const end = node.close === null ? tag.end : node.close + closingLength(code, node.name, node.close);
@@ -643,7 +638,8 @@ export function assertAstroTemplate(code: string, expressions = true): void {
 
 /** Every stamped template element in document order, with the one-based position of its opening tag. */
 export function listAstroElements(code: string, expressions = true): { line: number; column: number }[] {
-  return tagStarts(code, expressions).map(offset => position(code, offset));
+  const index = createLineIndex(code);
+  return tagStarts(code, expressions).map(offset => index.position(offset));
 }
 
 /** The static class of the element at line:column, or null when no such element exists. */

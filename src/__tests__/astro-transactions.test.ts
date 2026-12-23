@@ -381,3 +381,19 @@ test('HTML5 named character references in Astro attributes survive unrelated edi
   expect(setAstroClassAt('<div class="a">Hi</div>', 1, 1, "content-['&copy;']")).toBe('<div class="content-[\'&amp;copy;\']">Hi</div>');
   expect(readAstroAttributeAt('<a href="/search?a=1&copy=2">Go</a>', 1, 1, 'href')).toBe('/search?a=1&copy=2');
 });
+
+test('Astro indexed position lookup edits the last element of a 2,000-line file accurately', async () => {
+  const { listAstroElements, listAstroSpans, setAstroClassAt } = await import('../../packages/adapters/astro/src/template.js');
+  const lines = ['---', 'const title = "Big";', '---', '<main>', ...Array.from({ length: 1995 }, (_, i) => `  <p class="row-${i}">Row ${i}</p>`), '</main>'];
+  const doc = lines.join('\n') + '\n';
+  const elements = listAstroElements(doc);
+  const spans = listAstroSpans(doc);
+  expect(elements).toHaveLength(1996);
+  expect(spans).toHaveLength(1996);
+  expect(elements.at(-1)).toEqual({ line: 1999, column: 3 });
+  expect(spans.at(-1)).toMatchObject({ line: 1999, column: 3 });
+
+  const edited = setAstroClassAt(doc, 1999, 3, 'row-1994 p-4');
+  expect(edited.split('\n')[1998]).toBe('  <p class="row-1994 p-4">Row 1994</p>');
+  expect(() => setAstroClassAt(doc, 1999, 999, 'nope')).toThrow('NODE_NOT_FOUND');
+});

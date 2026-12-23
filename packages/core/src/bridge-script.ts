@@ -926,13 +926,11 @@ export function glideBridge(
     // Record pre-drag inline styles in the shared preview snapshot map before applying
     // optimistic layout offsets (without !important) so Staged Discard/Before and Undo restore cleanly.
     var nextPosition = initialPosition === 'static' ? 'relative' : initialPosition;
-    if (!dragEl.__glide_original_styles__) dragEl.__glide_original_styles__ = {};
-    if (!('position' in dragEl.__glide_original_styles__)) dragEl.__glide_original_styles__.position = dragEl.style.position || '';
-    if (!('left' in dragEl.__glide_original_styles__)) dragEl.__glide_original_styles__.left = dragEl.style.left || '';
-    if (!('top' in dragEl.__glide_original_styles__)) dragEl.__glide_original_styles__.top = dragEl.style.top || '';
-    dragEl.style.position = nextPosition;
-    dragEl.style.left = finalLeft + 'px';
-    dragEl.style.top = finalTop + 'px';
+    applyStagedPreviewStyles(dragEl, {
+      position: nextPosition,
+      left: finalLeft + 'px',
+      top: finalTop + 'px',
+    });
 
     var finalR = dragEl.getBoundingClientRect();
 
@@ -1134,6 +1132,10 @@ export function glideBridge(
             var value = newText, before = el.previousSibling, after = el.nextSibling;
             if (value && (originalText || '').charAt(0) === ' ' && before && before.nodeType === 3 && (before.nodeValue || '').slice(-1).trim()) value = ' ' + value;
             if (value && (originalText || '').slice(-1) === ' ' && after && after.nodeType === 3 && (after.nodeValue || '').charAt(0).trim()) value += ' ';
+            if (!('__glide_original_text__' in el) || ('__glide_preview_text__' in el && originalText !== el.__glide_preview_text__)) {
+              el.__glide_original_text__ = originalText;
+            }
+            el.__glide_preview_text__ = el.textContent;
             announceRender();
             window.parent.postMessage({
               type: 'glide:inline-text-edit',
@@ -1197,6 +1199,40 @@ export function glideBridge(
     for (var j = 0; j < all.length; j++) {
       var value = all[j].getAttribute('__GLIDE_SOURCE_ATTR__') || '';
       if (value === source || stripSourceHash(value) === wanted) all[j].setAttribute('data-glide-highlight', '');
+    }
+  }
+
+  function applyStagedPreviewStyles(pel: BridgeAny, pstyles: Record<string, unknown> | null | undefined) {
+    if (!pel || !pstyles) return;
+    if (!pel.__glide_original_styles__) pel.__glide_original_styles__ = {};
+    if (!pel.__glide_preview_styles__) pel.__glide_preview_styles__ = {};
+    var useCssom = !!(pel.style && typeof pel.style.getPropertyValue === 'function' && typeof pel.style.setProperty === 'function');
+    for (var pprop in pstyles) {
+      if (!Object.prototype.hasOwnProperty.call(pstyles, pprop)) continue;
+      var styleKey = useCssom
+        ? (pprop.indexOf('-') === -1 ? pprop.replace(/[A-Z]/g, function(c) { return '-' + c.toLowerCase(); }) : pprop)
+        : pprop;
+      var curStyleVal = useCssom ? (pel.style.getPropertyValue(styleKey) || '') : (pel.style[styleKey] || '');
+      var curStylePrio = useCssom && typeof pel.style.getPropertyPriority === 'function'
+        ? (pel.style.getPropertyPriority(styleKey) || '')
+        : '';
+      var prevStyle = pel.__glide_preview_styles__[styleKey];
+      if (!(styleKey in pel.__glide_original_styles__) || (prevStyle && (curStyleVal !== prevStyle.value || curStylePrio !== prevStyle.priority))) {
+        pel.__glide_original_styles__[styleKey] = { value: curStyleVal, priority: curStylePrio };
+      }
+      var nextStyleVal = pstyles[pprop] == null ? '' : String(pstyles[pprop]);
+      if (useCssom) {
+        if (nextStyleVal) pel.style.setProperty(styleKey, nextStyleVal);
+        else if (typeof pel.style.removeProperty === 'function') pel.style.removeProperty(styleKey);
+        else pel.style.setProperty(styleKey, '');
+        pel.__glide_preview_styles__[styleKey] = {
+          value: pel.style.getPropertyValue(styleKey) || '',
+          priority: typeof pel.style.getPropertyPriority === 'function' ? (pel.style.getPropertyPriority(styleKey) || '') : ''
+        };
+      } else {
+        pel.style[styleKey] = nextStyleVal;
+        pel.__glide_preview_styles__[styleKey] = { value: pel.style[styleKey] || '', priority: '' };
+      }
     }
   }
 
@@ -1327,42 +1363,52 @@ export function glideBridge(
       var el: BridgeAny = resolveElementById(e.data.source || e.data.sourceId || e.data.id);
       if (el) {
         if (e.data.type === 'glide:preview-text') {
-          if (!('__glide_original_text__' in el)) {
-            el.__glide_original_text__ = (el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea')
-              ? el.value : el.textContent;
+          var isControl = el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea';
+          var currentVal = isControl ? el.value : el.textContent;
+          if (!('__glide_original_text__' in el) || ('__glide_preview_text__' in el && currentVal !== el.__glide_preview_text__)) {
+            el.__glide_original_text__ = currentVal;
           }
-          if (el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea') {
+          if (isControl) {
             el.value = e.data.value;
+            el.__glide_preview_text__ = el.value;
           } else if (!el.children || el.children.length === 0) {
             el.textContent = e.data.value;
+            el.__glide_preview_text__ = el.textContent;
           }
         } else {
-          bridgePreview.applyText(el, e.data.value);
+          bridgePreview.applyText(el, e.data.value, typeof e.data.version === 'number' ? e.data.version : undefined);
         }
       }
     }
     if (e.data.type === 'glide:optimistic-style') {
       var el: BridgeAny = resolveElementById(e.data.id || e.data.sourceId || e.data.source);
-      if (el) bridgePreview.applyStyle(el, e.data.styles);
+      if (el) bridgePreview.applyStyle(el, e.data.styles, typeof e.data.version === 'number' ? e.data.version : undefined);
     }
     // A failed save drops its previews now. A saved one waits for the page to re-render from source, which
     // can not be told apart from other page updates: the next one, or a second, whichever comes first.
     if (e.data.type === 'glide:clear-optimistic') {
-      bridgePreview.scheduleClear(!!e.data.settle);
+      if (e.data.sourceId) {
+        var clearEl = resolveElementById(e.data.sourceId);
+        if (clearEl) {
+          bridgePreview.clearElement(
+            clearEl,
+            Array.isArray(e.data.properties) ? e.data.properties : undefined,
+            !!e.data.clearText,
+            typeof e.data.onlyVersion === 'number' ? e.data.onlyVersion : undefined
+          );
+        }
+      } else {
+        var excludeEl = e.data.excludeSourceId ? resolveElementById(e.data.excludeSourceId) : null;
+        var excludeProps = Array.isArray(e.data.excludeProperties) ? e.data.excludeProperties : undefined;
+        var upToVersion = typeof e.data.upToVersion === 'number' ? e.data.upToVersion : undefined;
+        var versions = Array.isArray(e.data.versions) ? e.data.versions : undefined;
+        bridgePreview.scheduleClear(!!e.data.settle, excludeEl, excludeProps, upToVersion, versions);
+      }
     }
     if (e.data.type === 'glide:preview-style') {
       var pid = e.data.sourceId || e.data.source || e.data.id;
-      var pstyles = e.data.styles;
       var pel = resolveElementById(pid);
-      if (pel && pstyles) {
-        if (!pel.__glide_original_styles__) pel.__glide_original_styles__ = {};
-        for (var pprop in pstyles) {
-          if (!(pprop in pel.__glide_original_styles__)) {
-            pel.__glide_original_styles__[pprop] = pel.style[pprop] || '';
-          }
-          pel.style[pprop] = pstyles[pprop];
-        }
-      }
+      applyStagedPreviewStyles(pel, e.data.styles);
     }
     if (e.data.type === 'glide:clear-preview') {
       var cid = e.data.sourceId || e.data.source || e.data.id;
@@ -1377,18 +1423,42 @@ export function glideBridge(
       }
       ctargets.forEach(function(targetEl) {
         if (targetEl.__glide_original_styles__) {
+          var targetUseCssom = !!(targetEl.style && typeof targetEl.style.getPropertyValue === 'function' && typeof targetEl.style.setProperty === 'function');
           for (var p in targetEl.__glide_original_styles__) {
-            targetEl.style[p] = targetEl.__glide_original_styles__[p];
+            if (!Object.prototype.hasOwnProperty.call(targetEl.__glide_original_styles__, p)) continue;
+            var origEntry = targetEl.__glide_original_styles__[p];
+            var origVal = typeof origEntry === 'string' ? origEntry : origEntry.value;
+            var origPrio = typeof origEntry === 'string' ? '' : origEntry.priority;
+            var appliedStyle = targetEl.__glide_preview_styles__ && targetEl.__glide_preview_styles__[p];
+            var liveVal = targetUseCssom ? (targetEl.style.getPropertyValue(p) || '') : (targetEl.style[p] || '');
+            var livePrio = targetUseCssom && typeof targetEl.style.getPropertyPriority === 'function'
+              ? (targetEl.style.getPropertyPriority(p) || '')
+              : '';
+            if (!appliedStyle || (liveVal === appliedStyle.value && livePrio === appliedStyle.priority)) {
+              if (targetUseCssom) {
+                if (origVal) targetEl.style.setProperty(p, origVal, origPrio);
+                else if (typeof targetEl.style.removeProperty === 'function') targetEl.style.removeProperty(p);
+                else targetEl.style.setProperty(p, '');
+              } else {
+                targetEl.style[p] = origVal;
+              }
+            }
           }
           delete targetEl.__glide_original_styles__;
+          delete targetEl.__glide_preview_styles__;
         }
         if ('__glide_original_text__' in targetEl) {
           if (targetEl.tagName.toLowerCase() === 'input' || targetEl.tagName.toLowerCase() === 'textarea') {
-            targetEl.value = targetEl.__glide_original_text__;
+            if (!('__glide_preview_text__' in targetEl) || targetEl.value === targetEl.__glide_preview_text__) {
+              targetEl.value = targetEl.__glide_original_text__;
+            }
           } else if (!targetEl.children || targetEl.children.length === 0) {
-            targetEl.textContent = targetEl.__glide_original_text__;
+            if (!('__glide_preview_text__' in targetEl) || targetEl.textContent === targetEl.__glide_preview_text__) {
+              targetEl.textContent = targetEl.__glide_original_text__;
+            }
           }
           delete targetEl.__glide_original_text__;
+          delete targetEl.__glide_preview_text__;
         }
       });
     }

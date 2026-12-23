@@ -62,6 +62,7 @@ export {
   CODE_PANEL_MAX_BYTES,
   detectCodeLanguage,
   offsetToLineColumn,
+  createLineIndex,
   createCodeHighlighter,
   type CodeLanguage,
   type CodeToken,

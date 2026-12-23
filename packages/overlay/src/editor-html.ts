@@ -13,7 +13,7 @@ import { getEditorBaseStyles } from './editor-base-styles.js';
 import { getEditorBodyMarkup } from './editor-markup.js';
 import { snapArtboard, placeArtboard, readArtboardLayout } from './artboard-layout.js';
 import { createEditorNavigation } from './editor-navigation.js';
-import { previewWidths } from './previews.js';
+import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames, previewFrameOrigin } from './previews.js';
 import { routeParams, fillRoute } from './artboards.js';
 import { createLayerSeparation } from './layer-separation.js';
 import { resolveLivePreviewUrl } from './live-preview.js';
@@ -170,6 +170,9 @@ ${getEditorBodyMarkup(config)}
 
           let gradType = 'linear';
            let isResizing = false;
+          let resizeSource = null;
+          let resizePreviewVersion = 0;
+          let optimisticPreviewVersion = 0;
           let isDragging = false;
           let isPendingPositionUpdate = false;
           let resizeDir = '';
@@ -208,6 +211,10 @@ ${getEditorBodyMarkup(config)}
           let displaced = null;
           let mirrorFollowPrimary = false;
           ${previewWidths.toString()}
+          ${breakpointMinWidth.toString()}
+          ${artboardFrameWidth.toString()}
+          ${previewTargetFrames.toString()}
+          ${previewFrameOrigin.toString()}
           ${routeParams.toString()}
           ${fillRoute.toString()}
           ${snapArtboard.toString()}
@@ -407,7 +414,11 @@ ${getEditorBodyMarkup(config)}
             const route = spec.kind === 'route';
             column.querySelector('.breakpoint-label').textContent = spec.name + ' · ' + spec.width;
             mirror.title = spec.name;
+            const prevWidth = mirror.style.width;
             mirror.style.width = spec.width + 'px';
+            if (prevWidth && prevWidth !== mirror.style.width && typeof reconcileStagedPreviews === 'function') {
+              reconcileStagedPreviews();
+            }
             mirror.dataset.fit = route && !spec.height ? '1' : '';
             mirror.style.height = route && spec.height ? spec.height + 'px' : route && mirror.dataset.documentHeight ? mirror.dataset.documentHeight + 'px' : homeHeight;
             if (route && !mirror.getAttribute('src')) {
@@ -900,7 +911,7 @@ ${getEditorBodyMarkup(config)}
                 const proof = typeof ownerProofs !== 'undefined' && ownerProofs.get(message.file + ':' + message.line + ':' + message.column);
                 if (proof) { message.expectedDigest = proof.digest; message.hash = proof.hash; }
               }
-              sourceTransport.send(JSON.stringify(message));
+              return sourceTransport.send(JSON.stringify(message));
             };
             const dot = document.getElementById('ws-dot');
             const statusEl = document.getElementById('ws-status');
@@ -1084,8 +1095,28 @@ ${getEditorBodyMarkup(config)}
                 } else if (message.type === 'HISTORY_UPDATE') {
                   updateHistoryUI(message.stack, message.currentIndex);
                 } else if (message.type === 'status') {
-                  sourceTransport.accept(message);
-                  if (sourceTransport.pending() === 0) clearOptimisticInIframe(message.success);
+                  const acceptedStatus = sourceTransport.accept(message);
+                  const clearExclude = {};
+                  if (typeof isResizing !== 'undefined' && isResizing) {
+                    const activeResizeTarget = (selectedElement && selectedElement.source) || resizeSource;
+                    const activeResizeProps = [];
+                    if (resizeDir.includes('l') || resizeDir.includes('r')) activeResizeProps.push('width');
+                    if (resizeDir.includes('t') || resizeDir.includes('b')) activeResizeProps.push('height');
+                    if (activeResizeTarget && activeResizeProps.length > 0) {
+                      clearExclude.excludeSourceId = activeResizeTarget;
+                      clearExclude.excludeProperties = activeResizeProps;
+                    }
+                  }
+                  if (acceptedStatus && (Array.isArray(acceptedStatus.savedVersions) || Array.isArray(acceptedStatus.rolledBackVersions))) {
+                    if (Array.isArray(acceptedStatus.rolledBackVersions) && acceptedStatus.rolledBackVersions.length > 0) {
+                      clearOptimisticInIframe(false, undefined, undefined, { ...clearExclude, versions: acceptedStatus.rolledBackVersions });
+                    }
+                    if (Array.isArray(acceptedStatus.savedVersions) && acceptedStatus.savedVersions.length > 0) {
+                      clearOptimisticInIframe(true, undefined, undefined, { ...clearExclude, versions: acceptedStatus.savedVersions });
+                    }
+                  } else if (!acceptedStatus && sourceTransport.pending() === 0 && !message.transactionId) {
+                    clearOptimisticInIframe(message.success, undefined, undefined, Object.keys(clearExclude).length ? clearExclude : undefined);
+                  }
                   // Ignore replayed confirmations for transactions already applied (e.g. from a double-clicked Apply retry):
                   // their moves must not be followed twice.
                   if (message.success && message.transactionId) {
@@ -1276,15 +1307,32 @@ ${getEditorBodyMarkup(config)}
             });
           }
 
-          function applyOptimisticStyle(source, styles) {
-            const iframe = primaryPreview();
-            if (iframe && iframe.contentWindow) {
-              iframe.contentWindow.postMessage({
-                type: 'glide:optimistic-style',
-                id: source,
-                styles: styles
-              }, '*');
-            }
+          function postToPreviewFrames(payload, breakpoint, onlyFrame) {
+            const frames = onlyFrame ? [onlyFrame] : (typeof artboardFrames === 'function' ? artboardFrames() : [primaryPreview()]);
+            const home = typeof homePreview === 'function' ? homePreview() : primaryPreview();
+            const width = typeof iframeWidth !== 'undefined' && iframeWidth ? iframeWidth.current : 0;
+            const bps = typeof projectBreakpoints !== 'undefined' ? projectBreakpoints : null;
+            const targets = typeof previewTargetFrames === 'function'
+              ? previewTargetFrames(frames, home, width, breakpoint, bps)
+              : frames.filter(frame => frame && frame.contentWindow);
+            const baseHref = typeof window !== 'undefined' && window.location ? window.location.href : '';
+            targets.forEach(frame => {
+              const origin = typeof previewFrameOrigin === 'function' ? previewFrameOrigin(frame, home, baseHref) : null;
+              if (!origin) return;
+              frame.contentWindow.postMessage(payload, origin);
+            });
+          }
+
+          function applyOptimisticStyle(source, styles, breakpoint) {
+            const version = typeof optimisticPreviewVersion === 'number' ? ++optimisticPreviewVersion : undefined;
+            const payload = {
+              type: 'glide:optimistic-style',
+              id: source,
+              styles: styles
+            };
+            if (version !== undefined) payload.version = version;
+            postToPreviewFrames(payload, breakpoint);
+            return version;
           }
 
           let _editTimer = null;
@@ -1340,33 +1388,35 @@ ${getEditorBodyMarkup(config)}
             }
           }
 
-          function previewStyleInIframe(sourceId, styles) {
-            const iframe = primaryPreview();
-            if (iframe && iframe.contentWindow) {
-              iframe.contentWindow.postMessage({
-                type: 'glide:preview-style',
-                sourceId: sourceId,
-                styles: styles
-              }, '*');
-            }
+          function previewStyleInIframe(sourceId, styles, breakpoint, onlyFrame) {
+            postToPreviewFrames({
+              type: 'glide:preview-style',
+              sourceId: sourceId,
+              styles: styles
+            }, breakpoint, onlyFrame);
           }
 
-          /** Ends Instant-mode previews: now for a failed save, after the page re-renders for a saved one. */
-          function clearOptimisticInIframe(saved) {
-            const iframe = primaryPreview();
-            if (iframe && iframe.contentWindow) {
-              iframe.contentWindow.postMessage({ type: 'glide:clear-optimistic', settle: !!saved }, '*');
+          /** Ends Instant-mode previews across every artboard: now for a failed save, after re-render for a saved one, or scoped/excluded by element. */
+          function clearOptimisticInIframe(saved, sourceId, properties, options) {
+            const payload = { type: 'glide:clear-optimistic', settle: !!saved };
+            if (sourceId) payload.sourceId = sourceId;
+            if (Array.isArray(properties) && properties.length > 0) payload.properties = properties;
+            if (options && options.clearText) payload.clearText = true;
+            if (options && typeof options.onlyVersion === 'number') payload.onlyVersion = options.onlyVersion;
+            if (options && typeof options.upToVersion === 'number') payload.upToVersion = options.upToVersion;
+            if (options && Array.isArray(options.versions)) payload.versions = options.versions;
+            if (options && options.excludeSourceId) payload.excludeSourceId = options.excludeSourceId;
+            if (options && Array.isArray(options.excludeProperties) && options.excludeProperties.length > 0) {
+              payload.excludeProperties = options.excludeProperties;
             }
+            postToPreviewFrames(payload);
           }
 
           function clearPreviewInIframe(sourceId) {
-            const iframe = primaryPreview();
-            if (iframe && iframe.contentWindow) {
-              iframe.contentWindow.postMessage({
-                type: 'glide:clear-preview',
-                sourceId: sourceId || undefined
-              }, '*');
-            }
+            postToPreviewFrames({
+              type: 'glide:clear-preview',
+              sourceId: sourceId || undefined
+            });
           }
 
           function getStagedCount() {
@@ -1404,17 +1454,17 @@ ${getEditorBodyMarkup(config)}
             change = mutationScope.capture(change);
             if (pendingBatch) {
               showToast('info', 'Wait for the current source changes to finish.');
-              return;
+              return false;
             }
             const parsed = parseSource(source);
             if (!parsed) {
               showToast('error', 'This element has no editable source mapping.');
-              return;
+              return false;
             }
             parsed.expectedDigest = getFileDigest(parsed.file);
             if (!parsed.expectedDigest) {
               showToast('error', 'Source mapping is not ready. Select the element again.');
-              return;
+              return false;
             }
             let sideEffectDigests = null;
             if (Array.isArray(sideEffectFiles) && sideEffectFiles.length) {
@@ -1424,7 +1474,7 @@ ${getEditorBodyMarkup(config)}
                 const seDigest = getFileDigest(seFile);
                 if (!seDigest) {
                   showToast('error', 'Source mapping is not ready. Select the element again.');
-                  return;
+                  return false;
                 }
                 sideEffectDigests[seFile] = seDigest;
               }
@@ -1447,60 +1497,112 @@ ${getEditorBodyMarkup(config)}
               });
             });
 
-            if (change.type === 'class' && change.property) {
-              previewStyleInIframe(domTarget, { [change.property]: change.value });
+            const wasBefore = previewState !== 'after';
+            previewState = 'after';
+            if (typeof applyStagedPreviews === 'function') {
+              applyStagedPreviews(wasBefore ? null : domTarget);
+            } else if (change.type === 'class' && change.property) {
+              previewStyleInIframe(domTarget, { [change.property]: change.value }, change.breakpoint);
             } else if (['multi-class', 'style', 'layout'].includes(change.type) && typeof change.value === 'object') {
-              previewStyleInIframe(domTarget, change.value);
+              previewStyleInIframe(domTarget, change.value, change.breakpoint);
             } else if (change.type === 'text') {
-              const iframe = primaryPreview();
-              if (iframe && iframe.contentWindow) {
-                iframe.contentWindow.postMessage({
-                  type: 'glide:preview-text',
-                  source: domTarget,
-                  value: change.value
-                }, '*');
-              }
+              postToPreviewFrames({
+                type: 'glide:preview-text',
+                source: domTarget,
+                value: change.value
+              });
             } else if (change.property) {
-              previewStyleInIframe(domTarget, { [change.property]: change.value });
+              previewStyleInIframe(domTarget, { [change.property]: change.value }, change.breakpoint);
             }
 
-            previewState = 'after';
             updateStagingBarUI();
             if (fromPage && !stagingModeActive) showToast('info', 'Edits made on the page are staged. Click Apply to save them.');
+            return true;
+          }
+
+          function applyStagedPreviews(filterTarget, onlyFrame, activePseudoState) {
+            const pickerEl = typeof document !== 'undefined' && document.getElementById ? document.getElementById('edit-pseudo-state') : null;
+            const selectedState = typeof activePseudoState === 'string' ? activePseudoState : ((pickerEl && pickerEl.value) || '');
+            const prevPseudo = applyStagedPreviews._lastPseudoState || '';
+            if (!onlyFrame && prevPseudo && prevPseudo !== selectedState) {
+              if (typeof clearPreviewInIframe === 'function') clearPreviewInIframe();
+              filterTarget = null;
+            }
+            if (!onlyFrame) applyStagedPreviews._lastPseudoState = selectedState;
+
+            const stylesByTarget = new Map();
+            const textByTarget = new Map();
+            stagedEdits.forEach((propMap, source) => {
+              propMap.forEach((item) => {
+                const domTarget = item.previewTarget || source;
+                if (filterTarget && domTarget !== filterTarget) return;
+                if (typeof getFileDigest === 'function') {
+                  if (item.parsed && item.parsed.file && item.parsed.expectedDigest) {
+                    const curDigest = getFileDigest(item.parsed.file);
+                    if (curDigest && curDigest !== item.parsed.expectedDigest) return;
+                  }
+                  if (item.sideEffectDigests) {
+                    const seFiles = Object.keys(item.sideEffectDigests);
+                    for (let si = 0; si < seFiles.length; si++) {
+                      const curSe = getFileDigest(seFiles[si]);
+                      if (curSe && curSe !== item.sideEffectDigests[seFiles[si]]) return;
+                    }
+                  }
+                }
+                const ch = item.change;
+                if (ch.type === 'text') {
+                  textByTarget.set(domTarget, ch.value);
+                  return;
+                }
+                const ps = ch.pseudoState || '';
+                if (ps && ps !== selectedState) return;
+                const bp = ch.breakpoint || '';
+                const bucketKey = JSON.stringify([domTarget, ps, bp]);
+                if (['multi-class', 'style', 'layout'].includes(ch.type) && ch.value && typeof ch.value === 'object') {
+                  if (!stylesByTarget.has(bucketKey)) stylesByTarget.set(bucketKey, { domTarget, pseudoState: ps, breakpoint: bp, styles: {} });
+                  Object.assign(stylesByTarget.get(bucketKey).styles, ch.value);
+                } else if (ch.property) {
+                  if (!stylesByTarget.has(bucketKey)) stylesByTarget.set(bucketKey, { domTarget, pseudoState: ps, breakpoint: bp, styles: {} });
+                  stylesByTarget.get(bucketKey).styles[ch.property] = ch.value;
+                }
+              });
+            });
+            const bps = typeof projectBreakpoints !== 'undefined' ? projectBreakpoints : null;
+            Array.from(stylesByTarget.values()).sort((a, b) => {
+              const pa = a.pseudoState ? 1 : 0;
+              const pb = b.pseudoState ? 1 : 0;
+              if (pa !== pb) return pa - pb;
+              const wa = typeof breakpointMinWidth === 'function' ? (breakpointMinWidth(a.breakpoint, bps) ?? 0) : 0;
+              const wb = typeof breakpointMinWidth === 'function' ? (breakpointMinWidth(b.breakpoint, bps) ?? 0) : 0;
+              return wa - wb;
+            }).forEach(({ domTarget, breakpoint, styles }) => {
+              if (Object.keys(styles).length > 0) previewStyleInIframe(domTarget, styles, breakpoint || undefined, onlyFrame);
+            });
+            textByTarget.forEach((value, domTarget) => {
+              postToPreviewFrames({ type: 'glide:preview-text', source: domTarget, value }, undefined, onlyFrame);
+            });
+          }
+
+          function replayStagedPreviewsForFrame(frame) {
+            if (!frame || typeof stagedEdits === 'undefined' || !stagedEdits.size || previewState !== 'after') return;
+            applyStagedPreviews(null, frame);
+          }
+
+          function reconcileStagedPreviews() {
+            if (typeof stagedEdits === 'undefined' || !stagedEdits.size || previewState !== 'after') return;
+            clearPreviewInIframe();
+            applyStagedPreviews._lastPseudoState = '';
+            applyStagedPreviews();
           }
 
           function togglePreviewMode() {
             if (previewState === 'after') {
               previewState = 'before';
               clearPreviewInIframe();
+              applyStagedPreviews._lastPseudoState = '';
             } else {
               previewState = 'after';
-              const stylesByTarget = new Map();
-              const textByTarget = new Map();
-              stagedEdits.forEach((propMap, source) => {
-                propMap.forEach((item) => {
-                  const domTarget = item.previewTarget || source;
-                  const ch = item.change;
-                  if (ch.type === 'text') {
-                    textByTarget.set(domTarget, ch.value);
-                  } else if (['multi-class', 'style', 'layout'].includes(ch.type) && ch.value && typeof ch.value === 'object') {
-                    if (!stylesByTarget.has(domTarget)) stylesByTarget.set(domTarget, {});
-                    Object.assign(stylesByTarget.get(domTarget), ch.value);
-                  } else if (ch.property) {
-                    if (!stylesByTarget.has(domTarget)) stylesByTarget.set(domTarget, {});
-                    stylesByTarget.get(domTarget)[ch.property] = ch.value;
-                  }
-                });
-              });
-              stylesByTarget.forEach((styles, domTarget) => {
-                if (Object.keys(styles).length > 0) previewStyleInIframe(domTarget, styles);
-              });
-              const iframe = primaryPreview();
-              if (iframe && iframe.contentWindow) {
-                textByTarget.forEach((value, domTarget) => {
-                  iframe.contentWindow.postMessage({ type: 'glide:preview-text', source: domTarget, value }, '*');
-                });
-              }
+              applyStagedPreviews();
             }
             updateStagingBarUI();
           }
@@ -1508,6 +1610,7 @@ ${getEditorBodyMarkup(config)}
           function discardStagedEdits() {
             if (pendingBatch) return;
             clearPreviewInIframe();
+            applyStagedPreviews._lastPseudoState = '';
             stagedEdits.clear();
             previewState = 'after';
             updateStagingBarUI();
@@ -1630,21 +1733,28 @@ ${getEditorBodyMarkup(config)}
             if (!socket || socket.readyState !== WebSocket.OPEN) return;
 
             // Apply optimistically immediately
+            let previewVersion;
             if (change.type === 'class' && change.property) {
-              applyOptimisticStyle(selectedElement.source, { [change.property]: change.value });
+              previewVersion = applyOptimisticStyle(selectedElement.source, { [change.property]: change.value }, change.breakpoint);
             }
             if (change.type === 'text') {
-              const iframe = primaryPreview();
-              if (iframe && iframe.contentWindow) {
-                iframe.contentWindow.postMessage({
-                  type: 'glide:optimistic-text',
-                  source: selectedElement.source,
-                  value: change.value
-                }, '*');
-              }
+              previewVersion = typeof optimisticPreviewVersion === 'number' ? ++optimisticPreviewVersion : undefined;
+              const textPayload = {
+                type: 'glide:optimistic-text',
+                source: selectedElement.source,
+                value: change.value
+              };
+              if (previewVersion !== undefined) textPayload.version = previewVersion;
+              postToPreviewFrames(textPayload);
             }
 
-            _pendingEdits.push({ source: target, change, ...(sideEffectFiles ? { sideEffectFiles } : {}) });
+            _pendingEdits.push({
+              source: target,
+              previewTarget: selectedElement.source,
+              ...(typeof previewVersion === 'number' ? { previewVersion } : {}),
+              change,
+              ...(sideEffectFiles ? { sideEffectFiles } : {}),
+            });
 
             if (_editTimer) clearTimeout(_editTimer);
             _editTimer = setTimeout(flushPendingEdits, 80);
@@ -1655,13 +1765,30 @@ ${getEditorBodyMarkup(config)}
             const queue = _pendingEdits.slice();
             _pendingEdits = [];
 
-            if (!socket || socket.readyState !== WebSocket.OPEN) return;
+            const rollbackItem = (item) => {
+              if (typeof clearOptimisticInIframe !== 'function') return;
+              const targetId = item.previewTarget || item.source;
+              const versionOpt = typeof item.previewVersion === 'number' ? { onlyVersion: item.previewVersion } : undefined;
+              if (item.change && item.change.type === 'class' && item.change.property) {
+                clearOptimisticInIframe(false, targetId, [item.change.property], versionOpt);
+              } else if (item.change && item.change.type === 'text') {
+                clearOptimisticInIframe(false, targetId, undefined, { clearText: true, ...(versionOpt || {}) });
+              }
+            };
+
+            if (!socket || socket.readyState !== WebSocket.OPEN) {
+              queue.forEach(rollbackItem);
+              return;
+            }
 
             queue.forEach(item => {
               const parsed = parseSource(item.source);
-              if (!parsed) return;
+              if (!parsed) {
+                rollbackItem(item);
+                return;
+              }
               const targetFile = parsed.file || currentFile;
-              socket.send(JSON.stringify({
+              const admitted = socket.send(JSON.stringify({
                 type: 'edit',
                 file: targetFile,
                 line: parsed.line,
@@ -1670,9 +1797,11 @@ ${getEditorBodyMarkup(config)}
                 selector: parsed.cstSelector || null,
                 generation: currentGeneration,
                 viewportWidth: iframeWidth.current,
+                ...(typeof item.previewVersion === 'number' ? { previewVersion: item.previewVersion } : {}),
                 ...(item.sideEffectFiles ? { sideEffectFiles: item.sideEffectFiles } : {}),
                 change: item.change
               }));
+              if (admitted === false) rollbackItem(item);
             });
           }
 
@@ -2232,52 +2361,59 @@ ${getEditorBodyMarkup(config)}
             if (!source) return;
             const change = { type: 'text', value: newText };
 
-            // 1. Optimistic live update to canvas
-            const iframe = primaryPreview();
-            if (iframe && iframe.contentWindow) {
-              iframe.contentWindow.postMessage({
+            // 1. Staged Mode (single rollback path via glide:preview-text) or Direct Mode (validated WS + optimistic)
+            if (stagingModeActive) {
+              if (node) node.text = newText;
+              stageEdit(source, change);
+            } else {
+              if (!socket || socket.readyState !== WebSocket.OPEN) {
+                renderLayersTree(layerTree);
+                showToast('error', 'WebSocket not connected');
+                return;
+              }
+              const parsed = parseSource(source);
+              if (!parsed) {
+                renderLayersTree(layerTree);
+                showToast('error', 'This element has no editable source mapping.');
+                return;
+              }
+              const targetFile = parsed.file || currentFile;
+              const previewVersion = typeof optimisticPreviewVersion === 'number' ? ++optimisticPreviewVersion : undefined;
+              const admitted = socket.send(JSON.stringify({
+                type: 'edit',
+                file: targetFile,
+                line: parsed.line,
+                column: parsed.column,
+                hash: parsed.hash,
+                selector: parsed.cstSelector || null,
+                generation: currentGeneration,
+                viewportWidth: iframeWidth.current,
+                ...(previewVersion !== undefined ? { previewVersion } : {}),
+                change: change
+              }));
+              if (admitted === false) {
+                renderLayersTree(layerTree);
+                return;
+              }
+              if (node) node.text = newText;
+              const textPayload = {
                 type: 'glide:optimistic-text',
                 source: source,
                 id: source,
                 value: newText
-              }, '*');
+              };
+              if (previewVersion !== undefined) textPayload.version = previewVersion;
+              postToPreviewFrames(textPayload);
             }
 
-            // 2. In-memory update of tree node
-            if (node) {
-              node.text = newText;
-            }
-
-            // 3. Staged Mode or Direct Mode
-            if (stagingModeActive) {
-              stageEdit(source, change);
-            } else {
-              if (socket && socket.readyState === WebSocket.OPEN) {
-                const parsed = parseSource(source);
-                if (parsed) {
-                  const targetFile = parsed.file || currentFile;
-                  socket.send(JSON.stringify({
-                    type: 'edit',
-                    file: targetFile,
-                    line: parsed.line,
-                    column: parsed.column,
-                    hash: parsed.hash,
-                    selector: parsed.cstSelector || null,
-                    generation: currentGeneration,
-                    viewportWidth: iframeWidth.current,
-                    change: change
-                  }));
-                }
-              }
-            }
-
-            // 4. Select element in iframe so properties panel is in sync
+            // 2. Select element in active iframe so properties panel is in sync
+            const iframe = primaryPreview();
             if (iframe && iframe.contentWindow) {
-              iframe.contentWindow.postMessage({
+              postToPreviewFrames({
                 type: 'glide:select-element-by-id',
                 id: source,
                 isShift: false
-              }, '*');
+              }, undefined, iframe);
             }
 
             renderLayersTree(layerTree);
@@ -2308,9 +2444,11 @@ ${getEditorBodyMarkup(config)}
           function setIframeWidth(px) {
             const frame = homePreview();
             if (frame && Number.isFinite(px) && px >= 100 && px <= 4000) {
+              const prevWidth = frame.style.width;
               frame.style.width = px + 'px';
               iframeWidth.current = px;
               if (typeof renderBreakpointMirrors === 'function') renderBreakpointMirrors();
+              if (prevWidth !== frame.style.width && typeof reconcileStagedPreviews === 'function') reconcileStagedPreviews();
               drawRulers();
               if (typeof studioShell !== 'undefined' && studioShell) studioShell.syncViewport(px, parseInt(frame.style.height, 10) || frame.clientHeight || ${config.defaultViewport.height});
             }
@@ -3337,7 +3475,9 @@ ${getEditorBodyMarkup(config)}
               if (resizesX) previewStyles.width = resizeFinalW + 'px';
               if (resizesY) previewStyles.height = resizeFinalH + 'px';
               if (Object.keys(previewStyles).length > 0) {
-                applyOptimisticStyle(selectedElement.source, previewStyles);
+                const resizeBp = typeof mutationScope !== 'undefined' ? mutationScope.capture({ type: 'style' }).breakpoint : undefined;
+                const ver = applyOptimisticStyle(selectedElement.source, previewStyles, resizeBp);
+                if (typeof ver === 'number' && typeof resizePreviewVersion === 'number') resizePreviewVersion = ver;
               }
 
               const propX = document.getElementById('prop-x');
@@ -3380,7 +3520,7 @@ ${getEditorBodyMarkup(config)}
               if (blocker && blocker.style.display !== 'none') blocker.style.cursor = nextCursor;
               try { canvasContainer.releasePointerCapture(e.pointerId); } catch (err) {}
             }
-            if (isResizing && startRect && selectedElement) {
+            if (isResizing) {
               isResizing = false;
               const resizesX = resizeDir.includes('l') || resizeDir.includes('r');
               const resizesY = resizeDir.includes('t') || resizeDir.includes('b');
@@ -3401,7 +3541,11 @@ ${getEditorBodyMarkup(config)}
               resizePointerId = null;
 
               // Commit resize — emit only the resized axes plus leading-edge offset
-              if (resizeFinalW > 0 || resizeFinalH > 0) {
+              const resizeTarget = (selectedElement && selectedElement.source) || (typeof resizeSource !== 'undefined' ? resizeSource : null);
+              const resizeProps = [];
+              if (resizesX) resizeProps.push('width');
+              if (resizesY) resizeProps.push('height');
+              if (startRect && selectedElement && (resizeFinalW > 0 || resizeFinalH > 0)) {
                 const movedDx = resizeDir.includes('l') ? (startRect.width - resizeFinalW) : 0;
                 const movedDy = resizeDir.includes('t') ? (startRect.height - resizeFinalH) : 0;
 
@@ -3409,27 +3553,44 @@ ${getEditorBodyMarkup(config)}
                 const sizeChanged = (resizesX && Math.abs(resizeFinalW - startRect.width) > 1)
                   || (resizesY && Math.abs(resizeFinalH - startRect.height) > 1);
                 if (sizeChanged) {
+                  const isStaged = typeof stagingModeActive !== 'undefined' && stagingModeActive;
+                  if (isStaged && typeof clearOptimisticInIframe === 'function') {
+                    clearOptimisticInIframe(false, selectedElement.source, resizeProps);
+                  }
                   const styles = {};
                   if (resizesX) styles.width = resizeFinalW + 'px';
                   if (resizesY) styles.height = resizeFinalH + 'px';
                   if (movedDx) styles.left = Math.round(resizeInitialLeft + movedDx) + 'px';
                   if (movedDy) styles.top = Math.round(resizeInitialTop + movedDy) + 'px';
-                  sendPositionChange(selectedElement.source, styles);
+                  const admitted = sendPositionChange(
+                    selectedElement.source,
+                    styles,
+                    undefined,
+                    undefined,
+                    typeof resizePreviewVersion === 'number' && resizePreviewVersion > 0 ? resizePreviewVersion : undefined
+                  );
+                  if (admitted === false) {
+                    if (!isStaged && typeof clearOptimisticInIframe === 'function') {
+                      clearOptimisticInIframe(false, selectedElement.source, resizeProps);
+                    }
+                  } else {
+                    // ── Immediately update local rects so canvas handles redraw
+                    // at the correct new size (before HMR fires). This prevents
+                    // a second resize from starting with stale startRect dimensions.
+                    const newX = resizeDir.includes('l') ? startRect.x + (startRect.width - resizeFinalW) : startRect.x;
+                    const newY = resizeDir.includes('t') ? startRect.y + (startRect.height - resizeFinalH) : startRect.y;
+                    const freshRect = {
+                      x: newX,
+                      y: newY,
+                      width: resizesX ? resizeFinalW : startRect.width,
+                      height: resizesY ? resizeFinalH : startRect.height
+                    };
+                    selectedRect = freshRect;
+                    if (selectedRects.length > 0) selectedRects[0] = freshRect;
+                  }
+                } else if (typeof clearOptimisticInIframe === 'function') {
+                  clearOptimisticInIframe(false, selectedElement.source, resizeProps);
                 }
-
-                // ── Immediately update local rects so canvas handles redraw
-                // at the correct new size (before HMR fires). This prevents
-                // a second resize from starting with stale startRect dimensions.
-                const newX = resizeDir.includes('l') ? startRect.x + (startRect.width - resizeFinalW) : startRect.x;
-                const newY = resizeDir.includes('t') ? startRect.y + (startRect.height - resizeFinalH) : startRect.y;
-                const freshRect = {
-                  x: newX,
-                  y: newY,
-                  width: resizesX ? resizeFinalW : startRect.width,
-                  height: resizesY ? resizeFinalH : startRect.height
-                };
-                selectedRect = freshRect;
-                if (selectedRects.length > 0) selectedRects[0] = freshRect;
 
                 // Ask iframe to re-report the element after HMR settles (gives
                 // fresh computed styles and confirms actual rendered dimensions)
@@ -3446,7 +3607,17 @@ ${getEditorBodyMarkup(config)}
                     source: selectedElement.source
                   }, '*');
                 }
+              } else if (resizeTarget) {
+                if (typeof clearOptimisticInIframe === 'function') {
+                  clearOptimisticInIframe(false, resizeTarget, resizeProps);
+                }
+                const rIframe = primaryPreview();
+                if (rIframe && rIframe.contentWindow) {
+                  rIframe.contentWindow.postMessage({ type: 'glide:resize-end', source: resizeTarget }, '*');
+                }
               }
+              if (typeof resizeSource !== 'undefined') resizeSource = null;
+              if (typeof resizePreviewVersion === 'number') resizePreviewVersion = 0;
               startRect = null;
               resizeDir = '';
               resizeFinalW = 0;
@@ -3487,12 +3658,21 @@ ${getEditorBodyMarkup(config)}
                 if (!(TOOL_CONFIGS[currentTool] && TOOL_CONFIGS[currentTool].needsBlocker) && !spaceHeld) blocker.style.display = 'none';
               }
               resizePointerId = null;
-              if (selectedElement) {
+              const cancelTarget = (selectedElement && selectedElement.source) || (typeof resizeSource !== 'undefined' ? resizeSource : null);
+              const cancelResizeProps = [];
+              if (resizeDir.includes('l') || resizeDir.includes('r')) cancelResizeProps.push('width');
+              if (resizeDir.includes('t') || resizeDir.includes('b')) cancelResizeProps.push('height');
+              if (typeof clearOptimisticInIframe === 'function') {
+                clearOptimisticInIframe(false, cancelTarget || undefined, cancelResizeProps);
+              }
+              if (cancelTarget) {
                 const rIframe = primaryPreview();
                 if (rIframe && rIframe.contentWindow) {
-                  rIframe.contentWindow.postMessage({ type: 'glide:resize-end', source: selectedElement.source }, '*');
+                  rIframe.contentWindow.postMessage({ type: 'glide:resize-end', source: cancelTarget }, '*');
                 }
               }
+              if (typeof resizeSource !== 'undefined') resizeSource = null;
+              if (typeof resizePreviewVersion === 'number') resizePreviewVersion = 0;
               startRect = null;
               resizeDir = '';
               resizeFinalW = 0;
@@ -3880,6 +4060,8 @@ ${getEditorBodyMarkup(config)}
             primaryPreview,
             onResizeStart: (pos, rect, e) => {
               isResizing = true;
+              resizeSource = selectedElement ? selectedElement.source : null;
+              resizePreviewVersion = 0;
               resizeDir = pos.dir;
               resizePointerId = e.pointerId;
               startPointerX = e.clientX;
@@ -4071,6 +4253,7 @@ ${getEditorBodyMarkup(config)}
             if (action === 'ready') {
               syncArtboard(sender);
               if (typeof requestArtboardTree === 'function') requestArtboardTree(sender);
+              if (typeof replayStagedPreviewsForFrame === 'function') replayStagedPreviewsForFrame(sender);
               return;
             }
             if (action === 'size') {
@@ -4099,6 +4282,7 @@ ${getEditorBodyMarkup(config)}
               }
               syncArtboard(sender);
               if (typeof sender !== 'undefined' && sender && sender !== homePreview() && typeof requestArtboardTree === 'function') requestArtboardTree(sender);
+              if (typeof replayStagedPreviewsForFrame === 'function') replayStagedPreviewsForFrame(sender);
               syncMirrorInput();
               importPageNotes();
               const loadingEl = document.getElementById('canvas-loading');
@@ -6697,13 +6881,17 @@ ${getEditorBodyMarkup(config)}
             if (!socket || socket.readyState !== WebSocket.OPEN) return;
 
             // Apply optimistically immediately
-            applyOptimisticStyle(source, styles);
+            const styleVersion = applyOptimisticStyle(source, styles, change.breakpoint);
 
             const { value, ...scope } = change;
             delete scope.tokens;
             const scopeKey = JSON.stringify(scope);
             const key = scoped.source + ' ' + scopeKey;
             const pending = _styleTimers.get(key);
+            const propVersions = { ...((pending && pending.propVersions) || {}) };
+            if (typeof styleVersion === 'number') {
+              Object.keys(styles).forEach(prop => { propVersions[prop] = styleVersion; });
+            }
             // Same element and scope: merge, so a quick second property keeps the first.
             if (pending) {
               if (pending.timer) clearTimeout(pending.timer);
@@ -6715,6 +6903,8 @@ ${getEditorBodyMarkup(config)}
               key,
               scopeKey,
               target: pending ? pending.target : scoped.source,
+              previewTarget: source,
+              propVersions,
               change,
               ...(mergedSideEffectFiles.length ? { sideEffectFiles: mergedSideEffectFiles } : {}),
               deferred: false,
@@ -6723,10 +6913,22 @@ ${getEditorBodyMarkup(config)}
             };
             entry.flush = () => {
               if (_styleTimers.get(entry.key) === entry) _styleTimers.delete(entry.key);
-              if (!socket || socket.readyState !== WebSocket.OPEN) return;
+              const rollbackEntry = () => {
+                if (typeof clearOptimisticInIframe !== 'function') return;
+                const versionEntries = Object.entries(entry.propVersions || {});
+                if (versionEntries.length > 0) {
+                  versionEntries.forEach(([prop, ver]) => {
+                    clearOptimisticInIframe(false, entry.previewTarget, [prop], typeof ver === 'number' ? { onlyVersion: ver } : undefined);
+                  });
+                } else {
+                  clearOptimisticInIframe(false, entry.previewTarget, Object.keys((entry.change && entry.change.value) || {}));
+                }
+              };
+              if (!socket || socket.readyState !== WebSocket.OPEN) { rollbackEntry(); return; }
               const parsed = parseSource(entry.target);
-              if (!parsed) return;
-              socket.send(JSON.stringify({
+              if (!parsed) { rollbackEntry(); return; }
+              const previewVersions = Array.from(new Set(Object.values(entry.propVersions || {}).filter(v => typeof v === 'number')));
+              const admitted = socket.send(JSON.stringify({
                 type: 'edit',
                 file: parsed.file || currentFile,
                 line: parsed.line,
@@ -6734,9 +6936,11 @@ ${getEditorBodyMarkup(config)}
                 hash: parsed.hash,
                 generation: currentGeneration,
                 viewportWidth: iframeWidth.current,
+                ...(previewVersions.length ? { previewVersions } : {}),
                 ...(entry.sideEffectFiles ? { sideEffectFiles: entry.sideEffectFiles } : {}),
                 change: entry.change
               }));
+              if (admitted === false) rollbackEntry();
             };
             if (typeof activePointerGesture !== 'undefined' && activePointerGesture) {
               entry.deferred = true;
@@ -6770,16 +6974,16 @@ ${getEditorBodyMarkup(config)}
             }));
           }
 
-          function sendPositionChange(source, styles, layoutPosition, fromPage) {
+          function sendPositionChange(source, styles, layoutPosition, fromPage, previewVersion) {
             const change = mutationScope.capture({ type: 'layout', value: styles,
               layoutPosition: layoutPosition || (selectedComputedStyles && selectedComputedStyles.position) || 'static' });
-            if (stagingModeActive || fromPage) { stageEdit(source, change, source, fromPage); return; }
-            if (!socket || socket.readyState !== WebSocket.OPEN) return;
+            if (stagingModeActive || fromPage) return stageEdit(source, change, source, fromPage);
+            if (!socket || socket.readyState !== WebSocket.OPEN) return false;
             const parsed = parseSource(source);
-            if (!parsed) return;
+            if (!parsed) return false;
             const targetFile = parsed.file || currentFile;
             // Commit relative offsets through the revision-checked source transaction.
-            socket.send(JSON.stringify({
+            return socket.send(JSON.stringify({
               type: 'edit',
               file: targetFile,
               line: parsed.line,
@@ -6787,8 +6991,9 @@ ${getEditorBodyMarkup(config)}
               hash: parsed.hash,
               generation: currentGeneration,
               viewportWidth: iframeWidth.current,
+              ...(typeof previewVersion === 'number' ? { previewVersion } : {}),
               change
-            }));
+            })) !== false;
           }
 
           document.getElementById('btn-jump-definition')?.addEventListener('click', () => {
@@ -7239,7 +7444,10 @@ ${getEditorBodyMarkup(config)}
             }
             renderStates();
           }));
-          document.getElementById('edit-pseudo-state').addEventListener('change', renderStates);
+          document.getElementById('edit-pseudo-state').addEventListener('change', () => {
+            renderStates();
+            if (typeof reconcileStagedPreviews === 'function') reconcileStagedPreviews();
+          });
           document.getElementById('edit-representation').addEventListener('change', renderStates);
           let interactionMotionInline = false;
           /** The transition belongs to the element's normal look, whatever state is being edited. */

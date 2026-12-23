@@ -194,3 +194,19 @@ test('Svelte compiler validates hashes, forwards color tokens, handles spaced cl
   expect(inserted.code).toContain('New text');
   expect(inserted.remaps[0]?.newHash).toMatch(/^[a-f0-9]{8}$/);
 });
+
+test('Svelte indexed position lookup edits the last element of a 2,000-line file accurately', async () => {
+  const { listSvelteElements, listSvelteSpans, setSvelteClassAt } = await import('../../packages/adapters/svelte/src/template.js');
+  const lines = ['<main>', ...Array.from({ length: 1998 }, (_, i) => `  <p class="row-${i}">Row ${i}</p>`), '</main>'];
+  const doc = lines.join('\n') + '\n';
+  const elements = listSvelteElements(doc);
+  const spans = listSvelteSpans(doc);
+  expect(elements).toHaveLength(1999);
+  expect(spans).toHaveLength(1999);
+  expect(elements.at(-1)).toEqual({ line: 1999, column: 3 });
+  expect(spans.at(-1)).toMatchObject({ line: 1999, column: 3 });
+
+  const edited = setSvelteClassAt(doc, 1999, 3, 'row-1997 p-4');
+  expect(edited.split('\n')[1998]).toBe('  <p class="row-1997 p-4">Row 1997</p>');
+  expect(() => setSvelteClassAt(doc, 1999, 999, 'nope')).toThrow('NODE_NOT_FOUND');
+});

@@ -2,7 +2,7 @@
  * Compiler-based Svelte template edits. Elements are found by the exact position
  * of their opening tag in the parsed template, never by a text search.
  */
-import { escapeTemplateClass, formattingWhitespace, isOptionalCompilerError, loadSvelteCompiler, mergeInlineStyle, OptionalCompilerError } from '@srivarsank/core';
+import { createLineIndex, escapeTemplateClass, formattingWhitespace, isOptionalCompilerError, loadSvelteCompiler, mergeInlineStyle, OptionalCompilerError } from '@srivarsank/core';
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 
@@ -116,16 +116,10 @@ function elements(code: string, resolveFrom?: string): SvelteElementNode[] {
   return collectNodes(code, false, resolveFrom);
 }
 
-function position(code: string, offset: number): { line: number; column: number } {
-  const before = code.slice(0, offset);
-  return { line: before.split('\n').length, column: offset - before.lastIndexOf('\n') };
-}
-
 function target(code: string, line: number, column: number, resolveFrom?: string): SvelteElementNode | null {
-  return elements(code, resolveFrom).find(node => {
-    const at = position(code, node.start);
-    return at.line === line && at.column === column;
-  }) ?? null;
+  const offset = createLineIndex(code).offsetAt(line, column);
+  if (offset < 0) return null;
+  return elements(code, resolveFrom).find(node => node.start === offset) ?? null;
 }
 
 function escape(value: string): string {
@@ -264,6 +258,7 @@ export function listSvelteSpans(code: string, resolveFrom?: string): SvelteSpan[
     if (isOptionalCompilerError(err)) throw err;
     throw new Error('UNSUPPORTED_OPERATION: A valid Svelte component is required.');
   }
+  const index = createLineIndex(code);
   const result: SvelteSpan[] = [];
   const walk = (node: unknown, scopes: number[]) => {
     if (!node || typeof node !== 'object') return;
@@ -288,7 +283,7 @@ export function listSvelteSpans(code: string, resolveFrom?: string): SvelteSpan[
     }
     if (ast.type === 'RegularElement' || ast.type === 'Component' || ast.type === 'TitleElement' || ast.type === 'SlotElement') {
       const nodeEnd = typeof ast.end === 'number' ? ast.end : nodeStart;
-      const at = position(code, nodeStart);
+      const at = index.position(nodeStart);
       const name = String(ast.name);
       const selfClosing = code.slice(nodeEnd - 2, nodeEnd) === '/>';
       const closeMatch = selfClosing ? null : matchClosingTag(code.slice(nodeStart, nodeEnd), name);
@@ -321,7 +316,8 @@ export function acceptSvelte(code: string, resolveFrom?: string): void {
 
 /** Every template element in document order, with the one-based position of its opening tag. */
 export function listSvelteElements(code: string, resolveFrom?: string): { line: number; column: number }[] {
-  return elements(code, resolveFrom).map(node => position(code, node.start));
+  const index = createLineIndex(code);
+  return elements(code, resolveFrom).map(node => index.position(node.start));
 }
 
 /** The static class of the element at line:column, or null when no such element exists. */

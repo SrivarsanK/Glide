@@ -1,11 +1,8 @@
-import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import { print as recastPrint } from 'recast';
 import { parseTSX } from '@srivarsank/core';
 import { spliceChanges } from './splice.js';
 
-type TraverseFn = typeof traverseModule.default;
-const traverse = ((traverseModule as unknown as { default?: TraverseFn }).default ?? traverseModule) as unknown as TraverseFn;
 export function createTsParser(options: { jsx?: boolean; filePath?: string } = {}) {
   return {
     parse(source: string) {
@@ -40,10 +37,11 @@ export function printEditedResult(
 ): { code: string; ast: t.File | null } {
   // Recast prints every changed string with one quote style. Keep single quotes when every changed string had them.
   const quotes = new Set<string>();
-  traverse(ast, { StringLiteral(p: NodePath<t.StringLiteral>) {
-    const raw = p.node.extra?.raw;
-    if (typeof raw === 'string' && p.node.extra?.rawValue !== p.node.value) quotes.add(raw[0]);
-  } });
+  t.traverseFast(ast, item => {
+    if (!t.isStringLiteral(item)) return;
+    const raw = item.extra?.raw;
+    if (typeof raw === 'string' && item.extra?.rawValue !== item.value) quotes.add(raw[0]);
+  });
   const { tabWidth, useTabs } = detectIndent(source);
   const printOpts = {
     tabWidth,
