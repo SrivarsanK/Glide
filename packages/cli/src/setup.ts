@@ -252,24 +252,39 @@ function resolveMcpAgents(projectRoot: string, requested?: string): string[] {
   return detected.length > 0 ? detected : [...VALID_MCP_AGENTS];
 }
 
+interface ProjectManifest {
+  type?: unknown;
+  scripts?: { dev?: unknown };
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+}
+
+/** The config that the dev script passes to Vite or Astro, which then ignores the default file names. */
+function configFromDevScript(script: unknown, kind: ConfigKind): string | undefined {
+  if (typeof script !== 'string') return undefined;
+  const flag = new RegExp(`(?:^|[\\s"'/])${kind}(?=\\s)(?!\\s+(?:build|preview)\\b)[^&|;]*?\\s(?:--config|-c)(?:=|\\s+)(?:"([^"]+)"|'([^']+)'|([^\\s"']+))`).exec(script);
+  return flag?.[1] ?? flag?.[2] ?? flag?.[3];
+}
+
 /** Patch the Vite or Astro config, or create one when the project has none. */
-function setupConfig(project: string, kind: ConfigKind, deps: Record<string, string>, pkgType: unknown, dryRun: boolean): SetupConfigStep {
+function setupConfig(project: string, kind: ConfigKind, pkg: ProjectManifest, deps: Record<string, string>, dryRun: boolean): SetupConfigStep {
   const candidates = kind === 'astro' ? ASTRO_CONFIG_CANDIDATES : VITE_CONFIG_CANDIDATES;
-  const existingName = candidates.find(name => fs.existsSync(path.join(project, name)));
+  const existingName = configFromDevScript(pkg.scripts?.dev, kind)
+    ?? candidates.find(name => fs.existsSync(path.join(project, name)));
 
   if (existingName) {
-    const fullPath = path.join(project, existingName);
+    const fullPath = path.resolve(project, existingName);
     try {
       assertContainedPath(fullPath, project);
       const original = fs.readFileSync(fullPath, 'utf8');
-      const syntax = detectModuleSyntax(original, existingName, pkgType);
+      const syntax = detectModuleSyntax(original, existingName, pkg.type);
       const patched = patchConfigSource(original, { kind, syntax });
       if (patched.status === 'already-configured') {
         return { status: 'already-configured', file: existingName };
-      } else if (!isRuntimeEsmConfig(existingName, pkgType, { kind, syntax })) {
+      } else if (!isRuntimeEsmConfig(existingName, pkg.type, { kind, syntax })) {
         const ext = path.extname(existingName).toLowerCase();
         const isTsExt = ext === '.ts' || ext === '.cts';
-        const esmName = `${kind}.config.${isTsExt ? 'mts' : 'mjs'}`;
+        const esmName = `${existingName.slice(0, -ext.length)}.${isTsExt ? 'mts' : 'mjs'}`;
         const reason = ext === '.cjs' || ext === '.cts'
           ? `${existingName} is loaded as CommonJS, and @srivarsank/glide/vite-plugin is ESM-only. Migrate it to ${esmName} (ESM) and add glideSourceStamping().`
           : `${existingName} is loaded as CommonJS because package.json does not set "type": "module", and @srivarsank/glide/vite-plugin is ESM-only. Rename it to ${esmName} (or add "type": "module" to package.json) and add glideSourceStamping() using ESM syntax.`;
@@ -301,8 +316,8 @@ function setupConfig(project: string, kind: ConfigKind, deps: Record<string, str
   if (kind === 'astro') {
     fileName = 'astro.config.mjs';
   } else if (useTs) {
-    fileName = pkgType === 'module' ? 'vite.config.ts' : 'vite.config.mts';
-  } else if (pkgType === 'module') {
+    fileName = pkg.type === 'module' ? 'vite.config.ts' : 'vite.config.mts';
+  } else if (pkg.type === 'module') {
     fileName = 'vite.config.js';
   } else {
     fileName = 'vite.config.mjs';
@@ -457,11 +472,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     return earlyFailure(`No package.json found in ${project}. Run this command inside your project folder.`);
   }
 
-  let pkg: {
-    type?: unknown;
-    dependencies?: Record<string, string>;
-    devDependencies?: Record<string, string>;
-  };
+  let pkg: ProjectManifest;
   try {
     const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -519,7 +530,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
   // Next.js requires no config edit.
   const configStep: SetupConfigStep = stack === 'next'
     ? { status: 'not-needed' }
-    : setupConfig(project, stack, deps, pkg.type, dryRun);
+    : setupConfig(project, stack, pkg, deps, dryRun);
   const gitignoreStep = setupGitignore(project, dryRun);
   const aiStep: SetupAiStep | undefined = options.skills || options.mcp || options.withAi
     ? {

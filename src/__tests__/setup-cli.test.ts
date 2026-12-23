@@ -599,6 +599,38 @@ export default defineConfig({ site: 'https://example.com' });
     expect(fs.existsSync(path.join(cjsTsDir, 'vite.config.mts'))).toBe(true);
   });
 
+  test('edits the config that the dev script selects and never adds an unused one', async () => {
+    const root = makeTempProject('glide-setup-selected-');
+    const dir = path.join(root, 'app');
+    const outside = path.join(root, 'outside.mts');
+    const writeDev = (dev: string) => fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      name: 'demo-selected', scripts: { dev }, devDependencies: { vite: '^8.0.0', '@srivarsank/glide': '^3.2.1' },
+    }));
+    const selected = path.join(dir, 'config', 'vite.mts');
+    fs.mkdirSync(path.dirname(selected), { recursive: true });
+    const source = 'export default { plugins: [] };\n';
+
+    for (const flag of ['--config config/vite.mts', '--config=config/vite.mts', '-c "config/vite.mts"']) {
+      fs.writeFileSync(selected, source);
+      writeDev(`vite dev --port 3000 ${flag} && echo done`);
+      expect((await setupProject({ project: dir })).config).toEqual({ status: 'patched', file: 'config/vite.mts' });
+      expect(fs.readFileSync(selected, 'utf8')).toContain('plugins: [glideSourceStamping()]');
+      expect((await setupProject({ project: dir })).config.status).toBe('already-configured');
+    }
+
+    writeDev('vite --config config/missing.mts');
+    expect(await setupProject({ project: dir })).toMatchObject({ ok: false, config: { status: 'failed', file: 'config/missing.mts' } });
+    writeDev('vite --config ../outside.mts');
+    fs.writeFileSync(outside, source);
+    expect((await setupProject({ project: dir })).config.error).toContain('outside the project directory');
+    expect(fs.readFileSync(outside, 'utf8')).toBe(source);
+    expect(fs.readdirSync(dir).filter(name => name.startsWith('vite.config'))).toEqual([]);
+
+    // The flags of another command or a library build, and other Vite flags, do not select a config.
+    writeDev('tool -c other.json && vite build --watch --config lib.mts & vite --configLoader runner');
+    expect((await setupProject({ project: dir })).config).toEqual({ status: 'created', file: 'vite.config.mjs' });
+  });
+
   test('handles Next.js projects without touching next.config and skips mandatory install', async () => {
     const dir = makeTempProject('glide-setup-next-');
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
