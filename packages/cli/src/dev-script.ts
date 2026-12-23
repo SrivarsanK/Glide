@@ -12,6 +12,8 @@ const PACKAGE_TOOL = /^(?:npm|npx|pnpm|pnpx|yarn|bun|bunx)$/;
 const PLAIN_LAUNCH = /^(?:npm exec --|npx(?: -y| --yes)?|pnpx|pnpm(?: exec| dlx)?|yarn(?: run| exec| dlx)?|bunx(?: --bun)?|bun(?: --bun| run| x)*)(?: (?!-|workspace|(?:exec|dlx|run|x) ).+)?$/;
 /** Starts a program in another folder, as in `env -C web vite`. */
 const FOLDER_FLAG = /^(?:-C|--(?:chdir|cwd|dir)(?:=|$))/;
+/** Tools that run Vite with another config: electron-vite has its own file, and VitePress uses the one in its docs folder. */
+const OTHER_CONFIG_TOOL = /^(?:electron-vite|vitepress)(?:@.+|\.(?:m?js|cmd))?$/;
 const HARMLESS_RUNNER_FLAG = /^(?:-[spl]|--(?:silent|parallel|sequential|print-label))$/;
 
 export function inFolder(folder: string, file: string): string {
@@ -102,6 +104,7 @@ export function configsFromDevScript(scripts: Record<string, unknown>, kind: Con
         readServer(words.slice(at + 1), at > 0 && /^["']/.test(raw[at]));
         continue;
       }
+      if (words.some(word => OTHER_CONFIG_TOOL.test(path.win32.basename(word)))) unknownConfig = true;
       if (runner === -1) {
         if (words.some(word => /^--(?:config|root)(?:=|$)/.test(word))) unknownConfig = true;
         continue;
@@ -119,7 +122,7 @@ export function configsFromDevScript(scripts: Record<string, unknown>, kind: Con
   readScript(scripts.dev);
   if (configs.size === 0) {
     configs.add('./');
-    // No known server, so the flag of an unknown command can name the config.
+    // No known server, so another tool or the flag of an unknown command can name the config.
     if (unknownConfig) clear = false;
   }
   return { configs: [...configs], clear };

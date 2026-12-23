@@ -759,6 +759,11 @@ export default defineConfig({ site: 'https://example.com' });
     ['vite', 'env --chdir=frontend npm run client', 'manual-required', undefined],
     ['vite', 'nodemon --cwd frontend --exec "vite --config a.mjs"', 'manual-required', undefined],
     ['vite', 'make -C lib && vite --config a.mjs', 'patched', 'a.mjs'],
+    // These run on Vite, but not with the default config of the project.
+    ['vite', 'electron-vite dev', 'manual-required', undefined],
+    ['vite', 'pnpm exec electron-vite@latest dev', 'manual-required', undefined],
+    ['vite', 'vitepress dev docs', 'manual-required', undefined],
+    ['vite', 'vitepress dev docs & vite --config a.mjs', 'patched', 'a.mjs'],
     // A label for the log lines, not a folder.
     ['vite', 'concurrently --prefix "[{name}]" "vite --config a.mjs" "node api.js"', 'patched', 'a.mjs'],
     ['vite', 'npx vite@latest --config a.mjs', 'patched', 'a.mjs'],
