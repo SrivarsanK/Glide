@@ -112,7 +112,8 @@ test('a saved undo, redo, or history jump gets one reply, and it says saved, whe
     expect(f.read()).toBe(before);
   } finally { broadcast.mockRestore(); }
   const log = vi.spyOn(console, 'log').mockImplementation(fail);
-  try { expect(await answers({ type: 'redo' })).toEqual([['redo', true], 'HISTORY_UPDATE']); }
+  // The update comes first: the editor reads the restored history position while it handles the reply.
+  try { expect(await answers({ type: 'redo' })).toEqual(['HISTORY_UPDATE', ['redo', true]]); }
   finally { log.mockRestore(); }
 });
 
