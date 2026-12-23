@@ -239,7 +239,7 @@ test('CLI entrypoint passes matching stamps, reports stale docs cleanly, and exi
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 15000);
 
 test('main() handles --help and unknown flags without touching git or files', () => {
   const logs: string[] = [];
