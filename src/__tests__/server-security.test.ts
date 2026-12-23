@@ -193,6 +193,11 @@ test('standalone editor assets are served on 127.0.0.1 only and return 404 on lo
   });
   expect((await get('127.0.0.1', '/__glide_assets__/lucide.js')).status).toBe(200);
   expect((await get('localhost', '/__glide_assets__/lucide.js')).status).toBe(404);
-  const remoteHtml = getEditorHTML({ ...DEFAULT_CONFIG, remoteAccess: { allowedHosts: ['dev.example'], allowedOrigins: ['http://dev.example'] } }, 't');
-  expect(remoteHtml).toContain('if (false && /^(127\\.0\\.0\\.1|\\[::1\\])$/.test(window.location.hostname))');
+  const readBoot = (cfg: typeof DEFAULT_CONFIG) => {
+    const html = getEditorHTML(cfg, 't');
+    const raw = html.match(/<script id="__glide_boot__" type="application\/json">([\s\S]*?)<\/script>/)![1];
+    return run(`JSON.parse(raw)`, { raw }) as { localOnly: boolean };
+  };
+  expect(readBoot(DEFAULT_CONFIG).localOnly).toBe(true);
+  expect(readBoot({ ...DEFAULT_CONFIG, remoteAccess: { allowedHosts: ['dev.example'], allowedOrigins: ['http://dev.example'] } }).localOnly).toBe(false);
 });

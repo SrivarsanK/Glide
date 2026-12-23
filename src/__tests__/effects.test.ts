@@ -78,7 +78,7 @@ test('the effects list commits every type in one write and reads computed shadow
   expect(html).toContain('Layer blur');
   expect(html).toContain('Background blur');
   expect(html).toContain('A center stroke has no CSS equivalent.');
-  expect(html).toContain("property:'rotate'");
+  expect(html).toMatch(/property:\s*['"]rotate['"]/);
   const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)![1];
   const names = ['computedShadowRows', 'applyShadowsToElement'];
   const found = new Map<string, string>();

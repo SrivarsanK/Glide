@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
+import { declarations } from './editor-script.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { computeNodeHash, updateClassName, updateJSXStyleProp, updateJSXText } from '../../packages/ast-writer/src/writer.js';
@@ -66,10 +67,10 @@ test('the served editor executes the typed mapper and consumes successful transa
   const html = getEditorHTML();
   const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)![1];
   expect(() => new vm.Script(script)).not.toThrow();
-  const initializer = script.slice(script.indexOf('const sourceMapping ='), script.indexOf('let currentFile ='));
   const handler = script.slice(script.indexOf('function applyTransactionMappings('), script.indexOf('function isSourceMatch('));
   const context = vm.createContext({});
-  vm.runInContext(`${initializer}
+  vm.runInContext(`${declarations('createSourceMapping')}
+    const sourceMapping = createSourceMapping();
     let currentFile = 'App.tsx';
     let selectedSources = ['App.tsx:1:1:aaaaaaaa'], selectedRects = [];
     let selectedElement = { source: selectedSources[0] };

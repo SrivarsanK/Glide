@@ -65,7 +65,7 @@ describe('Editor page', () => {
 
   test('should include bidirectional scene_update handling in getEditorHTML', () => {
     const html = getEditorHTML();
-    expect(html).toContain("message.type === 'scene_update'");
+    expect(html).toMatch(/message\.type === ['"]scene_update['"]/);
     expect(html).toContain("glide:request-scene-nodes");
   });
 
@@ -119,11 +119,11 @@ test('header action buttons (Live Preview, Breakpoints, Move to canvas) share ed
 
 test('Frame tool guards toolbar clicks, falls back to first-container, auto-selects inserts, and wires Frame X/Y inputs', () => {
   const html = getEditorHTML();
-  expect(html).toContain("e.target.closest('#figma-toolbar, #staging-bar");
+  expect(html).toMatch(/e\.target\.closest\(['"]#figma-toolbar, #staging-bar/);
   expect(html).toContain("resolveParentAtPoint(Math.round(x + width / 2), Math.round(y + height / 2))");
-  expect(html).toContain("insertTransaction = !detached ? 'edit:' + crypto.randomUUID() : null");
+  expect(html).toMatch(/insertTransaction = !detached \? ['"]edit:['"] \+ crypto\.randomUUID\(\) : null/);
   expect(html).toContain("message.transactionId === insertTransaction");
-  expect(html).toContain("['prop-x', 'prop-y'].forEach");
+  expect(html).toMatch(/\[['"]prop-x['"], ['"]prop-y['"]\]\.forEach/);
 
   const mkEl = (tag: string) => {
     const attrs: Record<string, string> = {};
@@ -1001,8 +1001,8 @@ test('bottom tool dock groups shapes and comments, preserves all tool IDs, keeps
 
 test('viewport width buttons scope .device-btn selectors to [data-width] without clearing feature toggles', () => {
   const html = getEditorHTML();
-  expect(html).toContain("document.querySelectorAll('.device-btn[data-width]').forEach");
-  expect(html).not.toContain("querySelectorAll('.device-btn')");
+  expect(html).toMatch(/document\.querySelectorAll\(['"]\.device-btn\[data-width\]['"]\)\.forEach/);
+  expect(html).not.toMatch(/querySelectorAll\(['"]\.device-btn['"]\)/);
 });
 
 test('topbar collapses lower-priority controls step by step without horizontal scroll fallback', () => {
@@ -1154,34 +1154,36 @@ test('closing a dock menu returns keyboard focus to its trigger but leaves mouse
   }
 
   const html = getEditorHTML();
-  const keydownSection = html.slice(html.indexOf('// KEYBOARD SHORTCUTS'), html.indexOf('// CANVAS INTERACTIONS & SHAPE DRAWING'));
+  const keydownStart = html.search(/document\.addEventListener\(['"]keydown['"],\s*\(e\)\s*=>\s*\{\s*if\s*\(e\.defaultPrevented\)\s*return;/);
+  const keydownSection = keydownStart >= 0 ? html.slice(keydownStart, keydownStart + 900) : '';
   expect(keydownSection).toContain('if (e.defaultPrevented) return;');
   expect(keydownSection).toContain('#figma-toolbar .dock-menu');
-  expect(keydownSection).toContain("document.querySelector('#figma-toolbar .dock-menu:not([hidden])')");
+  expect(keydownSection).toMatch(/document\.querySelector\(['"]#figma-toolbar \.dock-menu:not\(\[hidden\]\)['"]\)/);
 });
 
 test('selecting an outside-frame object commits the pending Inspector field and shows only position, size and text', () => {
   const html = getEditorHTML();
   const css = html.match(/<style>([\s\S]*?)<\/style>/)![1];
-  const fn = html.slice(html.indexOf('function selectWorkspaceObject('), html.indexOf('const workspaceCanvas ='));
+  const fn = html.slice(html.indexOf('function selectWorkspaceObject('), html.search(/(?:const|var) workspaceCanvas =/));
   expect(fn.indexOf('commitFocusedField();')).toBeGreaterThan(-1);
   expect(fn.indexOf('commitFocusedField();')).toBeLessThan(fn.indexOf('selectedElement = {'));
-  expect(fn).toContain("classList.add('is-workspace-object')");
+  expect(fn).toMatch(/classList\.add\(['"]is-workspace-object['"]\)/);
   const panel = html.slice(html.indexOf('function showPropsPanel('), html.indexOf('function populatePropsFromComputed('));
-  expect(panel).toContain("classList.remove('is-workspace-object')");
+  expect(panel).toMatch(/classList\.remove\(['"]is-workspace-object['"]\)/);
   expect(css).toMatch(/#props-content\.is-workspace-object > :not\(#section-geometry\):not\(#section-content\),\s*#props-content\.is-workspace-object \.page-only,\s*#props-content\.is-workspace-object #section-shape \{ display: none !important; \}/);
   expect(html).toContain('<div class="props-subheader page-only">Rotation</div>');
   // Hug and Fill cannot be drawn for an outside-frame object, so its W and H modes are hidden.
   expect(html).toMatch(/<div class="props-grid page-only"[^>]*>\s*<div class="props-field">\s*<span[^>]*>W Mode<\/span>/);
   // Its text writes once on change instead of staging per keystroke, and a source refresh updates an unfocused text field.
-  expect(html).toContain("if (selectedElement && selectedElement.workspaceId) mutateWorkspace(selectedElement.source, { type: 'text', value: e.target.value });");
-  expect(html).toContain("syncWsField('prop-text-content', updatedWs.text || '');");
+  expect(html).toMatch(/if \(selectedElement && selectedElement\.workspaceId\) mutateWorkspace\(selectedElement\.source, \{ type: ['"]text['"], value: e\.target\.value \}\);/);
+  expect(html).toMatch(/syncWsField\(['"]prop-text-content['"], updatedWs\.text \|\| ['"]['"]\);/);
 });
 
 test('the compact Staged toggle refuses to switch to Instant while staged edits wait', () => {
   const html = getEditorHTML();
-  const handler = html.slice(html.indexOf("btnModeStaged.addEventListener('click'"), html.indexOf('syncWritebackModeUI();', html.indexOf("btnModeStaged.addEventListener('click'")));
+  const clickStart = html.search(/btnModeStaged\.addEventListener\(['"]click['"]/);
+  const handler = clickStart >= 0 ? html.slice(clickStart, html.indexOf('syncWritebackModeUI();', clickStart)) : '';
   expect(handler.indexOf('getStagedCount() > 0')).toBeGreaterThan(-1);
-  expect(handler.indexOf('getStagedCount() > 0')).toBeLessThan(handler.indexOf("setWritebackMode('live')"));
+  expect(handler.indexOf('getStagedCount() > 0')).toBeLessThan(handler.search(/setWritebackMode\(['"]live['"]\)/));
   expect(handler).toContain('Apply or discard the staged changes before switching to Instant.');
 });

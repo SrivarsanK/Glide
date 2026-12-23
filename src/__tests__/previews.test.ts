@@ -174,7 +174,7 @@ test('the editor reaches the preview through one helper and can show mirrors', (
   expect(html).toContain('function primaryPreview()');
   expect(html).toContain('id="btn-breakpoints"');
   expect(html).toContain('id="breakpoint-mirrors"');
-  expect(html.match(/document\.getElementById\('app-iframe'\)/g)).toHaveLength(1);
+  expect(html.match(/document\.getElementById\(['"]app-iframe['"]\)/g)).toHaveLength(1);
 });
 
 test('optimistic and staged previews broadcast to matching artboards and clear across every artboard', () => {
@@ -441,6 +441,7 @@ test('stageEdit applies staged styles in ascending breakpoint order and restores
 test('replayStagedPreviewsForFrame replays staged edits only to the newly ready artboard in width order', () => {
   const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
   const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
+    'trustedWindowMessage', 'trustedArtboard', 'artboardMessageAction',
     'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'previewStyleInIframe',
     'applyStagedPreviews', 'replayStagedPreviewsForFrame', 'onPageMessage'];
   const functions = names.map(name => declared(script, name)).join('\n');
@@ -996,9 +997,12 @@ test('sendStylePropsChange sends all merged previewVersions and status settles s
   const sent: any[] = [];
   const cleared: any[] = [];
   const timers: Array<() => void> = [];
-  const statusStart = script.indexOf("} else if (message.type === 'status') {");
-  const statusEnd = script.indexOf('// Ignore replayed confirmations', statusStart);
-  const statusSnippet = script.slice(statusStart + '} else if (message.type === \'status\') {'.length, statusEnd);
+  const statusMatch = script.match(/\} else if \(message\.type === ['"]status['"]\) \{/);
+  if (!statusMatch || statusMatch.index == null) throw new Error('Missing status branch');
+  const statusStart = statusMatch.index + statusMatch[0].length;
+  const statusEnd = script.indexOf('if (message.success && message.transactionId)', statusStart);
+  if (statusEnd <= statusStart) throw new Error('Missing appliedTransactions guard');
+  const statusSnippet = script.slice(statusStart, statusEnd);
 
   const context = vm.createContext({ sent, cleared, timers });
   vm.runInContext(`

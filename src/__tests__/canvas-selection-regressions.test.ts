@@ -26,7 +26,9 @@ function extract(predicate: (node: any) => boolean): string {
   return script.slice(found.start, found.end);
 }
 const fn = (name: string) => extract(node => node.type === 'FunctionDeclaration' && node.id?.name === name);
-const branch = (name: string) => extract(node => node.type === 'IfStatement' && script.slice(node.start, node.consequent.start).includes(`data.type === '${name}'`));
+const branch = (name: string) => extract(node => node.type === 'IfStatement'
+  && node.consequent?.type === 'BlockStatement'
+  && new RegExp(`data\\.type === ['"]${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`).test(script.slice(node.start, node.consequent.start)));
 
 test('Enter in the text field ends the edit instead of writing a line break; Shift+Enter still adds one', () => {
   const textField = extract(node => node.type === 'IfStatement' && node.test.type === 'Identifier' && node.test.name === 'elTextContent');
@@ -266,7 +268,7 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
     const mutations = new MutationService(root);
     const statusBranch = extract(node =>
       node.type === 'IfStatement'
-      && script.slice(node.start, node.consequent.start).includes("message.type === 'status'")
+      && /message\.type === ['"]status['"]/.test(script.slice(node.start, node.consequent.start))
       && script.slice(node.start, node.end).includes('continueStagedApply'));
     const dragEndBranch = branch('glide:element-drag-end');
     const queued: Promise<void>[] = [];
@@ -429,7 +431,7 @@ test('workspace mutations carry the file digest the server checks', () => {
 
 test('hand tool uses iframe blocker and Space+drag pans even in select tool', () => {
   expect(script).toMatch(/hand:\s*\{[^}]*needsBlocker:\s*true/);
-  expect(script).toMatch(/currentTool === 'hand'\s*\|\|\s*spaceHeld/);
+  expect(script).toMatch(/currentTool === ['"]hand['"]\s*\|\|\s*spaceHeld/);
 });
 
 test('drawSelectionBox has no duplicate window resize listeners and resize emits only the dragged axis with smooth min-size clamp', () => {
@@ -498,7 +500,9 @@ test('active drag/resize ignores glide:overlay and Escape clears selection clean
   expect(vm.runInContext('draws', context)).toBe(0);
 
   // Escape handler must post glide:clear-selection to iframe and clear layer highlights
-  const escapeBranch = extract(node => node.type === 'IfStatement' && script.slice(node.start, node.consequent.start).includes("key === 'Escape'"));
+  const escapeBranch = extract(node => node.type === 'IfStatement'
+    && /key === ['"]Escape['"]/.test(script.slice(node.start, node.consequent.start))
+    && script.slice(node.start, node.end).includes('glide:clear-selection'));
   expect(escapeBranch).toContain('glide:clear-selection');
   expect(escapeBranch).toContain('workspaceCanvas.clearSelection');
 });
@@ -604,9 +608,9 @@ test('fill mode select stays outside fill-solid-controls, gradType is declared, 
   const solidBlock = html.slice(solidStart, gradStart);
   expect(solidBlock).not.toContain('id="fill-mode-select"');
   expect(html).toContain('id="fill-mode-select"');
-  expect(script).toMatch(/let\s+gradType\s*=\s*'linear'/);
-  expect(script).toContain("getElementById('btn-add-fill')");
-  expect(script).toContain("getElementById('btn-remove-fill')");
+  expect(script).toMatch(/(?:let|var)\s+gradType\s*=\s*['"]linear['"]/);
+  expect(script).toMatch(/getElementById\(['"]btn-add-fill['"]\)/);
+  expect(script).toMatch(/getElementById\(['"]btn-remove-fill['"]\)/);
 });
 
 test('formatCssLength preserves CSS units and unitless line-height without producing 150%px', () => {
@@ -652,24 +656,25 @@ test('W/H mode reads authored inlineStyle and Tailwind classes instead of snappi
 });
 
 test('border swatch binds prop-border-color, section action icons do not collapse, shadows commit boxShadow, and color popup clamps to viewport', () => {
-  expect(script).toMatch(/color-swatch-border[\s\S]{0,220}hexInputId:\s*'prop-border-color'/);
+  expect(script).toMatch(/color-swatch-border[\s\S]{0,220}hexInputId:\s*['"]prop-border-color['"]/);
   expect(script).toContain('applyShadowsToElement');
   expect(script).not.toContain('shadow-color-input');
 
   const context = vm.createContext({});
   vm.runInContext(`
     let _cpTarget = null;
-    const popup = { style: { display: 'none', left: '0px', top: '0px' }, offsetHeight: 210 };
-    const hexInp = { value: '', select() {}, focus() {} };
+    const popup = { style: { display: 'none', left: '0px', top: '0px' }, offsetHeight: 210, addEventListener() {} };
+    const hexInp = { value: '', select() {}, focus() {}, addEventListener() {} };
     const prev = { style: {} };
     const swatch = { style: { background: '#ff0000' } };
     const document = {
       getElementById: (id) => ({ 'glide-color-popup': popup, 'color-popup-hex': hexInp, 'color-popup-preview': prev, 'color-swatch-border': swatch }[id] || null),
+      addEventListener() {},
     };
     const window = { innerWidth: 1200, innerHeight: 600 };
     function setTimeout() { return 1; }
-    ${fn('cssColorToHex')}
-    ${fn('openColorPopup')}
+    ${fn('createColorPopup')}
+    const { openColorPopup } = createColorPopup({});
     openColorPopup({ getBoundingClientRect: () => ({ left: 1050, top: 560, bottom: 580, width: 20, height: 20 }) },
       { swatchId: 'color-swatch-border', styleProp: 'borderColor', hexInputId: 'prop-border-color', isGradient: false, isGradEnd: false });
   `, context);
@@ -773,7 +778,7 @@ test('an outside change ends a selection or copy unless the same element is stil
   const served = ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'syncFileMetadata',
     'shouldApplyTree', 'flushLiveEdits', 'flushPendingEdits', 'setTreelessDigest', 'dropMovedReferences', 'acceptTreeMessage', 'pageRendered'].map(fn).join(' ');
   const setDigest = extract(node => node.type === 'ObjectProperty' && node.key.name === 'setDigest');
-  const fileDigest = extract(node => node.type === 'IfStatement' && script.slice(node.start, node.consequent.start).includes("message.type === 'file-digest'"));
+  const fileDigest = extract(node => node.type === 'IfStatement' && /message\.type === ['"]file-digest['"]/.test(script.slice(node.start, node.consequent.start)));
   const setup = () => {
     const context = vm.createContext({ createSourceMapping });
     vm.runInContext(`

@@ -15,7 +15,7 @@ const allowed: Record<string, number> = {
   'bridge.test.ts': 10,
   'canvas-selection-regressions.test.ts': 23,
   'cli.test.ts': 1,
-  'code-panel.test.ts': 8,
+  'code-panel.test.ts': 7,
   'edit-scope-flow.test.ts': 6,
   'editor-navigation.test.ts': 2,
   'effects.test.ts': 4,
@@ -24,8 +24,7 @@ const allowed: Record<string, number> = {
   'overlay.test.ts': 69,
   'package-updates.test.ts': 5,
   'previews.test.ts': 4,
-  'server-security.test.ts': 1,
-  'shapes.test.ts': 10,
+  'shapes.test.ts': 9,
   'test-app-regressions.test.ts': 11,
   'window-messages.test.ts': 2,
 };

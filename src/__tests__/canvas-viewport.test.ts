@@ -14,11 +14,13 @@ const functions = ast.program.body
   .map(node => script.slice(node.start!, node.end!)).join('\n');
 
 function messageBranch(type: string): string {
-  const start = script.indexOf(`if (data.type === '${type}')`);
+  const escaped = type.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matcher = new RegExp(`^if\\s*\\(\\s*data\\.type === ['"]${escaped}['"]\\s*\\)$`);
   function find(node: unknown): { start: number; end: number } | undefined {
     if (!node || typeof node !== 'object') return;
-    const candidate = node as Record<string, unknown>;
-    if (candidate.type === 'IfStatement' && candidate.start === start) {
+    const candidate = node as Record<string, any>;
+    if (candidate.type === 'IfStatement' && candidate.consequent?.type === 'BlockStatement'
+      && matcher.test(script.slice(candidate.start, candidate.consequent.start).trim())) {
       return candidate as unknown as { start: number; end: number };
     }
     for (const value of Object.values(candidate)) {
