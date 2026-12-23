@@ -1057,23 +1057,24 @@ describe('overlapping preview navigations', () => {
     const socket = { readyState: 1, send: (text: string) => server.requests.push(JSON.parse(text).port) };
     const timers = new Map<number, () => void>();
     const shown: string[] = [];
+    const loading = { style: { display: 'none' } };
     let nextTimer = 1;
     const { loadApp, targetPortAnswered, closed } = run(`
-      let proxyTargetPort = 3000, previewPort = 3000, portChanges = [], acceptedChange = null, loadRetry, activeArtboard = null;
+      let proxyTargetPort = 3000, previewPort = 3000, portChanges = [], unansweredChanges = 0, loadRetry, activeArtboard = null;
       ${declarations('loadApp', 'changeTargetPort', 'targetPortAnswered')}
       ({ loadApp, targetPortAnswered, closed: ${listener('close', 'changeTargetPort')} })`, {
       sourceTransport: { disconnected() {} }, updateConnectionState() {}, connectSocket() {},
       dot: { classList: { add() {} } }, statusEl: {},
       __glideBoot: { hosted: false, localOnly: false, appBase: '' },
       WebSocket: { OPEN: 1 }, URL, socket,
-      document: { getElementById: () => null },
+      document: { getElementById: (id: string) => id === 'canvas-loading' ? loading : null },
       homePreview: () => ({}), showToast() {},
       _doLoadApp: (path: string) => shown.push(server.port + path),
       setTimeout: (callback: () => void) => { timers.set(nextTimer, callback); return nextTimer++; },
       clearTimeout: (id: number) => timers.delete(id),
     });
     return {
-      socket, shown,
+      socket, shown, loading,
       open: (port: number, path: string) => loadApp(`http://localhost:${port}${path}`),
       openPath: (path: string) => loadApp(path),
       /** Port 1 stands for one that the server rejects. */
@@ -1085,7 +1086,7 @@ describe('overlapping preview navigations', () => {
       answerAll() { while (server.requests.length) this.answerNext(); },
       /** The connection drops after the server moved its port and before the answers arrive. */
       drop() {
-        for (const port of server.requests.splice(0)) server.port = port;
+        for (const port of server.requests.splice(0)) if (port !== 1) server.port = port;
         socket.readyState = 3;
         closed();
       },
@@ -1144,10 +1145,22 @@ describe('overlapping preview navigations', () => {
     expect(page.shown).toEqual(['4000/about', '4000/more']);
   });
 
+  test('a refused port keeps the page that is open, not one from before it', () => {
+    const page = preview();
+    page.open(4000, '/first');
+    page.answerAll();
+    page.openPath('/second');
+    page.open(1, '/rejected');
+    page.answerAll();
+    expect(page.shown).toEqual(['4000/first', '4000/second']);
+  });
+
   test('after a refused port, a path without a port loads at once from the current app', () => {
     const page = preview();
     page.open(1, '/rejected');
+    expect(page.loading.style.display).toBe('flex');
     page.answerAll();
+    expect(page.loading.style.display).toBe('none');
     page.openPath('/about');
     expect(page.shown).toEqual(['3000/about']);
   });
@@ -1185,6 +1198,19 @@ describe('overlapping preview navigations', () => {
     page.runTimers();
     page.answerAll();
     expect(page.shown).toEqual(['4000/about']);
+  });
+
+  test('after a lost answer and a refusal, the address on the port of the server loads', () => {
+    const page = preview();
+    page.open(4000, '/first');
+    page.open(5000, '/second');
+    page.open(1, '/rejected');
+    page.answerNext();
+    page.drop();
+    page.socket.readyState = 1;
+    page.runTimers();
+    page.answerAll();
+    expect(page.shown).toEqual(['5000/second']);
   });
 
   test('after a lost answer the port from before is asked for too', () => {

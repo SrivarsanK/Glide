@@ -903,7 +903,7 @@ function connectSocket() {
 
   socket.addEventListener('close', () => {
     sourceTransport.disconnected();
-    if (portChanges.length) changeTargetPort(portChanges.at(-1));
+    if (unansweredChanges) changeTargetPort(portChanges.at(-1));
     updateConnectionState('disconnected');
     dot.classList.add('error');
     statusEl.textContent = 'Disconnected — retrying…';
@@ -5432,10 +5432,9 @@ function renderLayersTree(tree) {
 let proxyTargetPort = __glideBoot.targetPort;
 /** The port of the newest address. An address that names no port uses it. */
 let previewPort = proxyTargetPort;
-/** The port changes that the server has not answered, oldest first. */
+/** The port changes asked for since the last page load, oldest first. The server answers them in order. */
 let portChanges = [];
-/** The newest change that the server accepted. It loads once every change is answered. */
-let acceptedChange = null;
+let unansweredChanges = 0;
 let loadRetry;
 
 function probePort(port, timeoutMs) {
@@ -5617,7 +5616,7 @@ function loadApp(url) {
   } catch (e) {}
   const load = function() { _doLoadApp(proxyUrl, iframe, loading, statusEl); };
   // An unanswered change can still move the proxy, so then even the last known port is asked for.
-  if (portChanges.length || previewPort !== proxyTargetPort) changeTargetPort({ port: previewPort, load });
+  if (unansweredChanges || previewPort !== proxyTargetPort) changeTargetPort({ port: previewPort, load });
   else load();
 }
 
@@ -5625,25 +5624,27 @@ function loadApp(url) {
 function changeTargetPort(change) {
   if (!socket || socket.readyState !== WebSocket.OPEN) {
     // The answers are lost, and the server may have moved or not.
-    if (portChanges.length) proxyTargetPort = null;
-    portChanges = [];
+    if (unansweredChanges) proxyTargetPort = null;
+    unansweredChanges = 0;
     loadRetry = setTimeout(function() { changeTargetPort(change); }, 300);
     return;
   }
   portChanges.push(change);
+  unansweredChanges++;
   socket.send(JSON.stringify({ type: 'set-target-port', port: change.port }));
 }
 
-/** The server answers port changes in order. A page that loads before the last answer can come from the wrong app. */
+/** After the last answer, load the newest address on the port that the server ended on. Any earlier, the port can still move. */
 function targetPortAnswered(message) {
-  const change = portChanges.shift();
+  unansweredChanges--;
   proxyTargetPort = message.port;
-  if (message.success) acceptedChange = change;
-  else showToast('error', message.error || 'The preview port could not be changed.');
-  if (portChanges.length) return;
+  if (!message.success) showToast('error', message.error || 'The preview port could not be changed.');
+  if (unansweredChanges) return;
   previewPort = proxyTargetPort;
-  acceptedChange?.load();
-  acceptedChange = null;
+  const change = portChanges.filter(asked => asked.port === proxyTargetPort).at(-1);
+  portChanges = [];
+  if (change) change.load();
+  else document.getElementById('canvas-loading').style.display = 'none';
 }
 
 // ═══════════════════════════════════════════════════════════════
