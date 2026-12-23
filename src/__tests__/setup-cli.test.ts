@@ -959,26 +959,53 @@ export default defineConfig({ site: 'https://example.com' });
     expect(publishSkillDirectory(stageEdited, editedDir, false)).toBe('skipped');
     expect(fs.readFileSync(path.join(editedDir, 'SKILL.md'), 'utf8')).toBe('# User customized\n');
 
-    // An active publisher lock prevents both non-force recovery AND forced replacement from overlapping a live run.
+    // An active per-owner lock prevents both non-force recovery AND forced replacement from overlapping a live run,
+    // and reclaiming a dead owner's lock never displaces a coexisting live owner's lock.
     const lockedDir = path.join(skillParent, 'glide-locked');
     fs.mkdirSync(lockedDir, { recursive: true });
     fs.writeFileSync(path.join(lockedDir, '.glide-installing'), JSON.stringify({ files: { 'SKILL.md': sha256('# Live\n') } }) + '\n');
-    const liveLockFile = path.join(skillParent, '.glide-locked.glide-lock');
-    fs.writeFileSync(liveLockFile, JSON.stringify({ ownerId: 'live-owner', pid: process.pid }) + '\n');
+    const liveLockFile = path.join(skillParent, '.glide-locked.glide-lock-liveA');
+    const deadLockFile = path.join(skillParent, '.glide-locked.glide-lock-dead0');
+    fs.writeFileSync(liveLockFile, JSON.stringify({ ownerId: 'liveA', pid: process.pid }) + '\n');
+    fs.writeFileSync(deadLockFile, JSON.stringify({ ownerId: 'dead0', pid: 99999999 }) + '\n');
     const stageLocked = path.join(skillParent, '.glide-locked.glide-tmp-1');
     fs.mkdirSync(stageLocked, { recursive: true });
     fs.writeFileSync(path.join(stageLocked, 'SKILL.md'), '# Intruder\n');
     expect(publishSkillDirectory(stageLocked, lockedDir, false)).toBe('skipped');
+    expect(fs.existsSync(deadLockFile)).toBe(false);
+    expect(fs.existsSync(liveLockFile)).toBe(true);
     expect(fs.existsSync(path.join(lockedDir, 'SKILL.md'))).toBe(false);
     expect(fs.existsSync(path.join(lockedDir, '.glide-installing'))).toBe(true);
+
     const stageForceLocked = path.join(skillParent, '.glide-locked.glide-tmp-force');
     fs.mkdirSync(stageForceLocked, { recursive: true });
     fs.writeFileSync(path.join(stageForceLocked, 'SKILL.md'), '# Forced intruder\n');
     expect(() => publishSkillDirectory(stageForceLocked, lockedDir, true)).toThrow(/currently updating/);
     expect(fs.existsSync(stageForceLocked)).toBe(false);
+    expect(fs.existsSync(liveLockFile)).toBe(true);
     expect(fs.existsSync(path.join(lockedDir, 'SKILL.md'))).toBe(false);
     expect(fs.existsSync(path.join(lockedDir, '.glide-installing'))).toBe(true);
+
+    // Once the live publisher releases its lock, a lone dead lock is reclaimed and recovery completes.
     fs.unlinkSync(liveLockFile);
+    const deadOnlyLock = path.join(skillParent, '.glide-locked.glide-lock-dead1');
+    fs.writeFileSync(deadOnlyLock, JSON.stringify({ ownerId: 'dead1', pid: 99999999 }) + '\n');
+    const stageAfterRelease = path.join(skillParent, '.glide-locked.glide-tmp-recover');
+    fs.mkdirSync(stageAfterRelease, { recursive: true });
+    fs.writeFileSync(path.join(stageAfterRelease, 'SKILL.md'), '# Recovered after dead lock\n');
+    expect(publishSkillDirectory(stageAfterRelease, lockedDir, false)).toBe('installed');
+    expect(fs.existsSync(deadOnlyLock)).toBe(false);
+    expect(fs.readFileSync(path.join(lockedDir, 'SKILL.md'), 'utf8')).toBe('# Recovered after dead lock\n');
+
+    // If lock acquisition itself throws (e.g. missing/unwritable target directory), stageDir is still cleaned up
+    // while destination stays untouched.
+    const stageFail = path.join(skillParent, '.glide-missing.glide-tmp-fail');
+    fs.mkdirSync(stageFail, { recursive: true });
+    fs.writeFileSync(path.join(stageFail, 'SKILL.md'), '# Never published\n');
+    const missingTargetSkill = path.join(emptySkillDir, 'no-such-parent', 'glide-missing');
+    expect(() => publishSkillDirectory(stageFail, missingTargetSkill, false)).toThrow();
+    expect(fs.existsSync(stageFail)).toBe(false);
+    expect(fs.existsSync(missingTargetSkill)).toBe(false);
 
     // A directory with .glide-installing plus an unrecognized foreign file is NOT overwritten on recovery.
     const foreignDir = path.join(skillParent, 'glide-foreign');

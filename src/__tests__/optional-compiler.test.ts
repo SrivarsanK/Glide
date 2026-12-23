@@ -299,7 +299,9 @@ describe('optional Vue and Svelte compiler resolution', () => {
     try {
       expect(fs.statSync(regFile).mode & 0o777).toBe(0o600);
       const updated = JSON.parse(fs.readFileSync(regFile, 'utf8'));
+      expect(updated.generatedAt).not.toBe('2026-01-01T00:00:00.000Z');
       expect(Array.isArray(updated.buckets)).toBe(true);
+      expect(JSON.stringify(updated.buckets)).toContain('App.tsx');
     } finally {
       await stop();
     }
