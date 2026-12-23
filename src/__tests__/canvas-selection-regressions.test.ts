@@ -439,7 +439,7 @@ test('drawSelectionBox has no duplicate window resize listeners and resize emits
 
   // Verify pointermove + pointerup resize math directly from the served editor script
   const moveBranch = extract(node => node.type === 'IfStatement' && script.slice(node.start, node.consequent.start).includes('isResizing && startRect && selectedElement'));
-  const upBranch = extract(node => node.type === 'IfStatement' && script.slice(node.start, node.consequent.start).includes('isResizing && startRect && selectedElement') && script.slice(node.start, node.end).includes('sendPositionChange'));
+  const upBranch = extract(node => node.type === 'IfStatement' && script.slice(node.start, node.consequent.start).includes('isResizing') && script.slice(node.start, node.end).includes('sendPositionChange'));
   const context = vm.createContext({});
   vm.runInContext(`
     const optimistic = [], committed = [];

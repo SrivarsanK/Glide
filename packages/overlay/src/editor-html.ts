@@ -170,7 +170,7 @@ ${getEditorBodyMarkup(config)}
 
           let gradType = 'linear';
            let isResizing = false;
-          let deferredOptimisticSettle = null;
+          let resizeSource = null;
           let isDragging = false;
           let isPendingPositionUpdate = false;
           let resizeDir = '';
@@ -1096,7 +1096,18 @@ ${getEditorBodyMarkup(config)}
                   sourceTransport.accept(message);
                   if (sourceTransport.pending() === 0) {
                     if (typeof isResizing !== 'undefined' && isResizing) {
-                      deferredOptimisticSettle = message.success;
+                      const activeResizeTarget = (selectedElement && selectedElement.source) || resizeSource;
+                      const activeResizeProps = [];
+                      if (resizeDir.includes('l') || resizeDir.includes('r')) activeResizeProps.push('width');
+                      if (resizeDir.includes('t') || resizeDir.includes('b')) activeResizeProps.push('height');
+                      if (activeResizeTarget && activeResizeProps.length > 0) {
+                        clearOptimisticInIframe(message.success, undefined, undefined, {
+                          excludeSourceId: activeResizeTarget,
+                          excludeProperties: activeResizeProps,
+                        });
+                      } else {
+                        clearOptimisticInIframe(message.success);
+                      }
                     } else {
                       clearOptimisticInIframe(message.success);
                     }
@@ -1376,11 +1387,16 @@ ${getEditorBodyMarkup(config)}
             }, breakpoint, onlyFrame);
           }
 
-          /** Ends Instant-mode previews across every artboard: now for a failed save, after re-render for a saved one, or scoped to one element/properties. */
-          function clearOptimisticInIframe(saved, sourceId, properties) {
+          /** Ends Instant-mode previews across every artboard: now for a failed save, after re-render for a saved one, or scoped/excluded by element. */
+          function clearOptimisticInIframe(saved, sourceId, properties, options) {
             const payload = { type: 'glide:clear-optimistic', settle: !!saved };
             if (sourceId) payload.sourceId = sourceId;
             if (Array.isArray(properties) && properties.length > 0) payload.properties = properties;
+            if (options && options.clearText) payload.clearText = true;
+            if (options && options.excludeSourceId) payload.excludeSourceId = options.excludeSourceId;
+            if (options && Array.isArray(options.excludeProperties) && options.excludeProperties.length > 0) {
+              payload.excludeProperties = options.excludeProperties;
+            }
             postToPreviewFrames(payload);
           }
 
@@ -1715,7 +1731,12 @@ ${getEditorBodyMarkup(config)}
               });
             }
 
-            _pendingEdits.push({ source: target, change, ...(sideEffectFiles ? { sideEffectFiles } : {}) });
+            _pendingEdits.push({
+              source: target,
+              previewTarget: selectedElement.source,
+              change,
+              ...(sideEffectFiles ? { sideEffectFiles } : {}),
+            });
 
             if (_editTimer) clearTimeout(_editTimer);
             _editTimer = setTimeout(flushPendingEdits, 80);
@@ -1726,13 +1747,29 @@ ${getEditorBodyMarkup(config)}
             const queue = _pendingEdits.slice();
             _pendingEdits = [];
 
-            if (!socket || socket.readyState !== WebSocket.OPEN) return;
+            const rollbackItem = (item) => {
+              if (typeof clearOptimisticInIframe !== 'function') return;
+              const targetId = item.previewTarget || item.source;
+              if (item.change && item.change.type === 'class' && item.change.property) {
+                clearOptimisticInIframe(false, targetId, [item.change.property]);
+              } else if (item.change && item.change.type === 'text') {
+                clearOptimisticInIframe(false, targetId, undefined, { clearText: true });
+              }
+            };
+
+            if (!socket || socket.readyState !== WebSocket.OPEN) {
+              queue.forEach(rollbackItem);
+              return;
+            }
 
             queue.forEach(item => {
               const parsed = parseSource(item.source);
-              if (!parsed) return;
+              if (!parsed) {
+                rollbackItem(item);
+                return;
+              }
               const targetFile = parsed.file || currentFile;
-              socket.send(JSON.stringify({
+              const admitted = socket.send(JSON.stringify({
                 type: 'edit',
                 file: targetFile,
                 line: parsed.line,
@@ -1744,6 +1781,7 @@ ${getEditorBodyMarkup(config)}
                 ...(item.sideEffectFiles ? { sideEffectFiles: item.sideEffectFiles } : {}),
                 change: item.change
               }));
+              if (admitted === false) rollbackItem(item);
             });
           }
 
@@ -3457,7 +3495,7 @@ ${getEditorBodyMarkup(config)}
               if (blocker && blocker.style.display !== 'none') blocker.style.cursor = nextCursor;
               try { canvasContainer.releasePointerCapture(e.pointerId); } catch (err) {}
             }
-            if (isResizing && startRect && selectedElement) {
+            if (isResizing) {
               isResizing = false;
               const resizesX = resizeDir.includes('l') || resizeDir.includes('r');
               const resizesY = resizeDir.includes('t') || resizeDir.includes('b');
@@ -3478,11 +3516,11 @@ ${getEditorBodyMarkup(config)}
               resizePointerId = null;
 
               // Commit resize — emit only the resized axes plus leading-edge offset
-              let queuedInstantResize = false;
+              const resizeTarget = (selectedElement && selectedElement.source) || (typeof resizeSource !== 'undefined' ? resizeSource : null);
               const resizeProps = [];
               if (resizesX) resizeProps.push('width');
               if (resizesY) resizeProps.push('height');
-              if (resizeFinalW > 0 || resizeFinalH > 0) {
+              if (startRect && selectedElement && (resizeFinalW > 0 || resizeFinalH > 0)) {
                 const movedDx = resizeDir.includes('l') ? (startRect.width - resizeFinalW) : 0;
                 const movedDy = resizeDir.includes('t') ? (startRect.height - resizeFinalH) : 0;
 
@@ -3490,31 +3528,35 @@ ${getEditorBodyMarkup(config)}
                 const sizeChanged = (resizesX && Math.abs(resizeFinalW - startRect.width) > 1)
                   || (resizesY && Math.abs(resizeFinalH - startRect.height) > 1);
                 if (sizeChanged) {
-                  if (typeof stagingModeActive !== 'undefined' && stagingModeActive && typeof clearOptimisticInIframe === 'function') {
+                  const isStaged = typeof stagingModeActive !== 'undefined' && stagingModeActive;
+                  if (isStaged && typeof clearOptimisticInIframe === 'function') {
                     clearOptimisticInIframe(false, selectedElement.source, resizeProps);
-                  } else {
-                    queuedInstantResize = true;
                   }
                   const styles = {};
                   if (resizesX) styles.width = resizeFinalW + 'px';
                   if (resizesY) styles.height = resizeFinalH + 'px';
                   if (movedDx) styles.left = Math.round(resizeInitialLeft + movedDx) + 'px';
                   if (movedDy) styles.top = Math.round(resizeInitialTop + movedDy) + 'px';
-                  sendPositionChange(selectedElement.source, styles);
-
-                  // ── Immediately update local rects so canvas handles redraw
-                  // at the correct new size (before HMR fires). This prevents
-                  // a second resize from starting with stale startRect dimensions.
-                  const newX = resizeDir.includes('l') ? startRect.x + (startRect.width - resizeFinalW) : startRect.x;
-                  const newY = resizeDir.includes('t') ? startRect.y + (startRect.height - resizeFinalH) : startRect.y;
-                  const freshRect = {
-                    x: newX,
-                    y: newY,
-                    width: resizesX ? resizeFinalW : startRect.width,
-                    height: resizesY ? resizeFinalH : startRect.height
-                  };
-                  selectedRect = freshRect;
-                  if (selectedRects.length > 0) selectedRects[0] = freshRect;
+                  const admitted = sendPositionChange(selectedElement.source, styles);
+                  if (!isStaged && admitted === false) {
+                    if (typeof clearOptimisticInIframe === 'function') {
+                      clearOptimisticInIframe(false, selectedElement.source, resizeProps);
+                    }
+                  } else {
+                    // ── Immediately update local rects so canvas handles redraw
+                    // at the correct new size (before HMR fires). This prevents
+                    // a second resize from starting with stale startRect dimensions.
+                    const newX = resizeDir.includes('l') ? startRect.x + (startRect.width - resizeFinalW) : startRect.x;
+                    const newY = resizeDir.includes('t') ? startRect.y + (startRect.height - resizeFinalH) : startRect.y;
+                    const freshRect = {
+                      x: newX,
+                      y: newY,
+                      width: resizesX ? resizeFinalW : startRect.width,
+                      height: resizesY ? resizeFinalH : startRect.height
+                    };
+                    selectedRect = freshRect;
+                    if (selectedRects.length > 0) selectedRects[0] = freshRect;
+                  }
                 } else if (typeof clearOptimisticInIframe === 'function') {
                   clearOptimisticInIframe(false, selectedElement.source, resizeProps);
                 }
@@ -3534,14 +3576,16 @@ ${getEditorBodyMarkup(config)}
                     source: selectedElement.source
                   }, '*');
                 }
-              }
-              if (typeof deferredOptimisticSettle !== 'undefined' && deferredOptimisticSettle !== null) {
-                const settled = deferredOptimisticSettle;
-                deferredOptimisticSettle = null;
-                if (!queuedInstantResize && typeof clearOptimisticInIframe === 'function' && (typeof sourceTransport === 'undefined' || !sourceTransport || sourceTransport.pending() === 0)) {
-                  clearOptimisticInIframe(settled);
+              } else if (resizeTarget) {
+                if (typeof clearOptimisticInIframe === 'function') {
+                  clearOptimisticInIframe(false, resizeTarget, resizeProps);
+                }
+                const rIframe = primaryPreview();
+                if (rIframe && rIframe.contentWindow) {
+                  rIframe.contentWindow.postMessage({ type: 'glide:resize-end', source: resizeTarget }, '*');
                 }
               }
+              if (typeof resizeSource !== 'undefined') resizeSource = null;
               startRect = null;
               resizeDir = '';
               resizeFinalW = 0;
@@ -3582,25 +3626,20 @@ ${getEditorBodyMarkup(config)}
                 if (!(TOOL_CONFIGS[currentTool] && TOOL_CONFIGS[currentTool].needsBlocker) && !spaceHeld) blocker.style.display = 'none';
               }
               resizePointerId = null;
+              const cancelTarget = (selectedElement && selectedElement.source) || (typeof resizeSource !== 'undefined' ? resizeSource : null);
               const cancelResizeProps = [];
               if (resizeDir.includes('l') || resizeDir.includes('r')) cancelResizeProps.push('width');
               if (resizeDir.includes('t') || resizeDir.includes('b')) cancelResizeProps.push('height');
               if (typeof clearOptimisticInIframe === 'function') {
-                clearOptimisticInIframe(false, selectedElement ? selectedElement.source : undefined, cancelResizeProps);
+                clearOptimisticInIframe(false, cancelTarget || undefined, cancelResizeProps);
               }
-              if (typeof deferredOptimisticSettle !== 'undefined' && deferredOptimisticSettle !== null) {
-                const settled = deferredOptimisticSettle;
-                deferredOptimisticSettle = null;
-                if (typeof clearOptimisticInIframe === 'function' && (typeof sourceTransport === 'undefined' || !sourceTransport || sourceTransport.pending() === 0)) {
-                  clearOptimisticInIframe(settled);
-                }
-              }
-              if (selectedElement) {
+              if (cancelTarget) {
                 const rIframe = primaryPreview();
                 if (rIframe && rIframe.contentWindow) {
-                  rIframe.contentWindow.postMessage({ type: 'glide:resize-end', source: selectedElement.source }, '*');
+                  rIframe.contentWindow.postMessage({ type: 'glide:resize-end', source: cancelTarget }, '*');
                 }
               }
+              if (typeof resizeSource !== 'undefined') resizeSource = null;
               startRect = null;
               resizeDir = '';
               resizeFinalW = 0;
@@ -3988,6 +4027,7 @@ ${getEditorBodyMarkup(config)}
             primaryPreview,
             onResizeStart: (pos, rect, e) => {
               isResizing = true;
+              resizeSource = selectedElement ? selectedElement.source : null;
               resizeDir = pos.dir;
               resizePointerId = e.pointerId;
               startPointerX = e.clientX;
@@ -6825,6 +6865,7 @@ ${getEditorBodyMarkup(config)}
               key,
               scopeKey,
               target: pending ? pending.target : scoped.source,
+              previewTarget: source,
               change,
               ...(mergedSideEffectFiles.length ? { sideEffectFiles: mergedSideEffectFiles } : {}),
               deferred: false,
@@ -6833,10 +6874,15 @@ ${getEditorBodyMarkup(config)}
             };
             entry.flush = () => {
               if (_styleTimers.get(entry.key) === entry) _styleTimers.delete(entry.key);
-              if (!socket || socket.readyState !== WebSocket.OPEN) return;
+              const rollbackEntry = () => {
+                if (typeof clearOptimisticInIframe === 'function') {
+                  clearOptimisticInIframe(false, entry.previewTarget, Object.keys((entry.change && entry.change.value) || {}));
+                }
+              };
+              if (!socket || socket.readyState !== WebSocket.OPEN) { rollbackEntry(); return; }
               const parsed = parseSource(entry.target);
-              if (!parsed) return;
-              socket.send(JSON.stringify({
+              if (!parsed) { rollbackEntry(); return; }
+              const admitted = socket.send(JSON.stringify({
                 type: 'edit',
                 file: parsed.file || currentFile,
                 line: parsed.line,
@@ -6847,6 +6893,7 @@ ${getEditorBodyMarkup(config)}
                 ...(entry.sideEffectFiles ? { sideEffectFiles: entry.sideEffectFiles } : {}),
                 change: entry.change
               }));
+              if (admitted === false) rollbackEntry();
             };
             if (typeof activePointerGesture !== 'undefined' && activePointerGesture) {
               entry.deferred = true;
@@ -6883,13 +6930,13 @@ ${getEditorBodyMarkup(config)}
           function sendPositionChange(source, styles, layoutPosition, fromPage) {
             const change = mutationScope.capture({ type: 'layout', value: styles,
               layoutPosition: layoutPosition || (selectedComputedStyles && selectedComputedStyles.position) || 'static' });
-            if (stagingModeActive || fromPage) { stageEdit(source, change, source, fromPage); return; }
-            if (!socket || socket.readyState !== WebSocket.OPEN) return;
+            if (stagingModeActive || fromPage) { stageEdit(source, change, source, fromPage); return true; }
+            if (!socket || socket.readyState !== WebSocket.OPEN) return false;
             const parsed = parseSource(source);
-            if (!parsed) return;
+            if (!parsed) return false;
             const targetFile = parsed.file || currentFile;
             // Commit relative offsets through the revision-checked source transaction.
-            socket.send(JSON.stringify({
+            return socket.send(JSON.stringify({
               type: 'edit',
               file: targetFile,
               line: parsed.line,
@@ -6898,7 +6945,7 @@ ${getEditorBodyMarkup(config)}
               generation: currentGeneration,
               viewportWidth: iframeWidth.current,
               change
-            }));
+            })) !== false;
           }
 
           document.getElementById('btn-jump-definition')?.addEventListener('click', () => {

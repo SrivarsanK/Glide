@@ -787,7 +787,7 @@ test('resize pointercancel and no-change pointerup clear optimistic styles acros
   };
   const upBranch = extract(node =>
     node.type === 'IfStatement'
-    && script.slice(node.start, node.consequent.start).includes('isResizing && startRect && selectedElement')
+    && script.slice(node.start, node.consequent.start).includes('isResizing')
     && script.slice(node.start, node.end).includes('sendPositionChange'),
   );
   const cancelListener = extract(node =>
@@ -818,7 +818,7 @@ test('resize pointercancel and no-change pointerup clear optimistic styles acros
     ${cancelListener};
 
     // 1. No-change pointerup (<= 1px delta): clears optimistic style immediately, commits nothing, preserves selectedRect.
-    let isResizing = true, isPendingPositionUpdate = false;
+    let isResizing = true, isPendingPositionUpdate = false, resizeSource = null;
     let selectedElement = { source: 'App.tsx:2:1' };
     let selectedRect = { x: 100, y: 50, width: 120, height: 21 };
     let selectedRects = [selectedRect];
@@ -852,12 +852,43 @@ test('resize pointercancel and no-change pointerup clear optimistic styles acros
     events.length = 0;
     stagingModeActive = false;
     isResizing = true;
+    resizeSource = 'App.tsx:2:1';
     startRect = { x: 100, y: 50, width: 120, height: 21 };
     resizeFinalW = 200;
     resizeFinalH = 21;
     resizeDir = 'mr';
     (function() { ${upBranch} })();
     const afterInstantUp = events.slice();
+
+    // 5. Instant resize refused/disconnected clears resize properties immediately without advancing selectedRect.
+    events.length = 0;
+    selectedRect = { x: 100, y: 50, width: 120, height: 21 };
+    selectedRects = [selectedRect];
+    sendPositionChange = (src, styles) => { events.push({ kind: 'commit', src, styles }); return false; };
+    isResizing = true;
+    resizeSource = 'App.tsx:2:1';
+    startRect = { x: 100, y: 50, width: 120, height: 21 };
+    resizeFinalW = 260;
+    resizeFinalH = 21;
+    resizeDir = 'mr';
+    (function() { ${upBranch} })();
+    const afterRefusedInstantUp = { events: events.slice(), selectedWidth: selectedRect.width };
+
+    // 6. Selection invalidated mid-resize still finishes gesture, hides blocker, and clears resizeSource preview.
+    events.length = 0;
+    blocker.style.display = 'block';
+    isResizing = true;
+    resizeSource = 'App.tsx:2:1';
+    selectedElement = null;
+    startRect = { x: 100, y: 50, width: 120, height: 21 };
+    resizeDir = 'mr';
+    (function() { ${upBranch} })();
+    const afterLostSelectionUp = {
+      events: events.slice(),
+      isResizing,
+      blockerDisplay: blocker.style.display,
+      resizeSource,
+    };
   `, context);
 
   expect(vm.runInContext('afterNoChangeUp', context)).toEqual({
@@ -875,5 +906,62 @@ test('resize pointercancel and no-change pointerup clear optimistic styles acros
   ]);
   expect(vm.runInContext('afterInstantUp', context)).toEqual([
     { kind: 'commit', src: 'App.tsx:2:1', styles: { width: '200px' } },
+  ]);
+  expect(vm.runInContext('afterRefusedInstantUp', context)).toEqual({
+    events: [
+      { kind: 'commit', src: 'App.tsx:2:1', styles: { width: '260px' } },
+      { kind: 'clear', settle: false, sourceId: 'App.tsx:2:1', properties: ['width'] },
+    ],
+    selectedWidth: 120,
+  });
+  expect(vm.runInContext('afterLostSelectionUp', context)).toEqual({
+    events: [{ kind: 'clear', settle: false, sourceId: 'App.tsx:2:1', properties: ['width'] }],
+    isResizing: false,
+    blockerDisplay: 'none',
+    resizeSource: null,
+  });
+});
+
+test('flushPendingEdits rolls back optimistic style and text previews on disconnect or transport refusal', () => {
+  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
+  const functions = declared(script, 'flushPendingEdits');
+  const cleared: unknown[] = [];
+  const context = vm.createContext({ cleared });
+  vm.runInContext(`
+    const WebSocket = { OPEN: 1 };
+    const iframeWidth = { current: 1440 };
+    let currentFile = 'App.tsx', currentGeneration = 1, _editTimer = null;
+    let socket = { readyState: 3, send() { return true; } };
+    let _pendingEdits = [
+      { source: 'App.tsx:2:1', previewTarget: 'App.tsx:2:1', change: { type: 'class', property: 'color', value: 'red' } },
+      { source: 'App.tsx:3:1', previewTarget: 'App.tsx:3:1', change: { type: 'text', value: 'Unsaved' } },
+    ];
+    function parseSource(s) { return { file: 'App.tsx', line: 2, column: 1, hash: 'aa' }; }
+    function clearOptimisticInIframe(settle, sourceId, properties, options) {
+      cleared.push({ settle, sourceId, properties, options });
+    }
+    ${functions}
+    // 1. Disconnected socket rolls back every queued item.
+    flushPendingEdits();
+    const afterDisconnect = cleared.slice();
+
+    // 2. Open socket with transport refusal (socket.send === false) rolls back the refused item.
+    cleared.length = 0;
+    socket = { readyState: 1, send() { return false; } };
+    _pendingEdits = [
+      { source: 'App.tsx:4:1', previewTarget: 'App.tsx:4:1', change: { type: 'class', property: 'padding', value: '12px' } },
+      { source: 'App.tsx:5:1', previewTarget: 'App.tsx:5:1', change: { type: 'text', value: 'Refused' } },
+    ];
+    flushPendingEdits();
+    const afterRefusal = cleared.slice();
+  `, context);
+
+  expect(vm.runInContext('afterDisconnect', context)).toEqual([
+    { settle: false, sourceId: 'App.tsx:2:1', properties: ['color'], options: undefined },
+    { settle: false, sourceId: 'App.tsx:3:1', properties: undefined, options: { clearText: true } },
+  ]);
+  expect(vm.runInContext('afterRefusal', context)).toEqual([
+    { settle: false, sourceId: 'App.tsx:4:1', properties: ['padding'], options: undefined },
+    { settle: false, sourceId: 'App.tsx:5:1', properties: undefined, options: { clearText: true } },
   ]);
 });
