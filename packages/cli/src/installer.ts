@@ -6,6 +6,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'node:url';
 import { formatCliHeader, formatCliStatus } from '@srivarsank/core';
 import packageInfo from '../../../package.json' with { type: 'json' };
+import { assertContainedPath } from './atomic-write.js';
 
 export interface AIEnvironmentInfo {
   antigravity: boolean;
@@ -26,6 +27,8 @@ export interface InstallResult {
   installed: string[];
   skipped: string[];
   harnesses: string[];
+  /** Non-fatal warnings, such as preserved backup directories left by an interrupted forced reinstall. */
+  warnings?: string[];
 }
 
 export interface InstallOptions {
@@ -34,6 +37,8 @@ export interface InstallOptions {
   dryRun?: boolean;
   /** Where to install: 'agents' (.agents/skills), 'claude' (.claude/skills) or 'all'. Default: by detection. */
   agent?: string;
+  /** When set, refuse to write skills or rules if any target path resolves outside this root directory. */
+  containWithin?: string;
 }
 
 const SKILL_NAMES = ['glide', 'glide-component-segregator', 'glide-setup'];
@@ -330,9 +335,9 @@ function isLockOwnerLive(inspected: Extract<InspectedSkillLock, { status: 'valid
   const current = readProcessInstanceToken(inspected.pid);
   if (current.status === 'zombie') return false;
   if (current.status === 'missing') {
-    // Under Linux hidepid=2 or restricted Windows ACLs, a live process owned by another user can look
-    // missing from /proc or process listing while kill(pid, 0) still reports EPERM.
-    return liveness === 'eperm' && probeProcessLiveness(inspected.pid) !== 'dead';
+    // Re-probe liveness so a hidden /proc entry (e.g. hidepid=2/4 or restricted ACLs)
+    // never unlinks a live owner; only reclaim when kill(pid, 0) confirms the PID is dead.
+    return probeProcessLiveness(inspected.pid) !== 'dead';
   }
   if (current.status === 'unavailable') return true;
   return current.token === inspected.processToken;
@@ -388,7 +393,7 @@ function findBlockingSkillLock(targetDir: string, skill: string): { inProcess: b
 function acquireSkillLock(
   targetDir: string,
   skill: string,
-): { ok: true; release: () => void } | { ok: false; blockingLockPath?: string } {
+): { ok: true; ownerId: string; release: () => void } | { ok: false; blockingLockPath?: string } {
   const inProcKey = path.join(targetDir, skill);
   if (activeSkillLocks.has(inProcKey)) return { ok: false };
   const existingBlocking = scanOtherSkillLocks(targetDir, skill);
@@ -433,11 +438,60 @@ function acquireSkillLock(
   activeSkillLocks.add(inProcKey);
   return {
     ok: true,
+    ownerId,
     release: () => {
       activeSkillLocks.delete(inProcKey);
       try { fs.unlinkSync(ownLockPath); } catch {}
     },
   };
+}
+
+function skillClaimPrefix(skill: string): string {
+  return `.${skill}.glide-claim-`;
+}
+
+function writeSkillClaimAtomic(targetDir: string, skill: string, ownerId: string): string {
+  const claimPath = path.join(targetDir, `${skillClaimPrefix(skill)}${ownerId}`);
+  const tmpClaim = path.join(targetDir, `.${skill}.glide-tmp-claim-${ownerId}`);
+  try {
+    fs.writeFileSync(tmpClaim, JSON.stringify({ ownerId }) + '\n', { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpClaim, claimPath);
+    return claimPath;
+  } catch (err) {
+    try { fs.unlinkSync(tmpClaim); } catch {}
+    throw err;
+  }
+}
+
+function findValidSkillClaimFiles(targetDir: string, skill: string): string[] {
+  if (!fs.existsSync(targetDir)) return [];
+  const prefix = skillClaimPrefix(skill);
+  const claims: string[] = [];
+  for (const name of fs.readdirSync(targetDir)) {
+    if (!name.startsWith(prefix)) continue;
+    const full = path.join(targetDir, name);
+    try {
+      if (!fs.lstatSync(full).isFile()) continue;
+      const parsed = JSON.parse(fs.readFileSync(full, 'utf8')) as { ownerId?: unknown };
+      if (typeof parsed?.ownerId === 'string' && parsed.ownerId && name === `${prefix}${parsed.ownerId}`) {
+        claims.push(full);
+      }
+    } catch {
+      // Ignore malformed or vanished claim files.
+    }
+  }
+  return claims;
+}
+
+function findLeftoverSkillBackups(targetDir: string, skill: string): string[] {
+  if (!fs.existsSync(targetDir)) return [];
+  const prefix = `.${skill}.glide-bak-`;
+  const backups: string[] = [];
+  for (const name of fs.readdirSync(targetDir)) {
+    if (!name.startsWith(prefix)) continue;
+    backups.push(path.join(targetDir, name));
+  }
+  return backups.sort();
 }
 
 /** Write `.glide-installing` atomically via a temp file in `targetDir` so recovery never sees a truncated marker. */
@@ -480,14 +534,26 @@ interface InterruptedSkillOwnership {
   files: Record<string, string>;
   existingFiles: string[];
   existingDirs: string[];
+  claimFiles: string[];
 }
 
 /** Whether `destSkillDir` was created by an interrupted Glide skill install, holds no foreign entries, and has no user-edited files. */
 function readInterruptedSkillOwnership(destSkillDir: string): InterruptedSkillOwnership | null {
   try {
     if (!fs.lstatSync(destSkillDir).isDirectory()) return null;
+    const targetDir = path.dirname(destSkillDir);
+    const skill = path.basename(destSkillDir);
     const markerPath = path.join(destSkillDir, SKILL_IN_PROGRESS_MARKER);
-    if (!fs.lstatSync(markerPath).isFile()) return null;
+    const markerStat = fs.lstatSync(markerPath, { throwIfNoEntry: false });
+    if (!markerStat) {
+      // Recover an empty directory left by an abrupt exit between mkdirSync(destSkillDir)
+      // and writeSkillMarkerAtomic only when a sibling Glide claim marker is present.
+      if (fs.readdirSync(destSkillDir).length !== 0) return null;
+      const claimFiles = findValidSkillClaimFiles(targetDir, skill);
+      if (claimFiles.length === 0) return null;
+      return { files: {}, existingFiles: [], existingDirs: [], claimFiles };
+    }
+    if (!markerStat.isFile()) return null;
     const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8')) as { files?: unknown };
     if (!parsed?.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files)) return null;
     const fileMap: Record<string, string> = {};
@@ -514,7 +580,7 @@ function readInterruptedSkillOwnership(destSkillDir: string): InterruptedSkillOw
     for (const dir of actual.dirs) {
       if (!allowedDirs.has(dir)) return null;
     }
-    return { files: fileMap, existingFiles, existingDirs: actual.dirs };
+    return { files: fileMap, existingFiles, existingDirs: actual.dirs, claimFiles: findValidSkillClaimFiles(targetDir, skill) };
   } catch {
     return null;
   }
@@ -555,6 +621,7 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
   const skill = path.basename(destSkillDir);
   const markerPath = path.join(destSkillDir, SKILL_IN_PROGRESS_MARKER);
   let backupDir: string | null = null;
+  let ownClaimPath: string | null = null;
   let createdDestDir = false;
   let recovering = false;
   const movedFiles: string[] = [];
@@ -581,12 +648,21 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
         stagedHashes[rel] = hashFileSha256(path.join(stageDir, ...rel.split('/')));
       }
       let interrupted: InterruptedSkillOwnership | null = null;
+      // Record a sibling claim marker only when destSkillDir does not yet exist so an abrupt exit
+      // between mkdirSync and writeSkillMarkerAtomic remains recoverable without overriding user dirs.
+      if (!fs.existsSync(destSkillDir)) {
+        ownClaimPath = writeSkillClaimAtomic(targetDir, skill, acquired.ownerId);
+      }
       // Claim destSkillDir atomically with mkdir (no recursive flag) so a pre-existing directory,
       // even an empty one created concurrently, can never be replaced.
       try {
         fs.mkdirSync(destSkillDir);
         createdDestDir = true;
       } catch (mkdirErr: unknown) {
+        if (ownClaimPath) {
+          try { fs.unlinkSync(ownClaimPath); } catch {}
+          ownClaimPath = null;
+        }
         if ((mkdirErr as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
           interrupted = readInterruptedSkillOwnership(destSkillDir);
           if (!interrupted) {
@@ -605,6 +681,13 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
         }
       }
       writeSkillMarkerAtomic(targetDir, skill, markerPath, stagedHashes);
+      if (ownClaimPath) {
+        try { fs.unlinkSync(ownClaimPath); } catch {}
+        ownClaimPath = null;
+      }
+      for (const staleClaim of findValidSkillClaimFiles(targetDir, skill)) {
+        try { fs.unlinkSync(staleClaim); } catch {}
+      }
       for (const rel of stagedFiles) {
         const parts = rel.split('/');
         for (let i = 1; i < parts.length; i++) {
@@ -632,6 +715,9 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
       fs.renameSync(destSkillDir, backupDir);
     }
     fs.renameSync(stageDir, destSkillDir);
+    for (const staleClaim of findValidSkillClaimFiles(targetDir, skill)) {
+      try { fs.unlinkSync(staleClaim); } catch {}
+    }
     if (backupDir) {
       try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
       backupDir = null;
@@ -658,6 +744,9 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
     }
     throw err;
   } finally {
+    if (ownClaimPath) {
+      try { fs.unlinkSync(ownClaimPath); } catch {}
+    }
     lock?.release();
   }
 }
@@ -675,6 +764,7 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
   const installed: string[] = [];
   const skipped: string[] = [];
   const harnesses: string[] = [];
+  const warnings: string[] = [];
   if (envInfo.antigravity) harnesses.push('Antigravity IDE');
   if (envInfo.claude) harnesses.push('Claude Code');
   if (envInfo.cursor) harnesses.push('Cursor');
@@ -687,9 +777,15 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
       const srcSkillDir = path.join(sourceDir, skill);
       const destSkillDir = path.join(targetDir, skill);
       const destSkillFile = path.join(destSkillDir, 'SKILL.md');
+      if (options.containWithin) {
+        assertContainedPath(destSkillDir, options.containWithin);
+      }
       const blockingLock = findBlockingSkillLock(targetDir, skill);
       if (blockingLock) {
         throw new Error(formatSkillLockContentionError(destSkillDir, blockingLock.lockPath));
+      }
+      for (const leftoverBackup of findLeftoverSkillBackups(targetDir, skill)) {
+        warnings.push(`Leftover backup from an interrupted forced reinstall is preserved at "${leftoverBackup}"; inspect or remove it manually.`);
       }
       const hasExistingDir = fs.existsSync(destSkillDir);
       const interruptedInstall = hasExistingDir && readInterruptedSkillOwnership(destSkillDir) !== null;
@@ -721,6 +817,9 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
   // Cursor reads rules, not skill folders: a rule points it at the installed skills.
   if (envInfo.cursor) {
     const cursorMdcFile = path.join(projectRoot, '.cursor', 'rules', 'glide.mdc');
+    if (options.containWithin) {
+      assertContainedPath(cursorMdcFile, options.containWithin);
+    }
     if (fs.existsSync(cursorMdcFile) && !options.force) {
       skipped.push(cursorMdcFile);
     } else if (options.dryRun) {
@@ -762,10 +861,21 @@ alwaysApply: false
     } else if (skipped.length > 0) {
       console.log(formatCliStatus('info', 'The Glide skills are already installed. Use --force to replace them with this version.'));
     }
+    for (const warning of warnings) {
+      console.log(formatCliStatus('warn', warning));
+    }
   }
 
   const skillsDirs = targets.map(target => path.join(projectRoot, SKILL_FOLDERS[target].folder));
-  return { success: installed.length > 0 || skipped.length > 0, skillsDir: skillsDirs[0], skillsDirs, installed, skipped, harnesses };
+  return {
+    success: installed.length > 0 || skipped.length > 0,
+    skillsDir: skillsDirs[0],
+    skillsDirs,
+    installed,
+    skipped,
+    harnesses,
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
 }
 
 /**
