@@ -1,5 +1,4 @@
-import { parse } from '@vue/compiler-sfc';
-import { escapeTemplateClass, formattingWhitespace, mergeInlineStyle } from '@srivarsank/core';
+import { escapeTemplateClass, formattingWhitespace, loadVueCompilerSfc, mergeInlineStyle } from '@srivarsank/core';
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 
@@ -41,9 +40,13 @@ function matchClosingTag(source: string, tag: string): RegExpExecArray | null {
   return new RegExp(`</(${escaped})(\\s*)>$`, 'i').exec(source);
 }
 
+function parseVue(code: string, resolveFrom?: string) {
+  return loadVueCompilerSfc({ resolveFrom }).parse(code);
+}
+
 // compiler-sfc 3.5 template AST locations refer to the complete authored SFC.
-function target(code: string, id: string): VueElementNode | null {
-  const parsed = parse(code);
+function target(code: string, id: string, resolveFrom?: string): VueElementNode | null {
+  const parsed = parseVue(code, resolveFrom);
   if (parsed.errors.length || !parsed.descriptor.template?.ast) throw new Error('UNSUPPORTED_OPERATION: A valid HTML Vue template is required.');
   if (parsed.descriptor.template.lang && parsed.descriptor.template.lang !== 'html') throw new Error('UNSUPPORTED_OPERATION: Template preprocessors are not supported.');
   const coordinates = id.match(/^.*?:(\d+):(\d+)(?::[a-fA-F0-9]+)?$/);
@@ -65,9 +68,9 @@ function target(code: string, id: string): VueElementNode | null {
 function escape(value: string) {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/{/g, '&#123;').replace(/}/g, '&#125;');
 }
-function replace(code: string, start: number, end: number, text: string) {
+function replace(code: string, start: number, end: number, text: string, resolveFrom?: string) {
   const result = code.slice(0, start) + text + code.slice(end);
-  if (parse(result).errors.length) throw new Error('INVALID_OUTPUT: The edit produced an invalid SFC.');
+  if (parseVue(result, resolveFrom).errors.length) throw new Error('INVALID_OUTPUT: The edit produced an invalid SFC.');
   return result;
 }
 /** The static attribute `name`, or null; throws when a binding may set it or it is duplicated. */
@@ -79,8 +82,8 @@ function staticAttribute(node: VueElementNode, name: string): VuePropNode | null
   if (attrs.length > 1) throw new Error('UNSUPPORTED_OPERATION: Duplicate attributes are ambiguous.');
   return attrs[0] ?? null;
 }
-function attribute(code: string, id: string, name: string, value: string | true | null | Record<string, string>) {
-  const node = target(code, id);
+function attribute(code: string, id: string, name: string, value: string | true | null | Record<string, string>, resolveFrom?: string) {
+  const node = target(code, id, resolveFrom);
   if (node === null) throw new Error('NODE_NOT_FOUND: No template element exists here.');
   const attr = staticAttribute(node, name);
   if (value === null) {
@@ -89,41 +92,41 @@ function attribute(code: string, id: string, name: string, value: string | true 
     while (start > 0 && /\s/.test(code[start - 1])) start--;
     const end = attr.loc.end.offset;
     const sep = start < attr.loc.start.offset && code[end] && !/[\s/>]/.test(code[end]) ? ' ' : '';
-    return replace(code, start, end, sep);
+    return replace(code, start, end, sep, resolveFrom);
   }
   const esc = name.toLowerCase() === 'class' ? (v: string) => escapeTemplateClass(v) : escape;
   const text = value === true ? name : `${name}="${esc(typeof value === 'string' ? value : mergeInlineStyle(attr?.value?.content || '', value))}"`;
-  if (attr) return replace(code, attr.loc.start.offset, attr.loc.end.offset, text);
+  if (attr) return replace(code, attr.loc.start.offset, attr.loc.end.offset, text, resolveFrom);
   const offset = node.props.length ? node.props[node.props.length - 1].loc.end.offset : node.loc.start.offset + node.tag.length + 1;
-  return replace(code, offset, offset, ` ${text}`);
+  return replace(code, offset, offset, ` ${text}`, resolveFrom);
 }
 /** A static attribute's value (true when it has none) or null when it is absent; throws when it is bound. */
-export function readVueAttribute(code: string, id: string, name: string): string | true | null {
-  const node = target(code, id);
+export function readVueAttribute(code: string, id: string, name: string, resolveFrom?: string): string | true | null {
+  const node = target(code, id, resolveFrom);
   if (node === null) throw new Error('NODE_NOT_FOUND: No template element exists here.');
   const attr = staticAttribute(node, name);
   return attr ? attr.value?.content ?? true : null;
 }
 /** Add, change (text, or true for a bare attribute) or remove (null) a static attribute on an HTML element. */
-export function updateVueSFCAttribute(code: string, id: string, name: string, value: string | true | null): string {
+export function updateVueSFCAttribute(code: string, id: string, name: string, value: string | true | null, resolveFrom?: string): string {
   // tagType 0 is a plain element; components, slots and <template> decide what they render.
-  const node = target(code, id);
+  const node = target(code, id, resolveFrom);
   if (node === null) throw new Error('NODE_NOT_FOUND: No template element exists here.');
   if (node.tagType !== 0) throw new Error('UNSUPPORTED_OPERATION: Components take props they declare; set this on an HTML element, or add the prop in source.');
-  return attribute(code, id, name, value);
+  return attribute(code, id, name, value, resolveFrom);
 }
-function htmlElement(code: string, id: string): VueElementNode {
-  const node = target(code, id);
+function htmlElement(code: string, id: string, resolveFrom?: string): VueElementNode {
+  const node = target(code, id, resolveFrom);
   if (node === null) throw new Error('NODE_NOT_FOUND: No template element exists here.');
   if (node.tagType !== 0) throw new Error('UNSUPPORTED_OPERATION: Only HTML elements can change their tag; a component decides what it renders.');
   return node;
 }
 /** The element at `id` with what a retag checks: its ancestors (nearest first), children and descendants. */
-export function readVueTag(code: string, id: string) {
-  const node = htmlElement(code, id);
+export function readVueTag(code: string, id: string, resolveFrom?: string) {
+  const node = htmlElement(code, id, resolveFrom);
   const all: VueElementNode[] = [];
   const walk = (item: VueChildNode) => { if (item.type === 1) all.push(item as VueElementNode); for (const child of item.children || []) walk(child); };
-  for (const child of (parse(code).descriptor.template?.ast?.children || []) as unknown as VueChildNode[]) walk(child);
+  for (const child of (parseVue(code, resolveFrom).descriptor.template?.ast?.children || []) as unknown as VueChildNode[]) walk(child);
   const start = (item: VueElementNode) => item.loc.start.offset, end = (item: VueElementNode) => item.loc.end.offset;
   // A <template> wrapper (v-for, v-if, slots; tagType 3) renders only its children, so it is see-through here.
   const rendered = (item: VueElementNode) => item.tagType !== 3;
@@ -139,8 +142,8 @@ export function readVueTag(code: string, id: string) {
     descendants: inside.map(item => ({ tag: item.tag, focusable: focusable(item) })) };
 }
 /** Rename the element at `id`, opening and closing tag together. */
-export function renameVueTag(code: string, id: string, to: string): string {
-  const node = htmlElement(code, id);
+export function renameVueTag(code: string, id: string, to: string, resolveFrom?: string): string {
+  const node = htmlElement(code, id, resolveFrom);
   if (VOID.has(node.tag.toLowerCase())) throw new Error(`UNSUPPORTED_OPERATION: <${node.tag}> has no content to keep; replace it in source.`);
   const start = node.loc.start.offset, end = node.loc.end.offset;
   const closeMatch = node.isSelfClosing ? null : matchClosingTag(String(node.loc.source), String(node.tag));
@@ -150,12 +153,12 @@ export function renameVueTag(code: string, id: string, to: string): string {
     const closeStart = end - closeMatch[0].length;
     next = next.slice(0, closeStart + 2) + to + next.slice(closeStart + 2 + closeMatch[1].length);
   }
-  return replace(code, 0, code.length, next.slice(0, start + 1) + to + next.slice(start + 1 + node.tag.length));
+  return replace(code, 0, code.length, next.slice(0, start + 1) + to + next.slice(start + 1 + node.tag.length), resolveFrom);
 }
-export function updateVueSFCClass(code: string, id: string, classes: string): string { return attribute(code, id, 'class', classes); }
-export function updateVueSFCStyle(code: string, id: string, styles: Record<string, string>): string { return attribute(code, id, 'style', styles); }
-export function updateVueSFCText(code: string, id: string, text: string): string {
-  const node = target(code, id);
+export function updateVueSFCClass(code: string, id: string, classes: string, resolveFrom?: string): string { return attribute(code, id, 'class', classes, resolveFrom); }
+export function updateVueSFCStyle(code: string, id: string, styles: Record<string, string>, resolveFrom?: string): string { return attribute(code, id, 'style', styles, resolveFrom); }
+export function updateVueSFCText(code: string, id: string, text: string, resolveFrom?: string): string {
+  const node = target(code, id, resolveFrom);
   if (node === null) throw new Error('NODE_NOT_FOUND: No template element exists here.');
   if (node.props.some(p => p.type === 7 && ['text', 'html', 'pre'].includes(p.name))) throw new Error('UNSUPPORTED_OPERATION: Text is controlled by a directive.');
   const literals = node.children.filter(child => child.type === 2 && child.content?.trim());
@@ -163,12 +166,12 @@ export function updateVueSFCText(code: string, id: string, text: string): string
   const child = literals[0], raw = child.loc.source;
   const index = node.children.indexOf(child);
   const [lead, trail] = formattingWhitespace(raw, { before: index > 0, after: index < node.children.length - 1 });
-  return replace(code, child.loc.start.offset, child.loc.end.offset, lead + escape(text) + trail);
+  return replace(code, child.loc.start.offset, child.loc.end.offset, lead + escape(text) + trail, resolveFrom);
 }
 
 /** The static class of the node at `id`, or null when no such node exists. */
-export function readVueClass(code: string, id: string): string | null {
-  const node = target(code, id);
+export function readVueClass(code: string, id: string, resolveFrom?: string): string | null {
+  const node = target(code, id, resolveFrom);
   if (node === null) return null;
   return staticAttribute(node, 'class')?.value?.content ?? '';
 }
@@ -189,8 +192,8 @@ export interface VueSpan {
 const TEXT_ONLY = new Set(['textarea', 'title']);
 
 /** Every template element as a source slice. A container can take a drawn child. */
-export function listVueSpans(code: string): VueSpan[] {
-  const parsed = parse(code);
+export function listVueSpans(code: string, resolveFrom?: string): VueSpan[] {
+  const parsed = parseVue(code, resolveFrom);
   if (parsed.errors.length) throw new Error('UNSUPPORTED_OPERATION: A valid HTML Vue template is required.');
   const ast = parsed.descriptor.template?.ast;
   if (!ast) return [];
@@ -217,15 +220,15 @@ export function listVueSpans(code: string): VueSpan[] {
 }
 
 /** Re-parse after a structural edit. A broken SFC is refused rather than written. */
-export function acceptVue(code: string): void {
-  const parsed = parse(code);
+export function acceptVue(code: string, resolveFrom?: string): void {
+  const parsed = parseVue(code, resolveFrom);
   if (parsed.errors.length || !parsed.descriptor.template?.ast) throw new Error('INVALID_OUTPUT: The edit produced an invalid SFC.');
   if (parsed.descriptor.template.lang && parsed.descriptor.template.lang !== 'html') throw new Error('UNSUPPORTED_OPERATION: Template preprocessors are not supported.');
 }
 
 /** Every template element in document order, with the one-based position of its opening tag. */
-export function listVueElements(code: string): { line: number; column: number }[] {
-  const ast = parse(code).descriptor.template?.ast;
+export function listVueElements(code: string, resolveFrom?: string): { line: number; column: number }[] {
+  const ast = parseVue(code, resolveFrom).descriptor.template?.ast;
   const result: { line: number; column: number }[] = [];
   const walk = (node: VueChildNode) => {
     if (node.type === 1) result.push({ line: node.loc.start.line, column: node.loc.start.column });

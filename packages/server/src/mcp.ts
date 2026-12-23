@@ -148,16 +148,28 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
         if (!element) throw new Error(`INVALID_TARGET: No element starts at ${ref.line}:${ref.column} in ${relative(full)}.`);
         return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: readDigest(full, code), code: code.slice(element.start!, element.end!) };
       }
+      let readOnlyReason: string | undefined;
       if (isTemplateFile(full)) {
         const range = findTemplateElementRange(full, code, ref.line, ref.column);
         if (!range) throw new Error(`INVALID_TARGET: No element starts at ${ref.line}:${ref.column} in ${relative(full)}.`);
+        readOnlyReason = range.readOnlyReason;
         if (range.whole) {
-          return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: readDigest(full, code), code: code.slice(range.start, range.end) };
+          return {
+            source: `${relative(full)}:${ref.line}:${ref.column}`,
+            digest: readDigest(full, code),
+            code: code.slice(range.start, range.end),
+            ...(readOnlyReason ? { readOnly: true, readOnlyReason } : {}),
+          };
         }
       }
       const text = code.split('\n').slice(ref.line - 1, ref.line + 19).join('\n');
-      return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: readDigest(full, code), code: text,
-        excerpt: { fromLine: ref.line, toLine: ref.line + text.split('\n').length - 1 } };
+      return {
+        source: `${relative(full)}:${ref.line}:${ref.column}`,
+        digest: readDigest(full, code),
+        code: text,
+        excerpt: { fromLine: ref.line, toLine: ref.line + text.split('\n').length - 1 },
+        ...(readOnlyReason ? { readOnly: true, readOnlyReason } : {}),
+      };
     }
     case 'get_guide': return MCP_GUIDE;
     case 'update_styles': case 'set_text': case 'delete_element': case 'set_attribute': case 'retag':

@@ -2,8 +2,7 @@
  * Compiler-based Svelte template edits. Elements are found by the exact position
  * of their opening tag in the parsed template, never by a text search.
  */
-import { parse } from 'svelte/compiler';
-import { createLineIndex, escapeTemplateClass, formattingWhitespace, mergeInlineStyle } from '@srivarsank/core';
+import { createLineIndex, escapeTemplateClass, formattingWhitespace, isOptionalCompilerError, loadSvelteCompiler, mergeInlineStyle, OptionalCompilerError } from '@srivarsank/core';
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 
@@ -70,20 +69,32 @@ function maskPreprocessedStyles(code: string): string {
   );
 }
 
-function parseSvelte(code: string): SvelteRootAst {
+function parseSvelte(code: string, resolveFrom?: string): SvelteRootAst {
+  const { parse } = loadSvelteCompiler({ resolveFrom });
+  const run = (src: string): SvelteRootAst => {
+    const ast = parse(src, { modern: true }) as unknown as SvelteRootAst;
+    if (!ast || typeof ast !== 'object' || !ast.fragment) {
+      throw new OptionalCompilerError('svelte', 'UNSUPPORTED_OPERATION: Editing .svelte files requires Svelte 5. Upgrade to svelte@^5 or edit this file in source.');
+    }
+    return ast;
+  };
   try {
-    return parse(code, { modern: true }) as unknown as SvelteRootAst;
+    return run(code);
   } catch (err) {
+    if (isOptionalCompilerError(err)) throw err;
     const masked = maskPreprocessedStyles(code);
     if (masked === code) throw err;
-    return parse(masked, { modern: true }) as unknown as SvelteRootAst;
+    return run(masked);
   }
 }
 
-function collectNodes(code: string, includeComponents: boolean): SvelteElementNode[] {
+function collectNodes(code: string, includeComponents: boolean, resolveFrom?: string): SvelteElementNode[] {
   let root: SvelteRootAst;
-  try { root = parseSvelte(code); }
-  catch { throw new Error('UNSUPPORTED_OPERATION: A valid Svelte component is required.'); }
+  try { root = parseSvelte(code, resolveFrom); }
+  catch (err) {
+    if (isOptionalCompilerError(err)) throw err;
+    throw new Error('UNSUPPORTED_OPERATION: A valid Svelte component is required.');
+  }
   const found: SvelteElementNode[] = [];
   const walk = (node: unknown) => {
     if (!node || typeof node !== 'object') return;
@@ -101,14 +112,14 @@ function collectNodes(code: string, includeComponents: boolean): SvelteElementNo
   return found.sort((a, b) => a.start - b.start);
 }
 
-function elements(code: string): SvelteElementNode[] {
-  return collectNodes(code, false);
+function elements(code: string, resolveFrom?: string): SvelteElementNode[] {
+  return collectNodes(code, false, resolveFrom);
 }
 
-function target(code: string, line: number, column: number): SvelteElementNode | null {
+function target(code: string, line: number, column: number, resolveFrom?: string): SvelteElementNode | null {
   const offset = createLineIndex(code).offsetAt(line, column);
   if (offset < 0) return null;
-  return elements(code).find(node => node.start === offset) ?? null;
+  return elements(code, resolveFrom).find(node => node.start === offset) ?? null;
 }
 
 function escape(value: string): string {
@@ -116,10 +127,13 @@ function escape(value: string): string {
     .replace(/{/g, '&#123;').replace(/}/g, '&#125;');
 }
 
-function replace(code: string, start: number, end: number, text: string): string {
+function replace(code: string, start: number, end: number, text: string, resolveFrom?: string): string {
   const result = code.slice(0, start) + text + code.slice(end);
-  try { parseSvelte(result); }
-  catch { throw new Error('INVALID_OUTPUT: The edit produced an invalid Svelte component.'); }
+  try { parseSvelte(result, resolveFrom); }
+  catch (err) {
+    if (isOptionalCompilerError(err)) throw err;
+    throw new Error('INVALID_OUTPUT: The edit produced an invalid Svelte component.');
+  }
   return result;
 }
 
@@ -153,22 +167,22 @@ function staticAttribute(node: SvelteElementNode, name: string): { attribute: Sv
   return { attribute, value: parts.map(part => part.data ?? '').join('') };
 }
 
-function setAttribute(code: string, line: number, column: number, name: string, next: (current: string) => string): string {
-  const node = target(code, line, column);
+function setAttribute(code: string, line: number, column: number, name: string, next: (current: string) => string, resolveFrom?: string): string {
+  const node = target(code, line, column, resolveFrom);
   if (!node) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   const current = staticAttribute(node, name);
   const esc = name.toLowerCase() === 'class' ? (v: string) => escapeTemplateClass(v, true) : escape;
   const text = `${name}="${esc(next(current?.value ?? ''))}"`;
-  if (current) return replace(code, current.attribute.start, current.attribute.end, text);
+  if (current) return replace(code, current.attribute.start, current.attribute.end, text, resolveFrom);
   const offset = node.start + 1 + node.name.length;
-  return replace(code, offset, offset, ' ' + text);
+  return replace(code, offset, offset, ' ' + text, resolveFrom);
 }
 
 /** The element at line:column with what a retag checks: its ancestors (nearest first), children and descendants. */
-export function readSvelteTagAt(code: string, line: number, column: number) {
-  const node = target(code, line, column);
+export function readSvelteTagAt(code: string, line: number, column: number, resolveFrom?: string) {
+  const node = target(code, line, column, resolveFrom);
   if (!node) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
-  const all = collectNodes(code, true);
+  const all = collectNodes(code, true, resolveFrom);
   const inside = all.filter(item => item.start > node.start && item.end <= node.end);
   return { name: node.name,
     ancestors: all.filter(item => item.start < node.start && item.end >= node.end).reverse().map(item => item.name),
@@ -178,8 +192,8 @@ export function readSvelteTagAt(code: string, line: number, column: number) {
 }
 
 /** Rename the element at line:column, opening and closing tag together. */
-export function renameSvelteTagAt(code: string, line: number, column: number, to: string): string {
-  const node = target(code, line, column);
+export function renameSvelteTagAt(code: string, line: number, column: number, to: string, resolveFrom?: string): string {
+  const node = target(code, line, column, resolveFrom);
   if (!node) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   if (VOID.has(node.name.toLowerCase())) throw new Error(`UNSUPPORTED_OPERATION: <${node.name}> has no content to keep; replace it in source.`);
   const selfClosing = code.slice(node.end - 2, node.end) === '/>';
@@ -190,34 +204,34 @@ export function renameSvelteTagAt(code: string, line: number, column: number, to
     const closeStart = node.end - closeMatch[0].length;
     next = next.slice(0, closeStart + 2) + to + next.slice(closeStart + 2 + closeMatch[1].length);
   }
-  return replace(code, 0, code.length, next.slice(0, node.start + 1) + to + next.slice(node.start + 1 + node.name.length));
+  return replace(code, 0, code.length, next.slice(0, node.start + 1) + to + next.slice(node.start + 1 + node.name.length), resolveFrom);
 }
 
 /** A static attribute's value (true when it has none) or null when it is absent; throws when it is dynamic. */
-export function readSvelteAttributeAt(code: string, line: number, column: number, name: string): string | true | null {
-  const node = target(code, line, column);
+export function readSvelteAttributeAt(code: string, line: number, column: number, name: string, resolveFrom?: string): string | true | null {
+  const node = target(code, line, column, resolveFrom);
   if (!node) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   const current = staticAttribute(node, name);
   return current ? (current.attribute.value === true ? true : current.value) : null;
 }
 
 /** Add, change (text, or true for a bare attribute) or remove (null) a static attribute. */
-export function setSvelteAttributeAt(code: string, line: number, column: number, name: string, value: string | true | null): string {
-  if (typeof value === 'string') return setAttribute(code, line, column, name, () => value);
-  const node = target(code, line, column);
+export function setSvelteAttributeAt(code: string, line: number, column: number, name: string, value: string | true | null, resolveFrom?: string): string {
+  if (typeof value === 'string') return setAttribute(code, line, column, name, () => value, resolveFrom);
+  const node = target(code, line, column, resolveFrom);
   if (!node) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   const current = staticAttribute(node, name);
   if (value === true) {
-    if (current) return replace(code, current.attribute.start, current.attribute.end, name);
+    if (current) return replace(code, current.attribute.start, current.attribute.end, name, resolveFrom);
     const offset = node.start + 1 + node.name.length;
-    return replace(code, offset, offset, ' ' + name);
+    return replace(code, offset, offset, ' ' + name, resolveFrom);
   }
   if (!current) return code;
   let start = current.attribute.start;
   while (start > 0 && /\s/.test(code[start - 1])) start--;
   const end = current.attribute.end;
   const sep = start < current.attribute.start && code[end] && !/[\s/>]/.test(code[end]) ? ' ' : '';
-  return replace(code, start, end, sep);
+  return replace(code, start, end, sep, resolveFrom);
 }
 
 export interface SvelteSpan {
@@ -237,10 +251,13 @@ export interface SvelteSpan {
 
 const TEXT_ONLY = new Set(['textarea', 'title']);
 /** Every element and component as a source slice. Only an HTML element with a closing tag can take a drawn child. */
-export function listSvelteSpans(code: string): SvelteSpan[] {
+export function listSvelteSpans(code: string, resolveFrom?: string): SvelteSpan[] {
   let root: SvelteRootAst;
-  try { root = parseSvelte(code); }
-  catch { throw new Error('UNSUPPORTED_OPERATION: A valid Svelte component is required.'); }
+  try { root = parseSvelte(code, resolveFrom); }
+  catch (err) {
+    if (isOptionalCompilerError(err)) throw err;
+    throw new Error('UNSUPPORTED_OPERATION: A valid Svelte component is required.');
+  }
   const index = createLineIndex(code);
   const result: SvelteSpan[] = [];
   const walk = (node: unknown, scopes: number[]) => {
@@ -289,33 +306,36 @@ export function listSvelteSpans(code: string): SvelteSpan[] {
 }
 
 /** Re-parse after a structural edit. A broken component is refused rather than written. */
-export function acceptSvelte(code: string): void {
-  try { parseSvelte(code); }
-  catch { throw new Error('INVALID_OUTPUT: The edit produced an invalid Svelte component.'); }
+export function acceptSvelte(code: string, resolveFrom?: string): void {
+  try { parseSvelte(code, resolveFrom); }
+  catch (err) {
+    if (isOptionalCompilerError(err)) throw err;
+    throw new Error('INVALID_OUTPUT: The edit produced an invalid Svelte component.');
+  }
 }
 
 /** Every template element in document order, with the one-based position of its opening tag. */
-export function listSvelteElements(code: string): { line: number; column: number }[] {
+export function listSvelteElements(code: string, resolveFrom?: string): { line: number; column: number }[] {
   const index = createLineIndex(code);
-  return elements(code).map(node => index.position(node.start));
+  return elements(code, resolveFrom).map(node => index.position(node.start));
 }
 
 /** The static class of the element at line:column, or null when no such element exists. */
-export function readSvelteClassAt(code: string, line: number, column: number): string | null {
-  const node = target(code, line, column);
+export function readSvelteClassAt(code: string, line: number, column: number, resolveFrom?: string): string | null {
+  const node = target(code, line, column, resolveFrom);
   return node ? staticAttribute(node, 'class')?.value ?? '' : null;
 }
 
-export function setSvelteClassAt(code: string, line: number, column: number, classes: string): string {
-  return setAttribute(code, line, column, 'class', () => classes);
+export function setSvelteClassAt(code: string, line: number, column: number, classes: string, resolveFrom?: string): string {
+  return setAttribute(code, line, column, 'class', () => classes, resolveFrom);
 }
 
-export function setSvelteStyleAt(code: string, line: number, column: number, styles: Record<string, string>): string {
-  return setAttribute(code, line, column, 'style', current => mergeInlineStyle(current, styles));
+export function setSvelteStyleAt(code: string, line: number, column: number, styles: Record<string, string>, resolveFrom?: string): string {
+  return setAttribute(code, line, column, 'style', current => mergeInlineStyle(current, styles), resolveFrom);
 }
 
-export function setSvelteTextAt(code: string, line: number, column: number, text: string): string {
-  const node = target(code, line, column);
+export function setSvelteTextAt(code: string, line: number, column: number, text: string, resolveFrom?: string): string {
+  const node = target(code, line, column, resolveFrom);
   if (!node) throw new Error(`NODE_NOT_FOUND: No template element exists at ${line}:${column}.`);
   const nodes = node.fragment?.nodes ?? [];
   const literals = nodes.filter((child): child is SvelteTextNode => child.type === 'Text' && typeof child.data === 'string' && !!child.data.trim());
@@ -323,5 +343,5 @@ export function setSvelteTextAt(code: string, line: number, column: number, text
   const raw = code.slice(literals[0].start, literals[0].end);
   const index = nodes.indexOf(literals[0]);
   const [lead, trail] = formattingWhitespace(raw, { before: index > 0, after: index < nodes.length - 1 });
-  return replace(code, literals[0].start, literals[0].end, lead + escape(text) + trail);
+  return replace(code, literals[0].start, literals[0].end, lead + escape(text) + trail, resolveFrom);
 }

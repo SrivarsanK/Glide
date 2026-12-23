@@ -481,6 +481,10 @@ export function Hero() {
   const hero = await request(client, { type: 'inspect-scopes', requestId: 8, levels: [
     level('Button.tsx', '<section'), level('App.tsx', '<Hero', { name: 'Hero', props: {} })] }, 'edit-scopes');
   expect(hero).toMatchObject({ success: true, forwards: [false], variants: [] });
+  // A component can set displayName to anything, and the page reports it as it is.
+  const unnamed = await request(client, { type: 'inspect-scopes', requestId: 11, levels: [
+    level('Button.tsx', '<button'), level('App.tsx', '<Button', { name: 42, props: { size: 'lg' } })] }, 'edit-scopes');
+  expect(unnamed).toMatchObject({ requestId: 11, success: true, forwards: [true] });
   const outside = await request(client, { type: 'inspect-scopes', requestId: 9, levels: [
     { file: '../outside.tsx', line: 1, column: 1 }, level('App.tsx', '<Hero', { name: 'Hero' })] }, 'edit-scopes');
   expect(outside.success).toBe(false);

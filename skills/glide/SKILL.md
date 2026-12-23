@@ -12,7 +12,7 @@ description: >
 
 # Glide
 
-> Doc version: Glide 3.2.1 · Checked 2026-12-20 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+> Doc version: Glide 3.2.1 · Checked 2026-12-23 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
 Glide is a visual editor that runs next to the dev server. The user selects an element on a live
 preview of the app, changes it, and Glide writes the change into the source file. There is no
@@ -26,7 +26,7 @@ that Glide and the user can keep working with, and (3) explain Glide's behavior 
 
 If your tool list includes Glide's MCP tools (`get_selection`, `get_source`, `update_styles`, …), prefer them: `get_selection` shows what the user selected, and edit tools keep edits in the project's style format and undo history. For anything the tools do not cover, edit source files directly.
 
-- **Setup & discovery:** Configure MCP via `npx @srivarsank/glide mcp install --agent claude` (or `cursor`, `vscode`, `all`), inspect setup and live reachability with `npx @srivarsank/glide mcp status` (`--json`), or run `npx -y @srivarsank/glide mcp` over stdio. Call `get_guide` once for conventions, and `inspect_element` for an element's tag, classes, box, computed styles, and child count.
+- **Setup & discovery:** Run `npx @srivarsank/glide setup` (or `setup --with-ai`) to wire Vite/Astro configs and `.gitignore` automatically; configure MCP via `npx @srivarsank/glide mcp install --agent claude` (or `cursor`, `vscode`, `all`), inspect setup and live reachability with `npx @srivarsank/glide mcp status` (`--json`), or run `npx -y @srivarsank/glide mcp` over stdio. Call `get_guide` once for conventions, and `inspect_element` for an element's tag, classes, box, computed styles, and child count.
 - **Visual edits & screenshots:** Build new JSX sections with `insert_markup` (`insert_markup`, `duplicate_element`, and `extract_component` are JSX-only). After any visual edit, call `capture_screenshot` on the element and inspect the image before describing it.
 - **Design freeze vs. Live Preview:** Design-mode artboards hold still once settled (entrance animations rest at their end state while loops, repeating timers, and media pause); motion, scroll parallax, and interactions run in Live Preview.
 - **Workspace UI state:** Controls span the `40px` topbar (`55`-preset Figma frame picker, zoom, Light/Dark toggle), `42px` icon rail (`Layers`, `Pages`, `Assets`, `History`, `MCP Hub`, `Code`), `Design`/`Code`/`Tokens` inspector tabs, `WATCH AST` diff drawer (`D`), and footer updater. Artboard positions, Layers lock/hide flags, Live Preview width, writeback mode, and Carbon Obsidian Dark / Daylight Ash Light theme live only in editor `localStorage`.

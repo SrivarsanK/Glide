@@ -198,13 +198,36 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
       { agent: 'vscode', file: '.vscode/mcp.json', status: 'configured' },
     ]);
 
-    // installMcpConfig still refuses to overwrite commented .vscode/mcp.json files.
+    // installMcpConfig still refuses to overwrite an existing glide entry in commented .vscode/mcp.json files.
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       expect(installMcpConfig(project, 'vscode')).toBe(false);
       expect(fs.readFileSync(vscodeFile, 'utf8')).toBe(commentedConfig);
     } finally {
       errSpy.mockRestore();
+    }
+
+    // installMcpConfig inserts a missing glide entry into commented JSONC .vscode/mcp.json while preserving comments.
+    const missingGlideJsonc = [
+      '// project MCP servers',
+      '{',
+      '  "servers": {',
+      '    "other": { "command": "node", "args": ["tool.js"], }, // keep comment',
+      '  },',
+      '} // trailing line comment',
+    ].join('\n');
+    fs.writeFileSync(vscodeFile, missingGlideJsonc);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      expect(installMcpConfig(project, 'vscode')).toBe(true);
+      const updatedJsonc = fs.readFileSync(vscodeFile, 'utf8');
+      expect(updatedJsonc).toContain('// project MCP servers');
+      expect(updatedJsonc).toContain('// keep comment');
+      expect(updatedJsonc).toContain('"glide"');
+      const statusAfter = await inspectMcpStatus(project, mustNotProbe);
+      expect(statusAfter.configs.find(entry => entry.agent === 'vscode')?.status).toBe('configured');
+    } finally {
+      logSpy.mockRestore();
     }
 
     const malformedJsonc = [

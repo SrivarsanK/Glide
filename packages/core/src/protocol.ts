@@ -268,7 +268,7 @@ export interface ServerMessages {
   'source-resolved': { requestId?: RequestId } & ({ success: false } | { success: true; source: string; stamp: string; digest?: string; hash?: string });
   tree: { file: string | null; requestedFile?: string } & (
     | { relativeFile: string; tree: ComponentTreeNode[]; workspaceObjects: WorkspaceObject[]; digest: string; generation: number }
-    | { tree: null; error: string });
+    | { relativeFile?: string; tree: null; error: string });
   'element-source': { requestId?: RequestId } & Outcome<{
     source: string; file?: string; relFile: string; line: number; column: number; language: CodeLanguage;
     span: { start: number; end: number; startLine: number; startColumn: number; endLine: number; endColumn: number };

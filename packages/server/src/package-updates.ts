@@ -299,7 +299,7 @@ function findLockfileUpward(startDir: string): DetectedPackageManager | null {
 }
 
 /** Detect the consumer package manager and whether @srivarsank/glide is dev vs prod dependency. */
-export function detectPackageManager(projectRoot: string): PackageManagerCommand {
+export function detectPackageManager(projectRoot: string, targetPkg = `${GLIDE_PKG_NAME}@latest`): PackageManagerCommand {
   let devFlag = true;
   let packageManagerField: unknown = null;
   try {
@@ -319,7 +319,6 @@ export function detectPackageManager(projectRoot: string): PackageManagerCommand
     devFlag = true;
   }
 
-  const targetPkg = `${GLIDE_PKG_NAME}@latest`;
   const localManager = lockfileManagerIn(projectRoot);
   if (localManager) {
     return commandFor(localManager, devFlag, targetPkg);
@@ -427,6 +426,42 @@ export type ExecCommandFn = (
   options: { cwd: string; env: NodeJS.ProcessEnv; windowsHide: boolean; timeout: number; shell?: boolean }
 ) => Promise<{ stdout: string; stderr: string }>;
 
+/** Run a detected package manager command with sanitized allow-scripts env and safe Windows npm invocation. */
+export async function executePackageManagerCommand(
+  pm: PackageManagerCommand,
+  projectRoot: string,
+  options: { timeoutMs?: number; execCommand?: ExecCommandFn } = {},
+): Promise<void> {
+  const timeout = options.timeoutMs ?? 120000;
+  const cleanEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^npm_config_allow[-_]scripts$/i.test(key)),
+  );
+  const execRunner: ExecCommandFn = options.execCommand ?? (async (file, args, opts) => {
+    const res = await execFileAsync(file, args, { ...opts, encoding: 'utf8' });
+    return { stdout: String(res.stdout || ''), stderr: String(res.stderr || '') };
+  });
+
+  if (pm.manager === 'npm') {
+    const npmCli = resolveNpmCliJs();
+    if (npmCli) {
+      await execRunner(process.execPath, [npmCli, ...pm.args], {
+        cwd: projectRoot,
+        env: cleanEnv,
+        windowsHide: true,
+        timeout,
+      });
+      return;
+    }
+  }
+  await execRunner(pm.binary, pm.args, {
+    cwd: projectRoot,
+    env: cleanEnv,
+    windowsHide: true,
+    timeout,
+    shell: process.platform === 'win32',
+  });
+}
+
 /** Install @srivarsank/glide@latest in the user project using the detected package manager. */
 export async function runPackageUpdate(
   projectRoot: string,
@@ -462,42 +497,8 @@ export async function runPackageUpdate(
   }
   logs.push(`Running: ${pm.displayCommand}`);
 
-  const cleanEnv = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !/^npm_config_allow[-_]scripts$/i.test(key))
-  );
-  const execRunner: ExecCommandFn = options.execCommand ?? (async (file, args, opts) => {
-    const res = await execFileAsync(file, args, { ...opts, encoding: 'utf8' });
-    return { stdout: String(res.stdout || ''), stderr: String(res.stderr || '') };
-  });
-
   try {
-    if (pm.manager === 'npm') {
-      const npmCli = resolveNpmCliJs();
-      if (npmCli) {
-        await execRunner(process.execPath, [npmCli, ...pm.args], {
-          cwd: projectRoot,
-          env: cleanEnv,
-          windowsHide: true,
-          timeout: 120000,
-        });
-      } else {
-        await execRunner(pm.binary, pm.args, {
-          cwd: projectRoot,
-          env: cleanEnv,
-          windowsHide: true,
-          timeout: 120000,
-          shell: process.platform === 'win32',
-        });
-      }
-    } else {
-      await execRunner(pm.binary, pm.args, {
-        cwd: projectRoot,
-        env: cleanEnv,
-        windowsHide: true,
-        timeout: 120000,
-        shell: process.platform === 'win32',
-      });
-    }
+    await executePackageManagerCommand(pm, projectRoot, { execCommand: options.execCommand });
     logs.push(`Installed ${GLIDE_PKG_NAME}@${targetVersion}. Restart your dev server or Glide CLI to load the new version.`);
     return {
       ok: true,

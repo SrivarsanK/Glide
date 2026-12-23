@@ -401,4 +401,18 @@ describe('query-components.mjs', () => {
       expect(result.stderr).toContain(`[Glide] Missing value for ${flag}`);
     }
   });
+
+  it('warns on stderr when the index is incomplete, and keeps stdout as plain JSON', () => {
+    const incomplete = { reason: 'Vue compiler missing', skippedFiles: ['a.vue', 'b.vue'] };
+    writeRegistry({ incomplete });
+    const partial = run(['--name', 'Missing']);
+    expect(partial.status).toBe(1);
+    expect(partial.stderr).toMatch(/index is incomplete: 2 file\(s\) were skipped \(Vue compiler missing\)/);
+    expect(partial.stderr).not.toContain('last complete scan');
+
+    writeRegistry({ incomplete: { ...incomplete, preservedFrom: '2026-01-01T00:00:00.000Z' } });
+    const preserved = run(['--name', 'Card']);
+    expect(JSON.parse(preserved.stdout).name).toBe('Card');
+    expect(preserved.stderr).toContain('last complete scan (2026-01-01T00:00:00.000Z)');
+  });
 });

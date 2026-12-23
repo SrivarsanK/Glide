@@ -10,18 +10,15 @@ import { createSourceMapping } from '../../packages/overlay/src/source-mapping.j
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 
 const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
-const ast = parse(script);
+// Walked once: one test looks up dozens of pieces, and a walk per lookup took it past its time limit in CI.
+const nodes: any[] = [];
+(function walk(value: any) {
+  if (!value || typeof value !== 'object') return;
+  if (value.type) nodes.push(value);
+  Object.values(value).forEach(walk);
+})(parse(script).program);
 function extract(predicate: (node: any) => boolean): string {
-  let found: any;
-  function walk(node: any) {
-    if (!node || typeof node !== 'object' || found) return;
-    if (predicate(node)) { found = node; return; }
-    for (const value of Object.values(node)) {
-      if (Array.isArray(value)) value.forEach(walk);
-      else if (value && typeof value === 'object') walk(value);
-    }
-  }
-  walk(ast);
+  const found = nodes.find(predicate);
   if (!found) throw new Error('Missing served code');
   return script.slice(found.start, found.end);
 }

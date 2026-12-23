@@ -98,6 +98,18 @@ test('returns tree digests and the requested path alias', async () => {
   expect(tree.tree.length).toBeGreaterThan(0);
 });
 
+test('says why a file has no tree when the compiler of the project is too old', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  const compiler = 'node_modules/@vue/compiler-sfc';
+  fs.mkdirSync(path.join(f.root, compiler), { recursive: true });
+  f.write(`${compiler}/package.json`, '{ "name": "@vue/compiler-sfc", "version": "3.3.0", "main": "index.js" }');
+  f.write(`${compiler}/index.js`, 'exports.parse = () => ({});');
+  f.write('Card.vue', '<template><p>A</p></template>');
+  const reply = await request(client, { type: 'get-tree', file: 'Card.vue' }, 'tree');
+  expect(reply).toMatchObject({ relativeFile: 'Card.vue', requestedFile: 'Card.vue', tree: null });
+  expect(reply.error).toContain('requires @vue/compiler-sfc 3.5 or newer');
+});
+
 test('rejects stale undo and leaves history cursor unchanged', async () => {
   const f = await startTestProject(), client = await f.connect();
   expect((await request(client, f.edit({ type: 'text', value: 'Changed' }))).success).toBe(true);

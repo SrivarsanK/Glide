@@ -25,6 +25,11 @@ interface ComponentRegistry {
   generatedAt: string;                 // ISO time of the last scan
   framework: 'react' | 'vue' | 'svelte' | 'astro' | 'html' | 'unknown'; // plain HTML projects report 'unknown'
   buckets: ComponentBucket[];          // one per component
+  incomplete?: {                       // present when the last scan could not read some files
+    reason: string;
+    skippedFiles: string[];
+    preservedFrom?: string;            // the buckets are from this earlier scan, not the last one
+  };
 }
 
 interface ComponentBucket {
@@ -95,5 +100,6 @@ after the change.
 |:---|:---|:---|
 | No `glide-components.json` | Glide has not run in this project | Start the dev server (with the Glide plugin) or run `npx @srivarsank/glide`. Until then, read the source files |
 | A new component is not listed | The scan runs 300 ms after a change, and only while Glide runs | Read the file again; check `generatedAt` |
+| `incomplete` is set (the script warns on stderr) | The project's Vue compiler is missing, too old or broken | Read the source: a component can be missing from the list, and a line can be out of date. Tell the user the `reason` |
 | A component has no elements | The file did not parse, or it returns no markup | Open the file and check it for a syntax error |
 | The user's canvas edit was refused after your change | You changed a file they had selected | Normal. Tell them to select the element again |

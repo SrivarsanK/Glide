@@ -179,7 +179,12 @@ export function resolveComponentDefinition(
     const regPath = path.join(projectRoot, 'glide-components.json');
     if (fs.existsSync(regPath)) {
       const reg = JSON.parse(fs.readFileSync(regPath, 'utf-8'));
-      if (reg?.buckets && Array.isArray(reg.buckets)) {
+      const isPreserved = Boolean(
+        reg && typeof reg === 'object'
+        && reg.incomplete && typeof reg.incomplete === 'object'
+        && reg.incomplete.preservedFrom !== undefined,
+      );
+      if (!isPreserved && reg?.buckets && Array.isArray(reg.buckets)) {
         const bucket = reg.buckets.find(
           (b: any) => b.name && b.name.toLowerCase() === rootName.toLowerCase()
         );

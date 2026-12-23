@@ -8,11 +8,12 @@ test('a field of the wrong type is refused by name and leaves the file alone', a
   const edit = f.edit({ type: 'text', value: 'Changed' });
   // The transaction ID lets the editor's queue settle the request instead of waiting forever.
   expect(await request(client, { ...edit, file: 42 })).toEqual({
-    type: 'status', success: false, transactionId: edit.transactionId, error: 'INVALID_MESSAGE: edit.file must be text.',
+    type: 'status', action: 'edit', success: false, transactionId: edit.transactionId, error: 'INVALID_MESSAGE: edit.file must be text.',
   });
   const batch = { type: 'batch-edit', batchId: 'b1', edits: [edit, { ...edit, change: { type: 'class', property: ['color'], value: 'red' } }] };
+  // The editor lets go of its staged edits only when a reply names both the batch and this action.
   expect(await request(client, batch)).toMatchObject({
-    success: false, transactionId: 'b1', error: 'INVALID_MESSAGE: batch-edit.edits[1].change.property must be text.',
+    action: 'batch-edit', success: false, transactionId: 'b1', error: 'INVALID_MESSAGE: batch-edit.edits[1].change.property must be text.',
   });
   expect(f.read()).toBe(before);
 });
