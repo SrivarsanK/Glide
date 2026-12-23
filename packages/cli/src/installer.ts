@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'fs';
+import * as os from 'node:os';
 import * as path from 'path';
 import { fileURLToPath } from 'node:url';
 import { formatCliHeader, formatCliStatus } from '@srivarsank/core';
@@ -117,13 +119,144 @@ function hashFileSha256(filePath: string): string {
   return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
-function isProcessAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+type ProcessIdentityResult =
+  | { status: 'ok'; token: string }
+  | { status: 'zombie' }
+  | { status: 'missing' }
+  | { status: 'unavailable' };
+
+type ProcessLiveness = 'alive' | 'eperm' | 'dead';
+
+let cachedLinuxBootId: string | null | undefined;
+let cachedLinuxPidNamespace: string | null | undefined;
+let cachedOwnProcessToken: string | null | undefined;
+
+function readLinuxBootId(): string | null {
+  if (cachedLinuxBootId !== undefined) return cachedLinuxBootId;
+  try {
+    const id = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    cachedLinuxBootId = id.length > 0 ? id : null;
+  } catch {
+    cachedLinuxBootId = null;
+  }
+  return cachedLinuxBootId;
+}
+
+function readLinuxPidNamespace(): string | null {
+  if (process.platform !== 'linux') return null;
+  if (cachedLinuxPidNamespace !== undefined) return cachedLinuxPidNamespace;
+  try {
+    const ns = fs.readlinkSync('/proc/self/ns/pid').trim();
+    cachedLinuxPidNamespace = ns.length > 0 ? ns : null;
+  } catch {
+    cachedLinuxPidNamespace = null;
+  }
+  return cachedLinuxPidNamespace;
+}
+
+/**
+ * Read a platform-specific token that uniquely identifies a running process instance
+ * so OS PID reuse cannot make an abandoned lock look held by an unrelated process.
+ */
+function readProcessInstanceToken(pid: number): ProcessIdentityResult {
+  if (!Number.isInteger(pid) || pid <= 0) return { status: 'missing' };
+  if (pid === process.pid && cachedOwnProcessToken !== undefined) {
+    return cachedOwnProcessToken ? { status: 'ok', token: cachedOwnProcessToken } : { status: 'unavailable' };
+  }
+
+  let result: ProcessIdentityResult = { status: 'unavailable' };
+  if (process.platform === 'linux') {
+    try {
+      const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const closeParen = raw.lastIndexOf(')');
+      if (closeParen !== -1) {
+        const fields = raw.slice(closeParen + 1).trim().split(/\s+/);
+        if (fields[0] === 'Z' || fields[0] === 'X') {
+          result = { status: 'zombie' };
+        } else {
+          const startTicks = fields[19];
+          const bootId = readLinuxBootId();
+          if (bootId && startTicks && /^\d+$/.test(startTicks)) {
+            result = { status: 'ok', token: `linux:${bootId}:${startTicks}` };
+          }
+        }
+      }
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT' || code === 'ESRCH') {
+        result = { status: 'missing' };
+      }
+    }
+  } else if (process.platform === 'darwin') {
+    const psBin = fs.existsSync('/bin/ps') ? '/bin/ps' : 'ps';
+    try {
+      const out = execFileSync(psBin, ['-o', 'state=', '-o', 'lstart=', '-p', String(pid)], {
+        encoding: 'utf8',
+        env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+        timeout: 3000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+      if (!out) {
+        result = { status: 'missing' };
+      } else {
+        const match = /^(\S+)\s+(.+)$/.exec(out);
+        if (match) {
+          const [, state, rawStart] = match;
+          const lstart = rawStart.replace(/\s+/g, ' ').trim();
+          if (state.startsWith('Z')) {
+            result = { status: 'zombie' };
+          } else if (lstart) {
+            result = { status: 'ok', token: `darwin:${lstart}` };
+          }
+        }
+      }
+    } catch (err: unknown) {
+      const e = err as { status?: number | null; stdout?: string | Buffer; stderr?: string | Buffer };
+      const out = typeof e.stdout === 'string' ? e.stdout : Buffer.isBuffer(e.stdout) ? e.stdout.toString('utf8') : '';
+      const errText = typeof e.stderr === 'string' ? e.stderr : Buffer.isBuffer(e.stderr) ? e.stderr.toString('utf8') : '';
+      if (e.status === 1 && out.trim() === '' && errText.trim() === '') {
+        result = { status: 'missing' };
+      }
+    }
+  } else if (process.platform === 'win32') {
+    const systemRoot = process.env.SystemRoot;
+    const psCandidate = systemRoot ? path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '';
+    const psBin = psCandidate && fs.existsSync(psCandidate) ? psCandidate : 'powershell.exe';
+    const script = [
+      `try { $p = Get-Process -Id ${pid} -ErrorAction Stop } catch [Microsoft.PowerShell.Commands.ProcessCommandException] { 'MISSING'; exit 0 } catch { 'UNAVAILABLE'; exit 0 }`,
+      `try { $p.StartTime.ToFileTimeUtc() } catch { try { $c = Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction Stop; if ($c -and $c.CreationDate) { $c.CreationDate.ToFileTimeUtc() } else { 'UNAVAILABLE' } } catch { 'UNAVAILABLE' } }`,
+    ].join('; ');
+    try {
+      const out = execFileSync(psBin, ['-NoProfile', '-NonInteractive', '-Command', script], {
+        encoding: 'utf8',
+        timeout: 5000,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+      if (out === 'MISSING') {
+        result = { status: 'missing' };
+      } else if (/^\d+$/.test(out)) {
+        // Normalize 100-ns FILETIME ticks to whole microseconds so Get-Process.StartTime and Win32_Process.CreationDate match identically.
+        result = { status: 'ok', token: `win32:${(BigInt(out) / 10n).toString()}` };
+      }
+    } catch {
+      result = { status: 'unavailable' };
+    }
+  }
+
+  if (pid === process.pid && result.status !== 'missing' && result.status !== 'zombie') {
+    cachedOwnProcessToken = result.status === 'ok' ? result.token : null;
+  }
+  return result;
+}
+
+function probeProcessLiveness(pid: number): ProcessLiveness {
+  if (!Number.isInteger(pid) || pid <= 0) return 'dead';
   try {
     process.kill(pid, 0);
-    return true;
+    return 'alive';
   } catch (err: unknown) {
-    return (err as NodeJS.ErrnoException | null)?.code === 'EPERM';
+    return (err as NodeJS.ErrnoException | null)?.code === 'EPERM' ? 'eperm' : 'dead';
   }
 }
 
@@ -134,72 +267,148 @@ function skillLockPrefix(skill: string): string {
 type InspectedSkillLock =
   | { status: 'missing' }
   | { status: 'invalid' }
-  | { status: 'valid'; ownerId: string; pid: number };
+  | {
+    status: 'valid';
+    ownerId: string;
+    pid: number;
+    host?: string;
+    platform?: string;
+    pidNamespace?: string;
+    processToken?: string;
+  };
 
 function inspectSkillLock(lockPath: string, expectedPrefix: string): InspectedSkillLock {
   try {
     const stat = fs.lstatSync(lockPath);
     if (!stat.isFile()) return { status: 'invalid' };
-    const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { ownerId?: unknown; pid?: unknown };
+    const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as {
+      ownerId?: unknown;
+      pid?: unknown;
+      host?: unknown;
+      platform?: unknown;
+      pidNamespace?: unknown;
+      processToken?: unknown;
+    };
     if (typeof parsed?.ownerId !== 'string' || !parsed.ownerId) return { status: 'invalid' };
     if (path.basename(lockPath) !== `${expectedPrefix}${parsed.ownerId}`) return { status: 'invalid' };
     if (typeof parsed?.pid !== 'number' || !Number.isInteger(parsed.pid) || parsed.pid <= 0) return { status: 'invalid' };
-    return { status: 'valid', ownerId: parsed.ownerId, pid: parsed.pid };
+    if (parsed.host !== undefined && (typeof parsed.host !== 'string' || !parsed.host)) return { status: 'invalid' };
+    if (parsed.platform !== undefined && (typeof parsed.platform !== 'string' || !parsed.platform)) return { status: 'invalid' };
+    if (parsed.pidNamespace !== undefined && (typeof parsed.pidNamespace !== 'string' || !parsed.pidNamespace)) return { status: 'invalid' };
+    if (parsed.processToken !== undefined && (typeof parsed.processToken !== 'string' || !parsed.processToken)) return { status: 'invalid' };
+    return {
+      status: 'valid',
+      ownerId: parsed.ownerId,
+      pid: parsed.pid,
+      ...(parsed.host ? { host: parsed.host } : {}),
+      ...(parsed.platform ? { platform: parsed.platform } : {}),
+      ...(parsed.pidNamespace ? { pidNamespace: parsed.pidNamespace } : {}),
+      ...(parsed.processToken ? { processToken: parsed.processToken } : {}),
+    };
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { status: 'missing' };
     return { status: 'invalid' };
   }
 }
 
-/** Scan per-owner lock files for `skill`; remove only confirmed-dead unique lock files and report if any other live or unreadable lock remains. */
-function scanOtherSkillLocks(targetDir: string, skill: string, ownLockName?: string): boolean {
-  if (!fs.existsSync(targetDir)) return false;
+/**
+ * Verify whether a valid lock file still belongs to a live local publisher instance.
+ * Fails closed across hosts, platforms, PID namespaces, or unreadable OS process telemetry
+ * so an active publisher is never displaced, while reclaiming locks whose PID exited or was reused.
+ */
+function isLockOwnerLive(inspected: Extract<InspectedSkillLock, { status: 'valid' }>): boolean {
+  if (inspected.host && inspected.host !== os.hostname()) return true;
+  if (inspected.platform && inspected.platform !== process.platform) return true;
+  if (inspected.pidNamespace) {
+    const currentNs = readLinuxPidNamespace();
+    if (!currentNs || currentNs !== inspected.pidNamespace) return true;
+  }
+  if (inspected.processToken && !inspected.processToken.startsWith(`${process.platform}:`)) return true;
+  const liveness = probeProcessLiveness(inspected.pid);
+  if (liveness === 'dead') return false;
+  if (!inspected.processToken) return true;
+  const current = readProcessInstanceToken(inspected.pid);
+  if (current.status === 'zombie') return false;
+  if (current.status === 'missing') {
+    // Under Linux hidepid=2 or restricted Windows ACLs, a live process owned by another user can look
+    // missing from /proc or process listing while kill(pid, 0) still reports EPERM.
+    return liveness === 'eperm' && probeProcessLiveness(inspected.pid) !== 'dead';
+  }
+  if (current.status === 'unavailable') return true;
+  return current.token === inspected.processToken;
+}
+
+function formatSkillLockContentionError(destSkillDir: string, blockingLockPath?: string): string {
+  if (blockingLockPath) {
+    return `Another Glide process is currently updating "${destSkillDir}"; retry once it finishes (or remove stale lock "${blockingLockPath}" if no Glide process is running).`;
+  }
+  return `Another Glide process is currently updating "${destSkillDir}"; retry once it finishes.`;
+}
+
+/** Scan per-owner lock files for `skill`; remove only confirmed-dead or reused-PID lock files and return the first live/unreadable lock path if any remains. */
+function scanOtherSkillLocks(targetDir: string, skill: string, ownLockName?: string): string | null {
+  if (!fs.existsSync(targetDir)) return null;
   const prefix = skillLockPrefix(skill);
-  let otherHeld = false;
+  let blockingLockPath: string | null = null;
   for (const name of fs.readdirSync(targetDir)) {
     if (!name.startsWith(prefix) || name === ownLockName) continue;
     const full = path.join(targetDir, name);
     const inspected = inspectSkillLock(full, prefix);
     if (inspected.status === 'missing') continue;
-    if (inspected.status === 'invalid' || isProcessAlive(inspected.pid)) {
-      otherHeld = true;
+    if (inspected.status === 'invalid' || isLockOwnerLive(inspected)) {
+      blockingLockPath ??= full;
       continue;
     }
-    // Confirmed dead PID on an immutable per-owner lock filename: removing it can never displace any live owner's lock.
+    // Confirmed dead or reused PID on an immutable per-owner lock filename: removing it can never displace any live owner's lock.
     try { fs.unlinkSync(full); } catch {}
   }
-  return otherHeld;
+  return blockingLockPath;
 }
 
-function isSkillLockHeldByLiveProcess(targetDir: string, skill: string): boolean {
+function findBlockingSkillLock(targetDir: string, skill: string): { inProcess: boolean; lockPath?: string } | null {
   const inProcKey = path.join(targetDir, skill);
-  if (activeSkillLocks.has(inProcKey)) return true;
-  if (!fs.existsSync(targetDir)) return false;
+  if (activeSkillLocks.has(inProcKey)) return { inProcess: true };
+  if (!fs.existsSync(targetDir)) return null;
   const prefix = skillLockPrefix(skill);
   for (const name of fs.readdirSync(targetDir)) {
     if (!name.startsWith(prefix)) continue;
-    const inspected = inspectSkillLock(path.join(targetDir, name), prefix);
+    const full = path.join(targetDir, name);
+    const inspected = inspectSkillLock(full, prefix);
     if (inspected.status === 'missing') continue;
-    if (inspected.status === 'invalid' || isProcessAlive(inspected.pid)) return true;
+    if (inspected.status === 'invalid' || isLockOwnerLive(inspected)) return { inProcess: false, lockPath: full };
   }
-  return false;
+  return null;
 }
 
 /**
  * Acquire a per-skill exclusive lock using immutable per-owner filenames (`<prefix><ownerId>`).
  * Because every publisher creates and releases only its own unique filename and dead-lock reclamation
- * only unlinks confirmed-dead unique filenames, a slow reclaimer can never displace a live owner's lock.
+ * only unlinks confirmed-dead or reused-PID unique filenames, a slow reclaimer can never displace a live owner's lock.
  */
-function acquireSkillLock(targetDir: string, skill: string): { release: () => void } | null {
+function acquireSkillLock(
+  targetDir: string,
+  skill: string,
+): { ok: true; release: () => void } | { ok: false; blockingLockPath?: string } {
   const inProcKey = path.join(targetDir, skill);
-  if (activeSkillLocks.has(inProcKey)) return null;
-  if (scanOtherSkillLocks(targetDir, skill)) return null;
+  if (activeSkillLocks.has(inProcKey)) return { ok: false };
+  const existingBlocking = scanOtherSkillLocks(targetDir, skill);
+  if (existingBlocking) return { ok: false, blockingLockPath: existingBlocking };
 
   const ownerId = randomUUID();
   const ownLockName = `${skillLockPrefix(skill)}${ownerId}`;
   const ownLockPath = path.join(targetDir, ownLockName);
   const tmpLockPath = path.join(targetDir, `.${skill}.glide-tmp-lock-${ownerId}`);
-  const payload = JSON.stringify({ ownerId, pid: process.pid }) + '\n';
+  const ownIdentity = readProcessInstanceToken(process.pid);
+  const host = os.hostname();
+  const pidNamespace = readLinuxPidNamespace();
+  const payload = JSON.stringify({
+    ownerId,
+    pid: process.pid,
+    ...(host ? { host } : {}),
+    platform: process.platform,
+    ...(pidNamespace ? { pidNamespace } : {}),
+    ...(ownIdentity.status === 'ok' ? { processToken: ownIdentity.token } : {}),
+  }) + '\n';
 
   try {
     fs.writeFileSync(tmpLockPath, payload, { encoding: 'utf8', mode: 0o600 });
@@ -211,9 +420,10 @@ function acquireSkillLock(targetDir: string, skill: string): { release: () => vo
 
   // Authoritative post-publish scan: if any concurrent publisher also published a live lock, yield by removing only our own lock.
   try {
-    if (scanOtherSkillLocks(targetDir, skill, ownLockName)) {
+    const concurrentBlocking = scanOtherSkillLocks(targetDir, skill, ownLockName);
+    if (concurrentBlocking) {
       try { fs.unlinkSync(ownLockPath); } catch {}
-      return null;
+      return { ok: false, blockingLockPath: concurrentBlocking };
     }
   } catch (err) {
     try { fs.unlinkSync(ownLockPath); } catch {}
@@ -222,6 +432,7 @@ function acquireSkillLock(targetDir: string, skill: string): { release: () => vo
 
   activeSkillLocks.add(inProcKey);
   return {
+    ok: true,
     release: () => {
       activeSkillLocks.delete(inProcKey);
       try { fs.unlinkSync(ownLockPath); } catch {}
@@ -350,10 +561,11 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
   const createdSubdirs: string[] = [];
   let lock: { release: () => void } | null = null;
   try {
-    lock = acquireSkillLock(targetDir, skill);
-    if (!lock) {
-      throw new Error(`Another Glide process is currently updating "${destSkillDir}"; retry once it finishes.`);
+    const acquired = acquireSkillLock(targetDir, skill);
+    if (!acquired.ok) {
+      throw new Error(formatSkillLockContentionError(destSkillDir, acquired.blockingLockPath));
     }
+    lock = { release: acquired.release };
     if (!force) {
       const stagedTree = listTreePathsRecursive(stageDir);
       if (!stagedTree) {
@@ -475,8 +687,9 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
       const srcSkillDir = path.join(sourceDir, skill);
       const destSkillDir = path.join(targetDir, skill);
       const destSkillFile = path.join(destSkillDir, 'SKILL.md');
-      if (isSkillLockHeldByLiveProcess(targetDir, skill)) {
-        throw new Error(`Another Glide process is currently updating "${destSkillDir}"; retry once it finishes.`);
+      const blockingLock = findBlockingSkillLock(targetDir, skill);
+      if (blockingLock) {
+        throw new Error(formatSkillLockContentionError(destSkillDir, blockingLock.lockPath));
       }
       const hasExistingDir = fs.existsSync(destSkillDir);
       const interruptedInstall = hasExistingDir && readInterruptedSkillOwnership(destSkillDir) !== null;
