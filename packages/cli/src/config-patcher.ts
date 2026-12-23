@@ -27,8 +27,10 @@ interface SpliceEdit {
 }
 
 interface ExistingGlideImport {
-  localName?: string;
-  namespaceName?: string;
+  /** Where the file declares a name for the plugin function. */
+  named: t.Identifier[];
+  /** Where the file declares a name for the whole module. */
+  namespaces: t.Identifier[];
   /** Existing ESM named import declaration from `@srivarsank/glide/vite-plugin` we can append to. */
   namedImportNode?: t.ImportDeclaration;
   /** End offset of an existing CJS `require(...)` binding so TDZ ordering can be verified. */
@@ -378,7 +380,7 @@ function lookupObjectProperty(obj: t.ObjectExpression, keyName: string): Propert
 }
 
 function findExistingGlideImport(body: t.Statement[]): ExistingGlideImport {
-  const result: ExistingGlideImport = {};
+  const result: ExistingGlideImport = { named: [], namespaces: [] };
   for (const stmt of body) {
     if (
       t.isImportDeclaration(stmt)
@@ -389,13 +391,13 @@ function findExistingGlideImport(body: t.Statement[]): ExistingGlideImport {
         if (t.isImportSpecifier(spec) && spec.importKind !== 'type') {
           const importedName = t.isIdentifier(spec.imported) ? spec.imported.name : spec.imported.value;
           if (importedName === GLIDE_EXPORT_NAME) {
-            result.localName = spec.local.name;
+            result.named.push(spec.local);
           }
         } else if (t.isImportNamespaceSpecifier(spec)) {
-          result.namespaceName = spec.local.name;
+          result.namespaces.push(spec.local);
         }
       }
-      if (!result.localName && !result.namedImportNode && stmt.specifiers.some(s => t.isImportSpecifier(s))) {
+      if (result.named.length === 0 && !result.namedImportNode && stmt.specifiers.some(s => t.isImportSpecifier(s))) {
         result.namedImportNode = stmt;
       }
     }
@@ -417,12 +419,12 @@ function findExistingGlideImport(body: t.Statement[]): ExistingGlideImport {
               && (t.isIdentifier(prop.key, { name: GLIDE_EXPORT_NAME }) || t.isStringLiteral(prop.key, { value: GLIDE_EXPORT_NAME }))
               && t.isIdentifier(prop.value)
             ) {
-              result.localName = prop.value.name;
+              result.named.push(prop.value);
               if (typeof stmt.end === 'number') result.cjsDeclEnd = stmt.end;
             }
           }
         } else if (t.isIdentifier(decl.id)) {
-          result.namespaceName = decl.id.name;
+          result.namespaces.push(decl.id);
           if (typeof stmt.end === 'number') result.cjsDeclEnd = stmt.end;
         }
       }
@@ -431,37 +433,34 @@ function findExistingGlideImport(body: t.Statement[]): ExistingGlideImport {
   return result;
 }
 
-/** Whether the file loads Glide in a way that `findExistingGlideImport` does not read, or gives the name of the import to something else. */
-function usesGlideElsewhere(ast: t.File, existing: ExistingGlideImport): boolean {
-  const imported = [existing.localName, existing.namespaceName].filter(name => name !== undefined);
-  const names = imported.length > 0 ? imported : [GLIDE_EXPORT_NAME];
+/** Whether the file loads Glide by an `import()` or a `require()` that `findExistingGlideImport` does not read. */
+function loadsGlideElsewhere(ast: t.File, existing: ExistingGlideImport): boolean {
   let calls = 0;
-  let nameTaken = false;
-  traverse(ast, {
-    CallExpression({ node }) {
-      if (t.isStringLiteral(node.arguments[0], { value: GLIDE_VITE_PLUGIN_SPECIFIER })) calls++;
-    },
-    Scopable({ scope }) {
-      const holdsImport = imported.length > 0 && scope.path.isProgram();
-      if (!holdsImport && names.some(name => scope.hasOwnBinding(name))) nameTaken = true;
-    },
+  t.traverseFast(ast, node => {
+    if (t.isCallExpression(node) && t.isStringLiteral(node.arguments[0], { value: GLIDE_VITE_PLUGIN_SPECIFIER })) calls++;
   });
-  return nameTaken || calls > (existing.cjsDeclEnd === undefined ? 0 : 1);
+  return calls > (existing.cjsDeclEnd === undefined ? 0 : 1);
 }
 
-function isDirectGlideCall(node: t.Expression, existing: ExistingGlideImport): boolean {
+/** The declaration that `name` stands for inside `object`. */
+function declarationAt(ast: t.File, object: t.ObjectExpression, name: string): t.Identifier | undefined {
+  let declaration: t.Identifier | undefined;
+  traverse(ast, {
+    ObjectExpression(path) {
+      if (path.node === object) declaration = path.scope.getBinding(name)?.identifier;
+    },
+  });
+  return declaration;
+}
+
+function isDirectGlideCall(node: t.Expression, existing: ExistingGlideImport, bindings: Bindings): boolean {
   if (!t.isCallExpression(node)) return false;
-  if (existing.localName && t.isIdentifier(node.callee, { name: existing.localName })) return true;
-  if (
-    existing.namespaceName
-    && t.isMemberExpression(node.callee)
-    && !node.callee.computed
-    && t.isIdentifier(node.callee.object, { name: existing.namespaceName })
-    && t.isIdentifier(node.callee.property, { name: GLIDE_EXPORT_NAME })
-  ) {
-    return true;
-  }
-  return false;
+  const { callee } = node;
+  const standsFor = (name: t.Node, declarations: t.Identifier[]) => t.isIdentifier(name)
+    && declarations.some(declaration => declaration === bindings.get(name)?.identifier);
+  return standsFor(callee, existing.named)
+    || (t.isMemberExpression(callee) && !callee.computed
+      && t.isIdentifier(callee.property, { name: GLIDE_EXPORT_NAME }) && standsFor(callee.object, existing.namespaces));
 }
 
 type GlidePresence = 'present' | 'absent' | 'unresolved';
@@ -476,7 +475,7 @@ function combineGlidePresence(items: GlidePresence[]): GlidePresence {
 function reachesGlide(node: t.Node, body: t.Statement[], existing: ExistingGlideImport, bindings: Bindings, seen = new Set<Binding>()): boolean {
   for (const [identifier, binding] of bindings) {
     if (identifier.start! < node.start! || identifier.end! > node.end!) continue;
-    if (identifier.name === existing.localName || identifier.name === existing.namespaceName) return true;
+    if (existing.named.includes(binding.identifier) || existing.namespaces.includes(binding.identifier)) return true;
     if (seen.has(binding)) continue;
     seen.add(binding);
     // A list that changes later can get Glide then.
@@ -494,10 +493,10 @@ function checkPluginsExprGlide(
   bindings: Bindings,
   seenIds = new Set<string>(),
 ): GlidePresence {
-  if (!expr || (!existing.localName && !existing.namespaceName)) return 'absent';
+  if (!expr || existing.named.length + existing.namespaces.length === 0) return 'absent';
   const node = unwrapExpression(expr);
   if (!node) return 'absent';
-  if (isDirectGlideCall(node, existing)) return 'present';
+  if (isDirectGlideCall(node, existing, bindings)) return 'present';
   if (t.isAwaitExpression(node)) return checkPluginsExprGlide(node.argument, body, existing, bindings, seenIds);
   if (t.isArrayExpression(node)) {
     return combineGlidePresence(node.elements.map(el => {
@@ -532,7 +531,7 @@ function checkPluginsExprGlide(
       if (!t.isSpreadElement(prop)) return 'absent';
       const presence = checkPluginsExprGlide(prop.argument, body, existing, bindings, seenIds);
       // Only the plugin itself adds its hooks to the object. A list adds the keys 0, 1 and so on.
-      return presence === 'present' && !isDirectGlideCall(prop.argument, existing) ? 'unresolved' : presence;
+      return presence === 'present' && !isDirectGlideCall(prop.argument, existing, bindings) ? 'unresolved' : presence;
     }));
   }
   return reachesGlide(node, body, existing, bindings) ? 'unresolved' : 'absent';
@@ -617,7 +616,7 @@ function buildImportSplice(
   eol: '\r\n' | '\n',
 ): SpliceEdit | null {
   const { body, directives } = program;
-  if (existing.localName || existing.namespaceName) return null;
+  if (existing.named.length + existing.namespaces.length > 0) return null;
   if (syntax === 'esm' && existing.namedImportNode) {
     const specs = existing.namedImportNode.specifiers.filter((s): s is t.ImportSpecifier => t.isImportSpecifier(s));
     const lastSpec = specs[specs.length - 1];
@@ -819,8 +818,8 @@ export function patchConfigSource(
 
   const body = ast.program.body;
   const existingImport = findExistingGlideImport(body);
-  if (usesGlideElsewhere(ast, existingImport)) {
-    return { status: 'manual-required', reason: 'The config loads @srivarsank/glide/vite-plugin, or uses the name glideSourceStamping, in a way that setup cannot follow. Check that the plugins list has the Glide plugin once.', snippet };
+  if (loadsGlideElsewhere(ast, existingImport)) {
+    return { status: 'manual-required', reason: 'The config loads @srivarsank/glide/vite-plugin with import() or require() in a way that setup cannot follow. Check that the plugins list has the Glide plugin once.', snippet };
   }
   const target = resolveConfigTarget(body, bindings);
   if (target.status === 'manual') {
@@ -840,9 +839,9 @@ export function patchConfigSource(
     };
   }
 
-  const callName = existingImport.localName
-    ?? (existingImport.namespaceName ? `${existingImport.namespaceName}.${GLIDE_EXPORT_NAME}` : GLIDE_EXPORT_NAME);
-  const callExpr = `${callName}()`;
+  const [named] = existingImport.named;
+  const [namespace] = existingImport.namespaces;
+  const callExpr = !named && namespace ? `${namespace.name}.${GLIDE_EXPORT_NAME}()` : `${named?.name ?? GLIDE_EXPORT_NAME}()`;
   const eol = detectEol(source);
 
   const planPluginsOnObject = (
@@ -922,6 +921,12 @@ export function patchConfigSource(
 
   if (!pluginSplices) {
     return { status: 'manual-required', reason: 'Could not compute a safe splice position in the config file.', snippet };
+  }
+
+  const declaration = named ?? namespace;
+  const usedName = declaration?.name ?? GLIDE_EXPORT_NAME;
+  if (declarationAt(ast, rootObj, usedName) !== declaration) {
+    return { status: 'manual-required', reason: `The config uses the name ${usedName} for something else, so setup cannot add the Glide plugin under it.`, snippet };
   }
 
   const edits: SpliceEdit[] = [...pluginSplices];
