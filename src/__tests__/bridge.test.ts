@@ -855,8 +855,26 @@ describe('Bridge Script Syntax & Integrity', () => {
     expect(input.item.value).toBe('Saved value');
     timers.length = 0;
     send({ type: 'glide:clear-optimistic', settle: true });
-    timers.forEach(fn => fn());
+    // Before the 1s settle timer fires, a later rejected edit B must roll back to saved A, not Original.
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Rejected B' });
+    expect(input.item.value).toBe('Rejected B');
+    send({ type: 'glide:clear-optimistic', settle: false });
     expect(input.item.value).toBe('Saved value');
+
+    // Excluded settlement rolls back earlier rejected text + non-resize styles while preserving active resize width.
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { color: 'green' } });
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { width: '220px' } });
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Rejected while resizing' });
+    send({ type: 'glide:clear-optimistic', settle: false, excludeSourceId: 'src/App.tsx:1:1', excludeProperties: ['width'] });
+    expect(input.item.value).toBe('Saved value');
+    expect(first.attrs.has('data-glide-optimistic')).toBe(true);
+    expect(rules.find(r => r.decls.width)?.decls).toEqual({ width: '220px !important' });
+
+    // Single-element clearText rolls back refused text without dropping other elements' styles.
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Dropped text' });
+    send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/Form.tsx:1:1', clearText: true });
+    expect(input.item.value).toBe('Saved value');
+    expect(first.attrs.has('data-glide-optimistic')).toBe(true);
   });
 
   test('an artboard takes a colour scheme inside its own document and gives it back', () => {

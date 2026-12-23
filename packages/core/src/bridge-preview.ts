@@ -13,6 +13,7 @@ interface PreviewTextEntry {
 interface PreviewStyleEntry {
   id: string;
   styles: Record<string, string>;
+  propSeq: Record<string, number>;
   seq: number;
 }
 
@@ -24,7 +25,13 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
   const optimisticStyles = new Map<Element, PreviewStyleEntry>();
   const optimisticTexts = new Map<Element, PreviewTextEntry>();
   let optimisticSeq = 0;
-  let optimisticSettle: { upTo: number; saved: boolean; timer: PreviewTimerId | null } | null = null;
+  let optimisticSettle: {
+    upTo: number;
+    saved: boolean;
+    excludeEl?: Element | null;
+    excludeProps?: string[];
+    timer: PreviewTimerId | null;
+  } | null = null;
 
   function renderOptimisticStyles() {
     let node = document.getElementById('__glide_optimistic__') as HTMLStyleElement | null;
@@ -52,24 +59,38 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
     return node ? el.childNodes.length === 1 && el.firstChild === node && node.nodeValue === entry.value : el.childNodes.length === 0;
   }
 
-  function clearOptimistic(upTo: number, saved: boolean) {
+  function rollbackTextEntry(el: Element, entry: PreviewTextEntry, saved: boolean) {
+    if (entry.originalValue !== undefined) {
+      const control = el as HTMLInputElement | HTMLTextAreaElement;
+      if (!saved && control.value === entry.value) {
+        control.value = entry.originalValue;
+      }
+    } else if (showsPreview(el, entry) && (!saved || entry.nodes.length > 1)) {
+      el.textContent = '';
+      entry.nodes.forEach(function(n) { el.appendChild(n); });
+    }
+  }
+
+  function clearOptimistic(upTo: number, saved: boolean, excludeEl?: Element | null, excludeProps?: string[]) {
     optimisticStyles.forEach(function(entry, el) {
-      if (entry.seq > upTo) return;
-      optimisticStyles.delete(el);
-      el.removeAttribute('data-glide-optimistic');
+      const hasExclude = !!(excludeEl && el === excludeEl && excludeProps && excludeProps.length > 0);
+      for (const prop in entry.styles) {
+        if (!Object.prototype.hasOwnProperty.call(entry.styles, prop)) continue;
+        const pSeq = entry.propSeq[prop] ?? entry.seq;
+        if (pSeq > upTo) continue;
+        if (hasExclude && excludeProps!.indexOf(prop) !== -1) continue;
+        delete entry.styles[prop];
+        delete entry.propSeq[prop];
+      }
+      if (Object.keys(entry.styles).length === 0) {
+        optimisticStyles.delete(el);
+        el.removeAttribute('data-glide-optimistic');
+      }
     });
     optimisticTexts.forEach(function(entry, el) {
       if ((entry.seq ?? 0) > upTo) return;
       optimisticTexts.delete(el);
-      if (entry.originalValue !== undefined) {
-        const control = el as HTMLInputElement | HTMLTextAreaElement;
-        if (!saved && control.value === entry.value) {
-          control.value = entry.originalValue;
-        }
-      } else if (showsPreview(el, entry) && (!saved || entry.nodes.length > 1)) {
-        el.textContent = '';
-        entry.nodes.forEach(function(n) { el.appendChild(n); });
-      }
+      rollbackTextEntry(el, entry, saved);
     });
     renderOptimisticStyles();
   }
@@ -79,7 +100,7 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
     nativeClearTimeout(optimisticSettle.timer);
     const settled = optimisticSettle;
     optimisticSettle = null;
-    clearOptimistic(settled.upTo, settled.saved);
+    clearOptimistic(settled.upTo, settled.saved, settled.excludeEl, settled.excludeProps);
   }
 
   function applyText(el: Element, value: string) {
@@ -110,40 +131,73 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
   }
 
   function applyStyle(el: Element, styles: Record<string, string> | undefined) {
-    const entry = optimisticStyles.get(el) || { id: String(++optimisticSeq), styles: {}, seq: 0 };
+    const entry = optimisticStyles.get(el) || { id: String(++optimisticSeq), styles: {}, propSeq: {}, seq: 0 };
     const nextStyles = styles || {};
+    const seq = ++optimisticSeq;
     for (const prop in nextStyles) {
-      if (Object.prototype.hasOwnProperty.call(nextStyles, prop)) entry.styles[prop] = nextStyles[prop];
+      if (Object.prototype.hasOwnProperty.call(nextStyles, prop)) {
+        entry.styles[prop] = nextStyles[prop];
+        entry.propSeq[prop] = seq;
+      }
     }
-    entry.seq = ++optimisticSeq;
+    entry.seq = seq;
     optimisticStyles.set(el, entry);
     el.setAttribute('data-glide-optimistic', entry.id);
     renderOptimisticStyles();
   }
 
-  function scheduleClear(shouldSettle: boolean) {
-    if (optimisticSettle) nativeClearTimeout(optimisticSettle.timer);
-    optimisticSettle = { upTo: optimisticSeq, saved: !!shouldSettle, timer: null };
-    if (shouldSettle) optimisticSettle.timer = nativeSetTimeout(settle, 1000);
-    else settle();
+  function scheduleClear(shouldSettle: boolean, excludeEl?: Element | null, excludeProps?: string[]) {
+    if (optimisticSettle) settle();
+    optimisticSettle = {
+      upTo: optimisticSeq,
+      saved: !!shouldSettle,
+      excludeEl: excludeEl || null,
+      excludeProps: excludeProps && excludeProps.length ? excludeProps.slice() : undefined,
+      timer: null,
+    };
+    if (shouldSettle) {
+      optimisticTexts.forEach(function(entry, el) {
+        if (entry.originalValue !== undefined) {
+          entry.originalValue = (el as HTMLInputElement | HTMLTextAreaElement).value;
+        }
+      });
+      optimisticSettle.timer = nativeSetTimeout(settle, 1000);
+    } else {
+      settle();
+    }
   }
 
-  function clearElement(el: Element, properties?: string[]) {
-    const entry = optimisticStyles.get(el);
-    if (!entry) return;
-    if (Array.isArray(properties) && properties.length > 0) {
-      for (let i = 0; i < properties.length; i++) {
-        delete entry.styles[properties[i]];
+  function clearElement(el: Element, properties?: string[], clearText?: boolean) {
+    let dirty = false;
+    if (clearText) {
+      const textEntry = optimisticTexts.get(el);
+      if (textEntry) {
+        optimisticTexts.delete(el);
+        rollbackTextEntry(el, textEntry, false);
       }
-      if (Object.keys(entry.styles).length === 0) {
+    }
+    const entry = optimisticStyles.get(el);
+    if (entry && (!clearText || (Array.isArray(properties) && properties.length > 0))) {
+      if (Array.isArray(properties) && properties.length > 0) {
+        for (let i = 0; i < properties.length; i++) {
+          if (Object.prototype.hasOwnProperty.call(entry.styles, properties[i])) {
+            delete entry.styles[properties[i]];
+            delete entry.propSeq[properties[i]];
+            dirty = true;
+          }
+        }
+        if (Object.keys(entry.styles).length === 0) {
+          optimisticStyles.delete(el);
+          el.removeAttribute('data-glide-optimistic');
+          dirty = true;
+        }
+      } else {
         optimisticStyles.delete(el);
         el.removeAttribute('data-glide-optimistic');
+        dirty = true;
       }
-    } else {
-      optimisticStyles.delete(el);
-      el.removeAttribute('data-glide-optimistic');
     }
-    renderOptimisticStyles();
+    if (dirty) renderOptimisticStyles();
   }
 
   function settleIfPending() {

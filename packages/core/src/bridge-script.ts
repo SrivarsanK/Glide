@@ -1350,9 +1350,11 @@ export function glideBridge(
     if (e.data.type === 'glide:clear-optimistic') {
       if (e.data.sourceId) {
         var clearEl = resolveElementById(e.data.sourceId);
-        if (clearEl) bridgePreview.clearElement(clearEl, Array.isArray(e.data.properties) ? e.data.properties : undefined);
+        if (clearEl) bridgePreview.clearElement(clearEl, Array.isArray(e.data.properties) ? e.data.properties : undefined, !!e.data.clearText);
       } else {
-        bridgePreview.scheduleClear(!!e.data.settle);
+        var excludeEl = e.data.excludeSourceId ? resolveElementById(e.data.excludeSourceId) : null;
+        var excludeProps = Array.isArray(e.data.excludeProperties) ? e.data.excludeProperties : undefined;
+        bridgePreview.scheduleClear(!!e.data.settle, excludeEl, excludeProps);
       }
     }
     if (e.data.type === 'glide:preview-style') {
