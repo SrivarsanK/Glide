@@ -44,6 +44,8 @@ const object = <T extends object>(fields: Fields<T>): Parser<T> => (value, at) =
 
 const requestId = optional((value, at) => typeof value === 'number' ? value : text(value, at));
 const transactionId = optional(text);
+// The page reports whatever a component's displayName holds, so one that is not text counts as no name.
+const componentName: Parser<string | undefined> = value => typeof value === 'string' ? value : undefined;
 const digests = optional(record(text));
 const position = optional(oneOf('before', 'after'));
 const placement = optional(oneOf('inside', 'after'));
@@ -114,7 +116,7 @@ const REQUESTS: { [T in RequestType]: Fields<ClientMessages[T]> } = {
   'inspect-animation': { requestId, file: text, line: number, column: number, source: optional(text) },
   'apply-animation': { ...target, transactionId, animation: anything, authoringRepresentation: mutationScope.authoringRepresentation },
   'inspect-props': { requestId, file: text, line: number, column: number, expectedDigest: optional(text) },
-  'inspect-scopes': { requestId, levels: list(object({ file: text, line: number, column: number, name: optional(text), props: optional(record(anything)) })) },
+  'inspect-scopes': { requestId, levels: list(object({ file: text, line: number, column: number, name: componentName, props: optional(record(anything)) })) },
   resolve_component: { file: optional(text), componentName: text, openInEditor: optional(flag) },
   open_component: { file: optional(text), line: optional(number), column: optional(number) },
   'git-branch-create': { branchName: text, projectDir: optional(text) },
