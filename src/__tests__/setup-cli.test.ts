@@ -885,8 +885,37 @@ export default defineConfig({ site: 'https://example.com' });
       expect(fs.readFileSync(cfgPath, 'utf8')).toContain('glideSourceStamping()');
     }
 
+    // Astro supports ESM-syntax astro.config.js without "type": "module", while CJS astro.config.cjs still requires migration.
+    const astroEsmJsDir = makeTempProject('glide-setup-astro-esm-js-');
+    fs.writeFileSync(path.join(astroEsmJsDir, 'package.json'), JSON.stringify({
+      name: 'demo-astro-esm-js',
+      dependencies: { astro: '^6.0.0' },
+      devDependencies: { '@srivarsank/glide': '^3.2.1' },
+    }));
+    const astroEsmJsPath = path.join(astroEsmJsDir, 'astro.config.js');
+    fs.writeFileSync(astroEsmJsPath, "import { defineConfig } from 'astro/config';\nexport default defineConfig({});\n");
+    const astroEsmJsRes = await setupProject({ project: astroEsmJsDir });
+    expect(astroEsmJsRes.ok).toBe(true);
+    expect(astroEsmJsRes.config).toEqual({ status: 'patched', file: 'astro.config.js' });
+    expect(fs.readFileSync(astroEsmJsPath, 'utf8')).toContain('glideSourceStamping()');
+
+    const astroCjsDir = makeTempProject('glide-setup-astro-cjs-');
+    fs.writeFileSync(path.join(astroCjsDir, 'package.json'), JSON.stringify({
+      name: 'demo-astro-cjs',
+      dependencies: { astro: '^6.0.0' },
+      devDependencies: { '@srivarsank/glide': '^3.2.1' },
+    }));
+    const astroCjsPath = path.join(astroCjsDir, 'astro.config.cjs');
+    const astroCjsBefore = 'module.exports = {};\n';
+    fs.writeFileSync(astroCjsPath, astroCjsBefore);
+    const astroCjsRes = await setupProject({ project: astroCjsDir });
+    expect(astroCjsRes.ok).toBe(false);
+    expect(astroCjsRes.config.status).toBe('manual-required');
+    expect(fs.readFileSync(astroCjsPath, 'utf8')).toBe(astroCjsBefore);
+
     // Non-force skill publication preserves an existing empty skill directory (even one created after pre-check),
-    // while force publication replaces it.
+    // recovers an interrupted Glide install marked with .glide-installing, preserves foreign files if a dir contains them,
+    // and force publication replaces it.
     const emptySkillDir = makeTempProject('glide-setup-empty-skill-');
     const skillParent = path.join(emptySkillDir, '.claude', 'skills');
     const racedEmptySkill = path.join(skillParent, 'glide');
@@ -898,12 +927,69 @@ export default defineConfig({ site: 'https://example.com' });
     expect(fs.readdirSync(racedEmptySkill)).toEqual([]);
     expect(fs.existsSync(stage1)).toBe(false);
 
+    // Simulate an interrupted Glide skill install (marker present, partial companion file, missing SKILL.md).
+    fs.writeFileSync(path.join(racedEmptySkill, '.glide-installing'), JSON.stringify({ entries: ['notes.md', 'SKILL.md'], files: ['notes.md', 'SKILL.md'] }) + '\n');
+    fs.writeFileSync(path.join(racedEmptySkill, 'notes.md'), 'partial\n');
+    const stageRecover = path.join(skillParent, '.glide.glide-tmp-recover');
+    fs.mkdirSync(stageRecover, { recursive: true });
+    fs.writeFileSync(path.join(stageRecover, 'notes.md'), 'complete\n');
+    fs.writeFileSync(path.join(stageRecover, 'SKILL.md'), '# Recovered\n');
+    expect(publishSkillDirectory(stageRecover, racedEmptySkill, false)).toBe('installed');
+    expect(fs.readFileSync(path.join(racedEmptySkill, 'SKILL.md'), 'utf8')).toBe('# Recovered\n');
+    expect(fs.readFileSync(path.join(racedEmptySkill, 'notes.md'), 'utf8')).toBe('complete\n');
+    expect(fs.existsSync(path.join(racedEmptySkill, '.glide-installing'))).toBe(false);
+
+    // A directory with .glide-installing plus an unrecognized foreign file is NOT overwritten on recovery.
+    const foreignDir = path.join(skillParent, 'glide-foreign');
+    fs.mkdirSync(path.join(foreignDir, 'references'), { recursive: true });
+    fs.writeFileSync(path.join(foreignDir, '.glide-installing'), JSON.stringify({ entries: ['references', 'SKILL.md'], files: ['references/a.md', 'SKILL.md'] }) + '\n');
+    fs.writeFileSync(path.join(foreignDir, 'references', 'user-notes.md'), 'keep me\n');
+    const stageForeign = path.join(skillParent, '.glide.glide-tmp-foreign');
+    fs.mkdirSync(stageForeign, { recursive: true });
+    fs.writeFileSync(path.join(stageForeign, 'SKILL.md'), '# Glide\n');
+    expect(publishSkillDirectory(stageForeign, foreignDir, false)).toBe('skipped');
+    expect(fs.readFileSync(path.join(foreignDir, 'references', 'user-notes.md'), 'utf8')).toBe('keep me\n');
+
+    // End-to-end setupProject --skills completes an interrupted .claude/skills/glide install instead of skipping it.
+    const recoverProj = makeTempProject('glide-setup-recover-skill-');
+    fs.writeFileSync(path.join(recoverProj, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    const interruptedSkillDir = path.join(recoverProj, '.claude', 'skills', 'glide');
+    fs.mkdirSync(interruptedSkillDir, { recursive: true });
+    fs.writeFileSync(path.join(interruptedSkillDir, '.glide-installing'), JSON.stringify({ entries: ['SKILL.md'], files: ['SKILL.md'] }) + '\n');
+    const recoverRes = await setupProject({ project: recoverProj, skills: true });
+    expect(recoverRes.ok).toBe(true);
+    expect(recoverRes.ai?.skills.files).toContain('.claude/skills/glide/SKILL.md');
+    expect(fs.existsSync(path.join(interruptedSkillDir, 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(interruptedSkillDir, '.glide-installing'))).toBe(false);
+
     const stage2 = path.join(skillParent, '.glide.glide-tmp-test2');
     fs.mkdirSync(stage2, { recursive: true });
     fs.writeFileSync(path.join(stage2, 'SKILL.md'), '# Glide forced\n');
     expect(publishSkillDirectory(stage2, racedEmptySkill, true)).toBe('installed');
     expect(fs.readFileSync(path.join(racedEmptySkill, 'SKILL.md'), 'utf8')).toBe('# Glide forced\n');
     expect(fs.existsSync(stage2)).toBe(false);
+
+    // Atomic updates follow symlinks to the shared target so symlinked MCP configs stay linked.
+    const symDir = makeTempProject('glide-setup-mcp-symlink-');
+    fs.writeFileSync(path.join(symDir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    const sharedMcpTarget = path.join(symDir, 'shared-mcp.json');
+    const mcpLink = path.join(symDir, '.mcp.json');
+    fs.writeFileSync(sharedMcpTarget, JSON.stringify({ mcpServers: { other: { command: 'node', args: ['a.js'] } } }, null, 2) + '\n');
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(sharedMcpTarget, mcpLink);
+      symlinkCreated = true;
+    } catch {
+      // Windows without Developer Mode / symlink privilege skips symlink creation.
+    }
+    if (symlinkCreated) {
+      const symRes = await setupProject({ project: symDir, mcp: true, mcpAgent: 'claude' });
+      expect(symRes.ok).toBe(true);
+      expect(fs.lstatSync(mcpLink).isSymbolicLink()).toBe(true);
+      const updatedTarget = JSON.parse(fs.readFileSync(sharedMcpTarget, 'utf8'));
+      expect(updatedTarget.mcpServers.other).toBeDefined();
+      expect(updatedTarget.mcpServers.glide).toBeDefined();
+    }
 
     // Atomic writes reject concurrent edits and concurrent creates without leaving temp files behind.
     const atomicDir = makeTempProject('glide-atomic-guard-');
