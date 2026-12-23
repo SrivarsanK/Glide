@@ -1050,6 +1050,40 @@ test('sendStylePropsChange sends all merged previewVersions and status settles s
   ]);
 });
 
+test('Load and the reconnect timer keep one connection between them', () => {
+  class FakeSocket {
+    static OPEN = 1;
+    static CLOSED = 3;
+    static all: FakeSocket[] = [];
+    readyState = 0;
+    listeners: Record<string, () => void> = {};
+    constructor() { FakeSocket.all.push(this); }
+    addEventListener(type: string, listener: () => void) { this.listeners[type] = listener; }
+    send() {}
+    drop() { this.readyState = FakeSocket.CLOSED; this.listeners.close(); }
+  }
+  let reconnect = () => {};
+  const { connectSocket, load } = run(`
+    let socket = null, sourceTransport = null, unansweredChanges = 0;
+    ${declarations('connectSocket')}
+    ({ connectSocket, load: ${listener('click', 'connectSocket')} })`, {
+    WebSocket: FakeSocket, window: { location: { protocol: 'http:', host: 'localhost' } }, __glideBoot: { socketPath: '/ws' },
+    createMutationTransport: () => ({ disconnected() {} }), sourceMapping: {}, updateConnectionState() {},
+    document: { getElementById: () => ({ value: '', classList: { add() {} } }) },
+    setTimeout: (callback: () => void) => { reconnect = callback; },
+  });
+  connectSocket();
+  load();
+  expect(FakeSocket.all).toHaveLength(1);
+
+  // Pressed during the wait before a reconnect, Load connects at once, and the end of the wait changes nothing.
+  FakeSocket.all[0].drop();
+  load();
+  expect(FakeSocket.all).toHaveLength(2);
+  reconnect();
+  expect(FakeSocket.all).toHaveLength(2);
+});
+
 describe('overlapping preview navigations', () => {
   /** The real loadApp against a stand-in server that, like the real one, answers port requests in order. */
   function preview() {
