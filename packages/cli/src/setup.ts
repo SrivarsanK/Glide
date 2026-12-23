@@ -252,6 +252,170 @@ function resolveMcpAgents(projectRoot: string, requested?: string): string[] {
   return detected.length > 0 ? detected : [...VALID_MCP_AGENTS];
 }
 
+/** Patch the Vite or Astro config, or create one when the project has none. */
+function setupConfig(project: string, kind: ConfigKind, deps: Record<string, string>, pkgType: unknown, dryRun: boolean): SetupConfigStep {
+  const candidates = kind === 'astro' ? ASTRO_CONFIG_CANDIDATES : VITE_CONFIG_CANDIDATES;
+  const existingName = candidates.find(name => fs.existsSync(path.join(project, name)));
+
+  if (existingName) {
+    const fullPath = path.join(project, existingName);
+    try {
+      assertContainedPath(fullPath, project);
+      const original = fs.readFileSync(fullPath, 'utf8');
+      const syntax = detectModuleSyntax(original, existingName, pkgType);
+      const patched = patchConfigSource(original, { kind, syntax });
+      if (patched.status === 'already-configured') {
+        return { status: 'already-configured', file: existingName };
+      } else if (!isRuntimeEsmConfig(existingName, pkgType, { kind, syntax })) {
+        const ext = path.extname(existingName).toLowerCase();
+        const isTsExt = ext === '.ts' || ext === '.cts';
+        const esmName = `${kind}.config.${isTsExt ? 'mts' : 'mjs'}`;
+        const reason = ext === '.cjs' || ext === '.cts'
+          ? `${existingName} is loaded as CommonJS, and @srivarsank/glide/vite-plugin is ESM-only. Migrate it to ${esmName} (ESM) and add glideSourceStamping().`
+          : `${existingName} is loaded as CommonJS because package.json does not set "type": "module", and @srivarsank/glide/vite-plugin is ESM-only. Rename it to ${esmName} (or add "type": "module" to package.json) and add glideSourceStamping() using ESM syntax.`;
+        return {
+          status: 'manual-required',
+          file: existingName,
+          reason,
+          snippet: manualSnippet(kind, 'esm'),
+        };
+      } else if (patched.status === 'patched') {
+        if (!dryRun) writeFileAtomic(fullPath, patched.code, { expectedExisting: original, containWithin: project });
+        return { status: 'patched', file: existingName };
+      } else {
+        return {
+          status: 'manual-required',
+          file: existingName,
+          reason: patched.reason,
+          snippet: patched.snippet,
+        };
+      }
+    } catch (err) {
+      const msg = `Could not update ${existingName}: ${formatErrorMessage(err)}. Check file permissions and re-run setup.`;
+      return { status: 'failed', file: existingName, error: msg };
+    }
+  }
+
+  const useTs = Boolean(deps['typescript'] || fs.existsSync(path.join(project, 'tsconfig.json')));
+  let fileName: string;
+  if (kind === 'astro') {
+    fileName = 'astro.config.mjs';
+  } else if (useTs) {
+    fileName = pkgType === 'module' ? 'vite.config.ts' : 'vite.config.mts';
+  } else if (pkgType === 'module') {
+    fileName = 'vite.config.js';
+  } else {
+    fileName = 'vite.config.mjs';
+  }
+  const content = createMinimalConfig(kind, 'esm');
+  try {
+    const targetConfigPath = path.join(project, fileName);
+    assertContainedPath(targetConfigPath, project);
+    if (!dryRun) {
+      const concurrentConfig = candidates.find(name => fs.existsSync(path.join(project, name)));
+      if (concurrentConfig) {
+        throw new Error(`Another config file (${concurrentConfig}) appeared on disk while creating ${fileName}; left unchanged.`);
+      }
+      writeFileAtomic(targetConfigPath, content, { expectedExisting: null, containWithin: project });
+    }
+    return { status: 'created', file: fileName };
+  } catch (err) {
+    const msg = `Could not create ${fileName}: ${formatErrorMessage(err)}. Check directory permissions and re-run setup.`;
+    return { status: 'failed', file: fileName, error: msg };
+  }
+}
+
+/** Add glide-components.json to .gitignore once. */
+function setupGitignore(project: string, dryRun: boolean): SetupGitignoreStep {
+  const gitignorePath = path.join(project, '.gitignore');
+  try {
+    assertContainedPath(gitignorePath, project);
+    const hadGitignore = fs.existsSync(gitignorePath);
+    const existingGitignore = hadGitignore ? fs.readFileSync(gitignorePath, 'utf8') : null;
+    const gitignorePatch = patchGitignoreContent(existingGitignore);
+    if (gitignorePatch.status === 'already-ignored') {
+      return { status: 'already-ignored', file: '.gitignore' };
+    } else if (dryRun) {
+      return { status: hadGitignore ? 'would-update' : 'would-create', file: '.gitignore' };
+    } else {
+      writeFileAtomic(gitignorePath, gitignorePatch.content, { expectedExisting: existingGitignore, containWithin: project });
+      return { status: hadGitignore ? 'updated' : 'created', file: '.gitignore' };
+    }
+  } catch (err) {
+    const msg = `Could not update .gitignore: ${formatErrorMessage(err)}. Add "glide-components.json" to .gitignore manually.`;
+    return { status: 'failed', file: '.gitignore', error: msg };
+  }
+}
+
+/** Install the bundled agent skills, leaving existing skill folders alone. */
+function setupSkills(project: string, dryRun: boolean): SetupAiStep['skills'] {
+  try {
+    const installed = installSkills(project, { force: false, dryRun, silent: true, containWithin: project });
+    const toRel = (file: string) => path.relative(project, file).split(path.sep).join('/');
+    const installedFiles = installed.installed.map(toRel);
+    const skippedFiles = installed.skipped.map(toRel);
+    let skillsStatus: SetupAiStep['skills']['status'];
+    if (installedFiles.length === 0 && skippedFiles.length > 0) {
+      const allHaveEntryFile = skippedFiles.every(rel => fs.existsSync(path.join(project, rel)));
+      skillsStatus = allHaveEntryFile ? 'already-installed' : 'skipped';
+    } else if (dryRun) {
+      skillsStatus = 'would-install';
+    } else {
+      skillsStatus = 'installed';
+    }
+    return {
+      status: skillsStatus,
+      files: installedFiles,
+      ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
+    };
+  } catch (err) {
+    const msg = `Could not install AI agent skills: ${formatErrorMessage(err)}. Check that .agents/skills is writable.`;
+    return { status: 'failed', files: [], error: msg };
+  }
+}
+
+/** Register the MCP server with each agent, leaving existing entries alone. */
+function setupMcp(project: string, agents: string[], dryRun: boolean): SetupAiStep['mcp'] {
+  const outcomes = agents.map(agent => {
+    try {
+      return {
+        agent,
+        ...installMcpConfigDetailed(project, agent, {
+          silent: true,
+          overwrite: false,
+          allowJsoncInsert: true,
+          dryRun,
+          containWithin: project,
+        }),
+      };
+    } catch (err) {
+      return { agent, ok: false, file: agent, status: 'failed' as const, error: formatErrorMessage(err) };
+    }
+  });
+  const installedAgents = outcomes.filter(o => o.status === 'installed').map(o => o.agent);
+  const preservedAgents = outcomes.filter(o => o.status === 'already-configured').map(o => o.agent);
+  const mcpErrors = outcomes.map(o => o.error).filter((e): e is string => Boolean(e));
+  let mcpStatus: SetupAiStep['mcp']['status'];
+  if (mcpErrors.length > 0) {
+    mcpStatus = 'failed';
+  } else if (installedAgents.length === 0 && preservedAgents.length > 0) {
+    mcpStatus = 'already-configured';
+  } else if (dryRun) {
+    mcpStatus = 'would-install';
+  } else {
+    mcpStatus = 'installed';
+  }
+  const reportedAgents = mcpStatus === 'installed' || mcpStatus === 'would-install'
+    ? installedAgents
+    : agents;
+  return {
+    status: mcpStatus,
+    agents: reportedAgents,
+    ...(preservedAgents.length > 0 ? { preservedAgents } : {}),
+    ...(mcpErrors.length > 0 ? { errors: mcpErrors } : {}),
+  };
+}
+
 /** Configure Glide in a Vite, Astro, or Next.js project safely and idempotently. */
 export async function setupProject(options: SetupOptions = {}): Promise<SetupResult> {
   const project = path.resolve(options.project ?? process.cwd());
@@ -259,7 +423,6 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
   const nodeVersion = options.nodeVersion ?? process.versions.node;
   const nodeSupported = isSupportedNodeVersion(nodeVersion);
   const pm = detectPackageManager(project, GLIDE_PKG_NAME);
-  const gitignorePath = path.join(project, '.gitignore');
 
   const earlyFailure = (
     error: string,
@@ -319,7 +482,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     );
   }
 
-  // 1. Install @srivarsank/glide as a devDependency when Vite/Astro config will import it.
+  // Install @srivarsank/glide as a devDependency when Vite/Astro config will import it.
   const alreadyInstalled = Boolean(deps[GLIDE_PKG_NAME]);
   let install: SetupInstallStep;
   if (alreadyInstalled) {
@@ -353,184 +516,19 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     }
   }
 
-  // 2. Patch or create Vite/Astro config (Next.js requires no config edit).
-  let configStep: SetupConfigStep;
-  const errors: string[] = [];
-  if (stack === 'next') {
-    configStep = { status: 'not-needed' };
-  } else {
-    const kind: ConfigKind = stack;
-    const candidates = kind === 'astro' ? ASTRO_CONFIG_CANDIDATES : VITE_CONFIG_CANDIDATES;
-    const existingName = candidates.find(name => fs.existsSync(path.join(project, name)));
-
-    if (existingName) {
-      const fullPath = path.join(project, existingName);
-      try {
-        assertContainedPath(fullPath, project);
-        const original = fs.readFileSync(fullPath, 'utf8');
-        const syntax = detectModuleSyntax(original, existingName, pkg.type);
-        const patched = patchConfigSource(original, { kind, syntax });
-        if (patched.status === 'already-configured') {
-          configStep = { status: 'already-configured', file: existingName };
-        } else if (!isRuntimeEsmConfig(existingName, pkg.type, { kind, syntax })) {
-          const ext = path.extname(existingName).toLowerCase();
-          const isTsExt = ext === '.ts' || ext === '.cts';
-          const esmName = `${kind}.config.${isTsExt ? 'mts' : 'mjs'}`;
-          const reason = ext === '.cjs' || ext === '.cts'
-            ? `${existingName} is loaded as CommonJS, and @srivarsank/glide/vite-plugin is ESM-only. Migrate it to ${esmName} (ESM) and add glideSourceStamping().`
-            : `${existingName} is loaded as CommonJS because package.json does not set "type": "module", and @srivarsank/glide/vite-plugin is ESM-only. Rename it to ${esmName} (or add "type": "module" to package.json) and add glideSourceStamping() using ESM syntax.`;
-          configStep = {
-            status: 'manual-required',
-            file: existingName,
-            reason,
-            snippet: manualSnippet(kind, 'esm'),
-          };
-        } else if (patched.status === 'patched') {
-          if (!dryRun) writeFileAtomic(fullPath, patched.code, { expectedExisting: original, containWithin: project });
-          configStep = { status: 'patched', file: existingName };
-        } else {
-          configStep = {
-            status: 'manual-required',
-            file: existingName,
-            reason: patched.reason,
-            snippet: patched.snippet,
-          };
-        }
-      } catch (err) {
-        const msg = `Could not update ${existingName}: ${formatErrorMessage(err)}. Check file permissions and re-run setup.`;
-        configStep = { status: 'failed', file: existingName, error: msg };
-        errors.push(msg);
+  // Next.js requires no config edit.
+  const configStep: SetupConfigStep = stack === 'next'
+    ? { status: 'not-needed' }
+    : setupConfig(project, stack, deps, pkg.type, dryRun);
+  const gitignoreStep = setupGitignore(project, dryRun);
+  const aiStep: SetupAiStep | undefined = options.skills || options.mcp || options.withAi
+    ? {
+        skills: options.skills || options.withAi ? setupSkills(project, dryRun) : { status: 'skipped', files: [] },
+        mcp: plannedMcpAgents ? setupMcp(project, plannedMcpAgents, dryRun) : { status: 'skipped', agents: [] },
       }
-    } else {
-      const useTs = Boolean(deps['typescript'] || fs.existsSync(path.join(project, 'tsconfig.json')));
-      let fileName: string;
-      if (kind === 'astro') {
-        fileName = 'astro.config.mjs';
-      } else if (useTs) {
-        fileName = pkg.type === 'module' ? 'vite.config.ts' : 'vite.config.mts';
-      } else if (pkg.type === 'module') {
-        fileName = 'vite.config.js';
-      } else {
-        fileName = 'vite.config.mjs';
-      }
-      const content = createMinimalConfig(kind, 'esm');
-      try {
-        const targetConfigPath = path.join(project, fileName);
-        assertContainedPath(targetConfigPath, project);
-        if (!dryRun) {
-          const concurrentConfig = candidates.find(name => fs.existsSync(path.join(project, name)));
-          if (concurrentConfig) {
-            throw new Error(`Another config file (${concurrentConfig}) appeared on disk while creating ${fileName}; left unchanged.`);
-          }
-          writeFileAtomic(targetConfigPath, content, { expectedExisting: null, containWithin: project });
-        }
-        configStep = { status: 'created', file: fileName };
-      } catch (err) {
-        const msg = `Could not create ${fileName}: ${formatErrorMessage(err)}. Check directory permissions and re-run setup.`;
-        configStep = { status: 'failed', file: fileName, error: msg };
-        errors.push(msg);
-      }
-    }
-  }
+    : undefined;
+  const errors = [configStep.error, gitignoreStep.error, aiStep?.skills.error, ...(aiStep?.mcp.errors ?? [])].filter(Boolean);
 
-  // 3. Idempotently add glide-components.json to .gitignore.
-  let gitignoreStep: SetupGitignoreStep;
-  try {
-    assertContainedPath(gitignorePath, project);
-    const hadGitignore = fs.existsSync(gitignorePath);
-    const existingGitignore = hadGitignore ? fs.readFileSync(gitignorePath, 'utf8') : null;
-    const gitignorePatch = patchGitignoreContent(existingGitignore);
-    if (gitignorePatch.status === 'already-ignored') {
-      gitignoreStep = { status: 'already-ignored', file: '.gitignore' };
-    } else if (dryRun) {
-      gitignoreStep = { status: hadGitignore ? 'would-update' : 'would-create', file: '.gitignore' };
-    } else {
-      writeFileAtomic(gitignorePath, gitignorePatch.content, { expectedExisting: existingGitignore, containWithin: project });
-      gitignoreStep = { status: hadGitignore ? 'updated' : 'created', file: '.gitignore' };
-    }
-  } catch (err) {
-    const msg = `Could not update .gitignore: ${formatErrorMessage(err)}. Add "glide-components.json" to .gitignore manually.`;
-    gitignoreStep = { status: 'failed', file: '.gitignore', error: msg };
-    errors.push(msg);
-  }
-
-  // 4. Optional AI agent skills & MCP registration (preserves existing skill directories).
-  let aiStep: SetupAiStep | undefined;
-  if (options.skills || options.mcp || options.withAi) {
-    let skillsResult: SetupAiStep['skills'] = { status: 'skipped', files: [] };
-    if (options.skills || options.withAi) {
-      try {
-        const installed = installSkills(project, { force: false, dryRun, silent: true, containWithin: project });
-        const toRel = (file: string) => path.relative(project, file).split(path.sep).join('/');
-        const installedFiles = installed.installed.map(toRel);
-        const skippedFiles = installed.skipped.map(toRel);
-        let skillsStatus: SetupAiStep['skills']['status'];
-        if (installedFiles.length === 0 && skippedFiles.length > 0) {
-          const allHaveEntryFile = skippedFiles.every(rel => fs.existsSync(path.join(project, rel)));
-          skillsStatus = allHaveEntryFile ? 'already-installed' : 'skipped';
-        } else if (dryRun) {
-          skillsStatus = 'would-install';
-        } else {
-          skillsStatus = 'installed';
-        }
-        skillsResult = {
-          status: skillsStatus,
-          files: installedFiles,
-          ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
-        };
-      } catch (err) {
-        const msg = `Could not install AI agent skills: ${formatErrorMessage(err)}. Check that .agents/skills is writable.`;
-        skillsResult = { status: 'failed', files: [], error: msg };
-        errors.push(msg);
-      }
-    }
-
-    let mcpResult: SetupAiStep['mcp'] = { status: 'skipped', agents: [] };
-    if (plannedMcpAgents) {
-      const outcomes = plannedMcpAgents.map(agent => {
-        try {
-          return {
-            agent,
-            ...installMcpConfigDetailed(project, agent, {
-              silent: true,
-              overwrite: false,
-              allowJsoncInsert: true,
-              dryRun,
-              containWithin: project,
-            }),
-          };
-        } catch (err) {
-          return { agent, ok: false, file: agent, status: 'failed' as const, error: formatErrorMessage(err) };
-        }
-      });
-      const installedAgents = outcomes.filter(o => o.status === 'installed').map(o => o.agent);
-      const preservedAgents = outcomes.filter(o => o.status === 'already-configured').map(o => o.agent);
-      const mcpErrors = outcomes.map(o => o.error).filter((e): e is string => Boolean(e));
-      let mcpStatus: SetupAiStep['mcp']['status'];
-      if (mcpErrors.length > 0) {
-        mcpStatus = 'failed';
-      } else if (installedAgents.length === 0 && preservedAgents.length > 0) {
-        mcpStatus = 'already-configured';
-      } else if (dryRun) {
-        mcpStatus = 'would-install';
-      } else {
-        mcpStatus = 'installed';
-      }
-      const reportedAgents = mcpStatus === 'installed' || mcpStatus === 'would-install'
-        ? installedAgents
-        : plannedMcpAgents;
-      mcpResult = {
-        status: mcpStatus,
-        agents: reportedAgents,
-        ...(preservedAgents.length > 0 ? { preservedAgents } : {}),
-        ...(mcpErrors.length > 0 ? { errors: mcpErrors } : {}),
-      };
-      errors.push(...mcpErrors);
-    }
-    aiStep = { skills: skillsResult, mcp: mcpResult };
-  }
-
-  // 5. Build clear next steps tailored to the user's stack and package manager.
   const devCmd = devCommandFor(pm.manager);
   const nextSteps: string[] = [];
   if (install.status === 'skipped' || install.status === 'would-install') {
