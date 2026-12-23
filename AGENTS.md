@@ -36,7 +36,7 @@ Run these from the repository root. Build before `npm run typecheck`: workspace 
 | --- | --- |
 | `npm test` | Every change. Vitest only loads `src/__tests__/**/*.test.ts`. |
 | `npm run typecheck` | Every change, after a build. |
-| `npm run build && npm run test:artifact` | After a change to `packages/overlay/src/editor-html.ts`, `editor-base-styles.ts`, `editor-markup.ts`, `overlay-svg.ts`, `color-popup.ts`, or `viewport-presets.ts` (checks the built `getEditorHTML()` script and VM transport). Bridge script changes (`packages/core/src/bridge-script.ts`, `bridge-snap.ts`, `bridge-dom.ts`, `bridge-preview.ts`, `frame-queries.ts`, `static-freeze.ts`, `window-messages.ts`) are verified by `npm test` (`bridge.test.ts`, `bridge-snap.test.ts`, `window-messages.test.ts`). |
+| `npm run build && npm run test:artifact` | After a change to `packages/overlay/src/editor/main.ts`, `editor-bundle.ts`, `editor-html.ts`, `editor-base-styles.ts`, `editor-markup.ts`, `overlay-svg.ts`, `color-popup.ts`, or `viewport-presets.ts` (checks the built `getEditorHTML()` script, JSON boot payload, and VM transport). Bridge script changes (`packages/core/src/bridge-script.ts`, `bridge-snap.ts`, `bridge-dom.ts`, `bridge-preview.ts`, `frame-queries.ts`, `static-freeze.ts`, `window-messages.ts`) are verified by `npm test` (`bridge.test.ts`, `bridge-snap.test.ts`, `window-messages.test.ts`). |
 | `npm run test:consumer` | Packaged CLI and editor, in Chromium. |
 | `npm run test:hosted` | Editor hosted by Vite, in Chromium. |
 | `npm run test:freeze` | Design mode holds a settled page still, in Chromium. |
@@ -97,7 +97,7 @@ A hand check uses a local app that is not part of this repository. Rebuild Glide
 
 ## Gotchas
 
-- `packages/overlay/src/editor-html.ts` builds the editor as one template literal. The inline script cannot contain a raw backtick or `${`. Put testable helpers in a small module and inject them with `${fn.toString()}` (see `createMutationScope`).
+- The editor's browser script lives in `packages/overlay/src/editor/main.ts` (standard ES imports; `npm run typecheck` does not cover it yet, so run `npx tsc -p packages/overlay/tsconfig.editor.json` and add no new errors) and is bundled into an inline classic `<script>` by `packages/overlay/src/editor-bundle.ts` (`getEditorHTML()` passes per-request values and the session token through `<script id="__glide_boot__" type="application/json">`). Browser-only imports from core must come from `@srivarsank/core/browser`, and `packages/overlay/src/editor/**` stays excluded from `packages/overlay/tsconfig.json` so browser internals never enter published `dist/types/`.
 - `packages/core/src/bridge-script.ts`, `packages/core/src/bridge-snap.ts`, `packages/core/src/bridge-dom.ts`, `packages/core/src/bridge-preview.ts`, `packages/core/src/frame-queries.ts`, `packages/core/src/static-freeze.ts`, and `packages/core/src/window-messages.ts` are injected as source text by `buildBridgeScript` (`packages/core/src/bridge.ts`). Each function serialized this way must stay self-contained: no imports and no references to outer module declarations.
 - Write files with LF line endings.
 - `defaultTailwindTheme()` has `version: null`, and its palette shade values are empty strings. Auto then writes inline styles. A test that expects Tailwind passes a versioned theme (see the "project format" test in `src/__tests__/transaction-structures.test.ts`).

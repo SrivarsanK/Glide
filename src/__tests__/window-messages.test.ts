@@ -124,7 +124,7 @@ test('a preview or a gesture in progress keeps the stage where it is', () => {
 test('the served shell embeds the artboard rule next to the page rule', () => {
   const html = getEditorHTML();
   expect(html).toContain('originOf(frame) !== originOf(frames[0])');
-  expect(html).toContain("data.type === 'glide:marquee-start'");
+  expect(html).toMatch(/data\.type === ['"]glide:marquee-start['"]/);
 });
 
 test('relaxCspHeaderValue strips frame-ancestors and preserves valid CSP headers across strings and arrays', () => {

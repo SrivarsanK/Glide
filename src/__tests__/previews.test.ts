@@ -6,7 +6,7 @@ import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames, previewFrameOrigin } from '../../packages/overlay/src/previews.js';
-import { declarations } from './editor-script.js';
+import { declarations, listener, run } from './editor-script.js';
 
 describe('preview widths', () => {
   test('picks a width under the first breakpoint, then the theme', () => {
@@ -174,7 +174,7 @@ test('the editor reaches the preview through one helper and can show mirrors', (
   expect(html).toContain('function primaryPreview()');
   expect(html).toContain('id="btn-breakpoints"');
   expect(html).toContain('id="breakpoint-mirrors"');
-  expect(html.match(/document\.getElementById\('app-iframe'\)/g)).toHaveLength(1);
+  expect(html.match(/document\.getElementById\(['"]app-iframe['"]\)/g)).toHaveLength(1);
 });
 
 test('optimistic and staged previews broadcast to matching artboards and clear across every artboard', () => {
@@ -441,6 +441,7 @@ test('stageEdit applies staged styles in ascending breakpoint order and restores
 test('replayStagedPreviewsForFrame replays staged edits only to the newly ready artboard in width order', () => {
   const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
   const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
+    'trustedWindowMessage', 'trustedArtboard', 'artboardMessageAction',
     'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'previewStyleInIframe',
     'applyStagedPreviews', 'replayStagedPreviewsForFrame', 'onPageMessage'];
   const functions = names.map(name => declared(script, name)).join('\n');
@@ -996,9 +997,12 @@ test('sendStylePropsChange sends all merged previewVersions and status settles s
   const sent: any[] = [];
   const cleared: any[] = [];
   const timers: Array<() => void> = [];
-  const statusStart = script.indexOf("} else if (message.type === 'status') {");
-  const statusEnd = script.indexOf('// Ignore replayed confirmations', statusStart);
-  const statusSnippet = script.slice(statusStart + '} else if (message.type === \'status\') {'.length, statusEnd);
+  const statusMatch = script.match(/\} else if \(message\.type === ['"]status['"]\) \{/);
+  if (!statusMatch || statusMatch.index == null) throw new Error('Missing status branch');
+  const statusStart = statusMatch.index + statusMatch[0].length;
+  const statusEnd = script.indexOf('if (message.success && message.transactionId)', statusStart);
+  if (statusEnd <= statusStart) throw new Error('Missing appliedTransactions guard');
+  const statusSnippet = script.slice(statusStart, statusEnd);
 
   const context = vm.createContext({ sent, cleared, timers });
   vm.runInContext(`
@@ -1044,4 +1048,244 @@ test('sendStylePropsChange sends all merged previewVersions and status settles s
     { settle: false, sourceId: undefined, properties: undefined, options: { versions: [3] } },
     { settle: true, sourceId: undefined, properties: undefined, options: { versions: [1, 2] } },
   ]);
+});
+
+test('Load and the reconnect timer keep one connection between them', () => {
+  class FakeSocket {
+    static OPEN = 1;
+    static CLOSED = 3;
+    static all: FakeSocket[] = [];
+    readyState = 0;
+    listeners: Record<string, () => void> = {};
+    constructor() { FakeSocket.all.push(this); }
+    addEventListener(type: string, listener: () => void) { this.listeners[type] = listener; }
+    send() {}
+    drop() { this.readyState = FakeSocket.CLOSED; this.listeners.close(); }
+  }
+  const timers: (() => void)[] = [];
+  const { connectSocket, load } = run(`
+    let socket = null, sourceTransport = null, unansweredChanges = 0;
+    ${declarations('connectSocket')}
+    ({ connectSocket, load: ${listener('click', 'connectSocket')} })`, {
+    WebSocket: FakeSocket, window: { location: { protocol: 'http:', host: 'localhost' } }, __glideBoot: { socketPath: '/ws' },
+    createMutationTransport: () => ({ disconnected() {} }), sourceMapping: {}, updateConnectionState() {},
+    document: { getElementById: () => ({ value: '', classList: { add() {} } }) },
+    setTimeout: (callback: () => void) => timers.push(callback),
+  });
+  connectSocket();
+  const [first] = FakeSocket.all;
+  // Connecting, open and closing.
+  for (const state of [0, 1, 2]) {
+    first.readyState = state;
+    load();
+    expect(FakeSocket.all).toHaveLength(1);
+  }
+
+  // Pressed during the wait before a reconnect, Load connects at once, and the end of the wait changes nothing.
+  first.drop();
+  expect(timers).toHaveLength(1);
+  load();
+  expect(FakeSocket.all).toHaveLength(2);
+  timers[0]();
+  expect(FakeSocket.all).toHaveLength(2);
+});
+
+describe('overlapping preview navigations', () => {
+  /** The real loadApp against a stand-in server that, like the real one, answers port requests in order. */
+  function preview() {
+    const server = { port: 3000, requests: [] as number[] };
+    const socket = { readyState: 1, send: (text: string) => server.requests.push(JSON.parse(text).port) };
+    const timers = new Map<number, () => void>();
+    const shown: string[] = [];
+    const loading = { style: { display: 'none' } };
+    let nextTimer = 1;
+    const { loadApp, targetPortAnswered, closed } = run(`
+      let proxyTargetPort = 3000, previewPort = 3000, portChanges = [], unansweredChanges = 0, loadRetry, activeArtboard = null;
+      ${declarations('loadApp', 'changeTargetPort', 'targetPortAnswered')}
+      ({ loadApp, targetPortAnswered, closed: ${listener('close', 'unansweredChanges')} })`, {
+      sourceTransport: { disconnected() {} }, updateConnectionState() {}, connectSocket() {},
+      dot: { classList: { add() {} } }, statusEl: {},
+      __glideBoot: { hosted: false, localOnly: false, appBase: '' },
+      WebSocket: { OPEN: 1 }, URL, socket,
+      document: { getElementById: (id: string) => id === 'canvas-loading' ? loading : null },
+      homePreview: () => ({}), showToast() {},
+      _doLoadApp: (path: string) => shown.push(server.port + path),
+      setTimeout: (callback: () => void) => { timers.set(nextTimer, callback); return nextTimer++; },
+      clearTimeout: (id: number) => timers.delete(id),
+    });
+    return {
+      server, socket, shown, loading,
+      open: (port: number, path: string) => loadApp(`http://localhost:${port}${path}`),
+      openPath: (path: string) => loadApp(path),
+      /** Port 1 stands for one that the server rejects. */
+      answerNext() {
+        const port = server.requests.shift()!;
+        if (port !== 1) server.port = port;
+        targetPortAnswered({ type: 'target-port', success: port !== 1, port: server.port });
+      },
+      answerAll() { while (server.requests.length) this.answerNext(); },
+      /** The connection drops after the server moved its port and before the answers arrive. */
+      drop() {
+        for (const port of server.requests.splice(0)) if (port !== 1) server.port = port;
+        socket.readyState = 3;
+        closed();
+      },
+      runTimers() {
+        const due = [...timers.values()];
+        timers.clear();
+        due.forEach(callback => callback());
+      },
+    };
+  }
+
+  test('a slow port change does not replace a newer address', () => {
+    const page = preview();
+    page.open(4000, '/old');
+    page.open(3000, '/new');
+    page.answerAll();
+    expect(page.shown.at(-1)).toBe('3000/new');
+  });
+
+  test('a rejected port does not lose the address after it, or load it early', () => {
+    const page = preview();
+    page.open(1, '/rejected');
+    page.open(5000, '/new');
+    page.answerAll();
+    expect(page.shown).toEqual(['5000/new']);
+
+    page.open(4000, '/valid');
+    page.open(1, '/rejected');
+    page.answerNext();
+    expect(page.shown).toEqual(['5000/new']);
+    // The server is on port 4000 now, so the preview has to be too.
+    page.answerNext();
+    expect(page.shown).toEqual(['5000/new', '4000/valid']);
+  });
+
+  test('an address waits for every port change before it, also when an earlier one names its port', () => {
+    const page = preview();
+    page.open(4000, '/first');
+    page.open(3000, '/second');
+    page.open(4000, '/third');
+    page.answerNext();
+    page.answerNext();
+    expect(page.shown).toEqual([]);
+    page.answerNext();
+    expect(page.shown).toEqual(['4000/third']);
+  });
+
+  test('a path without a port loads from the app that the preview is moving to', () => {
+    const page = preview();
+    page.open(4000, '/app');
+    page.openPath('/about');
+    expect(page.shown).toEqual([]);
+    page.answerAll();
+    expect(page.shown).toEqual(['4000/about']);
+    page.openPath('/more');
+    expect(page.shown).toEqual(['4000/about', '4000/more']);
+  });
+
+  test('a refused port keeps the page that is open, not one from before it', () => {
+    const page = preview();
+    page.open(4000, '/first');
+    page.answerAll();
+    page.openPath('/second');
+    page.open(1, '/rejected');
+    page.answerAll();
+    expect(page.shown).toEqual(['4000/first', '4000/second']);
+  });
+
+  test('after a refused port, a path without a port loads at once from the current app', () => {
+    const page = preview();
+    page.open(1, '/rejected');
+    expect(page.loading.style.display).toBe('flex');
+    page.answerAll();
+    expect(page.loading.style.display).toBe('none');
+    page.openPath('/about');
+    expect(page.shown).toEqual(['3000/about']);
+  });
+
+  test('a port change whose answer is lost is asked for again only by a new Load, because another editor can move the port', () => {
+    const page = preview();
+    page.open(4000, '/app');
+    page.drop();
+    expect(page.loading.style.display).toBe('none');
+    page.server.port = 6000;
+    page.socket.readyState = 1;
+    page.runTimers();
+    expect(page.server.requests).toEqual([]);
+    expect(page.shown).toEqual([]);
+    page.open(4000, '/app');
+    page.answerAll();
+    expect(page.shown).toEqual(['4000/app']);
+  });
+
+  test('an address opened while the connection closes is not replaced by the one before it', () => {
+    const page = preview();
+    page.open(4000, '/old');
+    page.socket.readyState = 2;
+    page.open(5000, '/new');
+    page.drop();
+    page.socket.readyState = 1;
+    page.runTimers();
+    page.answerAll();
+    expect(page.shown).toEqual(['5000/new']);
+  });
+
+  test('a path without a port keeps the port that waits for the connection', () => {
+    const page = preview();
+    page.socket.readyState = 0;
+    page.open(4000, '/app');
+    page.openPath('/about');
+    page.socket.readyState = 1;
+    page.runTimers();
+    page.answerAll();
+    expect(page.shown).toEqual(['4000/about']);
+  });
+
+  test('after a lost answer and a refusal, the address on the port of the server loads', () => {
+    const page = preview();
+    page.open(4000, '/first');
+    page.open(5000, '/second');
+    page.open(1, '/rejected');
+    page.answerNext();
+    page.drop();
+    page.socket.readyState = 1;
+    page.open(1, '/rejected');
+    page.answerAll();
+    expect(page.shown).toEqual(['5000/second']);
+  });
+
+  test('after a lost answer the port from before is asked for too', () => {
+    const page = preview();
+    page.open(4000, '/app');
+    page.drop();
+    page.socket.readyState = 1;
+    page.open(3000, '/back');
+    page.answerAll();
+    expect(page.shown).toEqual(['3000/back']);
+  });
+
+  test('a retry from before the socket opened does not replace a newer address', () => {
+    const page = preview();
+    page.socket.readyState = 0;
+    page.open(4000, '/old');
+    page.open(3000, '/new');
+    page.socket.readyState = 1;
+    page.runTimers();
+    page.answerAll();
+    expect(page.shown).toEqual(['3000/new']);
+  });
+
+  test('the first load waits for the socket and then for its port', () => {
+    const page = preview();
+    page.socket.readyState = 0;
+    page.open(4000, '/first');
+    page.runTimers();
+    page.socket.readyState = 1;
+    page.runTimers();
+    expect(page.shown).toEqual([]);
+    page.answerAll();
+    expect(page.shown).toEqual(['4000/first']);
+  });
 });

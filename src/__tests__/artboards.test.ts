@@ -27,12 +27,12 @@ const ORIGIN = 'http://localhost:7777';
 // ── Routing: who may speak, and what happens when a click lands on another artboard ──────────────
 // Only the gate at the head of onPageMessage is run: everything before the first message-specific branch.
 const handler = fn('onPageMessage');
-const gateEnd = handler.indexOf("if (data.type === 'glide:ready') {");
+const gateEnd = handler.search(/if \(data\.type === ['"]glide:ready['"]\) \{/);
 if (gateEnd < 0) throw new Error('onPageMessage no longer has the ready branch these tests cut at');
-const gate = handler.slice(0, gateEnd) + "log.push('heard ' + data.type); }";
+const gate = [fn('trustedWindowMessage'), fn('trustedArtboard'), fn('artboardMessageAction'), handler.slice(0, gateEnd) + "log.push('heard ' + data.type); }"].join('\n');
 
 function router() {
-  const context = vm.createContext({ URL });
+  const context = vm.createContext({ URL, __glideBoot: { appBase: '/__glide_proxy__' } });
   vm.runInContext(`
     const window = { location: { href: 'http://127.0.0.1:7777/__glide/' } };
     const home = { name: 'home', src: '${ORIGIN}/', contentWindow: { name: 'home' } };
@@ -332,7 +332,7 @@ test('any tool but Select puts the stage on the page and keeps the mirrors out o
 
 // ── The served shell keeps the pieces these tests read ───────────────────────────────────────────
 test('the only place that reads the page iframe by id is homePreview, so nothing else can pick a stale one', () => {
-  expect(script.match(/document\.getElementById\('app-iframe'\)/g)).toHaveLength(1);
+  expect(script.match(/document\.getElementById\(['"]app-iframe['"]\)/g)).toHaveLength(1);
 });
 
 // ── E1c: page artboards ──────────────────────────────────────────────────────────────────────────
@@ -343,7 +343,7 @@ test('an inactive artboard may report its height and nothing else', () => {
 });
 
 function routeHost() {
-  const context = vm.createContext({ URL });
+  const context = vm.createContext({ URL, __glideBoot: { appBase: '/__glide_proxy__' } });
   vm.runInContext(`
     const window = { location: { href: 'http://127.0.0.1:7777/__glide/' }, prompt: text => answers.shift() };
     const answers = [], toasts = [], posts = [], rendered = [], saves = [];
@@ -392,7 +392,10 @@ test('a page artboard is on the origin of the page, never one a route can name',
 });
 
 test('proxyPath refuses editor-origin and cross-origin hrefs in hosted mode and proxy escapes in standalone mode', () => {
-  const hostedScript = getEditorHTML(undefined, undefined, { hosted: true }).match(/<script>\s*([\s\S]*?)<\/script>/)![1];
+  const hostedHtml = getEditorHTML(undefined, undefined, { hosted: true });
+  const hostedBoot = JSON.parse(hostedHtml.match(/<script id="__glide_boot__" type="application\/json">([\s\S]*?)<\/script>/)![1]);
+  const standaloneBoot = JSON.parse(getEditorHTML().match(/<script id="__glide_boot__" type="application\/json">([\s\S]*?)<\/script>/)![1]);
+  const hostedScript = hostedHtml.match(/<script>\s*([\s\S]*?)<\/script>/)![1];
   const hostedAst = parse(hostedScript);
   let hostedProxyPath = '';
   (function walk(node: any) {
@@ -403,13 +406,13 @@ test('proxyPath refuses editor-origin and cross-origin hrefs in hosted mode and 
       else if (value && typeof value === 'object') walk(value);
     }
   })(hostedAst);
-  const hostedCtx = vm.createContext({ URL, window: { location: { href: 'http://127.0.0.1:5173/__glide/', origin: 'http://127.0.0.1:5173' } } });
+  const hostedCtx = vm.createContext({ URL, __glideBoot: hostedBoot, window: { location: { href: 'http://127.0.0.1:5173/__glide/', origin: 'http://127.0.0.1:5173' } } });
   vm.runInContext(hostedProxyPath, hostedCtx);
   expect(vm.runInContext(`proxyPath('http://localhost:5173/about', 'http://localhost:5173/')`, hostedCtx)).toBe('http://localhost:5173/about');
   expect(vm.runInContext(`proxyPath('http://127.0.0.1:5173/__glide/', 'http://localhost:5173/')`, hostedCtx)).toBe('http://localhost:5173/');
   expect(vm.runInContext(`proxyPath('https://evil.example/x', 'http://localhost:5173/')`, hostedCtx)).toBe('http://localhost:5173/');
 
-  const standaloneCtx = vm.createContext({ URL, window: { location: { href: 'http://localhost:7777/', origin: 'http://localhost:7777' } } });
+  const standaloneCtx = vm.createContext({ URL, __glideBoot: standaloneBoot, window: { location: { href: 'http://localhost:7777/', origin: 'http://localhost:7777' } } });
   vm.runInContext(fn('proxyPath'), standaloneCtx);
   expect(vm.runInContext(`proxyPath('http://localhost:5173/pricing', '/__glide_proxy__/')`, standaloneCtx)).toBe('/__glide_proxy__/pricing');
   expect(vm.runInContext(`proxyPath('http://localhost:7777/__glide/', '/__glide_proxy__/')`, standaloneCtx)).toBe('/__glide_proxy__/');

@@ -137,7 +137,7 @@ Keep collaboration respectful. For a substantial change in behavior, open an iss
 2. Keep public exports compatible unless a breaking change is agreed.
 3. Add regression tests under `src/__tests__/` for behavior changes. Vitest does not discover tests anywhere else.
 4. Run the setup checks above. For browser, CLI or packaging changes, also run `npm run verify:release`.
-5. In the pull request, describe the problem, the new behavior and how you checked it. Add a screenshot when you change what the editor shows.
+5. In the pull request, describe the problem, the new behavior and how you checked it. Add a screenshot when you change what the editor shows. After CI passes, a workflow also attaches one of the default editor to the **Artifacts** tab, which you see once you enable **Pull Request Artifacts** under **Feature preview** in your GitHub profile menu.
 
 Write atomic commits as `type(scope): imperative summary`, for example `fix(ast-writer): preserve comments during class edits`. Keep formatting changes apart from behavior changes. Do not commit generated `dist/`, `node_modules/`, local agent output, credentials or unrelated files.
 

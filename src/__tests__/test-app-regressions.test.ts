@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import { parse } from '@babel/parser';
 import { describe, expect, test } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
+import { createComments } from '../../packages/overlay/src/comments.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { buildBridgeScript } from '../../packages/vite-plugin/src/index.js';
@@ -59,7 +60,7 @@ let cachedEditorScript: string | undefined;
 const editorScript = () => (cachedEditorScript ??= getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1]);
 
 function editor(names: string[]) {
-  const context = vm.createContext({ createSourceMapping, createMutationScope, setTimeout, clearTimeout });
+  const context = vm.createContext({ createSourceMapping, createMutationScope, createComments, setTimeout, clearTimeout });
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), selectionSnapshots = new Map();
     let currentFile = 'src/App.tsx', currentGeneration = 0, editScope = null, representation = '', stagingModeActive = false;
@@ -68,7 +69,7 @@ function editor(names: string[]) {
     const mutationScope = createMutationScope(() => ({ authoringRepresentation: representation || undefined }));
     const sent = [], toasts = [], WebSocket = { OPEN: 1 };
     const socket = { readyState: 1, send(value) { sent.push(JSON.parse(value)); } };
-    const document = { getElementById: () => null, querySelectorAll: () => [] };
+    const document = { getElementById: () => null, querySelectorAll: () => [], addEventListener() {} };
     function showToast(kind, message) { toasts.push(message); }
     let glideClipboard = null;
     function applyOptimisticStyle() {}
@@ -873,8 +874,8 @@ describe('editor', () => {
   });
 
   test('the color popup reads a swatch color the browser reports as rgb()', () => {
-    const context = editor(['cssColorToHex']);
-    expect(vm.runInContext(`cssColorToHex('rgb(255, 0, 0)')`, context)).toBe('#ff0000');
+    const context = editor(['createColorPopup']);
+    expect(vm.runInContext(`createColorPopup({}).cssColorToHex('rgb(255, 0, 0)')`, context)).toBe('#ff0000');
   });
 
   test('the rotation field reads the matrix that getComputedStyle reports', () => {
@@ -1160,14 +1161,16 @@ describe('text edits', () => {
 describe('branch publish dialog regressions', () => {
   test('finalize keeps the checked-out branch label and publish disables while in flight and reports errors in the modal', () => {
     const html = getEditorHTML();
-    const finalizeBlock = html.slice(html.indexOf("message.action === 'finalize'"), html.indexOf("message.action === 'publish'"));
+    const finalizeStart = html.search(/message\.action === ['"]finalize['"]/);
+    const publishStart = html.search(/message\.action === ['"]publish['"]/);
+    const finalizeBlock = finalizeStart >= 0 && publishStart > finalizeStart ? html.slice(finalizeStart, publishStart) : '';
     expect(finalizeBlock).not.toContain('activeBranch = null');
-    expect(finalizeBlock).not.toContain("nameLabel.textContent = 'main'");
+    expect(finalizeBlock).not.toMatch(/nameLabel\.textContent = ['"]main['"]/);
     expect(finalizeBlock).toContain('publish-branch-label');
-    expect(html).toContain("if (publishBtn && publishBtn.disabled) return;");
-    expect(html).toContain("publishBtn.disabled = true; publishBtn.textContent = 'Pushing…'");
-    expect(html).toContain("if (message.action === 'publish') {");
-    expect(html).toContain("link.textContent = message.error || 'Failed to publish branch.'");
+    expect(html).toContain('if (publishBtn && publishBtn.disabled) return;');
+    expect(html).toMatch(/publishBtn\.disabled = true;\s*publishBtn\.textContent = ['"]Pushing…['"]/);
+    expect(html).toMatch(/if \(message\.action === ['"]publish['"]\) \{/);
+    expect(html).toMatch(/link\.textContent = message\.error \|\| ['"]Failed to publish branch\.['"]/);
   });
 });
 
@@ -1177,6 +1180,6 @@ describe('theme color picker regressions', () => {
     expect(html).toContain('id="color-popup-hex" type="text" maxlength="64"');
     expect(html).toContain('colorPopup.selectThemeToken(token.name, token.value)');
     expect(html).toContain('_applyColorToTarget(_cpToken.value, _cpToken.name)');
-    expect(html).toContain("showToast('error', 'Enter a token name and value')");
+    expect(html).toMatch(/showToast\(['"]error['"], ['"]Enter a token name and value['"]\)/);
   });
 });

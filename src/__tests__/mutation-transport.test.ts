@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { declarations } from './editor-script.js';
 import { createMutationTransport } from '../../packages/overlay/src/mutation-transport.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
@@ -93,6 +94,7 @@ test('the served transport releases a cancelled Apply without discarding staged 
   const initializer = script.slice(start, script.indexOf('socket.send =', start));
   const context = vm.createContext({ createSourceMapping });
   vm.runInContext(`
+    ${declarations('createMutationTransport')}
     let sourceTransport = null;
     const sourceMapping = createSourceMapping();
     const sent = [], errors = [];

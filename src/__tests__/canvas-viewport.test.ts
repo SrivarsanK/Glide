@@ -1,5 +1,6 @@
 import vm from 'node:vm';
 import { parse } from '@babel/parser';
+import * as t from '@babel/types';
 import { describe, expect, test } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 
@@ -14,28 +15,15 @@ const functions = ast.program.body
   .map(node => script.slice(node.start!, node.end!)).join('\n');
 
 function messageBranch(type: string): string {
-  const start = script.indexOf(`if (data.type === '${type}')`);
-  function find(node: unknown): { start: number; end: number } | undefined {
-    if (!node || typeof node !== 'object') return;
-    const candidate = node as Record<string, unknown>;
-    if (candidate.type === 'IfStatement' && candidate.start === start) {
-      return candidate as unknown as { start: number; end: number };
-    }
-    for (const value of Object.values(candidate)) {
-      if (Array.isArray(value)) {
-        for (const child of value) {
-          const found = find(child);
-          if (found) return found;
-        }
-      } else if (value && typeof value === 'object') {
-        const found = find(value);
-        if (found) return found;
-      }
-    }
-  }
-  const node = find(ast);
-  if (!node) throw new Error(`Missing message branch: ${type}`);
-  return script.slice(node.start, node.end);
+  const escaped = type.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matcher = new RegExp(`^if\\s*\\(\\s*data\\.type === ['"]${escaped}['"]\\s*\\)$`);
+  const branches: t.IfStatement[] = [];
+  t.traverseFast(ast, node => {
+    if (t.isIfStatement(node) && t.isBlockStatement(node.consequent)
+      && matcher.test(script.slice(node.start!, node.consequent.start!).trim())) branches.push(node);
+  });
+  if (!branches.length) throw new Error(`Missing message branch: ${type}`);
+  return script.slice(branches[0].start!, branches[0].end!);
 }
 
 function canvasHarness() {
