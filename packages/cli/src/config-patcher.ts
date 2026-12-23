@@ -464,13 +464,13 @@ function combineGlidePresence(items: GlidePresence[]): GlidePresence {
 }
 
 /** Whether `node` uses the Glide import, also through the variables and functions of the file that it names. */
-function reachesGlide(node: t.Node, glideName: string | undefined, bindings: Bindings, seen = new Set<Binding>()): boolean {
+function reachesGlide(node: t.Node, existing: ExistingGlideImport, bindings: Bindings, seen = new Set<Binding>()): boolean {
   for (const [identifier, binding] of bindings) {
     if (identifier.start! < node.start! || identifier.end! > node.end!) continue;
-    if (identifier.name === glideName) return true;
+    if (identifier.name === existing.localName || identifier.name === existing.namespaceName) return true;
     if (seen.has(binding)) continue;
     seen.add(binding);
-    if (reachesGlide(binding.path.node, glideName, bindings, seen)) return true;
+    if (reachesGlide(binding.path.node, existing, bindings, seen)) return true;
   }
   return false;
 }
@@ -517,10 +517,14 @@ function checkPluginsExprGlide(
     return binding ? checkPluginsExprGlide(binding.init, body, existing, bindings, seenIds) : 'unresolved';
   }
   if (t.isObjectExpression(node)) {
-    return combineGlidePresence(node.properties.map(prop =>
-      t.isSpreadElement(prop) ? checkPluginsExprGlide(prop.argument, body, existing, bindings, seenIds) : 'absent'));
+    return combineGlidePresence(node.properties.map(prop => {
+      if (!t.isSpreadElement(prop)) return 'absent';
+      const presence = checkPluginsExprGlide(prop.argument, body, existing, bindings, seenIds);
+      // Only the plugin itself adds its hooks to the object. A list adds the keys 0, 1 and so on.
+      return presence === 'present' && !isDirectGlideCall(prop.argument, existing) ? 'unresolved' : presence;
+    }));
   }
-  return reachesGlide(node, existing.localName ?? existing.namespaceName, bindings) ? 'unresolved' : 'absent';
+  return reachesGlide(node, existing, bindings) ? 'unresolved' : 'absent';
 }
 
 function findNextCommaOutsideComments(source: string, from: number, limit: number): number {
