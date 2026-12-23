@@ -249,7 +249,8 @@ describe('overlay controllers', () => {
     const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
     const ast = parse(script);
     const findBranch = (messageType: string) => {
-      const start = script.indexOf(`if (data.type === '${messageType}')`);
+      const escaped = messageType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const start = script.search(new RegExp(`if \\(data\\.type === ['"]${escaped}['"]\\)`));
       let found: { start: number; end: number } | undefined;
       const walk = (node: unknown) => {
         if (!node || typeof node !== 'object' || found) return;

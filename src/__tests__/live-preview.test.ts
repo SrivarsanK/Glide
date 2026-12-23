@@ -189,8 +189,8 @@ describe('E2 editor Live Preview panel shell wiring', () => {
     expect(html).toContain('id="live-preview-panel"');
     expect(html).toContain('id="live-preview-iframe" name="__glide_live_preview__"');
     expect(html).toContain('id="btn-live-preview-popout"');
-    expect(html).toContain("'noopener,noreferrer'");
-    expect(html).toContain("type: 'glide:reload'");
+    expect(html).toMatch(/['"]noopener,noreferrer['"]/);
+    expect(html).toMatch(/type:\s*['"]glide:reload['"]/);
     const artboardFramesSrc = html.slice(html.indexOf('function artboardFrames()'), html.indexOf('function artboardFrames()') + 260);
     expect(artboardFramesSrc).not.toContain('live-preview-iframe');
   });

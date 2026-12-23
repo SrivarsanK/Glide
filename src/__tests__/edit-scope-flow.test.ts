@@ -726,10 +726,10 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
   expect(vm.runInContext('sameSourceFile("src/variants.ts", "C:/repo/src/variants.ts")', guardCtx)).toBe(true);
 
   // 3. Handler wiring, authenticated reconnect currentFile, and removal of digestOnly / handleFileDigestMessage.
-  expect(script).toMatch(/if \(message\.type === 'file-digest'\) \{\s*setTreelessDigest\(message\.file, message\.digest\);\s*syncFileMetadata\(message\);\s*return;\s*\}/);
+  expect(script).toMatch(/if \(message\.type === ['"]file-digest['"]\) \{\s*setTreelessDigest\(message\.file, message\.digest\);\s*syncFileMetadata\(message\);\s*return;\s*\}/);
   expect(script).toContain('if (!acceptTreeMessage(message)) return;');
   expect(script).toContain('handleSceneUpdateMessage(message);');
-  expect(script).toContain("{ type: 'get-tree', ...(currentFile ? { file: currentFile } : {}) }");
+  expect(script).toMatch(/\{ type: ['"]get-tree['"], \.\.\.\(?currentFile \? \{ file: currentFile \} : \{\}\)? \}/);
   expect(script).not.toContain('digestOnly');
   expect(script).not.toContain('handleFileDigestMessage');
 });
@@ -943,6 +943,7 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
 
   const ctx = vm.createContext({ createSourceMapping, createMutationScope });
   vm.runInContext(`
+    ${functions(script, ['createMutationTransport'])}
     let sourceTransport = null;
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
     const stagedEdits = new Map(), selectionSnapshots = new Map(), _styleTimers = new Map(), _pendingEdits = [];

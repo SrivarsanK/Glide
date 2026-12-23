@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import { transformJSXBatch } from '../../packages/ast-writer/src/writer.js';
 import { glideBridge, penPath, polygonPoints, defaultTailwindTheme } from '../../packages/core/src/index.js';
+import { declarations } from './editor-script.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { transformTemplateBatch } from '../../packages/server/src/template-mutations.js';
 
@@ -136,19 +137,17 @@ test('the editor offers the shape tools and the page reports the shape fields', 
   expect(html).toContain('data-tool="polygon"');
   expect(html).toContain('data-tool="star"');
   expect(html).toContain('data-tool="pen"');
-  expect(html).toContain("property: 'data-sides'");
-  expect(html).toContain("property: 'd'");
-  expect(html.indexOf("setTool('arrow')")).toBeLessThan(html.indexOf("setTool('line')"));
-  expect(html.indexOf("setTool('line')")).toBeLessThan(html.indexOf("setTool('pen')"));
+  expect(html).toMatch(/property:\s*['"]data-sides['"]/);
+  expect(html).toMatch(/property:\s*['"]d['"]/);
+  expect(html.search(/setTool\(['"]arrow['"]\)/)).toBeLessThan(html.search(/setTool\(['"]line['"]\)/));
+  expect(html.search(/setTool\(['"]line['"]\)/)).toBeLessThan(html.search(/setTool\(['"]pen['"]\)/));
   const script = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
   expect(() => new Function(script)).not.toThrow();
   expect(glideBridge.toString()).toContain('shapeSides');
   expect(glideBridge.toString()).toContain('data-inner');
   expect(glideBridge.toString()).toContain('pathD');
 
-  const readPenMatch = script.match(/function readPen\(d\) \{[\s\S]*?\n\s{10}\}/);
-  expect(readPenMatch).not.toBeNull();
-  const readPen = new Function(readPenMatch![0] + '\nreturn readPen;')();
+  const readPen = new Function(declarations('readPen') + '\nreturn readPen;')();
   expect(readPen('M 0 0  L 10\n20\tL 30 40')).toEqual([
     { x: 0, y: 0 },
     { x: 10, y: 20 },

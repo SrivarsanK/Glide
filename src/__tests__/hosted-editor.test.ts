@@ -69,8 +69,10 @@ test('attached to a dev server, Glide serves only its own paths and leaves the a
   const { origin, app, port } = await devServer();
   const editor = await get(origin + '/__glide/');
   expect(editor.status).toBe(200);
-  expect(editor.body).toContain("window.location.host + \"/__glide/ws\"");
-  expect(editor.body).toContain('var appBase = "";');
+  const boot = JSON.parse(editor.body.match(/<script id="__glide_boot__" type="application\/json">([\s\S]*?)<\/script>/)![1]);
+  expect(boot.socketPath).toBe('/__glide/ws');
+  expect(boot.appBase).toBe('');
+  expect(boot.hosted).toBe(true);
   expect((await get(origin + '/__glide')).status).toBe(200);
   expect((await get(origin + '/__glide_assets__/lucide.js')).status).toBe(200);
   // App routes live on the app's "localhost" origin; requesting them on the loopback-IP editor origin redirects away.
@@ -84,7 +86,8 @@ test('attached to a dev server, Glide serves only its own paths and leaves the a
 
 test('the editor socket shares the dev server with its HMR socket and still needs the session token', async () => {
   const { origin } = await devServer();
-  const token = (await get(origin + '/__glide/')).body.match(/type: 'hello', token: "([a-f0-9]+)"/)![1];
+  const boot = JSON.parse((await get(origin + '/__glide/')).body.match(/<script id="__glide_boot__" type="application\/json">([\s\S]*?)<\/script>/)![1]);
+  const token = boot.sessionToken as string;
   const hmr = await open(origin.replace('http', 'ws') + '/', origin);
   expect(await hmr.first).toBe('hmr-connected');
   const editor = await open(origin.replace('http', 'ws') + '/__glide/ws', origin);
@@ -148,7 +151,7 @@ test('the editor lives on the loopback IP, so scripts in the app on "localhost" 
   expect(byName.body).not.toContain('token');
   // The page that holds the token cannot be embedded as a cross-origin resource.
   const page = await get(origin + '/__glide/');
-  const token = page.body.match(/type: 'hello', token: "([a-f0-9]+)"/)![1];
+  const token = JSON.parse(page.body.match(/<script id="__glide_boot__" type="application\/json">([\s\S]*?)<\/script>/)![1]).sessionToken as string;
   // A script in the app has the app's origin. It gets no editor socket on either host, even with the token.
   await expect(open(origin.replace('http', 'ws') + '/__glide/ws', app)).rejects.toThrow();
   await expect(open(app.replace('http', 'ws') + '/__glide/ws', app)).rejects.toThrow();
@@ -158,7 +161,7 @@ test('the editor lives on the loopback IP, so scripts in the app on "localhost" 
   expect(JSON.parse(await editor.first)).toMatchObject({ type: 'authenticated', success: true });
   editor.close();
   // The preview loads the app from the other origin.
-  expect(page.body).toContain("appBase = window.location.protocol + '//localhost'");
+  expect(page.body).toMatch(/appBase = window\.location\.protocol \+ ['"]\/\/localhost['"]/);
 });
 
 test('attached to a dev server with CORS middleware, Glide strips Access-Control headers from its own routes only', async () => {
@@ -234,7 +237,7 @@ test('standalone Glide isolates the editor shell on loopback IP from proxied app
   // Editor shell on loopback IP serves the editor pointing its preview iframe to localhost.
   const shell = await get(origin + '/');
   expect(shell.status).toBe(200);
-  expect(shell.body).toContain("appBase = window.location.protocol + '//localhost'");
+  expect(shell.body).toMatch(/appBase = window\.location\.protocol \+ ['"]\/\/localhost['"]/);
 
   // Proxied app routes requested on loopback IP redirect to localhost so app scripts cannot share the editor origin.
   const proxyOnIp = await get(origin + '/__glide_proxy__/');

@@ -14,6 +14,7 @@ import {
   detectCodeLanguage,
   offsetToLineColumn,
 } from '@srivarsank/core';
+import { declarations } from './editor-script.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { GlideServer } from '@srivarsank/server';
 
@@ -695,10 +696,9 @@ describe('TOML Code panel highlighting', () => {
   });
 
   test('runs the embedded editor highlighter in an isolated VM', () => {
-    const editor = getEditorHTML();
-    const initializer = /const codeHighlighter = ([\s\S]*?);\s*let elementSourceSeq/.exec(editor)?.[1];
-    expect(initializer).toBeDefined();
-    const embedded: ReturnType<typeof createCodeHighlighter> = vm.runInNewContext(initializer!);
+    const embedded: ReturnType<typeof createCodeHighlighter> = vm.runInNewContext(
+      `${declarations('createCodeHighlighter')}\ncreateCodeHighlighter();`,
+    );
     const source = ['[[jobs.run]]', 'steps = [{ command = "echo # ok", enabled = true }] # comment'];
     const rows = embedded.tokenizeLines(source.join('\r\n'), 'toml');
     expect(rows.map(row => row.map(token => token.text).join(''))).toEqual(source);
