@@ -1062,7 +1062,7 @@ test('Load and the reconnect timer keep one connection between them', () => {
     send() {}
     drop() { this.readyState = FakeSocket.CLOSED; this.listeners.close(); }
   }
-  let reconnect = () => {};
+  const timers: (() => void)[] = [];
   const { connectSocket, load } = run(`
     let socket = null, sourceTransport = null, unansweredChanges = 0;
     ${declarations('connectSocket')}
@@ -1070,17 +1070,23 @@ test('Load and the reconnect timer keep one connection between them', () => {
     WebSocket: FakeSocket, window: { location: { protocol: 'http:', host: 'localhost' } }, __glideBoot: { socketPath: '/ws' },
     createMutationTransport: () => ({ disconnected() {} }), sourceMapping: {}, updateConnectionState() {},
     document: { getElementById: () => ({ value: '', classList: { add() {} } }) },
-    setTimeout: (callback: () => void) => { reconnect = callback; },
+    setTimeout: (callback: () => void) => timers.push(callback),
   });
   connectSocket();
-  load();
-  expect(FakeSocket.all).toHaveLength(1);
+  const [first] = FakeSocket.all;
+  // Connecting, open and closing.
+  for (const state of [0, 1, 2]) {
+    first.readyState = state;
+    load();
+    expect(FakeSocket.all).toHaveLength(1);
+  }
 
   // Pressed during the wait before a reconnect, Load connects at once, and the end of the wait changes nothing.
-  FakeSocket.all[0].drop();
+  first.drop();
+  expect(timers).toHaveLength(1);
   load();
   expect(FakeSocket.all).toHaveLength(2);
-  reconnect();
+  timers[0]();
   expect(FakeSocket.all).toHaveLength(2);
 });
 
