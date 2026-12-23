@@ -16,6 +16,7 @@ import {
 import { runCli } from '../../packages/cli/src/index.js';
 import { writeFileAtomic } from '../../packages/cli/src/atomic-write.js';
 import { installSkills, publishSkillDirectory } from '../../packages/cli/src/installer.js';
+import { installMcpConfig } from '../../packages/cli/src/mcp.js';
 import {
   formatSetupResult,
   isSupportedNodeVersion,
@@ -1138,32 +1139,25 @@ export default defineConfig({ site: 'https://example.com' });
     expect(fs.existsSync(path.join(interruptedSkillDir, 'SKILL.md'))).toBe(true);
     expect(fs.existsSync(path.join(interruptedSkillDir, '.glide-installing'))).toBe(false);
 
-    // Abrupt exit between mkdirSync(destSkillDir) and writeSkillMarkerAtomic leaves an empty directory plus a sibling
-    // `.glide-claim-<ownerId>` marker; the next non-force run recovers it cleanly while non-empty dirs stay protected.
-    const claimedEmptyDir = path.join(skillParent, 'glide-claimed-empty');
-    fs.mkdirSync(claimedEmptyDir, { recursive: true });
-    const claimFile = path.join(skillParent, '.glide-claimed-empty.glide-claim-interrupted1');
-    fs.writeFileSync(claimFile, JSON.stringify({ ownerId: 'interrupted1' }) + '\n');
-    const stageClaimed = path.join(skillParent, '.glide-claimed-empty.glide-tmp-recover');
-    fs.mkdirSync(stageClaimed, { recursive: true });
-    fs.writeFileSync(path.join(stageClaimed, 'SKILL.md'), '# Recovered after mkdir-only exit\n');
-    expect(publishSkillDirectory(stageClaimed, claimedEmptyDir, false)).toBe('installed');
-    expect(fs.readFileSync(path.join(claimedEmptyDir, 'SKILL.md'), 'utf8')).toBe('# Recovered after mkdir-only exit\n');
-    expect(fs.existsSync(claimFile)).toBe(false);
+    // Fresh non-force publication publishes the complete staged directory atomically without adopting any
+    // pre-existing empty unmarked directory (even if a stale sibling file exists).
+    const freshSkillDir = path.join(skillParent, 'glide-fresh-atomic');
+    const stageFresh = path.join(skillParent, '.glide-fresh-atomic.glide-tmp-1');
+    fs.mkdirSync(stageFresh, { recursive: true });
+    fs.writeFileSync(path.join(stageFresh, 'SKILL.md'), '# Atomic fresh skill\n');
+    expect(publishSkillDirectory(stageFresh, freshSkillDir, false)).toBe('installed');
+    expect(fs.readFileSync(path.join(freshSkillDir, 'SKILL.md'), 'utf8')).toBe('# Atomic fresh skill\n');
+    expect(fs.existsSync(stageFresh)).toBe(false);
+    expect(fs.existsSync(path.join(freshSkillDir, '.glide-installing'))).toBe(false);
 
-    // Even if a stale claim marker exists, a directory that contains user files is never overwritten on non-force runs.
-    const claimedNonEmptyDir = path.join(skillParent, 'glide-claimed-user');
-    fs.mkdirSync(claimedNonEmptyDir, { recursive: true });
-    fs.writeFileSync(path.join(claimedNonEmptyDir, 'team-notes.md'), 'keep user notes\n');
-    const staleUserClaim = path.join(skillParent, '.glide-claimed-user.glide-claim-staleuser1');
-    fs.writeFileSync(staleUserClaim, JSON.stringify({ ownerId: 'staleuser1' }) + '\n');
-    const stageClaimedUser = path.join(skillParent, '.glide-claimed-user.glide-tmp-1');
-    fs.mkdirSync(stageClaimedUser, { recursive: true });
-    fs.writeFileSync(path.join(stageClaimedUser, 'SKILL.md'), '# Should not overwrite\n');
-    expect(publishSkillDirectory(stageClaimedUser, claimedNonEmptyDir, false)).toBe('skipped');
-    expect(fs.readFileSync(path.join(claimedNonEmptyDir, 'team-notes.md'), 'utf8')).toBe('keep user notes\n');
-    expect(fs.existsSync(path.join(claimedNonEmptyDir, 'SKILL.md'))).toBe(false);
-    fs.unlinkSync(staleUserClaim);
+    const unmarkedEmptyDir = path.join(skillParent, 'glide-unmarked-empty');
+    fs.mkdirSync(unmarkedEmptyDir, { recursive: true });
+    const stageUnmarked = path.join(skillParent, '.glide-unmarked-empty.glide-tmp-1');
+    fs.mkdirSync(stageUnmarked, { recursive: true });
+    fs.writeFileSync(path.join(stageUnmarked, 'SKILL.md'), '# Must not adopt empty dir\n');
+    expect(publishSkillDirectory(stageUnmarked, unmarkedEmptyDir, false)).toBe('skipped');
+    expect(fs.readdirSync(unmarkedEmptyDir)).toEqual([]);
+    expect(fs.existsSync(stageUnmarked)).toBe(false);
 
     // Leftover `.glide-bak-*` directories from an interrupted forced reinstall are reported (never silently deleted).
     const backupProj = makeTempProject('glide-setup-leftover-bak-');
@@ -1247,6 +1241,20 @@ export default defineConfig({ site: 'https://example.com' });
       expect(fs.readFileSync(outsideVite, 'utf8')).toBe(viteOriginal);
       expect(fs.readFileSync(outsideGitignore, 'utf8')).toBe(gitignoreOriginal);
       expect(fs.readFileSync(outsideMcp, 'utf8')).toBe(mcpOriginal);
+
+      // Standalone `installMcpConfig` also refuses symlinks that escape the selected project (including VS Code JSONC).
+      const outsideVscodeJsonc = path.join(outsideDir, 'shared-vscode-mcp.json');
+      const vscodeJsoncOriginal = '// shared workspace launcher\n{\n  "servers": {\n    "other": { "type": "stdio", "command": "node", "args": ["a.js"] },\n  },\n}\n';
+      fs.writeFileSync(outsideVscodeJsonc, vscodeJsoncOriginal);
+      fs.mkdirSync(path.join(escapeProj, '.vscode'), { recursive: true });
+      fs.symlinkSync(outsideVscodeJsonc, path.join(escapeProj, '.vscode', 'mcp.json'));
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        expect(installMcpConfig(escapeProj, 'vscode')).toBe(false);
+      } finally {
+        errSpy.mockRestore();
+      }
+      expect(fs.readFileSync(outsideVscodeJsonc, 'utf8')).toBe(vscodeJsoncOriginal);
     }
 
     // Atomic writes reject concurrent edits and concurrent creates without leaving temp files behind.

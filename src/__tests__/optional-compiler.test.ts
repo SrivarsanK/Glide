@@ -330,7 +330,7 @@ describe('optional Vue and Svelte compiler resolution', () => {
     }
   });
 
-  test('maintainRegistryFile falls back to in-memory lastComplete after a failed truncating direct write', async () => {
+  test('maintainRegistryFile restores prior bytes on transient write failure, falls back to lastComplete on persistent failure, and preserves unreadable write-only indexes during incomplete scans', async () => {
     const dir = makeTempDir('glide-reg-mem-fallback-');
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo-mixed', dependencies: { react: '^19.0.0' } }));
     const vuePkgDir = path.join(dir, 'node_modules', '@vue', 'compiler-sfc');
@@ -366,13 +366,46 @@ describe('optional Vue and Svelte compiler resolution', () => {
       };
     });
 
+    // 1. Transient truncating write failure: best-effort restore rewrites the prior valid JSON bytes back on disk.
+    const transientDir = makeTempDir('glide-reg-restore-');
+    fs.writeFileSync(path.join(transientDir, 'package.json'), JSON.stringify({ name: 'demo-restore', dependencies: { react: '^19.0.0' } }));
+    fs.mkdirSync(path.join(transientDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(transientDir, 'src', 'App.tsx'), 'export function App() { return <div>Prior</div>; }\n');
+    const transientRegPath = path.join(transientDir, 'glide-components.json');
+    const seededComplete = JSON.stringify({
+      projectRoot: transientDir,
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      framework: 'react',
+      buckets: [{ name: 'Prior', file: path.join(transientDir, 'src', 'App.tsx'), exportType: 'named', line: 1, column: 0, elements: [], cssFiles: [] }],
+    }, null, 2);
+    fs.writeFileSync(transientRegPath, seededComplete, 'utf8');
+    let transientCalls = 0;
+    const stopTransient = maintainRegistryFile(transientDir, () => {}, undefined, (filePath, data, encoding) => {
+      transientCalls++;
+      if (transientCalls === 1) {
+        fs.writeFileSync(filePath, '{"projectRoot":', encoding);
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      }
+      fs.writeFileSync(filePath, data, encoding);
+    });
+    try {
+      expect(transientCalls).toBe(2);
+      expect(fs.readFileSync(transientRegPath, 'utf8')).toBe(seededComplete);
+    } finally {
+      await stopTransient();
+    }
+
+    // 2. Persistent ENOSPC (both primary write and best-effort restore fail): in-memory lastComplete still rescues
+    //    the next incomplete scan without advancing lastComplete to the failed 2nd write.
     const injectedWrite = (filePath: string, data: string, encoding: BufferEncoding) => {
       writeAttempts++;
       if (writeAttempts === 2) {
-        // Simulate ENOSPC truncating glide-components.json mid-write on a newer complete scan.
         fs.writeFileSync(filePath, '{"projectRoot":', encoding);
-        resolveFailedWrite();
         throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      }
+      if (writeAttempts === 3) {
+        resolveFailedWrite();
+        throw Object.assign(new Error('ENOSPC: restore also failed'), { code: 'ENOSPC' });
       }
       fs.writeFileSync(filePath, data, encoding);
     };
@@ -387,14 +420,11 @@ describe('optional Vue and Svelte compiler resolution', () => {
       expect(updates[0].buckets.some(b => b.file.endsWith('App.tsx'))).toBe(true);
       const initialGeneratedAt = updates[0].generatedAt;
 
-      // Trigger a 2nd complete scan whose write truncates the file and throws ENOSPC.
-      // lastComplete must NOT advance to include Extra.tsx because the write failed.
       await new Promise(resolve => setTimeout(resolve, 150));
       fs.writeFileSync(path.join(srcDir, 'Extra.tsx'), 'export function Extra() { return <span>New</span>; }\n');
       await failedWriteDone;
       expect(updates).toHaveLength(1);
 
-      // Now trigger an incomplete scan; disk JSON is truncated, so fallback must preserve the 1st complete snapshot only.
       fs.writeFileSync(path.join(srcDir, 'Card.vue'), '<template><div>Vue</div></template>\n');
       await secondUpdate;
 
@@ -409,6 +439,47 @@ describe('optional Vue and Svelte compiler resolution', () => {
       if (updateTimer) clearTimeout(updateTimer);
       await stop();
       warn.mockRestore();
+    }
+
+    // 3. On POSIX (non-root), a write-only (0200) glide-components.json is preserved untouched on a restarted
+    //    incomplete first scan, while a complete scan still updates it in place.
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const woDir = makeTempDir('glide-reg-wo-');
+      fs.writeFileSync(path.join(woDir, 'package.json'), JSON.stringify({ name: 'demo-wo', dependencies: { vue: '3.3.13' } }));
+      const woVuePkg = path.join(woDir, 'node_modules', '@vue', 'compiler-sfc');
+      fs.mkdirSync(woVuePkg, { recursive: true });
+      fs.writeFileSync(path.join(woVuePkg, 'package.json'), JSON.stringify({ name: '@vue/compiler-sfc', version: '3.3.13', main: 'index.cjs' }));
+      fs.writeFileSync(path.join(woVuePkg, 'index.cjs'), 'exports.version = "3.3.13"; exports.parse = () => ({ errors: [], descriptor: { template: null } });\n');
+      fs.mkdirSync(path.join(woDir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(woDir, 'src', 'Card.vue'), '<template><div>Vue</div></template>\n');
+
+      const woFile = path.join(woDir, 'glide-components.json');
+      const priorSnapshot = JSON.stringify({ projectRoot: woDir, generatedAt: '2026-01-01T00:00:00.000Z', framework: 'vue', buckets: [{ name: 'Saved', file: 'saved.vue', exportType: 'sfc', line: 1, column: 0, elements: [], cssFiles: [] }] });
+      fs.writeFileSync(woFile, priorSnapshot, { mode: 0o200 });
+      fs.chmodSync(woFile, 0o200);
+      const woWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const stopWoIncomplete = maintainRegistryFile(woDir);
+      try {
+        fs.chmodSync(woFile, 0o600);
+        expect(fs.readFileSync(woFile, 'utf8')).toBe(priorSnapshot);
+      } finally {
+        await stopWoIncomplete();
+        woWarn.mockRestore();
+      }
+
+      // Remove the incompatible Vue file so a complete scan runs against the write-only 0200 file and succeeds.
+      fs.unlinkSync(path.join(woDir, 'src', 'Card.vue'));
+      fs.writeFileSync(path.join(woDir, 'src', 'App.tsx'), 'export function App() { return <div>Complete</div>; }\n');
+      fs.chmodSync(woFile, 0o200);
+      const stopWoComplete = maintainRegistryFile(woDir);
+      try {
+        fs.chmodSync(woFile, 0o600);
+        const updated = JSON.parse(fs.readFileSync(woFile, 'utf8'));
+        expect(updated.incomplete).toBeUndefined();
+        expect(updated.buckets.some((b: { file: string }) => b.file.endsWith('App.tsx'))).toBe(true);
+      } finally {
+        await stopWoComplete();
+      }
     }
   });
 
@@ -469,5 +540,20 @@ describe('optional Vue and Svelte compiler resolution', () => {
       incomplete: { reason: 'missing compiler', skippedFiles: ['src/Card.vue'] },
     }));
     expect(findProjectEntryFile(dir)).toBe(legacyFile);
+
+    // Next.js App Router directory precedence: root `app/` wins over `src/app/` (matching listRoutes).
+    const nextDir = makeTempDir('glide-entry-next-app-');
+    const srcAppPage = path.join(nextDir, 'src', 'app', 'page.tsx');
+    fs.mkdirSync(path.dirname(srcAppPage), { recursive: true });
+    fs.writeFileSync(srcAppPage, 'export default function SrcPage() { return <div/>; }\n');
+    expect(findProjectEntryFile(nextDir)).toBe(srcAppPage);
+
+    const rootAppDir = path.join(nextDir, 'app');
+    const rootAppPage = path.join(rootAppDir, 'page.tsx');
+    fs.mkdirSync(rootAppDir, { recursive: true });
+    // Even if root `app/` has no page yet, Next.js ignores `src/app/`.
+    expect(findProjectEntryFile(nextDir)).toBeNull();
+    fs.writeFileSync(rootAppPage, 'export default function RootPage() { return <main/>; }\n');
+    expect(findProjectEntryFile(nextDir)).toBe(rootAppPage);
   });
 });
