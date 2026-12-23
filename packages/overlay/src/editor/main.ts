@@ -847,7 +847,9 @@ function toggleCodePanel() {
 // ═══════════════════════════════════════════════════════════════
 // WEBSOCKET
 // ═══════════════════════════════════════════════════════════════
+/** Does nothing while there is a connection: answers from a second one would mix with those of the first. */
 function connectSocket() {
+  if (socket && socket.readyState !== WebSocket.CLOSED) return;
   updateConnectionState('connecting');
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   socket = new WebSocket(protocol + '//' + window.location.host + __glideBoot.socketPath);
@@ -8242,9 +8244,7 @@ function triggerFlyingReaction(emoji, x, y) {
 document.getElementById('btn-load').addEventListener('click', () => {
   const url = document.getElementById('app-url').value.trim();
   if (url) loadApp(url);
-  if (!socket || socket.readyState !== WebSocket.OPEN) {
-    connectSocket();
-  }
+  connectSocket();
 });
 
 document.getElementById('app-url').addEventListener('keydown', (e) => {
