@@ -84,7 +84,6 @@ export interface SetupAiStep {
     status: 'installed' | 'already-installed' | 'would-install' | 'skipped' | 'failed';
     files: string[];
     skippedFiles?: string[];
-    warnings?: string[];
     error?: string;
   };
   mcp: {
@@ -467,7 +466,8 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
         const skippedFiles = installed.skipped.map(toRel);
         let skillsStatus: SetupAiStep['skills']['status'];
         if (installedFiles.length === 0 && skippedFiles.length > 0) {
-          skillsStatus = 'already-installed';
+          const allHaveEntryFile = skippedFiles.every(rel => fs.existsSync(path.join(project, rel)));
+          skillsStatus = allHaveEntryFile ? 'already-installed' : 'skipped';
         } else if (dryRun) {
           skillsStatus = 'would-install';
         } else {
@@ -477,12 +477,9 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
           status: skillsStatus,
           files: installedFiles,
           ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
-          ...(installed.warnings?.length ? { warnings: installed.warnings } : {}),
         };
       } catch (err) {
-        const detail = formatErrorMessage(err);
-        const hint = detail.includes('currently updating') ? '' : ' Check that .agents/skills is writable.';
-        const msg = `Could not install AI agent skills: ${detail}${hint}`;
+        const msg = `Could not install AI agent skills: ${formatErrorMessage(err)}. Check that .agents/skills is writable.`;
         skillsResult = { status: 'failed', files: [], error: msg };
         errors.push(msg);
       }
@@ -649,6 +646,8 @@ export function formatSetupResult(result: SetupResult, options: { color?: boolea
       lines.push(formatCliStatus('ok', msg, options));
     } else if (result.ai.skills.status === 'already-installed') {
       lines.push(formatCliStatus('ok', 'AI agent skills are already installed (left existing folders unchanged; run "npx @srivarsank/glide install-skills" to replace them).', options));
+    } else if (result.ai.skills.status === 'skipped' && result.ai.skills.skippedFiles?.length) {
+      lines.push(formatCliStatus('warn', 'Existing AI skill folders were left unchanged (missing SKILL.md; run "npx @srivarsank/glide install-skills" to replace them).', options));
     } else if (result.ai.skills.status === 'would-install') {
       const preserved = result.ai.skills.skippedFiles?.length
         ? ` (${result.ai.skills.skippedFiles.length} existing skill file(s) preserved)`
@@ -656,9 +655,6 @@ export function formatSetupResult(result: SetupResult, options: { color?: boolea
       lines.push(formatCliStatus('info', `Would install AI agent skills (${result.ai.skills.files.length} files)${preserved}.`, options));
     } else if (result.ai.skills.status === 'failed') {
       lines.push(formatCliStatus('error', result.ai.skills.error ?? 'Failed to install AI agent skills.', options));
-    }
-    for (const warning of result.ai.skills.warnings ?? []) {
-      lines.push(formatCliStatus('warn', warning, options));
     }
     if (result.ai.mcp.status === 'installed') {
       const preserved = result.ai.mcp.preservedAgents?.length
