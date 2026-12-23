@@ -8,6 +8,7 @@ import {
   drawExport,
   createCodeHighlighter,
 } from '@srivarsank/core/browser';
+import type { ClientMessage } from '@srivarsank/core';
 import type { EditorBootConfig } from '../editor-html.js';
 import { createSourceMapping } from '../source-mapping.js';
 import {
@@ -7002,6 +7003,13 @@ window.addEventListener('paste', async (e) => {
   const targetAuth = requireEditDigest(targetFile, parsed.line, parsed.column, parsed.hash);
   if (!targetAuth) return;
   const { digest, hash: targetHash } = targetAuth;
+  // The connection can end while the page answers or an image uploads, and a paste is not kept for the next one.
+  const paste = (what: string, content: Pick<ClientMessage<'clipboard-paste'>, 'kind' | 'content' | 'url' | 'alt'>) => {
+    if (transport.send({ type: 'clipboard-paste', file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
+      expectedDigest: digest, placement, ...content })) showToast('info', 'Pasting ' + what + '...');
+    else showToast('error', 'Not connected to Glide server. '
+      + (content.url ? 'The image was uploaded as ' + content.url + ' but not pasted.' : 'Nothing was pasted.'));
+  };
 
   // 2. Image files
   if (imageFile) {
@@ -7020,13 +7028,7 @@ window.addEventListener('paste', async (e) => {
       });
       const payload = await res.json();
       if (!res.ok || !payload.url) throw new Error(payload.error || 'Image upload failed.');
-      transport.send({
-        type: 'clipboard-paste',
-        file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
-        expectedDigest: digest, placement: placement,
-        kind: 'image-url', url: payload.url, alt: alt,
-      });
-      showToast('info', 'Pasting image...');
+      paste('image', { kind: 'image-url', url: payload.url, alt });
     } catch (err) {
       showToast('error', 'Paste image failed: ' + (err && err.message ? err.message : String(err)));
     }
@@ -7042,36 +7044,18 @@ window.addEventListener('paste', async (e) => {
       if (asked === null) return;
       alt = asked;
     }
-    transport.send({
-      type: 'clipboard-paste',
-      file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
-      expectedDigest: digest, placement: placement,
-      kind: 'svg', content: svgSnippet, alt: alt,
-    });
-    showToast('info', 'Pasting SVG...');
+    paste('SVG', { kind: 'svg', content: svgSnippet, alt });
     return;
   }
 
   // 4. HTML
   if (htmlData.trim()) {
-    transport.send({
-      type: 'clipboard-paste',
-      file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
-      expectedDigest: digest, placement: placement,
-      kind: 'html', content: htmlData,
-    });
-    showToast('info', 'Pasting HTML...');
+    paste('HTML', { kind: 'html', content: htmlData });
     return;
   }
 
   // 5. Plain text
-  transport.send({
-    type: 'clipboard-paste',
-    file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
-    expectedDigest: digest, placement: placement,
-    kind: 'text', content: textData,
-  });
-  showToast('info', 'Pasting text...');
+  paste('text', { kind: 'text', content: textData });
 });
 
 function triggerDuplicate() {

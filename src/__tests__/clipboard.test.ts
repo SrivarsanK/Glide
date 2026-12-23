@@ -344,6 +344,35 @@ test('copying puts the source and the page HTML on the clipboard, marked as the 
   expect(await items['text/html'].text()).toBe('<!--glide-clipboard:copytoken--><div>Card</div>');
 });
 
+test('a paste says so when the connection ends before it is sent', async () => {
+  const paste = async (data: Record<string, string>, files: object[], connected: boolean) => {
+    const toasts: string[][] = [];
+    await run(`(${listener('paste', 'triggerPaste')})`, {
+      // The connection is there when the paste starts, and may be gone once the page or the upload has answered.
+      transport: { isOpen: () => true, send: () => connected },
+      showToast: (kind: string, message: string) => toasts.push([kind, message]),
+      fetch: async () => ({ ok: true, json: async () => ({ url: '/assets/photo.png' }) }),
+      readBlobBase64: async () => 'base64', glideSessionToken: 'session-token',
+      frameAsk: async () => ({ parentId: 'src/App.tsx:3:5' }), selectedElement: null,
+      parseSource: () => ({ file: 'src/App.tsx', line: 3, column: 5 }), requireEditDigest: () => ({ digest: 'digest' }),
+      document: { activeElement: null }, window: { prompt: () => 'A photo' }, glideClipboard: null,
+      looksLikeSvgText: (text: string) => text.startsWith('<svg') ? text : null,
+    })({ preventDefault() {}, clipboardData: { getData: (type: string) => data[type] ?? '', files } });
+    return toasts;
+  };
+  const pastes: [string, Record<string, string>, object[]][] = [
+    ['image', {}, [{ name: 'photo.png', type: 'image/png' }]],
+    ['SVG', { 'image/svg+xml': '<svg/>' }, []],
+    ['HTML', { 'text/html': '<p>Hi</p>' }, []],
+    ['text', { 'text/plain': 'Hi' }, []],
+  ];
+  for (const [what, data, files] of pastes) {
+    expect(await paste(data, files, true)).toEqual([['info', `Pasting ${what}...`]]);
+    // The uploaded file stays, so the message names it.
+    expect(await paste(data, files, false)).toEqual([['error', expect.stringMatching(what === 'image' ? /not connected.*\/assets\/photo\.png/i : /not connected/i)]]);
+  }
+});
+
 test('a pasted image and files picked in Assets are uploaded with the session token', async () => {
   const uploads: unknown[][] = [], sent: unknown[] = [], toasts: string[][] = [];
   let refreshed = 0;
