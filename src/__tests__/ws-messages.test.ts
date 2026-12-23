@@ -30,6 +30,13 @@ test.each([
   expect((await request(client, message)).error).toBe(`INVALID_MESSAGE: ${reason}`);
 });
 
+test('a refusal names the request it answers', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  expect(await request(client, { type: 'get-element-source', requestId: 7, file: 'App.tsx', line: '1', column: 1 })).toEqual({
+    type: 'status', action: 'get-element-source', requestId: 7, success: false, error: 'INVALID_MESSAGE: get-element-source.line must be a number.',
+  });
+});
+
 test('null in an optional field means the field is absent, and a null value still removes an attribute', async () => {
   const f = await startTestProject('const App = () => <main><button title="Go">A</button></main>;'), client = await f.connect();
   const removed = await request(client, { ...f.edit({ type: 'attribute', property: 'title', value: null, siblingId: null }), hash: null, breakpoint: null });

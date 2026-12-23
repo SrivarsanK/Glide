@@ -567,12 +567,14 @@ export class GlideServer {
             } catch (err: any) {
               console.error(formatGlideLog('error', `WebSocket handler error: ${formatErrorMessage(err)}`));
               const transactionId = message?.batchId ?? message?.transactionId;
+              const requestId = message?.requestId;
               sendMessage(ws, {
                 type: 'status',
                 action: message?.type,
                 success: false,
                 // The editor's queue waits for a reply that names its transaction, and staged edits also need the action.
                 ...(typeof transactionId === 'string' ? { transactionId } : {}),
+                ...(typeof requestId === 'number' || typeof requestId === 'string' ? { requestId } : {}),
                 // Only a parse failure is malformed JSON; other failures keep their own reason.
                 error: err instanceof SyntaxError ? `Malformed JSON: ${err.message}` : String(err?.message ?? err),
               });
