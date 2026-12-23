@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.editor.json",
+  "compilerOptions": { "strict": true },
+  "exclude": ["src/editor/main.ts"]
+}

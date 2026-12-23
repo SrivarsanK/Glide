@@ -69,7 +69,7 @@ test('the served editor executes the typed mapper and consumes successful transa
   expect(() => new vm.Script(script)).not.toThrow();
   const handler = script.slice(script.indexOf('function applyTransactionMappings('), script.indexOf('function isSourceMatch('));
   const context = vm.createContext({});
-  vm.runInContext(`${declarations('createSourceMapping')}
+  vm.runInContext(`${declarations('createSourceMapping', 'normalizePathSlash', 'sameSourceFile', 'setFileDigest', 'getFileDigest')}
     const sourceMapping = createSourceMapping();
     let currentFile = 'App.tsx';
     let selectedSources = ['App.tsx:1:1:aaaaaaaa'], selectedRects = [];
@@ -78,8 +78,7 @@ test('the served editor executes the typed mapper and consumes successful transa
     let selectedComputedSource = selectedSources[0];
     let glideClipboard = { source: selectedSources[0] };
     const selectionSnapshots = new Map([[selectedSources[0], { tagName: 'button', owners: [], computedStyles: selectedComputedStyles, textContent: 'Save' }]]);
-    const fileDigests = new Map();
-    const normalizePathSlash = value => value.split(String.fromCharCode(92)).join('/');
+    const sourceFileAliases = new Map(), fileDigests = new Map();
     const parseSource = value => sourceMapping.parse(value, currentFile);
     const _styleTimers = new Map(), _pendingEdits = [];
     function trackStaleStamps() {}

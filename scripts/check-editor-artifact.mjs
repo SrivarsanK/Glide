@@ -37,6 +37,7 @@ function extractFunction(name) {
 
 const createSourceMappingSrc = extractFunction('createSourceMapping');
 const createMutationTransportSrc = extractFunction('createMutationTransport');
+const fileVersionsSrc = ['normalizePathSlash', 'sameSourceFile', 'getFileDigest'].map(extractFunction).join('\n');
 const start = script.indexOf('if (!sourceTransport) sourceTransport =');
 assert.ok(start >= 0, 'The distribution must use the shared mutation transport');
 const transport = script.slice(start, script.indexOf('socket.send =', start));
@@ -44,12 +45,12 @@ const transport = script.slice(start, script.indexOf('socket.send =', start));
 vm.runInNewContext(`
   ${createSourceMappingSrc}
   ${createMutationTransportSrc}
+  ${fileVersionsSrc}
   const sourceMapping = createSourceMapping();
   let sourceTransport = null;
   const sent = [];
   const socket = { sendRaw: value => sent.push(JSON.parse(value)) };
-  const fileDigests = new Map([['App.tsx', 'before']]);
-  const normalizePathSlash = value => value;
+  const fileDigests = new Map([['App.tsx', 'before']]), sourceFileAliases = new Map();
   const currentFile = 'App.tsx';
   let sequence = 0;
   const crypto = { randomUUID: () => String(++sequence) };

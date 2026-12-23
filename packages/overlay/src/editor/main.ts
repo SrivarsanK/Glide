@@ -10,6 +10,9 @@ import {
 } from '@srivarsank/core/browser';
 import type { EditorBootConfig } from '../editor-html.js';
 import { createSourceMapping } from '../source-mapping.js';
+import {
+  getFileDigest, normalizePathSlash, ownerProofs, registerSourceAlias, sameSourceFile, setFileDigest,
+} from './file-versions.js';
 import { createComments } from '../comments.js';
 import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceProps } from '../source-props.js';
@@ -856,7 +859,7 @@ function connectSocket() {
   socket.sendRaw = socket.send.bind(socket);
   if (!sourceTransport) sourceTransport = createMutationTransport({
     send: data => socket.sendRaw(data),
-    digest: file => typeof getFileDigest === 'function' ? getFileDigest(file) : fileDigests.get(normalizePathSlash(file)),
+    digest: file => getFileDigest(file),
     currentFile: () => currentFile,
     id: () => 'edit:' + crypto.randomUUID(),
     error: error => showToast('error', error),
@@ -880,14 +883,14 @@ function connectSocket() {
       if (pendingBatch) reportStaleEdits();
       else showToast('info', 'The file changed outside Glide. Glide reloaded it; make the edit again.');
     },
-    sameFile: (a, b) => typeof sameSourceFile === 'function' ? sameSourceFile(a, b) : normalizePathSlash(a) === normalizePathSlash(b),
+    sameFile: sameSourceFile,
     mapping: sourceMapping
   });
   socket.send = data => {
     const message = JSON.parse(data);
     if (message.type === 'edit') {
       message.change = mutationScope.capture(message.change);
-      const proof = typeof ownerProofs !== 'undefined' && ownerProofs.get(message.file + ':' + message.line + ':' + message.column);
+      const proof = ownerProofs.get(message.file + ':' + message.line + ':' + message.column);
       if (proof) { message.expectedDigest = proof.digest; message.hash = proof.hash; }
     }
     return sourceTransport.send(JSON.stringify(message));
@@ -1329,7 +1332,6 @@ try {
   }
 } catch(e) {}
 const stagedEdits = new Map(); // sourceId -> Map<propKey, { change, parsed, timestamp }>
-const fileDigests = new Map();
 let pendingBatch = null;
 let stagedAppliedCount = 0;
 const appliedTransactions = new Set();
@@ -1516,17 +1518,15 @@ function applyStagedPreviews(filterTarget, onlyFrame, activePseudoState) {
     propMap.forEach((item) => {
       const domTarget = item.previewTarget || source;
       if (filterTarget && domTarget !== filterTarget) return;
-      if (typeof getFileDigest === 'function') {
-        if (item.parsed && item.parsed.file && item.parsed.expectedDigest) {
-          const curDigest = getFileDigest(item.parsed.file);
-          if (curDigest && curDigest !== item.parsed.expectedDigest) return;
-        }
-        if (item.sideEffectDigests) {
-          const seFiles = Object.keys(item.sideEffectDigests);
-          for (let si = 0; si < seFiles.length; si++) {
-            const curSe = getFileDigest(seFiles[si]);
-            if (curSe && curSe !== item.sideEffectDigests[seFiles[si]]) return;
-          }
+      if (item.parsed && item.parsed.file && item.parsed.expectedDigest) {
+        const curDigest = getFileDigest(item.parsed.file);
+        if (curDigest && curDigest !== item.parsed.expectedDigest) return;
+      }
+      if (item.sideEffectDigests) {
+        const seFiles = Object.keys(item.sideEffectDigests);
+        for (let si = 0; si < seFiles.length; si++) {
+          const curSe = getFileDigest(seFiles[si]);
+          if (curSe && curSe !== item.sideEffectDigests[seFiles[si]]) return;
         }
       }
       const ch = item.change;
@@ -1801,30 +1801,6 @@ function setTreelessDigest(file, digest) {
 // ═══════════════════════════════════════════════════════════════
 // SOURCE HELPERS
 // ═══════════════════════════════════════════════════════════════
-function normalizePathSlash(str) {
-  if (!str || typeof str !== 'string') return '';
-  return str.split(String.fromCharCode(92)).join('/');
-}
-
-const sourceFileAliases = new Map();
-function registerSourceAlias(canonical, alias) {
-  const normCanon = normalizePathSlash(canonical);
-  const normAlias = normalizePathSlash(alias);
-  if (!normCanon || !normAlias) return;
-  sourceFileAliases.set(normAlias, normCanon);
-  const lowerAlias = /^[a-z]:/i.test(normAlias) ? normAlias.charAt(0).toLowerCase() + normAlias.slice(1) : normAlias;
-  if (lowerAlias !== normAlias) sourceFileAliases.set(lowerAlias, normCanon);
-}
-function sameSourceFile(a, b) {
-  const low = s => (/^[a-z]:/i.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s);
-  const normA = normalizePathSlash(a);
-  const normB = normalizePathSlash(b);
-  const first = sourceFileAliases.get(normA) || sourceFileAliases.get(low(normA)) || normA;
-  const second = sourceFileAliases.get(normB) || sourceFileAliases.get(low(normB)) || normB;
-  if (!first || !second) return false;
-  return /^[a-z]:/i.test(first) && /^[a-z]:/i.test(second)
-    ? first.toLowerCase() === second.toLowerCase() : first === second;
-}
 function syncFileMetadata(message) {
   if (message.file) {
     registerSourceAlias(message.file, message.file);
@@ -1972,37 +1948,8 @@ async function renderSettled() {
   for (let waited = 0; pendingStampRemaps.length && waited < 1500; waited += 50) await new Promise(done => setTimeout(done, 50));
 }
 
-/** Stores a file's digest under this spelling, canonical Windows drive casing, and every alias. */
-function setFileDigest(file, digest) {
-  const low = s => (/^[a-z]:/i.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s);
-  const key = normalizePathSlash(file);
-  if (!key) return;
-  const canon = low(key);
-  fileDigests.set(key, digest);
-  if (canon !== key) fileDigests.set(canon, digest);
-  sourceFileAliases.forEach((target, alias) => {
-    if (sameSourceFile(alias, key)) {
-      fileDigests.set(alias, digest);
-      const aliasCanon = low(alias);
-      if (aliasCanon !== alias) fileDigests.set(aliasCanon, digest);
-    }
-  });
-}
-
-function getFileDigest(file) {
-  const key = normalizePathSlash(file);
-  if (!key) return undefined;
-  if (fileDigests.has(key)) return fileDigests.get(key);
-  const canon = /^[a-z]:/i.test(key) ? key.charAt(0).toLowerCase() + key.slice(1) : key;
-  if (fileDigests.has(canon)) return fileDigests.get(canon);
-  for (const [k, v] of fileDigests.entries()) {
-    if (sameSourceFile(k, key)) return v;
-  }
-  return undefined;
-}
-
 function requireEditDigest(file, line, column, fallbackHash) {
-  const proof = typeof ownerProofs !== 'undefined' && ownerProofs.get(file + ':' + line + ':' + column);
+  const proof = ownerProofs.get(file + ':' + line + ':' + column);
   const digest = (proof && proof.digest) || getFileDigest(file);
   if (!digest) {
     showToast('error', 'Source mapping is not ready. Select the element again.');
@@ -2035,18 +1982,15 @@ function applyTransactionMappings(message) {
   // Read before the write below. Undo of a delete comes back as these bytes and carries no anchor mapping.
   const priorDigests = changedFiles.map(file => ({
     path: file.path,
-    prior: (typeof getFileDigest === 'function' ? getFileDigest(file.path) : undefined)
-      || (typeof fileDigests !== 'undefined' ? fileDigests.get(normalizePathSlash(file.path)) : undefined) || file.oldDigest,
+    prior: getFileDigest(file.path) || file.oldDigest,
     next: file.newDigest
   }));
   changedFiles.forEach(file => {
     if (file.relativePath) {
-      if (typeof registerSourceAlias === 'function') registerSourceAlias(file.path, file.relativePath);
-      if (typeof setFileDigest === 'function') setFileDigest(file.relativePath, file.newDigest);
-      else fileDigests.set(normalizePathSlash(file.relativePath), file.newDigest);
+      registerSourceAlias(file.path, file.relativePath);
+      setFileDigest(file.relativePath, file.newDigest);
     }
-    if (typeof setFileDigest === 'function') setFileDigest(file.path, file.newDigest);
-    else fileDigests.set(normalizePathSlash(file.path), file.newDigest);
+    setFileDigest(file.path, file.newDigest);
   });
   const remaps = message.selectionRemaps || [];
   const deleted = new Set(message.deletedSourceIds || []);
@@ -2081,7 +2025,6 @@ function applyTransactionMappings(message) {
 
   const remap = source => (remaps.length ? sourceMapping.remap(source, remaps, currentFile) : source);
   if (typeof stagedEdits !== 'undefined' && stagedEdits.size) {
-    const sameFilePath = (a, b) => (typeof sameSourceFile === 'function' ? sameSourceFile(a, b) : normalizePathSlash(a) === normalizePathSlash(b));
     const entries = Array.from(stagedEdits.entries());
     stagedEdits.clear();
     const stage = (key, propKey, item) => {
@@ -2092,7 +2035,7 @@ function applyTransactionMappings(message) {
       const nextKey = remap(sourceKey);
       const nextParsed = parseSource(nextKey);
       propMap.forEach((item, propKey) => {
-        const inFile = file => !!file && sameFilePath(file, item.parsed.file);
+        const inFile = file => !!file && sameSourceFile(file, item.parsed.file);
         const changed = changedFiles.find(f => inFile(f.path) || inFile(f.relativePath));
         // Made before an outside change: this save's moves say nothing about its line.
         if (changed && item.parsed.expectedDigest !== changed.oldDigest) { stage(sourceKey, propKey, item); return; }
@@ -2104,8 +2047,8 @@ function applyTransactionMappings(message) {
           const updatedDigests = { ...item.sideEffectDigests };
           Object.keys(updatedDigests).forEach(seKey => {
             const seChanged = changedFiles.find(f =>
-              (f.path && sameFilePath(f.path, seKey))
-              || (f.relativePath && sameFilePath(f.relativePath, seKey))
+              (f.path && sameSourceFile(f.path, seKey))
+              || (f.relativePath && sameSourceFile(f.relativePath, seKey))
             );
             if (seChanged && seChanged.newDigest && updatedDigests[seKey] === seChanged.oldDigest) updatedDigests[seKey] = seChanged.newDigest;
           });
@@ -2138,8 +2081,7 @@ function applyTransactionMappings(message) {
   const applyAnchor = item => {
     if (!item || !item.source) return item;
     const parsed = parseSource(item.source);
-    const same = (a, b) => (typeof sameSourceFile === 'function' ? sameSourceFile(a, b) : normalizePathSlash(a) === normalizePathSlash(b));
-    const file = parsed && parsed.file ? priorDigests.find(entry => same(entry.path, parsed.file)) : undefined;
+    const file = parsed && parsed.file ? priorDigests.find(entry => sameSourceFile(entry.path, parsed.file)) : undefined;
     if (!item.gone && isDeleted(item.source)) {
       const next = { ...item, gone: true, goneEntry: '' };
       if (file && file.next) next.goneDigest = file.next;
@@ -2254,8 +2196,7 @@ function applyTransactionMappings(message) {
   remaps.forEach(item => {
     const target = parseSource(item.oldSourceId);
     if (target && item.newDigest) {
-      if (typeof setFileDigest === 'function') setFileDigest(target.file, item.newDigest);
-      else fileDigests.set(target.file, item.newDigest);
+      setFileDigest(target.file, item.newDigest);
     }
   });
 }
@@ -3212,7 +3153,7 @@ function mutateWorkspace(source, change) {
   const parsed = parseSource(source);
   if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
   // The server rejects edits whose digest does not match the file on disk.
-  const expectedDigest = typeof getFileDigest === 'function' ? getFileDigest(parsed.file) : fileDigests.get(normalizePathSlash(parsed.file));
+  const expectedDigest = getFileDigest(parsed.file);
   if (!expectedDigest) { showToast('error', 'Source mapping is not ready. Select the element again.'); return; }
   socket.send(JSON.stringify({ type: 'edit', ...parsed, expectedDigest, change }));
 }
@@ -4117,7 +4058,7 @@ function acceptSelection(data) {
     const parsed = parseSource(source);
     if (parsed && parsed.file && !parsed.cstSelector) {
       currentFile = parsed.file;
-      if (typeof ownerProofs !== 'undefined') ownerProofs.delete(parsed.file + ':' + parsed.line + ':' + parsed.column);
+      ownerProofs.delete(parsed.file + ':' + parsed.line + ':' + parsed.column);
     }
   }
 
@@ -4170,21 +4111,16 @@ const heldPageMessages = [];
 let holdingPage = false;
 let resolveSeq = 0;
 let pendingResolve = null;
-let ownerProofs = new Map();
 function applyResolvedSource(message) {
   if (!pendingResolve || message.requestId !== pendingResolve.id) return;
   const previous = pendingResolve.source;
   pendingResolve = null;
   if (!message.success || typeof message.stamp !== 'string' || !message.stamp) return;
   if (!selectedElement || selectedElement.source !== previous) return;
-  if (typeof ownerProofs !== 'undefined') {
-    if (typeof message.digest === 'string' && typeof message.hash === 'string') {
-      ownerProofs.delete(message.stamp);
-      ownerProofs.set(message.stamp, { digest: message.digest, hash: message.hash });
-      if (ownerProofs.size > 500) ownerProofs.delete(ownerProofs.keys().next().value);
-    } else {
-      ownerProofs.delete(message.stamp);
-    }
+  ownerProofs.delete(message.stamp);
+  if (typeof message.digest === 'string' && typeof message.hash === 'string') {
+    ownerProofs.set(message.stamp, { digest: message.digest, hash: message.hash });
+    if (ownerProofs.size > 500) ownerProofs.delete(ownerProofs.keys().next().value);
   }
   const index = selectedSources.indexOf(previous);
   if (index !== -1) selectedSources[index] = message.stamp;

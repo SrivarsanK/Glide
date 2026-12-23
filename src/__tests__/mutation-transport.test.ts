@@ -94,13 +94,12 @@ test('the served transport releases a cancelled Apply without discarding staged 
   const initializer = script.slice(start, script.indexOf('socket.send =', start));
   const context = vm.createContext({ createSourceMapping });
   vm.runInContext(`
-    ${declarations('createMutationTransport')}
+    ${declarations('createMutationTransport', 'normalizePathSlash', 'sameSourceFile', 'getFileDigest')}
     let sourceTransport = null;
     const sourceMapping = createSourceMapping();
     const sent = [], errors = [];
     const socket = { sendRaw: value => sent.push(JSON.parse(value)) };
-    const fileDigests = new Map([['App.tsx', 'before']]);
-    const normalizePathSlash = value => value;
+    const fileDigests = new Map([['App.tsx', 'before']]), sourceFileAliases = new Map();
     let currentFile = 'App.tsx';
     const crypto = { randomUUID: () => 'live' };
     const showToast = (kind, value) => errors.push(value);

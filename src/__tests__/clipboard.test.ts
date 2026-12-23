@@ -359,7 +359,7 @@ test('a pasted image and files picked in Assets are uploaded with the session to
     socket: { readyState: 1, send: (data: string) => sent.push(JSON.parse(data)) }, WebSocket: { OPEN: 1 },
     document: { activeElement: null }, window: { prompt: () => 'A photo' }, glideClipboard: null, looksLikeSvgText: () => null,
     selectedElement: { source: 'src/App.tsx:3:5' }, selectedElementTag: () => 'div', PASTE_CONTAINERS: ['div'],
-    parseSource: () => ({ file: 'src/App.tsx', line: 3, column: 5 }), getFileDigest: () => 'digest',
+    parseSource: () => ({ file: 'src/App.tsx', line: 3, column: 5 }), getFileDigest: () => 'digest', ownerProofs: new Map(),
     assetUploadInput: input, requestProjectAssets: () => { refreshed++; },
   };
   const upload = (name: string) => ['POST', '/__glide/upload-asset', 'session-token', { fileName: name, dataBase64: 'base64 of ' + name }];

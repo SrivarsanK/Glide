@@ -67,7 +67,7 @@ test('hovering another component never requests its tree or replaces the active 
 test('selection bounds remain live while a persisted position update is pending', () => {
   const context = vm.createContext({ createSourceMapping });
   vm.runInContext(`
-    const sourceMapping = createSourceMapping();
+    const sourceMapping = createSourceMapping(), ownerProofs = new Map();
     let currentFile = 'App.tsx', isResizing = false, isDragging = false, isPendingPositionUpdate = true;
     let selectedElement, selectedRect, selectedComputedStyles, selectedComputedSource = null, selectedSources = [], selectedRects = [], pendingStampRemaps = [];
     const selectionSnapshots = new Map();
@@ -85,7 +85,7 @@ test('selection bounds remain live while a persisted position update is pending'
 test('deselecting one of two selected elements restores the other one\'s tag, styles, text, and owners', () => {
   const context = vm.createContext({ createSourceMapping });
   vm.runInContext(`
-    const sourceMapping = createSourceMapping();
+    const sourceMapping = createSourceMapping(), ownerProofs = new Map();
     let currentFile = 'App.tsx', isResizing = false, isDragging = false, isPendingPositionUpdate = false;
     let selectedElement, selectedRect, selectedComputedStyles, selectedComputedSource = null, selectedSources = [], selectedRects = [], pendingStampRemaps = [];
     const selectionSnapshots = new Map(), populated = [];
@@ -119,7 +119,7 @@ test('deselecting one of two selected elements restores the other one\'s tag, st
 test('deselecting after a source remap keeps the remaining element\'s snapshot and drops deleted snapshots', () => {
   const context = vm.createContext({ createSourceMapping });
   vm.runInContext(`
-    const sourceMapping = createSourceMapping();
+    const sourceMapping = createSourceMapping(), ownerProofs = new Map();
     let currentFile = 'App.tsx', isResizing = false, isDragging = false, isPendingPositionUpdate = false;
     let selectedElement, selectedRect, selectedComputedStyles, selectedComputedSource = null, selectedSources = [], selectedRects = [], pendingStampRemaps = [];
     let glideClipboard = null, elementsChanged = false;
@@ -127,7 +127,7 @@ test('deselecting after a source remap keeps the remaining element\'s snapshot a
     const document = { querySelectorAll() { return []; } };
     const primaryPreview = () => ({ contentWindow: { postMessage(message) { posted.push(message.type); } } });
     function drawOverlay() {} function populatePropsFromComputed() {} function commitFocusedField() {} function resetEditScope() {}
-    function showNoSelection() {} function clearOverlay() {} function setFileDigest() {} function trackStaleStamps() {}
+    function showNoSelection() {} function clearOverlay() {} function getFileDigest() {} function setFileDigest() {} function trackStaleStamps() {}
     ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('applyTransactionMappings')} ${fn('acceptSelection')} ${fn('clearEditorSelection')}
     const rect = { x: 0, y: 0, width: 10, height: 10 };
     const owners = [{ name: 'Card', source: 'App.tsx:7:1', props: {}, root: true }];
@@ -171,7 +171,7 @@ test('deselecting after a source remap keeps the remaining element\'s snapshot a
 test('clearing selection empties selectionSnapshots and computed styles', () => {
   const context = vm.createContext({ createSourceMapping });
   vm.runInContext(`
-    const sourceMapping = createSourceMapping();
+    const sourceMapping = createSourceMapping(), ownerProofs = new Map();
     let currentFile = 'App.tsx', isPendingPositionUpdate = false;
     let selectedElement, selectedRect, selectedComputedStyles, selectedComputedSource = null, selectedSources = [], selectedRects = [], pendingStampRemaps = [];
     const selectionSnapshots = new Map();
@@ -352,7 +352,7 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
           }
         },
       };
-      ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('isSourceMatch')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')}
+      ${fn('normalizePathSlash')} ${fn('registerSourceAlias')} ${fn('sameSourceFile')} ${fn('isSourceMatch')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')}
       ${fn('getStagedCount')} ${fn('stageEdit')} ${fn('applyStagedEdits')} ${fn('applyTransactionMappings')} ${fn('refreshSelectionPanels')}
       setFileDigest('App.tsx', ${JSON.stringify(contentDigest(initial))});
     `, context);
@@ -418,7 +418,7 @@ test('workspace mutations carry the file digest the server checks', () => {
     const sent = [], toasts = [], WebSocket = { OPEN: 1 };
     const socket = { readyState: 1, send(value) { sent.push(JSON.parse(value)); } };
     function showToast(kind, message) { toasts.push(message); }
-    ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('parseSource')} ${fn('mutateWorkspace')}
+    ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('getFileDigest')} ${fn('parseSource')} ${fn('mutateWorkspace')}
     mutateWorkspace('src/App.tsx:4:7', { type: 'detach', workspaceId: 'one', x: 0, y: 0 });
     fileDigests.set('src/App.tsx', 'abc123');
     mutateWorkspace('src/App.tsx:4:7', { type: 'workspace-position', x: 10, y: 20 });
@@ -695,7 +695,7 @@ test('applyTransactionMappings remaps stagedEdits keys, coordinates, and expecte
     let currentFile = 'App.tsx', selectedElement = null, selectedRects = [], selectedComputedStyles = null;
     let selectedComputedSource = null, selectedSources = [], glideClipboard = null, pendingStampRemaps = [];
     function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} function updateStagingBarUI() {}
-    ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('setFileDigest')} ${fn('parseSource')} ${fn('applyTransactionMappings')}
+    ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')} ${fn('applyTransactionMappings')}
     stagedEdits.set('App.tsx:2:1', new Map([
       ['k1', { change: { type: 'class', property: 'color', value: 'red' }, parsed: { file: 'App.tsx', line: 2, column: 1, hash: null, expectedDigest: 'd1' }, previewTarget: 'App.tsx:2:1', timestamp: 1 }],
     ]));
@@ -1015,7 +1015,7 @@ test('Windows drive-letter case normalization, selectedRect x/y coordinates, ifr
 test('a click on the page commits the focused field to its own element, and a refresh leaves it focused', () => {
   const context = vm.createContext({ createSourceMapping });
   vm.runInContext(`
-    const sourceMapping = createSourceMapping();
+    const sourceMapping = createSourceMapping(), ownerProofs = new Map();
     let currentFile = 'App.tsx', isPendingPositionUpdate = false;
     let selectedElement, selectedRect, selectedComputedStyles, selectedComputedSource = null, selectedSources = [], selectedRects = [], pendingStampRemaps = [];
     const selectionSnapshots = new Map(), blurs = [];

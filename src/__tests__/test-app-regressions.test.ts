@@ -62,7 +62,7 @@ const editorScript = () => (cachedEditorScript ??= getEditorHTML().match(/<scrip
 function editor(names: string[]) {
   const context = vm.createContext({ createSourceMapping, createMutationScope, createComments, setTimeout, clearTimeout });
   vm.runInContext(`
-    const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), selectionSnapshots = new Map();
+    const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), ownerProofs = new Map(), selectionSnapshots = new Map();
     let currentFile = 'src/App.tsx', currentGeneration = 0, editScope = null, representation = '', stagingModeActive = false;
     let selectedElement = null, selectedSources = [], selectedRects = [], selectedRect = null, selectedComputedStyles = null, selectedComputedSource = null;
     const iframeWidth = { current: 800 };
@@ -77,7 +77,7 @@ function editor(names: string[]) {
     function clearOverlay() {}
     function showNoSelection() {}
     function primaryPreview() { return document.getElementById('app-iframe'); }
-    ${pick(editorScript(), names)}
+    ${pick(editorScript(), [...new Set(['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', ...names])])}
   `, context);
   return context;
 }
@@ -850,7 +850,7 @@ describe('editor', () => {
   });
 
   test('a resolved owner stack replaces the selection source and ignores a stale reply', () => {
-    const context = editor(['applyResolvedSource', 'resolveSeq', 'pendingResolve', 'ownerProofs']);
+    const context = editor(['applyResolvedSource', 'resolveSeq', 'pendingResolve']);
     vm.runInContext(`
       const panels = [];
       function drawOverlay() {}
