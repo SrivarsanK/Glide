@@ -222,7 +222,7 @@ function commitArtboards() {
 // editing stage (selection, handles, guides, tools) sits on one of them, the active artboard,
 // and moves when a click selects somewhere else. primaryPreview() is the active artboard;
 // homePreview() is the page itself, which owns the route, the viewport size and Preview.
-var activeArtboard = null;
+let activeArtboard = null;
 const STAGE_IDS = ['grid-overlay', 'iframe-blocker', 'draw-preview', 'overlay-svg', 'comments-container', 'asset-drop-shield'];
 function homePreview() {
   return document.getElementById('app-iframe');
@@ -3828,8 +3828,8 @@ function handleFinishShapeDraw(e) {
 
 // Ask the app page a question. With the editor's origin the document is read directly;
 // with another origin (the hosted editor) the bridge in the page answers.
-var frameQueryWaiters = new Map();
-var frameQuerySequence = 0;
+const frameQueryWaiters = new Map();
+let frameQuerySequence = 0;
 function frameAskTo(frame, query, payload) {
   if (!frame || !frame.contentWindow) return Promise.resolve(null);
   let doc = null;
@@ -5434,14 +5434,14 @@ function renderLayersTree(tree) {
 // ── PORT PROBE ──────────────────────────────────────────────────
 // fetch() with no-cors resolves for any live server (even if CORS
 // blocks the response body) and rejects only on connection refused.
-var proxyTargetPort = __glideBoot.targetPort;
-var pendingTargetLoad = null;
+let proxyTargetPort = __glideBoot.targetPort;
+let pendingTargetLoad = null;
 
 function probePort(port, timeoutMs) {
   timeoutMs = timeoutMs || 800;
   return new Promise(function(resolve) {
-    var settled = false;
-    var timer = setTimeout(function() {
+    let settled = false;
+    const timer = setTimeout(function() {
       if (!settled) { settled = true; resolve(false); }
     }, timeoutMs);
     fetch('http://localhost:' + port + '/', {
@@ -5456,7 +5456,7 @@ function probePort(port, timeoutMs) {
 }
 
 // Common ports used by Vite, CRA, Next, Nuxt, SvelteKit, etc.
-var COMMON_DEV_PORTS = [5173, 5174, 5175, 5176, 3000, 3001, 4173, 4174, 8080, 8000, 4000, 9000];
+const COMMON_DEV_PORTS = [5173, 5174, 5175, 5176, 3000, 3001, 4173, 4174, 8080, 8000, 4000, 9000];
 
 function autoDetectPort(preferredPort) {
   // Try preferred port first, then scan common ports in parallel
@@ -5464,10 +5464,10 @@ function autoDetectPort(preferredPort) {
     if (ok) return preferredPort;
     // Probe all common ports in parallel, resolve with first winner
     return new Promise(function(resolve) {
-      var remaining = COMMON_DEV_PORTS.filter(function(p) { return p !== preferredPort; });
-      var settled = false;
+      const remaining = COMMON_DEV_PORTS.filter(function(p) { return p !== preferredPort; });
+      let settled = false;
       if (remaining.length === 0) { resolve(null); return; }
-      var done = 0;
+      let done = 0;
       remaining.forEach(function(port) {
         probePort(port, 500).then(function(ok) {
           done++;
@@ -5553,9 +5553,9 @@ function _doLoadApp(url, iframe, loading, statusEl) {
 function loadApp(url) {
   // The route belongs to the page: its ready message has to be heard in full, so the page takes the stage back first.
   if (activeArtboard) activateArtboard(homePreview());
-  var iframe = homePreview();
-  var loading = document.getElementById('canvas-loading');
-  var statusEl = document.getElementById('load-status');
+  const iframe = homePreview();
+  const loading = document.getElementById('canvas-loading');
+  const statusEl = document.getElementById('load-status');
 
   if (loading) loading.style.display = 'flex';
 
@@ -5569,22 +5569,22 @@ function loadApp(url) {
   }
 
   // Hosted by the dev server, the app is on this origin and needs no proxy prefix.
-  var appBase = __glideBoot.appBase;
+  let appBase = __glideBoot.appBase;
   // Served on a loopback IP, the app runs on "localhost": another origin, so its scripts cannot reach the editor.
   // A remoteAccess configuration names its own hosts and keeps one origin.
   if (__glideBoot.localOnly && /^(127\.0\.0\.1|\[::1\])$/.test(window.location.hostname)) {
     appBase = window.location.protocol + '//localhost' + (window.location.port ? ':' + window.location.port : '') + appBase;
   }
-  var proxyUrl = url;
+  let proxyUrl = url;
   if (url.startsWith('http://') || url.startsWith('https://')) {
     // Extract path from absolute URL and route via proxy
     try {
-      var parsed = new URL(url);
+      const parsed = new URL(url);
       proxyUrl = appBase + (parsed.pathname || '/');
       if (parsed.search) proxyUrl += parsed.search;
     } catch(e) { proxyUrl = appBase + '/'; }
   } else {
-    var relPath = (!__glideBoot.hosted && url.startsWith('/__glide_proxy__'))
+    const relPath = (!__glideBoot.hosted && url.startsWith('/__glide_proxy__'))
       ? (url.slice('/__glide_proxy__'.length) || '/')
       : url;
     if (!appBase || !relPath.startsWith(appBase)) {
@@ -5596,7 +5596,7 @@ function loadApp(url) {
   }
 
   // Sync text input to normalized URL if user typed pure port or full URL
-  var urlInput = document.getElementById('app-url');
+  const urlInput = document.getElementById('app-url');
   if (urlInput && url.startsWith('http')) {
     urlInput.value = url;
   }
@@ -5604,14 +5604,14 @@ function loadApp(url) {
   if (statusEl) statusEl.textContent = __glideBoot.loadingStatus;
 
   // Remove stale retry button if present
-  var oldBtn = document.getElementById('glide-retry-btn');
+  const oldBtn = document.getElementById('glide-retry-btn');
   if (oldBtn) oldBtn.remove();
 
   // The proxy shows one dev server port. An address with another port moves the proxy first;
   // without this the preview kept showing the old port, whatever the field said.
-  var wanted = null;
+  let wanted = null;
   try {
-    var asked = new URL(url);
+    const asked = new URL(url);
     if (!__glideBoot.hosted && ['localhost', '127.0.0.1'].includes(asked.hostname) && asked.port) wanted = Number(asked.port);
   } catch (e) {}
   if (wanted && wanted !== proxyTargetPort) {
