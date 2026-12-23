@@ -97,13 +97,23 @@ function wrapCompilerLoadError(compiler: 'vue' | 'svelte', specifier: string, er
   );
 }
 
-/** Load the compiler that `req` finds, or null when there is none. One that is found but fails to run is an error. */
+function isInstalled(req: NodeRequire, specifier: string): boolean {
+  const name = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
+  try {
+    req.resolve(`${name}/package.json`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Load the compiler that `req` finds, or null when there is none. One that is installed but fails to run is an error. */
 function requireCompiler(compiler: 'vue' | 'svelte', req: NodeRequire, specifier: string, pkgVersion: string | null): ResolvedModule | null {
   let entry: string;
   try {
     entry = req.resolve(specifier);
   } catch (error) {
-    if (isModuleNotFound(error)) return null;
+    if (isModuleNotFound(error) && !isInstalled(req, specifier)) return null;
     throw wrapCompilerLoadError(compiler, specifier, error);
   }
   try {

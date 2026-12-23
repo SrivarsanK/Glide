@@ -144,6 +144,9 @@ describe('optional Vue and Svelte compiler resolution', () => {
       return buildRegistry({ projectRoot: project, sourceFiles: [vueFile] });
     };
 
+    // The package is installed, but its entry file is not.
+    expect(scan().incomplete?.reason).toMatch(/Failed to load @vue\/compiler-sfc/);
+
     // The compiler is installed, but one of its own dependencies is not. Glide's fallback compiler must not hide that.
     fs.writeFileSync(path.join(pkgDir, 'index.cjs'), 'require("glide-missing-internal-dependency");\n');
     expect(scan().incomplete?.reason).toMatch(/Failed to load @vue\/compiler-sfc.*glide-missing-internal-dependency/);
