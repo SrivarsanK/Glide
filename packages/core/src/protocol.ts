@@ -264,7 +264,7 @@ export interface ScopeFile {
 export interface ServerMessages {
   authenticated: { success: true; tailwind: boolean; breakpoints: [name: string, minWidth: string][]; theme: ReturnType<typeof themePanel> };
   /** The outcome of an edit or a history step, or the refusal of any message. */
-  status: Partial<MutationResult> & { success: boolean; action?: string | number; count?: number };
+  status: Partial<MutationResult> & { success: boolean; action?: string | number; requestId?: RequestId; count?: number };
   'source-resolved': { requestId?: RequestId } & ({ success: false } | { success: true; source: string; stamp: string; digest?: string; hash?: string });
   tree: { file: string | null; requestedFile?: string } & (
     | { relativeFile: string; tree: ComponentTreeNode[]; workspaceObjects: WorkspaceObject[]; digest: string; generation: number }

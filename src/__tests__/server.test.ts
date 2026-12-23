@@ -72,6 +72,19 @@ test('a saved edit is reported as saved when its log line fails', async () => {
   expect(calls).toBe(1);
 });
 
+test('a saved edit gets one reply when the update after it fails', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  const replies: any[] = [];
+  client.on('message', data => { const message = JSON.parse(String(data)); if (message.type === 'status') replies.push(message); });
+  const broadcast = vi.spyOn(f.server, 'broadcast').mockImplementation(() => { throw new Error('closed'); });
+  try {
+    await request(client, f.edit({ type: 'text', value: 'Changed' }));
+    // A second reply to the edit would arrive before the answer to this request.
+    await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+  } finally { broadcast.mockRestore(); }
+  expect(replies).toMatchObject([{ action: 'edit', success: true }]);
+});
+
 test('retries a transaction without another write, observer notification, or history entry', async () => {
   const f = await startTestProject(), client = await f.connect();
   let calls = 0;

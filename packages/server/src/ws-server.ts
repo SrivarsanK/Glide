@@ -567,12 +567,14 @@ export class GlideServer {
             } catch (err: any) {
               console.error(formatGlideLog('error', `WebSocket handler error: ${formatErrorMessage(err)}`));
               const transactionId = message?.batchId ?? message?.transactionId;
+              const requestId = message?.requestId;
               sendMessage(ws, {
                 type: 'status',
                 action: message?.type,
                 success: false,
                 // The editor's queue waits for a reply that names its transaction, and staged edits also need the action.
                 ...(typeof transactionId === 'string' ? { transactionId } : {}),
+                ...(typeof requestId === 'number' || typeof requestId === 'string' ? { requestId } : {}),
                 // Only a parse failure is malformed JSON; other failures keep their own reason.
                 error: err instanceof SyntaxError ? `Malformed JSON: ${err.message}` : String(err?.message ?? err),
               });
@@ -891,14 +893,14 @@ export class GlideServer {
     }
     const startedAt = Date.now();
     const result = await this.mutations.execute(transactionId, operations);
+    // These steps run after persistence and cannot turn a committed result into a failure.
+    const afterCommit = async (name: string, step: () => unknown) => {
+      try { await step(); }
+      catch (error) { console.warn(formatGlideLog('warn', `Post-commit ${name} failed: ${formatErrorMessage(error)}`)); }
+    };
     if (result.success && !this.notifiedTransactions.has(transactionId)) {
       this.notifiedTransactions.add(transactionId);
       if (this.notifiedTransactions.size > 200) this.notifiedTransactions.delete(this.notifiedTransactions.values().next().value!);
-      // These steps run after persistence and cannot turn a committed result into a failure.
-      const afterCommit = async (name: string, step: () => unknown) => {
-        try { await step(); }
-        catch (error) { console.warn(formatGlideLog('warn', `Post-commit ${name} failed: ${formatErrorMessage(error)}`)); }
-      };
       if (result.changedFiles.length > 0) {
         await afterCommit('log', () => {
           const { target, detail } = summarizeMutationForLog(operations, result.changedFiles, this.projectPaths.root);
@@ -911,11 +913,11 @@ export class GlideServer {
     }
     sendMessage(ws, { type: 'status', action: message.type, ...result,
       count: result.success ? result.operationResults.length : 0 });
-    if (result.success) {
+    if (result.success) await afterCommit('update', () => {
       this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
       const themeFile = result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path));
       if (themeFile) this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
-    }
+    });
   }
 
   /** Observe persisted edits. Callbacks must not perform source writes. */
