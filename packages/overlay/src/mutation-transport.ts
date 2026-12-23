@@ -32,11 +32,11 @@ export function createMutationTransport(options: TransportOptions) {
     if (!active) active = queue.shift() || null;
     if (active) options.send(JSON.stringify(active.message));
   }
-  function send(payload: string): void {
+  function send(payload: string): boolean {
     const message = JSON.parse(payload);
     if (!['edit', 'batch-edit', 'theme', ...structural, ...history].includes(message.type)) {
       options.send(payload);
-      return;
+      return true;
     }
     try {
       if (history.includes(message.type)) {
@@ -46,8 +46,8 @@ export function createMutationTransport(options: TransportOptions) {
       } else if (message.type === 'theme') {
         if (active?.history) throw new Error('Wait for history restoration before editing.');
         const id = message.transactionId || options.id();
-        if (active?.id === id) { transmit(); return; }
-        if (queue.some(item => item.id === id)) return;
+        if (active?.id === id) { transmit(); return true; }
+        if (queue.some(item => item.id === id)) return true;
         queue.push({ id, history: false, message: { ...message, transactionId: id } });
       } else {
         if (active?.history) throw new Error('Wait for history restoration before editing.');
@@ -61,8 +61,8 @@ export function createMutationTransport(options: TransportOptions) {
         }
         if (!Array.isArray(edits) || !edits.length) throw new Error('No source changes to apply.');
         const id = message.batchId || message.transactionId || options.id();
-        if (active?.id === id) { transmit(); return; }
-        if (queue.some(item => item.id === id)) return;
+        if (active?.id === id) { transmit(); return true; }
+        if (queue.some(item => item.id === id)) return true;
         const captured = edits.map((edit: any, index: number) => {
           const file = edit.file || options.currentFile();
           const digest = edit.expectedDigest || (file && options.digest(file));
@@ -87,10 +87,12 @@ export function createMutationTransport(options: TransportOptions) {
         queue.push({ id, history: false, message: { type: 'batch-edit', batchId: id, edits: captured } });
       }
       if (!active) transmit();
+      return true;
     } catch (error) {
       const id = message.batchId || message.transactionId;
       if (id) options.rejected?.(id);
       options.error(error instanceof Error ? error.message : String(error));
+      return false;
     }
   }
   function accept(message: any): void {

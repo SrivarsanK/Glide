@@ -578,6 +578,16 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
       mirror: JSON.parse(JSON.stringify(sent.mirror)),
       toasts: toasts.slice(),
     };
+    sent.home.length = sent.mirror.length = toasts.length = 0;
+    socket.readyState = 1;
+    socket.send = () => false;
+    sendLayerTextEdit('App.tsx:2:1:aa11', 'Refused Text', node);
+    const refusedResult = {
+      nodeText: node.text,
+      home: JSON.parse(JSON.stringify(sent.home)),
+      mirror: JSON.parse(JSON.stringify(sent.mirror)),
+      toasts: toasts.slice(),
+    };
   `, context);
 
   expect(vm.runInContext('stagedResult', context)).toEqual({
@@ -614,6 +624,12 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
     home: [],
     mirror: [],
     toasts: [{ kind: 'error', msg: 'WebSocket not connected' }],
+  });
+  expect(vm.runInContext('refusedResult', context)).toEqual({
+    nodeText: 'Instant Text',
+    home: [],
+    mirror: [],
+    toasts: [],
   });
 });
 
@@ -696,6 +712,13 @@ test('applyStagedPreviews isolates pseudo-state scopes, preserves breakpoint ord
     stageEdit('App.tsx:2:1', { type: 'class', property: 'opacity', value: '0.8' });
     const afterHoverWithBreakpoints = { home: sent.home.slice(), mobile: sent.mobile.slice() };
 
+    // Default-only changes (transitionDuration / viewTransitionName) staged while Hover picker stays selected
+    // keep authoring under Default while keeping every artboard previewing Hover.
+    sent.home.length = sent.mobile.length = 0;
+    stageEdit('App.tsx:2:1', { type: 'multi-class', breakpoint: '', pseudoState: '', value: { transitionDuration: '200ms' } });
+    stageEdit('App.tsx:2:1', { type: 'style', breakpoint: '', pseudoState: '', value: { viewTransitionName: 'hero-card' } });
+    const afterDefaultOnlyWhileHover = { home: sent.home.slice(-4), mobile: sent.mobile.slice(-2) };
+
     // When the file digest advances externally, ready-triggered mirror replay skips stale staged edits.
     sent.home.length = sent.mobile.length = 0;
     pseudoPicker.value = '';
@@ -727,6 +750,18 @@ test('applyStagedPreviews isolates pseudo-state scopes, preserves breakpoint ord
     ],
     mobile: [
       { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'green', padding: '8px' } },
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue', backgroundColor: 'navy' } },
+    ],
+  });
+  expect(vm.runInContext('afterDefaultOnlyWhileHover', context)).toEqual({
+    home: [
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'green', padding: '8px', transitionDuration: '200ms', viewTransitionName: 'hero-card' } },
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { padding: '24px' } },
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue', backgroundColor: 'navy' } },
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { opacity: '0.8' } },
+    ],
+    mobile: [
+      { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'green', padding: '8px', transitionDuration: '200ms', viewTransitionName: 'hero-card' } },
       { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue', backgroundColor: 'navy' } },
     ],
   });

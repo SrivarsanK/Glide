@@ -909,7 +909,7 @@ ${getEditorBodyMarkup(config)}
                 const proof = typeof ownerProofs !== 'undefined' && ownerProofs.get(message.file + ':' + message.line + ':' + message.column);
                 if (proof) { message.expectedDigest = proof.digest; message.hash = proof.hash; }
               }
-              sourceTransport.send(JSON.stringify(message));
+              return sourceTransport.send(JSON.stringify(message));
             };
             const dot = document.getElementById('ws-dot');
             const statusEl = document.getElementById('ws-status');
@@ -1472,8 +1472,7 @@ ${getEditorBodyMarkup(config)}
             const wasBefore = previewState !== 'after';
             previewState = 'after';
             if (typeof applyStagedPreviews === 'function') {
-              const stagedPseudo = change.type === 'text' ? undefined : (change.pseudoState || '');
-              applyStagedPreviews(wasBefore ? null : domTarget, null, stagedPseudo);
+              applyStagedPreviews(wasBefore ? null : domTarget);
             } else if (change.type === 'class' && change.property) {
               previewStyleInIframe(domTarget, { [change.property]: change.value }, change.breakpoint);
             } else if (['multi-class', 'style', 'layout'].includes(change.type) && typeof change.value === 'object') {
@@ -2320,15 +2319,8 @@ ${getEditorBodyMarkup(config)}
                 showToast('error', 'This element has no editable source mapping.');
                 return;
               }
-              if (node) node.text = newText;
-              postToPreviewFrames({
-                type: 'glide:optimistic-text',
-                source: source,
-                id: source,
-                value: newText
-              });
               const targetFile = parsed.file || currentFile;
-              socket.send(JSON.stringify({
+              const admitted = socket.send(JSON.stringify({
                 type: 'edit',
                 file: targetFile,
                 line: parsed.line,
@@ -2339,6 +2331,17 @@ ${getEditorBodyMarkup(config)}
                 viewportWidth: iframeWidth.current,
                 change: change
               }));
+              if (admitted === false) {
+                renderLayersTree(layerTree);
+                return;
+              }
+              if (node) node.text = newText;
+              postToPreviewFrames({
+                type: 'glide:optimistic-text',
+                source: source,
+                id: source,
+                value: newText
+              });
             }
 
             // 2. Select element in active iframe so properties panel is in sync
