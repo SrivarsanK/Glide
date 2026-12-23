@@ -178,30 +178,8 @@ function acquireSkillLock(targetDir: string, skill: string): { release: () => vo
       } catch (linkErr: unknown) {
         const code = (linkErr as NodeJS.ErrnoException | null)?.code;
         if (code !== 'EEXIST') {
-          // Fallback on filesystems without hardlinks: use O_CREAT | O_EXCL ('wx').
-          let fd: number;
-          try {
-            fd = fs.openSync(lockPath, 'wx', 0o600);
-          } catch (openErr: unknown) {
-            if ((openErr as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw openErr;
-            fd = -1;
-          }
-          if (fd >= 0) {
-            try {
-              fs.writeFileSync(fd, payload, 'utf8');
-            } finally {
-              fs.closeSync(fd);
-            }
-            activeSkillLocks.add(lockPath);
-            return {
-              release: () => {
-                activeSkillLocks.delete(lockPath);
-                if (readSkillLock(lockPath)?.ownerId === ownerId) {
-                  try { fs.unlinkSync(lockPath); } catch {}
-                }
-              },
-            };
-          }
+          // Fail closed when atomic hard-link lock publication is unavailable rather than creating an empty lock file.
+          throw linkErr;
         }
       }
     } finally {
@@ -348,9 +326,12 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
   let recovering = false;
   const movedFiles: string[] = [];
   const createdSubdirs: string[] = [];
-  const lock = force ? null : acquireSkillLock(targetDir, skill);
-  if (!force && !lock) {
+  const lock = acquireSkillLock(targetDir, skill);
+  if (!lock) {
     try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+    if (force) {
+      throw new Error(`Another Glide process is currently updating "${destSkillDir}"; retry once it finishes.`);
+    }
     return 'skipped';
   }
   try {
