@@ -146,7 +146,7 @@ interface ResolvedBinding {
   stmtStart: number;
 }
 
-type Bindings = Map<t.Node, Binding>;
+type Bindings = Map<t.Identifier, Binding>;
 
 /** Find the variable behind each name in the file, by the scope rules of the language. */
 function collectBindings(ast: t.File): Bindings {
@@ -454,6 +454,18 @@ function combineGlidePresence(items: GlidePresence[]): GlidePresence {
   return 'absent';
 }
 
+/** Whether `node` uses the Glide import, also through the variables and functions of the file that it names. */
+function reachesGlide(node: t.Node, glideName: string | undefined, bindings: Bindings, seen = new Set<Binding>()): boolean {
+  for (const [identifier, binding] of bindings) {
+    if (identifier.start! < node.start! || identifier.end! > node.end!) continue;
+    if (identifier.name === glideName) return true;
+    if (seen.has(binding)) continue;
+    seen.add(binding);
+    if (reachesGlide(binding.path.node, glideName, bindings, seen)) return true;
+  }
+  return false;
+}
+
 /** Check whether an expression directly contributes a `glideSourceStamping()` plugin option (never descending into object methods or closures). */
 function checkPluginsExprGlide(
   expr: t.Expression | null,
@@ -495,7 +507,11 @@ function checkPluginsExprGlide(
     // The file imports Glide, so a value from elsewhere can hold it.
     return binding ? checkPluginsExprGlide(binding.init, body, existing, bindings, seenIds) : 'unresolved';
   }
-  return 'absent';
+  if (t.isObjectExpression(node)) {
+    return combineGlidePresence(node.properties.map(prop =>
+      t.isSpreadElement(prop) ? checkPluginsExprGlide(prop.argument, body, existing, bindings, seenIds) : 'absent'));
+  }
+  return reachesGlide(node, existing.localName ?? existing.namespaceName, bindings) ? 'unresolved' : 'absent';
 }
 
 function findNextCommaOutsideComments(source: string, from: number, limit: number): number {
@@ -823,7 +839,7 @@ export function patchConfigSource(
           status: 'return',
           result: {
             status: 'manual-required',
-            reason: `A plugin binding in \`${propLabel}\` is modified after initialization or comes from elsewhere; setup cannot determine whether glideSourceStamping() is already registered.`,
+            reason: `A plugin binding in \`${propLabel}\` is modified after initialization, comes from elsewhere or is behind a function; setup cannot determine whether glideSourceStamping() is already registered.`,
             snippet,
           },
         };

@@ -817,6 +817,11 @@ export default defineConfig({ site: 'https://example.com' });
     ['a local function with the name of an outer config', 'const config = { plugins: [] };\nexport default defineConfig(() => { function config() {} return config; });'],
     ['a parameter with the name of an outer config', 'const config = { plugins: [] };\nexport default defineConfig((config) => config);'],
     ['local plugins with the name of outer ones', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst plugins = [glideSourceStamping()];\nexport default defineConfig(() => { const plugins = [b()]; return { plugins }; });"],
+    ['Glide behind a local function', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst own = () => [glideSourceStamping()];\nexport default { plugins: [a(), ...own()] };"],
+    ['Glide behind two local functions', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst one = () => glideSourceStamping();\nfunction all() { return [one()]; }\nexport default { plugins: [a(), ...all()] };"],
+    ['Glide in a helper call', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nexport default { plugins: [a(), serveOnly(glideSourceStamping())] };"],
+    ['Glide in a local object', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst own = { list: [glideSourceStamping()] };\nexport default { plugins: [a(), ...own.list] };"],
+    ['Glide behind a function of a namespace import', "import * as glide from '@srivarsank/glide/vite-plugin';\nconst own = () => glide.glideSourceStamping();\nexport default { plugins: [a(), own()] };"],
     ['local plugins that can hold Glide', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nexport default defineConfig(() => { const own = [glideSourceStamping()]; return { plugins: [...own] }; });"],
   ])('leaves a config alone that has %s', (_name, source) => {
     expect(patchConfigSource(source, { kind: 'vite', syntax: 'esm' }).status).toBe('manual-required');
@@ -830,6 +835,14 @@ export default defineConfig({ site: 'https://example.com' });
   ])('patches an outer config when only %s reuses its name', (_name, statement) => {
     const result = patchConfigSource(`const config = { plugins: [a()] };\nexport default defineConfig(({ mode }) => { ${statement} return config; });`, { kind: 'vite', syntax: 'esm' });
     expect(result).toMatchObject({ status: 'patched', code: expect.stringContaining('[a(), glideSourceStamping()]') });
+  });
+
+  test.each([
+    ['already-configured', '[a(), { ...glideSourceStamping(), enforce: "pre" }]'],
+    ['patched', '[a(), own()]'],
+  ])('is %s with the plugins %s', (status, plugins) => {
+    const source = `import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst unused = () => glideSourceStamping();\nconst own = () => own.list ?? a();\nexport default { plugins: ${plugins} };`;
+    expect(patchConfigSource(source, { kind: 'vite', syntax: 'esm' }).status).toBe(status);
   });
 
   test('leaves a config alone that is declared twice', () => {
