@@ -352,11 +352,7 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
   try {
     lock = acquireSkillLock(targetDir, skill);
     if (!lock) {
-      try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
-      if (force) {
-        throw new Error(`Another Glide process is currently updating "${destSkillDir}"; retry once it finishes.`);
-      }
-      return 'skipped';
+      throw new Error(`Another Glide process is currently updating "${destSkillDir}"; retry once it finishes.`);
     }
     if (!force) {
       const stagedTree = listTreePathsRecursive(stageDir);
@@ -479,10 +475,11 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
       const srcSkillDir = path.join(sourceDir, skill);
       const destSkillDir = path.join(targetDir, skill);
       const destSkillFile = path.join(destSkillDir, 'SKILL.md');
+      if (isSkillLockHeldByLiveProcess(targetDir, skill)) {
+        throw new Error(`Another Glide process is currently updating "${destSkillDir}"; retry once it finishes.`);
+      }
       const hasExistingDir = fs.existsSync(destSkillDir);
-      const interruptedInstall = hasExistingDir
-        && !isSkillLockHeldByLiveProcess(targetDir, skill)
-        && readInterruptedSkillOwnership(destSkillDir) !== null;
+      const interruptedInstall = hasExistingDir && readInterruptedSkillOwnership(destSkillDir) !== null;
       if (!fs.existsSync(path.join(srcSkillDir, 'SKILL.md')) || (hasExistingDir && !options.force && !interruptedInstall)) {
         skipped.push(destSkillFile);
         continue;

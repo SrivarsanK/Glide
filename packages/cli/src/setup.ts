@@ -474,7 +474,9 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
           ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
         };
       } catch (err) {
-        const msg = `Could not install AI agent skills: ${formatErrorMessage(err)}. Check that .agents/skills is writable.`;
+        const detail = formatErrorMessage(err);
+        const hint = detail.includes('currently updating') ? '' : ' Check that .agents/skills is writable.';
+        const msg = `Could not install AI agent skills: ${detail}${hint}`;
         skillsResult = { status: 'failed', files: [], error: msg };
         errors.push(msg);
       }
