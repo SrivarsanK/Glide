@@ -6,7 +6,7 @@ import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames, previewFrameOrigin } from '../../packages/overlay/src/previews.js';
-import { declarations } from './editor-script.js';
+import { declarations, run } from './editor-script.js';
 
 describe('preview widths', () => {
   test('picks a width under the first breakpoint, then the theme', () => {
@@ -1048,4 +1048,91 @@ test('sendStylePropsChange sends all merged previewVersions and status settles s
     { settle: false, sourceId: undefined, properties: undefined, options: { versions: [3] } },
     { settle: true, sourceId: undefined, properties: undefined, options: { versions: [1, 2] } },
   ]);
+});
+
+describe('overlapping preview navigations', () => {
+  /** The real loadApp against a stand-in server that, like the real one, answers port requests in order. */
+  function preview() {
+    const server = { port: 3000, requests: [] as number[] };
+    const socket = { readyState: 1, send: (text: string) => server.requests.push(JSON.parse(text).port) };
+    const timers = new Map<number, () => void>();
+    const shown: string[] = [];
+    let nextTimer = 1;
+    const { loadApp, targetPortAnswered } = run(`
+      let proxyTargetPort = 3000, pendingTargetLoad = null, loadRetry, activeArtboard = null;
+      ${declarations('loadApp', 'targetPortAnswered')}
+      ({ loadApp, targetPortAnswered })`, {
+      __glideBoot: { hosted: false, localOnly: false, appBase: '' },
+      WebSocket: { OPEN: 1 }, URL, socket,
+      document: { getElementById: () => null },
+      homePreview: () => ({}), showToast() {},
+      _doLoadApp: (path: string) => shown.push(server.port + path),
+      setTimeout: (callback: () => void) => { timers.set(nextTimer, callback); return nextTimer++; },
+      clearTimeout: (id: number) => timers.delete(id),
+    });
+    return {
+      socket, shown,
+      open: (port: number, path: string) => loadApp(`http://localhost:${port}${path}`),
+      /** Port 1 stands for one that the server rejects. */
+      answerAll() {
+        for (const port of server.requests.splice(0)) {
+          if (port !== 1) server.port = port;
+          targetPortAnswered({ type: 'target-port', success: port !== 1, port: server.port });
+        }
+      },
+      runTimers() {
+        const due = [...timers.values()];
+        timers.clear();
+        due.forEach(callback => callback());
+      },
+    };
+  }
+
+  test('a slow port change does not replace a newer address', () => {
+    const page = preview();
+    page.open(4000, '/old');
+    page.open(3000, '/new');
+    page.answerAll();
+    expect(page.shown.at(-1)).toBe('3000/new');
+  });
+
+  test('a rejected port does not lose the address after it, or load it early', () => {
+    const page = preview();
+    page.open(1, '/rejected');
+    page.open(5000, '/new');
+    page.answerAll();
+    expect(page.shown).toEqual(['5000/new']);
+
+    page.open(4000, '/valid');
+    page.open(1, '/rejected');
+    page.answerAll();
+    expect(page.shown).toEqual(['5000/new']);
+
+    page.open(4000, '/after');
+    page.answerAll();
+    expect(page.shown).toEqual(['5000/new', '4000/after']);
+  });
+
+  test('a retry from before the socket opened does not replace a newer address', () => {
+    const page = preview();
+    page.socket.readyState = 0;
+    page.open(4000, '/old');
+    page.open(3000, '/new');
+    page.socket.readyState = 1;
+    page.runTimers();
+    page.answerAll();
+    expect(page.shown).toEqual(['3000/new']);
+  });
+
+  test('the first load waits for the socket and then for its port', () => {
+    const page = preview();
+    page.socket.readyState = 0;
+    page.open(4000, '/first');
+    page.runTimers();
+    page.socket.readyState = 1;
+    page.runTimers();
+    expect(page.shown).toEqual([]);
+    page.answerAll();
+    expect(page.shown).toEqual(['4000/first']);
+  });
 });

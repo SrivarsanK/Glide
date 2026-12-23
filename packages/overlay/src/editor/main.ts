@@ -1178,13 +1178,7 @@ function connectSocket() {
         // Page messages held behind this confirmation run now, in the order the page sent them.
         releasePageMessages();
       } else if (message.type === 'target-port') {
-        if (message.success) {
-          proxyTargetPort = message.port;
-          if (pendingTargetLoad) pendingTargetLoad();
-        } else {
-          showToast('error', message.error || 'The preview port could not be changed.');
-        }
-        pendingTargetLoad = null;
+        targetPortAnswered(message);
       } else if (message.type === 'git-status') {
         if (message.success) {
           if (message.action === 'create') {
@@ -5435,7 +5429,9 @@ function renderLayersTree(tree) {
 // fetch() with no-cors resolves for any live server (even if CORS
 // blocks the response body) and rejects only on connection refused.
 let proxyTargetPort = __glideBoot.targetPort;
+/** The newest load that waits for the server to change to its port. */
 let pendingTargetLoad = null;
+let loadRetry;
 
 function probePort(port, timeoutMs) {
   timeoutMs = timeoutMs || 800;
@@ -5551,6 +5547,7 @@ function _doLoadApp(url, iframe, loading, statusEl) {
 }
 
 function loadApp(url) {
+  clearTimeout(loadRetry);
   // The route belongs to the page: its ready message has to be heard in full, so the page takes the stage back first.
   if (activeArtboard) activateArtboard(homePreview());
   const iframe = homePreview();
@@ -5614,17 +5611,31 @@ function loadApp(url) {
     const asked = new URL(url);
     if (!__glideBoot.hosted && ['localhost', '127.0.0.1'].includes(asked.hostname) && asked.port) wanted = Number(asked.port);
   } catch (e) {}
-  if (wanted && wanted !== proxyTargetPort) {
+  // While a port change is unanswered or was rejected, ask again: proxyTargetPort may be about to change.
+  if (wanted && (pendingTargetLoad || wanted !== proxyTargetPort)) {
     if (!socket || socket.readyState !== WebSocket.OPEN) {
       // Not connected yet (first load): try again when the socket is ready.
-      setTimeout(function() { loadApp(url); }, 300);
+      loadRetry = setTimeout(function() { loadApp(url); }, 300);
       return;
     }
-    pendingTargetLoad = function() { _doLoadApp(proxyUrl, iframe, loading, statusEl); };
+    pendingTargetLoad = { port: wanted, load: function() { _doLoadApp(proxyUrl, iframe, loading, statusEl); } };
     socket.send(JSON.stringify({ type: 'set-target-port', port: wanted }));
     return;
   }
+  pendingTargetLoad = null;
   _doLoadApp(proxyUrl, iframe, loading, statusEl);
+}
+
+/** The server answered set-target-port. An answer for another port belongs to an address that was replaced. */
+function targetPortAnswered(message) {
+  if (!message.success) {
+    showToast('error', message.error || 'The preview port could not be changed.');
+    return;
+  }
+  proxyTargetPort = message.port;
+  if (pendingTargetLoad?.port !== message.port) return;
+  pendingTargetLoad.load();
+  pendingTargetLoad = null;
 }
 
 // ═══════════════════════════════════════════════════════════════
