@@ -72,9 +72,7 @@ function toDirectory(candidate: string | undefined): string | null {
   }
 }
 
-function readResolvedVersion(req: NodeRequire, mod: unknown, pkgJsonSpecifier?: string): string | null {
-  const exportedVersion = (mod as { version?: unknown } | null)?.version;
-  if (typeof exportedVersion === 'string' && exportedVersion.trim()) return exportedVersion.trim();
+function readPackageJsonVersion(req: NodeRequire, pkgJsonSpecifier?: string): string | null {
   if (!pkgJsonSpecifier) return null;
   try {
     const pkgPath = req.resolve(pkgJsonSpecifier);
@@ -85,15 +83,23 @@ function readResolvedVersion(req: NodeRequire, mod: unknown, pkgJsonSpecifier?: 
   }
 }
 
+function readExportedVersion(mod: unknown): string | null {
+  const exportedVersion = (mod as { version?: unknown } | null)?.version;
+  return typeof exportedVersion === 'string' && exportedVersion.trim() ? exportedVersion.trim() : null;
+}
+
 function tryRequireFrom(
   req: NodeRequire,
   specifier: string,
   hostPackages: readonly string[],
-  pkgJsonSpecifier?: string,
+  versionCheck?: { pkgJsonSpecifier: string; assertSupported: (version: string | null) => void },
 ): ResolvedModule | null {
+  // Check package.json version before requiring compiler code so incompatible versions are rejected without executing them.
+  const directPkgVersion = readPackageJsonVersion(req, versionCheck?.pkgJsonSpecifier);
+  if (directPkgVersion !== null) versionCheck?.assertSupported(directPkgVersion);
   try {
     const mod = req(specifier);
-    return { mod, version: readResolvedVersion(req, mod, pkgJsonSpecifier) };
+    return { mod, version: readExportedVersion(mod) ?? directPkgVersion };
   } catch (error) {
     if (!isModuleNotFound(error)) throw error;
   }
@@ -106,9 +112,11 @@ function tryRequireFrom(
       continue;
     }
     const hostReq = createRequire(hostPkgPath);
+    const hostPkgVersion = readPackageJsonVersion(hostReq, versionCheck?.pkgJsonSpecifier);
+    if (hostPkgVersion !== null) versionCheck?.assertSupported(hostPkgVersion);
     try {
       const mod = hostReq(specifier);
-      return { mod, version: readResolvedVersion(hostReq, mod, pkgJsonSpecifier) };
+      return { mod, version: readExportedVersion(mod) ?? hostPkgVersion };
     } catch (error) {
       if (!isModuleNotFound(error)) throw error;
     }
@@ -137,7 +145,7 @@ function loadOptionalCompiler<T>(
     const key = `${specifier}\0${base}`;
     if (compilerCache.has(key)) return compilerCache.get(key) as T;
     const projectRequire = createRequire(path.join(base, '__glide_resolve__.cjs'));
-    const loaded = tryRequireFrom(projectRequire, specifier, hostPackages, versionCheck?.pkgJsonSpecifier);
+    const loaded = tryRequireFrom(projectRequire, specifier, hostPackages, versionCheck);
     if (loaded && validate(loaded.mod)) {
       versionCheck?.assertSupported(loaded.version);
       compilerCache.set(key, loaded.mod);
@@ -148,7 +156,7 @@ function loadOptionalCompiler<T>(
   if (options.allowFallback !== false) {
     const fallbackKey = `${specifier}\0__own__`;
     if (compilerCache.has(fallbackKey)) return compilerCache.get(fallbackKey) as T;
-    const loaded = tryRequireFrom(ownRequire, specifier, hostPackages, versionCheck?.pkgJsonSpecifier);
+    const loaded = tryRequireFrom(ownRequire, specifier, hostPackages, versionCheck);
     if (loaded && validate(loaded.mod)) {
       versionCheck?.assertSupported(loaded.version);
       compilerCache.set(fallbackKey, loaded.mod);
