@@ -905,7 +905,13 @@ function connectSocket() {
 
   socket.addEventListener('close', () => {
     sourceTransport.disconnected();
-    if (unansweredChanges) changeTargetPort(portChanges.at(-1));
+    if (unansweredChanges) {
+      // Another editor on this server can pick a port before the reconnect, so only a new Load asks again.
+      proxyTargetPort = null;
+      unansweredChanges = 0;
+      document.getElementById('canvas-loading').style.display = 'none';
+      showToast('error', 'The connection closed while the preview was changing port. Click Load to try again.');
+    }
     updateConnectionState('disconnected');
     dot.classList.add('error');
     statusEl.textContent = 'Disconnected — retrying…';
