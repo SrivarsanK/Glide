@@ -39,14 +39,12 @@ export function findJSXElementAt(
 
   let targetNode: t.JSXOpeningElement | null = null;
 
-  traverse(ast, {
-    JSXOpeningElement(path: NodePath<t.JSXOpeningElement>) {
-      const loc = path.node.loc;
-      if (loc && loc.start.line === line && loc.start.column === column - 1) {
-        targetNode = path.node;
-        path.stop();
-      }
-    },
+  t.traverseFast(ast, item => {
+    if (targetNode || !t.isJSXOpeningElement(item)) return;
+    const loc = item.loc;
+    if (loc && loc.start.line === line && loc.start.column === column - 1) {
+      targetNode = item;
+    }
   });
 
   return targetNode;
@@ -66,29 +64,27 @@ export function jsxElementRange(
     return null;
   }
   let found: { name: string; start: number; end: number; startLine: number; startColumn: number; endLine: number; endColumn: number } | null = null;
-  traverse(ast, {
-    JSXElement(path: NodePath<t.JSXElement>) {
-      const opening = path.node.openingElement;
-      const loc = opening?.loc;
-      if (!loc || loc.start.line !== line || loc.start.column !== column - 1) return;
-      if (typeof opening.start !== 'number') return;
-      const id = opening.name;
-      const name = id?.type === 'JSXIdentifier' ? String(id.name) : '';
-      const end = typeof path.node.end === 'number' ? path.node.end : (typeof opening.end === 'number' ? opening.end : opening.start);
-      const nodeLoc = path.node.loc;
-      const endLine = nodeLoc?.end?.line ?? loc.end?.line ?? line;
-      const endColumn = (nodeLoc?.end?.column ?? loc.end?.column ?? loc.start.column) + 1;
-      found = {
-        name,
-        start: opening.start,
-        end,
-        startLine: loc.start.line,
-        startColumn: loc.start.column + 1,
-        endLine,
-        endColumn,
-      };
-      path.stop();
-    },
+  t.traverseFast(ast, item => {
+    if (found || !t.isJSXElement(item)) return;
+    const opening = item.openingElement;
+    const loc = opening?.loc;
+    if (!loc || loc.start.line !== line || loc.start.column !== column - 1) return;
+    if (typeof opening.start !== 'number') return;
+    const id = opening.name;
+    const name = id?.type === 'JSXIdentifier' ? String(id.name) : '';
+    const end = typeof item.end === 'number' ? item.end : (typeof opening.end === 'number' ? opening.end : opening.start);
+    const nodeLoc = item.loc;
+    const endLine = nodeLoc?.end?.line ?? loc.end?.line ?? line;
+    const endColumn = (nodeLoc?.end?.column ?? loc.end?.column ?? loc.start.column) + 1;
+    found = {
+      name,
+      start: opening.start,
+      end,
+      startLine: loc.start.line,
+      startColumn: loc.start.column + 1,
+      endLine,
+      endColumn,
+    };
   });
   return found;
 }
@@ -109,8 +105,18 @@ export interface JSXMutation extends MutationScope {
 
 function jsxNodes(ast: t.File): t.JSXElement[] {
   const nodes: t.JSXElement[] = [];
-  traverse(ast, { JSXElement(p: NodePath<t.JSXElement>) { nodes.push(p.node); } });
+  t.traverseFast(ast, item => { if (t.isJSXElement(item)) nodes.push(item); });
   return nodes;
+}
+
+function elementNeedsScope(node: t.JSXElement): boolean {
+  return node.openingElement.attributes.some(attr =>
+    t.isJSXSpreadAttribute(attr)
+    || (t.isJSXAttribute(attr)
+      && t.isJSXIdentifier(attr.name, { name: 'className' })
+      && t.isJSXExpressionContainer(attr.value)
+      && !t.isStringLiteral(attr.value.expression)
+      && !t.isJSXEmptyExpression(attr.value.expression)));
 }
 
 interface JSXFileBatch {
@@ -168,14 +174,15 @@ function mapJsxNodes(
   const checked = printedAst ?? parseTSX(printedCode, parseOpts);
   const checkedNodes: t.JSXElement[] = [];
   const locations: { line: number; column: number; hash: string }[] = [];
-  traverse(checked, { JSXElement(p: NodePath<t.JSXElement>) {
-    checkedNodes.push(p.node);
+  t.traverseFast(checked, item => {
+    if (!t.isJSXElement(item)) return;
+    checkedNodes.push(item);
     locations.push({
-      line: p.node.loc!.start.line,
-      column: p.node.loc!.start.column + 1,
-      hash: computeNodeHash(printedCode.slice(p.node.start!, p.node.end!)),
+      line: item.loc!.start.line,
+      column: item.loc!.start.column + 1,
+      hash: computeNodeHash(printedCode.slice(item.start!, item.end!)),
     });
-  } });
+  });
   if (locations.length !== survivingNodes.length) throw new Error('INVALID_OUTPUT: The printed JSX structure changed unexpectedly.');
   if (expectedStaticClasses) {
     for (const [node, expected] of expectedStaticClasses) {
@@ -369,8 +376,6 @@ function runJSXTransaction(
     const parseOpts = { jsx: batch.jsx, filePath: batch.filePath };
     const ast = recastParse(batch.source, { parser: createTsParser(parseOpts) }) as t.File;
     const nodes = jsxNodes(ast);
-    const scopes = new Map<t.JSXElement, BindingScope>();
-    traverse(ast, { JSXElement(p: NodePath<t.JSXElement>) { scopes.set(p.node, p.scope); } });
     // Recast expands leading tabs and normalizes line endings before parsing.
     // Resolve public coordinates and hashes against Babel's untouched input,
     // then pair the structure-identical trees by traversal order.
@@ -396,6 +401,10 @@ function runJSXTransaction(
       }
       return { node: nodes[originalNodes.indexOf(original)], original };
     });
+    const scopes = new Map<t.JSXElement, BindingScope>();
+    if (!staticClassOnly && located.some(({ node }) => elementNeedsScope(node))) {
+      traverse(ast, { JSXElement(p: NodePath<t.JSXElement>) { scopes.set(p.node, p.scope); } });
+    }
     const named = new Map<t.JSXElement, string>();
     batch.operations.forEach((op, index) => {
       const name = transitionNameOf(op.change);

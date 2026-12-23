@@ -10,6 +10,7 @@ import {
   CODE_PANEL_MAX_BYTES,
   DEFAULT_CONFIG,
   createCodeHighlighter,
+  createLineIndex,
   detectCodeLanguage,
   offsetToLineColumn,
 } from '@srivarsank/core';
@@ -875,5 +876,22 @@ describe('E6 editor Code panel markup and shortcut', () => {
     handle(mkEvt('c', { ctrlKey: true }));
     expect(triggerCopy).toHaveBeenCalledTimes(1);
     expect(toggleCodePanel).toHaveBeenCalledTimes(1);
+  });
+
+  test('createLineIndex matches offsetToLineColumn across LF, CRLF, and empty lines and rejects out-of-range columns', () => {
+    for (const sample of ['<div></div>', 'a\nb\n\nc', 'line1\r\n  <span>hi</span>\r\n\r\nend']) {
+      const index = createLineIndex(sample);
+      for (let offset = 0; offset <= sample.length; offset++) {
+        const pos = index.position(offset);
+        expect(pos).toEqual(offsetToLineColumn(sample, offset));
+        expect(index.offsetAt(pos.line, pos.column)).toBe(offset);
+      }
+      expect(index.position(-5)).toEqual({ line: 1, column: 1 });
+      expect(index.position(sample.length + 50)).toEqual(offsetToLineColumn(sample, sample.length));
+      expect(index.offsetAt(0, 1)).toBe(-1);
+      expect(index.offsetAt(1, 0)).toBe(-1);
+      expect(index.offsetAt(99, 1)).toBe(-1);
+      expect(index.offsetAt(1, 999)).toBe(-1);
+    }
   });
 });

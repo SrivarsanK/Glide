@@ -553,6 +553,31 @@ describe('Bridge Script Syntax & Integrity', () => {
     messages.length = 0;
     (docListeners.pointercancel || []).forEach(fn => fn({}));
     expect(messages.some(m => m.type === 'glide:element-drag-cancel')).toBe(true);
+
+    // Staged offset -> drag -> staged replay -> Discard must restore the original pre-staged style on the active artboard.
+    const dragProps = new Map<string, { value: string; priority: string }>([
+      ['position', { value: 'relative', priority: '' }],
+      ['left', { value: '10px', priority: 'important' }],
+      ['top', { value: '5px', priority: '' }],
+    ]);
+    el.style = {
+      getPropertyValue: (p: string) => dragProps.get(p)?.value ?? '',
+      getPropertyPriority: (p: string) => dragProps.get(p)?.priority ?? '',
+      setProperty: (p: string, v: string, prio = '') => { dragProps.set(p, { value: v, priority: prio }); },
+      removeProperty: (p: string) => { dragProps.delete(p); },
+    };
+    sandbox.window.getComputedStyle = () => ({ position: 'relative', left: dragProps.get('left')?.value ?? '0px', top: dragProps.get('top')?.value ?? '0px', transform: 'none' });
+    send({ type: 'glide:preview-style', sourceId: 'src/App.tsx:1:1', styles: { left: '20px' } });
+    expect(dragProps.get('left')).toEqual({ value: '20px', priority: '' });
+    pointer('pointerdown', 20, 20, 1);
+    pointer('pointermove', 30, 20, 1);
+    send({ type: 'glide:end-drag', pointerId: 1 });
+    expect(dragProps.get('left')).toEqual({ value: '30px', priority: '' });
+    // Editor replays the staged drag result; original 10px !important baseline must stay intact.
+    send({ type: 'glide:preview-style', sourceId: 'src/App.tsx:1:1', styles: { position: 'relative', left: '30px', top: '5px' } });
+    send({ type: 'glide:clear-preview', sourceId: 'src/App.tsx:1:1' });
+    expect(dragProps.get('left')).toEqual({ value: '10px', priority: 'important' });
+    expect(dragProps.get('top')).toEqual({ value: '5px', priority: '' });
   });
 
   test('double-click inline edit cleans up keydown on blur, emits only glide:inline-text-edit, and preview blocks scroll/resize', () => {
@@ -566,7 +591,13 @@ describe('Bridge Script Syntax & Integrity', () => {
       nodeType: 1, tagName: 'P', className: 'copy', isConnected: true,
       textContent: 'Alpha Text', childNodes: [{ nodeType: 3, textContent: 'Alpha Text' }], children: [], parentNode: null,
       contentEditable: 'inherit', isContentEditable: false,
-      style: { outline: '', outlineOffset: '', setProperty() {}, removeProperty() {}, getPropertyValue: () => '', getPropertyPriority: () => '' },
+      style: {
+        outline: '', outlineOffset: '',
+        setProperty(p: string, v: string) { this[p] = v; },
+        removeProperty(p: string) { this[p] = ''; },
+        getPropertyValue(p: string) { return this[p] || ''; },
+        getPropertyPriority: () => '',
+      } as Record<string, any>,
       focus() {},
       blur() { (elListeners.blur || []).slice().forEach(fn => fn()); },
       addEventListener(ev: string, fn: Function) { (elListeners[ev] ||= []).push(fn); },
@@ -635,6 +666,23 @@ describe('Bridge Script Syntax & Integrity', () => {
     expect(el.style.color).toBe('red');
     windowMessage({ type: 'glide:clear-preview', sourceId: 'src/App.tsx:1:1:deadbeef' });
     expect(el.style.color).toBe('');
+    expect(el.textContent).toBe('Alpha Text');
+
+    // Staged Inspector text A followed by inline edit B and replay B must still restore original O on Before/Discard.
+    windowMessage({ type: 'glide:preview-text', source: 'src/App.tsx:1:1', value: 'Staged A' });
+    expect(el.textContent).toBe('Staged A');
+    docListeners.dblclick.forEach(fn => fn({ target: el, clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} }));
+    el.textContent = 'Inline B';
+    el.blur();
+    windowMessage({ type: 'glide:preview-text', source: 'src/App.tsx:1:1', value: 'Inline B' });
+    windowMessage({ type: 'glide:clear-preview', sourceId: 'src/App.tsx:1:1' });
+    expect(el.textContent).toBe('Alpha Text');
+
+    // An intervening page-owned text change after inline commit still survives Discard.
+    windowMessage({ type: 'glide:preview-text', source: 'src/App.tsx:1:1', value: 'Staged C' });
+    el.textContent = 'App Owned Live';
+    windowMessage({ type: 'glide:clear-preview', sourceId: 'src/App.tsx:1:1' });
+    expect(el.textContent).toBe('App Owned Live');
 
     function windowMessage(data: any) {
       (winListeners.message || []).forEach(fn => fn({ source: parentWindow, origin: 'http://localhost:5173', data }));
@@ -747,6 +795,225 @@ describe('Bridge Script Syntax & Integrity', () => {
     nodes[0].nodeValue = 'Current';
     send({ type: 'glide:clear-optimistic', settle: false });
     expect(el.textContent).toBe('Current');
+
+    // A scoped clear drops only the target element's optimistic style without touching pending optimistic text.
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { width: '180px' } });
+    send({ type: 'glide:optimistic-text', source: 'src/App.tsx:1:1', value: 'Pending text' });
+    expect(attrs.has('data-glide-optimistic')).toBe(true);
+    expect(rules).toHaveLength(1);
+    send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/App.tsx:1:1' });
+    expect(attrs.has('data-glide-optimistic')).toBe(false);
+    expect(rules).toHaveLength(0);
+    expect(el.textContent).toBe('Pending text');
+  });
+
+  test('property-scoped clear keeps sibling styles and other elements, and input text previews roll back on reject', () => {
+    const scriptCode = buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 5);
+    const winListeners: Record<string, Function[]> = {};
+    const makeEl = (tagName: string, source: string, extra: Record<string, unknown> = {}) => {
+      const attrs = new Map<string, string>([['data-gl-source', source]]);
+      const item: any = {
+        tagName,
+        children: [],
+        childNodes: [],
+        style: {},
+        getAttribute: (a: string) => attrs.get(a) ?? null,
+        hasAttribute: (a: string) => attrs.has(a),
+        setAttribute: (a: string, v: string) => attrs.set(a, v),
+        removeAttribute: (a: string) => attrs.delete(a),
+        closest: () => item,
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10 }),
+        ...extra,
+      };
+      return { item, attrs };
+    };
+    const first = makeEl('DIV', 'src/App.tsx:1:1');
+    const second = makeEl('DIV', 'src/Other.tsx:1:1');
+    const input = makeEl('INPUT', 'src/Form.tsx:1:1', { value: 'Original' });
+    const all = [first.item, second.item, input.item];
+    const rules: any[] = [];
+    const sheet = {
+      cssRules: rules,
+      insertRule(text: string, index: number) {
+        const decls: Record<string, string> = {};
+        rules.splice(index, 0, { text, decls, style: { setProperty: (n: string, v: string, p: string) => { decls[n] = v + ' !' + p; } } });
+        return index;
+      },
+      deleteRule(index: number) { rules.splice(index, 1); },
+    };
+    let styleNode: any = null;
+    const timers: Function[] = [];
+    const parentWindow = { postMessage: () => {} };
+    const sandbox: any = {
+      window: {
+        __glide_initialized__: false, get top() { return {}; }, parent: parentWindow,
+        location: { href: 'http://localhost:5173/', ancestorOrigins: ['http://localhost:5173'] },
+        addEventListener: (ev: string, fn: Function) => { (winListeners[ev] ||= []).push(fn); },
+        removeEventListener: () => {},
+        getComputedStyle: () => ({ position: 'static', transform: 'none' }),
+        getSelection: () => null,
+      },
+      document: {
+        head: { appendChild: (node: any) => { styleNode = node; } }, referrer: 'http://localhost:5173/',
+        createElement: () => ({ id: '', textContent: '', appendChild: () => {}, sheet }),
+        getElementById: (id: string) => (styleNode && styleNode.id === id ? styleNode : null),
+        addEventListener: () => {},
+        readyState: 'complete',
+        body: { tagName: 'BODY', children: all, querySelectorAll: () => all },
+        documentElement: { tagName: 'HTML', setAttribute: () => {}, removeAttribute: () => {} },
+        querySelectorAll: () => all,
+        querySelector: (selector: string) => all.find(node => selector.includes(node.getAttribute('data-gl-source'))) ?? null,
+      },
+      URL, Set, Map, setTimeout: (fn: Function) => timers.push(fn), clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+      requestAnimationFrame: () => 1, cancelAnimationFrame: () => {}, Math, String, Number, Boolean, Array, Object, parseInt, isFinite, console,
+    };
+    sandbox.window.window = sandbox.window;
+    sandbox.window.document = sandbox.document;
+    new vm.Script(scriptCode).runInContext(vm.createContext(sandbox));
+    timers.length = 0;
+    const send = (data: any) => (winListeners.message || []).forEach(fn => fn({ source: parentWindow, origin: 'http://localhost:5173', data }));
+
+    // Style two distinct elements; first also gets a resize width alongside a pending color edit.
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { color: 'blue', width: '180px' } });
+    send({ type: 'glide:optimistic-style', id: 'src/Other.tsx:1:1', styles: { backgroundColor: 'red' } });
+    expect(rules).toHaveLength(2);
+
+    // Property-scoped clear drops only width on first, preserving color on first AND backgroundColor on second.
+    send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/App.tsx:1:1', properties: ['width'] });
+    expect(first.attrs.has('data-glide-optimistic')).toBe(true);
+    expect(second.attrs.has('data-glide-optimistic')).toBe(true);
+    expect(rules).toHaveLength(2);
+    expect(rules[0].decls).toEqual({ color: 'blue !important' });
+    expect(rules[1].decls).toEqual({ 'background-color': 'red !important' });
+
+    // Full scoped clear drops first while keeping second element's attribute and style rule intact.
+    send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/App.tsx:1:1' });
+    expect(first.attrs.has('data-glide-optimistic')).toBe(false);
+    expect(second.attrs.has('data-glide-optimistic')).toBe(true);
+    expect(rules).toHaveLength(1);
+    expect(rules[0].decls).toEqual({ 'background-color': 'red !important' });
+
+    // Rejected Instant text edit on <input> restores original value; accepted edit keeps new value.
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Rejected draft' });
+    expect(input.item.value).toBe('Rejected draft');
+    send({ type: 'glide:clear-optimistic', settle: false });
+    expect(input.item.value).toBe('Original');
+
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Saved value' });
+    expect(input.item.value).toBe('Saved value');
+    timers.length = 0;
+    send({ type: 'glide:clear-optimistic', settle: true });
+    // Before the 1s settle timer fires, a later rejected edit B must roll back to saved A, not Original.
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Rejected B' });
+    expect(input.item.value).toBe('Rejected B');
+    send({ type: 'glide:clear-optimistic', settle: false });
+    expect(input.item.value).toBe('Saved value');
+
+    // Excluded settlement rolls back earlier rejected text + non-resize styles while preserving active resize width.
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { color: 'green' } });
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { width: '220px' } });
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Rejected while resizing' });
+    send({ type: 'glide:clear-optimistic', settle: false, excludeSourceId: 'src/App.tsx:1:1', excludeProperties: ['width'] });
+    expect(input.item.value).toBe('Saved value');
+    expect(first.attrs.has('data-glide-optimistic')).toBe(true);
+    expect(rules.find(r => r.decls.width)?.decls).toEqual({ width: '220px !important' });
+
+    // Single-element clearText rolls back refused text without dropping other elements' styles.
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Dropped text' });
+    send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/Form.tsx:1:1', clearText: true });
+    expect(input.item.value).toBe('Saved value');
+    expect(first.attrs.has('data-glide-optimistic')).toBe(true);
+
+    // An unrelated save (upToVersion: 10) must NOT rebase or clear an unsent input draft (version: 11).
+    send({ type: 'glide:optimistic-style', id: 'src/Other.tsx:1:1', styles: { opacity: '0.5' }, version: 10 });
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Unsent draft', version: 11 });
+    timers.length = 0;
+    send({ type: 'glide:clear-optimistic', settle: true, upToVersion: 10 });
+    timers.forEach(fn => fn());
+    // Now draft 11 rejects -> must restore 'Saved value', NOT 'Unsent draft'!
+    send({ type: 'glide:clear-optimistic', settle: false, upToVersion: 11 });
+    expect(input.item.value).toBe('Saved value');
+
+    // Stale rollback (onlyVersion: 20) must NOT clear a newer style preview (version: 21) on the same property.
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { width: '150px' }, version: 20 });
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { width: '260px' }, version: 21 });
+    send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/App.tsx:1:1', properties: ['width'], onlyVersion: 20 });
+    expect(rules.find(r => r.decls.width)?.decls).toEqual({ width: '260px !important' });
+    send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/App.tsx:1:1', properties: ['width'], onlyVersion: 21 });
+
+    // Staged preview-text discard preserves an intervening page update to <input>.value.
+    send({ type: 'glide:preview-text', source: 'src/Form.tsx:1:1', value: 'Staged draft' });
+    expect(input.item.value).toBe('Staged draft');
+    input.item.value = 'Page owned update';
+    send({ type: 'glide:clear-preview', sourceId: 'src/Form.tsx:1:1' });
+    expect(input.item.value).toBe('Page owned update');
+
+    // Exact version-set settlement clears only acknowledged versions and preserves an earlier debounced draft.
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { color: 'purple' }, version: 30 });
+    send({ type: 'glide:optimistic-style', id: 'src/Other.tsx:1:1', styles: { opacity: '0.4' }, version: 31 });
+    timers.length = 0;
+    send({ type: 'glide:clear-optimistic', settle: true, versions: [31] });
+    timers.forEach(fn => fn());
+    expect(rules.find(r => r.decls.opacity)).toBeUndefined();
+    expect(rules.find(r => r.decls.color)?.decls).toEqual({ color: 'purple !important' });
+    send({ type: 'glide:clear-optimistic', settle: false, versions: [30] });
+    expect(rules.find(r => r.decls.color)).toBeUndefined();
+
+    // Rolling back cancelled queued versions restores cancelled <input> without disturbing a saved version's settle timer.
+    input.item.value = 'Before cancel';
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { paddingTop: '10px' }, version: 40 });
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Cancelled text', version: 41 });
+    timers.length = 0;
+    send({ type: 'glide:clear-optimistic', settle: true, versions: [40] });
+    expect(timers).toHaveLength(1);
+    send({ type: 'glide:clear-optimistic', settle: false, versions: [41] });
+    expect(input.item.value).toBe('Before cancel');
+    // Saved version 40 is still active until its settle timer (or HMR) completes.
+    expect(rules.find(r => r.decls['padding-top'])?.decls).toEqual({ 'padding-top': '10px !important' });
+    timers.forEach(fn => fn());
+    expect(rules.find(r => r.decls['padding-top'])).toBeUndefined();
+
+    // Staged preview-style discard preserves a newer app-owned inline style while restoring untouched properties and !important.
+    const cssProps = new Map<string, { value: string; priority: string }>([
+      ['color', { value: 'blue', priority: 'important' }],
+      ['background-color', { value: 'white', priority: '' }],
+    ]);
+    first.item.style = {
+      getPropertyValue: (p: string) => cssProps.get(p)?.value ?? '',
+      getPropertyPriority: (p: string) => cssProps.get(p)?.priority ?? '',
+      setProperty: (p: string, v: string, prio = '') => { cssProps.set(p, { value: v, priority: prio }); },
+      removeProperty: (p: string) => { cssProps.delete(p); },
+    };
+    send({ type: 'glide:preview-style', sourceId: 'src/App.tsx:1:1', styles: { color: 'red', backgroundColor: 'black' } });
+    expect(cssProps.get('color')).toEqual({ value: 'red', priority: '' });
+    expect(cssProps.get('background-color')).toEqual({ value: 'black', priority: '' });
+    // App updates background-color in live state before Discard/Before.
+    first.item.style.setProperty('background-color', 'green');
+    send({ type: 'glide:clear-preview', sourceId: 'src/App.tsx:1:1' });
+    expect(cssProps.get('background-color')).toEqual({ value: 'green', priority: '' });
+    expect(cssProps.get('color')).toEqual({ value: 'blue', priority: 'important' });
+
+    // Overlapping Instant text edits on the same <input>:
+    // (a) v50 saves and settles while v51 is still pending, then v51 fails -> rolls back to v50's saved value (NOT pre-edit value).
+    input.item.value = 'Initial';
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Saved A', version: 50 });
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Failed B', version: 51 });
+    timers.length = 0;
+    send({ type: 'glide:clear-optimistic', settle: true, versions: [50] });
+    timers.forEach(fn => fn());
+    expect(input.item.value).toBe('Failed B');
+    send({ type: 'glide:clear-optimistic', settle: false, versions: [51] });
+    expect(input.item.value).toBe('Saved A');
+
+    // (b) v61 is refused locally before v60 finishes -> restores v60's pending preview instead of dropping v60.
+    input.item.value = 'Base';
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Pending A', version: 60 });
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Refused B', version: 61 });
+    send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/Form.tsx:1:1', clearText: true, onlyVersion: 61 });
+    expect(input.item.value).toBe('Pending A');
+    // If v60 then fails, it still rolls back cleanly to 'Base'.
+    send({ type: 'glide:clear-optimistic', settle: false, versions: [60] });
+    expect(input.item.value).toBe('Base');
   });
 
   test('an artboard takes a colour scheme inside its own document and gives it back', () => {

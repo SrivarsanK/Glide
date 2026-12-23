@@ -711,6 +711,52 @@ export function Card() {
     ]);
     expect(entityCleared.code).toContain("className={\"content-['&copy;']\"}");
   });
+
+  test('traverseFast and lazy scope paths edit 2,000-line static JSX and still resolve cn()/spread bindings', async () => {
+    const { findJSXElementAt, jsxElementRange } = await import('../../packages/ast-writer/src/writer.js');
+    const big = [
+      'export function BigPage() {',
+      '  return (',
+      '    <main>',
+      ...Array.from({ length: 1994 }, (_, i) => `      <p className="row-${i}">Row ${i}</p>`),
+      '    </main>',
+      '  );',
+      '}',
+      '',
+    ].join('\n');
+
+    expect(findJSXElementAt(big, 1997, 7)?.name).toMatchObject({ name: 'p' });
+    expect(jsxElementRange(big, 1997, 7)).toMatchObject({ name: 'p', startLine: 1997, startColumn: 7 });
+
+    const edited = transformJSXBatch(big, [
+      { line: 1997, column: 7, change: { type: 'class', property: 'padding', value: '16px' } },
+    ]);
+    expect(edited.code.split('\n')[1996]).toBe('      <p className="row-1993 p-4">Row 1993</p>');
+    expect(edited.remaps).toHaveLength(1995);
+
+    // Static className + spread still resolves Babel scope so omitted props pass spreadOmitsProp
+    const withSpread = [
+      'export function SpreadBtn({ className, ...rest }: any) {',
+      '  return <button className="p-2" {...rest}>Save</button>;',
+      '}',
+    ].join('\n');
+    const spreadCol = withSpread.split('\n')[1].indexOf('<button') + 1;
+    expect(transformJSXBatch(withSpread, [
+      { line: 2, column: spreadCol, change: { type: 'class', property: 'padding', value: '16px' } },
+    ]).code).toContain('<button className="p-4" {...rest}>Save</button>');
+
+    // Dynamic cva() className resolves Babel scope lazily and edits the cva base string
+    const withCva = [
+      'const btn = cva("p-2");',
+      'export function CvaBtn({ className }: any) {',
+      '  return <button className={cn(btn(), className)}>Save</button>;',
+      '}',
+    ].join('\n');
+    const cvaCol = withCva.split('\n')[2].indexOf('<button') + 1;
+    expect(transformJSXBatch(withCva, [
+      { line: 3, column: cvaCol, change: { type: 'class', property: 'padding', value: '16px' } },
+    ]).code).toContain('const btn = cva("p-4");');
+  });
 });
 import { computeNodeHash } from '../../packages/ast-writer/src/writer.js';
 
