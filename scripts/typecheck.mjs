@@ -43,6 +43,22 @@ for (const config of configs) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
+// editor/main.ts is not strict yet, so its known errors are counted. When you fix some, lower the number.
+const KNOWN_EDITOR_ERRORS = 546;
+const editorConfig = path.join('packages', 'overlay', 'tsconfig.editor.json');
+console.log(`Typechecking ${editorConfig}...`);
+const editor = spawnSync(process.execPath, [compiler, '-p', editorConfig, '--pretty', 'false'], {
+  cwd: root,
+  encoding: 'utf8',
+  windowsHide: true,
+});
+if (editor.error) throw editor.error;
+const editorErrors = editor.stdout.match(/error TS\d+/g)?.length ?? 0;
+if (editorErrors !== KNOWN_EDITOR_ERRORS) {
+  console.error(`${editor.stdout}\nExpected ${KNOWN_EDITOR_ERRORS} known errors in the editor script, found ${editorErrors}.`);
+  process.exit(1);
+}
+
 // The bundled typings are what consumers compile against. skipLibCheck stays off: with it on,
 // TypeScript checks no .d.ts file at all.
 const typings = ['index', 'cli', 'vite-plugin', 'babel-plugin'].map(name => path.join(root, 'dist', `${name}.d.ts`));
