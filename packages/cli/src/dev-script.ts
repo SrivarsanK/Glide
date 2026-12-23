@@ -10,6 +10,8 @@ const SCRIPT_PREFIX = /^(?:npm|pnpm|yarn|bun):/;
 const PACKAGE_TOOL = /^(?:npm|npx|pnpm|pnpx|yarn|bun|bunx)$/;
 /** The ways to start a program that keep the folder and pass every flag on. Another program can come in between, such as cross-env. */
 const PLAIN_LAUNCH = /^(?:npm exec --|npx(?: -y| --yes)?|pnpx|pnpm(?: exec| dlx)?|yarn(?: run| exec| dlx)?|bunx(?: --bun)?|bun(?: --bun| run| x)*)(?: (?!-|workspace|(?:exec|dlx|run|x) ).+)?$/;
+/** Starts a program in another folder, as in `env -C web vite`. */
+const FOLDER_FLAG = /^(?:-C|--(?:chdir|cwd|dir|prefix)(?:=|$))/;
 const HARMLESS_RUNNER_FLAG = /^(?:-[spl]|--(?:silent|parallel|sequential|print-label))$/;
 
 export function inFolder(folder: string, file: string): string {
@@ -74,13 +76,12 @@ export function configsFromDevScript(scripts: Record<string, unknown>, kind: Con
     return matches.length > 0;
   }
 
-  function readScript(script: unknown): void {
+  function readScript(script: unknown, moved = false): void {
     if (typeof script !== 'string') return;
-    let moved = false;
     for (const command of script.match(/(?:"[^"]*"|'[^']*'|[^"'&|;()])+/g) ?? []) {
       const raw = command.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? [];
       const words = raw.map(word => word.replace(/"([^"]*)"|'([^']*)'/g, (_, double, single) => double ?? single));
-      if (words[0] === 'cd' || words[0] === 'pushd') moved = true;
+      if (/^(?:cd|chdir|pushd)$/.test(words[0])) moved = true;
       const runner = words.findIndex((word, index) => SCRIPT_RUNNER.test(word) || (index === 0 && SCRIPT_PREFIX.test(word)));
       const runsScripts = runner !== -1 && !words.some(word => /^(?:exec|x|dlx)$/.test(word));
       const at = words.findIndex((word, index) => program.test(path.win32.basename(word))
@@ -88,14 +89,16 @@ export function configsFromDevScript(scripts: Record<string, unknown>, kind: Con
         && (!/\s/.test(word) || path.win32.isAbsolute(word))
         && !(runsScripts && index > runner && scripts[word] !== undefined));
       // Whole commands in quotes and script names, as concurrently takes them.
-      for (const word of at === -1 ? words : words.slice(0, at)) {
-        if (/\s/.test(word)) readScript(word);
+      const before = at === -1 ? words : words.slice(0, at);
+      const elsewhere = moved || before.some(word => FOLDER_FLAG.test(word));
+      for (const word of before) {
+        if (/\s/.test(word)) readScript(word, elsewhere);
         else if (SCRIPT_PREFIX.test(word)) follow(word.replace(SCRIPT_PREFIX, ''));
       }
       // Another folder has its own configs and scripts.
-      if (moved && (at !== -1 || runner !== -1)) clear = false;
+      if (elsewhere && (at !== -1 || runner !== -1 || before.some(word => SCRIPT_PREFIX.test(word)))) clear = false;
       if (at !== -1) {
-        if (words.slice(0, at).some((word, index) => PACKAGE_TOOL.test(word) && !PLAIN_LAUNCH.test(words.slice(index, at).join(' ')))) clear = false;
+        if (before.some((word, index) => PACKAGE_TOOL.test(word) && !PLAIN_LAUNCH.test(words.slice(index, at).join(' ')))) clear = false;
         readServer(words.slice(at + 1), at > 0 && /^["']/.test(raw[at]));
         continue;
       }
