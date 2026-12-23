@@ -640,6 +640,39 @@ export default defineConfig({ site: 'https://example.com' });
     // The flags of another command or a library build, and other Vite flags, do not select a config.
     writeDev('tool -c other.json && vite build --watch --config lib.mts & vite --configLoader runner');
     expect((await setupProject({ project: dir })).config).toEqual({ status: 'created', file: 'vite.config.mjs' });
+    fs.rmSync(path.join(dir, 'vite.config.mjs'));
+
+    // Which of two configs serves the app is a guess, so neither is edited.
+    fs.writeFileSync(selected, source);
+    const other = path.join(dir, 'config', 'other.mts');
+    fs.writeFileSync(other, source);
+    for (const dev of ['echo vite --config config/other.mts && vite --config config/vite.mts', 'vite & vite --config config/vite.mts',
+      'concurrently "vite --config config/other.mts" "vite --config config/vite.mts"']) {
+      writeDev(dev);
+      const res = await setupProject({ project: dir });
+      expect(res).toMatchObject({ ok: false, config: { status: 'manual-required', reason: expect.stringContaining('config/vite.mts') } });
+      expect([selected, other].map(file => fs.readFileSync(file, 'utf8'))).toEqual([source, source]);
+    }
+    expect(fs.readdirSync(dir).filter(name => name.startsWith('vite.config'))).toEqual([]);
+    writeDev('vite build --config config/other.mts && vite --config config/vite.mts');
+    expect((await setupProject({ project: dir })).config).toEqual({ status: 'patched', file: 'config/vite.mts' });
+  });
+
+  test('reads the module type from the package.json nearest to the config, as Vite does', async () => {
+    const source = 'export default { plugins: [] };\n';
+    const run = async (rootType: string | undefined, configType: string | undefined) => {
+      const dir = makeTempProject('glide-setup-scope-');
+      fs.mkdirSync(path.join(dir, 'config', 'dev'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+        name: 'demo-scope', type: rootType, scripts: { dev: 'vite --config config/dev/vite.ts' }, devDependencies: { vite: '^8.0.0', '@srivarsank/glide': '^3.2.1' },
+      }));
+      fs.writeFileSync(path.join(dir, 'config', 'package.json'), JSON.stringify({ type: configType }));
+      fs.writeFileSync(path.join(dir, 'config', 'dev', 'vite.ts'), source);
+      return (await setupProject({ project: dir })).config.status;
+    };
+    expect(await run('module', 'commonjs')).toBe('manual-required');
+    expect(await run('module', undefined)).toBe('manual-required');
+    expect(await run(undefined, 'module')).toBe('patched');
   });
 
   test('handles Next.js projects without touching next.config and skips mandatory install', async () => {
@@ -712,7 +745,15 @@ export default defineConfig({ site: 'https://example.com' });
     expect(skillRes.ok).toBe(true);
     expect(fs.readFileSync(path.join(customDir, 'team-notes.md'), 'utf8')).toBe('do not wipe\n');
     expect(fs.existsSync(path.join(customDir, 'SKILL.md'))).toBe(false);
-    expect(fs.existsSync(path.join(skillDir, '.agents', 'skills', 'glide-setup', 'SKILL.md'))).toBe(true);
+    const setupSkill = path.join(skillDir, '.agents', 'skills', 'glide-setup', 'SKILL.md');
+    expect(fs.existsSync(setupSkill)).toBe(true);
+
+    // The printed recovery: with the folder moved away, setup installs that skill and keeps the changes in the others.
+    fs.writeFileSync(setupSkill, 'customized\n');
+    fs.renameSync(customDir, path.join(skillDir, 'moved'));
+    expect((await setupProject({ project: skillDir, skills: true })).ok).toBe(true);
+    expect(fs.existsSync(path.join(customDir, 'SKILL.md'))).toBe(true);
+    expect(fs.readFileSync(setupSkill, 'utf8')).toBe('customized\n');
 
     // 2. JSONC .vscode/mcp.json with comments and trailing commas gets Glide inserted without losing comments.
     const vscodeDir = makeTempProject('glide-setup-vscode-jsonc-');
@@ -968,6 +1009,7 @@ export default defineConfig({ site: 'https://example.com' });
     expect(emptyRes.ok).toBe(true);
     expect(emptyRes.ai?.skills.status).toBe('skipped');
     expect(formatSetupResult(emptyRes, { color: false })).toContain('missing SKILL.md');
+    expect(formatSetupResult(emptyRes, { color: false })).not.toContain('install-skills');
     expect(fs.readdirSync(path.join(emptySkillProj, '.agents', 'skills', 'glide'))).toEqual([]);
 
     // An unfinished folder is still named when other skills in the same run are installed.

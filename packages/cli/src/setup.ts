@@ -261,35 +261,60 @@ interface ProjectManifest {
   devDependencies?: Record<string, string>;
 }
 
-/** The config that the dev script passes to Vite or Astro, which then ignores the default file names. */
-function configFromDevScript(script: unknown, kind: ConfigKind): string | undefined {
-  if (typeof script !== 'string') return undefined;
-  const flag = new RegExp(`(?:^|[\\s"'/])${kind}(?=\\s)(?!\\s+(?:build|preview)\\b)[^&|;]*?\\s(?:--config|-c)(?:=|\\s+)(?:"([^"]+)"|'([^']+)'|([^\\s"']+))`).exec(script);
-  return flag?.[1] ?? flag?.[2] ?? flag?.[3];
+/** The configs that the Vite or Astro commands in the dev script load. Undefined stands for the default file names. */
+function configsFromDevScript(script: unknown, kind: ConfigKind): (string | undefined)[] {
+  if (typeof script !== 'string') return [];
+  // Each piece after the first starts with the arguments of one command.
+  const commands = script.split(new RegExp(`(?:^|[\\s"'/])${kind}(?=[\\s"';&|]|$)`)).slice(1);
+  const configs = commands.filter(args => !/^\s+(?:build|preview)\b/.test(args)).map(args => {
+    const flag = /^[^&|;]*?\s(?:--config|-c)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s"']+))/.exec(args);
+    return flag?.[1] ?? flag?.[2] ?? flag?.[3];
+  });
+  return [...new Set(configs)];
+}
+
+/** The module type that applies to a config: the nearest package.json sets it, also when that file names none. */
+function moduleTypeFor(config: string, project: string, projectType: unknown): unknown {
+  let dir = path.dirname(config);
+  while (path.relative(project, dir) !== '' && dir !== path.dirname(dir)) {
+    const manifest = path.join(dir, 'package.json');
+    if (fs.existsSync(manifest)) return (JSON.parse(fs.readFileSync(manifest, 'utf8')) as ProjectManifest).type;
+    dir = path.dirname(dir);
+  }
+  return projectType;
 }
 
 /** Patch the Vite or Astro config, or create one when the project has none. */
 function setupConfig(project: string, kind: ConfigKind, pkg: ProjectManifest, deps: Record<string, string>, dryRun: boolean): SetupConfigStep {
   const candidates = kind === 'astro' ? ASTRO_CONFIG_CANDIDATES : VITE_CONFIG_CANDIDATES;
-  const existingName = configFromDevScript(pkg.scripts?.dev, kind)
-    ?? candidates.find(name => fs.existsSync(path.join(project, name)));
+  const selected = configsFromDevScript(pkg.scripts?.dev, kind);
+  if (selected.length > 1) {
+    const names = selected.map(name => name ?? 'the default config').join(', ');
+    return {
+      status: 'manual-required',
+      reason: `the dev script names more than one ${kind === 'astro' ? 'Astro' : 'Vite'} config (${names}). Add glideSourceStamping() to the one that serves your app.`,
+      snippet: manualSnippet(kind, 'esm'),
+    };
+  }
+  const existingName = selected[0] ?? candidates.find(name => fs.existsSync(path.join(project, name)));
 
   if (existingName) {
     const fullPath = path.resolve(project, existingName);
     try {
       assertContainedPath(fullPath, project);
       const original = fs.readFileSync(fullPath, 'utf8');
-      const syntax = detectModuleSyntax(original, existingName, pkg.type);
+      const moduleType = moduleTypeFor(fullPath, project, pkg.type);
+      const syntax = detectModuleSyntax(original, existingName, moduleType);
       const patched = patchConfigSource(original, { kind, syntax });
       if (patched.status === 'already-configured') {
         return { status: 'already-configured', file: existingName };
-      } else if (!isRuntimeEsmConfig(existingName, pkg.type, { kind, syntax })) {
+      } else if (!isRuntimeEsmConfig(existingName, moduleType, { kind, syntax })) {
         const ext = path.extname(existingName).toLowerCase();
         const isTsExt = ext === '.ts' || ext === '.cts';
         const esmName = `${existingName.slice(0, -ext.length)}.${isTsExt ? 'mts' : 'mjs'}`;
         const reason = ext === '.cjs' || ext === '.cts'
           ? `${existingName} is loaded as CommonJS, and @srivarsank/glide/vite-plugin is ESM-only. Migrate it to ${esmName} (ESM) and add glideSourceStamping().`
-          : `${existingName} is loaded as CommonJS because package.json does not set "type": "module", and @srivarsank/glide/vite-plugin is ESM-only. Rename it to ${esmName} (or add "type": "module" to package.json) and add glideSourceStamping() using ESM syntax.`;
+          : `${existingName} is loaded as CommonJS because the nearest package.json does not set "type": "module", and @srivarsank/glide/vite-plugin is ESM-only. Rename it to ${esmName} (or add "type": "module" to that package.json) and add glideSourceStamping() using ESM syntax.`;
         return {
           status: 'manual-required',
           file: existingName,
@@ -667,7 +692,7 @@ export function formatSetupResult(result: SetupResult, options: { color?: boolea
       lines.push(formatCliStatus('error', result.ai.skills.error ?? 'Failed to install AI agent skills.', options));
     }
     if (result.ai.skills.unfinishedFolders?.length) {
-      lines.push(formatCliStatus('warn', `Left existing folders that are missing SKILL.md, so agents cannot use them: ${result.ai.skills.unfinishedFolders.join(', ')}. Check them, then run "npx @srivarsank/glide install-skills" to replace them.`, options));
+      lines.push(formatCliStatus('warn', `Left existing folders that are missing SKILL.md, so agents cannot use them: ${result.ai.skills.unfinishedFolders.join(', ')}. Move or delete them, then run setup again to install only those skills.`, options));
     }
     if (result.ai.mcp.status === 'installed') {
       const preserved = result.ai.mcp.preservedAgents?.length
