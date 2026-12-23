@@ -9,6 +9,7 @@ import {
   isOptionalCompilerError,
   loadSvelteCompiler,
   loadVueCompilerSfc,
+  resolveComponentDefinition,
 } from '../../packages/core/src/index.js';
 import { setSvelteTextAt } from '../../packages/adapters/svelte/src/template.js';
 import { updateVueSFCAttribute } from '../../packages/adapters/vue/src/index.js';
@@ -329,7 +330,7 @@ describe('optional Vue and Svelte compiler resolution', () => {
     }
   });
 
-  test('maintainRegistryFile falls back to in-memory lastComplete when disk JSON is truncated before an incomplete scan', async () => {
+  test('maintainRegistryFile falls back to in-memory lastComplete after a failed truncating direct write', async () => {
     const dir = makeTempDir('glide-reg-mem-fallback-');
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo-mixed', dependencies: { react: '^19.0.0' } }));
     const vuePkgDir = path.join(dir, 'node_modules', '@vue', 'compiler-sfc');
@@ -343,55 +344,85 @@ describe('optional Vue and Svelte compiler resolution', () => {
 
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const updates: Array<{ generatedAt: string; buckets: Array<{ file: string }>; incomplete?: { reason: string; preservedFrom?: string } }> = [];
+    let writeAttempts = 0;
+    let failTimer: ReturnType<typeof setTimeout> | null = null;
+    let resolveFailedWrite!: () => void;
+    const failedWriteDone = new Promise<void>((resolve, reject) => {
+      failTimer = setTimeout(() => reject(new Error('Timed out waiting for injected failed registry write')), 5000);
+      resolveFailedWrite = () => {
+        if (failTimer) clearTimeout(failTimer);
+        failTimer = null;
+        resolve();
+      };
+    });
+    let updateTimer: ReturnType<typeof setTimeout> | null = null;
     let resolveSecondUpdate!: () => void;
     const secondUpdate = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Timed out waiting for incomplete registry update')), 5000);
+      updateTimer = setTimeout(() => reject(new Error('Timed out waiting for incomplete registry update')), 5000);
       resolveSecondUpdate = () => {
-        clearTimeout(timer);
+        if (updateTimer) clearTimeout(updateTimer);
+        updateTimer = null;
         resolve();
       };
     });
 
+    const injectedWrite = (filePath: string, data: string, encoding: BufferEncoding) => {
+      writeAttempts++;
+      if (writeAttempts === 2) {
+        // Simulate ENOSPC truncating glide-components.json mid-write on a newer complete scan.
+        fs.writeFileSync(filePath, '{"projectRoot":', encoding);
+        resolveFailedWrite();
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      }
+      fs.writeFileSync(filePath, data, encoding);
+    };
+
     const stop = maintainRegistryFile(dir, () => {}, (reg) => {
       updates.push(reg);
       if (updates.length === 2) resolveSecondUpdate();
-    });
+    }, injectedWrite);
     try {
       expect(updates).toHaveLength(1);
       expect(updates[0].incomplete).toBeUndefined();
       expect(updates[0].buckets.some(b => b.file.endsWith('App.tsx'))).toBe(true);
       const initialGeneratedAt = updates[0].generatedAt;
 
-      // Simulate a truncated glide-components.json left by a failed direct write (e.g. ENOSPC).
-      const regPath = path.join(dir, 'glide-components.json');
-      fs.writeFileSync(regPath, '{"projectRoot":', 'utf8');
-
-      // Give chokidar a moment to settle on src/, then add an unreadable Vue file to trigger an incomplete scan.
+      // Trigger a 2nd complete scan whose write truncates the file and throws ENOSPC.
+      // lastComplete must NOT advance to include Extra.tsx because the write failed.
       await new Promise(resolve => setTimeout(resolve, 150));
+      fs.writeFileSync(path.join(srcDir, 'Extra.tsx'), 'export function Extra() { return <span>New</span>; }\n');
+      await failedWriteDone;
+      expect(updates).toHaveLength(1);
+
+      // Now trigger an incomplete scan; disk JSON is truncated, so fallback must preserve the 1st complete snapshot only.
       fs.writeFileSync(path.join(srcDir, 'Card.vue'), '<template><div>Vue</div></template>\n');
       await secondUpdate;
 
+      const regPath = path.join(dir, 'glide-components.json');
       const onDisk = JSON.parse(fs.readFileSync(regPath, 'utf8'));
       expect(onDisk.buckets.some((b: { file: string }) => b.file.endsWith('App.tsx'))).toBe(true);
+      expect(onDisk.buckets.some((b: { file: string }) => b.file.endsWith('Extra.tsx'))).toBe(false);
       expect(onDisk.incomplete?.preservedFrom).toBe(initialGeneratedAt);
       expect(onDisk.incomplete?.reason).toMatch(/UNSUPPORTED_OPERATION.*3\.5 or newer/);
     } finally {
+      if (failTimer) clearTimeout(failTimer);
+      if (updateTimer) clearTimeout(updateTimer);
       await stop();
       warn.mockRestore();
     }
   });
 
-  test('findProjectEntryFile skips preserved incomplete buckets and falls back to live entry discovery', () => {
+  test('findProjectEntryFile prefers live discovery on preserved registries, keeps preserved last-resort fallback, and resolveComponentDefinition skips preserved snapshots', () => {
     const dir = makeTempDir('glide-entry-preserved-');
     const srcDir = path.join(dir, 'src');
     fs.mkdirSync(srcDir, { recursive: true });
     const legacyFile = path.join(srcDir, 'Legacy.tsx');
     const appFile = path.join(srcDir, 'App.tsx');
     fs.writeFileSync(legacyFile, 'export function Legacy() { return <div/>; }\n');
-    fs.writeFileSync(appFile, 'export function App() { return <main/>; }\n');
+    fs.writeFileSync(appFile, 'export function App() { return <main><Legacy /></main>; }\n');
 
     const regPath = path.join(dir, 'glide-components.json');
-    // Preserved incomplete snapshot: skip stale preserved bucket list and discover src/App.tsx.
+    // Preserved incomplete snapshot: prefer live discovery (src/App.tsx) over stale preserved bucket.
     fs.writeFileSync(regPath, JSON.stringify({
       projectRoot: dir,
       generatedAt: '2026-01-02T00:00:00.000Z',
@@ -400,8 +431,10 @@ describe('optional Vue and Svelte compiler resolution', () => {
       incomplete: { reason: 'missing compiler', skippedFiles: ['src/Card.vue'], preservedFrom: '2026-01-01T00:00:00.000Z' },
     }));
     expect(findProjectEntryFile(dir)).toBe(appFile);
+    // Named component fallback ignores preserved stale snapshots instead of returning stale coordinates.
+    expect(resolveComponentDefinition({ filepath: appFile, componentName: 'Legacy', projectRoot: dir })).toBeNull();
 
-    // Empty-string preservedFrom is still a preserved snapshot and must be skipped.
+    // Empty-string preservedFrom is still a preserved snapshot and must prefer live discovery / skip resolver fallback.
     fs.writeFileSync(regPath, JSON.stringify({
       projectRoot: dir,
       generatedAt: '2026-01-02T00:00:00.000Z',
@@ -410,8 +443,14 @@ describe('optional Vue and Svelte compiler resolution', () => {
       incomplete: { reason: 'missing compiler', skippedFiles: ['src/Card.vue'], preservedFrom: '' },
     }));
     expect(findProjectEntryFile(dir)).toBe(appFile);
+    expect(resolveComponentDefinition({ filepath: appFile, componentName: 'Legacy', projectRoot: dir })).toBeNull();
 
-    // Complete snapshot still prefers the first indexed bucket.
+    // When no fixed candidate exists, retain the validated preserved entry as a last-resort fallback.
+    fs.unlinkSync(appFile);
+    expect(findProjectEntryFile(dir)).toBe(legacyFile);
+    fs.writeFileSync(appFile, 'export function App() { return <main><Legacy /></main>; }\n');
+
+    // Complete snapshot still prefers the first indexed bucket and serves resolver fallback.
     fs.writeFileSync(regPath, JSON.stringify({
       projectRoot: dir,
       generatedAt: '2026-01-02T00:00:00.000Z',
@@ -419,6 +458,7 @@ describe('optional Vue and Svelte compiler resolution', () => {
       buckets: [{ name: 'Legacy', file: legacyFile, exportType: 'named', line: 1, column: 0, elements: [], cssFiles: [] }],
     }));
     expect(findProjectEntryFile(dir)).toBe(legacyFile);
+    expect(resolveComponentDefinition({ filepath: appFile, componentName: 'Legacy', projectRoot: dir })?.file).toBe(path.resolve(legacyFile));
 
     // Fresh non-preserved incomplete snapshot (no preservedFrom) still uses the current scan's first bucket.
     fs.writeFileSync(regPath, JSON.stringify({

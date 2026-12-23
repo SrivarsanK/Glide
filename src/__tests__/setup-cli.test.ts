@@ -15,7 +15,7 @@ import {
 } from '../../packages/cli/src/gitignore-patcher.js';
 import { runCli } from '../../packages/cli/src/index.js';
 import { writeFileAtomic } from '../../packages/cli/src/atomic-write.js';
-import { publishSkillDirectory } from '../../packages/cli/src/installer.js';
+import { installSkills, publishSkillDirectory } from '../../packages/cli/src/installer.js';
 import {
   formatSetupResult,
   isSupportedNodeVersion,
@@ -1138,6 +1138,48 @@ export default defineConfig({ site: 'https://example.com' });
     expect(fs.existsSync(path.join(interruptedSkillDir, 'SKILL.md'))).toBe(true);
     expect(fs.existsSync(path.join(interruptedSkillDir, '.glide-installing'))).toBe(false);
 
+    // Abrupt exit between mkdirSync(destSkillDir) and writeSkillMarkerAtomic leaves an empty directory plus a sibling
+    // `.glide-claim-<ownerId>` marker; the next non-force run recovers it cleanly while non-empty dirs stay protected.
+    const claimedEmptyDir = path.join(skillParent, 'glide-claimed-empty');
+    fs.mkdirSync(claimedEmptyDir, { recursive: true });
+    const claimFile = path.join(skillParent, '.glide-claimed-empty.glide-claim-interrupted1');
+    fs.writeFileSync(claimFile, JSON.stringify({ ownerId: 'interrupted1' }) + '\n');
+    const stageClaimed = path.join(skillParent, '.glide-claimed-empty.glide-tmp-recover');
+    fs.mkdirSync(stageClaimed, { recursive: true });
+    fs.writeFileSync(path.join(stageClaimed, 'SKILL.md'), '# Recovered after mkdir-only exit\n');
+    expect(publishSkillDirectory(stageClaimed, claimedEmptyDir, false)).toBe('installed');
+    expect(fs.readFileSync(path.join(claimedEmptyDir, 'SKILL.md'), 'utf8')).toBe('# Recovered after mkdir-only exit\n');
+    expect(fs.existsSync(claimFile)).toBe(false);
+
+    // Even if a stale claim marker exists, a directory that contains user files is never overwritten on non-force runs.
+    const claimedNonEmptyDir = path.join(skillParent, 'glide-claimed-user');
+    fs.mkdirSync(claimedNonEmptyDir, { recursive: true });
+    fs.writeFileSync(path.join(claimedNonEmptyDir, 'team-notes.md'), 'keep user notes\n');
+    const staleUserClaim = path.join(skillParent, '.glide-claimed-user.glide-claim-staleuser1');
+    fs.writeFileSync(staleUserClaim, JSON.stringify({ ownerId: 'staleuser1' }) + '\n');
+    const stageClaimedUser = path.join(skillParent, '.glide-claimed-user.glide-tmp-1');
+    fs.mkdirSync(stageClaimedUser, { recursive: true });
+    fs.writeFileSync(path.join(stageClaimedUser, 'SKILL.md'), '# Should not overwrite\n');
+    expect(publishSkillDirectory(stageClaimedUser, claimedNonEmptyDir, false)).toBe('skipped');
+    expect(fs.readFileSync(path.join(claimedNonEmptyDir, 'team-notes.md'), 'utf8')).toBe('keep user notes\n');
+    expect(fs.existsSync(path.join(claimedNonEmptyDir, 'SKILL.md'))).toBe(false);
+    fs.unlinkSync(staleUserClaim);
+
+    // Leftover `.glide-bak-*` directories from an interrupted forced reinstall are reported (never silently deleted).
+    const backupProj = makeTempProject('glide-setup-leftover-bak-');
+    fs.writeFileSync(path.join(backupProj, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    const leftoverBak = path.join(backupProj, '.agents', 'skills', '.glide.glide-bak-interrupted');
+    fs.mkdirSync(leftoverBak, { recursive: true });
+    fs.writeFileSync(path.join(leftoverBak, 'custom.md'), 'preserved user edits\n');
+    const bakInstall = installSkills(backupProj, { silent: true });
+    expect(bakInstall.warnings?.some(w => w.includes(leftoverBak))).toBe(true);
+    expect(fs.readFileSync(path.join(leftoverBak, 'custom.md'), 'utf8')).toBe('preserved user edits\n');
+    const bakSetup = await setupProject({ project: backupProj, skills: true });
+    expect(bakSetup.ok).toBe(true);
+    expect(bakSetup.ai?.skills.warnings?.some(w => w.includes(leftoverBak))).toBe(true);
+    expect(formatSetupResult(bakSetup, { color: false })).toContain(leftoverBak);
+    expect(fs.existsSync(path.join(leftoverBak, 'custom.md'))).toBe(true);
+
     const stage2 = path.join(skillParent, '.glide.glide-tmp-test2');
     fs.mkdirSync(stage2, { recursive: true });
     fs.writeFileSync(path.join(stage2, 'SKILL.md'), '# Glide forced\n');
@@ -1165,6 +1207,46 @@ export default defineConfig({ site: 'https://example.com' });
       const updatedTarget = JSON.parse(fs.readFileSync(sharedMcpTarget, 'utf8'));
       expect(updatedTarget.mcpServers.other).toBeDefined();
       expect(updatedTarget.mcpServers.glide).toBeDefined();
+
+      // Setup refuses to follow symlinks that escape the target project directory (config, .gitignore, and MCP).
+      const outsideDir = makeTempProject('glide-setup-outside-target-');
+      const outsideVite = path.join(outsideDir, 'shared-vite.config.ts');
+      const outsideGitignore = path.join(outsideDir, 'shared.gitignore');
+      const outsideMcp = path.join(outsideDir, 'shared-mcp.json');
+      const viteOriginal = "import { defineConfig } from 'vite';\nexport default defineConfig({ plugins: [] });\n";
+      const gitignoreOriginal = 'node_modules\n';
+      const mcpOriginal = JSON.stringify({ mcpServers: { external: { command: 'node', args: ['ext.js'] } } }, null, 2) + '\n';
+      fs.writeFileSync(outsideVite, viteOriginal);
+      fs.writeFileSync(outsideGitignore, gitignoreOriginal);
+      fs.writeFileSync(outsideMcp, mcpOriginal);
+
+      const escapeProj = makeTempProject('glide-setup-symlink-escape-');
+      fs.writeFileSync(path.join(escapeProj, 'package.json'), JSON.stringify({
+        name: 'demo-escape',
+        type: 'module',
+        devDependencies: { vite: '^7.0.0', '@srivarsank/glide': '^3.2.1' },
+      }));
+      fs.symlinkSync(outsideVite, path.join(escapeProj, 'vite.config.ts'));
+      fs.symlinkSync(outsideGitignore, path.join(escapeProj, '.gitignore'));
+      fs.symlinkSync(outsideMcp, path.join(escapeProj, '.mcp.json'));
+
+      const escapeDry = await setupProject({ project: escapeProj, dryRun: true, mcp: true, mcpAgent: 'claude' });
+      expect(escapeDry.ok).toBe(false);
+      expect(escapeDry.config.status).toBe('failed');
+      expect(escapeDry.gitignore.status).toBe('failed');
+      expect(escapeDry.ai?.mcp.status).toBe('failed');
+
+      const escapeReal = await setupProject({ project: escapeProj, mcp: true, mcpAgent: 'claude' });
+      expect(escapeReal.ok).toBe(false);
+      expect(escapeReal.config.status).toBe('failed');
+      expect(escapeReal.config.error).toContain('outside the project');
+      expect(escapeReal.gitignore.status).toBe('failed');
+      expect(escapeReal.gitignore.error).toContain('outside the project');
+      expect(escapeReal.ai?.mcp.status).toBe('failed');
+      expect(escapeReal.ai?.mcp.errors?.[0]).toContain('outside the project');
+      expect(fs.readFileSync(outsideVite, 'utf8')).toBe(viteOriginal);
+      expect(fs.readFileSync(outsideGitignore, 'utf8')).toBe(gitignoreOriginal);
+      expect(fs.readFileSync(outsideMcp, 'utf8')).toBe(mcpOriginal);
     }
 
     // Atomic writes reject concurrent edits and concurrent creates without leaving temp files behind.
@@ -1177,6 +1259,10 @@ export default defineConfig({ site: 'https://example.com' });
     expect(() => writeFileAtomic(atomicFile, 'export default { created: true };\n', { expectedExisting: null }))
       .toThrow(/appeared on disk/);
     expect(fs.readFileSync(atomicFile, 'utf8')).toBe('export default { original: true };\n');
+    const escapedAtomic = path.join(path.dirname(atomicDir), `${path.basename(atomicDir)}-escaped.txt`);
+    expect(() => writeFileAtomic(escapedAtomic, 'blocked\n', { expectedExisting: null, containWithin: atomicDir }))
+      .toThrow(/outside the project/);
+    expect(fs.existsSync(escapedAtomic)).toBe(false);
     expect(fs.readdirSync(atomicDir).filter(name => name.includes('.glide-tmp-'))).toEqual([]);
 
     // Existing restrictive MCP config permissions (0600 on POSIX) are preserved across atomic replacement,
