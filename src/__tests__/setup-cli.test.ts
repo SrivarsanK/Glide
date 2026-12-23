@@ -817,6 +817,11 @@ export default defineConfig({ site: 'https://example.com' });
     ['a local function with the name of an outer config', 'const config = { plugins: [] };\nexport default defineConfig(() => { function config() {} return config; });'],
     ['a parameter with the name of an outer config', 'const config = { plugins: [] };\nexport default defineConfig((config) => config);'],
     ['local plugins with the name of outer ones', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst plugins = [glideSourceStamping()];\nexport default defineConfig(() => { const plugins = [b()]; return { plugins }; });"],
+    ['Glide from a top-level import()', "const { glideSourceStamping } = await import('@srivarsank/glide/vite-plugin');\nexport default { plugins: [glideSourceStamping()] };"],
+    ['Glide from an import() in the config function', "export default async () => { const { glideSourceStamping } = await import('@srivarsank/glide/vite-plugin'); return { plugins: [glideSourceStamping()] }; };"],
+    ['Glide from an import() in the plugins', "export default { plugins: [import('@srivarsank/glide/vite-plugin').then(m => m.glideSourceStamping())] };"],
+    ['Glide from an inline require()', "export default { plugins: [require('@srivarsank/glide/vite-plugin').glideSourceStamping()] };"],
+    ['a second Glide next to a require()', "const glide = require('@srivarsank/glide/vite-plugin');\nexport default { plugins: [import('@srivarsank/glide/vite-plugin').then(m => m.glideSourceStamping())] };"],
     ['Glide behind a local function', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst own = () => [glideSourceStamping()];\nexport default { plugins: [a(), ...own()] };"],
     ['Glide behind two local functions', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst one = () => glideSourceStamping();\nfunction all() { return [one()]; }\nexport default { plugins: [a(), ...all()] };"],
     ['Glide in a helper call', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nexport default { plugins: [a(), serveOnly(glideSourceStamping())] };"],
@@ -840,6 +845,7 @@ export default defineConfig({ site: 'https://example.com' });
   test.each([
     ['already-configured', '[a(), { ...glideSourceStamping(), enforce: "pre" }]'],
     ['patched', '[a(), own()]'],
+    ['patched', '[a({ exclude: ["@srivarsank/glide/vite-plugin"] })]'],
   ])('is %s with the plugins %s', (status, plugins) => {
     const source = `import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst unused = () => glideSourceStamping();\nconst own = () => own.list ?? a();\nexport default { plugins: ${plugins} };`;
     expect(patchConfigSource(source, { kind: 'vite', syntax: 'esm' }).status).toBe(status);

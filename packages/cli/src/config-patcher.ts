@@ -431,6 +431,15 @@ function findExistingGlideImport(body: t.Statement[]): ExistingGlideImport {
   return result;
 }
 
+/** Whether the file loads Glide by an `import()` or a `require()` that `findExistingGlideImport` does not read. */
+function loadsGlideElsewhere(ast: t.File, existing: ExistingGlideImport): boolean {
+  let calls = 0;
+  t.traverseFast(ast, node => {
+    if (t.isCallExpression(node) && t.isStringLiteral(node.arguments[0], { value: GLIDE_VITE_PLUGIN_SPECIFIER })) calls++;
+  });
+  return calls > (existing.cjsDeclEnd === undefined ? 0 : 1);
+}
+
 function isDirectGlideCall(node: t.Expression, existing: ExistingGlideImport): boolean {
   if (!t.isCallExpression(node)) return false;
   if (existing.localName && t.isIdentifier(node.callee, { name: existing.localName })) return true;
@@ -795,6 +804,9 @@ export function patchConfigSource(
 
   const body = ast.program.body;
   const existingImport = findExistingGlideImport(body);
+  if (loadsGlideElsewhere(ast, existingImport)) {
+    return { status: 'manual-required', reason: 'The config loads @srivarsank/glide/vite-plugin with import() or require() in a way that setup cannot follow. Check that the plugins list has glideSourceStamping() once.', snippet };
+  }
   const target = resolveConfigTarget(body, bindings);
   if (target.status === 'manual') {
     return { status: 'manual-required', reason: target.reason, snippet };
