@@ -70,7 +70,7 @@ npx @srivarsank/glide setup
 
 - Detects your framework (React, Vue, Svelte, Astro, plain HTML, or Next.js) and your package manager (`npm`, `pnpm`, `yarn`, or `bun`).
 - Installs `@srivarsank/glide` as a dev dependency if it is not installed yet (for Vite and Astro projects).
-- Adds `glideSourceStamping()` to your existing `vite.config.*` or `astro.config.*`, or to the one your `dev` script selects with `--config` or a root folder, without reformatting your file or removing existing plugins. If your config is too dynamic to patch safely, or the script can load more than one, Glide leaves them untouched and prints the exact two lines to paste.
+- Adds `glideSourceStamping()` to your existing `vite.config.*` or `astro.config.*`, or to the one your `dev` script selects with `--config` or a root folder, without reformatting your file or removing existing plugins. If your config is too dynamic to patch safely, or Glide cannot tell which one the script loads, it leaves them untouched and prints the exact two lines to paste.
 - Adds `glide-components.json` to `.gitignore` so temporary component metadata stays out of Git.
 
 Want to check what it will change before touching any file? Run a preview first:

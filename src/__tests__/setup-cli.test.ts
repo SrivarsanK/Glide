@@ -691,24 +691,43 @@ export default defineConfig({ site: 'https://example.com' });
     expect(fs.readFileSync(path.join(dir, 'vitest.config.mts'), 'utf8')).toBe(source);
   });
 
-  // Each expectation was read off the real CLI: Vite 8.4.2 and Astro 7.4.11 report which of these files they load.
+  // The real CLIs load the files named here: checked by running Vite 8.4.2 and Astro 7.4.11. A form that setup does not know is manual.
   test.each([
     ['vite', 'vite frontend', 'patched', 'frontend/vite.config.mjs'],
-    ['vite', 'vite dev --port 3000 ./frontend/', 'patched', 'frontend/vite.config.mjs'],
-    ['vite', 'vite --strictPort frontend', 'patched', 'frontend/vite.config.mjs'],
+    ['vite', 'vite dev ./frontend/ --port 3000', 'patched', 'frontend/vite.config.mjs'],
     ['vite', 'vite frontend --config a.mjs', 'patched', 'a.mjs'],
     ['vite', 'vite empty', 'created', 'empty/vite.config.mjs'],
     ['vite', 'vite --host frontend', 'created', 'vite.config.js'],
     ['vite', 'node node_modules/vite/bin/vite.js --config a.mjs', 'patched', 'a.mjs'],
-    ['vite', 'vite --mode staging build --config a.mjs && vite --config b.mjs', 'patched', 'b.mjs'],
+    ['vite', 'vite --strictPort frontend', 'manual-required', undefined],
+    ['vite', 'vite --clearScreen false frontend', 'manual-required', undefined],
+    ['vite', 'vite --mode staging build --config a.mjs', 'manual-required', undefined],
     ['vite', 'vite --config a.mjs --config b.mjs', 'manual-required', undefined],
     ['vite', 'vite -c a.mjs --config=b.mjs', 'manual-required', undefined],
+    ['vite', 'vite --config', 'manual-required', undefined],
     ['vite', 'cd frontend && vite', 'manual-required', undefined],
     ['vite', '(cd frontend && vite)', 'manual-required', undefined],
-    ['vite', 'npm run client', 'manual-required', undefined],
+    ['vite', 'concurrently "vite" frontend', 'manual-required', undefined],
+    ['vite', 'concurrently -n web,api "vite" "node api.js" --kill-others', 'created', 'vite.config.js'],
+    ['vite', 'concurrently "vite" "node api.js" --names web,api', 'manual-required', undefined],
     ['astro', 'astro check && astro dev --root=frontend', 'patched', 'frontend/astro.config.mjs'],
     ['astro', 'astro dev --root frontend --config a.mjs', 'patched', 'frontend/a.mjs'],
+    ['astro', 'astro dev --root frontend --root . --config a.mjs', 'manual-required', undefined],
+    ['astro', 'astro dev --config a.mjs --config a.mjs', 'manual-required', undefined],
+    ['astro', 'astro --config a.mjs dev', 'manual-required', undefined],
     ['astro', 'astro dev -c a.mjs', 'created', 'astro.config.mjs'],
+    // Scripts that run other scripts of the package.
+    ['vite', 'npm run client', 'patched', 'a.mjs'],
+    ['vite', 'cross-env DEBUG=1 pnpm client', 'patched', 'a.mjs'],
+    ['vite', 'concurrently npm:client npm:api', 'patched', 'a.mjs'],
+    ['vite', 'npm-run-all --parallel "client*" api', 'patched', 'a.mjs'],
+    ['vite', 'run-p "cl*nt" api', 'manual-required', undefined],
+    ['vite', 'run-p "client -- --config b.mjs"', 'manual-required', undefined],
+    ['vite', 'concurrently "npm:client -- --config b.mjs"', 'manual-required', undefined],
+    ['vite', 'concurrently "vite" "npm run client"', 'manual-required', undefined],
+    ['vite', 'npm run client -- --config b.mjs', 'manual-required', undefined],
+    ['vite', 'pnpm --filter web dev', 'manual-required', undefined],
+    ['vite', 'npm run api && npm run loop && vite', 'created', 'vite.config.js'],
   ])('%s: "%s" is %s (%s)', async (kind, dev, status, file) => {
     const dir = makeTempProject('glide-setup-dev-command-');
     const source = 'export default { plugins: [], vite: { plugins: [] } };\n';
@@ -716,13 +735,33 @@ export default defineConfig({ site: 'https://example.com' });
     for (const folder of ['frontend', 'empty']) fs.mkdirSync(path.join(dir, folder));
     for (const config of configs) fs.writeFileSync(path.join(dir, config), source);
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
-      name: 'demo-dev-command', type: 'module', scripts: { dev, client: dev === 'npm run client' ? 'vite --config a.mjs' : undefined },
+      name: 'demo-dev-command', type: 'module',
+      // Only a script that dev runs counts, so the unclear one is never read.
+      scripts: { dev, client: 'vite --config a.mjs', api: 'node api.js', loop: 'npm run dev', unused: 'cd x && vite --config b.mjs' },
       devDependencies: { [kind]: '^8.0.0', '@srivarsank/glide': '^3.2.1' },
     }));
     const { config } = await setupProject({ project: dir });
     expect([config.status, config.file]).toEqual([status, file]);
     const changed = configs.filter(name => fs.readFileSync(path.join(dir, name), 'utf8') !== source);
     expect(changed).toEqual(status === 'patched' ? [file] : []);
+  });
+
+  test('reports a root folder that it cannot inspect', async () => {
+    const dir = makeTempProject('glide-setup-denied-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo-denied', scripts: { dev: 'vite private/frontend' }, devDependencies: { vite: '^8.0.0' } }));
+    const stat = fs.statSync;
+    const spy = vi.spyOn(fs.default, 'statSync').mockImplementation(((target: fs.PathLike, options?: fs.StatSyncOptions) => {
+      if (String(target).endsWith('frontend')) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      return stat(target, options);
+    }) as typeof fs.statSync);
+    syncBuiltinESMExports();
+    try {
+      const res = await setupProject({ project: dir, runInstall: async () => {} });
+      expect(res).toMatchObject({ ok: false, install: { status: 'installed' }, config: { status: 'failed', error: expect.stringContaining('EACCES') } });
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
   });
 
   test('reads the dev script after the install, which can take minutes', async () => {

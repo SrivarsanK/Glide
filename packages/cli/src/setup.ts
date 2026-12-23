@@ -16,6 +16,7 @@ import {
   patchConfigSource,
   type ConfigKind,
 } from './config-patcher.js';
+import { configsFromDevScript, inFolder } from './dev-script.js';
 import { patchGitignoreContent } from './gitignore-patcher.js';
 import { assertContainedPath, writeFileAtomic } from './atomic-write.js';
 import { detectAIEnvironments, installSkills } from './installer.js';
@@ -269,60 +270,6 @@ function readManifest(project: string): ProjectManifest {
   return parsed;
 }
 
-/** Vite flags that take no value, so a bare word after one is the root folder. */
-const VITE_SWITCH = /^--(?:cors|strictPort|force|clearScreen|experimentalBundle|bypass-lock|no-.+)$/;
-const NOT_DEV_COMMANDS: Record<ConfigKind, string[]> = { vite: ['build', 'preview', 'optimize'], astro: ['build', 'preview', 'check', 'sync'] };
-
-/** Split the words after a program into its flags, each with its value, and the bare words. */
-function readArguments(words: string[]): { bare: string[]; flags: [name: string, value: string][] } {
-  const bare: string[] = [];
-  const flags: [string, string][] = [];
-  for (let i = 0; i < words.length; i++) {
-    const [name, ...inline] = words[i].split('=');
-    if (!name.startsWith('-')) bare.push(words[i]);
-    else if (inline.length > 0) flags.push([name, inline.join('=')]);
-    else if (!VITE_SWITCH.test(name) && words[i + 1] !== undefined && !words[i + 1].startsWith('-')) flags.push([name, words[++i]]);
-  }
-  return { bare, flags };
-}
-
-function inFolder(folder: string, file: string): string {
-  return path.isAbsolute(file) ? file : path.posix.join(folder, file);
-}
-
-/**
- * The configs that the Vite or Astro commands in a script can load, relative to the project.
- * One that ends in a slash is a folder, where the default file names apply. More than one means setup cannot tell.
- */
-function configsFromScript(script: unknown, kind: ConfigKind, project: string, folder = './'): string[] {
-  if (typeof script !== 'string') return [];
-  const program = new RegExp(`^${kind}(?:\\.(?:m?js|cmd))?$`);
-  const configs: string[] = [];
-  for (const command of script.match(/(?:"[^"]*"|'[^']*'|[^"'&|;()])+/g) ?? []) {
-    const raw = command.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? [];
-    const words = raw.map(word => word.replace(/"([^"]*)"|'([^']*)'/g, (_, double, single) => double ?? single));
-    if (words[0] === 'cd' && words[1]) folder = inFolder(folder, `${words[1]}/`);
-    const at = words.findIndex(word => program.test(path.win32.basename(word)));
-    const { bare, flags } = readArguments(at === -1 ? [] : words.slice(at + 1));
-    // A whole command in quotes, as concurrently takes them.
-    for (const word of [...words.slice(0, at === -1 ? undefined : at), ...bare]) {
-      if (/\s/.test(word)) configs.push(...configsFromScript(word, kind, project, folder));
-    }
-    if (at === -1 || NOT_DEV_COMMANDS[kind].includes(bare[0])) continue;
-
-    const rootWord = kind === 'astro' ? flags.find(([name]) => name === '--root')?.[1] : bare[['dev', 'serve'].includes(bare[0]) ? 1 : 0];
-    const rootFolder = inFolder(folder, `${rootWord ?? '.'}/`);
-    const root = fs.statSync(path.resolve(project, rootFolder), { throwIfNoEntry: false })?.isDirectory() ? rootFolder : folder;
-    // Vite finds a named config from the working folder. Astro finds it from the root, and has no -c.
-    const named = flags.filter(([name]) => name === '--config' || (kind === 'vite' && name === '-c'))
-      .map(([, file]) => inFolder(kind === 'astro' ? root : folder, file));
-    configs.push(...(named.length > 0 ? named : [root]));
-    // In quotes after another program, the flags can belong to that program. How long a cd lasts depends on the shell.
-    if ((at > 0 && /^["']/.test(raw[at])) || folder !== './') configs.push('./');
-  }
-  return [...new Set(configs)];
-}
-
 /** The module type that applies to a config: the nearest package.json sets it, also when that file names none. */
 function moduleTypeFor(config: string, project: string, projectType: unknown): unknown {
   let dir = path.dirname(config);
@@ -338,26 +285,24 @@ function moduleTypeFor(config: string, project: string, projectType: unknown): u
 function setupConfig(project: string, kind: ConfigKind, deps: Record<string, string>, dryRun: boolean): SetupConfigStep {
   // Read here, because the dev script can change while the install runs.
   let pkg: ProjectManifest;
+  let selected: ReturnType<typeof configsFromDevScript>;
   try {
     pkg = readManifest(project);
+    selected = configsFromDevScript(pkg.scripts ?? {}, kind, project);
   } catch (err) {
-    return { status: 'failed', file: 'package.json', error: `Could not read package.json: ${formatErrorMessage(err)}` };
+    return { status: 'failed', error: `Could not find the config that the dev script in package.json loads: ${formatErrorMessage(err)}. Check file permissions and re-run setup.` };
   }
   const candidates = kind === 'astro' ? ASTRO_CONFIG_CANDIDATES : VITE_CONFIG_CANDIDATES;
-  const scripts = pkg.scripts ?? {};
-  const direct = configsFromScript(scripts.dev, kind, project);
-  // A dev script that names no Vite or Astro command can still run one through another script.
-  const selected = direct.length > 0 ? direct
-    : [...new Set(['./', ...Object.values(scripts).flatMap(script => configsFromScript(script, kind, project))])];
-  if (selected.length > 1) {
-    const names = selected.map(name => name === './' ? 'the default config' : name.endsWith('/') ? `the default config in ${name}` : name).join(', ');
+  const { configs, clear } = selected;
+  if (!clear || configs.length > 1) {
+    const names = configs.map(name => name === './' ? 'the default config' : name.endsWith('/') ? `the default config in ${name}` : name).join(', ');
     return {
       status: 'manual-required',
-      reason: `setup cannot tell which ${kind === 'astro' ? 'Astro' : 'Vite'} config your dev script loads (${names}). Add glideSourceStamping() to the one that serves your app.`,
+      reason: `setup cannot tell which ${kind === 'astro' ? 'Astro' : 'Vite'} config your dev script loads${configs.length > 1 ? ` (${names})` : ''}. Add glideSourceStamping() to the one that serves your app.`,
       snippet: manualSnippet(kind, 'esm'),
     };
   }
-  const [target] = selected;
+  const [target] = configs;
   const folder = target.endsWith('/') ? target : './';
   const defaults = candidates.map(name => inFolder(folder, name));
   const existingName = target === folder ? defaults.find(name => fs.existsSync(path.resolve(project, name))) : target;
