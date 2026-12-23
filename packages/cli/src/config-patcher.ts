@@ -146,9 +146,10 @@ interface ResolvedBinding {
 function functionBindsName(fn: t.Function, name: string): boolean {
   let binds = fn.params.some(param => patternBindsName(param, name));
   const walk = (node: t.Node) => {
-    if (binds || t.isFunction(node)) return;
-    binds = t.isBlockStatement(node) && blockDeclaresName(node.body, name);
-    forEachChildNode(node, walk);
+    if (binds) return;
+    if (t.isVariableDeclarator(node) || t.isFunctionDeclaration(node) || t.isClassDeclaration(node)) binds = patternBindsName(node.id, name);
+    else if (t.isCatchClause(node)) binds = patternBindsName(node.param, name);
+    if (!t.isFunction(node)) forEachChildNode(node, walk);
   };
   walk(fn.body);
   return binds;
