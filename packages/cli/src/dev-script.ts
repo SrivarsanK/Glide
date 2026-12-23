@@ -22,10 +22,11 @@ export function inFolder(folder: string, file: string): string {
  * unusual script ends in manual setup and not in an edit of the wrong file.
  */
 export function configsFromDevScript(scripts: Record<string, unknown>, kind: ConfigKind, project: string): { configs: string[]; clear: boolean } {
-  const program = new RegExp(`^${kind}(?:\\.(?:m?js|cmd))?$`);
+  const program = new RegExp(`^${kind}(?:@.+|\\.(?:m?js|cmd))?$`);
   const configs = new Set<string>();
   const started = new Set(['dev']);
   let clear = true;
+  let unknownConfig = false;
 
   function readServer(args: string[], wrapped: boolean): void {
     if (kind === 'vite' ? ['build', 'preview', 'optimize'].includes(args[0]) : args[0] !== 'dev' && !args[0]?.startsWith('-')) return;
@@ -98,7 +99,10 @@ export function configsFromDevScript(scripts: Record<string, unknown>, kind: Con
         readServer(words.slice(at + 1), at > 0 && /^["']/.test(raw[at]));
         continue;
       }
-      if (runner === -1) continue;
+      if (runner === -1) {
+        if (words.some(word => /^--(?:config|root)(?:=|$)/.test(word))) unknownConfig = true;
+        continue;
+      }
       const runsMany = /^(?:run-|npm-run-all)/.test(words[runner]);
       let named = SCRIPT_PREFIX.test(words[runner]);
       for (const word of words.slice(runner + 1)) {
@@ -110,6 +114,10 @@ export function configsFromDevScript(scripts: Record<string, unknown>, kind: Con
   }
 
   readScript(scripts.dev);
-  if (configs.size === 0) configs.add('./');
+  if (configs.size === 0) {
+    configs.add('./');
+    // No known server, so the flag of an unknown command can name the config.
+    if (unknownConfig) clear = false;
+  }
   return { configs: [...configs], clear };
 }

@@ -751,6 +751,14 @@ export default defineConfig({ site: 'https://example.com' });
     ['vite', 'yarn workspace frontend exec vite', 'manual-required', undefined],
     ['vite', 'bunx --bun vite --config a.mjs', 'patched', 'a.mjs'],
     ['vite', 'pushd frontend && vite', 'manual-required', undefined],
+    ['vite', 'npx vite@latest --config a.mjs', 'patched', 'a.mjs'],
+    ['vite', 'pnpm dlx vite@8.4.2 --config a.mjs', 'patched', 'a.mjs'],
+    ['astro', 'npx astro@latest dev --config a.mjs', 'patched', 'a.mjs'],
+    // Nothing here is a known server, so the flag can name the config of one.
+    ['vite', 'node node_modules/vite/dist/node/cli.js --config a.mjs', 'manual-required', undefined],
+    ['vite', 'other-server --config=a.mjs', 'manual-required', undefined],
+    ['astro', 'other-server --root frontend', 'manual-required', undefined],
+    ['vite', 'tailwindcss --config tw.js --watch & vite', 'created', 'vite.config.js'],
   ])('%s: "%s" is %s (%s)', async (kind, dev, status, file) => {
     const dir = makeTempProject('glide-setup-dev-command-');
     const source = 'export default { plugins: [], vite: { plugins: [] } };\n';
