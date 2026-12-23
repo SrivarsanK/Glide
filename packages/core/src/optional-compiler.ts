@@ -162,15 +162,9 @@ function loadOptionalCompiler<T>(
   options: OptionalCompilerOptions = {},
   versionCheck?: { pkgJsonSpecifier: string; assertSupported: (version: string | null) => void },
 ): T {
-  const bases: string[] = [];
-  const fromDir = toDirectory(options.resolveFrom);
-  if (fromDir) bases.push(fromDir);
-  if (!fromDir || options.allowFallback !== false) {
-    const cwdDir = toDirectory(process.cwd());
-    if (cwdDir && !bases.includes(cwdDir)) bases.push(cwdDir);
-  }
-
-  for (const base of bases) {
+  // A file names its project. The launch folder can be another project, whose code the user did not ask to run.
+  const base = toDirectory(options.resolveFrom ?? process.cwd());
+  if (base) {
     const key = `${specifier}\0${base}`;
     if (compilerCache.has(key)) return compilerCache.get(key) as T;
     const projectRequire = createRequire(path.join(base, '__glide_resolve__.cjs'));

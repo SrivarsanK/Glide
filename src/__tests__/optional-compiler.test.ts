@@ -351,6 +351,24 @@ describe('optional Vue and Svelte compiler resolution', () => {
     expect(missReply.result.content[0].text).toMatch(/UNSUPPORTED_OPERATION.*Svelte 5/);
   });
 
+  test('never runs a compiler from the launch folder for a file in another project', () => {
+    const project = makeTempDir('glide-opt-other-project-');
+    const launched = makeTempDir('glide-opt-launch-');
+    const pkgDir = path.join(launched, 'node_modules', '@vue', 'compiler-sfc');
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: '@vue/compiler-sfc', version: '3.5.99', main: 'index.cjs' }));
+    fs.writeFileSync(path.join(pkgDir, 'index.cjs'), 'exports.version = "3.5.99"; exports.parse = () => ({});\n');
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(launched);
+    try {
+      clearOptionalCompilerCache();
+      expect(loadVueCompilerSfc({ resolveFrom: project }).version).not.toBe('3.5.99');
+      expect(loadVueCompilerSfc().version).toBe('3.5.99');
+    } finally {
+      cwd.mockRestore();
+      clearOptionalCompilerCache();
+    }
+  });
+
   test('throws actionable UNSUPPORTED_OPERATION errors without leaking into process.cwd() when fallback is disabled', () => {
     const emptyProject = makeTempDir('glide-opt-missing-');
     expect(() => loadVueCompilerSfc({ resolveFrom: emptyProject, allowFallback: false })).toThrow(
