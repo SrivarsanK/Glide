@@ -127,84 +127,106 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-function skillLockPath(targetDir: string, skill: string): string {
-  return path.join(targetDir, `.${skill}.glide-lock`);
+function skillLockPrefix(skill: string): string {
+  return `.${skill}.glide-lock-`;
 }
 
-function readSkillLock(lockPath: string): { ownerId: string; pid: number } | null {
+type InspectedSkillLock =
+  | { status: 'missing' }
+  | { status: 'invalid' }
+  | { status: 'valid'; ownerId: string; pid: number };
+
+function inspectSkillLock(lockPath: string, expectedPrefix: string): InspectedSkillLock {
   try {
-    if (!fs.lstatSync(lockPath).isFile()) return null;
+    const stat = fs.lstatSync(lockPath);
+    if (!stat.isFile()) return { status: 'invalid' };
     const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { ownerId?: unknown; pid?: unknown };
-    if (typeof parsed?.ownerId !== 'string' || !parsed.ownerId) return null;
-    if (typeof parsed?.pid !== 'number' || !Number.isInteger(parsed.pid) || parsed.pid <= 0) return null;
-    return { ownerId: parsed.ownerId, pid: parsed.pid };
-  } catch {
-    return null;
+    if (typeof parsed?.ownerId !== 'string' || !parsed.ownerId) return { status: 'invalid' };
+    if (path.basename(lockPath) !== `${expectedPrefix}${parsed.ownerId}`) return { status: 'invalid' };
+    if (typeof parsed?.pid !== 'number' || !Number.isInteger(parsed.pid) || parsed.pid <= 0) return { status: 'invalid' };
+    return { status: 'valid', ownerId: parsed.ownerId, pid: parsed.pid };
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { status: 'missing' };
+    return { status: 'invalid' };
   }
+}
+
+/** Scan per-owner lock files for `skill`; remove only confirmed-dead unique lock files and report if any other live or unreadable lock remains. */
+function scanOtherSkillLocks(targetDir: string, skill: string, ownLockName?: string): boolean {
+  if (!fs.existsSync(targetDir)) return false;
+  const prefix = skillLockPrefix(skill);
+  let otherHeld = false;
+  for (const name of fs.readdirSync(targetDir)) {
+    if (!name.startsWith(prefix) || name === ownLockName) continue;
+    const full = path.join(targetDir, name);
+    const inspected = inspectSkillLock(full, prefix);
+    if (inspected.status === 'missing') continue;
+    if (inspected.status === 'invalid' || isProcessAlive(inspected.pid)) {
+      otherHeld = true;
+      continue;
+    }
+    // Confirmed dead PID on an immutable per-owner lock filename: removing it can never displace any live owner's lock.
+    try { fs.unlinkSync(full); } catch {}
+  }
+  return otherHeld;
 }
 
 function isSkillLockHeldByLiveProcess(targetDir: string, skill: string): boolean {
-  const lockPath = skillLockPath(targetDir, skill);
-  if (activeSkillLocks.has(lockPath)) return true;
-  if (!fs.existsSync(lockPath)) return false;
-  const info = readSkillLock(lockPath);
-  // Treat an unreadable lock file conservatively as held rather than stealing it.
-  if (!info) return true;
-  return isProcessAlive(info.pid);
+  const inProcKey = path.join(targetDir, skill);
+  if (activeSkillLocks.has(inProcKey)) return true;
+  if (!fs.existsSync(targetDir)) return false;
+  const prefix = skillLockPrefix(skill);
+  for (const name of fs.readdirSync(targetDir)) {
+    if (!name.startsWith(prefix)) continue;
+    const inspected = inspectSkillLock(path.join(targetDir, name), prefix);
+    if (inspected.status === 'missing') continue;
+    if (inspected.status === 'invalid' || isProcessAlive(inspected.pid)) return true;
+  }
+  return false;
 }
 
-/** Acquire a per-skill exclusive lock via atomic hard-link publication so concurrent publishers never overlap. */
+/**
+ * Acquire a per-skill exclusive lock using immutable per-owner filenames (`<prefix><ownerId>`).
+ * Because every publisher creates and releases only its own unique filename and dead-lock reclamation
+ * only unlinks confirmed-dead unique filenames, a slow reclaimer can never displace a live owner's lock.
+ */
 function acquireSkillLock(targetDir: string, skill: string): { release: () => void } | null {
-  const lockPath = skillLockPath(targetDir, skill);
-  if (activeSkillLocks.has(lockPath)) return null;
+  const inProcKey = path.join(targetDir, skill);
+  if (activeSkillLocks.has(inProcKey)) return null;
+  if (scanOtherSkillLocks(targetDir, skill)) return null;
+
   const ownerId = randomUUID();
+  const ownLockName = `${skillLockPrefix(skill)}${ownerId}`;
+  const ownLockPath = path.join(targetDir, ownLockName);
+  const tmpLockPath = path.join(targetDir, `.${skill}.glide-tmp-lock-${ownerId}`);
   const payload = JSON.stringify({ ownerId, pid: process.pid }) + '\n';
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const tmpLock = path.join(targetDir, `.${skill}.glide-lock-tmp-${randomUUID()}`);
-    try {
-      fs.writeFileSync(tmpLock, payload, { encoding: 'utf8', mode: 0o600 });
-      try {
-        fs.linkSync(tmpLock, lockPath);
-        activeSkillLocks.add(lockPath);
-        return {
-          release: () => {
-            activeSkillLocks.delete(lockPath);
-            if (readSkillLock(lockPath)?.ownerId === ownerId) {
-              try { fs.unlinkSync(lockPath); } catch {}
-            }
-          },
-        };
-      } catch (linkErr: unknown) {
-        const code = (linkErr as NodeJS.ErrnoException | null)?.code;
-        if (code !== 'EEXIST') {
-          // Fail closed when atomic hard-link lock publication is unavailable rather than creating an empty lock file.
-          throw linkErr;
-        }
-      }
-    } finally {
-      try { fs.unlinkSync(tmpLock); } catch {}
-    }
-
-    // Lock already exists: retry if it vanished, yield to any live or unreadable owner, reclaim only confirmed-dead PIDs.
-    if (!fs.existsSync(lockPath)) continue;
-    const existing = readSkillLock(lockPath);
-    if (!existing || isProcessAlive(existing.pid)) return null;
-    const stalePath = path.join(targetDir, `.${skill}.glide-lock-stale-${randomUUID()}`);
-    try {
-      fs.renameSync(lockPath, stalePath);
-      const moved = readSkillLock(stalePath);
-      if (moved && moved.ownerId !== existing.ownerId && isProcessAlive(moved.pid)) {
-        try { fs.linkSync(stalePath, lockPath); } catch {}
-        try { fs.unlinkSync(stalePath); } catch {}
-        return null;
-      }
-      try { fs.unlinkSync(stalePath); } catch {}
-    } catch {
-      // Another process already moved or released the stale lock; retry once.
-    }
+  try {
+    fs.writeFileSync(tmpLockPath, payload, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpLockPath, ownLockPath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpLockPath); } catch {}
+    throw err;
   }
-  return null;
+
+  // Authoritative post-publish scan: if any concurrent publisher also published a live lock, yield by removing only our own lock.
+  try {
+    if (scanOtherSkillLocks(targetDir, skill, ownLockName)) {
+      try { fs.unlinkSync(ownLockPath); } catch {}
+      return null;
+    }
+  } catch (err) {
+    try { fs.unlinkSync(ownLockPath); } catch {}
+    throw err;
+  }
+
+  activeSkillLocks.add(inProcKey);
+  return {
+    release: () => {
+      activeSkillLocks.delete(inProcKey);
+      try { fs.unlinkSync(ownLockPath); } catch {}
+    },
+  };
 }
 
 /** Write `.glide-installing` atomically via a temp file in `targetDir` so recovery never sees a truncated marker. */
@@ -326,15 +348,16 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
   let recovering = false;
   const movedFiles: string[] = [];
   const createdSubdirs: string[] = [];
-  const lock = acquireSkillLock(targetDir, skill);
-  if (!lock) {
-    try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
-    if (force) {
-      throw new Error(`Another Glide process is currently updating "${destSkillDir}"; retry once it finishes.`);
-    }
-    return 'skipped';
-  }
+  let lock: { release: () => void } | null = null;
   try {
+    lock = acquireSkillLock(targetDir, skill);
+    if (!lock) {
+      try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+      if (force) {
+        throw new Error(`Another Glide process is currently updating "${destSkillDir}"; retry once it finishes.`);
+      }
+      return 'skipped';
+    }
     if (!force) {
       const stagedTree = listTreePathsRecursive(stageDir);
       if (!stagedTree) {
