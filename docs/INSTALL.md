@@ -346,7 +346,7 @@ Glide has **zero install scripts** across all of its runtime dependencies, so it
 Glide avoids peer dependency clashes in three ways:
 
 - `vite` is an optional peer dependency matching `>=5.0.0`.
-- Vue (`@vue/compiler-sfc`) and Svelte (`svelte`) compilers are **not** bundled as hard dependencies. Glide loads them lazily from your project only when you edit `.vue` or `.svelte` files, so React, Next.js, Astro, and HTML projects never pull in Vue or Svelte packages.
+- Vue (`@vue/compiler-sfc`) and Svelte (`svelte`) compilers are **not** bundled as hard dependencies. Glide loads them from your project: Vue's when it indexes or edits `.vue` files, and Svelte's when it edits `.svelte` files, so React, Next.js, Astro, and HTML projects never pull in Vue or Svelte packages.
 - Editor icons (`lucide.js`) and Inter fonts are bundled inside Glide's `dist/assets/` instead of adding thousands of files to your `node_modules`.
 
 If you still see `ERESOLVE` from two other packages already in your project, inspect which two packages conflict in the npm error lines first. As a last resort on npm, you can pass `--legacy-peer-deps` to `npm install -D @srivarsank/glide --legacy-peer-deps`.
