@@ -11,15 +11,20 @@ interface AtomicWriteOptions {
 
 const LINK_UNSUPPORTED_CODES = new Set(['EPERM', 'ENOTSUP', 'EXDEV', 'ENOSYS', 'EOPNOTSUPP']);
 
-/** Write a file atomically via a sibling temp file, guarding against concurrent edits and preserving POSIX permissions. */
+/** Write a file atomically via a sibling temp file, preserving symlinks and POSIX permissions without clobbering concurrent files. */
 export function writeFileAtomic(filePath: string, content: string, options: AtomicWriteOptions): void {
-  const dir = path.dirname(filePath);
+  // When updating an existing symlink, target its resolved file so the symlink stays attached to the shared file.
+  let targetPath = filePath;
+  if (options.expectedExisting !== null && fs.lstatSync(filePath).isSymbolicLink()) {
+    targetPath = fs.realpathSync(filePath);
+  }
+  const dir = path.dirname(targetPath);
   fs.mkdirSync(dir, { recursive: true });
-  const temp = path.join(dir, `.${path.basename(filePath)}.glide-tmp-${randomUUID()}`);
+  const temp = path.join(dir, `.${path.basename(targetPath)}.glide-tmp-${randomUUID()}`);
   try {
     if (options.expectedExisting !== null) {
       fs.writeFileSync(temp, content, { encoding: 'utf8', mode: 0o600 });
-      const fd = fs.openSync(filePath, 'r');
+      const fd = fs.openSync(targetPath, 'r');
       let current: string;
       let existingMode: number;
       try {
@@ -31,10 +36,10 @@ export function writeFileAtomic(filePath: string, content: string, options: Atom
       if (current !== options.expectedExisting) {
         throw new Error('File changed on disk while updating it; left unchanged to avoid overwriting concurrent edits.');
       }
-      if (process.platform !== 'win32' && existingMode !== 0o600) {
+      if (process.platform !== 'win32') {
         fs.chmodSync(temp, existingMode);
       }
-      fs.renameSync(temp, filePath);
+      fs.renameSync(temp, targetPath);
       return;
     }
 
@@ -46,37 +51,14 @@ export function writeFileAtomic(filePath: string, content: string, options: Atom
       fs.chmodSync(temp, options.newFileMode);
     }
     try {
-      fs.linkSync(temp, filePath);
+      fs.linkSync(temp, targetPath);
     } catch (linkErr: unknown) {
       const code = (linkErr as NodeJS.ErrnoException | null)?.code;
       if (code === 'EEXIST') {
         throw new Error('File appeared on disk while creating it; left unchanged to avoid overwriting concurrent edits.');
       }
       if (code && LINK_UNSUPPORTED_CODES.has(code)) {
-        // Fallback for filesystems without hardlinks: open exclusively with O_CREAT | O_EXCL so creation never clobbers.
-        let fd: number;
-        try {
-          fd = options.newFileMode !== undefined
-            ? fs.openSync(filePath, 'wx', options.newFileMode)
-            : fs.openSync(filePath, 'wx');
-        } catch (openErr: unknown) {
-          if ((openErr as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
-            throw new Error('File appeared on disk while creating it; left unchanged to avoid overwriting concurrent edits.');
-          }
-          throw openErr;
-        }
-        try {
-          fs.writeFileSync(fd, content, 'utf8');
-          if (options.newFileMode !== undefined && process.platform !== 'win32') {
-            fs.fchmodSync(fd, options.newFileMode);
-          }
-        } catch (writeErr) {
-          try { fs.closeSync(fd); } catch {}
-          try { fs.unlinkSync(filePath); } catch {}
-          throw writeErr;
-        }
-        fs.closeSync(fd);
-        return;
+        throw new Error('Could not atomically create the file without risking overwriting an existing file on this filesystem.');
       }
       throw linkErr;
     }
