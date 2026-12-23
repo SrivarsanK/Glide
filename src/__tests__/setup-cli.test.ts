@@ -764,6 +764,10 @@ export default defineConfig({ site: 'https://example.com' });
     ['vite', 'pnpm exec electron-vite@latest dev', 'manual-required', undefined],
     ['vite', 'vitepress dev docs', 'manual-required', undefined],
     ['vite', 'vitepress dev docs & vite --config a.mjs', 'patched', 'a.mjs'],
+    // The flags of npx and npm also apply to a command in quotes.
+    ['vite', 'npx --workspace web -c "vite --config a.mjs"', 'manual-required', undefined],
+    ['vite', 'pnpm -r exec concurrently "vite --config a.mjs"', 'manual-required', undefined],
+    ['vite', 'npx concurrently -k "vite --config a.mjs" "node api.js"', 'patched', 'a.mjs'],
     // A label for the log lines, not a folder.
     ['vite', 'concurrently --prefix "[{name}]" "vite --config a.mjs" "node api.js"', 'patched', 'a.mjs'],
     ['vite', 'npx vite@latest --config a.mjs', 'patched', 'a.mjs'],

@@ -93,14 +93,17 @@ export function configsFromDevScript(scripts: Record<string, unknown>, kind: Con
       // Whole commands in quotes and script names, as concurrently takes them.
       const before = at === -1 ? words : words.slice(0, at);
       const elsewhere = moved || before.some(word => FOLDER_FLAG.test(word));
-      for (const word of before) {
-        if (/\s/.test(word)) readScript(word, elsewhere);
+      // The flags of npm or npx can start the program in another folder, or never reach it.
+      const plainUntil = (end: number) => !words.slice(0, end)
+        .some((word, index) => PACKAGE_TOOL.test(word) && !PLAIN_LAUNCH.test(words.slice(index, end).join(' ')));
+      for (const [index, word] of before.entries()) {
+        if (/\s/.test(word)) readScript(word, elsewhere || !plainUntil(index));
         else if (SCRIPT_PREFIX.test(word)) follow(word.replace(SCRIPT_PREFIX, ''));
       }
       // Another folder has its own configs and scripts.
       if (elsewhere && (at !== -1 || runner !== -1 || before.some(word => SCRIPT_PREFIX.test(word)))) clear = false;
       if (at !== -1) {
-        if (before.some((word, index) => PACKAGE_TOOL.test(word) && !PLAIN_LAUNCH.test(words.slice(index, at).join(' ')))) clear = false;
+        if (!plainUntil(at)) clear = false;
         readServer(words.slice(at + 1), at > 0 && /^["']/.test(raw[at]));
         continue;
       }
