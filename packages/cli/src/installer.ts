@@ -95,34 +95,136 @@ function skillsInstalled(projectRoot: string): boolean {
   return Object.values(SKILL_FOLDERS).some(target => fs.existsSync(path.join(projectRoot, target.folder, 'glide', 'SKILL.md')));
 }
 
-/** Publish a staged skill directory atomically, never replacing an existing directory (even an empty one) unless `force` is true. */
+const SKILL_IN_PROGRESS_MARKER = '.glide-installing';
+
+function isSafeEntryName(name: unknown): name is string {
+  return typeof name === 'string'
+    && name.length > 0
+    && name !== '.'
+    && name !== '..'
+    && !name.includes('/')
+    && !name.includes('\\');
+}
+
+function isSafeRelativePath(rel: unknown): rel is string {
+  if (typeof rel !== 'string' || rel.length === 0) return false;
+  return rel.split('/').every(isSafeEntryName);
+}
+
+/** Collect every relative file and directory path inside `root` without following symlinks; returns null if any symlink or special file is found. */
+function listTreePathsRecursive(root: string, prefix = ''): { files: string[]; dirs: string[] } | null {
+  const files: string[] = [];
+  const dirs: string[] = [];
+  for (const name of fs.readdirSync(root)) {
+    const full = path.join(root, name);
+    const stat = fs.lstatSync(full);
+    if (stat.isSymbolicLink()) return null;
+    const rel = prefix ? `${prefix}/${name}` : name;
+    if (stat.isDirectory()) {
+      dirs.push(rel);
+      const nested = listTreePathsRecursive(full, rel);
+      if (!nested) return null;
+      files.push(...nested.files);
+      dirs.push(...nested.dirs);
+    } else if (stat.isFile()) {
+      files.push(rel);
+    } else {
+      return null;
+    }
+  }
+  return { files, dirs };
+}
+
+/** Whether `destSkillDir` was created by an interrupted Glide skill install and holds no foreign files or subdirectories (at any depth). */
+function readInterruptedSkillOwnership(destSkillDir: string): { entries: Set<string>; files: Set<string> } | null {
+  try {
+    if (!fs.lstatSync(destSkillDir).isDirectory()) return null;
+    const markerPath = path.join(destSkillDir, SKILL_IN_PROGRESS_MARKER);
+    if (!fs.lstatSync(markerPath).isFile()) return null;
+    const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8')) as { entries?: unknown; files?: unknown };
+    if (!Array.isArray(parsed?.entries) || !parsed.entries.every(isSafeEntryName)) return null;
+    if (!Array.isArray(parsed?.files) || !parsed.files.every(isSafeRelativePath)) return null;
+    const allowedEntries = new Set<string>(parsed.entries);
+    const allowedFiles = new Set<string>(parsed.files);
+    const allowedDirs = new Set<string>(parsed.entries);
+    for (const rel of allowedFiles) {
+      const parts = rel.split('/');
+      for (let i = 1; i < parts.length; i++) {
+        allowedDirs.add(parts.slice(0, i).join('/'));
+      }
+    }
+    for (const name of fs.readdirSync(destSkillDir)) {
+      if (name !== SKILL_IN_PROGRESS_MARKER && !allowedEntries.has(name)) return null;
+    }
+    const actual = listTreePathsRecursive(destSkillDir);
+    if (!actual) return null;
+    for (const rel of actual.files) {
+      if (rel !== SKILL_IN_PROGRESS_MARKER && !allowedFiles.has(rel)) return null;
+    }
+    for (const dir of actual.dirs) {
+      if (!allowedDirs.has(dir)) return null;
+    }
+    return { entries: allowedEntries, files: allowedFiles };
+  } catch {
+    return null;
+  }
+}
+
+/** Publish a staged skill directory atomically, preserving pre-existing directories (even empty ones) unless `force` is true and recovering interrupted Glide installs. */
 export function publishSkillDirectory(stageDir: string, destSkillDir: string, force: boolean): 'installed' | 'skipped' {
   const targetDir = path.dirname(destSkillDir);
   const skill = path.basename(destSkillDir);
+  const markerPath = path.join(destSkillDir, SKILL_IN_PROGRESS_MARKER);
   let backupDir: string | null = null;
   let createdDestDir = false;
+  let recovering = false;
+  const movedEntries: string[] = [];
   try {
     if (!force) {
-      // Claim destSkillDir atomically with mkdir (no recursive flag) so an existing directory,
+      const entries = fs.readdirSync(stageDir).sort((a, b) => {
+        if (a === 'SKILL.md') return 1;
+        if (b === 'SKILL.md') return -1;
+        return a.localeCompare(b);
+      });
+      const stagedFiles = listTreePathsRecursive(stageDir)?.files ?? [];
+      let interrupted: { entries: Set<string>; files: Set<string> } | null = null;
+      // Claim destSkillDir atomically with mkdir (no recursive flag) so a pre-existing directory,
       // even an empty one created concurrently, can never be replaced.
       try {
         fs.mkdirSync(destSkillDir);
         createdDestDir = true;
       } catch (mkdirErr: unknown) {
         if ((mkdirErr as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
-          try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
-          return 'skipped';
+          interrupted = readInterruptedSkillOwnership(destSkillDir);
+          if (!interrupted) {
+            try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+            return 'skipped';
+          }
+          recovering = true;
+        } else {
+          throw mkdirErr;
         }
-        throw mkdirErr;
       }
-      const entries = fs.readdirSync(stageDir).sort((a, b) => {
-        if (a === 'SKILL.md') return 1;
-        if (b === 'SKILL.md') return -1;
-        return a.localeCompare(b);
-      });
+      const markerEntries = Array.from(new Set([...(interrupted?.entries ?? []), ...entries]));
+      const markerFiles = Array.from(new Set([...(interrupted?.files ?? []), ...stagedFiles]));
+      fs.writeFileSync(markerPath, JSON.stringify({ entries: markerEntries, files: markerFiles }) + '\n', 'utf8');
       for (const entry of entries) {
-        fs.renameSync(path.join(stageDir, entry), path.join(destSkillDir, entry));
+        const destEntry = path.join(destSkillDir, entry);
+        if (recovering && interrupted?.entries.has(entry) && fs.existsSync(destEntry)) {
+          fs.rmSync(destEntry, { recursive: true, force: true });
+        }
+        fs.renameSync(path.join(stageDir, entry), destEntry);
+        movedEntries.push(entry);
       }
+      if (recovering && interrupted) {
+        const currentEntrySet = new Set(entries);
+        for (const stale of interrupted.entries) {
+          if (!currentEntrySet.has(stale)) {
+            try { fs.rmSync(path.join(destSkillDir, stale), { recursive: true, force: true }); } catch {}
+          }
+        }
+      }
+      fs.unlinkSync(markerPath);
       try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
       return 'installed';
     }
@@ -138,8 +240,16 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
     return 'installed';
   } catch (err) {
     try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
-    if (createdDestDir) {
-      try { fs.rmSync(destSkillDir, { recursive: true, force: true }); } catch {}
+    if (createdDestDir || recovering) {
+      // Remove only entries moved by this run so files placed by another writer survive rollback.
+      let rollbackClean = true;
+      for (const entry of movedEntries) {
+        try { fs.rmSync(path.join(destSkillDir, entry), { recursive: true, force: true }); } catch { rollbackClean = false; }
+      }
+      if (createdDestDir && rollbackClean) {
+        try { fs.unlinkSync(markerPath); } catch {}
+        try { fs.rmdirSync(destSkillDir); } catch {}
+      }
     }
     if (backupDir && !fs.existsSync(destSkillDir)) {
       try { fs.renameSync(backupDir, destSkillDir); } catch {}
@@ -173,7 +283,9 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
       const srcSkillDir = path.join(sourceDir, skill);
       const destSkillDir = path.join(targetDir, skill);
       const destSkillFile = path.join(destSkillDir, 'SKILL.md');
-      if (!fs.existsSync(path.join(srcSkillDir, 'SKILL.md')) || (fs.existsSync(destSkillDir) && !options.force)) {
+      const hasExistingDir = fs.existsSync(destSkillDir);
+      const interruptedInstall = hasExistingDir && readInterruptedSkillOwnership(destSkillDir) !== null;
+      if (!fs.existsSync(path.join(srcSkillDir, 'SKILL.md')) || (hasExistingDir && !options.force && !interruptedInstall)) {
         skipped.push(destSkillFile);
         continue;
       }
