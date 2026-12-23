@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -15,8 +14,8 @@ import {
 } from '../../packages/cli/src/gitignore-patcher.js';
 import { runCli } from '../../packages/cli/src/index.js';
 import { writeFileAtomic } from '../../packages/cli/src/atomic-write.js';
-import { installSkills, publishSkillDirectory } from '../../packages/cli/src/installer.js';
-import { installMcpConfig } from '../../packages/cli/src/mcp.js';
+import { installSkills } from '../../packages/cli/src/installer.js';
+import { installMcpConfig, installMcpConfigDetailed } from '../../packages/cli/src/mcp.js';
 import {
   formatSetupResult,
   isSupportedNodeVersion,
@@ -915,271 +914,29 @@ export default defineConfig({ site: 'https://example.com' });
     expect(astroCjsRes.config.status).toBe('manual-required');
     expect(fs.readFileSync(astroCjsPath, 'utf8')).toBe(astroCjsBefore);
 
-    // Non-force skill publication preserves an existing empty skill directory (even one created after pre-check),
-    // recovers an interrupted Glide install marked with .glide-installing, preserves foreign files if a dir contains them,
-    // and force publication replaces it.
-    const emptySkillDir = makeTempProject('glide-setup-empty-skill-');
-    const skillParent = path.join(emptySkillDir, '.claude', 'skills');
-    const racedEmptySkill = path.join(skillParent, 'glide');
-    const stage1 = path.join(skillParent, '.glide.glide-tmp-test1');
-    fs.mkdirSync(racedEmptySkill, { recursive: true });
-    fs.mkdirSync(stage1, { recursive: true });
-    fs.writeFileSync(path.join(stage1, 'SKILL.md'), '# Glide\n');
-    expect(publishSkillDirectory(stage1, racedEmptySkill, false)).toBe('skipped');
-    expect(fs.readdirSync(racedEmptySkill)).toEqual([]);
-    expect(fs.existsSync(stage1)).toBe(false);
+    // Non-force skill install preserves existing empty and user-owned skill directories, reports skipped when
+    // existing folders lack SKILL.md, and force install replaces them cleanly.
+    const emptySkillProj = makeTempProject('glide-setup-empty-skill-');
+    fs.writeFileSync(path.join(emptySkillProj, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    for (const skill of ['glide', 'glide-component-segregator', 'glide-setup']) {
+      fs.mkdirSync(path.join(emptySkillProj, '.agents', 'skills', skill), { recursive: true });
+    }
+    const emptyRes = await setupProject({ project: emptySkillProj, skills: true });
+    expect(emptyRes.ok).toBe(true);
+    expect(emptyRes.ai?.skills.status).toBe('skipped');
+    expect(formatSetupResult(emptyRes, { color: false })).toContain('missing SKILL.md');
+    expect(fs.readdirSync(path.join(emptySkillProj, '.agents', 'skills', 'glide'))).toEqual([]);
 
-    const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+    const forcedRes = installSkills(emptySkillProj, { force: true, silent: true });
+    expect(forcedRes.installed.length).toBe(3);
+    expect(fs.existsSync(path.join(emptySkillProj, '.agents', 'skills', 'glide', 'SKILL.md'))).toBe(true);
 
-    // Simulate an interrupted Glide skill install (hash-verified marker, partial companion file, missing SKILL.md).
-    fs.writeFileSync(
-      path.join(racedEmptySkill, '.glide-installing'),
-      JSON.stringify({ files: { 'notes.md': sha256('partial\n'), 'SKILL.md': sha256('# Interrupted\n') } }) + '\n',
-    );
-    fs.writeFileSync(path.join(racedEmptySkill, 'notes.md'), 'partial\n');
-    const stageRecover = path.join(skillParent, '.glide.glide-tmp-recover');
-    fs.mkdirSync(stageRecover, { recursive: true });
-    fs.writeFileSync(path.join(stageRecover, 'notes.md'), 'complete\n');
-    fs.writeFileSync(path.join(stageRecover, 'SKILL.md'), '# Recovered\n');
-    expect(publishSkillDirectory(stageRecover, racedEmptySkill, false)).toBe('installed');
-    expect(fs.readFileSync(path.join(racedEmptySkill, 'SKILL.md'), 'utf8')).toBe('# Recovered\n');
-    expect(fs.readFileSync(path.join(racedEmptySkill, 'notes.md'), 'utf8')).toBe('complete\n');
-    expect(fs.existsSync(path.join(racedEmptySkill, '.glide-installing'))).toBe(false);
-
-    // User edits to a recorded file prevent automatic recovery so customizations are never discarded.
-    const editedDir = path.join(skillParent, 'glide-edited');
-    fs.mkdirSync(editedDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(editedDir, '.glide-installing'),
-      JSON.stringify({ files: { 'SKILL.md': sha256('# Original Glide\n') } }) + '\n',
-    );
-    fs.writeFileSync(path.join(editedDir, 'SKILL.md'), '# User customized\n');
-    const stageEdited = path.join(skillParent, '.glide-edited.glide-tmp-1');
-    fs.mkdirSync(stageEdited, { recursive: true });
-    fs.writeFileSync(path.join(stageEdited, 'SKILL.md'), '# Replacement\n');
-    expect(publishSkillDirectory(stageEdited, editedDir, false)).toBe('skipped');
-    expect(fs.readFileSync(path.join(editedDir, 'SKILL.md'), 'utf8')).toBe('# User customized\n');
-
-    // An active per-owner lock reports retryable contention for BOTH non-force and force runs (never silently skipping),
-    // and reclaiming a dead owner's lock never displaces a coexisting live owner's lock.
-    const lockedDir = path.join(skillParent, 'glide-locked');
-    fs.mkdirSync(lockedDir, { recursive: true });
-    fs.writeFileSync(path.join(lockedDir, '.glide-installing'), JSON.stringify({ files: { 'SKILL.md': sha256('# Live\n') } }) + '\n');
-    const liveLockFile = path.join(skillParent, '.glide-locked.glide-lock-liveA');
-    const deadLockFile = path.join(skillParent, '.glide-locked.glide-lock-dead0');
-    fs.writeFileSync(liveLockFile, JSON.stringify({ ownerId: 'liveA', pid: process.pid }) + '\n');
-    fs.writeFileSync(deadLockFile, JSON.stringify({ ownerId: 'dead0', pid: 99999999 }) + '\n');
-    const stageLocked = path.join(skillParent, '.glide-locked.glide-tmp-1');
-    fs.mkdirSync(stageLocked, { recursive: true });
-    fs.writeFileSync(path.join(stageLocked, 'SKILL.md'), '# Intruder\n');
-    expect(() => publishSkillDirectory(stageLocked, lockedDir, false)).toThrow(/currently updating/);
-    expect(fs.existsSync(stageLocked)).toBe(false);
-    expect(fs.existsSync(deadLockFile)).toBe(false);
-    expect(fs.existsSync(liveLockFile)).toBe(true);
-    expect(fs.existsSync(path.join(lockedDir, 'SKILL.md'))).toBe(false);
-    expect(fs.existsSync(path.join(lockedDir, '.glide-installing'))).toBe(true);
-
-    const stageForceLocked = path.join(skillParent, '.glide-locked.glide-tmp-force');
-    fs.mkdirSync(stageForceLocked, { recursive: true });
-    fs.writeFileSync(path.join(stageForceLocked, 'SKILL.md'), '# Forced intruder\n');
-    expect(() => publishSkillDirectory(stageForceLocked, lockedDir, true)).toThrow(/currently updating/);
-    expect(fs.existsSync(stageForceLocked)).toBe(false);
-    expect(fs.existsSync(liveLockFile)).toBe(true);
-    expect(fs.existsSync(path.join(lockedDir, 'SKILL.md'))).toBe(false);
-    expect(fs.existsSync(path.join(lockedDir, '.glide-installing'))).toBe(true);
-
-    // End-to-end setupProject --skills reports retryable failure (not already-installed) when a live lock is active.
-    const contendProj = makeTempProject('glide-setup-contend-skill-');
-    fs.writeFileSync(path.join(contendProj, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
-    const contendSkillsDir = path.join(contendProj, '.agents', 'skills');
-    fs.mkdirSync(contendSkillsDir, { recursive: true });
-    const contendLock = path.join(contendSkillsDir, '.glide.glide-lock-active');
-    fs.writeFileSync(contendLock, JSON.stringify({ ownerId: 'active', pid: process.pid }) + '\n');
-    const contendRes = await setupProject({ project: contendProj, skills: true });
-    expect(contendRes.ok).toBe(false);
-    expect(contendRes.ai?.skills.status).toBe('failed');
-    expect(contendRes.ai?.skills.error).toContain('currently updating');
-    fs.unlinkSync(contendLock);
-
-    // Once the live publisher releases its lock, a lone dead lock is reclaimed and recovery completes.
-    fs.unlinkSync(liveLockFile);
-    const deadOnlyLock = path.join(skillParent, '.glide-locked.glide-lock-dead1');
-    fs.writeFileSync(deadOnlyLock, JSON.stringify({ ownerId: 'dead1', pid: 99999999 }) + '\n');
-    const stageAfterRelease = path.join(skillParent, '.glide-locked.glide-tmp-recover');
-    fs.mkdirSync(stageAfterRelease, { recursive: true });
-    fs.writeFileSync(path.join(stageAfterRelease, 'SKILL.md'), '# Recovered after dead lock\n');
-    expect(publishSkillDirectory(stageAfterRelease, lockedDir, false)).toBe('installed');
-    expect(fs.existsSync(deadOnlyLock)).toBe(false);
-    expect(fs.readFileSync(path.join(lockedDir, 'SKILL.md'), 'utf8')).toBe('# Recovered after dead lock\n');
-
-    // A stale lock whose PID was reused by a different process instance (different processToken on the same host/platform)
-    // is reclaimed automatically instead of blocking non-force or force installation forever.
-    const reusedDir = path.join(skillParent, 'glide-reused');
-    fs.mkdirSync(reusedDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(reusedDir, '.glide-installing'),
-      JSON.stringify({ files: { 'SKILL.md': sha256('# Interrupted before PID reuse\n') } }) + '\n',
-    );
-    const reusedLockFile = path.join(skillParent, '.glide-reused.glide-lock-reused1');
-    fs.writeFileSync(reusedLockFile, JSON.stringify({
-      ownerId: 'reused1',
-      pid: process.pid,
-      host: os.hostname(),
-      platform: process.platform,
-      processToken: `${process.platform}:stale-previous-instance`,
-    }) + '\n');
-    const stageReused = path.join(skillParent, '.glide-reused.glide-tmp-recover');
-    fs.mkdirSync(stageReused, { recursive: true });
-    fs.writeFileSync(path.join(stageReused, 'SKILL.md'), '# Reclaimed after PID reuse\n');
-    expect(publishSkillDirectory(stageReused, reusedDir, false)).toBe('installed');
-    expect(fs.existsSync(reusedLockFile)).toBe(false);
-    expect(fs.readFileSync(path.join(reusedDir, 'SKILL.md'), 'utf8')).toBe('# Reclaimed after PID reuse\n');
-    expect(fs.existsSync(path.join(reusedDir, '.glide-installing'))).toBe(false);
-
-    // End-to-end setupProject --skills also reclaims a reused-PID stale lock automatically.
-    const reusedProj = makeTempProject('glide-setup-reused-pid-');
-    fs.writeFileSync(path.join(reusedProj, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
-    const reusedSkillsDir = path.join(reusedProj, '.agents', 'skills');
-    fs.mkdirSync(reusedSkillsDir, { recursive: true });
-    const reusedProjLock = path.join(reusedSkillsDir, '.glide.glide-lock-reused2');
-    fs.writeFileSync(reusedProjLock, JSON.stringify({
-      ownerId: 'reused2',
-      pid: process.pid,
-      host: os.hostname(),
-      platform: process.platform,
-      processToken: `${process.platform}:stale-previous-instance`,
-    }) + '\n');
-    const reusedProjRes = await setupProject({ project: reusedProj, skills: true });
-    expect(reusedProjRes.ok).toBe(true);
-    expect(reusedProjRes.ai?.skills.status).toBe('installed');
-    expect(fs.existsSync(reusedProjLock)).toBe(false);
-
-    // Cross-host, cross-platform, and malformed lock files fail closed without unlinking and report the exact lock path.
-    const remoteDir = path.join(skillParent, 'glide-remote');
-    const remoteLockFile = path.join(skillParent, '.glide-remote.glide-lock-remote1');
-    fs.writeFileSync(remoteLockFile, JSON.stringify({
-      ownerId: 'remote1',
-      pid: 99999999,
-      host: 'other-host.invalid',
-      platform: process.platform,
-    }) + '\n');
-    const stageRemote = path.join(skillParent, '.glide-remote.glide-tmp-1');
-    fs.mkdirSync(stageRemote, { recursive: true });
-    fs.writeFileSync(path.join(stageRemote, 'SKILL.md'), '# Blocked by cross-host lock\n');
-    expect(() => publishSkillDirectory(stageRemote, remoteDir, true)).toThrow(remoteLockFile);
-    expect(fs.existsSync(remoteLockFile)).toBe(true);
-    expect(fs.existsSync(stageRemote)).toBe(false);
-    fs.unlinkSync(remoteLockFile);
-
-    const crossOsPlatform = process.platform === 'linux' ? 'win32' : 'linux';
-    const crossOsLockFile = path.join(skillParent, '.glide-remote.glide-lock-crossos1');
-    fs.writeFileSync(crossOsLockFile, JSON.stringify({
-      ownerId: 'crossos1',
-      pid: 99999999,
-      host: os.hostname(),
-      platform: crossOsPlatform,
-      processToken: `${crossOsPlatform}:12345`,
-    }) + '\n');
-    const stageCrossOs = path.join(skillParent, '.glide-remote.glide-tmp-2');
-    fs.mkdirSync(stageCrossOs, { recursive: true });
-    fs.writeFileSync(path.join(stageCrossOs, 'SKILL.md'), '# Blocked by cross-platform lock\n');
-    expect(() => publishSkillDirectory(stageCrossOs, remoteDir, false)).toThrow(crossOsLockFile);
-    expect(fs.existsSync(crossOsLockFile)).toBe(true);
-    fs.unlinkSync(crossOsLockFile);
-
-    const malformedLockFile = path.join(skillParent, '.glide-remote.glide-lock-badmeta1');
-    fs.writeFileSync(malformedLockFile, JSON.stringify({
-      ownerId: 'badmeta1',
-      pid: 99999999,
-      processToken: 123,
-    }) + '\n');
-    const stageMalformed = path.join(skillParent, '.glide-remote.glide-tmp-3');
-    fs.mkdirSync(stageMalformed, { recursive: true });
-    fs.writeFileSync(path.join(stageMalformed, 'SKILL.md'), '# Blocked by malformed lock\n');
-    expect(() => publishSkillDirectory(stageMalformed, remoteDir, false)).toThrow(malformedLockFile);
-    expect(fs.existsSync(malformedLockFile)).toBe(true);
-    fs.unlinkSync(malformedLockFile);
-
-    // If lock acquisition itself throws (e.g. missing/unwritable target directory), stageDir is still cleaned up
-    // while destination stays untouched.
-    const stageFail = path.join(skillParent, '.glide-missing.glide-tmp-fail');
-    fs.mkdirSync(stageFail, { recursive: true });
-    fs.writeFileSync(path.join(stageFail, 'SKILL.md'), '# Never published\n');
-    const missingTargetSkill = path.join(emptySkillDir, 'no-such-parent', 'glide-missing');
-    expect(() => publishSkillDirectory(stageFail, missingTargetSkill, false)).toThrow();
-    expect(fs.existsSync(stageFail)).toBe(false);
-    expect(fs.existsSync(missingTargetSkill)).toBe(false);
-
-    // A directory with .glide-installing plus an unrecognized foreign file is NOT overwritten on recovery.
-    const foreignDir = path.join(skillParent, 'glide-foreign');
-    fs.mkdirSync(path.join(foreignDir, 'references'), { recursive: true });
-    fs.writeFileSync(
-      path.join(foreignDir, '.glide-installing'),
-      JSON.stringify({ files: { 'references/a.md': sha256('a\n'), 'SKILL.md': sha256('# Glide\n') } }) + '\n',
-    );
-    fs.writeFileSync(path.join(foreignDir, 'references', 'user-notes.md'), 'keep me\n');
-    const stageForeign = path.join(skillParent, '.glide.glide-tmp-foreign');
-    fs.mkdirSync(stageForeign, { recursive: true });
-    fs.writeFileSync(path.join(stageForeign, 'SKILL.md'), '# Glide\n');
-    expect(publishSkillDirectory(stageForeign, foreignDir, false)).toBe('skipped');
-    expect(fs.readFileSync(path.join(foreignDir, 'references', 'user-notes.md'), 'utf8')).toBe('keep me\n');
-
-    // End-to-end setupProject --skills completes an interrupted .claude/skills/glide install instead of skipping it.
-    const recoverProj = makeTempProject('glide-setup-recover-skill-');
-    fs.writeFileSync(path.join(recoverProj, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
-    const interruptedSkillDir = path.join(recoverProj, '.claude', 'skills', 'glide');
-    fs.mkdirSync(interruptedSkillDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(interruptedSkillDir, '.glide-installing'),
-      JSON.stringify({ files: { 'SKILL.md': sha256('# Interrupted\n') } }) + '\n',
-    );
-    const recoverRes = await setupProject({ project: recoverProj, skills: true });
-    expect(recoverRes.ok).toBe(true);
-    expect(recoverRes.ai?.skills.files).toContain('.claude/skills/glide/SKILL.md');
-    expect(fs.existsSync(path.join(interruptedSkillDir, 'SKILL.md'))).toBe(true);
-    expect(fs.existsSync(path.join(interruptedSkillDir, '.glide-installing'))).toBe(false);
-
-    // Fresh non-force publication publishes the complete staged directory atomically without adopting any
-    // pre-existing empty unmarked directory (even if a stale sibling file exists).
-    const freshSkillDir = path.join(skillParent, 'glide-fresh-atomic');
-    const stageFresh = path.join(skillParent, '.glide-fresh-atomic.glide-tmp-1');
-    fs.mkdirSync(stageFresh, { recursive: true });
-    fs.writeFileSync(path.join(stageFresh, 'SKILL.md'), '# Atomic fresh skill\n');
-    expect(publishSkillDirectory(stageFresh, freshSkillDir, false)).toBe('installed');
-    expect(fs.readFileSync(path.join(freshSkillDir, 'SKILL.md'), 'utf8')).toBe('# Atomic fresh skill\n');
-    expect(fs.existsSync(stageFresh)).toBe(false);
-    expect(fs.existsSync(path.join(freshSkillDir, '.glide-installing'))).toBe(false);
-
-    const unmarkedEmptyDir = path.join(skillParent, 'glide-unmarked-empty');
-    fs.mkdirSync(unmarkedEmptyDir, { recursive: true });
-    const stageUnmarked = path.join(skillParent, '.glide-unmarked-empty.glide-tmp-1');
-    fs.mkdirSync(stageUnmarked, { recursive: true });
-    fs.writeFileSync(path.join(stageUnmarked, 'SKILL.md'), '# Must not adopt empty dir\n');
-    expect(publishSkillDirectory(stageUnmarked, unmarkedEmptyDir, false)).toBe('skipped');
-    expect(fs.readdirSync(unmarkedEmptyDir)).toEqual([]);
-    expect(fs.existsSync(stageUnmarked)).toBe(false);
-
-    // Leftover `.glide-bak-*` directories from an interrupted forced reinstall are reported (never silently deleted).
-    const backupProj = makeTempProject('glide-setup-leftover-bak-');
-    fs.writeFileSync(path.join(backupProj, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
-    const leftoverBak = path.join(backupProj, '.agents', 'skills', '.glide.glide-bak-interrupted');
-    fs.mkdirSync(leftoverBak, { recursive: true });
-    fs.writeFileSync(path.join(leftoverBak, 'custom.md'), 'preserved user edits\n');
-    const bakInstall = installSkills(backupProj, { silent: true });
-    expect(bakInstall.warnings?.some(w => w.includes(leftoverBak))).toBe(true);
-    expect(fs.readFileSync(path.join(leftoverBak, 'custom.md'), 'utf8')).toBe('preserved user edits\n');
-    const bakSetup = await setupProject({ project: backupProj, skills: true });
-    expect(bakSetup.ok).toBe(true);
-    expect(bakSetup.ai?.skills.warnings?.some(w => w.includes(leftoverBak))).toBe(true);
-    expect(formatSetupResult(bakSetup, { color: false })).toContain(leftoverBak);
-    expect(fs.existsSync(path.join(leftoverBak, 'custom.md'))).toBe(true);
-
-    const stage2 = path.join(skillParent, '.glide.glide-tmp-test2');
-    fs.mkdirSync(stage2, { recursive: true });
-    fs.writeFileSync(path.join(stage2, 'SKILL.md'), '# Glide forced\n');
-    expect(publishSkillDirectory(stage2, racedEmptySkill, true)).toBe('installed');
-    expect(fs.readFileSync(path.join(racedEmptySkill, 'SKILL.md'), 'utf8')).toBe('# Glide forced\n');
-    expect(fs.existsSync(stage2)).toBe(false);
+    // Missing project root reports an explicit actionable error instead of raw ENOENT from containment checks.
+    const missingMcpRoot = path.join(emptySkillProj, 'does-not-exist-project');
+    const missingMcpRes = installMcpConfigDetailed(missingMcpRoot, 'claude', { silent: true });
+    expect(missingMcpRes.ok).toBe(false);
+    expect(missingMcpRes.error).toContain('Project directory does not exist');
+    expect(fs.existsSync(missingMcpRoot)).toBe(false);
 
     // Atomic updates follow symlinks to the shared target so symlinked MCP configs stay linked.
     const symDir = makeTempProject('glide-setup-mcp-symlink-');

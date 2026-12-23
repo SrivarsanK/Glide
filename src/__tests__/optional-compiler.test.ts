@@ -108,6 +108,28 @@ describe('optional Vue and Svelte compiler resolution', () => {
     );
   });
 
+  test('wraps project compiler initialization errors as OptionalCompilerError so buildRegistry marks the scan incomplete', () => {
+    const project = makeTempDir('glide-opt-vue-init-fail-');
+    const pkgDir = path.join(project, 'node_modules', '@vue', 'compiler-sfc');
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: '@vue/compiler-sfc', version: '3.5.13', main: 'index.cjs' }));
+    fs.writeFileSync(path.join(pkgDir, 'index.cjs'), 'throw new SyntaxError("broken compiler module");\n');
+    const srcDir = path.join(project, 'src');
+    fs.mkdirSync(srcDir, { recursive: true });
+    const vueFile = path.join(srcDir, 'Broken.vue');
+    fs.writeFileSync(vueFile, '<template><div>Hi</div></template>\n');
+
+    let err: unknown;
+    try { loadVueCompilerSfc({ resolveFrom: vueFile }); } catch (e) { err = e; }
+    expect(isOptionalCompilerError(err)).toBe(true);
+    expect((err as Error).message).toMatch(/UNSUPPORTED_OPERATION: Failed to load @vue\/compiler-sfc.*broken compiler module/);
+
+    const reg = buildRegistry({ projectRoot: project, sourceFiles: [vueFile] });
+    expect(reg.buckets).toEqual([]);
+    expect(reg.incomplete?.skippedFiles).toHaveLength(1);
+    expect(reg.incomplete?.reason).toMatch(/broken compiler module/);
+  });
+
   test('propagates optional compiler unavailability through registry, tree, and MCP discovery', async () => {
     const project = makeTempDir('glide-opt-discovery-');
     fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ name: 'demo-vue', dependencies: { vue: '3.3.13' } }));
