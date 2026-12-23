@@ -5,9 +5,9 @@ import { fileURLToPath } from 'node:url';
 
 const resolveAsset = createRequire(import.meta.url).resolve;
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-const fontSearchDirs = [
-  path.resolve(moduleDir, 'assets/fonts'),
-  path.resolve(moduleDir, '../assets/fonts'),
+const assetSearchDirs = [
+  path.resolve(moduleDir, 'assets'),
+  path.resolve(moduleDir, '../assets'),
 ];
 
 const brandkitFontFiles = [
@@ -22,36 +22,37 @@ const brandkitFontFiles = [
 ] as const;
 
 type AssetSpec =
-  | { kind: 'module'; target: string; contentType: string }
-  | { kind: 'font'; fileName: string; contentType: string };
+  | { kind: 'bundled'; relativePath: string; fallbackTarget?: string; contentType: string };
 
 const assets: Record<string, AssetSpec> = {
   '/__glide_assets__/lucide.js': {
-    kind: 'module',
-    target: 'lucide/dist/umd/lucide.min.js',
+    kind: 'bundled',
+    relativePath: 'lucide.js',
+    fallbackTarget: 'lucide/dist/umd/lucide.min.js',
     contentType: 'text/javascript; charset=utf-8',
   },
   ...Object.fromEntries([300, 400, 500, 600, 700].map(weight => [
     `/__glide_assets__/inter-${weight}.woff2`,
     {
-      kind: 'module',
-      target: `@fontsource/inter/files/inter-latin-${weight}-normal.woff2`,
+      kind: 'bundled',
+      relativePath: `fonts/inter-${weight}.woff2`,
+      fallbackTarget: `@fontsource/inter/files/inter-latin-${weight}-normal.woff2`,
       contentType: 'font/woff2',
     } as AssetSpec,
   ])),
   ...Object.fromEntries(brandkitFontFiles.map(fileName => [
     `/__glide_assets__/${fileName}`,
     {
-      kind: 'font',
-      fileName,
+      kind: 'bundled',
+      relativePath: `fonts/${fileName}`,
       contentType: 'font/woff2',
     } as AssetSpec,
   ])),
 };
 
-function resolveBundledFontPath(fileName: string): string | null {
-  for (const dir of fontSearchDirs) {
-    const candidate = path.join(dir, fileName);
+function resolveBundledAssetPath(relativePath: string): string | null {
+  for (const dir of assetSearchDirs) {
+    const candidate = path.join(dir, relativePath);
     if (existsSync(candidate)) return candidate;
   }
   return null;
@@ -61,9 +62,10 @@ function resolveBundledFontPath(fileName: string): string | null {
 export function getEditorAsset(pathname: string) {
   const asset = Object.hasOwn(assets, pathname) ? assets[pathname] : undefined;
   if (!asset) return null;
-  if (asset.kind === 'module') {
-    return { body: readFileSync(resolveAsset(asset.target)), contentType: asset.contentType };
+  const bundledPath = resolveBundledAssetPath(asset.relativePath);
+  if (bundledPath) return { body: readFileSync(bundledPath), contentType: asset.contentType };
+  if (asset.fallbackTarget) {
+    return { body: readFileSync(resolveAsset(asset.fallbackTarget)), contentType: asset.contentType };
   }
-  const fontPath = resolveBundledFontPath(asset.fileName);
-  return fontPath ? { body: readFileSync(fontPath), contentType: asset.contentType } : null;
+  return null;
 }

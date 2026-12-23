@@ -5,13 +5,13 @@
   &nbsp;·&nbsp;
   <a href="../INSTALL.md"><b>Install guide</b></a>
   &nbsp;·&nbsp;
-  <a href="#prerequisites"><b>Prerequisites</b></a>
+  <a href="#before-you-start"><b>Before you start</b></a>
   &nbsp;·&nbsp;
-  <a href="#minimal-vite--tailwind-v3-setup"><b>Setup</b></a>
+  <a href="#setup"><b>Setup</b></a>
   &nbsp;·&nbsp;
   <a href="#your-first-visual-edit"><b>First edit</b></a>
   &nbsp;·&nbsp;
-  <a href="#tailwind-v3-and-v4-write-back-boundaries"><b>Boundaries</b></a>
+  <a href="#tailwind-v3-vs-v4-differences"><b>v3 vs v4</b></a>
   &nbsp;·&nbsp;
   <a href="#troubleshooting"><b>Troubleshooting</b></a>
 </p>
@@ -20,48 +20,71 @@
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-# Tailwind CSS v3 + Glide Starter Guide
+# Tailwind CSS v3 + Vite starter guide
 
-Give an element a custom Tailwind v3 color in **Glide** (`@srivarsank/glide`), then edit the token itself. The first edit updates an HTML class. The second updates `tailwind.config.ts`.
-
-<p align="center">
-  <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
-</p>
-
-## Prerequisites
-
-- **Node.js `>= 22.22.0`** and npm. Check `node -v` and use a Node version supported by your Vite version.
-- **Vite 6, 7, or 8**.
-- **Tailwind CSS v3** using PostCSS, not the v4 `@tailwindcss/vite` plugin. Use Tailwind 3.3 or newer for the TypeScript config below.
+Set up **Glide** (`@srivarsank/glide`) with a Tailwind CSS v3 project. You will apply a custom project swatch to a button (updating the markup) and then edit the color token itself (updating `tailwind.config.ts`).
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Minimal Vite + Tailwind v3 Setup
+## Before you start
 
-Use your existing Vite project or scaffold a small one:
+- **Node.js `22.22.0` or newer.** Check with `node -v`.
+- **Vite 5 or newer.**
+- **Tailwind CSS v3** (v3.3+ for TypeScript configs) wired through PostCSS, not the v4 `@tailwindcss/vite` plugin.
+
+Need a small test project? Create one:
 
 ```bash
 npm create vite@latest glide-tailwind-v3 -- --template vanilla-ts
 cd glide-tailwind-v3
 npm install
-npm install -D @srivarsank/glide tailwindcss@^3 postcss autoprefixer
+npm install -D tailwindcss@^3 postcss autoprefixer
 ```
 
-### 1. Wire Glide and PostCSS
+<p align="center">
+  <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
 
-Add `glideSourceStamping()` to `vite.config.ts`. Keep any framework plugins if you are using an existing app.
+## Setup
 
-```ts
-// vite.config.ts
-import { defineConfig } from 'vite'
-import { glideSourceStamping } from '@srivarsank/glide/vite-plugin'
+### 1. Run automatic setup
 
-export default defineConfig({
-  plugins: [glideSourceStamping()],
-})
+Run one command inside your project folder:
+
+```bash
+npx @srivarsank/glide setup
 ```
+
+This installs `@srivarsank/glide`, creates or updates `vite.config.ts` with `glideSourceStamping()` while keeping any existing framework plugins, and adds `glide-components.json` to `.gitignore`.
+
+<details>
+<summary><strong>Prefer to edit <code>vite.config.ts</code> by hand?</strong></summary>
+
+<br>
+
+1. Install Glide:
+   ```bash
+   npm install -D @srivarsank/glide
+   ```
+2. Add `glideSourceStamping()` to `vite.config.ts`:
+   ```ts
+   // vite.config.ts
+   import { defineConfig } from 'vite';
+   import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
+
+   export default defineConfig({
+     plugins: [glideSourceStamping()],
+   });
+   ```
+3. Add `glide-components.json` to `.gitignore`.
+
+</details>
+
+### 2. Wire PostCSS and your Tailwind v3 config (for fresh test apps)
+
+Create `postcss.config.cjs`:
 
 ```js
 // postcss.config.cjs
@@ -70,18 +93,14 @@ module.exports = {
     tailwindcss: {},
     autoprefixer: {},
   },
-}
+};
 ```
 
-Add `glide-components.json` to `.gitignore`. Glide regenerates it when the dev server runs.
-
-### 2. Declare the color and font
-
-Put the config in the project root. Keep your existing content globs in a real app so Tailwind can still find its classes.
+Create `tailwind.config.ts` in the project root (keep your existing `content` globs in a real app; Glide reads `.js`, `.cjs`, `.mjs`, `.ts`, `.cts`, and `.mts` configs):
 
 ```ts
 // tailwind.config.ts
-import type { Config } from 'tailwindcss'
+import type { Config } from 'tailwindcss';
 
 export default {
   content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
@@ -95,12 +114,10 @@ export default {
       },
     },
   },
-} satisfies Config
+} satisfies Config;
 ```
 
-If your project uses ESM `tailwind.config.js`, omit the type import and `satisfies Config`. For CommonJS, put the same object after `module.exports =` instead. Keep one root config. Glide recognizes `tailwind.config.js`, `.cjs`, `.mjs`, `.ts`, `.cts`, and `.mts`.
-
-Replace `src/style.css` with the v3 directives and make sure `src/main.ts` imports it. For this sample, the import is the whole entry file.
+Update `src/style.css`, `src/main.ts`, and `index.html`:
 
 ```css
 /* src/style.css */
@@ -111,10 +128,8 @@ Replace `src/style.css` with the v3 directives and make sure `src/main.ts` impor
 
 ```ts
 // src/main.ts
-import './style.css'
+import './style.css';
 ```
-
-Replace the scaffold's `index.html` with the sample. The button starts with a built-in color so you can see the `brand` utility appear.
 
 ```html
 <!doctype html>
@@ -133,54 +148,58 @@ Replace the scaffold's `index.html` with the sample. The button starts with a bu
 </html>
 ```
 
-### 3. Open Glide
+### 3. Start Vite and open Glide
 
-Run `npm run dev` and open the Glide URL printed by Vite, typically `http://127.0.0.1:5173/__glide/`.
+```bash
+npm run dev
+```
+
+Open the `Glide:` URL printed in your terminal (usually `http://localhost:5173/__glide/`, or press `g` then `Enter`).
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Your First Visual Edit
+## Your first visual edit
 
-### 1. Apply the custom color to the button
+### 1. Apply your custom color to the button
 
-Select **Get started** on the canvas. Under **Design → Fill**, click the color swatch and choose the project swatch named `brand`. In **Staged** mode, click **Apply Changes**. In **Instant** mode, the edit saves directly.
-
-Open **WATCH AST** with **AST DIFF** if the drawer is closed. In `index.html`, Glide replaces the old base background utility and appends `bg-brand`, leaving the other classes in order:
+1. Check the topbar writeback toggle and select **Staged** mode so you can review the edit before saving (Glide remembers the last mode you chose; in **Instant** mode edits save immediately).
+2. Click **Get started** on the canvas.
+3. In **Design -> Fill**, click the color swatch and choose your project swatch named `brand`.
+4. Click **Apply Changes** in the bottom bar to write the edit to disk (switch to **Instant** in the topbar whenever you want edits to save immediately).
+5. Open **WATCH AST** (press `D` or click **AST DIFF**): Glide swaps `bg-slate-600` for `bg-brand` without disturbing the other classes:
 
 ```diff
 -      <button type="button" class="rounded-md bg-slate-600 px-4 py-2 font-display text-white">Get started</button>
 +      <button type="button" class="rounded-md px-4 py-2 font-display text-white bg-brand">Get started</button>
 ```
 
-Choosing a project swatch writes the named utility rather than an arbitrary color such as `bg-[#4f46e5]`. A color you enter that does not match a project or palette token can be written as an arbitrary value.
+### 2. Edit the color token in `tailwind.config.ts`
 
-### 2. Edit the token definition
-
-Open **Tokens** and find the color row named `brand`. Change `#4f46e5` to `#0ea5e9`, then click outside the input to save. This writes directly, even in **Staged** mode. **WATCH AST** shows the change in `tailwind.config.ts`; the button still uses `bg-brand`:
+1. Switch to the **Tokens** tab on the right panel and find `brand`.
+2. Change `#4f46e5` to `#0ea5e9` and click outside the box to save (token edits save immediately).
+3. Check **WATCH AST**: `tailwind.config.ts` updated while your button still uses `bg-brand`:
 
 ```diff
 -        brand: '#4f46e5',
 +        brand: '#0ea5e9',
 ```
 
-If the canvas still shows the old color after saving the config, restart the Vite dev server and reopen Glide.
+If the preview still shows the old color after changing `tailwind.config.ts`, restart `npm run dev` and refresh Glide.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Tailwind v3 and v4 Write-back Boundaries
+## Tailwind v3 vs. v4 differences
 
 | What you edit | Tailwind v3 | Tailwind v4 |
 | --- | --- | --- |
-| A color or font-family token in **Tokens** | Writes to `theme.extend.colors` or `theme.extend.fontFamily` in a static config object. | Writes to CSS declarations such as `--color-brand` or `--font-display` in `@theme`. |
-| A property using a class | Uses project tokens and built-in v3 scales where supported. For example, `350ms` writes `duration-[350ms]`, and `4px` of blur maps to `blur-sm`. | The same values can write `duration-350` and `blur-xs` in v4. |
+| Color or font token in **Tokens** | Updates `theme.extend.colors` or `theme.extend.fontFamily` in a static config object. | Updates `--color-*` or `--font-*` inside `@theme` in CSS. |
+| Spacing, duration, blur classes | Uses v3 built-in scales (`duration-[350ms]`, `blur-sm`). | Uses v4 scales (`duration-350`, `blur-xs`). |
 
-Glide can read a static v3 config without executing it. For dynamic configs it can fall back to Tailwind's resolver in a separate process. A token that appears in the picker is not necessarily writable in **Tokens**: if its config is exported through a function or relies on spreads or computed values in the object Glide needs to edit, the config write can return `UNSUPPORTED_OPERATION`. Edit that token where it is defined in source instead. A CSS-variable-backed color can be written to its stylesheet when Glide can locate the declaration; if the declaration is missing, or a dark edit has no dark value, Glide refuses it.
-
-A base class edit does not change `hover:` or responsive utilities. For additional class and JSX expression boundaries, see the [Tailwind rewriting reference](../../skills/glide/references/tailwind-rewriting.md).
+Dynamic configs (exported through functions, spreads, or computed expressions) can be read for swatches, but editing them in **Tokens** returns `UNSUPPORTED_OPERATION` so Glide never breaks custom config code. Edit dynamic tokens directly in code.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
@@ -188,8 +207,10 @@ A base class edit does not change `hover:` or responsive utilities. For addition
 
 ## Troubleshooting
 
-| Symptom | What to check |
+| What you see | How to fix it |
 | --- | --- |
-| `/__glide/` returns 404 | Use the running dev server's printed Glide URL. Confirm the active Vite config includes `glideSourceStamping()`. It does not run in production builds. |
-| The button is unstyled or `brand` is missing | Check that the project has Tailwind v3, PostCSS is configured, the entry imports `src/style.css`, and the root config's `content` includes the file with the button. |
-| Selecting the swatch does not change source | In **Staged** mode, click **Apply Changes**. After a manual edit that causes `STALE_NODE` or `STALE_DIGEST`, select the button again. |
+| `/__glide/` returns 404 | Confirm `npm run dev` is running and `glideSourceStamping()` is in `vite.config.ts` (run `npx @srivarsank/glide setup`). |
+| Button is unstyled or `brand` is missing | Check that Tailwind v3 and PostCSS are configured, `src/main.ts` imports `src/style.css`, and `content` in `tailwind.config.ts` covers your HTML/source files. |
+| Canvas changed, but file did not | Click **Apply Changes** in the bottom bar (Glide defaults to **Staged** mode). |
+| `STALE_NODE` or `STALE_DIGEST` | Click the button again on the canvas after any external code edit. |
+| Warnings during `npm install` | See [Install warnings and conflicts](../INSTALL.md#install-warnings-and-conflicts). |

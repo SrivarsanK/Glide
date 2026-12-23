@@ -25,18 +25,38 @@ import { dispatchGlideWsMessage, type AnyEdit, type GlideWsContext, type Mutatio
 import { parseEnvelope, parseRequest, sendMessage } from './ws-messages.js';
 import type { EditCallback, EditChange, MutationScope, ServerMessage } from '@srivarsank/core';
 
-function findProjectEntryFile(projectDir: string): string | null {
+export function findProjectEntryFile(projectDir: string): string | null {
+  let preservedFallback: string | null = null;
   try {
     const regPath = path.join(projectDir, 'glide-components.json');
     if (fs.existsSync(regPath)) {
       const reg = JSON.parse(fs.readFileSync(regPath, 'utf-8'));
-      if (reg && reg.buckets && reg.buckets.length > 0 && reg.buckets[0].file) {
-        if (fs.existsSync(reg.buckets[0].file)) {
-          return reg.buckets[0].file;
+      const hasPreservedBuckets = Boolean(
+        reg && typeof reg === 'object'
+        && reg.incomplete && typeof reg.incomplete === 'object'
+        && reg.incomplete.preservedFrom !== undefined,
+      );
+      if (reg && Array.isArray(reg.buckets) && reg.buckets.length > 0) {
+        if (!hasPreservedBuckets) {
+          if (typeof reg.buckets[0]?.file === 'string' && fs.existsSync(reg.buckets[0].file)) {
+            return reg.buckets[0].file;
+          }
+        } else {
+          const existing = reg.buckets.find((b: { file?: unknown } | null) => typeof b?.file === 'string' && fs.existsSync(b.file));
+          if (existing?.file) {
+            preservedFallback = existing.file;
+          }
         }
       }
     }
   } catch {}
+
+  // Next.js serves root `app/` and ignores `src/app/` when both exist (matching listRoutes).
+  const activeAppRel = fs.existsSync(path.resolve(projectDir, 'app'))
+    ? 'app'
+    : fs.existsSync(path.resolve(projectDir, 'src/app'))
+      ? 'src/app'
+      : null;
 
   const candidates = [
     'src/App.tsx',
@@ -45,6 +65,7 @@ function findProjectEntryFile(projectDir: string): string | null {
     'src/App.svelte',
     'src/routes/+page.svelte',
     'src/pages/index.astro',
+    ...(activeAppRel ? [`${activeAppRel}/page.tsx`, `${activeAppRel}/page.jsx`] : []),
     'src/main.tsx',
     'src/main.jsx',
     'src/index.tsx',
@@ -59,7 +80,7 @@ function findProjectEntryFile(projectDir: string): string | null {
     }
   }
 
-  return null;
+  return preservedFallback;
 }
 
 export { buildGlideBridgeInlineScript, rewriteProxiedHtml, isDevServerUpgrade };

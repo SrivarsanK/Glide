@@ -5,13 +5,13 @@
   &nbsp;·&nbsp;
   <a href="../INSTALL.md"><b>Install guide</b></a>
   &nbsp;·&nbsp;
-  <a href="#prerequisites"><b>Prerequisites</b></a>
+  <a href="#before-you-start"><b>Before you start</b></a>
   &nbsp;·&nbsp;
-  <a href="#minimal-react--vite--tailwind-v4-setup"><b>Setup</b></a>
+  <a href="#setup"><b>Setup</b></a>
   &nbsp;·&nbsp;
   <a href="#your-first-visual-edit"><b>First edit</b></a>
   &nbsp;·&nbsp;
-  <a href="#jsx-write-back-boundaries"><b>Boundaries</b></a>
+  <a href="#what-glide-can-and-cannot-edit"><b>Limits</b></a>
   &nbsp;·&nbsp;
   <a href="#troubleshooting"><b>Troubleshooting</b></a>
 </p>
@@ -20,60 +20,77 @@
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-# React + Vite + Tailwind v4 Starter Guide
+# React + Vite + Tailwind v4 starter guide
 
-Run **Glide** (`@srivarsank/glide`) alongside the React and Tailwind Vite plugins. This guide edits a static JSX class, a class inside `cn(...)`, and a Tailwind v4 color token.
-
-<p align="center">
-  <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
-</p>
-
-## Prerequisites
-
-- **Node.js `>= 22.22.0`** and npm. Check `node -v` and use a Node version supported by your Vite version.
-- **Vite 6, 7, or 8**, with a compatible React plugin.
-- **Tailwind CSS v4** using `@tailwindcss/vite`.
+Set up **Glide** (`@srivarsank/glide`) in a React + Vite project and make three real edits that save straight into your files: a normal `className`, a class inside `cn(...)`, and a Tailwind v4 color token.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Minimal React + Vite + Tailwind v4 Setup
+## Before you start
 
-Use an existing project or scaffold one:
+- **Node.js `22.22.0` or newer.** Check in your terminal with `node -v`.
+- **Vite 5 or newer** with React and **Tailwind CSS v4** (`@tailwindcss/vite`).
+
+Need a fresh project to try Glide on? Create one:
 
 ```bash
 npm create vite@latest glide-react-test -- --template react-ts
 cd glide-react-test
 npm install
-npm install -D @srivarsank/glide tailwindcss@^4 @tailwindcss/vite@^4
+npm install -D tailwindcss@^4 @tailwindcss/vite@^4
 ```
 
-### 1. Add the Vite plugins
+(Already have a React + Vite project? Skip the scaffold and start at Setup below.)
 
-Keep the scaffold's `react()` plugin and add `tailwindcss()` and `glideSourceStamping()` to `vite.config.ts`:
+<p align="center">
+  <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
+</p>
+
+## Setup
+
+### 1. Run automatic setup
+
+Run one command inside your project folder:
+
+```bash
+npx @srivarsank/glide setup
+```
+
+This installs `@srivarsank/glide` if needed, adds `glideSourceStamping()` to `vite.config.ts` without changing your existing formatting, and adds `glide-components.json` to `.gitignore`.
+
+If you created the fresh Tailwind v4 sample above, make sure `tailwindcss()` is also in `vite.config.ts`:
 
 ```ts
 // vite.config.ts
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
-import { glideSourceStamping } from '@srivarsank/glide/vite-plugin'
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
+import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), glideSourceStamping()],
-})
+});
 ```
 
-Glide creates `glide-components.json` in the project root while the dev server runs. Add it to `.gitignore`:
+<details>
+<summary><strong>Prefer to edit your files by hand?</strong></summary>
 
-```gitignore
-glide-components.json
-```
+<br>
 
-### 2. Add the sample card
+1. Install Glide:
+   ```bash
+   npm install -D @srivarsank/glide
+   ```
+2. Add `import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';` and place `glideSourceStamping()` in the `plugins` array of `vite.config.ts`. Keep `react()` and `tailwindcss()` in place.
+3. Add `glide-components.json` to `.gitignore`.
 
-Replace `src/index.css` with the Tailwind entry and a custom color token. The scaffold already imports this file in `src/main.tsx`.
+</details>
+
+### 2. Add a sample card (optional for existing apps)
+
+If you are following along on the test project, replace `src/index.css`:
 
 ```css
 /* src/index.css */
@@ -84,11 +101,11 @@ Replace `src/index.css` with the Tailwind entry and a custom color token. The sc
 }
 ```
 
-Create `src/components/Card.tsx`. The local `cn` helper is enough for this example; no extra class-name package is needed.
+Create `src/components/Card.tsx` (the tiny `cn` helper keeps this example self-contained):
 
 ```tsx
 // src/components/Card.tsx
-const cn = (...classes: string[]) => classes.join(' ')
+const cn = (...classes: string[]) => classes.join(' ');
 
 export default function Card() {
   return (
@@ -101,60 +118,76 @@ export default function Card() {
         Get started
       </button>
     </section>
-  )
+  );
 }
 ```
 
-Replace `src/App.tsx` so the card is on the canvas. Do not keep the scaffold's `App.css` import in this file.
+Replace `src/App.tsx` (remove the default `App.css` import so Tailwind styles are clean):
 
 ```tsx
 // src/App.tsx
-import Card from './components/Card'
+import Card from './components/Card';
 
 export default function App() {
   return (
     <main className="mx-auto max-w-xl px-4">
       <Card />
     </main>
-  )
+  );
 }
 ```
 
-### 3. Open Glide
+### 3. Start your dev server and open Glide
 
-Run `npm run dev` and open the `Glide:` URL Vite prints (typically `http://localhost:5173/__glide/`, or press `g + enter` in Vite's terminal). Opening `http://localhost:5173/__glide/` automatically redirects to the isolated loopback IP origin while your app loads on `localhost`. Select actual elements on the Glide canvas rather than editing the `<Card />` call site in `App.tsx`.
+```bash
+npm run dev
+```
+
+Vite prints the Glide URL right under `Local:` (usually `http://localhost:5173/__glide/`). Open it in your browser, or press `g` then `Enter` in Vite's terminal.
+
+> [!NOTE]
+> Glide redirects `localhost` to `127.0.0.1` for the editor tab while loading your app on `localhost`. This is normal and keeps your app isolated from the editor.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Your First Visual Edit
+## Your first visual edit
 
-### 1. Change a static `className`
+Before making your first edit, check the topbar writeback toggle and select **Staged** mode so you can review edits before saving them to disk (Glide remembers your last chosen mode, so if you previously switched to **Instant**, edits write immediately without waiting for **Apply Changes**). You can switch to **Instant** anytime to save on every change.
 
-Select the white card by clicking its blank padding, not the heading or button. In **Design → Spacing → Margin**, change **Margin Top** from `16` to `32` and press **Enter**. In **Staged** mode, click **Apply Changes**. In **Instant** mode the edit writes directly.
+### 1. Edit spacing on a normal `className`
 
-The **WATCH AST** drawer shows this change in `src/components/Card.tsx`. If the drawer is closed, click **AST DIFF**:
+1. Click the blank white padding of the card (not the heading or button).
+2. In the right **Design** panel, go to **Spacing -> Margin**, change **Margin Top** from `16` to `32`, and press **Enter**.
+3. Click **Apply Changes** in the bottom bar (skipped if you switched to **Instant**).
+4. Look at the **WATCH AST** drawer at the bottom (press `D` or click **AST DIFF** if it is closed). It shows the exact diff written to `src/components/Card.tsx`:
 
 ```diff
 -    <section className="mt-4 rounded-xl border border-slate-200 bg-white p-6">
 +    <section className="rounded-xl border border-slate-200 bg-white p-6 mt-8">
 ```
 
-For a literal `className`, Glide removes the old utility and appends the new one. The untouched classes keep their relative order.
+Only `mt-4` changed to `mt-8`. Every other class and quote stayed untouched.
 
-### 2. Edit a utility inside `cn(...)`
+### 2. Edit a class inside `cn(...)`
 
-Select **Get started**. In the same **Margin Top** number field, change `12` to `24`, press **Enter**, then click **Apply Changes** if you are in **Staged** mode. This time Glide replaces the utility **in place** inside the static string passed to `cn(...)`:
+1. Click the **Get started** button.
+2. Under **Design -> Spacing -> Margin**, change **Margin Top** from `12` to `24` and press **Enter**.
+3. Click **Apply Changes** (if in **Staged** mode).
+
+Glide updates the class in place inside `cn(...)`:
 
 ```diff
 -        className={cn('mt-3 rounded-md bg-brand px-4 py-2 text-sm text-white')}
 +        className={cn('mt-6 rounded-md bg-brand px-4 py-2 text-sm text-white')}
 ```
 
-### 3. Update a Tailwind `@theme` token
+### 3. Change a Tailwind v4 `@theme` color token
 
-Open **Tokens** and find the color row named `brand`. Change its value from `#4f46e5` to `#0ea5e9`, then click outside the input to save. Token edits write directly and do not need **Apply Changes**. **WATCH AST** now shows the declaration change in `src/index.css`; `bg-brand` stays in the button:
+1. Click the **Tokens** tab on the right panel and find `brand`.
+2. Change `#4f46e5` to `#0ea5e9` and click outside the box to save (token edits save right away, even in **Staged** mode).
+3. Check **WATCH AST**: `src/index.css` updated while the button still uses `bg-brand`:
 
 ```diff
  @theme {
@@ -167,14 +200,16 @@ Open **Tokens** and find the color row named `brand`. Change its value from `#4f
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## JSX Write-back Boundaries
+## What Glide can and cannot edit
 
-| JSX | What Glide can do |
+Glide only saves edits it can apply cleanly. If an element relies on runtime logic, Glide refuses the edit with a clear reason and leaves your file unchanged.
+
+| JSX pattern | What happens |
 | --- | --- |
-| Literal `className="mt-4 ..."` or a static string inside `cn(...)` | Change the selected property. In class helpers, a dynamic or conditional class that might override the edit can still block it. |
-| `<section {...props} className="p-4">` | Edit the explicit class when it follows the spread. A later spread that might override `className` is refused with `UNSUPPORTED_OPERATION`. |
-| `className={dynamicClasses}` or a template interpolation that might override the target utility | Refuse edits that cannot be resolved statically. Static portions of a template literal can be edited when they are safe to change. |
-| Shared `cva()` definition used by multiple call sites | Refuse a shared-definition change when it would affect other usages. See the [class-expression rules](../../skills/glide/references/tailwind-rewriting.md) for supported variant edits. |
+| Static `className="mt-4 ..."` or static string inside `cn(...)` / `clsx(...)` | Fully editable. |
+| `<section {...props} className="p-4">` | Editable, because `className` comes after the spread. A spread placed *after* `className` is refused (`UNSUPPORTED_OPERATION`). |
+| `className={computedValue}` or a conditional that could override your edit | Refused so Glide does not break your runtime logic. Edit it in code. |
+| Shared `cva()` styles used by multiple components | Protected by default; use the **Edit Scope** dropdown to target one variant or opt into updating all users. See the [class-expression rules](../../skills/glide/references/tailwind-rewriting.md). |
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
@@ -182,9 +217,10 @@ Open **Tokens** and find the color row named `brand`. Change its value from `#4f
 
 ## Troubleshooting
 
-| Symptom | What to check |
+| What you see | How to fix it |
 | --- | --- |
-| `/__glide/` returns 404 | Use the running Vite dev server and its printed Glide URL. Keep `glideSourceStamping()` in the active Vite config; it does not run in production builds. |
-| The card is unstyled or **Tokens** is empty | Check that `tailwindcss()` is in `vite.config.ts`, `src/main.tsx` imports `src/index.css`, and that file imports Tailwind and declares `@theme`. |
-| The canvas changes but the TSX file does not | In **Staged** mode, click **Apply Changes**. |
-| `STALE_NODE` or `STALE_DIGEST` after editing the file yourself | Select the element again on the canvas before applying another edit. |
+| `/__glide/` shows 404 | Make sure `npm run dev` is running (not `npm run build` / `preview`) and `glideSourceStamping()` is in `vite.config.ts`. Run `npx @srivarsank/glide setup` to check. |
+| The card has no styling or **Tokens** is empty | Confirm `tailwindcss()` is in `vite.config.ts`, `src/main.tsx` imports `src/index.css`, and `src/index.css` has `@import "tailwindcss";` and `@theme`. |
+| The canvas changed, but my `.tsx` file did not | Click **Apply Changes** in the bottom bar (Glide defaults to **Staged** mode). |
+| `STALE_NODE` or `STALE_DIGEST` after editing in your code editor | Click the element again on the canvas to refresh it, then retry. |
+| Warnings during `npm install` | See [Install warnings and conflicts](../INSTALL.md#install-warnings-and-conflicts). |

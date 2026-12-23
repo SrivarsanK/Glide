@@ -25,6 +25,7 @@ import {
   themePanel,
   type AnimationFormat,
   type ClientMessage,
+  type ComponentTreeNode,
   type GlideConfig,
   type InspectedAnimation,
   type ServerMessage,
@@ -204,7 +205,13 @@ function handleGetTree(ws: WebSocket, message: ClientMessage<'get-tree'>, ctx: G
   try { file = ctx.projectPaths.sourceFile(requestedFile || ctx.findProjectEntryFile()!); } catch {}
   if (file) {
     const code = fs.readFileSync(file, 'utf-8');
-    const tree = buildComponentTree(code, file);
+    let tree: ComponentTreeNode[];
+    try {
+      tree = buildComponentTree(code, file);
+    } catch (err) {
+      sendMessage(ws, { type: 'tree', file, relativeFile: ctx.projectPaths.relative(file), requestedFile, tree: null, error: formatErrorMessage(err) });
+      return;
+    }
     let workspaceObjects: WorkspaceObject[] = [];
     if (sourceKind(file) === 'jsx') {
       try { workspaceObjects = listWorkspaceObjects(code, file); } catch {}

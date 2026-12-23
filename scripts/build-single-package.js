@@ -275,13 +275,24 @@ async function runBuild() {
     }
   }
 
-  // 5. Package runtime skills, bundled fonts, and synchronize .agents/skills/
+  // 5. Package runtime skills, bundled editor assets (brandkit fonts, Lucide UMD, Inter subset), and synchronize .agents/skills/
   const serverAssetsDir = path.join(projectRoot, 'packages/server/assets');
   const distAssetsDir = path.join(distDir, 'assets');
+  const distFontsDir = path.join(distAssetsDir, 'fonts');
+  fs.mkdirSync(distFontsDir, { recursive: true });
   if (fs.existsSync(serverAssetsDir)) {
     fs.cpSync(serverAssetsDir, distAssetsDir, { recursive: true });
-    console.log('Copied editor assets to dist/assets/');
   }
+  fs.copyFileSync(require.resolve('lucide/dist/umd/lucide.min.js'), path.join(distAssetsDir, 'lucide.js'));
+  fs.copyFileSync(require.resolve('lucide/LICENSE'), path.join(distAssetsDir, 'LICENSE-lucide.txt'));
+  for (const weight of [300, 400, 500, 600, 700]) {
+    fs.copyFileSync(
+      require.resolve(`@fontsource/inter/files/inter-latin-${weight}-normal.woff2`),
+      path.join(distFontsDir, `inter-${weight}.woff2`),
+    );
+  }
+  fs.copyFileSync(require.resolve('@fontsource/inter/LICENSE'), path.join(distFontsDir, 'LICENSE-inter.txt'));
+  console.log('Copied editor assets (brandkit fonts, lucide.js, Inter latin subset, and licenses) to dist/assets/');
 
   console.log('Packaging AI agent skills...');
   const skillsSrcDir = path.join(projectRoot, 'skills');

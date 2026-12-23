@@ -8,4 +8,4 @@ export { maintainRegistryFile } from './registry-file.js';
 export type { AssetCategory, EditChange, EditCallback, ProjectAsset } from '@srivarsank/core';
 export { saveUploadedAsset, listProjectAssets, readProjectAsset, readImageDimensions } from './assets.js';
 export { HistoryStore } from './history-manager.js';
-export { readInstalledGlideVersion } from './package-updates.js';
+export { detectPackageManager, executePackageManagerCommand, readInstalledGlideVersion, type PackageManagerCommand } from './package-updates.js';
