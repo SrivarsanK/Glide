@@ -17,6 +17,14 @@ interface PreviewStyleEntry {
   seq: number;
 }
 
+interface PendingSettle {
+  upTo: number;
+  versions: Set<number> | null;
+  excludeEl: Element | null;
+  excludeProps?: string[];
+  timer: PreviewTimerId | null;
+}
+
 /**
  * Self-contained optimistic preview stylesheet and text-node cache injected into the page bridge via `.toString()`.
  * Keeps inline styles untouched by the bridge and uses passed native timers so frozen page timers are respected.
@@ -25,13 +33,8 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
   const optimisticStyles = new Map<Element, PreviewStyleEntry>();
   const optimisticTexts = new Map<Element, PreviewTextEntry>();
   let optimisticSeq = 0;
-  let optimisticSettle: {
-    upTo: number;
-    saved: boolean;
-    excludeEl?: Element | null;
-    excludeProps?: string[];
-    timer: PreviewTimerId | null;
-  } | null = null;
+  let nextElementId = 0;
+  const pendingSettles: PendingSettle[] = [];
 
   function renderOptimisticStyles() {
     let node = document.getElementById('__glide_optimistic__') as HTMLStyleElement | null;
@@ -71,13 +74,22 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
     }
   }
 
-  function clearOptimistic(upTo: number, saved: boolean, excludeEl?: Element | null, excludeProps?: string[]) {
+  function clearOptimistic(
+    upTo: number,
+    saved: boolean,
+    versions: Set<number> | null,
+    excludeEl?: Element | null,
+    excludeProps?: string[]
+  ) {
+    function matches(seq: number): boolean {
+      return versions ? versions.has(seq) : seq <= upTo;
+    }
     optimisticStyles.forEach(function(entry, el) {
       const hasExclude = !!(excludeEl && el === excludeEl && excludeProps && excludeProps.length > 0);
       for (const prop in entry.styles) {
         if (!Object.prototype.hasOwnProperty.call(entry.styles, prop)) continue;
         const pSeq = entry.propSeq[prop] ?? entry.seq;
-        if (pSeq > upTo) continue;
+        if (!matches(pSeq)) continue;
         if (hasExclude && excludeProps!.indexOf(prop) !== -1) continue;
         delete entry.styles[prop];
         delete entry.propSeq[prop];
@@ -88,19 +100,19 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
       }
     });
     optimisticTexts.forEach(function(entry, el) {
-      if ((entry.seq ?? 0) > upTo) return;
+      if (!matches(entry.seq ?? 0)) return;
       optimisticTexts.delete(el);
       rollbackTextEntry(el, entry, saved);
     });
     renderOptimisticStyles();
   }
 
-  function settle() {
-    if (!optimisticSettle) return;
-    nativeClearTimeout(optimisticSettle.timer);
-    const settled = optimisticSettle;
-    optimisticSettle = null;
-    clearOptimistic(settled.upTo, settled.saved, settled.excludeEl, settled.excludeProps);
+  function settleEntry(entry: PendingSettle) {
+    const idx = pendingSettles.indexOf(entry);
+    if (idx === -1) return;
+    pendingSettles.splice(idx, 1);
+    nativeClearTimeout(entry.timer);
+    clearOptimistic(entry.upTo, true, entry.versions, entry.excludeEl, entry.excludeProps);
   }
 
   function applyText(el: Element, value: string, version?: number) {
@@ -133,7 +145,7 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
   }
 
   function applyStyle(el: Element, styles: Record<string, string> | undefined, version?: number) {
-    const entry = optimisticStyles.get(el) || { id: String(++optimisticSeq), styles: {}, propSeq: {}, seq: 0 };
+    const entry = optimisticStyles.get(el) || { id: String(++nextElementId), styles: {}, propSeq: {}, seq: 0 };
     const nextStyles = styles || {};
     const seq = typeof version === 'number' ? version : ++optimisticSeq;
     if (seq > optimisticSeq) optimisticSeq = seq;
@@ -149,26 +161,37 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
     renderOptimisticStyles();
   }
 
-  function scheduleClear(shouldSettle: boolean, excludeEl?: Element | null, excludeProps?: string[], upToVersion?: number) {
-    if (optimisticSettle) settle();
+  function scheduleClear(
+    shouldSettle: boolean,
+    excludeEl?: Element | null,
+    excludeProps?: string[],
+    upToVersion?: number,
+    versions?: number[]
+  ) {
+    const versionSet = Array.isArray(versions) ? new Set<number>(versions) : null;
     const upTo = typeof upToVersion === 'number' ? upToVersion : optimisticSeq;
-    optimisticSettle = {
+    const exEl = excludeEl || null;
+    const exProps = excludeProps && excludeProps.length ? excludeProps.slice() : undefined;
+    if (!shouldSettle) {
+      clearOptimistic(upTo, false, versionSet, exEl, exProps);
+      return;
+    }
+    optimisticTexts.forEach(function(entry, el) {
+      const seq = entry.seq ?? 0;
+      const matched = versionSet ? versionSet.has(seq) : seq <= upTo;
+      if (entry.originalValue !== undefined && matched) {
+        entry.originalValue = (el as HTMLInputElement | HTMLTextAreaElement).value;
+      }
+    });
+    const pending: PendingSettle = {
       upTo: upTo,
-      saved: !!shouldSettle,
-      excludeEl: excludeEl || null,
-      excludeProps: excludeProps && excludeProps.length ? excludeProps.slice() : undefined,
+      versions: versionSet,
+      excludeEl: exEl,
+      excludeProps: exProps,
       timer: null,
     };
-    if (shouldSettle) {
-      optimisticTexts.forEach(function(entry, el) {
-        if (entry.originalValue !== undefined && (entry.seq ?? 0) <= upTo) {
-          entry.originalValue = (el as HTMLInputElement | HTMLTextAreaElement).value;
-        }
-      });
-      optimisticSettle.timer = nativeSetTimeout(settle, 1000);
-    } else {
-      settle();
-    }
+    pendingSettles.push(pending);
+    pending.timer = nativeSetTimeout(function() { settleEntry(pending); }, 1000);
   }
 
   function clearElement(el: Element, properties?: string[], clearText?: boolean, onlyVersion?: number) {
@@ -207,7 +230,7 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
   }
 
   function settleIfPending() {
-    if (optimisticSettle) settle();
+    while (pendingSettles.length) settleEntry(pendingSettles[0]);
   }
 
   return {

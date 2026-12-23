@@ -566,7 +566,13 @@ describe('Bridge Script Syntax & Integrity', () => {
       nodeType: 1, tagName: 'P', className: 'copy', isConnected: true,
       textContent: 'Alpha Text', childNodes: [{ nodeType: 3, textContent: 'Alpha Text' }], children: [], parentNode: null,
       contentEditable: 'inherit', isContentEditable: false,
-      style: { outline: '', outlineOffset: '', setProperty() {}, removeProperty() {}, getPropertyValue: () => '', getPropertyPriority: () => '' },
+      style: {
+        outline: '', outlineOffset: '',
+        setProperty(p: string, v: string) { this[p] = v; },
+        removeProperty(p: string) { this[p] = ''; },
+        getPropertyValue(p: string) { return this[p] || ''; },
+        getPropertyPriority: () => '',
+      } as Record<string, any>,
       focus() {},
       blur() { (elListeners.blur || []).slice().forEach(fn => fn()); },
       addEventListener(ev: string, fn: Function) { (elListeners[ev] ||= []).push(fn); },
@@ -635,6 +641,23 @@ describe('Bridge Script Syntax & Integrity', () => {
     expect(el.style.color).toBe('red');
     windowMessage({ type: 'glide:clear-preview', sourceId: 'src/App.tsx:1:1:deadbeef' });
     expect(el.style.color).toBe('');
+    expect(el.textContent).toBe('Alpha Text');
+
+    // Staged Inspector text A followed by inline edit B and replay B must still restore original O on Before/Discard.
+    windowMessage({ type: 'glide:preview-text', source: 'src/App.tsx:1:1', value: 'Staged A' });
+    expect(el.textContent).toBe('Staged A');
+    docListeners.dblclick.forEach(fn => fn({ target: el, clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} }));
+    el.textContent = 'Inline B';
+    el.blur();
+    windowMessage({ type: 'glide:preview-text', source: 'src/App.tsx:1:1', value: 'Inline B' });
+    windowMessage({ type: 'glide:clear-preview', sourceId: 'src/App.tsx:1:1' });
+    expect(el.textContent).toBe('Alpha Text');
+
+    // An intervening page-owned text change after inline commit still survives Discard.
+    windowMessage({ type: 'glide:preview-text', source: 'src/App.tsx:1:1', value: 'Staged C' });
+    el.textContent = 'App Owned Live';
+    windowMessage({ type: 'glide:clear-preview', sourceId: 'src/App.tsx:1:1' });
+    expect(el.textContent).toBe('App Owned Live');
 
     function windowMessage(data: any) {
       (winListeners.message || []).forEach(fn => fn({ source: parentWindow, origin: 'http://localhost:5173', data }));
@@ -891,6 +914,7 @@ describe('Bridge Script Syntax & Integrity', () => {
     send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { width: '260px' }, version: 21 });
     send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/App.tsx:1:1', properties: ['width'], onlyVersion: 20 });
     expect(rules.find(r => r.decls.width)?.decls).toEqual({ width: '260px !important' });
+    send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/App.tsx:1:1', properties: ['width'], onlyVersion: 21 });
 
     // Staged preview-text discard preserves an intervening page update to <input>.value.
     send({ type: 'glide:preview-text', source: 'src/Form.tsx:1:1', value: 'Staged draft' });
@@ -898,6 +922,51 @@ describe('Bridge Script Syntax & Integrity', () => {
     input.item.value = 'Page owned update';
     send({ type: 'glide:clear-preview', sourceId: 'src/Form.tsx:1:1' });
     expect(input.item.value).toBe('Page owned update');
+
+    // Exact version-set settlement clears only acknowledged versions and preserves an earlier debounced draft.
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { color: 'purple' }, version: 30 });
+    send({ type: 'glide:optimistic-style', id: 'src/Other.tsx:1:1', styles: { opacity: '0.4' }, version: 31 });
+    timers.length = 0;
+    send({ type: 'glide:clear-optimistic', settle: true, versions: [31] });
+    timers.forEach(fn => fn());
+    expect(rules.find(r => r.decls.opacity)).toBeUndefined();
+    expect(rules.find(r => r.decls.color)?.decls).toEqual({ color: 'purple !important' });
+    send({ type: 'glide:clear-optimistic', settle: false, versions: [30] });
+    expect(rules.find(r => r.decls.color)).toBeUndefined();
+
+    // Rolling back cancelled queued versions restores cancelled <input> without disturbing a saved version's settle timer.
+    input.item.value = 'Before cancel';
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { paddingTop: '10px' }, version: 40 });
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Cancelled text', version: 41 });
+    timers.length = 0;
+    send({ type: 'glide:clear-optimistic', settle: true, versions: [40] });
+    expect(timers).toHaveLength(1);
+    send({ type: 'glide:clear-optimistic', settle: false, versions: [41] });
+    expect(input.item.value).toBe('Before cancel');
+    // Saved version 40 is still active until its settle timer (or HMR) completes.
+    expect(rules.find(r => r.decls['padding-top'])?.decls).toEqual({ 'padding-top': '10px !important' });
+    timers.forEach(fn => fn());
+    expect(rules.find(r => r.decls['padding-top'])).toBeUndefined();
+
+    // Staged preview-style discard preserves a newer app-owned inline style while restoring untouched properties and !important.
+    const cssProps = new Map<string, { value: string; priority: string }>([
+      ['color', { value: 'blue', priority: 'important' }],
+      ['background-color', { value: 'white', priority: '' }],
+    ]);
+    first.item.style = {
+      getPropertyValue: (p: string) => cssProps.get(p)?.value ?? '',
+      getPropertyPriority: (p: string) => cssProps.get(p)?.priority ?? '',
+      setProperty: (p: string, v: string, prio = '') => { cssProps.set(p, { value: v, priority: prio }); },
+      removeProperty: (p: string) => { cssProps.delete(p); },
+    };
+    send({ type: 'glide:preview-style', sourceId: 'src/App.tsx:1:1', styles: { color: 'red', backgroundColor: 'black' } });
+    expect(cssProps.get('color')).toEqual({ value: 'red', priority: '' });
+    expect(cssProps.get('background-color')).toEqual({ value: 'black', priority: '' });
+    // App updates background-color in live state before Discard/Before.
+    first.item.style.setProperty('background-color', 'green');
+    send({ type: 'glide:clear-preview', sourceId: 'src/App.tsx:1:1' });
+    expect(cssProps.get('background-color')).toEqual({ value: 'green', priority: '' });
+    expect(cssProps.get('color')).toEqual({ value: 'blue', priority: 'important' });
   });
 
   test('an artboard takes a colour scheme inside its own document and gives it back', () => {

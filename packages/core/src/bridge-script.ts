@@ -1134,6 +1134,10 @@ export function glideBridge(
             var value = newText, before = el.previousSibling, after = el.nextSibling;
             if (value && (originalText || '').charAt(0) === ' ' && before && before.nodeType === 3 && (before.nodeValue || '').slice(-1).trim()) value = ' ' + value;
             if (value && (originalText || '').slice(-1) === ' ' && after && after.nodeType === 3 && (after.nodeValue || '').charAt(0).trim()) value += ' ';
+            if (!('__glide_original_text__' in el) || ('__glide_preview_text__' in el && originalText !== el.__glide_preview_text__)) {
+              el.__glide_original_text__ = originalText;
+            }
+            el.__glide_preview_text__ = el.textContent;
             announceRender();
             window.parent.postMessage({
               type: 'glide:inline-text-edit',
@@ -1365,7 +1369,8 @@ export function glideBridge(
         var excludeEl = e.data.excludeSourceId ? resolveElementById(e.data.excludeSourceId) : null;
         var excludeProps = Array.isArray(e.data.excludeProperties) ? e.data.excludeProperties : undefined;
         var upToVersion = typeof e.data.upToVersion === 'number' ? e.data.upToVersion : undefined;
-        bridgePreview.scheduleClear(!!e.data.settle, excludeEl, excludeProps, upToVersion);
+        var versions = Array.isArray(e.data.versions) ? e.data.versions : undefined;
+        bridgePreview.scheduleClear(!!e.data.settle, excludeEl, excludeProps, upToVersion, versions);
       }
     }
     if (e.data.type === 'glide:preview-style') {
@@ -1374,11 +1379,34 @@ export function glideBridge(
       var pel = resolveElementById(pid);
       if (pel && pstyles) {
         if (!pel.__glide_original_styles__) pel.__glide_original_styles__ = {};
+        if (!pel.__glide_preview_styles__) pel.__glide_preview_styles__ = {};
+        var useCssom = !!(pel.style && typeof pel.style.getPropertyValue === 'function' && typeof pel.style.setProperty === 'function');
         for (var pprop in pstyles) {
-          if (!(pprop in pel.__glide_original_styles__)) {
-            pel.__glide_original_styles__[pprop] = pel.style[pprop] || '';
+          if (!Object.prototype.hasOwnProperty.call(pstyles, pprop)) continue;
+          var styleKey = useCssom
+            ? (pprop.indexOf('-') === -1 ? pprop.replace(/[A-Z]/g, function(c) { return '-' + c.toLowerCase(); }) : pprop)
+            : pprop;
+          var curStyleVal = useCssom ? (pel.style.getPropertyValue(styleKey) || '') : (pel.style[styleKey] || '');
+          var curStylePrio = useCssom && typeof pel.style.getPropertyPriority === 'function'
+            ? (pel.style.getPropertyPriority(styleKey) || '')
+            : '';
+          var prevStyle = pel.__glide_preview_styles__[styleKey];
+          if (!(styleKey in pel.__glide_original_styles__) || (prevStyle && (curStyleVal !== prevStyle.value || curStylePrio !== prevStyle.priority))) {
+            pel.__glide_original_styles__[styleKey] = { value: curStyleVal, priority: curStylePrio };
           }
-          pel.style[pprop] = pstyles[pprop];
+          var nextStyleVal = pstyles[pprop] == null ? '' : String(pstyles[pprop]);
+          if (useCssom) {
+            if (nextStyleVal) pel.style.setProperty(styleKey, nextStyleVal);
+            else if (typeof pel.style.removeProperty === 'function') pel.style.removeProperty(styleKey);
+            else pel.style.setProperty(styleKey, '');
+            pel.__glide_preview_styles__[styleKey] = {
+              value: pel.style.getPropertyValue(styleKey) || '',
+              priority: typeof pel.style.getPropertyPriority === 'function' ? (pel.style.getPropertyPriority(styleKey) || '') : ''
+            };
+          } else {
+            pel.style[styleKey] = nextStyleVal;
+            pel.__glide_preview_styles__[styleKey] = { value: pel.style[styleKey] || '', priority: '' };
+          }
         }
       }
     }
@@ -1395,10 +1423,29 @@ export function glideBridge(
       }
       ctargets.forEach(function(targetEl) {
         if (targetEl.__glide_original_styles__) {
+          var targetUseCssom = !!(targetEl.style && typeof targetEl.style.getPropertyValue === 'function' && typeof targetEl.style.setProperty === 'function');
           for (var p in targetEl.__glide_original_styles__) {
-            targetEl.style[p] = targetEl.__glide_original_styles__[p];
+            if (!Object.prototype.hasOwnProperty.call(targetEl.__glide_original_styles__, p)) continue;
+            var origEntry = targetEl.__glide_original_styles__[p];
+            var origVal = typeof origEntry === 'string' ? origEntry : origEntry.value;
+            var origPrio = typeof origEntry === 'string' ? '' : origEntry.priority;
+            var appliedStyle = targetEl.__glide_preview_styles__ && targetEl.__glide_preview_styles__[p];
+            var liveVal = targetUseCssom ? (targetEl.style.getPropertyValue(p) || '') : (targetEl.style[p] || '');
+            var livePrio = targetUseCssom && typeof targetEl.style.getPropertyPriority === 'function'
+              ? (targetEl.style.getPropertyPriority(p) || '')
+              : '';
+            if (!appliedStyle || (liveVal === appliedStyle.value && livePrio === appliedStyle.priority)) {
+              if (targetUseCssom) {
+                if (origVal) targetEl.style.setProperty(p, origVal, origPrio);
+                else if (typeof targetEl.style.removeProperty === 'function') targetEl.style.removeProperty(p);
+                else targetEl.style.setProperty(p, '');
+              } else {
+                targetEl.style[p] = origVal;
+              }
+            }
           }
           delete targetEl.__glide_original_styles__;
+          delete targetEl.__glide_preview_styles__;
         }
         if ('__glide_original_text__' in targetEl) {
           if (targetEl.tagName.toLowerCase() === 'input' || targetEl.tagName.toLowerCase() === 'textarea') {
