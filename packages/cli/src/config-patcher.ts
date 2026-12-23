@@ -919,7 +919,8 @@ export function patchConfigSource(
 
   const patched = applySplices(source, edits);
   try {
-    parseTSX(patched, { jsx: false });
+    // The parser alone accepts a name that is declared twice.
+    collectBindings(parseTSX(patched, { jsx: false }));
   } catch {
     return { status: 'manual-required', reason: 'Patched config failed syntax verification; original file left untouched.', snippet };
   }

@@ -825,6 +825,8 @@ export default defineConfig({ site: 'https://example.com' });
     ['a list with Glide spread into an object', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nexport default { plugins: [{ name: 'own', ...[glideSourceStamping()] }] };"],
     ['a variable with such a list spread into an object', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst list = [glideSourceStamping()];\nexport default { plugins: [{ name: 'own', ...list }] };"],
     ['Glide behind a function when both imports exist', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nimport * as glide from '@srivarsank/glide/vite-plugin';\nconst own = () => glide.glideSourceStamping();\nexport default { plugins: [a(), own()] };"],
+    ['a variable with the name of the Glide import', "const glideSourceStamping = () => a();\nexport default { plugins: [glideSourceStamping()] };"],
+    ['another import with the name of the Glide import', "import glideSourceStamping from './own';\nexport default { plugins: [glideSourceStamping()] };"],
     ['Glide behind a local function', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst own = () => [glideSourceStamping()];\nexport default { plugins: [a(), ...own()] };"],
     ['Glide behind two local functions', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nconst one = () => glideSourceStamping();\nfunction all() { return [one()]; }\nexport default { plugins: [a(), ...all()] };"],
     ['Glide in a helper call', "import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';\nexport default { plugins: [a(), serveOnly(glideSourceStamping())] };"],
