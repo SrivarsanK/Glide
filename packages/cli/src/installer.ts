@@ -393,7 +393,7 @@ function findBlockingSkillLock(targetDir: string, skill: string): { inProcess: b
 function acquireSkillLock(
   targetDir: string,
   skill: string,
-): { ok: true; ownerId: string; release: () => void } | { ok: false; blockingLockPath?: string } {
+): { ok: true; release: () => void } | { ok: false; blockingLockPath?: string } {
   const inProcKey = path.join(targetDir, skill);
   if (activeSkillLocks.has(inProcKey)) return { ok: false };
   const existingBlocking = scanOtherSkillLocks(targetDir, skill);
@@ -438,7 +438,6 @@ function acquireSkillLock(
   activeSkillLocks.add(inProcKey);
   return {
     ok: true,
-    ownerId,
     release: () => {
       activeSkillLocks.delete(inProcKey);
       try { fs.unlinkSync(ownLockPath); } catch {}
@@ -446,41 +445,70 @@ function acquireSkillLock(
   };
 }
 
-function skillClaimPrefix(skill: string): string {
-  return `.${skill}.glide-claim-`;
-}
+let cachedGnuMvPath: string | null | undefined;
 
-function writeSkillClaimAtomic(targetDir: string, skill: string, ownerId: string): string {
-  const claimPath = path.join(targetDir, `${skillClaimPrefix(skill)}${ownerId}`);
-  const tmpClaim = path.join(targetDir, `.${skill}.glide-tmp-claim-${ownerId}`);
+function findGnuCoreutilsMv(): string | null {
+  if (process.platform !== 'linux') return null;
+  if (cachedGnuMvPath !== undefined) return cachedGnuMvPath;
+  const candidate = fs.existsSync('/bin/mv') ? '/bin/mv' : fs.existsSync('/usr/bin/mv') ? '/usr/bin/mv' : 'mv';
   try {
-    fs.writeFileSync(tmpClaim, JSON.stringify({ ownerId }) + '\n', { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmpClaim, claimPath);
-    return claimPath;
-  } catch (err) {
-    try { fs.unlinkSync(tmpClaim); } catch {}
-    throw err;
+    const out = execFileSync(candidate, ['--version'], {
+      encoding: 'utf8',
+      timeout: 3000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const match = /GNU coreutils\)\s+(\d+)\.(\d+)/.exec(out);
+    if (match) {
+      const major = Number(match[1]);
+      const minor = Number(match[2]);
+      if (major > 8 || (major === 8 && minor >= 32)) {
+        cachedGnuMvPath = candidate;
+        return cachedGnuMvPath;
+      }
+    }
+  } catch {
+    // Non-GNU mv or unavailable.
   }
+  cachedGnuMvPath = null;
+  return null;
 }
 
-function findValidSkillClaimFiles(targetDir: string, skill: string): string[] {
-  if (!fs.existsSync(targetDir)) return [];
-  const prefix = skillClaimPrefix(skill);
-  const claims: string[] = [];
-  for (const name of fs.readdirSync(targetDir)) {
-    if (!name.startsWith(prefix)) continue;
-    const full = path.join(targetDir, name);
+/**
+ * Atomically publish a complete staged directory without replacing any existing destination
+ * (including an empty directory or dangling symlink) using kernel no-replace semantics where available.
+ */
+function tryPublishStageDirNoReplace(stageDir: string, destSkillDir: string): 'published' | 'exists' | 'unsupported' {
+  if (process.platform === 'win32') {
     try {
-      if (!fs.lstatSync(full).isFile()) continue;
-      const parsed = JSON.parse(fs.readFileSync(full, 'utf8')) as { ownerId?: unknown };
-      if (typeof parsed?.ownerId === 'string' && parsed.ownerId && name === `${prefix}${parsed.ownerId}`) {
-        claims.push(full);
+      fs.renameSync(stageDir, destSkillDir);
+      return 'published';
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if ((code === 'EPERM' || code === 'EACCES' || code === 'EEXIST' || code === 'ENOTEMPTY')
+        && fs.lstatSync(destSkillDir, { throwIfNoEntry: false }) !== undefined) {
+        return 'exists';
       }
-    } catch {
-      // Ignore malformed or vanished claim files.
+      throw err;
     }
   }
-  return claims;
+  if (process.platform === 'linux') {
+    const mvBin = findGnuCoreutilsMv();
+    if (!mvBin) return 'unsupported';
+    try {
+      execFileSync(mvBin, ['-T', '-n', '--', stageDir, destSkillDir], {
+        timeout: 5000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch {
+      // GNU mv may exit non-zero when refusing to replace or when renameat2 is unsupported.
+    }
+    const stageStillExists = fs.lstatSync(stageDir, { throwIfNoEntry: false }) !== undefined;
+    const destExists = fs.lstatSync(destSkillDir, { throwIfNoEntry: false }) !== undefined;
+    if (!stageStillExists && destExists) return 'published';
+    if (stageStillExists && destExists) return 'exists';
+    return 'unsupported';
+  }
+  return 'unsupported';
 }
 
 function findLeftoverSkillBackups(targetDir: string, skill: string): string[] {
@@ -534,26 +562,14 @@ interface InterruptedSkillOwnership {
   files: Record<string, string>;
   existingFiles: string[];
   existingDirs: string[];
-  claimFiles: string[];
 }
 
 /** Whether `destSkillDir` was created by an interrupted Glide skill install, holds no foreign entries, and has no user-edited files. */
 function readInterruptedSkillOwnership(destSkillDir: string): InterruptedSkillOwnership | null {
   try {
     if (!fs.lstatSync(destSkillDir).isDirectory()) return null;
-    const targetDir = path.dirname(destSkillDir);
-    const skill = path.basename(destSkillDir);
     const markerPath = path.join(destSkillDir, SKILL_IN_PROGRESS_MARKER);
-    const markerStat = fs.lstatSync(markerPath, { throwIfNoEntry: false });
-    if (!markerStat) {
-      // Recover an empty directory left by an abrupt exit between mkdirSync(destSkillDir)
-      // and writeSkillMarkerAtomic only when a sibling Glide claim marker is present.
-      if (fs.readdirSync(destSkillDir).length !== 0) return null;
-      const claimFiles = findValidSkillClaimFiles(targetDir, skill);
-      if (claimFiles.length === 0) return null;
-      return { files: {}, existingFiles: [], existingDirs: [], claimFiles };
-    }
-    if (!markerStat.isFile()) return null;
+    if (!fs.lstatSync(markerPath).isFile()) return null;
     const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8')) as { files?: unknown };
     if (!parsed?.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files)) return null;
     const fileMap: Record<string, string> = {};
@@ -580,7 +596,7 @@ function readInterruptedSkillOwnership(destSkillDir: string): InterruptedSkillOw
     for (const dir of actual.dirs) {
       if (!allowedDirs.has(dir)) return null;
     }
-    return { files: fileMap, existingFiles, existingDirs: actual.dirs, claimFiles: findValidSkillClaimFiles(targetDir, skill) };
+    return { files: fileMap, existingFiles, existingDirs: actual.dirs };
   } catch {
     return null;
   }
@@ -621,7 +637,6 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
   const skill = path.basename(destSkillDir);
   const markerPath = path.join(destSkillDir, SKILL_IN_PROGRESS_MARKER);
   let backupDir: string | null = null;
-  let ownClaimPath: string | null = null;
   let createdDestDir = false;
   let recovering = false;
   const movedFiles: string[] = [];
@@ -638,6 +653,12 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
       if (!stagedTree) {
         throw new Error(`Staged skill directory "${stageDir}" contains unsupported entries.`);
       }
+      // Prefer a single atomic kernel no-replace publish (Windows renameSync / Linux GNU mv -T -n -> renameat2)
+      // so a fresh install never passes through an empty-directory window and never replaces an existing empty dir.
+      const atomicOutcome = tryPublishStageDirNoReplace(stageDir, destSkillDir);
+      if (atomicOutcome === 'published') {
+        return 'installed';
+      }
       const stagedFiles = [...stagedTree.files].sort((a, b) => {
         if (a === 'SKILL.md') return 1;
         if (b === 'SKILL.md') return -1;
@@ -648,30 +669,30 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
         stagedHashes[rel] = hashFileSha256(path.join(stageDir, ...rel.split('/')));
       }
       let interrupted: InterruptedSkillOwnership | null = null;
-      // Record a sibling claim marker only when destSkillDir does not yet exist so an abrupt exit
-      // between mkdirSync and writeSkillMarkerAtomic remains recoverable without overriding user dirs.
-      if (!fs.existsSync(destSkillDir)) {
-        ownClaimPath = writeSkillClaimAtomic(targetDir, skill, acquired.ownerId);
-      }
-      // Claim destSkillDir atomically with mkdir (no recursive flag) so a pre-existing directory,
-      // even an empty one created concurrently, can never be replaced.
-      try {
-        fs.mkdirSync(destSkillDir);
-        createdDestDir = true;
-      } catch (mkdirErr: unknown) {
-        if (ownClaimPath) {
-          try { fs.unlinkSync(ownClaimPath); } catch {}
-          ownClaimPath = null;
+      if (atomicOutcome === 'exists') {
+        interrupted = readInterruptedSkillOwnership(destSkillDir);
+        if (!interrupted) {
+          try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+          return 'skipped';
         }
-        if ((mkdirErr as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
-          interrupted = readInterruptedSkillOwnership(destSkillDir);
-          if (!interrupted) {
-            try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
-            return 'skipped';
+        recovering = true;
+      } else {
+        // Fallback when OS atomic no-replace directory rename is unavailable: claim destSkillDir with mkdir
+        // (no recursive flag) so a pre-existing directory, even an empty one created concurrently, is never replaced.
+        try {
+          fs.mkdirSync(destSkillDir);
+          createdDestDir = true;
+        } catch (mkdirErr: unknown) {
+          if ((mkdirErr as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
+            interrupted = readInterruptedSkillOwnership(destSkillDir);
+            if (!interrupted) {
+              try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+              return 'skipped';
+            }
+            recovering = true;
+          } else {
+            throw mkdirErr;
           }
-          recovering = true;
-        } else {
-          throw mkdirErr;
         }
       }
       if (recovering && interrupted) {
@@ -681,13 +702,6 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
         }
       }
       writeSkillMarkerAtomic(targetDir, skill, markerPath, stagedHashes);
-      if (ownClaimPath) {
-        try { fs.unlinkSync(ownClaimPath); } catch {}
-        ownClaimPath = null;
-      }
-      for (const staleClaim of findValidSkillClaimFiles(targetDir, skill)) {
-        try { fs.unlinkSync(staleClaim); } catch {}
-      }
       for (const rel of stagedFiles) {
         const parts = rel.split('/');
         for (let i = 1; i < parts.length; i++) {
@@ -715,9 +729,6 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
       fs.renameSync(destSkillDir, backupDir);
     }
     fs.renameSync(stageDir, destSkillDir);
-    for (const staleClaim of findValidSkillClaimFiles(targetDir, skill)) {
-      try { fs.unlinkSync(staleClaim); } catch {}
-    }
     if (backupDir) {
       try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
       backupDir = null;
@@ -744,9 +755,6 @@ export function publishSkillDirectory(stageDir: string, destSkillDir: string, fo
     }
     throw err;
   } finally {
-    if (ownClaimPath) {
-      try { fs.unlinkSync(ownClaimPath); } catch {}
-    }
     lock?.release();
   }
 }
