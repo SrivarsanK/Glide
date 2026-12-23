@@ -11,7 +11,7 @@ const PACKAGE_TOOL = /^(?:npm|npx|pnpm|pnpx|yarn|bun|bunx)$/;
 /** The ways to start a program that keep the folder and pass every flag on. Another program can come in between, such as cross-env. */
 const PLAIN_LAUNCH = /^(?:npm exec --|npx(?: -y| --yes)?|pnpx|pnpm(?: exec| dlx)?|yarn(?: run| exec| dlx)?|bunx(?: --bun)?|bun(?: --bun| run| x)*)(?: (?!-|workspace|(?:exec|dlx|run|x) ).+)?$/;
 /** Starts a program in another folder, as in `env -C web vite`. */
-const FOLDER_FLAG = /^(?:-C|--(?:chdir|cwd|dir|prefix)(?:=|$))/;
+const FOLDER_FLAG = /^(?:-C|--(?:chdir|cwd|dir)(?:=|$))/;
 const HARMLESS_RUNNER_FLAG = /^(?:-[spl]|--(?:silent|parallel|sequential|print-label))$/;
 
 export function inFolder(folder: string, file: string): string {
