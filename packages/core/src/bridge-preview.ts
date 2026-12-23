@@ -6,8 +6,10 @@ interface PreviewTextEntry {
   nodes: Node[];
   node?: ChildNode | null;
   originalValue?: string;
+  savedValue?: string;
   value?: string | null;
   seq?: number;
+  history: Array<{ seq: number; value: string }>;
 }
 
 interface PreviewStyleEntry {
@@ -68,10 +70,68 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
       if (!saved && control.value === entry.value) {
         control.value = entry.originalValue;
       }
-    } else if (showsPreview(el, entry) && (!saved || entry.nodes.length > 1)) {
-      el.textContent = '';
-      entry.nodes.forEach(function(n) { el.appendChild(n); });
+    } else if (showsPreview(el, entry)) {
+      if (!saved && entry.savedValue !== undefined) {
+        el.textContent = entry.savedValue;
+      } else if (!saved || entry.nodes.length > 1) {
+        el.textContent = '';
+        entry.nodes.forEach(function(n) { el.appendChild(n); });
+      }
     }
+  }
+
+  function reconcileTextEntry(el: Element, entry: PreviewTextEntry, matches: (seq: number) => boolean, saved: boolean) {
+    let lastMatchedValue: string | undefined;
+    let matchedAny = false;
+    const remaining: Array<{ seq: number; value: string }> = [];
+    for (let i = 0; i < entry.history.length; i++) {
+      const item = entry.history[i];
+      if (matches(item.seq)) {
+        matchedAny = true;
+        lastMatchedValue = item.value;
+      } else {
+        remaining.push(item);
+      }
+    }
+    if (!matchedAny) return;
+    entry.history = remaining;
+    if (saved) {
+      if (lastMatchedValue !== undefined) {
+        if (entry.originalValue !== undefined) entry.originalValue = lastMatchedValue;
+        else entry.savedValue = lastMatchedValue;
+      }
+      if (remaining.length > 0) {
+        entry.seq = remaining[remaining.length - 1].seq;
+        return;
+      }
+      optimisticTexts.delete(el);
+      rollbackTextEntry(el, entry, true);
+      return;
+    }
+    if (remaining.length > 0) {
+      const fallback = remaining[remaining.length - 1];
+      if (entry.originalValue !== undefined) {
+        const control = el as HTMLInputElement | HTMLTextAreaElement;
+        if (control.value !== entry.value) {
+          optimisticTexts.delete(el);
+          return;
+        }
+        control.value = fallback.value;
+        entry.value = fallback.value;
+      } else {
+        if (!showsPreview(el, entry)) {
+          optimisticTexts.delete(el);
+          return;
+        }
+        el.textContent = fallback.value;
+        entry.node = el.firstChild;
+        entry.value = el.firstChild ? el.firstChild.nodeValue : '';
+      }
+      entry.seq = fallback.seq;
+      return;
+    }
+    optimisticTexts.delete(el);
+    rollbackTextEntry(el, entry, false);
   }
 
   function clearOptimistic(
@@ -100,9 +160,7 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
       }
     });
     optimisticTexts.forEach(function(entry, el) {
-      if (!matches(entry.seq ?? 0)) return;
-      optimisticTexts.delete(el);
-      rollbackTextEntry(el, entry, saved);
+      reconcileTextEntry(el, entry, matches, saved);
     });
     renderOptimisticStyles();
   }
@@ -123,23 +181,25 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
       const control = el as HTMLInputElement | HTMLTextAreaElement;
       let textEntry = optimisticTexts.get(el) || null;
       if (!textEntry || textEntry.originalValue === undefined || control.value !== textEntry.value) {
-        textEntry = { nodes: [], originalValue: control.value };
+        textEntry = { nodes: [], originalValue: control.value, history: [] };
       }
       control.value = value;
       textEntry.value = control.value;
       textEntry.seq = seq;
+      textEntry.history.push({ seq: seq, value: control.value });
       optimisticTexts.set(el, textEntry);
       return;
     }
     if (!el.children || el.children.length === 0) {
       let textEntry = optimisticTexts.get(el) || null;
       if (!textEntry || !showsPreview(el, textEntry)) {
-        textEntry = { nodes: Array.prototype.slice.call(el.childNodes) as Node[] };
+        textEntry = { nodes: Array.prototype.slice.call(el.childNodes) as Node[], history: [] };
       }
       el.textContent = value;
       textEntry.node = el.firstChild;
       textEntry.value = el.firstChild ? el.firstChild.nodeValue : '';
       textEntry.seq = seq;
+      textEntry.history.push({ seq: seq, value: textEntry.value || '' });
       optimisticTexts.set(el, textEntry);
     }
   }
@@ -176,11 +236,16 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
       clearOptimistic(upTo, false, versionSet, exEl, exProps);
       return;
     }
-    optimisticTexts.forEach(function(entry, el) {
-      const seq = entry.seq ?? 0;
-      const matched = versionSet ? versionSet.has(seq) : seq <= upTo;
-      if (entry.originalValue !== undefined && matched) {
-        entry.originalValue = (el as HTMLInputElement | HTMLTextAreaElement).value;
+    optimisticTexts.forEach(function(entry) {
+      let latestSaved: string | undefined;
+      for (let i = 0; i < entry.history.length; i++) {
+        const item = entry.history[i];
+        const matched = versionSet ? versionSet.has(item.seq) : item.seq <= upTo;
+        if (matched) latestSaved = item.value;
+      }
+      if (latestSaved !== undefined) {
+        if (entry.originalValue !== undefined) entry.originalValue = latestSaved;
+        else entry.savedValue = latestSaved;
       }
     });
     const pending: PendingSettle = {
@@ -198,9 +263,10 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
     let dirty = false;
     if (clearText) {
       const textEntry = optimisticTexts.get(el);
-      if (textEntry && (typeof onlyVersion !== 'number' || textEntry.seq === onlyVersion)) {
-        optimisticTexts.delete(el);
-        rollbackTextEntry(el, textEntry, false);
+      if (textEntry) {
+        reconcileTextEntry(el, textEntry, function(seq) {
+          return typeof onlyVersion !== 'number' || seq === onlyVersion;
+        }, false);
       }
     }
     const entry = optimisticStyles.get(el);

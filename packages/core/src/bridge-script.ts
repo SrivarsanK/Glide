@@ -926,13 +926,11 @@ export function glideBridge(
     // Record pre-drag inline styles in the shared preview snapshot map before applying
     // optimistic layout offsets (without !important) so Staged Discard/Before and Undo restore cleanly.
     var nextPosition = initialPosition === 'static' ? 'relative' : initialPosition;
-    if (!dragEl.__glide_original_styles__) dragEl.__glide_original_styles__ = {};
-    if (!('position' in dragEl.__glide_original_styles__)) dragEl.__glide_original_styles__.position = dragEl.style.position || '';
-    if (!('left' in dragEl.__glide_original_styles__)) dragEl.__glide_original_styles__.left = dragEl.style.left || '';
-    if (!('top' in dragEl.__glide_original_styles__)) dragEl.__glide_original_styles__.top = dragEl.style.top || '';
-    dragEl.style.position = nextPosition;
-    dragEl.style.left = finalLeft + 'px';
-    dragEl.style.top = finalTop + 'px';
+    applyStagedPreviewStyles(dragEl, {
+      position: nextPosition,
+      left: finalLeft + 'px',
+      top: finalTop + 'px',
+    });
 
     var finalR = dragEl.getBoundingClientRect();
 
@@ -1204,6 +1202,40 @@ export function glideBridge(
     }
   }
 
+  function applyStagedPreviewStyles(pel: BridgeAny, pstyles: Record<string, unknown> | null | undefined) {
+    if (!pel || !pstyles) return;
+    if (!pel.__glide_original_styles__) pel.__glide_original_styles__ = {};
+    if (!pel.__glide_preview_styles__) pel.__glide_preview_styles__ = {};
+    var useCssom = !!(pel.style && typeof pel.style.getPropertyValue === 'function' && typeof pel.style.setProperty === 'function');
+    for (var pprop in pstyles) {
+      if (!Object.prototype.hasOwnProperty.call(pstyles, pprop)) continue;
+      var styleKey = useCssom
+        ? (pprop.indexOf('-') === -1 ? pprop.replace(/[A-Z]/g, function(c) { return '-' + c.toLowerCase(); }) : pprop)
+        : pprop;
+      var curStyleVal = useCssom ? (pel.style.getPropertyValue(styleKey) || '') : (pel.style[styleKey] || '');
+      var curStylePrio = useCssom && typeof pel.style.getPropertyPriority === 'function'
+        ? (pel.style.getPropertyPriority(styleKey) || '')
+        : '';
+      var prevStyle = pel.__glide_preview_styles__[styleKey];
+      if (!(styleKey in pel.__glide_original_styles__) || (prevStyle && (curStyleVal !== prevStyle.value || curStylePrio !== prevStyle.priority))) {
+        pel.__glide_original_styles__[styleKey] = { value: curStyleVal, priority: curStylePrio };
+      }
+      var nextStyleVal = pstyles[pprop] == null ? '' : String(pstyles[pprop]);
+      if (useCssom) {
+        if (nextStyleVal) pel.style.setProperty(styleKey, nextStyleVal);
+        else if (typeof pel.style.removeProperty === 'function') pel.style.removeProperty(styleKey);
+        else pel.style.setProperty(styleKey, '');
+        pel.__glide_preview_styles__[styleKey] = {
+          value: pel.style.getPropertyValue(styleKey) || '',
+          priority: typeof pel.style.getPropertyPriority === 'function' ? (pel.style.getPropertyPriority(styleKey) || '') : ''
+        };
+      } else {
+        pel.style[styleKey] = nextStyleVal;
+        pel.__glide_preview_styles__[styleKey] = { value: pel.style[styleKey] || '', priority: '' };
+      }
+    }
+  }
+
   function resolveElementById(targetId: string): BridgeAny {
     if (!targetId) return null;
     var baseId = stripSourceHash(targetId);
@@ -1375,40 +1407,8 @@ export function glideBridge(
     }
     if (e.data.type === 'glide:preview-style') {
       var pid = e.data.sourceId || e.data.source || e.data.id;
-      var pstyles = e.data.styles;
       var pel = resolveElementById(pid);
-      if (pel && pstyles) {
-        if (!pel.__glide_original_styles__) pel.__glide_original_styles__ = {};
-        if (!pel.__glide_preview_styles__) pel.__glide_preview_styles__ = {};
-        var useCssom = !!(pel.style && typeof pel.style.getPropertyValue === 'function' && typeof pel.style.setProperty === 'function');
-        for (var pprop in pstyles) {
-          if (!Object.prototype.hasOwnProperty.call(pstyles, pprop)) continue;
-          var styleKey = useCssom
-            ? (pprop.indexOf('-') === -1 ? pprop.replace(/[A-Z]/g, function(c) { return '-' + c.toLowerCase(); }) : pprop)
-            : pprop;
-          var curStyleVal = useCssom ? (pel.style.getPropertyValue(styleKey) || '') : (pel.style[styleKey] || '');
-          var curStylePrio = useCssom && typeof pel.style.getPropertyPriority === 'function'
-            ? (pel.style.getPropertyPriority(styleKey) || '')
-            : '';
-          var prevStyle = pel.__glide_preview_styles__[styleKey];
-          if (!(styleKey in pel.__glide_original_styles__) || (prevStyle && (curStyleVal !== prevStyle.value || curStylePrio !== prevStyle.priority))) {
-            pel.__glide_original_styles__[styleKey] = { value: curStyleVal, priority: curStylePrio };
-          }
-          var nextStyleVal = pstyles[pprop] == null ? '' : String(pstyles[pprop]);
-          if (useCssom) {
-            if (nextStyleVal) pel.style.setProperty(styleKey, nextStyleVal);
-            else if (typeof pel.style.removeProperty === 'function') pel.style.removeProperty(styleKey);
-            else pel.style.setProperty(styleKey, '');
-            pel.__glide_preview_styles__[styleKey] = {
-              value: pel.style.getPropertyValue(styleKey) || '',
-              priority: typeof pel.style.getPropertyPriority === 'function' ? (pel.style.getPropertyPriority(styleKey) || '') : ''
-            };
-          } else {
-            pel.style[styleKey] = nextStyleVal;
-            pel.__glide_preview_styles__[styleKey] = { value: pel.style[styleKey] || '', priority: '' };
-          }
-        }
-      }
+      applyStagedPreviewStyles(pel, e.data.styles);
     }
     if (e.data.type === 'glide:clear-preview') {
       var cid = e.data.sourceId || e.data.source || e.data.id;

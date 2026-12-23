@@ -553,6 +553,31 @@ describe('Bridge Script Syntax & Integrity', () => {
     messages.length = 0;
     (docListeners.pointercancel || []).forEach(fn => fn({}));
     expect(messages.some(m => m.type === 'glide:element-drag-cancel')).toBe(true);
+
+    // Staged offset -> drag -> staged replay -> Discard must restore the original pre-staged style on the active artboard.
+    const dragProps = new Map<string, { value: string; priority: string }>([
+      ['position', { value: 'relative', priority: '' }],
+      ['left', { value: '10px', priority: 'important' }],
+      ['top', { value: '5px', priority: '' }],
+    ]);
+    el.style = {
+      getPropertyValue: (p: string) => dragProps.get(p)?.value ?? '',
+      getPropertyPriority: (p: string) => dragProps.get(p)?.priority ?? '',
+      setProperty: (p: string, v: string, prio = '') => { dragProps.set(p, { value: v, priority: prio }); },
+      removeProperty: (p: string) => { dragProps.delete(p); },
+    };
+    sandbox.window.getComputedStyle = () => ({ position: 'relative', left: dragProps.get('left')?.value ?? '0px', top: dragProps.get('top')?.value ?? '0px', transform: 'none' });
+    send({ type: 'glide:preview-style', sourceId: 'src/App.tsx:1:1', styles: { left: '20px' } });
+    expect(dragProps.get('left')).toEqual({ value: '20px', priority: '' });
+    pointer('pointerdown', 20, 20, 1);
+    pointer('pointermove', 30, 20, 1);
+    send({ type: 'glide:end-drag', pointerId: 1 });
+    expect(dragProps.get('left')).toEqual({ value: '30px', priority: '' });
+    // Editor replays the staged drag result; original 10px !important baseline must stay intact.
+    send({ type: 'glide:preview-style', sourceId: 'src/App.tsx:1:1', styles: { position: 'relative', left: '30px', top: '5px' } });
+    send({ type: 'glide:clear-preview', sourceId: 'src/App.tsx:1:1' });
+    expect(dragProps.get('left')).toEqual({ value: '10px', priority: 'important' });
+    expect(dragProps.get('top')).toEqual({ value: '5px', priority: '' });
   });
 
   test('double-click inline edit cleans up keydown on blur, emits only glide:inline-text-edit, and preview blocks scroll/resize', () => {
@@ -967,6 +992,28 @@ describe('Bridge Script Syntax & Integrity', () => {
     send({ type: 'glide:clear-preview', sourceId: 'src/App.tsx:1:1' });
     expect(cssProps.get('background-color')).toEqual({ value: 'green', priority: '' });
     expect(cssProps.get('color')).toEqual({ value: 'blue', priority: 'important' });
+
+    // Overlapping Instant text edits on the same <input>:
+    // (a) v50 saves and settles while v51 is still pending, then v51 fails -> rolls back to v50's saved value (NOT pre-edit value).
+    input.item.value = 'Initial';
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Saved A', version: 50 });
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Failed B', version: 51 });
+    timers.length = 0;
+    send({ type: 'glide:clear-optimistic', settle: true, versions: [50] });
+    timers.forEach(fn => fn());
+    expect(input.item.value).toBe('Failed B');
+    send({ type: 'glide:clear-optimistic', settle: false, versions: [51] });
+    expect(input.item.value).toBe('Saved A');
+
+    // (b) v61 is refused locally before v60 finishes -> restores v60's pending preview instead of dropping v60.
+    input.item.value = 'Base';
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Pending A', version: 60 });
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Refused B', version: 61 });
+    send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/Form.tsx:1:1', clearText: true, onlyVersion: 61 });
+    expect(input.item.value).toBe('Pending A');
+    // If v60 then fails, it still rolls back cleanly to 'Base'.
+    send({ type: 'glide:clear-optimistic', settle: false, versions: [60] });
+    expect(input.item.value).toBe('Base');
   });
 
   test('an artboard takes a colour scheme inside its own document and gives it back', () => {
