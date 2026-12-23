@@ -79,6 +79,8 @@ describe('pr-artifacts workflow', () => {
         expect(result.published).toEqual([`pr-artifact publish ${number} --name editor-screenshot --body-file report/report.md --attach report/editor.png --commit ${SHA}`]);
         expect(result.report).toContain('](./editor.png)');
         expect(result.report).toContain('https://example.test/run/7');
+        // A reopened pull request can reuse the commit, so the report names the commit the run built.
+        expect(result.report).toContain(`A preview of commit ${SHA}, from [this CI run]`);
         // The pull request's code made the image, and the report is posted in this repository's name.
         expect(result.report).toContain('not a verified result');
       }

@@ -42,5 +42,5 @@ jobs:
             echo "No open pull request is at $HEAD_SHA."
             exit 0
           fi
-          printf '%s\n' "A preview of this pull request at $HEAD_SHA, from [this CI run]($RUN_URL). The pull request's own code made this image, so it is not a verified result." '' '![Glide editor with a button selected](./editor.png)' > report/report.md
+          printf '%s\n' "A preview of commit $HEAD_SHA, from [this CI run]($RUN_URL). That commit's own code made this image, so it is not a verified result." '' '![Glide editor with a button selected](./editor.png)' > report/report.md
           gh pr-artifact publish "$pr" --name editor-screenshot --body-file report/report.md --attach report/editor.png --commit "$HEAD_SHA"
