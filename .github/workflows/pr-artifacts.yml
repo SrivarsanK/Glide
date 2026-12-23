@@ -34,6 +34,7 @@ jobs:
             exit 0
           fi
           gh extension install github/gh-pr-artifact --pin v0.5.1
+          printf '%s\n' "A preview from [this CI run]($RUN_URL), which built commit $HEAD_SHA merged into the base branch. Pull request code made this image, so it is not a verified result." '' '![Glide editor with a button selected](./editor.png)' > report/report.md
           # Looked up last, so a push during the steps above is noticed.
           # GitHub does not name the pull request of a fork's run, but a branch has at most one open into main.
           found=$(gh api --method GET "repos/$GH_REPO/pulls" -f state=open -f base=main -f head="$HEAD" --jq '.[] | "\(.number) \(.head.sha)"')
@@ -42,5 +43,4 @@ jobs:
             echo "No open pull request is at $HEAD_SHA."
             exit 0
           fi
-          printf '%s\n' "A preview of commit $HEAD_SHA, from [this CI run]($RUN_URL). That commit's own code made this image, so it is not a verified result." '' '![Glide editor with a button selected](./editor.png)' > report/report.md
           gh pr-artifact publish "$pr" --name editor-screenshot --body-file report/report.md --attach report/editor.png --commit "$HEAD_SHA"
