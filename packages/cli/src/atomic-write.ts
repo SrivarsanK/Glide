@@ -10,18 +10,6 @@ interface AtomicWriteOptions {
 }
 
 const LINK_UNSUPPORTED_CODES = new Set(['EPERM', 'ENOTSUP', 'EXDEV', 'ENOSYS', 'EOPNOTSUPP']);
-const DIR_PERMISSION_CODES = new Set(['EACCES', 'EPERM', 'EROFS']);
-
-/** Write the full UTF-8 buffer to an already-open writable descriptor from byte offset 0. */
-function writeAllToFd(fd: number, content: string): void {
-  const buf = Buffer.from(content, 'utf8');
-  fs.ftruncateSync(fd, 0);
-  let written = 0;
-  while (written < buf.length) {
-    written += fs.writeSync(fd, buf, written, buf.length - written, written);
-  }
-  try { fs.fsyncSync(fd); } catch {}
-}
 
 /** Write a file atomically via a sibling temp file, preserving symlinks, file write boundaries, and POSIX permissions. */
 export function writeFileAtomic(filePath: string, content: string, options: AtomicWriteOptions): void {
@@ -45,48 +33,32 @@ export function writeFileAtomic(filePath: string, content: string, options: Atom
     const temp = path.join(dir, `.${path.basename(targetPath)}.glide-tmp-${randomUUID()}`);
     let tempCreated = false;
     try {
-      const existingMode = fs.fstatSync(fd).mode & 0o777;
+      const openStat = fs.fstatSync(fd);
+      const existingMode = openStat.mode & 0o777;
       const current = fs.readFileSync(fd, 'utf8');
       if (current !== options.expectedExisting) {
         throw new Error('File changed on disk while updating it; left unchanged to avoid overwriting concurrent edits.');
       }
 
-      try {
-        fs.writeFileSync(temp, content, { encoding: 'utf8', mode: 0o600 });
-        tempCreated = true;
-      } catch (stageErr: unknown) {
-        const code = (stageErr as NodeJS.ErrnoException | null)?.code;
-        // When the file itself is writable ('r+') but its parent directory disallows creating siblings,
-        // update the existing descriptor in place rather than failing a write the operator is allowed to make.
-        if (code && DIR_PERMISSION_CODES.has(code)) {
-          writeAllToFd(fd, content);
-          return;
-        }
-        throw stageErr;
-      }
-
+      // Always stage in a 0600 sibling file and fail closed if the parent directory disallows atomic replacement,
+      // so the existing file is never truncated or partially rewritten on error.
+      fs.writeFileSync(temp, content, { encoding: 'utf8', mode: 0o600 });
+      tempCreated = true;
       if (process.platform !== 'win32') {
         fs.chmodSync(temp, existingMode);
       }
-      closeFd();
 
-      try {
-        fs.renameSync(temp, targetPath);
-        tempCreated = false;
-      } catch (renameErr: unknown) {
-        const code = (renameErr as NodeJS.ErrnoException | null)?.code;
-        if (process.platform !== 'win32' && code && DIR_PERMISSION_CODES.has(code)) {
-          try { fs.unlinkSync(temp); } catch {}
-          tempCreated = false;
-          fd = fs.openSync(targetPath, 'r+');
-          if (fs.readFileSync(fd, 'utf8') !== options.expectedExisting) {
-            throw new Error('File changed on disk while updating it; left unchanged to avoid overwriting concurrent edits.');
-          }
-          writeAllToFd(fd, content);
-          return;
-        }
-        throw renameErr;
+      const latestStat = fs.statSync(targetPath);
+      if (latestStat.ino !== openStat.ino || latestStat.dev !== openStat.dev || latestStat.mtimeMs !== openStat.mtimeMs || latestStat.size !== openStat.size) {
+        throw new Error('File changed on disk while updating it; left unchanged to avoid overwriting concurrent edits.');
       }
+
+      // Windows blocks renaming over an open handle; POSIX keeps fd open until finally.
+      if (process.platform === 'win32') {
+        closeFd();
+      }
+      fs.renameSync(temp, targetPath);
+      tempCreated = false;
       return;
     } finally {
       closeFd();
