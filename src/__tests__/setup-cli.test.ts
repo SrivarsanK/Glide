@@ -691,6 +691,25 @@ export default defineConfig({ site: 'https://example.com' });
     expect(fs.readFileSync(path.join(dir, 'vitest.config.mts'), 'utf8')).toBe(source);
   });
 
+  test('reports a folder that stands where a skill file or the Cursor rule belongs', async () => {
+    const dir = makeTempProject('glide-setup-folder-entry-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    const rule = path.join(dir, '.cursor', 'rules', 'glide.mdc');
+    const skill = path.join(dir, '.agents', 'skills', 'glide');
+    for (const folder of [rule, path.join(skill, 'SKILL.md')]) fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(dir, '.cursor', 'rules', 'team.mdc'), 'team rule');
+
+    const res = await setupProject({ project: dir, skills: true });
+    expect(res.ok).toBe(false);
+    expect(res.ai?.skills.unfinishedFolders).toEqual(['.agents/skills/glide', '.cursor/rules/glide.mdc']);
+
+    // Following the printed advice for each path repairs both and leaves the team's own rule alone.
+    for (const [index, folder] of res.ai!.skills.unfinishedFolders!.entries()) fs.renameSync(path.join(dir, folder), path.join(dir, `moved-${index}`));
+    expect((await setupProject({ project: dir, skills: true })).ok).toBe(true);
+    expect(fs.statSync(rule).isFile() && fs.statSync(path.join(skill, 'SKILL.md')).isFile()).toBe(true);
+    expect(fs.readFileSync(path.join(dir, '.cursor', 'rules', 'team.mdc'), 'utf8')).toBe('team rule');
+  });
+
   test('keeps a Cursor rule that appears while setup installs the skills', async () => {
     const dir = makeTempProject('glide-setup-cursor-race-');
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));

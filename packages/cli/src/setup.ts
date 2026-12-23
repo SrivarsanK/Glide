@@ -84,7 +84,7 @@ export interface SetupAiStep {
     status: 'installed' | 'already-installed' | 'would-install' | 'skipped' | 'failed';
     files: string[];
     skippedFiles?: string[];
-    /** Existing skill folders without a SKILL.md: an interrupted install, or the user's own. */
+    /** Folders that agents cannot use: a skill folder without a SKILL.md file, or a folder in the place of the Cursor rule. */
     unfinishedFolders?: string[];
     error?: string;
   };
@@ -409,7 +409,9 @@ function setupSkills(project: string, dryRun: boolean): SetupAiStep['skills'] {
     const toRel = (file: string) => path.relative(project, file).split(path.sep).join('/');
     const installedFiles = installed.installed.map(toRel);
     const skippedFiles = installed.skipped.map(toRel);
-    const unfinishedFolders = skippedFiles.filter(rel => !fs.existsSync(path.join(project, rel))).map(rel => path.posix.dirname(rel));
+    // What to move away: the skill's own folder, or a folder that has the name of the Cursor rule.
+    const unfinishedFolders = skippedFiles.filter(rel => !fs.statSync(path.join(project, rel), { throwIfNoEntry: false })?.isFile())
+      .map(rel => path.posix.basename(rel) === 'SKILL.md' ? path.posix.dirname(rel) : rel);
     let skillsStatus: SetupAiStep['skills']['status'];
     if (installedFiles.length === 0 && skippedFiles.length > 0) {
       skillsStatus = unfinishedFolders.length === 0 ? 'already-installed' : 'skipped';
@@ -706,7 +708,7 @@ export function formatSetupResult(result: SetupResult, options: { color?: boolea
       lines.push(formatCliStatus('error', result.ai.skills.error ?? 'Failed to install AI agent skills.', options));
     }
     if (result.ai.skills.unfinishedFolders?.length) {
-      lines.push(formatCliStatus('warn', `Left existing folders that are missing SKILL.md, so agents cannot use them: ${result.ai.skills.unfinishedFolders.join(', ')}. Move or delete them, then run setup again to install only those skills.`, options));
+      lines.push(formatCliStatus('warn', `Left existing folders that are missing SKILL.md or stand in the place of a rule file, so agents cannot use them: ${result.ai.skills.unfinishedFolders.join(', ')}. Move or delete them, then run setup again to install only those files.`, options));
     }
     if (result.ai.mcp.status === 'installed') {
       const preserved = result.ai.mcp.preservedAgents?.length
