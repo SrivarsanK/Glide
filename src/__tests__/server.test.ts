@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { GlideServer, isIgnoredWatchPath } from '../../packages/server/src/ws-server.js';
 import { contentDigest } from '../../packages/server/src/mutation-service.js';
 import { maintainRegistryFile } from '../../packages/server/src/registry-file.js';
@@ -58,6 +58,18 @@ test('unknown edits and stale revisions do not report success or move history', 
   expect(unknown.error).toContain('UNSUPPORTED_OPERATION');
   expect((await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE')).stack).toHaveLength(0);
   expect(f.read()).toContain('// external');
+});
+
+test('a saved edit is reported as saved when its log line fails', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  let calls = 0;
+  f.server.onEdit(() => { calls++; });
+  const log = vi.spyOn(console, 'log').mockImplementation(() => { throw new Error('closed'); });
+  try {
+    expect(await request(client, f.edit({ type: 'text', value: 'Changed' }))).toMatchObject({ success: true });
+  } finally { log.mockRestore(); }
+  expect(f.read()).toContain('<button>Changed</button>');
+  expect(calls).toBe(1);
 });
 
 test('retries a transaction without another write, observer notification, or history entry', async () => {

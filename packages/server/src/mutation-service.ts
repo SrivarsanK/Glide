@@ -27,7 +27,7 @@ function retryBusy(rename: typeof fs.renameSync): typeof fs.renameSync {
   };
 }
 
-interface ThemeChange extends ThemeTokenWrite {
+export interface ThemeChange extends ThemeTokenWrite {
   type: 'theme';
 }
 
