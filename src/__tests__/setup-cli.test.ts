@@ -669,6 +669,22 @@ export default defineConfig({ site: 'https://example.com' });
     fs.writeFileSync(selected, source);
     writeDev('concurrently -n web,api "./node_modules/.bin/vite --config config/vite.mts" "node api.js"');
     expect((await setupProject({ project: dir })).config).toEqual({ status: 'patched', file: 'config/vite.mts' });
+    // Only one layer of quotes comes off, and a quoted program keeps the flags after it.
+    for (const [file, script] of [
+      ["config/team's.mts", `vite --config "config/team's.mts"`],
+      ['config/vite custom.mts', `concurrently 'vite --config "config/vite custom.mts"' 'node api.js'`],
+      ['config/vite.mts', '"/work/my app/node_modules/.bin/vite" --config config/vite.mts'],
+      ['config/vite.mts', '"C:\\my app\\node_modules\\.bin\\vite" --config config/vite.mts'],
+    ]) {
+      fs.writeFileSync(path.join(dir, file), source);
+      writeDev(script);
+      expect((await setupProject({ project: dir })).config, script).toEqual({ status: 'patched', file });
+    }
+    // After another program, the flags can belong to that program.
+    fs.writeFileSync(selected, source);
+    writeDev('cross-env DEBUG=1 "/work/my app/node_modules/.bin/vite" --config config/vite.mts');
+    expect((await setupProject({ project: dir })).config.status).toBe('manual-required');
+    expect(fs.readFileSync(selected, 'utf8')).toBe(source);
     fs.writeFileSync(path.join(dir, 'vitest.config.mts'), source);
     writeDev('concurrently "vite" "vitest --config vitest.config.mts"');
     expect((await setupProject({ project: dir })).config).toEqual({ status: 'created', file: 'vite.config.mjs' });
@@ -695,6 +711,15 @@ export default defineConfig({ site: 'https://example.com' });
       spy.mockRestore();
       syncBuiltinESMExports();
     }
+  });
+
+  test('reports a Cursor rule that it cannot write', async () => {
+    const dir = makeTempProject('glide-setup-cursor-blocked-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    fs.mkdirSync(path.join(dir, '.cursor'));
+    fs.writeFileSync(path.join(dir, '.cursor', 'rules'), 'a file, so the rules folder cannot exist');
+    const res = await setupProject({ project: dir, skills: true });
+    expect(res).toMatchObject({ ok: false, ai: { skills: { status: 'failed', error: expect.stringContaining('rules') } } });
   });
 
   test('reads the module type from the package.json nearest to the config, as Vite does', async () => {
@@ -781,7 +806,8 @@ export default defineConfig({ site: 'https://example.com' });
     fs.writeFileSync(path.join(customDir, 'team-notes.md'), 'do not wipe\n');
 
     const skillRes = await setupProject({ project: skillDir, skills: true });
-    expect(skillRes.ok).toBe(true);
+    // Agents cannot use that skill, so a script that checks the exit code has to see it.
+    expect(skillRes.ok).toBe(false);
     expect(fs.readFileSync(path.join(customDir, 'team-notes.md'), 'utf8')).toBe('do not wipe\n');
     expect(fs.existsSync(path.join(customDir, 'SKILL.md'))).toBe(false);
     const setupSkill = path.join(skillDir, '.agents', 'skills', 'glide-setup', 'SKILL.md');
@@ -1045,7 +1071,7 @@ export default defineConfig({ site: 'https://example.com' });
       fs.mkdirSync(path.join(emptySkillProj, '.agents', 'skills', skill), { recursive: true });
     }
     const emptyRes = await setupProject({ project: emptySkillProj, skills: true });
-    expect(emptyRes.ok).toBe(true);
+    expect(emptyRes.ok).toBe(false);
     expect(emptyRes.ai?.skills.status).toBe('skipped');
     expect(formatSetupResult(emptyRes, { color: false })).toContain('missing SKILL.md');
     expect(formatSetupResult(emptyRes, { color: false })).not.toContain('install-skills');

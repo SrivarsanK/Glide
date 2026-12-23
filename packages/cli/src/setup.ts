@@ -266,20 +266,20 @@ function configsFromDevScript(script: unknown, kind: ConfigKind): (string | unde
   if (typeof script !== 'string') return [];
   const configs: (string | undefined)[] = [];
   for (const command of script.match(/(?:"[^"]*"|'[^']*'|[^"'&|;])+/g) ?? []) {
-    const words = (command.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? []).map(word => word.replace(/["']/g, ''));
+    const raw = command.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? [];
+    const words = raw.map(word => word.replace(/"([^"]*)"|'([^']*)'/g, (_, double, single) => double ?? single));
     for (let i = 0; i < words.length; i++) {
-      if (/\s/.test(words[i])) {
-        // A whole command in quotes, as concurrently takes them.
-        configs.push(...configsFromDevScript(words[i], kind));
-      } else if (path.posix.basename(words[i]) === kind && !['build', 'preview'].includes(words[i + 1])) {
+      if (path.win32.basename(words[i]) === kind && !['build', 'preview'].includes(words[i + 1])) {
         const flag = words.findIndex((word, at) => at > i && /^(?:--config|-c)(?:=|$)/.test(word));
-        if (flag === -1) {
-          configs.push(undefined);
-          continue;
-        }
+        // In quotes after another program, this can be a whole command, and the flag can belong to that program.
+        if (flag === -1 || (i > 0 && /^["']/.test(raw[i]))) configs.push(undefined);
+        if (flag === -1) continue;
         const inline = words[flag].indexOf('=');
         configs.push(inline === -1 ? words[flag + 1] : words[flag].slice(inline + 1));
         i = inline === -1 ? flag + 1 : flag;
+      } else if (/\s/.test(words[i])) {
+        // A whole command in quotes, as concurrently takes them.
+        configs.push(...configsFromDevScript(words[i], kind));
       }
     }
   }
@@ -606,6 +606,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
     && configStep.status !== 'failed'
     && gitignoreStep.status !== 'failed'
     && aiStep?.skills.status !== 'failed'
+    && !aiStep?.skills.unfinishedFolders?.length
     && aiStep?.mcp.status !== 'failed';
   return {
     ok,

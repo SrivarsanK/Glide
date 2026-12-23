@@ -192,11 +192,11 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
     } else if (options.dryRun) {
       installed.push(cursorMdcFile);
     } else {
+      fs.mkdirSync(path.dirname(cursorMdcFile), { recursive: true });
+      if (options.containWithin) {
+        assertContainedPath(cursorMdcFile, options.containWithin);
+      }
       try {
-        fs.mkdirSync(path.dirname(cursorMdcFile), { recursive: true });
-        if (options.containWithin) {
-          assertContainedPath(cursorMdcFile, options.containWithin);
-        }
         fs.writeFileSync(cursorMdcFile, `---
 description: Glide visual editor: how to find and edit UI source in this project
 globs: *
@@ -208,8 +208,9 @@ alwaysApply: false
 `, { encoding: 'utf-8', flag: options.force ? 'w' : 'wx' });
         installed.push(cursorMdcFile);
       } catch (err) {
-        // Written by someone else since the check above. Any other failure is non-critical.
-        if ((err as NodeJS.ErrnoException).code === 'EEXIST') skipped.push(cursorMdcFile);
+        // Written by someone else since the check above.
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        skipped.push(cursorMdcFile);
       }
     }
   }
