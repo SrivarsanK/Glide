@@ -874,8 +874,24 @@ test('resize pointercancel and no-change pointerup clear optimistic styles acros
     (function() { ${upBranch} })();
     const afterRefusedInstantUp = { events: events.slice(), selectedWidth: selectedRect.width };
 
-    // 6. Selection invalidated mid-resize still finishes gesture, hides blocker, and clears resizeSource preview.
+    // 6. Staged resize refused by stageEdit (returns false) does not advance selectedRect or double-clear.
     events.length = 0;
+    stagingModeActive = true;
+    selectedRect = { x: 100, y: 50, width: 120, height: 21 };
+    selectedRects = [selectedRect];
+    sendPositionChange = (src, styles) => { events.push({ kind: 'commit', src, styles }); return false; };
+    isResizing = true;
+    resizeSource = 'App.tsx:2:1';
+    startRect = { x: 100, y: 50, width: 120, height: 21 };
+    resizeFinalW = 240;
+    resizeFinalH = 21;
+    resizeDir = 'mr';
+    (function() { ${upBranch} })();
+    const afterRefusedStagedUp = { events: events.slice(), selectedWidth: selectedRect.width };
+
+    // 7. Selection invalidated mid-resize still finishes gesture, hides blocker, and clears resizeSource preview.
+    events.length = 0;
+    stagingModeActive = false;
     blocker.style.display = 'block';
     isResizing = true;
     resizeSource = 'App.tsx:2:1';
@@ -914,6 +930,13 @@ test('resize pointercancel and no-change pointerup clear optimistic styles acros
     ],
     selectedWidth: 120,
   });
+  expect(vm.runInContext('afterRefusedStagedUp', context)).toEqual({
+    events: [
+      { kind: 'clear', settle: false, sourceId: 'App.tsx:2:1', properties: ['width'] },
+      { kind: 'commit', src: 'App.tsx:2:1', styles: { width: '240px' } },
+    ],
+    selectedWidth: 120,
+  });
   expect(vm.runInContext('afterLostSelectionUp', context)).toEqual({
     events: [{ kind: 'clear', settle: false, sourceId: 'App.tsx:2:1', properties: ['width'] }],
     isResizing: false,
@@ -922,7 +945,7 @@ test('resize pointercancel and no-change pointerup clear optimistic styles acros
   });
 });
 
-test('flushPendingEdits rolls back optimistic style and text previews on disconnect or transport refusal', () => {
+test('flushPendingEdits rolls back optimistic style and text previews with version ownership on disconnect or refusal', () => {
   const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
   const functions = declared(script, 'flushPendingEdits');
   const cleared: unknown[] = [];
@@ -933,35 +956,35 @@ test('flushPendingEdits rolls back optimistic style and text previews on disconn
     let currentFile = 'App.tsx', currentGeneration = 1, _editTimer = null;
     let socket = { readyState: 3, send() { return true; } };
     let _pendingEdits = [
-      { source: 'App.tsx:2:1', previewTarget: 'App.tsx:2:1', change: { type: 'class', property: 'color', value: 'red' } },
-      { source: 'App.tsx:3:1', previewTarget: 'App.tsx:3:1', change: { type: 'text', value: 'Unsaved' } },
+      { source: 'App.tsx:2:1', previewTarget: 'App.tsx:2:1', previewVersion: 3, change: { type: 'class', property: 'color', value: 'red' } },
+      { source: 'App.tsx:3:1', previewTarget: 'App.tsx:3:1', previewVersion: 4, change: { type: 'text', value: 'Unsaved' } },
     ];
     function parseSource(s) { return { file: 'App.tsx', line: 2, column: 1, hash: 'aa' }; }
     function clearOptimisticInIframe(settle, sourceId, properties, options) {
       cleared.push({ settle, sourceId, properties, options });
     }
     ${functions}
-    // 1. Disconnected socket rolls back every queued item.
+    // 1. Disconnected socket rolls back every queued item with its exact previewVersion.
     flushPendingEdits();
     const afterDisconnect = cleared.slice();
 
-    // 2. Open socket with transport refusal (socket.send === false) rolls back the refused item.
+    // 2. Open socket with transport refusal (socket.send === false) rolls back with onlyVersion.
     cleared.length = 0;
     socket = { readyState: 1, send() { return false; } };
     _pendingEdits = [
-      { source: 'App.tsx:4:1', previewTarget: 'App.tsx:4:1', change: { type: 'class', property: 'padding', value: '12px' } },
-      { source: 'App.tsx:5:1', previewTarget: 'App.tsx:5:1', change: { type: 'text', value: 'Refused' } },
+      { source: 'App.tsx:4:1', previewTarget: 'App.tsx:4:1', previewVersion: 5, change: { type: 'class', property: 'padding', value: '12px' } },
+      { source: 'App.tsx:5:1', previewTarget: 'App.tsx:5:1', previewVersion: 6, change: { type: 'text', value: 'Refused' } },
     ];
     flushPendingEdits();
     const afterRefusal = cleared.slice();
   `, context);
 
   expect(vm.runInContext('afterDisconnect', context)).toEqual([
-    { settle: false, sourceId: 'App.tsx:2:1', properties: ['color'], options: undefined },
-    { settle: false, sourceId: 'App.tsx:3:1', properties: undefined, options: { clearText: true } },
+    { settle: false, sourceId: 'App.tsx:2:1', properties: ['color'], options: { onlyVersion: 3 } },
+    { settle: false, sourceId: 'App.tsx:3:1', properties: undefined, options: { clearText: true, onlyVersion: 4 } },
   ]);
   expect(vm.runInContext('afterRefusal', context)).toEqual([
-    { settle: false, sourceId: 'App.tsx:4:1', properties: ['padding'], options: undefined },
-    { settle: false, sourceId: 'App.tsx:5:1', properties: undefined, options: { clearText: true } },
+    { settle: false, sourceId: 'App.tsx:4:1', properties: ['padding'], options: { onlyVersion: 5 } },
+    { settle: false, sourceId: 'App.tsx:5:1', properties: undefined, options: { clearText: true, onlyVersion: 6 } },
   ]);
 });

@@ -171,6 +171,8 @@ ${getEditorBodyMarkup(config)}
           let gradType = 'linear';
            let isResizing = false;
           let resizeSource = null;
+          let resizePreviewVersion = 0;
+          let optimisticPreviewVersion = 0;
           let isDragging = false;
           let isPendingPositionUpdate = false;
           let resizeDir = '';
@@ -1093,24 +1095,23 @@ ${getEditorBodyMarkup(config)}
                 } else if (message.type === 'HISTORY_UPDATE') {
                   updateHistoryUI(message.stack, message.currentIndex);
                 } else if (message.type === 'status') {
-                  sourceTransport.accept(message);
+                  const acceptedStatus = sourceTransport.accept(message);
                   if (sourceTransport.pending() === 0) {
+                    const clearOpts = {};
+                    if (acceptedStatus && typeof acceptedStatus.previewVersion === 'number') {
+                      clearOpts.upToVersion = acceptedStatus.previewVersion;
+                    }
                     if (typeof isResizing !== 'undefined' && isResizing) {
                       const activeResizeTarget = (selectedElement && selectedElement.source) || resizeSource;
                       const activeResizeProps = [];
                       if (resizeDir.includes('l') || resizeDir.includes('r')) activeResizeProps.push('width');
                       if (resizeDir.includes('t') || resizeDir.includes('b')) activeResizeProps.push('height');
                       if (activeResizeTarget && activeResizeProps.length > 0) {
-                        clearOptimisticInIframe(message.success, undefined, undefined, {
-                          excludeSourceId: activeResizeTarget,
-                          excludeProperties: activeResizeProps,
-                        });
-                      } else {
-                        clearOptimisticInIframe(message.success);
+                        clearOpts.excludeSourceId = activeResizeTarget;
+                        clearOpts.excludeProperties = activeResizeProps;
                       }
-                    } else {
-                      clearOptimisticInIframe(message.success);
                     }
+                    clearOptimisticInIframe(message.success, undefined, undefined, Object.keys(clearOpts).length ? clearOpts : undefined);
                   }
                   // Ignore replayed confirmations for transactions already applied (e.g. from a double-clicked Apply retry):
                   // their moves must not be followed twice.
@@ -1319,11 +1320,15 @@ ${getEditorBodyMarkup(config)}
           }
 
           function applyOptimisticStyle(source, styles, breakpoint) {
-            postToPreviewFrames({
+            const version = typeof optimisticPreviewVersion === 'number' ? ++optimisticPreviewVersion : undefined;
+            const payload = {
               type: 'glide:optimistic-style',
               id: source,
               styles: styles
-            }, breakpoint);
+            };
+            if (version !== undefined) payload.version = version;
+            postToPreviewFrames(payload, breakpoint);
+            return version;
           }
 
           let _editTimer = null;
@@ -1393,6 +1398,8 @@ ${getEditorBodyMarkup(config)}
             if (sourceId) payload.sourceId = sourceId;
             if (Array.isArray(properties) && properties.length > 0) payload.properties = properties;
             if (options && options.clearText) payload.clearText = true;
+            if (options && typeof options.onlyVersion === 'number') payload.onlyVersion = options.onlyVersion;
+            if (options && typeof options.upToVersion === 'number') payload.upToVersion = options.upToVersion;
             if (options && options.excludeSourceId) payload.excludeSourceId = options.excludeSourceId;
             if (options && Array.isArray(options.excludeProperties) && options.excludeProperties.length > 0) {
               payload.excludeProperties = options.excludeProperties;
@@ -1442,17 +1449,17 @@ ${getEditorBodyMarkup(config)}
             change = mutationScope.capture(change);
             if (pendingBatch) {
               showToast('info', 'Wait for the current source changes to finish.');
-              return;
+              return false;
             }
             const parsed = parseSource(source);
             if (!parsed) {
               showToast('error', 'This element has no editable source mapping.');
-              return;
+              return false;
             }
             parsed.expectedDigest = getFileDigest(parsed.file);
             if (!parsed.expectedDigest) {
               showToast('error', 'Source mapping is not ready. Select the element again.');
-              return;
+              return false;
             }
             let sideEffectDigests = null;
             if (Array.isArray(sideEffectFiles) && sideEffectFiles.length) {
@@ -1462,7 +1469,7 @@ ${getEditorBodyMarkup(config)}
                 const seDigest = getFileDigest(seFile);
                 if (!seDigest) {
                   showToast('error', 'Source mapping is not ready. Select the element again.');
-                  return;
+                  return false;
                 }
                 sideEffectDigests[seFile] = seDigest;
               }
@@ -1505,6 +1512,7 @@ ${getEditorBodyMarkup(config)}
 
             updateStagingBarUI();
             if (fromPage && !stagingModeActive) showToast('info', 'Edits made on the page are staged. Click Apply to save them.');
+            return true;
           }
 
           function applyStagedPreviews(filterTarget, onlyFrame, activePseudoState) {
@@ -1720,20 +1728,25 @@ ${getEditorBodyMarkup(config)}
             if (!socket || socket.readyState !== WebSocket.OPEN) return;
 
             // Apply optimistically immediately
+            let previewVersion;
             if (change.type === 'class' && change.property) {
-              applyOptimisticStyle(selectedElement.source, { [change.property]: change.value }, change.breakpoint);
+              previewVersion = applyOptimisticStyle(selectedElement.source, { [change.property]: change.value }, change.breakpoint);
             }
             if (change.type === 'text') {
-              postToPreviewFrames({
+              previewVersion = typeof optimisticPreviewVersion === 'number' ? ++optimisticPreviewVersion : undefined;
+              const textPayload = {
                 type: 'glide:optimistic-text',
                 source: selectedElement.source,
                 value: change.value
-              });
+              };
+              if (previewVersion !== undefined) textPayload.version = previewVersion;
+              postToPreviewFrames(textPayload);
             }
 
             _pendingEdits.push({
               source: target,
               previewTarget: selectedElement.source,
+              ...(typeof previewVersion === 'number' ? { previewVersion } : {}),
               change,
               ...(sideEffectFiles ? { sideEffectFiles } : {}),
             });
@@ -1750,10 +1763,11 @@ ${getEditorBodyMarkup(config)}
             const rollbackItem = (item) => {
               if (typeof clearOptimisticInIframe !== 'function') return;
               const targetId = item.previewTarget || item.source;
+              const versionOpt = typeof item.previewVersion === 'number' ? { onlyVersion: item.previewVersion } : undefined;
               if (item.change && item.change.type === 'class' && item.change.property) {
-                clearOptimisticInIframe(false, targetId, [item.change.property]);
+                clearOptimisticInIframe(false, targetId, [item.change.property], versionOpt);
               } else if (item.change && item.change.type === 'text') {
-                clearOptimisticInIframe(false, targetId, undefined, { clearText: true });
+                clearOptimisticInIframe(false, targetId, undefined, { clearText: true, ...(versionOpt || {}) });
               }
             };
 
@@ -1778,6 +1792,7 @@ ${getEditorBodyMarkup(config)}
                 selector: parsed.cstSelector || null,
                 generation: currentGeneration,
                 viewportWidth: iframeWidth.current,
+                ...(typeof item.previewVersion === 'number' ? { previewVersion: item.previewVersion } : {}),
                 ...(item.sideEffectFiles ? { sideEffectFiles: item.sideEffectFiles } : {}),
                 change: item.change
               }));
@@ -2358,6 +2373,7 @@ ${getEditorBodyMarkup(config)}
                 return;
               }
               const targetFile = parsed.file || currentFile;
+              const previewVersion = typeof optimisticPreviewVersion === 'number' ? ++optimisticPreviewVersion : undefined;
               const admitted = socket.send(JSON.stringify({
                 type: 'edit',
                 file: targetFile,
@@ -2367,6 +2383,7 @@ ${getEditorBodyMarkup(config)}
                 selector: parsed.cstSelector || null,
                 generation: currentGeneration,
                 viewportWidth: iframeWidth.current,
+                ...(previewVersion !== undefined ? { previewVersion } : {}),
                 change: change
               }));
               if (admitted === false) {
@@ -2374,12 +2391,14 @@ ${getEditorBodyMarkup(config)}
                 return;
               }
               if (node) node.text = newText;
-              postToPreviewFrames({
+              const textPayload = {
                 type: 'glide:optimistic-text',
                 source: source,
                 id: source,
                 value: newText
-              });
+              };
+              if (previewVersion !== undefined) textPayload.version = previewVersion;
+              postToPreviewFrames(textPayload);
             }
 
             // 2. Select element in active iframe so properties panel is in sync
@@ -3452,7 +3471,8 @@ ${getEditorBodyMarkup(config)}
               if (resizesY) previewStyles.height = resizeFinalH + 'px';
               if (Object.keys(previewStyles).length > 0) {
                 const resizeBp = typeof mutationScope !== 'undefined' ? mutationScope.capture({ type: 'style' }).breakpoint : undefined;
-                applyOptimisticStyle(selectedElement.source, previewStyles, resizeBp);
+                const ver = applyOptimisticStyle(selectedElement.source, previewStyles, resizeBp);
+                if (typeof ver === 'number' && typeof resizePreviewVersion === 'number') resizePreviewVersion = ver;
               }
 
               const propX = document.getElementById('prop-x');
@@ -3537,9 +3557,15 @@ ${getEditorBodyMarkup(config)}
                   if (resizesY) styles.height = resizeFinalH + 'px';
                   if (movedDx) styles.left = Math.round(resizeInitialLeft + movedDx) + 'px';
                   if (movedDy) styles.top = Math.round(resizeInitialTop + movedDy) + 'px';
-                  const admitted = sendPositionChange(selectedElement.source, styles);
-                  if (!isStaged && admitted === false) {
-                    if (typeof clearOptimisticInIframe === 'function') {
+                  const admitted = sendPositionChange(
+                    selectedElement.source,
+                    styles,
+                    undefined,
+                    undefined,
+                    typeof resizePreviewVersion === 'number' && resizePreviewVersion > 0 ? resizePreviewVersion : undefined
+                  );
+                  if (admitted === false) {
+                    if (!isStaged && typeof clearOptimisticInIframe === 'function') {
                       clearOptimisticInIframe(false, selectedElement.source, resizeProps);
                     }
                   } else {
@@ -3586,6 +3612,7 @@ ${getEditorBodyMarkup(config)}
                 }
               }
               if (typeof resizeSource !== 'undefined') resizeSource = null;
+              if (typeof resizePreviewVersion === 'number') resizePreviewVersion = 0;
               startRect = null;
               resizeDir = '';
               resizeFinalW = 0;
@@ -3640,6 +3667,7 @@ ${getEditorBodyMarkup(config)}
                 }
               }
               if (typeof resizeSource !== 'undefined') resizeSource = null;
+              if (typeof resizePreviewVersion === 'number') resizePreviewVersion = 0;
               startRect = null;
               resizeDir = '';
               resizeFinalW = 0;
@@ -4028,6 +4056,7 @@ ${getEditorBodyMarkup(config)}
             onResizeStart: (pos, rect, e) => {
               isResizing = true;
               resizeSource = selectedElement ? selectedElement.source : null;
+              resizePreviewVersion = 0;
               resizeDir = pos.dir;
               resizePointerId = e.pointerId;
               startPointerX = e.clientX;
@@ -6847,13 +6876,17 @@ ${getEditorBodyMarkup(config)}
             if (!socket || socket.readyState !== WebSocket.OPEN) return;
 
             // Apply optimistically immediately
-            applyOptimisticStyle(source, styles, change.breakpoint);
+            const styleVersion = applyOptimisticStyle(source, styles, change.breakpoint);
 
             const { value, ...scope } = change;
             delete scope.tokens;
             const scopeKey = JSON.stringify(scope);
             const key = scoped.source + ' ' + scopeKey;
             const pending = _styleTimers.get(key);
+            const propVersions = { ...((pending && pending.propVersions) || {}) };
+            if (typeof styleVersion === 'number') {
+              Object.keys(styles).forEach(prop => { propVersions[prop] = styleVersion; });
+            }
             // Same element and scope: merge, so a quick second property keeps the first.
             if (pending) {
               if (pending.timer) clearTimeout(pending.timer);
@@ -6866,6 +6899,8 @@ ${getEditorBodyMarkup(config)}
               scopeKey,
               target: pending ? pending.target : scoped.source,
               previewTarget: source,
+              propVersions,
+              ...(typeof styleVersion === 'number' ? { previewVersion: styleVersion } : {}),
               change,
               ...(mergedSideEffectFiles.length ? { sideEffectFiles: mergedSideEffectFiles } : {}),
               deferred: false,
@@ -6875,7 +6910,13 @@ ${getEditorBodyMarkup(config)}
             entry.flush = () => {
               if (_styleTimers.get(entry.key) === entry) _styleTimers.delete(entry.key);
               const rollbackEntry = () => {
-                if (typeof clearOptimisticInIframe === 'function') {
+                if (typeof clearOptimisticInIframe !== 'function') return;
+                const versionEntries = Object.entries(entry.propVersions || {});
+                if (versionEntries.length > 0) {
+                  versionEntries.forEach(([prop, ver]) => {
+                    clearOptimisticInIframe(false, entry.previewTarget, [prop], typeof ver === 'number' ? { onlyVersion: ver } : undefined);
+                  });
+                } else {
                   clearOptimisticInIframe(false, entry.previewTarget, Object.keys((entry.change && entry.change.value) || {}));
                 }
               };
@@ -6890,6 +6931,7 @@ ${getEditorBodyMarkup(config)}
                 hash: parsed.hash,
                 generation: currentGeneration,
                 viewportWidth: iframeWidth.current,
+                ...(typeof entry.previewVersion === 'number' ? { previewVersion: entry.previewVersion } : {}),
                 ...(entry.sideEffectFiles ? { sideEffectFiles: entry.sideEffectFiles } : {}),
                 change: entry.change
               }));
@@ -6927,10 +6969,10 @@ ${getEditorBodyMarkup(config)}
             }));
           }
 
-          function sendPositionChange(source, styles, layoutPosition, fromPage) {
+          function sendPositionChange(source, styles, layoutPosition, fromPage, previewVersion) {
             const change = mutationScope.capture({ type: 'layout', value: styles,
               layoutPosition: layoutPosition || (selectedComputedStyles && selectedComputedStyles.position) || 'static' });
-            if (stagingModeActive || fromPage) { stageEdit(source, change, source, fromPage); return true; }
+            if (stagingModeActive || fromPage) return stageEdit(source, change, source, fromPage);
             if (!socket || socket.readyState !== WebSocket.OPEN) return false;
             const parsed = parseSource(source);
             if (!parsed) return false;
@@ -6944,6 +6986,7 @@ ${getEditorBodyMarkup(config)}
               hash: parsed.hash,
               generation: currentGeneration,
               viewportWidth: iframeWidth.current,
+              ...(typeof previewVersion === 'number' ? { previewVersion } : {}),
               change
             })) !== false;
           }

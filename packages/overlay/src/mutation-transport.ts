@@ -17,15 +17,23 @@ interface TransportOptions {
 
 /** Self-contained browser migration boundary for every served mutation control. */
 export function createMutationTransport(options: TransportOptions) {
-  type Request = { id: string; message: any; history: boolean };
+  type Request = { id: string; message: any; history: boolean; previewVersion?: number };
   let active: Request | null = null;
   const queue: Request[] = [];
   let ready = false;
+  let maxSettledPreviewVersion = 0;
   const structural = ['insert', 'reorder', 'reparent', 'group', 'ungroup', 'arrange'];
   const history = ['undo', 'UNDO', 'redo', 'REDO', 'JUMP_TO_HISTORY'];
   const matchFile = options.sameFile || ((a: string, b: string) => a === b);
-  function cancelQueue() {
-    for (const request of queue.splice(0)) options.rejected?.(request.id);
+  function cancelQueue(): number {
+    let maxCancelled = 0;
+    for (const request of queue.splice(0)) {
+      if (typeof request.previewVersion === 'number' && request.previewVersion > maxCancelled) {
+        maxCancelled = request.previewVersion;
+      }
+      options.rejected?.(request.id);
+    }
+    return maxCancelled;
   }
   function transmit() {
     if (!ready) return;
@@ -63,10 +71,14 @@ export function createMutationTransport(options: TransportOptions) {
         const id = message.batchId || message.transactionId || options.id();
         if (active?.id === id) { transmit(); return true; }
         if (queue.some(item => item.id === id)) return true;
+        let previewVersion = typeof message.previewVersion === 'number' ? message.previewVersion : 0;
         const captured = edits.map((edit: any, index: number) => {
           const file = edit.file || options.currentFile();
           const digest = edit.expectedDigest || (file && options.digest(file));
           if (!digest) throw new Error('Source mapping is not ready. Select the element again.');
+          if (typeof edit.previewVersion === 'number' && edit.previewVersion > previewVersion) {
+            previewVersion = edit.previewVersion;
+          }
           const sideEffectDigests: Record<string, string> =
             edit.sideEffectDigests && typeof edit.sideEffectDigests === 'object' && !Array.isArray(edit.sideEffectDigests)
               ? { ...edit.sideEffectDigests }
@@ -81,10 +93,11 @@ export function createMutationTransport(options: TransportOptions) {
           }
           const next: any = { ...edit, file, expectedDigest: digest, operationId: edit.operationId || `${id}:${index}` };
           delete next.sideEffectFiles;
+          delete next.previewVersion;
           if (Object.keys(sideEffectDigests).length) next.sideEffectDigests = sideEffectDigests;
           return next;
         });
-        queue.push({ id, history: false, message: { type: 'batch-edit', batchId: id, edits: captured } });
+        queue.push({ id, history: false, message: { type: 'batch-edit', batchId: id, edits: captured }, previewVersion });
       }
       if (!active) transmit();
       return true;
@@ -95,10 +108,13 @@ export function createMutationTransport(options: TransportOptions) {
       return false;
     }
   }
-  function accept(message: any): void {
-    if (message.type !== 'status' || !active || message.transactionId !== active.id) return;
+  function accept(message: any): { accepted: true; previewVersion: number } | undefined {
+    if (message.type !== 'status' || !active || message.transactionId !== active.id) return undefined;
     const completed = active;
     active = null;
+    if (typeof completed.previewVersion === 'number' && completed.previewVersion > maxSettledPreviewVersion) {
+      maxSettledPreviewVersion = completed.previewVersion;
+    }
     if (!message.success) {
       const files = [...new Set<string>((completed.message.edits || []).flatMap((edit: any) => [
         edit.file,
@@ -106,8 +122,9 @@ export function createMutationTransport(options: TransportOptions) {
       ]).filter(Boolean))];
       if (String(message.error || '').startsWith('STALE_DIGEST') && files.length) options.stale?.(files);
       if (queue.length) options.error('Queued live changes were cancelled after a source conflict. Select the element again.');
-      cancelQueue();
-      return;
+      const maxCancelled = cancelQueue();
+      if (maxCancelled > maxSettledPreviewVersion) maxSettledPreviewVersion = maxCancelled;
+      return { accepted: true, previewVersion: maxSettledPreviewVersion };
     }
     const changedFiles = Array.isArray(message.changedFiles) ? message.changedFiles : [];
     const fileChanged = (file: string) =>
@@ -177,10 +194,12 @@ export function createMutationTransport(options: TransportOptions) {
         if (edit.change.sources) edit.change.sources = edit.change.sources.map((ref: string) => mapReference(ref).source);
       }
     } catch (error) {
-      cancelQueue();
+      const maxCancelled = cancelQueue();
+      if (maxCancelled > maxSettledPreviewVersion) maxSettledPreviewVersion = maxCancelled;
       options.error(error instanceof Error ? error.message : String(error));
     }
     transmit();
+    return { accepted: true, previewVersion: maxSettledPreviewVersion };
   }
   return { send, accept, connected() { ready = true; transmit(); }, disconnected() { ready = false; },
     pending() { return (active ? 1 : 0) + queue.length; } };
