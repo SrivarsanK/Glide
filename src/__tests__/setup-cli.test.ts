@@ -599,6 +599,17 @@ export default defineConfig({ site: 'https://example.com' });
     expect(fs.existsSync(path.join(cjsTsDir, 'vite.config.mts'))).toBe(true);
   });
 
+  const otherGroup = process.getgroups?.().find(gid => gid !== process.getegid?.());
+  test.skipIf(otherGroup === undefined)('keeps the group of a file that it replaces', () => {
+    const dir = makeTempProject('glide-setup-group-');
+    const file = path.join(dir, '.mcp.json');
+    fs.writeFileSync(file, '{}');
+    fs.chownSync(file, process.getuid!(), otherGroup!);
+    writeFileAtomic(file, '{"a":1}', { expectedExisting: '{}', containWithin: dir });
+    expect(fs.readFileSync(file, 'utf8')).toBe('{"a":1}');
+    expect(fs.statSync(file).gid).toBe(otherGroup);
+  });
+
   test('edits the config that the dev script selects and never adds an unused one', async () => {
     const root = makeTempProject('glide-setup-selected-');
     const dir = path.join(root, 'app');

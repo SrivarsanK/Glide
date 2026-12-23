@@ -60,7 +60,7 @@ export function assertContainedPath(filePath: string, containWithin: string): st
   return resolved;
 }
 
-/** Write a file atomically via a sibling temp file, preserving symlinks, file write boundaries, and POSIX permissions. */
+/** Write a file atomically via a sibling temp file, preserving symlinks, file write boundaries, and POSIX owner, group and mode. */
 export function writeFileAtomic(filePath: string, content: string, options: AtomicWriteOptions): void {
   // When updating an existing symlink, target its resolved file so the symlink stays attached to the shared file.
   let targetPath = filePath;
@@ -96,6 +96,9 @@ export function writeFileAtomic(filePath: string, content: string, options: Atom
       tempCreated = true;
       fs.writeFileSync(temp, content, { encoding: 'utf8', mode: 0o600 });
       if (process.platform !== 'win32') {
+        // Keep the owner and group before widening the mode, or fail: the mode grants access to whoever they are.
+        const staged = fs.statSync(temp);
+        if (staged.uid !== openStat.uid || staged.gid !== openStat.gid) fs.chownSync(temp, openStat.uid, openStat.gid);
         fs.chmodSync(temp, existingMode);
       }
 
