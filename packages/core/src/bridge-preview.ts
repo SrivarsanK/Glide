@@ -103,7 +103,9 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
     clearOptimistic(settled.upTo, settled.saved, settled.excludeEl, settled.excludeProps);
   }
 
-  function applyText(el: Element, value: string) {
+  function applyText(el: Element, value: string, version?: number) {
+    const seq = typeof version === 'number' ? version : ++optimisticSeq;
+    if (seq > optimisticSeq) optimisticSeq = seq;
     const tag = el.tagName.toLowerCase();
     if (tag === 'input' || tag === 'textarea') {
       const control = el as HTMLInputElement | HTMLTextAreaElement;
@@ -113,7 +115,7 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
       }
       control.value = value;
       textEntry.value = control.value;
-      textEntry.seq = ++optimisticSeq;
+      textEntry.seq = seq;
       optimisticTexts.set(el, textEntry);
       return;
     }
@@ -125,15 +127,16 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
       el.textContent = value;
       textEntry.node = el.firstChild;
       textEntry.value = el.firstChild ? el.firstChild.nodeValue : '';
-      textEntry.seq = ++optimisticSeq;
+      textEntry.seq = seq;
       optimisticTexts.set(el, textEntry);
     }
   }
 
-  function applyStyle(el: Element, styles: Record<string, string> | undefined) {
+  function applyStyle(el: Element, styles: Record<string, string> | undefined, version?: number) {
     const entry = optimisticStyles.get(el) || { id: String(++optimisticSeq), styles: {}, propSeq: {}, seq: 0 };
     const nextStyles = styles || {};
-    const seq = ++optimisticSeq;
+    const seq = typeof version === 'number' ? version : ++optimisticSeq;
+    if (seq > optimisticSeq) optimisticSeq = seq;
     for (const prop in nextStyles) {
       if (Object.prototype.hasOwnProperty.call(nextStyles, prop)) {
         entry.styles[prop] = nextStyles[prop];
@@ -146,10 +149,11 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
     renderOptimisticStyles();
   }
 
-  function scheduleClear(shouldSettle: boolean, excludeEl?: Element | null, excludeProps?: string[]) {
+  function scheduleClear(shouldSettle: boolean, excludeEl?: Element | null, excludeProps?: string[], upToVersion?: number) {
     if (optimisticSettle) settle();
+    const upTo = typeof upToVersion === 'number' ? upToVersion : optimisticSeq;
     optimisticSettle = {
-      upTo: optimisticSeq,
+      upTo: upTo,
       saved: !!shouldSettle,
       excludeEl: excludeEl || null,
       excludeProps: excludeProps && excludeProps.length ? excludeProps.slice() : undefined,
@@ -157,7 +161,7 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
     };
     if (shouldSettle) {
       optimisticTexts.forEach(function(entry, el) {
-        if (entry.originalValue !== undefined) {
+        if (entry.originalValue !== undefined && (entry.seq ?? 0) <= upTo) {
           entry.originalValue = (el as HTMLInputElement | HTMLTextAreaElement).value;
         }
       });
@@ -167,11 +171,11 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
     }
   }
 
-  function clearElement(el: Element, properties?: string[], clearText?: boolean) {
+  function clearElement(el: Element, properties?: string[], clearText?: boolean, onlyVersion?: number) {
     let dirty = false;
     if (clearText) {
       const textEntry = optimisticTexts.get(el);
-      if (textEntry) {
+      if (textEntry && (typeof onlyVersion !== 'number' || textEntry.seq === onlyVersion)) {
         optimisticTexts.delete(el);
         rollbackTextEntry(el, textEntry, false);
       }
@@ -180,9 +184,11 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
     if (entry && (!clearText || (Array.isArray(properties) && properties.length > 0))) {
       if (Array.isArray(properties) && properties.length > 0) {
         for (let i = 0; i < properties.length; i++) {
-          if (Object.prototype.hasOwnProperty.call(entry.styles, properties[i])) {
-            delete entry.styles[properties[i]];
-            delete entry.propSeq[properties[i]];
+          const prop = properties[i];
+          if (Object.prototype.hasOwnProperty.call(entry.styles, prop)) {
+            if (typeof onlyVersion === 'number' && entry.propSeq[prop] !== onlyVersion) continue;
+            delete entry.styles[prop];
+            delete entry.propSeq[prop];
             dirty = true;
           }
         }
@@ -191,7 +197,7 @@ export function createBridgePreview(nativeSetTimeout: PreviewSetTimeoutFn, nativ
           el.removeAttribute('data-glide-optimistic');
           dirty = true;
         }
-      } else {
+      } else if (typeof onlyVersion !== 'number' || entry.seq === onlyVersion) {
         optimisticStyles.delete(el);
         el.removeAttribute('data-glide-optimistic');
         dirty = true;

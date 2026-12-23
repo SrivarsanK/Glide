@@ -1327,34 +1327,45 @@ export function glideBridge(
       var el: BridgeAny = resolveElementById(e.data.source || e.data.sourceId || e.data.id);
       if (el) {
         if (e.data.type === 'glide:preview-text') {
-          if (!('__glide_original_text__' in el)) {
-            el.__glide_original_text__ = (el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea')
-              ? el.value : el.textContent;
+          var isControl = el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea';
+          var currentVal = isControl ? el.value : el.textContent;
+          if (!('__glide_original_text__' in el) || ('__glide_preview_text__' in el && currentVal !== el.__glide_preview_text__)) {
+            el.__glide_original_text__ = currentVal;
           }
-          if (el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea') {
+          if (isControl) {
             el.value = e.data.value;
+            el.__glide_preview_text__ = el.value;
           } else if (!el.children || el.children.length === 0) {
             el.textContent = e.data.value;
+            el.__glide_preview_text__ = el.textContent;
           }
         } else {
-          bridgePreview.applyText(el, e.data.value);
+          bridgePreview.applyText(el, e.data.value, typeof e.data.version === 'number' ? e.data.version : undefined);
         }
       }
     }
     if (e.data.type === 'glide:optimistic-style') {
       var el: BridgeAny = resolveElementById(e.data.id || e.data.sourceId || e.data.source);
-      if (el) bridgePreview.applyStyle(el, e.data.styles);
+      if (el) bridgePreview.applyStyle(el, e.data.styles, typeof e.data.version === 'number' ? e.data.version : undefined);
     }
     // A failed save drops its previews now. A saved one waits for the page to re-render from source, which
     // can not be told apart from other page updates: the next one, or a second, whichever comes first.
     if (e.data.type === 'glide:clear-optimistic') {
       if (e.data.sourceId) {
         var clearEl = resolveElementById(e.data.sourceId);
-        if (clearEl) bridgePreview.clearElement(clearEl, Array.isArray(e.data.properties) ? e.data.properties : undefined, !!e.data.clearText);
+        if (clearEl) {
+          bridgePreview.clearElement(
+            clearEl,
+            Array.isArray(e.data.properties) ? e.data.properties : undefined,
+            !!e.data.clearText,
+            typeof e.data.onlyVersion === 'number' ? e.data.onlyVersion : undefined
+          );
+        }
       } else {
         var excludeEl = e.data.excludeSourceId ? resolveElementById(e.data.excludeSourceId) : null;
         var excludeProps = Array.isArray(e.data.excludeProperties) ? e.data.excludeProperties : undefined;
-        bridgePreview.scheduleClear(!!e.data.settle, excludeEl, excludeProps);
+        var upToVersion = typeof e.data.upToVersion === 'number' ? e.data.upToVersion : undefined;
+        bridgePreview.scheduleClear(!!e.data.settle, excludeEl, excludeProps, upToVersion);
       }
     }
     if (e.data.type === 'glide:preview-style') {
@@ -1391,11 +1402,16 @@ export function glideBridge(
         }
         if ('__glide_original_text__' in targetEl) {
           if (targetEl.tagName.toLowerCase() === 'input' || targetEl.tagName.toLowerCase() === 'textarea') {
-            targetEl.value = targetEl.__glide_original_text__;
+            if (!('__glide_preview_text__' in targetEl) || targetEl.value === targetEl.__glide_preview_text__) {
+              targetEl.value = targetEl.__glide_original_text__;
+            }
           } else if (!targetEl.children || targetEl.children.length === 0) {
-            targetEl.textContent = targetEl.__glide_original_text__;
+            if (!('__glide_preview_text__' in targetEl) || targetEl.textContent === targetEl.__glide_preview_text__) {
+              targetEl.textContent = targetEl.__glide_original_text__;
+            }
           }
           delete targetEl.__glide_original_text__;
+          delete targetEl.__glide_preview_text__;
         }
       });
     }

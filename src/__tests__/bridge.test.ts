@@ -875,6 +875,29 @@ describe('Bridge Script Syntax & Integrity', () => {
     send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/Form.tsx:1:1', clearText: true });
     expect(input.item.value).toBe('Saved value');
     expect(first.attrs.has('data-glide-optimistic')).toBe(true);
+
+    // An unrelated save (upToVersion: 10) must NOT rebase or clear an unsent input draft (version: 11).
+    send({ type: 'glide:optimistic-style', id: 'src/Other.tsx:1:1', styles: { opacity: '0.5' }, version: 10 });
+    send({ type: 'glide:optimistic-text', source: 'src/Form.tsx:1:1', value: 'Unsent draft', version: 11 });
+    timers.length = 0;
+    send({ type: 'glide:clear-optimistic', settle: true, upToVersion: 10 });
+    timers.forEach(fn => fn());
+    // Now draft 11 rejects -> must restore 'Saved value', NOT 'Unsent draft'!
+    send({ type: 'glide:clear-optimistic', settle: false, upToVersion: 11 });
+    expect(input.item.value).toBe('Saved value');
+
+    // Stale rollback (onlyVersion: 20) must NOT clear a newer style preview (version: 21) on the same property.
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { width: '150px' }, version: 20 });
+    send({ type: 'glide:optimistic-style', id: 'src/App.tsx:1:1', styles: { width: '260px' }, version: 21 });
+    send({ type: 'glide:clear-optimistic', settle: false, sourceId: 'src/App.tsx:1:1', properties: ['width'], onlyVersion: 20 });
+    expect(rules.find(r => r.decls.width)?.decls).toEqual({ width: '260px !important' });
+
+    // Staged preview-text discard preserves an intervening page update to <input>.value.
+    send({ type: 'glide:preview-text', source: 'src/Form.tsx:1:1', value: 'Staged draft' });
+    expect(input.item.value).toBe('Staged draft');
+    input.item.value = 'Page owned update';
+    send({ type: 'glide:clear-preview', sourceId: 'src/Form.tsx:1:1' });
+    expect(input.item.value).toBe('Page owned update');
   });
 
   test('an artboard takes a colour scheme inside its own document and gives it back', () => {
