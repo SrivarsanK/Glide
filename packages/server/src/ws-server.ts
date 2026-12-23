@@ -548,8 +548,9 @@ export class GlideServer {
               const transactionId = message?.batchId ?? message?.transactionId;
               sendMessage(ws, {
                 type: 'status',
+                action: message?.type,
                 success: false,
-                // The editor's queue waits for a reply that names its transaction.
+                // The editor's queue waits for a reply that names its transaction, and staged edits also need the action.
                 ...(typeof transactionId === 'string' ? { transactionId } : {}),
                 // Only a parse failure is malformed JSON; other failures keep their own reason.
                 error: err instanceof SyntaxError ? `Malformed JSON: ${err.message}` : String(err?.message ?? err),
