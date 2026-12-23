@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -927,8 +928,13 @@ export default defineConfig({ site: 'https://example.com' });
     expect(fs.readdirSync(racedEmptySkill)).toEqual([]);
     expect(fs.existsSync(stage1)).toBe(false);
 
-    // Simulate an interrupted Glide skill install (marker present, partial companion file, missing SKILL.md).
-    fs.writeFileSync(path.join(racedEmptySkill, '.glide-installing'), JSON.stringify({ entries: ['notes.md', 'SKILL.md'], files: ['notes.md', 'SKILL.md'] }) + '\n');
+    const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+    // Simulate an interrupted Glide skill install (hash-verified marker, partial companion file, missing SKILL.md).
+    fs.writeFileSync(
+      path.join(racedEmptySkill, '.glide-installing'),
+      JSON.stringify({ files: { 'notes.md': sha256('partial\n'), 'SKILL.md': sha256('# Interrupted\n') } }) + '\n',
+    );
     fs.writeFileSync(path.join(racedEmptySkill, 'notes.md'), 'partial\n');
     const stageRecover = path.join(skillParent, '.glide.glide-tmp-recover');
     fs.mkdirSync(stageRecover, { recursive: true });
@@ -939,10 +945,41 @@ export default defineConfig({ site: 'https://example.com' });
     expect(fs.readFileSync(path.join(racedEmptySkill, 'notes.md'), 'utf8')).toBe('complete\n');
     expect(fs.existsSync(path.join(racedEmptySkill, '.glide-installing'))).toBe(false);
 
+    // User edits to a recorded file prevent automatic recovery so customizations are never discarded.
+    const editedDir = path.join(skillParent, 'glide-edited');
+    fs.mkdirSync(editedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(editedDir, '.glide-installing'),
+      JSON.stringify({ files: { 'SKILL.md': sha256('# Original Glide\n') } }) + '\n',
+    );
+    fs.writeFileSync(path.join(editedDir, 'SKILL.md'), '# User customized\n');
+    const stageEdited = path.join(skillParent, '.glide-edited.glide-tmp-1');
+    fs.mkdirSync(stageEdited, { recursive: true });
+    fs.writeFileSync(path.join(stageEdited, 'SKILL.md'), '# Replacement\n');
+    expect(publishSkillDirectory(stageEdited, editedDir, false)).toBe('skipped');
+    expect(fs.readFileSync(path.join(editedDir, 'SKILL.md'), 'utf8')).toBe('# User customized\n');
+
+    // An active publisher lock prevents another non-force run from treating the live marker as interrupted.
+    const lockedDir = path.join(skillParent, 'glide-locked');
+    fs.mkdirSync(lockedDir, { recursive: true });
+    fs.writeFileSync(path.join(lockedDir, '.glide-installing'), JSON.stringify({ files: { 'SKILL.md': sha256('# Live\n') } }) + '\n');
+    const liveLockFile = path.join(skillParent, '.glide-locked.glide-lock');
+    fs.writeFileSync(liveLockFile, JSON.stringify({ ownerId: 'live-owner', pid: process.pid }) + '\n');
+    const stageLocked = path.join(skillParent, '.glide-locked.glide-tmp-1');
+    fs.mkdirSync(stageLocked, { recursive: true });
+    fs.writeFileSync(path.join(stageLocked, 'SKILL.md'), '# Intruder\n');
+    expect(publishSkillDirectory(stageLocked, lockedDir, false)).toBe('skipped');
+    expect(fs.existsSync(path.join(lockedDir, 'SKILL.md'))).toBe(false);
+    expect(fs.existsSync(path.join(lockedDir, '.glide-installing'))).toBe(true);
+    fs.unlinkSync(liveLockFile);
+
     // A directory with .glide-installing plus an unrecognized foreign file is NOT overwritten on recovery.
     const foreignDir = path.join(skillParent, 'glide-foreign');
     fs.mkdirSync(path.join(foreignDir, 'references'), { recursive: true });
-    fs.writeFileSync(path.join(foreignDir, '.glide-installing'), JSON.stringify({ entries: ['references', 'SKILL.md'], files: ['references/a.md', 'SKILL.md'] }) + '\n');
+    fs.writeFileSync(
+      path.join(foreignDir, '.glide-installing'),
+      JSON.stringify({ files: { 'references/a.md': sha256('a\n'), 'SKILL.md': sha256('# Glide\n') } }) + '\n',
+    );
     fs.writeFileSync(path.join(foreignDir, 'references', 'user-notes.md'), 'keep me\n');
     const stageForeign = path.join(skillParent, '.glide.glide-tmp-foreign');
     fs.mkdirSync(stageForeign, { recursive: true });
@@ -955,7 +992,10 @@ export default defineConfig({ site: 'https://example.com' });
     fs.writeFileSync(path.join(recoverProj, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
     const interruptedSkillDir = path.join(recoverProj, '.claude', 'skills', 'glide');
     fs.mkdirSync(interruptedSkillDir, { recursive: true });
-    fs.writeFileSync(path.join(interruptedSkillDir, '.glide-installing'), JSON.stringify({ entries: ['SKILL.md'], files: ['SKILL.md'] }) + '\n');
+    fs.writeFileSync(
+      path.join(interruptedSkillDir, '.glide-installing'),
+      JSON.stringify({ files: { 'SKILL.md': sha256('# Interrupted\n') } }) + '\n',
+    );
     const recoverRes = await setupProject({ project: recoverProj, skills: true });
     expect(recoverRes.ok).toBe(true);
     expect(recoverRes.ai?.skills.files).toContain('.claude/skills/glide/SKILL.md');
@@ -1018,6 +1058,43 @@ export default defineConfig({ site: 'https://example.com' });
       const newMcpRes = await setupProject({ project: permDir, mcp: true, mcpAgent: 'cursor' });
       expect(newMcpRes.ok).toBe(true);
       expect(fs.statSync(path.join(permDir, '.cursor', 'mcp.json')).mode & 0o777).toBe(0o600);
+
+      if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+        // Read-only config file inside a writable directory must be refused rather than bypassed via parent rename.
+        const roFileDir = makeTempProject('glide-setup-ro-file-');
+        fs.writeFileSync(path.join(roFileDir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+        const roMcp = path.join(roFileDir, '.mcp.json');
+        const roContent = JSON.stringify({ mcpServers: { existing: { command: 'node', args: ['a.js'] } } }) + '\n';
+        fs.writeFileSync(roMcp, roContent, { mode: 0o400 });
+        fs.chmodSync(roMcp, 0o400);
+        try {
+          const roRes = await setupProject({ project: roFileDir, mcp: true, mcpAgent: 'claude' });
+          expect(roRes.ok).toBe(false);
+          expect(fs.readFileSync(roMcp, 'utf8')).toBe(roContent);
+        } finally {
+          fs.chmodSync(roMcp, 0o600);
+        }
+
+        // Writable config file inside a read-only directory (including via symlink) still succeeds via in-place fd update.
+        const roParentProj = makeTempProject('glide-setup-ro-parent-');
+        fs.writeFileSync(path.join(roParentProj, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+        const roDir = path.join(roParentProj, 'locked-dir');
+        fs.mkdirSync(roDir);
+        const writableTarget = path.join(roDir, 'shared-mcp.json');
+        fs.writeFileSync(writableTarget, JSON.stringify({ mcpServers: { existing: { command: 'node', args: ['a.js'] } } }) + '\n', { mode: 0o600 });
+        fs.chmodSync(writableTarget, 0o600);
+        const linkInProj = path.join(roParentProj, '.mcp.json');
+        fs.symlinkSync(writableTarget, linkInProj);
+        fs.chmodSync(roDir, 0o555);
+        try {
+          const roDirRes = await setupProject({ project: roParentProj, mcp: true, mcpAgent: 'claude' });
+          expect(roDirRes.ok).toBe(true);
+          expect(fs.lstatSync(linkInProj).isSymbolicLink()).toBe(true);
+          expect(JSON.parse(fs.readFileSync(writableTarget, 'utf8')).mcpServers.glide).toBeDefined();
+        } finally {
+          fs.chmodSync(roDir, 0o755);
+        }
+      }
     }
 
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
