@@ -24,11 +24,29 @@ function readPriorCompleteBuckets(
 }
 
 function writeRegistryAtomic(target: string, content: string): void {
+  let existingMode: number | null = null;
+  let hasExisting = false;
+  try {
+    const fd = fs.openSync(target, 'r+');
+    try {
+      existingMode = fs.fstatSync(fd).mode & 0o777;
+      hasExisting = true;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw err;
+  }
   const dir = path.dirname(target);
   fs.mkdirSync(dir, { recursive: true });
   const temp = path.join(dir, `.${path.basename(target)}.glide-tmp-${randomUUID()}`);
   try {
-    fs.writeFileSync(temp, content, 'utf-8');
+    // Stage with restrictive 0600 permissions whenever replacing an existing index so rebuilds never widen access,
+    // then restore the original POSIX mode unconditionally before renaming into place.
+    fs.writeFileSync(temp, content, hasExisting ? { encoding: 'utf-8', mode: 0o600 } : 'utf-8');
+    if (existingMode !== null && process.platform !== 'win32') {
+      fs.chmodSync(temp, existingMode);
+    }
     fs.renameSync(temp, target);
   } catch (err) {
     try { fs.unlinkSync(temp); } catch {}
