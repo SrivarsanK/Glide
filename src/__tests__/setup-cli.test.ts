@@ -970,6 +970,13 @@ export default defineConfig({ site: 'https://example.com' });
     expect(formatSetupResult(emptyRes, { color: false })).toContain('missing SKILL.md');
     expect(fs.readdirSync(path.join(emptySkillProj, '.agents', 'skills', 'glide'))).toEqual([]);
 
+    // An unfinished folder is still named when other skills in the same run are installed.
+    fs.rmdirSync(path.join(emptySkillProj, '.agents', 'skills', 'glide-setup'));
+    const mixedRes = await setupProject({ project: emptySkillProj, skills: true });
+    expect(mixedRes.ai?.skills.status).toBe('installed');
+    const mixedText = formatSetupResult(mixedRes, { color: false });
+    expect(mixedText).toMatch(/missing SKILL\.md.*: \.agents\/skills\/glide, \.agents\/skills\/glide-component-segregator\./);
+
     const forcedRes = installSkills(emptySkillProj, { force: true, silent: true });
     expect(forcedRes.installed.length).toBe(3);
     expect(fs.existsSync(path.join(emptySkillProj, '.agents', 'skills', 'glide', 'SKILL.md'))).toBe(true);
