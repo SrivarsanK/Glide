@@ -894,14 +894,19 @@ export class GlideServer {
     if (result.success && !this.notifiedTransactions.has(transactionId)) {
       this.notifiedTransactions.add(transactionId);
       if (this.notifiedTransactions.size > 200) this.notifiedTransactions.delete(this.notifiedTransactions.values().next().value!);
+      // These steps run after persistence and cannot turn a committed result into a failure.
+      const afterCommit = async (name: string, step: () => unknown) => {
+        try { await step(); }
+        catch (error) { console.warn(formatGlideLog('warn', `Post-commit ${name} failed: ${formatErrorMessage(error)}`)); }
+      };
       if (result.changedFiles.length > 0) {
-        const { target, detail } = summarizeMutationForLog(operations, result.changedFiles, this.projectPaths.root);
-        console.log(formatGlideLog('edit', target, { detail, durationMs: Date.now() - startedAt }));
+        await afterCommit('log', () => {
+          const { target, detail } = summarizeMutationForLog(operations, result.changedFiles, this.projectPaths.root);
+          console.log(formatGlideLog('edit', target, { detail, durationMs: Date.now() - startedAt }));
+        });
       }
       for (const op of operations) for (const callback of this.editCallbacks) {
-        // Observers run after persistence and cannot turn a committed result into a failure.
-        try { await callback(op.filePath, op.line, op.column, op.change as EditChange, op.hash); }
-        catch (error) { console.warn(formatGlideLog('warn', `Post-commit observer failed: ${formatErrorMessage(error)}`)); }
+        await afterCommit('observer', () => callback(op.filePath, op.line, op.column, op.change as EditChange, op.hash));
       }
     }
     sendMessage(ws, { type: 'status', action: message.type, ...result,
