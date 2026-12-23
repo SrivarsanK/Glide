@@ -371,7 +371,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
         const patched = patchConfigSource(original, { kind, syntax });
         if (patched.status === 'already-configured') {
           configStep = { status: 'already-configured', file: existingName };
-        } else if (!isRuntimeEsmConfig(existingName, pkg.type)) {
+        } else if (!isRuntimeEsmConfig(existingName, pkg.type, { kind, syntax })) {
           const ext = path.extname(existingName).toLowerCase();
           const isTsExt = ext === '.ts' || ext === '.cts';
           const esmName = `${kind}.config.${isTsExt ? 'mts' : 'mjs'}`;

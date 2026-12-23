@@ -732,10 +732,15 @@ function applySplices(source: string, edits: SpliceEdit[]): string {
 }
 
 /** Whether Vite/Astro/Node will load this config file as ESM at runtime (required by Glide's ESM-only plugin entry). */
-export function isRuntimeEsmConfig(fileName: string, pkgType: unknown): boolean {
+export function isRuntimeEsmConfig(
+  fileName: string,
+  pkgType: unknown,
+  options: { kind?: ConfigKind; syntax?: ModuleSyntax } = {},
+): boolean {
   const ext = fileName.slice(fileName.lastIndexOf('.')).toLowerCase();
   if (ext === '.mjs' || ext === '.mts') return true;
   if (ext === '.cjs' || ext === '.cts') return false;
+  if (options.kind === 'astro' && options.syntax === 'esm') return true;
   return pkgType === 'module';
 }
 
