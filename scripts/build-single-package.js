@@ -3,7 +3,7 @@ import { spawn } from 'child_process';
 import { createRequire } from 'module';
 import * as fs from 'fs';
 import * as path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -131,6 +131,19 @@ async function runBuild() {
     }));
   }
 
+  console.log('Bundling editor browser script with esbuild...');
+  const { getEditorScript } = await import(pathToFileURL(path.join(projectRoot, 'packages/overlay/dist/editor-bundle.js')).href);
+  const prebundledEditorScript = getEditorScript();
+  const editorBundlePlugin = {
+    name: 'prebundled-editor-script',
+    setup(pluginBuild) {
+      pluginBuild.onLoad({ filter: /packages[\\/]overlay[\\/]dist[\\/]editor-bundle\.js$/ }, () => ({
+        contents: `export function getEditorScript() { return ${JSON.stringify(prebundledEditorScript)}; }\n`,
+        loader: 'js',
+      }));
+    },
+  };
+
   console.log('Bundling ESM Javascript files with esbuild...');
 
   // 1. Library entry point
@@ -146,7 +159,7 @@ async function runBuild() {
     },
     external: externals,
     alias: workspaceAlias,
-    plugins: [workspaceGuardPlugin],
+    plugins: [workspaceGuardPlugin, editorBundlePlugin],
   });
 
   // 2. CLI entry point
@@ -162,7 +175,7 @@ async function runBuild() {
     },
     external: externals,
     alias: workspaceAlias,
-    plugins: [workspaceGuardPlugin],
+    plugins: [workspaceGuardPlugin, editorBundlePlugin],
   });
 
   // Strip shebang from the bundled code and prepend a single shebang at the top
@@ -184,7 +197,7 @@ async function runBuild() {
     },
     external: externals,
     alias: workspaceAlias,
-    plugins: [workspaceGuardPlugin],
+    plugins: [workspaceGuardPlugin, editorBundlePlugin],
   });
 
   // 4. Babel plugin entry point

@@ -26,6 +26,10 @@
     "packages/*": {
       "project": ["src/**/*.ts"]
     },
+    "packages/overlay": {
+      "entry": ["src/editor/main.ts"],
+      "project": ["src/**/*.ts"]
+    },
     "packages/adapters/svelte": {
       "project": ["src/**/*.{ts,svelte}"]
     }
