@@ -88,7 +88,17 @@ function readExportedVersion(mod: unknown): string | null {
   return typeof exportedVersion === 'string' && exportedVersion.trim() ? exportedVersion.trim() : null;
 }
 
+function wrapCompilerLoadError(compiler: 'vue' | 'svelte', specifier: string, error: unknown): OptionalCompilerError {
+  if (isOptionalCompilerError(error)) return error;
+  const detail = error instanceof Error ? error.message : String(error);
+  return new OptionalCompilerError(
+    compiler,
+    `UNSUPPORTED_OPERATION: Failed to load ${specifier} from the project: ${detail}`,
+  );
+}
+
 function tryRequireFrom(
+  compiler: 'vue' | 'svelte',
   req: NodeRequire,
   specifier: string,
   hostPackages: readonly string[],
@@ -101,7 +111,7 @@ function tryRequireFrom(
     const mod = req(specifier);
     return { mod, version: readExportedVersion(mod) ?? directPkgVersion };
   } catch (error) {
-    if (!isModuleNotFound(error)) throw error;
+    if (!isModuleNotFound(error)) throw wrapCompilerLoadError(compiler, specifier, error);
   }
   // Strict package managers (pnpm) keep transitive compilers beside the framework package, not hoisted at root.
   for (const hostPkg of hostPackages) {
@@ -118,7 +128,7 @@ function tryRequireFrom(
       const mod = hostReq(specifier);
       return { mod, version: readExportedVersion(mod) ?? hostPkgVersion };
     } catch (error) {
-      if (!isModuleNotFound(error)) throw error;
+      if (!isModuleNotFound(error)) throw wrapCompilerLoadError(compiler, specifier, error);
     }
   }
   return null;
@@ -145,7 +155,7 @@ function loadOptionalCompiler<T>(
     const key = `${specifier}\0${base}`;
     if (compilerCache.has(key)) return compilerCache.get(key) as T;
     const projectRequire = createRequire(path.join(base, '__glide_resolve__.cjs'));
-    const loaded = tryRequireFrom(projectRequire, specifier, hostPackages, versionCheck);
+    const loaded = tryRequireFrom(compiler, projectRequire, specifier, hostPackages, versionCheck);
     if (loaded && validate(loaded.mod)) {
       versionCheck?.assertSupported(loaded.version);
       compilerCache.set(key, loaded.mod);
@@ -156,7 +166,7 @@ function loadOptionalCompiler<T>(
   if (options.allowFallback !== false) {
     const fallbackKey = `${specifier}\0__own__`;
     if (compilerCache.has(fallbackKey)) return compilerCache.get(fallbackKey) as T;
-    const loaded = tryRequireFrom(ownRequire, specifier, hostPackages, versionCheck);
+    const loaded = tryRequireFrom(compiler, ownRequire, specifier, hostPackages, versionCheck);
     if (loaded && validate(loaded.mod)) {
       versionCheck?.assertSupported(loaded.version);
       compilerCache.set(fallbackKey, loaded.mod);

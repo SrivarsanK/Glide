@@ -332,6 +332,9 @@ export function installMcpConfigDetailed(
     return { ok: false, file, status: 'failed' as const, error };
   };
   const containRoot = options.containWithin ?? project;
+  if (!fs.existsSync(containRoot)) {
+    return fail(`Project directory does not exist: ${containRoot}. Create it and run this again.`);
+  }
   try {
     assertContainedPath(file, containRoot);
   } catch (err) {
