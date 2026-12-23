@@ -815,12 +815,13 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
   try {
     const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action);
     if (result.success) {
-      if (result.changedFiles.length > 0) await afterCommit('log', () => {
+      // Neither step is awaited: a pause here lets the next restore move the history before this one's update and reply.
+      if (result.changedFiles.length > 0) void afterCommit('log', () => {
         const firstRelFile = formatRelativeProjectPath(ctx.projectPaths.root, result.changedFiles[0].path);
         console.log(formatGlideLog(action === 'redo' ? 'redo' : 'undo', firstRelFile));
       });
       // Sent before the reply: the editor reads the restored history position while it handles the reply.
-      await afterCommit('update', () => {
+      void afterCommit('update', () => {
         ctx.broadcast({ type: 'HISTORY_UPDATE', ...ctx.history.getState() });
         if (result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path))) {
           ctx.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(ctx.projectPaths.root)) });

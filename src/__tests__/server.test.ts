@@ -117,6 +117,24 @@ test('a saved undo, redo, or history jump gets one reply, and it says saved, whe
   finally { log.mockRestore(); }
 });
 
+test('two undos sent at once each announce the history position they restored', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  await request(client, f.edit({ type: 'text', value: 'Changed' }));
+  await request(client, f.edit({ type: 'retag', tagName: 'a' }));
+  const received: any[] = [];
+  client.on('message', data => {
+    const message = JSON.parse(String(data));
+    if (message.type === 'HISTORY_UPDATE') received.push(message.currentIndex);
+    if (message.type === 'status') received.push(message.transactionId);
+  });
+  await Promise.all([
+    request(client, { type: 'undo', transactionId: 'first' }, 'status'),
+    request(client, { type: 'undo', transactionId: 'second' }, 'status'),
+  ]);
+  await request(client, { type: 'list-routes' }, 'routes');
+  expect(received).toEqual([0, 'first', -1, 'second']);
+});
+
 test('retries a transaction without another write, observer notification, or history entry', async () => {
   const f = await startTestProject(), client = await f.connect();
   let calls = 0;
