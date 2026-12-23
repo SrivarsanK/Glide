@@ -1,3 +1,5 @@
+import type { SourceChange } from '@srivarsank/core';
+
 /**
  * Click interactions: reads one from an element's rendered attributes and plans the single
  * source change that writes it. Self-contained, because the editor embeds it as source text.
@@ -42,7 +44,7 @@ export function createInteractions() {
   }
 
   /** One `retag` change: the element becomes a link or an overlay button, or stops being one. */
-  function plan(choice: Choice, info: Info) {
+  function plan(choice: Choice, info: Info): SourceChange {
     // Only the rel this panel writes for a new tab is removed; a rel written by hand stays.
     const ownRel = info.rel === 'noopener noreferrer';
     const noOverlay = { popoverTarget: null, popoverTargetAction: null };
@@ -51,7 +53,7 @@ export function createInteractions() {
     const keepAnchor = info.tag === 'a' && !!info.rel && !ownRel;
     if (choice.action === 'none') return { type: 'retag', tagName: info.tag === 'a' && !keepAnchor ? 'div' : info.tag, attributes: { ...noLink, ...noOverlay } };
     if (choice.action === 'open-overlay' || choice.action === 'close-overlay') {
-      const target = choice.action === 'close-overlay' ? info.inPopover : choice.value.trim();
+      const target = choice.action === 'close-overlay' ? info.inPopover! : choice.value.trim();
       return { type: 'retag', tagName: 'button', attributes: { ...noLink, type: 'button', popoverTarget: target,
         popoverTargetAction: choice.action === 'close-overlay' ? 'hide' : null } };
     }

@@ -35,6 +35,39 @@ export function declarations(...names: string[]): string {
   }).join('\n');
 }
 
+/** The source of a top-level constant in the served editor script. */
+export function constant(name: string): string {
+  const { script, nodes } = editorScript();
+  const found = nodes.filter(node => node.type === 'VariableDeclaration' && node.declarations[0].id.name === name);
+  expect(found, `constant ${name} in the editor script`).toHaveLength(1);
+  return script.slice(found[0].start, found[0].end);
+}
+
+/**
+ * The editor's transport as the page wires it, connected through a stand-in WebSocket: the server's side is
+ * `receive(message)` and `sent`, which starts empty after the handshake. The context supplies what the wiring reads.
+ */
+export const servedTransport = () => `
+  ${declarations('createMutationTransport', 'createEditorTransport')}
+  const sent = [], listeners = {};
+  class WebSocket {
+    static OPEN = 1;
+    readyState = 1;
+    addEventListener(type, listener) { listeners[type] = listener; }
+    send(data) { sent.push(JSON.parse(data)); }
+  }
+  const receive = message => listeners.message({ data: JSON.stringify(message) });
+  const window = { location: { protocol: 'http:', host: 'localhost' } }, __glideBoot = { socketPath: '/ws', sessionToken: 'token' };
+  const document = { getElementById: () => ({ classList: { add() {}, remove() {} } }) };
+  function updateConnectionState() {}
+  function setTimeout() {}
+  function handleServerMessage(message) { if (message.type === 'status') transport.accept(message); }
+  ${constant('transport')}
+  transport.connect();
+  listeners.open();
+  receive({ type: 'authenticated' });
+  sent.length = 0;`;
+
 function listenerCall(type: string, marker: string) {
   const { script, nodes } = editorScript();
   const calls = nodes.filter(node => (node.type === 'CallExpression' || node.type === 'OptionalCallExpression')
@@ -127,8 +160,7 @@ export function renderLayers(tree: object[]) {
       createElement: () => { const element = fakeElement(); created.push(element); return element; },
       querySelectorAll: () => [],
     },
-    WebSocket: { OPEN: 1 },
-    socket: { readyState: 1, send: (data: string) => writes.push(['socket.send', JSON.parse(data)]) },
+    transport: { isOpen: () => true, send: (message: object) => writes.push(['transport.send', message]) },
     layerSeparation: separation,
     layerTree: null, currentFile: 'src/App.tsx', selectedSources: [], iframeWidth: { current: 800 },
     componentRootSources: new Set(), expandedNodeIds: new Set(), expandedArtboards: new Set(['home']),

@@ -8,10 +8,14 @@ import {
   drawExport,
   createCodeHighlighter,
 } from '@srivarsank/core/browser';
+import type { ClientMessage } from '@srivarsank/core';
 import type { EditorBootConfig } from '../editor-html.js';
 import { createSourceMapping } from '../source-mapping.js';
+import {
+  getFileDigest, normalizePathSlash, ownerProofs, registerSourceAlias, sameSourceFile, setFileDigest,
+} from './file-versions.js';
+import { createEditorTransport } from './transport.js';
 import { createComments } from '../comments.js';
-import { createMutationTransport } from '../mutation-transport.js';
 import { createSourceProps } from '../source-props.js';
 import { createMutationScope } from '../mutation-scope.js';
 import { createEditScope } from '../edit-scope.js';
@@ -47,9 +51,7 @@ const pixelIcons = createPixelIcons();
 function hydrateIcons(root) {
   pixelIcons.hydrate(root);
 }
-let socket = null;
 let studioShell = null;
-let sourceTransport = null;
 const selectionFeedback = createSelectionFeedback(
   document.getElementById('source-mapping-error'), document.getElementById('props-content'));
 const mutationScope = createMutationScope(() => ({
@@ -58,6 +60,65 @@ const mutationScope = createMutationScope(() => ({
   authoringRepresentation: document.getElementById('edit-representation').value || undefined
 }));
 const sourceMapping = createSourceMapping();
+const transport = createEditorTransport({
+  url: (window.location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + window.location.host + __glideBoot.socketPath,
+  token: __glideBoot.sessionToken,
+  mapping: sourceMapping,
+  digest: getFileDigest,
+  sameFile: sameSourceFile,
+  currentFile: () => currentFile,
+  id: () => 'edit:' + crypto.randomUUID(),
+  prepareEdit: edit => {
+    const proof = ownerProofs.get(edit.file + ':' + edit.line + ':' + edit.column);
+    return {
+      ...edit, change: mutationScope.capture(edit.change),
+      ...(proof ? { expectedDigest: proof.digest, hash: proof.hash } : {}),
+    };
+  },
+  error: error => showToast('error', error),
+  rejected: transactionId => {
+    if (pendingBatch && pendingBatch.batchId === transactionId) {
+      pendingBatch = null;
+      updateStagingBarUI();
+    }
+  },
+  // The files changed outside the editor: reload their digests/scopes so the next edit can save.
+  stale: files => {
+    files.forEach(file => {
+      if (!/\.(?:[cm]?ts|css)$/i.test(file)) transport.send({ type: 'get-tree', file });
+    });
+    editScopeController.reset();
+    editScopeController.request();
+    if (pendingBatch) reportStaleEdits();
+    else showToast('info', 'The file changed outside Glide. Glide reloaded it; make the edit again.');
+  },
+  connecting: () => updateConnectionState('connecting'),
+  opened: () => {
+    updateConnectionState('connected');
+    document.getElementById('ws-dot').classList.remove('error');
+    const status = document.getElementById('ws-status');
+    status.textContent = 'Connected to Glide server';
+    setTimeout(() => { status.textContent = 'Ready'; }, 2000);
+  },
+  closed: () => {
+    if (unansweredChanges) {
+      // Another editor on this server can pick a port before the reconnect, so only a new Load asks again.
+      proxyTargetPort = null;
+      unansweredChanges = 0;
+      document.getElementById('canvas-loading').style.display = 'none';
+      showToast('error', 'The connection closed while the preview was changing port. Click Load to try again.');
+    }
+    updateConnectionState('disconnected');
+    document.getElementById('ws-dot').classList.add('error');
+    document.getElementById('ws-status').textContent = 'Disconnected — retrying…';
+  },
+  failed: () => {
+    updateConnectionState('disconnected');
+    document.getElementById('ws-dot').classList.add('error');
+    document.getElementById('ws-status').textContent = 'Connection error';
+  },
+  received: handleServerMessage,
+});
 const commentStore = createComments();
 let currentFile = null;
 let selectedElement = null;
@@ -71,11 +132,7 @@ const editScopeController = createEditScope({
   },
   getSelected: () => selectedElement,
   parseSource: source => parseSource(source),
-  send: msg => {
-    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-    socket.send(JSON.stringify(msg));
-    return true;
-  },
+  send: message => transport.send(message),
   // A file moves to a new version with its tree, which also settles what still holds the old lines. A .ts file has none.
   setDigest: (file, digest) => { if (/\.[cm]?ts$/i.test(file) || !getFileDigest(file)) setTreelessDigest(file, digest); },
   registerAlias: (canonical, alias) => registerSourceAlias(canonical, alias),
@@ -87,11 +144,11 @@ const sourceProps = createSourceProps({
   selected: () => selectedElement?.source || null,
   parse: source => sourceMapping.parse(source, currentFile),
   digest: file => getFileDigest(file),
-  send: message => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message)); },
+  send: message => transport.send(message),
   edit: (source, change, digest) => {
     if (stagingModeActive) { stageEdit(source, change, selectedElement ? selectedElement.source : source); return; }
     const parsed = parseSource(source);
-    if (parsed && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'edit', ...parsed, expectedDigest: digest, change }));
+    if (parsed) transport.send({ type: 'edit', ...parsed, expectedDigest: digest, change });
   }
 });
 let selectedRect = null;
@@ -99,7 +156,6 @@ let selectedComputedStyles = null;
 // The element the computed styles and the inspector's tag describe; a deselection can leave them behind.
 let selectedComputedSource = null;
 const componentRootSources = new Set();
-let currentGeneration = 0;
 const expandedNodeIds = new Set();
 
 // Phase 2 state
@@ -651,12 +707,12 @@ const codeHighlighter = createCodeHighlighter();
 let elementSourceSeq = 0;
 const pendingElementSources = new Map();
 function requestElementSource(parsed, options) {
-  if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return Promise.resolve(null);
+  if (!parsed || !transport.isOpen()) return Promise.resolve(null);
   const id = ++elementSourceSeq;
   return new Promise(resolve => {
     const timer = setTimeout(() => { pendingElementSources.delete(id); resolve(null); }, 3000);
     pendingElementSources.set(id, reply => { clearTimeout(timer); resolve(reply); });
-    socket.send(JSON.stringify({
+    transport.send({
       type: 'get-element-source',
       requestId: id,
       file: parsed.file || currentFile,
@@ -664,7 +720,7 @@ function requestElementSource(parsed, options) {
       column: parsed.column,
       source: (parsed.file || currentFile) + ':' + parsed.line + ':' + parsed.column,
       includeFile: !!(options && options.includeFile),
-    }));
+    });
   });
 }
 
@@ -847,444 +903,350 @@ function toggleCodePanel() {
 // ═══════════════════════════════════════════════════════════════
 // WEBSOCKET
 // ═══════════════════════════════════════════════════════════════
-/** Does nothing while there is a connection: answers from a second one would mix with those of the first. */
-function connectSocket() {
-  if (socket && socket.readyState !== WebSocket.CLOSED) return;
-  updateConnectionState('connecting');
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  socket = new WebSocket(protocol + '//' + window.location.host + __glideBoot.socketPath);
-  socket.sendRaw = socket.send.bind(socket);
-  if (!sourceTransport) sourceTransport = createMutationTransport({
-    send: data => socket.sendRaw(data),
-    digest: file => typeof getFileDigest === 'function' ? getFileDigest(file) : fileDigests.get(normalizePathSlash(file)),
-    currentFile: () => currentFile,
-    id: () => 'edit:' + crypto.randomUUID(),
-    error: error => showToast('error', error),
-    rejected: transactionId => {
-      if (pendingBatch && pendingBatch.batchId === transactionId) {
-        pendingBatch = null;
-        updateStagingBarUI();
+function handleServerMessage(message) {
+  if (message.type === 'source-resolved') { applyResolvedSource(message); return; }
+  if (message.type === 'element-source') {
+    const cb = pendingElementSources.get(message.requestId);
+    if (cb) { pendingElementSources.delete(message.requestId); cb(message); }
+    return;
+  }
+  if (message.type === 'element-animation') {
+    if (typeof handleElementAnimation === 'function') handleElementAnimation(message);
+    return;
+  }
+  if (message.type === 'open_component_status') {
+    if (message.success && message.opened) showToast('success', 'Opened in editor');
+    else if (message.success) showToast('info', 'No VS Code or Cursor CLI found on PATH.');
+    else showToast('error', message.error || 'Could not open file in editor.');
+    return;
+  }
+  sourceProps.accept(message);
+  acceptEditScopes(message);
+  if (message.type === 'authenticated') {
+    // shortcut: Tailwind from a CDN script is not detected, choose "Tailwind" in the Style format menu then.
+    if (message.tailwind === false) document.getElementById('edit-representation').value = 'inline';
+    projectBreakpoints = Array.isArray(message.breakpoints) && message.breakpoints.length ? message.breakpoints : null;
+    if (message.theme) renderThemePanel(message.theme);
+    if (breakpointsOn) renderBreakpointMirrors();
+    transport.send({ type: 'get-tree', ...(currentFile ? { file: currentFile } : {}) });
+    transport.send({ type: 'list-routes' });
+    return;
+  }
+  if (message.type === 'routes') { renderRoutes(message.routes || []); return; }
+  if (message.type === 'assets') {
+    if (typeof renderAssetsPanel === 'function') renderAssetsPanel(message.assets || []);
+    return;
+  }
+  if (message.type === 'theme') {
+    renderThemePanel(message);
+    if (pendingThemeAdd) {
+      pendingThemeAdd = false;
+      const nameEl = document.getElementById('theme-add-name');
+      const valueEl = document.getElementById('theme-add-value');
+      if (nameEl) nameEl.value = '';
+      if (valueEl) valueEl.value = '';
+    }
+    return;
+  }
+  if (message.type === 'agent-activity') {
+    showAgentActivity(message.tool, message.source);
+    return;
+  }
+  if (message.type === 'agent-edit') {
+    acceptAgentEdit(message);
+    return;
+  }
+  if (message.type === 'agent-query') {
+    if (['screenshot', 'inspect', 'requests', 'resolve-request'].includes(message.query)) { answerAgent(message); return; }
+    // An agent asks over MCP what the user is pointing at.
+    const keys = ['display', 'flexDirection', 'gap', 'width', 'height', 'padding', 'margin', 'color', 'backgroundColor',
+      'fontSize', 'fontWeight', 'fontFamily', 'lineHeight', 'borderRadius', 'opacity'];
+    const styles = {};
+    const current = !!selectedElement && selectedComputedSource === selectedElement.source;
+    for (const key of keys) if (current && selectedComputedStyles && selectedComputedStyles[key] != null) styles[key] = selectedComputedStyles[key];
+    const sources = selectedSources.length ? selectedSources : selectedElement ? [selectedElement.source] : [];
+    transport.send({ type: 'agent-query-result', id: message.id, result: message.query === 'selection' ? {
+      page: document.getElementById('app-url').value,
+      selected: sources,
+      primary: selectedElement ? { source: selectedElement.source,
+        tag: current ? (document.getElementById('selected-tag').textContent || '').replace(/[<>]/g, '') || null : null, styles } : null,
+    } : null });
+    return;
+  }
+  if (message.type === 'file-digest') {
+    setTreelessDigest(message.file, message.digest);
+    syncFileMetadata(message);
+    return;
+  }
+  if (message.type === 'tree') {
+    if (!acceptTreeMessage(message)) return;
+    currentFile = message.file;
+    workspaceCanvas.update(message.file, message.workspaceObjects || []);
+    if (selectedElement && selectedElement.workspaceId) {
+      const updatedWs = workspaceCanvas.getSelected();
+      if (updatedWs) {
+        selectedElement = { source: updatedWs.source, workspaceId: updatedWs.id };
+        selectedSources = [updatedWs.source];
+        selectedRect = { x: updatedWs.x, y: updatedWs.y, width: updatedWs.width, height: updatedWs.height };
+        selectedRects = [selectedRect];
+        const syncWsField = (id, val) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = val; };
+        syncWsField('prop-x', Math.round(updatedWs.x || 0));
+        syncWsField('prop-y', Math.round(updatedWs.y || 0));
+        syncWsField('prop-w', Math.round(updatedWs.width || 0));
+        syncWsField('prop-h', Math.round(updatedWs.height || 0));
+        syncWsField('prop-text-content', updatedWs.text || '');
+        const wsText = document.getElementById('prop-text-content');
+        const wsCharCount = document.getElementById('prop-text-char-count');
+        if (wsText && wsCharCount) wsCharCount.textContent = wsText.value.length + ' chars';
+      } else if (sameSourceFile(message.file, (parseSource(selectedElement.source) || {}).file || message.file)) {
+        clearEditorSelection();
       }
-    },
-    // The files changed outside the editor: reload their digests/scopes so the next edit can save.
-    stale: files => {
-      files.forEach(file => {
-        if (!/\.(?:[cm]?ts|css)$/i.test(file)) {
-          socket.send(JSON.stringify({ type: 'get-tree', file }));
+    }
+    const dormantSources = (message.workspaceObjects || []).map(object => object.source);
+    const visibleLayers = nodes => nodes.filter(node => !dormantSources.some(source => isSourceMatch(convertNodeIdToSource(node.id, message.file), source)))
+      .map(node => ({ ...node, children: visibleLayers(node.children || []) }));
+    layerTree = visibleLayers(message.tree);
+
+    const baseName = currentFile ? normalizePathSlash(currentFile).split('/').pop() : 'Page 1';
+    const activePageName = document.getElementById('active-page-name');
+    if (activePageName) activePageName.textContent = baseName;
+    const headerFileName = document.getElementById('header-file-name');
+    if (headerFileName) { headerFileName.textContent = baseName; headerFileName.title = currentFile || ''; }
+    if (typeof studioShell !== 'undefined' && studioShell) studioShell.syncFileAndBranch(currentFile || '', typeof activeBranch === 'string' && activeBranch ? activeBranch.split('/').pop() : undefined);
+
+    // Always expand all nodes when loading a (possibly new) file tree
+    if (layerTree) {
+      expandedNodeIds.clear();
+      function expandAll(nodes) {
+        if (!nodes || !Array.isArray(nodes)) return;
+        nodes.forEach(n => {
+          expandedNodeIds.add(n.id);
+          if (n.children && n.children.length > 0) expandAll(n.children);
+        });
+      }
+      expandAll(layerTree);
+    }
+
+    // Auto-expand ancestors of currently selected element(s)
+    if (layerTree && selectedSources.length > 0) {
+      selectedSources.forEach(source => {
+        const node = findNodeBySource(layerTree, source);
+        if (node) {
+          const ancestors = findAncestors(layerTree, node.id);
+          if (ancestors) {
+            ancestors.forEach(id => expandedNodeIds.add(id));
+          }
         }
       });
-      if (typeof editScopeController !== 'undefined' && editScopeController) {
-        editScopeController.reset();
-        editScopeController.request();
-      }
-      if (pendingBatch) reportStaleEdits();
-      else showToast('info', 'The file changed outside Glide. Glide reloaded it; make the edit again.');
-    },
-    sameFile: (a, b) => typeof sameSourceFile === 'function' ? sameSourceFile(a, b) : normalizePathSlash(a) === normalizePathSlash(b),
-    mapping: sourceMapping
-  });
-  socket.send = data => {
-    const message = JSON.parse(data);
-    if (message.type === 'edit') {
-      message.change = mutationScope.capture(message.change);
-      const proof = typeof ownerProofs !== 'undefined' && ownerProofs.get(message.file + ':' + message.line + ':' + message.column);
-      if (proof) { message.expectedDigest = proof.digest; message.hash = proof.hash; }
     }
-    return sourceTransport.send(JSON.stringify(message));
-  };
-  const dot = document.getElementById('ws-dot');
-  const statusEl = document.getElementById('ws-status');
 
-  socket.addEventListener('open', () => {
-    socket.send(JSON.stringify({ type: 'hello', token: __glideBoot.sessionToken }));
-    updateConnectionState('connected');
-    dot.classList.remove('error');
-    statusEl.textContent = 'Connected to Glide server';
-    setTimeout(() => { statusEl.textContent = 'Ready'; }, 2000);
-  });
+    renderLayersTree(layerTree);
 
-  socket.addEventListener('close', () => {
-    sourceTransport.disconnected();
-    if (unansweredChanges) {
-      // Another editor on this server can pick a port before the reconnect, so only a new Load asks again.
-      proxyTargetPort = null;
-      unansweredChanges = 0;
-      document.getElementById('canvas-loading').style.display = 'none';
-      showToast('error', 'The connection closed while the preview was changing port. Click Load to try again.');
+    // Auto-scroll selected element into view
+    if (selectedSources.length > 0) {
+      requestAnimationFrame(() => {
+        const activeEl = document.querySelector('.layer-item.active');
+        if (activeEl) {
+          activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      });
     }
-    updateConnectionState('disconnected');
-    dot.classList.add('error');
-    statusEl.textContent = 'Disconnected — retrying…';
-    setTimeout(connectSocket, 2000);
-  });
-
-  socket.addEventListener('error', () => {
-    updateConnectionState('disconnected');
-    dot.classList.add('error');
-    statusEl.textContent = 'Connection error';
-  });
-
-  socket.addEventListener('message', (event) => {
-    try {
-      const message = JSON.parse(event.data);
-      if (message.type === 'source-resolved') { applyResolvedSource(message); return; }
-      if (message.type === 'element-source') {
-        const cb = pendingElementSources.get(message.requestId);
-        if (cb) { pendingElementSources.delete(message.requestId); cb(message); }
-        return;
+  } else if (message.type === 'scene_update') {
+    handleSceneUpdateMessage(message);
+  } else if (message.type === 'HISTORY_UPDATE') {
+    updateHistoryUI(message.stack, message.currentIndex);
+  } else if (message.type === 'status') {
+    const acceptedStatus = transport.accept(message);
+    const clearExclude = {};
+    if (typeof isResizing !== 'undefined' && isResizing) {
+      const activeResizeTarget = (selectedElement && selectedElement.source) || resizeSource;
+      const activeResizeProps = [];
+      if (resizeDir.includes('l') || resizeDir.includes('r')) activeResizeProps.push('width');
+      if (resizeDir.includes('t') || resizeDir.includes('b')) activeResizeProps.push('height');
+      if (activeResizeTarget && activeResizeProps.length > 0) {
+        clearExclude.excludeSourceId = activeResizeTarget;
+        clearExclude.excludeProperties = activeResizeProps;
       }
-      if (message.type === 'element-animation') {
-        if (typeof handleElementAnimation === 'function') handleElementAnimation(message);
-        return;
+    }
+    if (acceptedStatus && (Array.isArray(acceptedStatus.savedVersions) || Array.isArray(acceptedStatus.rolledBackVersions))) {
+      if (Array.isArray(acceptedStatus.rolledBackVersions) && acceptedStatus.rolledBackVersions.length > 0) {
+        clearOptimisticInIframe(false, undefined, undefined, { ...clearExclude, versions: acceptedStatus.rolledBackVersions });
       }
-      if (message.type === 'open_component_status') {
-        if (message.success && message.opened) showToast('success', 'Opened in editor');
-        else if (message.success) showToast('info', 'No VS Code or Cursor CLI found on PATH.');
-        else showToast('error', message.error || 'Could not open file in editor.');
-        return;
+      if (Array.isArray(acceptedStatus.savedVersions) && acceptedStatus.savedVersions.length > 0) {
+        clearOptimisticInIframe(true, undefined, undefined, { ...clearExclude, versions: acceptedStatus.savedVersions });
       }
-      sourceProps.accept(message);
-      acceptEditScopes(message);
-      if (message.type === 'authenticated') {
-        // shortcut: Tailwind from a CDN script is not detected, choose "Tailwind" in the Style format menu then.
-        if (message.tailwind === false) document.getElementById('edit-representation').value = 'inline';
-        projectBreakpoints = Array.isArray(message.breakpoints) && message.breakpoints.length ? message.breakpoints : null;
-        if (message.theme) renderThemePanel(message.theme);
-        if (breakpointsOn) renderBreakpointMirrors();
-        sourceTransport.connected();
-        socket.send(JSON.stringify({ type: 'get-tree', ...(currentFile ? { file: currentFile } : {}) }));
-        socket.send(JSON.stringify({ type: 'list-routes' }));
-        return;
-      }
-      if (message.type === 'routes') { renderRoutes(message.routes || []); return; }
-      if (message.type === 'assets') {
-        if (typeof renderAssetsPanel === 'function') renderAssetsPanel(message.assets || []);
-        return;
-      }
-      if (message.type === 'theme') {
-        renderThemePanel(message);
-        if (pendingThemeAdd) {
-          pendingThemeAdd = false;
-          const nameEl = document.getElementById('theme-add-name');
-          const valueEl = document.getElementById('theme-add-value');
-          if (nameEl) nameEl.value = '';
-          if (valueEl) valueEl.value = '';
-        }
-        return;
-      }
-      if (message.type === 'agent-activity') {
-        showAgentActivity(message.tool, message.source);
-        return;
-      }
-      if (message.type === 'agent-edit') {
-        acceptAgentEdit(message);
-        return;
-      }
-      if (message.type === 'agent-query') {
-        if (['screenshot', 'inspect', 'requests', 'resolve-request'].includes(message.query)) { answerAgent(message); return; }
-        // An agent asks over MCP what the user is pointing at.
-        const keys = ['display', 'flexDirection', 'gap', 'width', 'height', 'padding', 'margin', 'color', 'backgroundColor',
-          'fontSize', 'fontWeight', 'fontFamily', 'lineHeight', 'borderRadius', 'opacity'];
-        const styles = {};
-        const current = !!selectedElement && selectedComputedSource === selectedElement.source;
-        for (const key of keys) if (current && selectedComputedStyles && selectedComputedStyles[key] != null) styles[key] = selectedComputedStyles[key];
-        const sources = selectedSources.length ? selectedSources : selectedElement ? [selectedElement.source] : [];
-        socket.send(JSON.stringify({ type: 'agent-query-result', id: message.id, result: message.query === 'selection' ? {
-          page: document.getElementById('app-url').value,
-          selected: sources,
-          primary: selectedElement ? { source: selectedElement.source,
-            tag: current ? (document.getElementById('selected-tag').textContent || '').replace(/[<>]/g, '') || null : null, styles } : null,
-        } : null }));
-        return;
-      }
-      if (message.type === 'file-digest') {
-        setTreelessDigest(message.file, message.digest);
-        syncFileMetadata(message);
-        return;
-      }
-      if (message.type === 'tree') {
-        if (!acceptTreeMessage(message)) return;
-        currentFile = message.file;
-        currentGeneration = message.generation || 0;
-        workspaceCanvas.update(message.file, message.workspaceObjects || []);
-        if (selectedElement && selectedElement.workspaceId) {
-          const updatedWs = workspaceCanvas.getSelected();
-          if (updatedWs) {
-            selectedElement = { source: updatedWs.source, workspaceId: updatedWs.id };
-            selectedSources = [updatedWs.source];
-            selectedRect = { x: updatedWs.x, y: updatedWs.y, width: updatedWs.width, height: updatedWs.height };
-            selectedRects = [selectedRect];
-            const syncWsField = (id, val) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = val; };
-            syncWsField('prop-x', Math.round(updatedWs.x || 0));
-            syncWsField('prop-y', Math.round(updatedWs.y || 0));
-            syncWsField('prop-w', Math.round(updatedWs.width || 0));
-            syncWsField('prop-h', Math.round(updatedWs.height || 0));
-            syncWsField('prop-text-content', updatedWs.text || '');
-            const wsText = document.getElementById('prop-text-content');
-            const wsCharCount = document.getElementById('prop-text-char-count');
-            if (wsText && wsCharCount) wsCharCount.textContent = wsText.value.length + ' chars';
-          } else if (sameSourceFile(message.file, (parseSource(selectedElement.source) || {}).file || message.file)) {
-            clearEditorSelection();
-          }
-        }
-        const dormantSources = (message.workspaceObjects || []).map(object => object.source);
-        const visibleLayers = nodes => nodes.filter(node => !dormantSources.some(source => isSourceMatch(convertNodeIdToSource(node.id, message.file), source)))
-          .map(node => ({ ...node, children: visibleLayers(node.children || []) }));
-        layerTree = visibleLayers(message.tree);
-
-        const baseName = currentFile ? normalizePathSlash(currentFile).split('/').pop() : 'Page 1';
-        const activePageName = document.getElementById('active-page-name');
-        if (activePageName) activePageName.textContent = baseName;
-        const headerFileName = document.getElementById('header-file-name');
-        if (headerFileName) { headerFileName.textContent = baseName; headerFileName.title = currentFile || ''; }
-        if (typeof studioShell !== 'undefined' && studioShell) studioShell.syncFileAndBranch(currentFile || '', typeof activeBranch === 'string' && activeBranch ? activeBranch.split('/').pop() : undefined);
-
-        // Always expand all nodes when loading a (possibly new) file tree
-        if (layerTree) {
-          expandedNodeIds.clear();
-          function expandAll(nodes) {
-            if (!nodes || !Array.isArray(nodes)) return;
-            nodes.forEach(n => {
-              expandedNodeIds.add(n.id);
-              if (n.children && n.children.length > 0) expandAll(n.children);
-            });
-          }
-          expandAll(layerTree);
-        }
-
-        // Auto-expand ancestors of currently selected element(s)
-        if (layerTree && selectedSources.length > 0) {
-          selectedSources.forEach(source => {
-            const node = findNodeBySource(layerTree, source);
-            if (node) {
-              const ancestors = findAncestors(layerTree, node.id);
-              if (ancestors) {
-                ancestors.forEach(id => expandedNodeIds.add(id));
-              }
-            }
-          });
-        }
-
-        renderLayersTree(layerTree);
-
-        // Auto-scroll selected element into view
-        if (selectedSources.length > 0) {
-          requestAnimationFrame(() => {
-            const activeEl = document.querySelector('.layer-item.active');
-            if (activeEl) {
-              activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-            }
-          });
-        }
-      } else if (message.type === 'scene_update') {
-        handleSceneUpdateMessage(message);
-      } else if (message.type === 'HISTORY_UPDATE') {
-        updateHistoryUI(message.stack, message.currentIndex);
-      } else if (message.type === 'status') {
-        const acceptedStatus = sourceTransport.accept(message);
-        const clearExclude = {};
-        if (typeof isResizing !== 'undefined' && isResizing) {
-          const activeResizeTarget = (selectedElement && selectedElement.source) || resizeSource;
-          const activeResizeProps = [];
-          if (resizeDir.includes('l') || resizeDir.includes('r')) activeResizeProps.push('width');
-          if (resizeDir.includes('t') || resizeDir.includes('b')) activeResizeProps.push('height');
-          if (activeResizeTarget && activeResizeProps.length > 0) {
-            clearExclude.excludeSourceId = activeResizeTarget;
-            clearExclude.excludeProperties = activeResizeProps;
-          }
-        }
-        if (acceptedStatus && (Array.isArray(acceptedStatus.savedVersions) || Array.isArray(acceptedStatus.rolledBackVersions))) {
-          if (Array.isArray(acceptedStatus.rolledBackVersions) && acceptedStatus.rolledBackVersions.length > 0) {
-            clearOptimisticInIframe(false, undefined, undefined, { ...clearExclude, versions: acceptedStatus.rolledBackVersions });
-          }
-          if (Array.isArray(acceptedStatus.savedVersions) && acceptedStatus.savedVersions.length > 0) {
-            clearOptimisticInIframe(true, undefined, undefined, { ...clearExclude, versions: acceptedStatus.savedVersions });
-          }
-        } else if (!acceptedStatus && sourceTransport.pending() === 0 && !message.transactionId) {
-          clearOptimisticInIframe(message.success, undefined, undefined, Object.keys(clearExclude).length ? clearExclude : undefined);
-        }
-        // Ignore replayed confirmations for transactions already applied (e.g. from a double-clicked Apply retry):
-        // their moves must not be followed twice.
-        if (message.success && message.transactionId) {
-          if (appliedTransactions.has(message.transactionId)) {
-            releasePageMessages();
-            return;
-          }
-          appliedTransactions.add(message.transactionId);
-          if (appliedTransactions.size > 200) appliedTransactions.delete(appliedTransactions.values().next().value);
-        }
-        let continueStagedApply = false;
-        if (message.action === 'batch-edit' && pendingBatch && message.transactionId === pendingBatch.batchId) {
-          const finishedBatch = pendingBatch;
-          pendingBatch = null;
-          if (message.success) {
-            finishedBatch.items.forEach(({ source, key, item }) => {
-              const props = stagedEdits.get(source);
-              if (props && props.get(key) === item) props.delete(key);
-              if (props && props.size === 0) stagedEdits.delete(source);
-            });
-            stagedAppliedCount += (typeof message.count === 'number' ? message.count : finishedBatch.edits.length);
-            continueStagedApply = !!(finishedBatch.continueAfter && getStagedCount() > 0);
-            if (!continueStagedApply) {
-              clearPreviewInIframe();
-              showToast('success', 'Applied ' + stagedAppliedCount + ' source changes');
-              stagedAppliedCount = 0;
-            }
-          } else {
-            stagedAppliedCount = 0;
-          }
-          updateStagingBarUI();
-        }
-        if (message.transactionId && (message.transactionId === duplicateTransaction || message.transactionId === insertTransaction)) {
-          if (message.transactionId === duplicateTransaction) duplicateTransaction = null;
-          if (message.transactionId === insertTransaction) insertTransaction = null;
-          selectOnRender = message.success && message.createdSourceIds ? message.createdSourceIds[0] || null : null;
-          if (selectOnRenderTimer) { clearTimeout(selectOnRenderTimer); selectOnRenderTimer = null; }
-          if (selectOnRender) {
-            selectOnRenderTimer = setTimeout(() => { selectOnRender = null; selectOnRenderTimer = null; }, 2500);
-            const insertedFrame = primaryPreview();
-            if (insertedFrame && insertedFrame.contentWindow) {
-              insertedFrame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender }, '*');
-            }
-          }
-        }
-        if (message.success) {
-          applyTransactionMappings(message);
-          if (continueStagedApply && getStagedCount() > 0) {
-            applyStagedEdits(true);
-          }
-          refreshSelectionPanels();
-          if (typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof requestProjectAssets === 'function') {
-            requestProjectAssets();
-          }
-          if (typeof message.generation === 'number') {
-            currentGeneration = message.generation;
-          }
-          if (currentFile && socket && socket.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({ type: 'get-tree', file: currentFile }));
-          }
-          if (message.action === 'undo' || message.action === 'redo') {
-            showToast('success', message.message || 'Action completed');
-          } else {
-            // Save feedback: subtle pulse on canvas border
-            showSaveFlash();
-          }
-          if (typeof scheduleLivePreviewReload === 'function') scheduleLivePreviewReload();
-        } else {
-          console.error('[Glide] Server error:', message.error);
-          workspaceCanvas.refresh();
-          if (message.error && message.error.includes('STALE_GENERATION')) {
-            if (currentFile && socket && socket.readyState === WebSocket.OPEN) {
-              socket.send(JSON.stringify({ type: 'get-tree', file: currentFile }));
-            }
-          } else if (message.error && /^NOTHING_TO_(UNDO|REDO):/.test(message.error)) {
-            showToast('info', message.error.replace(/^[A-Z_]+: /, ''));
-          } else if (!(message.action === 'batch-edit' && message.error && message.error.startsWith('STALE_DIGEST'))) {
-            // An edit's stale digest is explained by the transport, which reloads the file.
-            showToast('error', message.error || 'Server error');
-          }
-        }
-        // Page messages held behind this confirmation run now, in the order the page sent them.
+    } else if (!acceptedStatus && transport.pending() === 0 && !message.transactionId) {
+      clearOptimisticInIframe(message.success, undefined, undefined, Object.keys(clearExclude).length ? clearExclude : undefined);
+    }
+    // Ignore replayed confirmations for transactions already applied (e.g. from a double-clicked Apply retry):
+    // their moves must not be followed twice.
+    if (message.success && message.transactionId) {
+      if (appliedTransactions.has(message.transactionId)) {
         releasePageMessages();
-      } else if (message.type === 'target-port') {
-        targetPortAnswered(message);
-      } else if (message.type === 'git-status') {
-        if (message.success) {
-          if (message.action === 'create') {
-            activeBranch = message.branch;
-            const btn = document.getElementById('btn-branching');
-            if (btn) {
-              btn.classList.add('active');
-              btn.textContent = '⎇ ' + activeBranch.split('/').pop();
-            }
-            const nameLabel = document.getElementById('active-branch-name');
-            if (nameLabel) {
-              nameLabel.textContent = activeBranch.split('/').pop();
-              nameLabel.style.color = 'var(--accent-color)';
-            }
-            if (typeof studioShell !== 'undefined' && studioShell) { studioShell.syncFileAndBranch(undefined, activeBranch.split('/').pop()); studioShell.syncPrefsMenuLabels(); }
-            showToast('success', 'Checked out branch: ' + activeBranch);
-          } else if (message.action === 'finalize') {
-            showToast('success', 'Visual edits staged and committed successfully!');
-            if (typeof message.branch === 'string' && message.branch) {
-              activeBranch = message.branch;
-              const btn = document.getElementById('btn-branching');
-              if (btn) {
-                btn.classList.add('active');
-                btn.textContent = '⎇ ' + activeBranch.split('/').pop();
-              }
-              const nameLabel = document.getElementById('active-branch-name');
-              if (nameLabel) {
-                nameLabel.textContent = activeBranch.split('/').pop();
-                nameLabel.style.color = 'var(--accent-color)';
-              }
-            }
-            const publishModal = document.getElementById('publish-modal');
-            const publishLink = document.getElementById('publish-link');
-            const publishLabel = document.getElementById('publish-branch-label');
-            const publishBtn = document.getElementById('btn-publish');
-            if (publishLabel) publishLabel.textContent = activeBranch || 'this branch';
-            if (publishBtn) { publishBtn.disabled = false; publishBtn.textContent = 'Push and open pull request'; }
-            if (publishModal) publishModal.style.display = 'flex';
-            if (publishLink) { publishLink.style.display = 'none'; publishLink.style.color = ''; publishLink.textContent = ''; }
-          } else if (message.action === 'publish') {
-            const publishBtn = document.getElementById('btn-publish');
-            if (publishBtn) { publishBtn.disabled = false; publishBtn.textContent = 'Push and open pull request'; }
-            const link = document.getElementById('publish-link');
-            const url = message.url || 'Pushed';
-            if (link) {
-              link.style.display = 'block';
-              link.style.color = '';
-              link.textContent = '';
-              if (url.indexOf('https://') === 0 || url.indexOf('http://') === 0) {
-                const anchor = document.createElement('a');
-                anchor.href = url;
-                anchor.target = '_blank';
-                anchor.rel = 'noreferrer';
-                anchor.textContent = url;
-                link.appendChild(anchor);
-              } else {
-                link.textContent = url;
-              }
-              if (message.warning) {
-                const note = document.createElement('div');
-                note.style.cssText = 'margin-top:6px;font-size:11px;color:#fbbf24;';
-                note.textContent = message.warning;
-                link.appendChild(note);
-              }
-            }
-            showToast('success', message.warning ? 'Branch pushed (open PR via link)' : 'Pushed');
-          }
-        } else {
-          if (message.action === 'publish') {
-            const publishBtn = document.getElementById('btn-publish');
-            if (publishBtn) { publishBtn.disabled = false; publishBtn.textContent = 'Push and open pull request'; }
-            const link = document.getElementById('publish-link');
-            if (link) {
-              link.style.display = 'block';
-              link.style.color = '#f87171';
-              link.textContent = message.error || 'Failed to publish branch.';
-            }
-          }
-          console.error('[Glide] Git error:', message.error);
-          showToast('error', 'Git error: ' + message.error);
+        return;
+      }
+      appliedTransactions.add(message.transactionId);
+      if (appliedTransactions.size > 200) appliedTransactions.delete(appliedTransactions.values().next().value);
+    }
+    let continueStagedApply = false;
+    if (message.action === 'batch-edit' && pendingBatch && message.transactionId === pendingBatch.batchId) {
+      const finishedBatch = pendingBatch;
+      pendingBatch = null;
+      if (message.success) {
+        finishedBatch.items.forEach(({ source, key, item }) => {
+          const props = stagedEdits.get(source);
+          if (props && props.get(key) === item) props.delete(key);
+          if (props && props.size === 0) stagedEdits.delete(source);
+        });
+        stagedAppliedCount += (typeof message.count === 'number' ? message.count : finishedBatch.edits.length);
+        continueStagedApply = !!(finishedBatch.continueAfter && getStagedCount() > 0);
+        if (!continueStagedApply) {
+          clearPreviewInIframe();
+          showToast('success', 'Applied ' + stagedAppliedCount + ' source changes');
+          stagedAppliedCount = 0;
         }
-      } else if (message.type === 'resolved_component') {
-        if (message.success && message.file) {
-          const shortFile = message.file.split(/[\/]/).pop();
-          showToast('success', 'Resolved <' + message.componentName + '> in ' + shortFile + (message.line ? (':' + message.line) : ''));
-          currentFile = message.file;
-          if (socket && socket.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({ type: 'get-tree', file: message.file }));
-          }
-        } else {
-          showToast('error', message.error || ('Could not resolve component <' + message.componentName + '>'));
+      } else {
+        stagedAppliedCount = 0;
+      }
+      updateStagingBarUI();
+    }
+    if (message.transactionId && (message.transactionId === duplicateTransaction || message.transactionId === insertTransaction)) {
+      if (message.transactionId === duplicateTransaction) duplicateTransaction = null;
+      if (message.transactionId === insertTransaction) insertTransaction = null;
+      selectOnRender = message.success && message.createdSourceIds ? message.createdSourceIds[0] || null : null;
+      if (selectOnRenderTimer) { clearTimeout(selectOnRenderTimer); selectOnRenderTimer = null; }
+      if (selectOnRender) {
+        selectOnRenderTimer = setTimeout(() => { selectOnRender = null; selectOnRenderTimer = null; }, 2500);
+        const insertedFrame = primaryPreview();
+        if (insertedFrame && insertedFrame.contentWindow) {
+          insertedFrame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender }, '*');
         }
       }
-    } catch (e) {
-      console.error('[Glide] WS parse error:', e);
     }
-  });
+    if (message.success) {
+      applyTransactionMappings(message);
+      if (continueStagedApply && getStagedCount() > 0) {
+        applyStagedEdits(true);
+      }
+      refreshSelectionPanels();
+      if (typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof requestProjectAssets === 'function') {
+        requestProjectAssets();
+      }
+      if (currentFile) {
+        transport.send({ type: 'get-tree', file: currentFile });
+      }
+      if (message.action === 'undo' || message.action === 'redo') {
+        showToast('success', message.message || 'Action completed');
+      } else {
+        // Save feedback: subtle pulse on canvas border
+        showSaveFlash();
+      }
+      if (typeof scheduleLivePreviewReload === 'function') scheduleLivePreviewReload();
+    } else {
+      console.error('[Glide] Server error:', message.error);
+      workspaceCanvas.refresh();
+      if (message.error && /^NOTHING_TO_(UNDO|REDO):/.test(message.error)) {
+        showToast('info', message.error.replace(/^[A-Z_]+: /, ''));
+      } else if (!(message.action === 'batch-edit' && message.error && message.error.startsWith('STALE_DIGEST'))) {
+        // An edit's stale digest is explained by the transport, which reloads the file.
+        showToast('error', message.error || 'Server error');
+      }
+    }
+    // Page messages held behind this confirmation run now, in the order the page sent them.
+    releasePageMessages();
+  } else if (message.type === 'target-port') {
+    targetPortAnswered(message);
+  } else if (message.type === 'git-status') {
+    if (message.success) {
+      if (message.action === 'create') {
+        activeBranch = message.branch;
+        const btn = document.getElementById('btn-branching');
+        if (btn) {
+          btn.classList.add('active');
+          btn.textContent = '⎇ ' + activeBranch.split('/').pop();
+        }
+        const nameLabel = document.getElementById('active-branch-name');
+        if (nameLabel) {
+          nameLabel.textContent = activeBranch.split('/').pop();
+          nameLabel.style.color = 'var(--accent-color)';
+        }
+        if (typeof studioShell !== 'undefined' && studioShell) { studioShell.syncFileAndBranch(undefined, activeBranch.split('/').pop()); studioShell.syncPrefsMenuLabels(); }
+        showToast('success', 'Checked out branch: ' + activeBranch);
+      } else if (message.action === 'finalize') {
+        showToast('success', 'Visual edits staged and committed successfully!');
+        if (typeof message.branch === 'string' && message.branch) {
+          activeBranch = message.branch;
+          const btn = document.getElementById('btn-branching');
+          if (btn) {
+            btn.classList.add('active');
+            btn.textContent = '⎇ ' + activeBranch.split('/').pop();
+          }
+          const nameLabel = document.getElementById('active-branch-name');
+          if (nameLabel) {
+            nameLabel.textContent = activeBranch.split('/').pop();
+            nameLabel.style.color = 'var(--accent-color)';
+          }
+        }
+        const publishModal = document.getElementById('publish-modal');
+        const publishLink = document.getElementById('publish-link');
+        const publishLabel = document.getElementById('publish-branch-label');
+        const publishBtn = document.getElementById('btn-publish');
+        if (publishLabel) publishLabel.textContent = activeBranch || 'this branch';
+        if (publishBtn) { publishBtn.disabled = false; publishBtn.textContent = 'Push and open pull request'; }
+        if (publishModal) publishModal.style.display = 'flex';
+        if (publishLink) { publishLink.style.display = 'none'; publishLink.style.color = ''; publishLink.textContent = ''; }
+      } else if (message.action === 'publish') {
+        const publishBtn = document.getElementById('btn-publish');
+        if (publishBtn) { publishBtn.disabled = false; publishBtn.textContent = 'Push and open pull request'; }
+        const link = document.getElementById('publish-link');
+        const url = message.url || 'Pushed';
+        if (link) {
+          link.style.display = 'block';
+          link.style.color = '';
+          link.textContent = '';
+          if (url.indexOf('https://') === 0 || url.indexOf('http://') === 0) {
+            const anchor = document.createElement('a');
+            anchor.href = url;
+            anchor.target = '_blank';
+            anchor.rel = 'noreferrer';
+            anchor.textContent = url;
+            link.appendChild(anchor);
+          } else {
+            link.textContent = url;
+          }
+          if (message.warning) {
+            const note = document.createElement('div');
+            note.style.cssText = 'margin-top:6px;font-size:11px;color:#fbbf24;';
+            note.textContent = message.warning;
+            link.appendChild(note);
+          }
+        }
+        showToast('success', message.warning ? 'Branch pushed (open PR via link)' : 'Pushed');
+      }
+    } else {
+      if (message.action === 'publish') {
+        const publishBtn = document.getElementById('btn-publish');
+        if (publishBtn) { publishBtn.disabled = false; publishBtn.textContent = 'Push and open pull request'; }
+        const link = document.getElementById('publish-link');
+        if (link) {
+          link.style.display = 'block';
+          link.style.color = '#f87171';
+          link.textContent = message.error || 'Failed to publish branch.';
+        }
+      }
+      console.error('[Glide] Git error:', message.error);
+      showToast('error', 'Git error: ' + message.error);
+    }
+  } else if (message.type === 'resolved_component') {
+    if (message.success && message.file) {
+      const shortFile = message.file.split(/[\/]/).pop();
+      showToast('success', 'Resolved <' + message.componentName + '> in ' + shortFile + (message.line ? (':' + message.line) : ''));
+      currentFile = message.file;
+      transport.send({ type: 'get-tree', file: message.file });
+    } else {
+      showToast('error', message.error || ('Could not resolve component <' + message.componentName + '>'));
+    }
+  }
 }
 
 function postToPreviewFrames(payload, breakpoint, onlyFrame) {
@@ -1329,7 +1291,6 @@ try {
   }
 } catch(e) {}
 const stagedEdits = new Map(); // sourceId -> Map<propKey, { change, parsed, timestamp }>
-const fileDigests = new Map();
 let pendingBatch = null;
 let stagedAppliedCount = 0;
 const appliedTransactions = new Set();
@@ -1516,17 +1477,15 @@ function applyStagedPreviews(filterTarget, onlyFrame, activePseudoState) {
     propMap.forEach((item) => {
       const domTarget = item.previewTarget || source;
       if (filterTarget && domTarget !== filterTarget) return;
-      if (typeof getFileDigest === 'function') {
-        if (item.parsed && item.parsed.file && item.parsed.expectedDigest) {
-          const curDigest = getFileDigest(item.parsed.file);
-          if (curDigest && curDigest !== item.parsed.expectedDigest) return;
-        }
-        if (item.sideEffectDigests) {
-          const seFiles = Object.keys(item.sideEffectDigests);
-          for (let si = 0; si < seFiles.length; si++) {
-            const curSe = getFileDigest(seFiles[si]);
-            if (curSe && curSe !== item.sideEffectDigests[seFiles[si]]) return;
-          }
+      if (item.parsed && item.parsed.file && item.parsed.expectedDigest) {
+        const curDigest = getFileDigest(item.parsed.file);
+        if (curDigest && curDigest !== item.parsed.expectedDigest) return;
+      }
+      if (item.sideEffectDigests) {
+        const seFiles = Object.keys(item.sideEffectDigests);
+        for (let si = 0; si < seFiles.length; si++) {
+          const curSe = getFileDigest(seFiles[si]);
+          if (curSe && curSe !== item.sideEffectDigests[seFiles[si]]) return;
         }
       }
       const ch = item.change;
@@ -1604,12 +1563,12 @@ function reportStaleEdits() {
 
 function applyStagedEdits(continuing) {
   const isContinuation = continuing === true;
-  if (!socket || socket.readyState !== WebSocket.OPEN) {
+  if (!transport.isOpen()) {
     showToast('error', 'WebSocket not connected');
     return;
   }
   if (pendingBatch) {
-    socket.send(JSON.stringify({ type: 'batch-edit', batchId: pendingBatch.batchId, edits: pendingBatch.edits }));
+    transport.send({ type: 'batch-edit', batchId: pendingBatch.batchId, edits: pendingBatch.edits });
     return;
   }
   if (!isContinuation) stagedAppliedCount = 0;
@@ -1625,9 +1584,6 @@ function applyStagedEdits(continuing) {
         line: item.parsed.line,
         column: item.parsed.column,
         hash: item.parsed.hash,
-        selector: item.parsed.cstSelector || null,
-        generation: currentGeneration,
-        viewportWidth: iframeWidth.current,
         ...(item.sideEffectFiles ? { sideEffectFiles: item.sideEffectFiles } : {}),
         ...(item.sideEffectDigests ? { sideEffectDigests: item.sideEffectDigests } : {}),
         change: item.change
@@ -1668,11 +1624,11 @@ function applyStagedEdits(continuing) {
   if (edits.length === 0) return;
 
   pendingBatch = { batchId: 'batch:' + crypto.randomUUID(), edits, items, continueAfter };
-  socket.send(JSON.stringify({
+  transport.send({
     type: 'batch-edit',
     batchId: pendingBatch.batchId,
     edits: edits
-  }));
+  });
 
   if (!isContinuation) showToast('info', 'Waiting for source persistence');
 }
@@ -1710,7 +1666,7 @@ function sendEdit(change, fromPage) {
     return;
   }
 
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!transport.isOpen()) return;
 
   // Apply optimistically immediately
   let previewVersion;
@@ -1756,7 +1712,7 @@ function flushPendingEdits() {
     }
   };
 
-  if (!socket || socket.readyState !== WebSocket.OPEN) {
+  if (!transport.isOpen()) {
     queue.forEach(rollbackItem);
     return;
   }
@@ -1768,19 +1724,16 @@ function flushPendingEdits() {
       return;
     }
     const targetFile = parsed.file || currentFile;
-    const admitted = socket.send(JSON.stringify({
+    const admitted = transport.send({
       type: 'edit',
       file: targetFile,
       line: parsed.line,
       column: parsed.column,
       hash: parsed.hash,
-      selector: parsed.cstSelector || null,
-      generation: currentGeneration,
-      viewportWidth: iframeWidth.current,
       ...(typeof item.previewVersion === 'number' ? { previewVersion: item.previewVersion } : {}),
       ...(item.sideEffectFiles ? { sideEffectFiles: item.sideEffectFiles } : {}),
       change: item.change
-    }));
+    });
     if (admitted === false) rollbackItem(item);
   });
 }
@@ -1801,30 +1754,6 @@ function setTreelessDigest(file, digest) {
 // ═══════════════════════════════════════════════════════════════
 // SOURCE HELPERS
 // ═══════════════════════════════════════════════════════════════
-function normalizePathSlash(str) {
-  if (!str || typeof str !== 'string') return '';
-  return str.split(String.fromCharCode(92)).join('/');
-}
-
-const sourceFileAliases = new Map();
-function registerSourceAlias(canonical, alias) {
-  const normCanon = normalizePathSlash(canonical);
-  const normAlias = normalizePathSlash(alias);
-  if (!normCanon || !normAlias) return;
-  sourceFileAliases.set(normAlias, normCanon);
-  const lowerAlias = /^[a-z]:/i.test(normAlias) ? normAlias.charAt(0).toLowerCase() + normAlias.slice(1) : normAlias;
-  if (lowerAlias !== normAlias) sourceFileAliases.set(lowerAlias, normCanon);
-}
-function sameSourceFile(a, b) {
-  const low = s => (/^[a-z]:/i.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s);
-  const normA = normalizePathSlash(a);
-  const normB = normalizePathSlash(b);
-  const first = sourceFileAliases.get(normA) || sourceFileAliases.get(low(normA)) || normA;
-  const second = sourceFileAliases.get(normB) || sourceFileAliases.get(low(normB)) || normB;
-  if (!first || !second) return false;
-  return /^[a-z]:/i.test(first) && /^[a-z]:/i.test(second)
-    ? first.toLowerCase() === second.toLowerCase() : first === second;
-}
 function syncFileMetadata(message) {
   if (message.file) {
     registerSourceAlias(message.file, message.file);
@@ -1902,17 +1831,14 @@ function handleSceneUpdateMessage(message) {
     registerSourceAlias(message.file, message.relativeFile);
   }
   const activeFile = !message.file || (currentFile && sameSourceFile(message.file, currentFile));
-  if (typeof message.generation === 'number' && (!currentFile || activeFile)) {
-    currentGeneration = message.generation;
-  }
   // Request fresh scene nodes with bounding rects from iframe bridge
   const ifr = primaryPreview();
   if (ifr && ifr.contentWindow) {
     ifr.contentWindow.postMessage({ type: 'glide:request-scene-nodes' }, '*');
   }
   // If the edited file is currently displayed, request fresh component tree
-  if (currentFile && activeFile && socket && socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ type: 'get-tree', file: currentFile }));
+  if (currentFile && activeFile) {
+    transport.send({ type: 'get-tree', file: currentFile });
   }
 }
 
@@ -1972,37 +1898,8 @@ async function renderSettled() {
   for (let waited = 0; pendingStampRemaps.length && waited < 1500; waited += 50) await new Promise(done => setTimeout(done, 50));
 }
 
-/** Stores a file's digest under this spelling, canonical Windows drive casing, and every alias. */
-function setFileDigest(file, digest) {
-  const low = s => (/^[a-z]:/i.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s);
-  const key = normalizePathSlash(file);
-  if (!key) return;
-  const canon = low(key);
-  fileDigests.set(key, digest);
-  if (canon !== key) fileDigests.set(canon, digest);
-  sourceFileAliases.forEach((target, alias) => {
-    if (sameSourceFile(alias, key)) {
-      fileDigests.set(alias, digest);
-      const aliasCanon = low(alias);
-      if (aliasCanon !== alias) fileDigests.set(aliasCanon, digest);
-    }
-  });
-}
-
-function getFileDigest(file) {
-  const key = normalizePathSlash(file);
-  if (!key) return undefined;
-  if (fileDigests.has(key)) return fileDigests.get(key);
-  const canon = /^[a-z]:/i.test(key) ? key.charAt(0).toLowerCase() + key.slice(1) : key;
-  if (fileDigests.has(canon)) return fileDigests.get(canon);
-  for (const [k, v] of fileDigests.entries()) {
-    if (sameSourceFile(k, key)) return v;
-  }
-  return undefined;
-}
-
 function requireEditDigest(file, line, column, fallbackHash) {
-  const proof = typeof ownerProofs !== 'undefined' && ownerProofs.get(file + ':' + line + ':' + column);
+  const proof = ownerProofs.get(file + ':' + line + ':' + column);
   const digest = (proof && proof.digest) || getFileDigest(file);
   if (!digest) {
     showToast('error', 'Source mapping is not ready. Select the element again.');
@@ -2035,18 +1932,15 @@ function applyTransactionMappings(message) {
   // Read before the write below. Undo of a delete comes back as these bytes and carries no anchor mapping.
   const priorDigests = changedFiles.map(file => ({
     path: file.path,
-    prior: (typeof getFileDigest === 'function' ? getFileDigest(file.path) : undefined)
-      || (typeof fileDigests !== 'undefined' ? fileDigests.get(normalizePathSlash(file.path)) : undefined) || file.oldDigest,
+    prior: getFileDigest(file.path) || file.oldDigest,
     next: file.newDigest
   }));
   changedFiles.forEach(file => {
     if (file.relativePath) {
-      if (typeof registerSourceAlias === 'function') registerSourceAlias(file.path, file.relativePath);
-      if (typeof setFileDigest === 'function') setFileDigest(file.relativePath, file.newDigest);
-      else fileDigests.set(normalizePathSlash(file.relativePath), file.newDigest);
+      registerSourceAlias(file.path, file.relativePath);
+      setFileDigest(file.relativePath, file.newDigest);
     }
-    if (typeof setFileDigest === 'function') setFileDigest(file.path, file.newDigest);
-    else fileDigests.set(normalizePathSlash(file.path), file.newDigest);
+    setFileDigest(file.path, file.newDigest);
   });
   const remaps = message.selectionRemaps || [];
   const deleted = new Set(message.deletedSourceIds || []);
@@ -2081,7 +1975,6 @@ function applyTransactionMappings(message) {
 
   const remap = source => (remaps.length ? sourceMapping.remap(source, remaps, currentFile) : source);
   if (typeof stagedEdits !== 'undefined' && stagedEdits.size) {
-    const sameFilePath = (a, b) => (typeof sameSourceFile === 'function' ? sameSourceFile(a, b) : normalizePathSlash(a) === normalizePathSlash(b));
     const entries = Array.from(stagedEdits.entries());
     stagedEdits.clear();
     const stage = (key, propKey, item) => {
@@ -2092,7 +1985,7 @@ function applyTransactionMappings(message) {
       const nextKey = remap(sourceKey);
       const nextParsed = parseSource(nextKey);
       propMap.forEach((item, propKey) => {
-        const inFile = file => !!file && sameFilePath(file, item.parsed.file);
+        const inFile = file => !!file && sameSourceFile(file, item.parsed.file);
         const changed = changedFiles.find(f => inFile(f.path) || inFile(f.relativePath));
         // Made before an outside change: this save's moves say nothing about its line.
         if (changed && item.parsed.expectedDigest !== changed.oldDigest) { stage(sourceKey, propKey, item); return; }
@@ -2104,8 +1997,8 @@ function applyTransactionMappings(message) {
           const updatedDigests = { ...item.sideEffectDigests };
           Object.keys(updatedDigests).forEach(seKey => {
             const seChanged = changedFiles.find(f =>
-              (f.path && sameFilePath(f.path, seKey))
-              || (f.relativePath && sameFilePath(f.relativePath, seKey))
+              (f.path && sameSourceFile(f.path, seKey))
+              || (f.relativePath && sameSourceFile(f.relativePath, seKey))
             );
             if (seChanged && seChanged.newDigest && updatedDigests[seKey] === seChanged.oldDigest) updatedDigests[seKey] = seChanged.newDigest;
           });
@@ -2138,8 +2031,7 @@ function applyTransactionMappings(message) {
   const applyAnchor = item => {
     if (!item || !item.source) return item;
     const parsed = parseSource(item.source);
-    const same = (a, b) => (typeof sameSourceFile === 'function' ? sameSourceFile(a, b) : normalizePathSlash(a) === normalizePathSlash(b));
-    const file = parsed && parsed.file ? priorDigests.find(entry => same(entry.path, parsed.file)) : undefined;
+    const file = parsed && parsed.file ? priorDigests.find(entry => sameSourceFile(entry.path, parsed.file)) : undefined;
     if (!item.gone && isDeleted(item.source)) {
       const next = { ...item, gone: true, goneEntry: '' };
       if (file && file.next) next.goneDigest = file.next;
@@ -2254,8 +2146,7 @@ function applyTransactionMappings(message) {
   remaps.forEach(item => {
     const target = parseSource(item.oldSourceId);
     if (target && item.newDigest) {
-      if (typeof setFileDigest === 'function') setFileDigest(target.file, item.newDigest);
-      else fileDigests.set(target.file, item.newDigest);
+      setFileDigest(target.file, item.newDigest);
     }
   });
 }
@@ -2346,7 +2237,7 @@ function sendLayerTextEdit(source, newText, node) {
     if (node) node.text = newText;
     stageEdit(source, change);
   } else {
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
+    if (!transport.isOpen()) {
       renderLayersTree(layerTree);
       showToast('error', 'WebSocket not connected');
       return;
@@ -2359,18 +2250,15 @@ function sendLayerTextEdit(source, newText, node) {
     }
     const targetFile = parsed.file || currentFile;
     const previewVersion = typeof optimisticPreviewVersion === 'number' ? ++optimisticPreviewVersion : undefined;
-    const admitted = socket.send(JSON.stringify({
+    const admitted = transport.send({
       type: 'edit',
       file: targetFile,
       line: parsed.line,
       column: parsed.column,
       hash: parsed.hash,
-      selector: parsed.cstSelector || null,
-      generation: currentGeneration,
-      viewportWidth: iframeWidth.current,
       ...(previewVersion !== undefined ? { previewVersion } : {}),
       change: change
-    }));
+    });
     if (admitted === false) {
       renderLayersTree(layerTree);
       return;
@@ -3024,16 +2912,16 @@ document.addEventListener('keydown', (e) => {
   // Ctrl+Z = undo, Ctrl+Shift+Z / Ctrl+Y = redo
   if (ctrl && (key === 'z' || key === 'Z') && !e.shiftKey) {
     e.preventDefault();
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: 'undo' }));
+    if (transport.isOpen()) {
+      transport.send({ type: 'undo' });
       showToast('info', 'Undoing last change...');
     }
     return;
   }
   if (ctrl && (((key === 'z' || key === 'Z') && e.shiftKey) || key === 'y' || key === 'Y')) {
     e.preventDefault();
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: 'redo' }));
+    if (transport.isOpen()) {
+      transport.send({ type: 'redo' });
       showToast('info', 'Redoing last change...');
     }
     return;
@@ -3210,11 +3098,11 @@ function insideFrame(x, y) {
 // Outside-frame edits write immediately in both modes: staged previews only reach the page, and these objects are drawn from source.
 function mutateWorkspace(source, change) {
   const parsed = parseSource(source);
-  if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!parsed || !transport.isOpen()) return;
   // The server rejects edits whose digest does not match the file on disk.
-  const expectedDigest = typeof getFileDigest === 'function' ? getFileDigest(parsed.file) : fileDigests.get(normalizePathSlash(parsed.file));
+  const expectedDigest = getFileDigest(parsed.file);
   if (!expectedDigest) { showToast('error', 'Source mapping is not ready. Select the element again.'); return; }
-  socket.send(JSON.stringify({ type: 'edit', ...parsed, expectedDigest, change }));
+  transport.send({ type: 'edit', ...parsed, expectedDigest, change });
 }
 function selectWorkspaceObject(source, object) {
   // A pending Inspector value belongs to the previous selection.
@@ -3867,8 +3755,8 @@ function resolveParentAtPoint(x, y) {
 
 // The editor has a digest only for a file whose tree it loaded, and every source edit needs one.
 async function ensureDigest(file) {
-  if (getFileDigest(file) || !socket || socket.readyState !== WebSocket.OPEN) return;
-  socket.send(JSON.stringify({ type: 'get-tree', file }));
+  if (getFileDigest(file) || !transport.isOpen()) return;
+  transport.send({ type: 'get-tree', file });
   for (let tries = 0; tries < 30 && !getFileDigest(file); tries++) await new Promise(resolve => setTimeout(resolve, 100));
 }
 
@@ -3905,11 +3793,11 @@ async function dispatchShapeInsert(tool, x, y, width, height, drawn = true, shap
   const elementType = elemTypeMap[tool] || 'rectangle';
 
   await ensureDigest(targetFile);
-  if (socket && socket.readyState === WebSocket.OPEN) {
+  if (transport.isOpen()) {
     insertTransaction = !detached ? 'edit:' + crypto.randomUUID() : null;
     // Inside the page a new element joins the layout next to the nearest child instead of
     // floating at the drawn point, so it moves with the content around it.
-    socket.send(JSON.stringify({
+    transport.send({
       type: 'insert',
       file: targetFile,
       parentId: parentId,
@@ -3923,7 +3811,7 @@ async function dispatchShapeInsert(tool, x, y, width, height, drawn = true, shap
       width: Math.round(width),
       height: Math.round(height),
       ...(shape || {})
-    }));
+    });
     showToast('info', 'Saving ' + elementType + ' to source…');
   } else {
     showToast('error', 'Server connection not ready');
@@ -4086,8 +3974,8 @@ const syncUserGuidesToIframe = overlaySvg.syncUserGuidesToIframe;
 
 window.addEventListener('glide-jump-history', (e) => {
   const index = e.detail?.index;
-  if (typeof index === 'number' && socket && socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ type: 'JUMP_TO_HISTORY', index }));
+  if (typeof index === 'number') {
+    transport.send({ type: 'JUMP_TO_HISTORY', index });
   }
 });
 
@@ -4117,7 +4005,7 @@ function acceptSelection(data) {
     const parsed = parseSource(source);
     if (parsed && parsed.file && !parsed.cstSelector) {
       currentFile = parsed.file;
-      if (typeof ownerProofs !== 'undefined') ownerProofs.delete(parsed.file + ':' + parsed.line + ':' + parsed.column);
+      ownerProofs.delete(parsed.file + ':' + parsed.line + ':' + parsed.column);
     }
   }
 
@@ -4170,21 +4058,16 @@ const heldPageMessages = [];
 let holdingPage = false;
 let resolveSeq = 0;
 let pendingResolve = null;
-let ownerProofs = new Map();
 function applyResolvedSource(message) {
   if (!pendingResolve || message.requestId !== pendingResolve.id) return;
   const previous = pendingResolve.source;
   pendingResolve = null;
   if (!message.success || typeof message.stamp !== 'string' || !message.stamp) return;
   if (!selectedElement || selectedElement.source !== previous) return;
-  if (typeof ownerProofs !== 'undefined') {
-    if (typeof message.digest === 'string' && typeof message.hash === 'string') {
-      ownerProofs.delete(message.stamp);
-      ownerProofs.set(message.stamp, { digest: message.digest, hash: message.hash });
-      if (ownerProofs.size > 500) ownerProofs.delete(ownerProofs.keys().next().value);
-    } else {
-      ownerProofs.delete(message.stamp);
-    }
+  ownerProofs.delete(message.stamp);
+  if (typeof message.digest === 'string' && typeof message.hash === 'string') {
+    ownerProofs.set(message.stamp, { digest: message.digest, hash: message.hash });
+    if (ownerProofs.size > 500) ownerProofs.delete(ownerProofs.keys().next().value);
   }
   const index = selectedSources.indexOf(previous);
   if (index !== -1) selectedSources[index] = message.stamp;
@@ -4206,7 +4089,7 @@ let selectOnRender = null;
 let selectOnRenderTimer = null;
 function holdPageMessage(event) {
   const data = event.data || {};
-  if (!holdingPage && data.type === 'glide:dom-tree' && data.rendered && sourceTransport && sourceTransport.pending() > 0) {
+  if (!holdingPage && data.type === 'glide:dom-tree' && data.rendered && transport.pending() > 0) {
     holdingPage = true;
     setTimeout(releasePageMessages, 2000); // a lost confirmation must not freeze the selection
   }
@@ -4277,9 +4160,9 @@ function onPageMessage(event) {
     }
     // Also try AST path if we have a file source
     const parsed = parseSource(data.source);
-    if (parsed && parsed.file && !parsed.cstSelector && socket && socket.readyState === WebSocket.OPEN) {
+    if (parsed && parsed.file && !parsed.cstSelector && transport.isOpen()) {
       currentFile = parsed.file;
-      socket.send(JSON.stringify({ type: 'get-tree', file: parsed.file }));
+      transport.send({ type: 'get-tree', file: parsed.file });
     }
     mirrorFollowPrimary = false;
     syncMirrorSrc();
@@ -4430,16 +4313,16 @@ function onPageMessage(event) {
   }
 
   if (data.type === 'glide:resolve-source') {
-    if (socket && socket.readyState === WebSocket.OPEN && data.source) {
+    if (transport.isOpen() && data.source) {
       resolveSeq += 1;
       pendingResolve = { id: resolveSeq, source: data.source };
-      socket.send(JSON.stringify({
+      transport.send({
         type: 'resolve-source', requestId: resolveSeq, source: data.source,
         tagName: typeof data.tagName === 'string' ? data.tagName.slice(0, 64) : '',
         frames: Array.isArray(data.frames) ? data.frames.slice(0, 8) : undefined,
         fileName: typeof data.fileName === 'string' ? data.fileName.slice(0, 2048) : undefined,
         lineNumber: data.lineNumber, columnNumber: data.columnNumber,
-      }));
+      });
     }
     return;
   }
@@ -4680,14 +4563,14 @@ function updateLayersPanel(data) {
   const newFile = (parsed && parsed.file && !parsed.cstSelector) ? parsed.file : null;
 
   // Request get-tree when tree is empty OR when the selected element lives in a different file
-  if (socket && socket.readyState === WebSocket.OPEN && newFile) {
+  if (transport.isOpen() && newFile) {
     const fileChanged = !sameSourceFile(newFile, currentFile);
     if (fileChanged || !layerTree || layerTree.length === 0) {
       const normLast = lastRequestedTreeFile ? normalizePathSlash(lastRequestedTreeFile).toLowerCase() : null;
       const normNew = normalizePathSlash(newFile).toLowerCase();
       if (normNew !== normLast) {
         lastRequestedTreeFile = newFile;
-        socket.send(JSON.stringify({ type: 'get-tree', file: newFile }));
+        transport.send({ type: 'get-tree', file: newFile });
         // currentFile updated in the tree response handler
         return; // wait for tree response which will re-render and highlight
       }
@@ -4771,8 +4654,8 @@ function toggleHistory(forceState) {
   if (typeof studioShell !== 'undefined' && studioShell) studioShell.setRailMode(historyPanelVisible ? 'history' : 'layers', true);
 
   // If opening, request the latest history
-  if (historyPanelVisible && socket && socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ type: 'GET_HISTORY' }));
+  if (historyPanelVisible) {
+    transport.send({ type: 'GET_HISTORY' });
   }
 }
 
@@ -4822,9 +4705,7 @@ function updateHistoryUI(stack, currentIndex) {
   initRow.style.cssText = 'padding: 8px 14px; cursor: pointer; display: flex; align-items: center; gap: 8px; border-left: 2px solid ' + (isInitialCurrent ? '#0d99ff' : 'transparent') + '; background: ' + (isInitialCurrent ? 'rgba(13, 153, 255, 0.1)' : 'transparent') + '; color: ' + (isInitialCurrent ? 'var(--text-primary)' : 'var(--text-secondary)') + ';';
   initRow.innerHTML = '<span style="color: #0d99ff">●</span><span style="font-size: 11px;">[initial state]</span>';
   initRow.addEventListener('click', () => {
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: 'JUMP_TO_HISTORY', index: -1 }));
-    }
+    transport.send({ type: 'JUMP_TO_HISTORY', index: -1 });
   });
   list.appendChild(initRow);
 
@@ -4841,9 +4722,7 @@ function updateHistoryUI(stack, currentIndex) {
     row.innerHTML = '<div style="display: flex; align-items: center; gap: 8px;"><span style="color: ' + (isCurrent ? '#0d99ff' : '#888') + '">' + (isPast || isCurrent ? '●' : '○') + '</span><span style="font-size: 11px; font-style: ' + (isFuture ? 'italic' : 'normal') + '">' + escapeHtml(entry.description) + '</span></div><span style="font-size: 10px; color: #666">' + getRelativeTime(entry.timestamp) + '</span>';
 
     row.addEventListener('click', () => {
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type: 'JUMP_TO_HISTORY', index: index }));
-      }
+      transport.send({ type: 'JUMP_TO_HISTORY', index: index });
     });
 
     list.appendChild(row);
@@ -5105,13 +4984,13 @@ function renderLayersTree(tree) {
         jBtn.addEventListener('click', (e) => {
           e.stopPropagation();
           const cName = jBtn.dataset.componentName;
-          if (cName && socket && socket.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({
+          if (cName) {
+            transport.send({
               type: 'resolve_component',
               file: currentFile,
               componentName: cName,
               openInEditor: true
-            }));
+            });
           }
         });
       }
@@ -5240,16 +5119,16 @@ function renderLayersTree(tree) {
         const position = mid ? 'before' : 'after';
 
         const parentNode = findParentNodeInTree(layerTree, node.id);
-        if (parentNode && socket && socket.readyState === WebSocket.OPEN) {
+        if (parentNode && transport.isOpen()) {
           const parentSource = convertNodeIdToSource(parentNode.id, currentFile);
-          socket.send(JSON.stringify({
+          transport.send({
             type: 'reorder',
             file: currentFile,
             targetId: draggedSource,
             parentId: parentSource,
             siblingId: nodeSource,
             position
-          }));
+          });
         }
       });
     }
@@ -5630,7 +5509,7 @@ function loadApp(url) {
 
 /** Ask the server to proxy another port. Without a connection, ask when there is one. */
 function changeTargetPort(change) {
-  if (!socket || socket.readyState !== WebSocket.OPEN) {
+  if (!transport.isOpen()) {
     // The answers are lost, and the server may have moved or not.
     if (unansweredChanges) proxyTargetPort = null;
     unansweredChanges = 0;
@@ -5639,7 +5518,7 @@ function changeTargetPort(change) {
   }
   portChanges.push(change);
   unansweredChanges++;
-  socket.send(JSON.stringify({ type: 'set-target-port', port: change.port }));
+  transport.send({ type: 'set-target-port', port: change.port });
 }
 
 /** After the last answer, load the newest address on the port that the server ended on. Any earlier, the port can still move. */
@@ -6769,19 +6648,18 @@ function sendStyleChange(source, property, value) {
   const scoped = scopedEdit(source, mutationScope.capture({ type: 'class', property, value }));
   if (!scoped) return;
   if (stagingModeActive) { stageEdit(scoped.source, scoped.change, source, false, scoped.sideEffectFiles); return; }
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!transport.isOpen()) return;
   const parsed = parseSource(scoped.source);
   if (!parsed) return;
   const targetFile = parsed.file || currentFile;
-  socket.send(JSON.stringify({
+  transport.send({
     type: 'edit',
     file: targetFile,
     line: parsed.line,
     column: parsed.column,
-    viewportWidth: iframeWidth.current,
     ...(scoped.sideEffectFiles ? { sideEffectFiles: scoped.sideEffectFiles } : {}),
     change: scoped.change
-  }));
+  });
 }
 
 // Pending style saves by target and scope: a quick edit on another element must not cancel this one.
@@ -6855,10 +6733,8 @@ function renderThemePanel(panel) {
   paintThemePresets();
 }
 function sendThemeEdit(kind, name, value, mode) {
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
-  const message = { type: 'theme', kind: kind, name: name, value: value };
-  if (mode) message.mode = mode;
-  socket.send(JSON.stringify(message));
+  if (!transport.isOpen()) return;
+  transport.send({ type: 'theme', kind, name, value, ...(mode ? { mode } : {}) });
 }
 function sendStylePropsChange(source, styles, tokens) {
   let captured = mutationScope.capture({ type: 'style', value: styles });
@@ -6880,7 +6756,7 @@ function sendStylePropsChange(source, styles, tokens) {
   const sideEffectFiles = scoped.sideEffectFiles;
   if (tokens) change = { ...change, tokens: { ...(change.tokens || {}), ...tokens } };
   if (stagingModeActive) { stageEdit(scoped.source, change, source, false, sideEffectFiles); return; }
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!transport.isOpen()) return;
 
   // Apply optimistically immediately
   const styleVersion = applyOptimisticStyle(source, styles, change.breakpoint);
@@ -6926,22 +6802,20 @@ function sendStylePropsChange(source, styles, tokens) {
         clearOptimisticInIframe(false, entry.previewTarget, Object.keys((entry.change && entry.change.value) || {}));
       }
     };
-    if (!socket || socket.readyState !== WebSocket.OPEN) { rollbackEntry(); return; }
+    if (!transport.isOpen()) { rollbackEntry(); return; }
     const parsed = parseSource(entry.target);
     if (!parsed) { rollbackEntry(); return; }
     const previewVersions = Array.from(new Set(Object.values(entry.propVersions || {}).filter(v => typeof v === 'number')));
-    const admitted = socket.send(JSON.stringify({
+    const admitted = transport.send({
       type: 'edit',
       file: parsed.file || currentFile,
       line: parsed.line,
       column: parsed.column,
       hash: parsed.hash,
-      generation: currentGeneration,
-      viewportWidth: iframeWidth.current,
       ...(previewVersions.length ? { previewVersions } : {}),
       ...(entry.sideEffectFiles ? { sideEffectFiles: entry.sideEffectFiles } : {}),
       change: entry.change
-    }));
+    });
     if (admitted === false) rollbackEntry();
   };
   if (typeof activePointerGesture !== 'undefined' && activePointerGesture) {
@@ -6959,55 +6833,51 @@ function sendMultiClassChange(source, styles) {
     stageEdit(scoped.source, scoped.change, source, false, scoped.sideEffectFiles);
     return;
   }
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!transport.isOpen()) return;
   const parsed = parseSource(scoped.source);
   if (!parsed) return;
   const targetFile = parsed.file || currentFile;
-  socket.send(JSON.stringify({
+  transport.send({
     type: 'edit',
     file: targetFile,
     line: parsed.line,
     column: parsed.column,
     hash: parsed.hash,
-    generation: currentGeneration,
-    viewportWidth: iframeWidth.current,
     ...(scoped.sideEffectFiles ? { sideEffectFiles: scoped.sideEffectFiles } : {}),
     change: scoped.change
-  }));
+  });
 }
 
 function sendPositionChange(source, styles, layoutPosition, fromPage, previewVersion) {
   const change = mutationScope.capture({ type: 'layout', value: styles,
     layoutPosition: layoutPosition || (selectedComputedStyles && selectedComputedStyles.position) || 'static' });
   if (stagingModeActive || fromPage) return stageEdit(source, change, source, fromPage);
-  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+  if (!transport.isOpen()) return false;
   const parsed = parseSource(source);
   if (!parsed) return false;
   const targetFile = parsed.file || currentFile;
   // Commit relative offsets through the revision-checked source transaction.
-  return socket.send(JSON.stringify({
+  return transport.send({
     type: 'edit',
     file: targetFile,
     line: parsed.line,
     column: parsed.column,
     hash: parsed.hash,
-    generation: currentGeneration,
-    viewportWidth: iframeWidth.current,
     ...(typeof previewVersion === 'number' ? { previewVersion } : {}),
     change
-  })) !== false;
+  }) !== false;
 }
 
 document.getElementById('btn-jump-definition')?.addEventListener('click', () => {
   const btn = document.getElementById('btn-jump-definition');
   const comp = btn?.dataset.component;
-  if (comp && socket && socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({
+  if (comp) {
+    transport.send({
       type: 'resolve_component',
       file: currentFile,
       componentName: comp,
       openInEditor: true
-    }));
+    });
   }
 });
 
@@ -7112,11 +6982,11 @@ window.addEventListener('paste', async (e) => {
 
   const svgSnippet = looksLikeSvgText(svgData) || looksLikeSvgText(textData) || looksLikeSvgText(htmlData);
   if (!imageFile && !svgSnippet && !htmlData.trim() && !textData.trim()) return;
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!transport.isOpen()) return;
 
   e.preventDefault();
   let targetSource = selectedElement && selectedElement.source ? selectedElement.source : null;
-  let placement = 'inside';
+  let placement: 'inside' | 'after' = 'inside';
   if (targetSource) {
     const selTag = selectedElementTag();
     if (selTag && !PASTE_CONTAINERS.includes(selTag)) placement = 'after';
@@ -7133,6 +7003,13 @@ window.addEventListener('paste', async (e) => {
   const targetAuth = requireEditDigest(targetFile, parsed.line, parsed.column, parsed.hash);
   if (!targetAuth) return;
   const { digest, hash: targetHash } = targetAuth;
+  // The connection can end while the page answers or an image uploads, and a paste is not kept for the next one.
+  const paste = (what: string, content: Pick<ClientMessage<'clipboard-paste'>, 'kind' | 'content' | 'url' | 'alt'>) => {
+    if (transport.send({ type: 'clipboard-paste', file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
+      expectedDigest: digest, placement, ...content })) showToast('info', 'Pasting ' + what + '...');
+    else showToast('error', 'Not connected to Glide server. '
+      + (content.url ? 'The image was uploaded as ' + content.url + ' but not pasted.' : 'Nothing was pasted.'));
+  };
 
   // 2. Image files
   if (imageFile) {
@@ -7151,13 +7028,7 @@ window.addEventListener('paste', async (e) => {
       });
       const payload = await res.json();
       if (!res.ok || !payload.url) throw new Error(payload.error || 'Image upload failed.');
-      socket.send(JSON.stringify({
-        type: 'clipboard-paste',
-        file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
-        expectedDigest: digest, placement: placement,
-        kind: 'image-url', url: payload.url, alt: alt,
-      }));
-      showToast('info', 'Pasting image...');
+      paste('image', { kind: 'image-url', url: payload.url, alt });
     } catch (err) {
       showToast('error', 'Paste image failed: ' + (err && err.message ? err.message : String(err)));
     }
@@ -7173,55 +7044,35 @@ window.addEventListener('paste', async (e) => {
       if (asked === null) return;
       alt = asked;
     }
-    socket.send(JSON.stringify({
-      type: 'clipboard-paste',
-      file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
-      expectedDigest: digest, placement: placement,
-      kind: 'svg', content: svgSnippet, alt: alt,
-    }));
-    showToast('info', 'Pasting SVG...');
+    paste('SVG', { kind: 'svg', content: svgSnippet, alt });
     return;
   }
 
   // 4. HTML
   if (htmlData.trim()) {
-    socket.send(JSON.stringify({
-      type: 'clipboard-paste',
-      file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
-      expectedDigest: digest, placement: placement,
-      kind: 'html', content: htmlData,
-    }));
-    showToast('info', 'Pasting HTML...');
+    paste('HTML', { kind: 'html', content: htmlData });
     return;
   }
 
   // 5. Plain text
-  socket.send(JSON.stringify({
-    type: 'clipboard-paste',
-    file: targetFile, line: parsed.line, column: parsed.column, hash: targetHash,
-    expectedDigest: digest, placement: placement,
-    kind: 'text', content: textData,
-  }));
-  showToast('info', 'Pasting text...');
+  paste('text', { kind: 'text', content: textData });
 });
 
 function triggerDuplicate() {
   const target = selectedElement || (selectedSources.length > 0 ? { source: selectedSources[0] } : null);
   if (!target || !target.source) return;
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!transport.isOpen()) return;
   const parsed = parseSource(target.source);
   if (!parsed) return;
   duplicateTransaction = 'edit:' + crypto.randomUUID();
-  socket.send(JSON.stringify({
+  transport.send({
     type: 'edit',
     transactionId: duplicateTransaction,
     file: parsed.file,
     line: parsed.line,
     column: parsed.column,
-    generation: currentGeneration,
-    viewportWidth: iframeWidth.current,
     change: { type: 'duplicate', source: target.source }
-  }));
+  });
   const menu = document.getElementById('glide-context-menu');
   if (menu) menu.style.display = 'none';
   showToast('info', 'Duplicating element...');
@@ -7230,18 +7081,16 @@ function triggerDuplicate() {
 function triggerDelete() {
   const target = selectedElement || (selectedSources.length > 0 ? { source: selectedSources[0] } : null);
   if (!target || !target.source) return;
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!transport.isOpen()) return;
   const parsed = parseSource(target.source);
   if (!parsed) return;
-  socket.send(JSON.stringify({
+  transport.send({
     type: 'edit',
     file: parsed.file,
     line: parsed.line,
     column: parsed.column,
-    generation: currentGeneration,
-    viewportWidth: iframeWidth.current,
     change: { type: 'delete', source: target.source }
-  }));
+  });
   const menu = document.getElementById('glide-context-menu');
   if (menu) menu.style.display = 'none';
   showToast('info', 'Deleting element...');
@@ -7249,18 +7098,16 @@ function triggerDelete() {
 
 function triggerPaste() {
   if (!glideClipboard || !glideClipboard.source || !selectedElement?.source) return;
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!transport.isOpen()) return;
   const parsed = parseSource(selectedElement.source);
   if (!parsed) return;
-  socket.send(JSON.stringify({
+  transport.send({
     type: 'edit',
     file: parsed.file,
     line: parsed.line,
     column: parsed.column,
-    generation: currentGeneration,
-    viewportWidth: iframeWidth.current,
     change: { type: 'paste', source: glideClipboard.source }
-  }));
+  });
   const menu = document.getElementById('glide-context-menu');
   if (menu) menu.style.display = 'none';
   showToast('info', 'Pasting element...');
@@ -7271,21 +7118,19 @@ function triggerGroup() {
     alert('Select 2 or more elements to group');
     return;
   }
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!transport.isOpen()) return;
   const parsed = parseSource(selectedSources[0]);
   if (!parsed) return;
-  socket.send(JSON.stringify({
+  transport.send({
     type: 'edit',
     file: parsed.file,
     line: parsed.line,
     column: parsed.column,
-    generation: currentGeneration,
-    viewportWidth: iframeWidth.current,
     change: {
       type: 'group',
       sources: selectedSources
     }
-  }));
+  });
   const menu = document.getElementById('glide-context-menu');
   if (menu) menu.style.display = 'none';
 }
@@ -7294,10 +7139,10 @@ const RETAG_TAGS = ['div', 'section', 'header', 'footer', 'nav', 'main', 'articl
   'p', 'span', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'label', 'figure', 'figcaption'];
 document.getElementById('selected-tag-picker').addEventListener('change', event => {
   const parsed = selectedElement && parseSource(selectedElement.source);
-  if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
-  socket.send(JSON.stringify({ type: 'edit', file: parsed.file, line: parsed.line, column: parsed.column,
-    expectedDigest: getFileDigest(parsed.file), generation: currentGeneration,
-    change: { type: 'retag', tagName: event.target.value } }));
+  if (!parsed || !transport.isOpen()) return;
+  transport.send({ type: 'edit', file: parsed.file, line: parsed.line, column: parsed.column,
+    expectedDigest: getFileDigest(parsed.file),
+    change: { type: 'retag', tagName: event.target.value } });
   // Show the tag the source has until the save re-renders it; a refused change leaves it as it was.
   event.target.value = event.target.dataset.current || event.target.value;
 });
@@ -7478,7 +7323,7 @@ document.getElementById('interaction-show').addEventListener('click', () => {
 });
 document.getElementById('interaction-apply').addEventListener('click', () => {
   const parsed = selectedElement && parseSource(selectedElement.source);
-  if (!parsed || !interactionInfo || !socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!parsed || !interactionInfo || !transport.isOpen()) return;
   const action = document.getElementById('interaction-action').value;
   const choice = { action, newTab: document.getElementById('interaction-newtab').checked,
     transition: document.getElementById('interaction-transition').value,
@@ -7489,9 +7334,9 @@ document.getElementById('interaction-apply').addEventListener('click', () => {
   if (problem) { note.textContent = problem; note.style.display = 'block'; return; }
   // One retag carries the tag and its link attributes, so the interaction is a single exact edit.
   interactionDirty = false;
-  socket.send(JSON.stringify({ type: 'edit', file: parsed.file, line: parsed.line, column: parsed.column,
-    expectedDigest: getFileDigest(parsed.file), generation: currentGeneration,
-    change: interactions.plan(choice, interactionInfo) }));
+  transport.send({ type: 'edit', file: parsed.file, line: parsed.line, column: parsed.column,
+    expectedDigest: getFileDigest(parsed.file),
+    change: interactions.plan(choice, interactionInfo) });
 });
 
 // ── ANIMATION LAYER (E4) ───────────────────────────────────────
@@ -7609,7 +7454,7 @@ function handleElementAnimation(message) {
 function refreshAnimationPanel() {
   const section = document.getElementById('section-animation');
   const parsed = selectedElement && parseSource(selectedElement.source);
-  if (!section || !parsed || !socket || socket.readyState !== WebSocket.OPEN) {
+  if (!section || !parsed || !transport.isOpen()) {
     if (section) section.style.display = 'none';
     animationCurrentSource = null;
     return;
@@ -7617,14 +7462,14 @@ function refreshAnimationPanel() {
   animationCurrentSource = selectedElement.source;
   const reqId = 'anim-' + (++animationReqSeq);
   animationLastReqId = reqId;
-  socket.send(JSON.stringify({
+  transport.send({
     type: 'inspect-animation',
     requestId: reqId,
     source: selectedElement.source,
     file: parsed.file,
     line: parsed.line,
     column: parsed.column,
-  }));
+  });
 }
 
 function replaySelectedAnimation() {
@@ -7669,12 +7514,12 @@ if (animApplyBtn) {
   animApplyBtn.addEventListener('click', () => {
     if (animationJsLocked) return;
     const parsed = selectedElement && parseSource(selectedElement.source);
-    if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
+    if (!parsed || !transport.isOpen()) return;
     const targetAuth = requireEditDigest(parsed.file, parsed.line, parsed.column, parsed.hash);
     if (!targetAuth) return;
     const trigger = document.getElementById('anim-trigger').value;
     const rep = document.getElementById('edit-representation')?.value;
-    const payload = {
+    transport.send({
       type: 'apply-animation',
       file: parsed.file,
       line: parsed.line,
@@ -7690,8 +7535,7 @@ if (animApplyBtn) {
         easing: document.getElementById('anim-easing').value,
         repeat: document.getElementById('anim-repeat').value,
       },
-    };
-    socket.send(JSON.stringify(payload));
+    });
   });
 }
 
@@ -7700,10 +7544,10 @@ if (animClearBtn) {
   animClearBtn.addEventListener('click', () => {
     if (animationJsLocked) return;
     const parsed = selectedElement && parseSource(selectedElement.source);
-    if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
+    if (!parsed || !transport.isOpen()) return;
     const targetAuth = requireEditDigest(parsed.file, parsed.line, parsed.column, parsed.hash);
     if (!targetAuth) return;
-    socket.send(JSON.stringify({
+    transport.send({
       type: 'apply-animation',
       file: parsed.file,
       line: parsed.line,
@@ -7711,7 +7555,7 @@ if (animClearBtn) {
       hash: targetAuth.hash,
       expectedDigest: targetAuth.digest,
       animation: null,
-    }));
+    });
   });
 }
 
@@ -7723,12 +7567,12 @@ if (editRepForAnim) editRepForAnim.addEventListener('change', syncAnimationContr
 document.getElementById('btn-extract').addEventListener('click', () => {
   const parsed = selectedElement && parseSource(selectedElement.source);
   const name = document.getElementById('extract-name').value.trim();
-  if (!parsed || !socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!parsed || !transport.isOpen()) return;
   if (!/^[A-Z][A-Za-z0-9]*$/.test(name)) { showToast('error', 'Name the component with a capital letter, like PricingCard.'); return; }
   // Staged edits keep the positions they were made at; extraction would move them.
   if (stagedEdits.size) { showToast('info', 'Apply or discard the staged changes first, then extract.'); return; }
-  socket.send(JSON.stringify({ type: 'edit', file: parsed.file, line: parsed.line, column: parsed.column,
-    expectedDigest: getFileDigest(parsed.file), generation: currentGeneration, change: { type: 'extract', name } }));
+  transport.send({ type: 'edit', file: parsed.file, line: parsed.line, column: parsed.column,
+    expectedDigest: getFileDigest(parsed.file), change: { type: 'extract', name } });
 });
 
 function triggerUngroup() {
@@ -7736,21 +7580,19 @@ function triggerUngroup() {
     alert('Select a group element to ungroup');
     return;
   }
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!transport.isOpen()) return;
   const parsed = parseSource(selectedElement.source);
   if (!parsed) return;
-  socket.send(JSON.stringify({
+  transport.send({
     type: 'edit',
     file: parsed.file,
     line: parsed.line,
     column: parsed.column,
-    generation: currentGeneration,
-    viewportWidth: iframeWidth.current,
     change: {
       type: 'ungroup',
       source: selectedElement.source
     }
-  }));
+  });
   const menu = document.getElementById('glide-context-menu');
   if (menu) menu.style.display = 'none';
 }
@@ -7761,23 +7603,23 @@ function triggerArrange(action) {
     alert('Select an element to arrange');
     return;
   }
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!transport.isOpen()) return;
   const parsed = parseSource(target.source);
   if (!parsed) return;
-  socket.send(JSON.stringify({
+  transport.send({
     type: 'arrange',
     file: parsed.file,
     targetId: target.source,
     action: action
-  }));
+  });
   const menu = document.getElementById('glide-context-menu');
   if (menu) menu.style.display = 'none';
 }
 
 
 function replyAgent(id, result) {
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
-  socket.send(JSON.stringify({ type: 'agent-query-result', id: id, result: result }));
+  if (!transport.isOpen()) return;
+  transport.send({ type: 'agent-query-result', id: id, result: result });
 }
 
 async function answerAgent(message) {
@@ -8250,7 +8092,7 @@ function triggerFlyingReaction(emoji, x, y) {
 document.getElementById('btn-load').addEventListener('click', () => {
   const url = document.getElementById('app-url').value.trim();
   if (url) loadApp(url);
-  connectSocket();
+  transport.connect();
 });
 
 document.getElementById('app-url').addEventListener('keydown', (e) => {
@@ -8293,16 +8135,16 @@ const btnCodeOpen = document.getElementById('btn-code-open');
 if (btnCodeOpen) {
   btnCodeOpen.addEventListener('click', () => {
     if (!codePanelState || !codePanelState.file) return;
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
+    if (!transport.isOpen()) {
       showToast('error', 'Not connected to Glide server.');
       return;
     }
-    socket.send(JSON.stringify({
+    transport.send({
       type: 'open_component',
       file: codePanelState.file,
       line: codePanelState.line,
       column: codePanelState.column,
-    }));
+    });
   });
 }
 
@@ -8321,13 +8163,13 @@ function formatAssetBytes(size) {
 }
 
 function requestProjectAssets() {
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
-  socket.send(JSON.stringify({ type: 'list-assets', requestId: ++assetListSeq }));
+  if (!transport.isOpen()) return;
+  transport.send({ type: 'list-assets', requestId: ++assetListSeq });
 }
 
 function placeAssetOnTarget(asset, target) {
   if (!asset || !asset.insertable || !target || !target.source) return;
-  if (!socket || socket.readyState !== WebSocket.OPEN) {
+  if (!transport.isOpen()) {
     showToast('error', 'Not connected to Glide server.');
     return;
   }
@@ -8341,7 +8183,7 @@ function placeAssetOnTarget(asset, target) {
   if (!targetAuth) return;
   const { digest, hash: targetHash } = targetAuth;
   if (target.mode === 'replace-img') {
-    socket.send(JSON.stringify({
+    transport.send({
       type: 'edit',
       file: targetFile,
       line: parsed.line,
@@ -8349,13 +8191,13 @@ function placeAssetOnTarget(asset, target) {
       hash: targetHash,
       expectedDigest: digest,
       change: { type: 'attribute', property: 'src', value: asset.webUrl },
-    }));
+    });
     showToast('info', 'Updating image source...');
     return;
   }
   const alt = window.prompt('Alt text for image (leave blank if decorative):', '');
   if (alt === null) return;
-  socket.send(JSON.stringify({
+  transport.send({
     type: 'insert-asset',
     file: targetFile,
     line: parsed.line,
@@ -8369,7 +8211,7 @@ function placeAssetOnTarget(asset, target) {
     placement: target.placement === 'after' ? 'after' : 'inside',
     siblingId: target.siblingId,
     position: target.position,
-  }));
+  });
   showToast('info', 'Inserting image...');
 }
 
@@ -8785,8 +8627,8 @@ document.getElementById('btn-modal-cancel').addEventListener('click', () => {
 document.getElementById('btn-modal-confirm').addEventListener('click', () => {
   const branchName = document.getElementById('branch-name-input').value.trim();
   if (branchName) {
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: 'git-branch-create', branchName }));
+    if (transport.isOpen()) {
+      transport.send({ type: 'git-branch-create', branchName });
       showToast('info', 'Creating git branch ' + branchName + '...');
     }
   }
@@ -8800,8 +8642,8 @@ document.getElementById('btn-finalize-cancel').addEventListener('click', () => {
 document.getElementById('btn-finalize-confirm').addEventListener('click', () => {
   const commitMessage = document.getElementById('commit-msg-input').value.trim();
   if (commitMessage) {
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: 'git-branch-finalize', commitMessage }));
+    if (transport.isOpen()) {
+      transport.send({ type: 'git-branch-finalize', commitMessage });
       showToast('info', 'Finalizing git branch and committing...');
     }
   }
@@ -8814,11 +8656,11 @@ document.getElementById('btn-publish-close').addEventListener('click', () => {
 document.getElementById('btn-publish').addEventListener('click', () => {
   const publishBtn = document.getElementById('btn-publish');
   if (publishBtn && publishBtn.disabled) return;
-  if (socket && socket.readyState === WebSocket.OPEN) {
+  if (transport.isOpen()) {
     if (publishBtn) { publishBtn.disabled = true; publishBtn.textContent = 'Pushing…'; }
     const link = document.getElementById('publish-link');
     if (link) { link.style.display = 'none'; link.style.color = ''; link.textContent = ''; }
-    socket.send(JSON.stringify({ type: 'git-branch-publish' }));
+    transport.send({ type: 'git-branch-publish' });
     showToast('info', 'Pushing branch...');
   }
 });
@@ -8925,8 +8767,8 @@ function showSaveFlash() {
 }
 
 window.triggerUndo = function() {
-  if (socket && socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ type: 'undo' }));
+  if (transport.isOpen()) {
+    transport.send({ type: 'undo' });
     showToast('info', 'Undoing last change...');
   }
 };
@@ -9193,15 +9035,15 @@ studioShell = createStudioShell({
     } catch (_) {}
   },
   onUndoLast: function() {
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
+    if (!transport.isOpen()) {
       showToast('error', 'Not connected to Glide server.');
       return;
     }
     if (typeof historyStack !== 'undefined' && historyStack.length > 0 && typeof historyCurrentIndex !== 'undefined' && historyCurrentIndex >= 0) {
-      socket.send(JSON.stringify({ type: 'JUMP_TO_HISTORY', index: historyCurrentIndex - 1 }));
+      transport.send({ type: 'JUMP_TO_HISTORY', index: historyCurrentIndex - 1 });
       showToast('info', 'Reverting last source change...');
     } else {
-      socket.send(JSON.stringify({ type: 'undo' }));
+      transport.send({ type: 'undo' });
       showToast('info', 'Undoing last change...');
     }
   },
@@ -9223,7 +9065,7 @@ studioShell.syncViewport(__glideBoot.defaultViewport.width, __glideBoot.defaultV
 syncViewportTriggerLabel(__glideBoot.defaultViewport.width, __glideBoot.defaultViewport.height);
 studioShell.syncConnection('disconnected', document.getElementById('app-url')?.value || '');
 
-connectSocket();
+transport.connect();
 // Load default url on start
 const defaultUrl = document.getElementById('app-url').value.trim();
 if (defaultUrl) {

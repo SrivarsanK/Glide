@@ -26,11 +26,13 @@ for (const pattern of manifest.workspaces) {
   }
 }
 projects.push(root);
+const configs = projects.map(project => path.join(project, 'tsconfig.json'));
+// The editor's browser modules, which no published package includes.
+configs.push(path.join(root, 'packages/overlay/tsconfig.editor-strict.json'));
 
 // Build first: internal package imports resolve through their generated declarations.
-for (const project of projects) {
-  const config = path.join(project, 'tsconfig.json');
-  console.log(`Typechecking ${path.relative(root, project) || 'root'}...`);
+for (const config of configs) {
+  console.log(`Typechecking ${path.relative(root, config)}...`);
   const result = spawnSync(process.execPath, [compiler, '-p', config, '--noEmit',
     '--noUnusedLocals', '--noUnusedParameters'], {
     cwd: root,
@@ -39,6 +41,22 @@ for (const project of projects) {
   });
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);
+}
+
+// editor/main.ts is not strict yet, so its known errors are counted. When you fix some, lower the number.
+const KNOWN_EDITOR_ERRORS = 546;
+const editorConfig = path.join('packages', 'overlay', 'tsconfig.editor.json');
+console.log(`Typechecking ${editorConfig}...`);
+const editor = spawnSync(process.execPath, [compiler, '-p', editorConfig, '--pretty', 'false'], {
+  cwd: root,
+  encoding: 'utf8',
+  windowsHide: true,
+});
+if (editor.error) throw editor.error;
+const editorErrors = editor.stdout.match(/error TS\d+/g)?.length ?? 0;
+if (editorErrors !== KNOWN_EDITOR_ERRORS) {
+  console.error(`${editor.stdout}\nExpected ${KNOWN_EDITOR_ERRORS} known errors in the editor script, found ${editorErrors}.`);
+  process.exit(1);
 }
 
 // The bundled typings are what consumers compile against. skipLibCheck stays off: with it on,

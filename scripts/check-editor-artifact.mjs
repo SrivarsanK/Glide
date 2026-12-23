@@ -35,37 +35,39 @@ function extractFunction(name) {
   throw new Error(`Missing bundled helper function: ${name}`);
 }
 
-const createSourceMappingSrc = extractFunction('createSourceMapping');
-const createMutationTransportSrc = extractFunction('createMutationTransport');
-const start = script.indexOf('if (!sourceTransport) sourceTransport =');
-assert.ok(start >= 0, 'The distribution must use the shared mutation transport');
-const transport = script.slice(start, script.indexOf('socket.send =', start));
-
 vm.runInNewContext(`
-  ${createSourceMappingSrc}
-  ${createMutationTransportSrc}
-  const sourceMapping = createSourceMapping();
-  let sourceTransport = null;
-  const sent = [];
-  const socket = { sendRaw: value => sent.push(JSON.parse(value)) };
-  const fileDigests = new Map([['App.tsx', 'before']]);
-  const normalizePathSlash = value => value;
-  const currentFile = 'App.tsx';
-  let sequence = 0;
-  const crypto = { randomUUID: () => String(++sequence) };
-  const showToast = (kind, error) => { throw new Error(error); };
-  let pendingBatch = null;
-  const updateStagingBarUI = () => {};
-  ${transport}
-  sourceTransport.connected();
+  ${['createSourceMapping', 'createMutationTransport', 'createEditorTransport'].map(extractFunction).join('\n')}
+  let socket, sent, listeners, reconnect, sequence = 0;
+  class WebSocket {
+    static OPEN = 1;
+    static CLOSED = 3;
+    readyState = 1;
+    constructor() { socket = this; sent = []; listeners = {}; }
+    addEventListener(type, listener) { listeners[type] = listener; }
+    send(value) { sent.push(JSON.parse(value)); }
+  }
+  const setTimeout = callback => { reconnect = callback; };
+  const receive = message => listeners.message({ data: JSON.stringify(message) });
+  const transport = createEditorTransport({
+    mapping: createSourceMapping(), digest: () => 'before', currentFile: () => 'App.tsx', id: () => 'edit:' + ++sequence,
+    error: error => { throw new Error(error); }, prepareEdit: edit => edit, received: message => transport.accept(message),
+    connecting() {}, opened() {}, closed() {}, failed() {},
+  });
+  transport.connect();
+  listeners.open();
+  receive({ type: 'authenticated' });
   const edit = { type: 'edit', file: 'App.tsx', line: 1, column: 5, change: { type: 'text', value: 'New' } };
-  sourceTransport.send(JSON.stringify(edit));
-  sourceTransport.send(JSON.stringify(edit));
-  assert.equal(sent.length, 1);
-  sourceTransport.disconnected();
-  sourceTransport.connected();
-  assert.equal(JSON.stringify(sent[0]), JSON.stringify(sent[1]));
-  sourceTransport.accept({ type: 'status', transactionId: 'edit:1', success: true, selectionRemaps: [
+  transport.send(edit);
+  transport.send(edit);
+  assert.equal(sent.length, 2);
+  const [, first] = sent;
+  socket.readyState = 3;
+  listeners.close();
+  reconnect();
+  listeners.open();
+  receive({ type: 'authenticated' });
+  assert.equal(JSON.stringify(sent[1]), JSON.stringify(first));
+  receive({ type: 'status', transactionId: 'edit:1', success: true, selectionRemaps: [
     { oldSourceId: 'App.tsx:1:5', oldHash: 'aaaaaaaa', newHash: 'bbbbbbbb', newDigest: 'after', newCoordinates: { line: 2, column: 7 } },
   ] });
   assert.equal(sent.length, 3);

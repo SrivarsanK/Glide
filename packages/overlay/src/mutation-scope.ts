@@ -1,6 +1,6 @@
 import type { ClassTarget, MutationScope } from '@srivarsank/core';
 
-interface ScopedChange extends Record<string, unknown> {
+interface ScopedChange {
   type?: string;
   property?: string;
   value?: unknown;

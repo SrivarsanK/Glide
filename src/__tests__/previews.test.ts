@@ -6,7 +6,7 @@ import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames, previewFrameOrigin } from '../../packages/overlay/src/previews.js';
-import { declarations, listener, run } from './editor-script.js';
+import { constant, declarations, run } from './editor-script.js';
 
 describe('preview widths', () => {
   test('picks a width under the first breakpoint, then the theme', () => {
@@ -468,8 +468,8 @@ test('replayStagedPreviewsForFrame replays staged edits only to the newly ready 
   });
   vm.runInContext(`
     var activeArtboard = null;
-    const iframeWidth = { current: 1440 }, WebSocket = { OPEN: 1 };
-    const socket = { readyState: 0, send() {} };
+    const iframeWidth = { current: 1440 };
+    const transport = { isOpen: () => false, send() {} };
     let projectBreakpoints = [['md', '48rem'], ['lg', '64rem']];
     let previewState = 'after', lastBridgeHref = '', zoomLevel = 1, currentFile = 'App.tsx', mirrorFollowPrimary = false;
     const stagedEdits = new Map([[
@@ -543,10 +543,10 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
   });
   vm.runInContext(`
     var activeArtboard = null;
-    const iframeWidth = { current: 1440 }, WebSocket = { OPEN: 1 };
-    let projectBreakpoints = null, stagingModeActive = true, currentFile = 'App.tsx', currentGeneration = 1, layerTree = [];
+    const iframeWidth = { current: 1440 };
+    let projectBreakpoints = null, stagingModeActive = true, currentFile = 'App.tsx', layerTree = [];
     const stagedCalls = [], wsSent = [], toasts = [];
-    const socket = { readyState: 1, send(raw) { wsSent.push(JSON.parse(raw)); } };
+    const transport = { isOpen: () => true, send(message) { wsSent.push(message); } };
     function stageEdit(source, change) { stagedCalls.push({ source, change }); }
     function parseSource(source) { return { file: 'App.tsx', line: 2, column: 1, hash: 'aa11' }; }
     function renderLayersTree() {}
@@ -571,7 +571,7 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
       mirror: JSON.parse(JSON.stringify(sent.mirror)),
     };
     sent.home.length = sent.mirror.length = toasts.length = 0;
-    socket.readyState = 3;
+    transport.isOpen = () => false;
     sendLayerTextEdit('App.tsx:2:1:aa11', 'Dropped Text', node);
     const disconnectedResult = {
       nodeText: node.text,
@@ -581,8 +581,8 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
       toasts: toasts.slice(),
     };
     sent.home.length = sent.mirror.length = toasts.length = 0;
-    socket.readyState = 1;
-    socket.send = () => false;
+    transport.isOpen = () => true;
+    transport.send = () => false;
     sendLayerTextEdit('App.tsx:2:1:aa11', 'Refused Text', node);
     const refusedResult = {
       nodeText: node.text,
@@ -607,9 +607,6 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
       line: 2,
       column: 1,
       hash: 'aa11',
-      selector: null,
-      generation: 1,
-      viewportWidth: 1440,
       change: { type: 'text', value: 'Instant Text' },
     }],
     home: [
@@ -953,10 +950,9 @@ test('flushPendingEdits rolls back optimistic style and text previews with versi
   const cleared: unknown[] = [];
   const context = vm.createContext({ cleared });
   vm.runInContext(`
-    const WebSocket = { OPEN: 1 };
     const iframeWidth = { current: 1440 };
-    let currentFile = 'App.tsx', currentGeneration = 1, _editTimer = null;
-    let socket = { readyState: 3, send() { return true; } };
+    let currentFile = 'App.tsx', _editTimer = null;
+    let transport = { isOpen: () => false, send() { return true; } };
     let _pendingEdits = [
       { source: 'App.tsx:2:1', previewTarget: 'App.tsx:2:1', previewVersion: 3, change: { type: 'class', property: 'color', value: 'red' } },
       { source: 'App.tsx:3:1', previewTarget: 'App.tsx:3:1', previewVersion: 4, change: { type: 'text', value: 'Unsaved' } },
@@ -966,13 +962,13 @@ test('flushPendingEdits rolls back optimistic style and text previews with versi
       cleared.push({ settle, sourceId, properties, options });
     }
     ${functions}
-    // 1. Disconnected socket rolls back every queued item with its exact previewVersion.
+    // 1. A lost connection rolls back every queued item with its exact previewVersion.
     flushPendingEdits();
     const afterDisconnect = cleared.slice();
 
-    // 2. Open socket with transport refusal (socket.send === false) rolls back with onlyVersion.
+    // 2. A refused edit (transport.send === false) rolls back with onlyVersion.
     cleared.length = 0;
-    socket = { readyState: 1, send() { return false; } };
+    transport = { isOpen: () => true, send() { return false; } };
     _pendingEdits = [
       { source: 'App.tsx:4:1', previewTarget: 'App.tsx:4:1', previewVersion: 5, change: { type: 'class', property: 'padding', value: '12px' } },
       { source: 'App.tsx:5:1', previewTarget: 'App.tsx:5:1', previewVersion: 6, change: { type: 'text', value: 'Refused' } },
@@ -1006,10 +1002,9 @@ test('sendStylePropsChange sends all merged previewVersions and status settles s
 
   const context = vm.createContext({ sent, cleared, timers });
   vm.runInContext(`
-    const WebSocket = { OPEN: 1 };
     const iframeWidth = { current: 1440 };
     const _styleTimers = new Map();
-    let currentFile = 'App.tsx', currentGeneration = 1, stagingModeActive = false;
+    let currentFile = 'App.tsx', stagingModeActive = false;
     let optimisticPreviewVersion = 0, isResizing = false, resizeDir = '', selectedElement = null, resizeSource = null;
     let selectedComputedStyles = { inlineStyle: '' };
     const mutationScope = { capture: c => c };
@@ -1018,7 +1013,7 @@ test('sendStylePropsChange sends all merged previewVersions and status settles s
     const postToPreviewFrames = () => {};
     const clearTimeout = () => {};
     const setTimeout = (fn) => { timers.push(fn); return timers.length; };
-    const socket = { readyState: 1, send(raw) { sent.push(JSON.parse(raw)); return true; } };
+    const transport = { isOpen: () => true, send(message) { sent.push(message); return true; } };
     function clearOptimisticInIframe(settle, sourceId, properties, options) {
       cleared.push({ settle, sourceId, properties, options });
     }
@@ -1032,7 +1027,7 @@ test('sendStylePropsChange sends all merged previewVersions and status settles s
     // Status handler rolls back cancelled queued versions and settles saved versions separately even while pending() > 0.
     let acceptResult = { accepted: true, savedVersions: [1, 2], rolledBackVersions: [3] };
     let pendingCount = 1;
-    const sourceTransport = { accept: () => acceptResult, pending: () => pendingCount };
+    Object.assign(transport, { accept: () => acceptResult, pending: () => pendingCount });
     function handleStatus(message) { ${statusSnippet} }
     handleStatus({ type: 'status', transactionId: 'tx-1', success: true });
 
@@ -1050,71 +1045,33 @@ test('sendStylePropsChange sends all merged previewVersions and status settles s
   ]);
 });
 
-test('Load and the reconnect timer keep one connection between them', () => {
-  class FakeSocket {
-    static OPEN = 1;
-    static CLOSED = 3;
-    static all: FakeSocket[] = [];
-    readyState = 0;
-    listeners: Record<string, () => void> = {};
-    constructor() { FakeSocket.all.push(this); }
-    addEventListener(type: string, listener: () => void) { this.listeners[type] = listener; }
-    send() {}
-    drop() { this.readyState = FakeSocket.CLOSED; this.listeners.close(); }
-  }
-  const timers: (() => void)[] = [];
-  const { connectSocket, load } = run(`
-    let socket = null, sourceTransport = null, unansweredChanges = 0;
-    ${declarations('connectSocket')}
-    ({ connectSocket, load: ${listener('click', 'connectSocket')} })`, {
-    WebSocket: FakeSocket, window: { location: { protocol: 'http:', host: 'localhost' } }, __glideBoot: { socketPath: '/ws' },
-    createMutationTransport: () => ({ disconnected() {} }), sourceMapping: {}, updateConnectionState() {},
-    document: { getElementById: () => ({ value: '', classList: { add() {} } }) },
-    setTimeout: (callback: () => void) => timers.push(callback),
-  });
-  connectSocket();
-  const [first] = FakeSocket.all;
-  // Connecting, open and closing.
-  for (const state of [0, 1, 2]) {
-    first.readyState = state;
-    load();
-    expect(FakeSocket.all).toHaveLength(1);
-  }
-
-  // Pressed during the wait before a reconnect, Load connects at once, and the end of the wait changes nothing.
-  first.drop();
-  expect(timers).toHaveLength(1);
-  load();
-  expect(FakeSocket.all).toHaveLength(2);
-  timers[0]();
-  expect(FakeSocket.all).toHaveLength(2);
-});
-
 describe('overlapping preview navigations', () => {
   /** The real loadApp against a stand-in server that, like the real one, answers port requests in order. */
   function preview() {
     const server = { port: 3000, requests: [] as number[] };
-    const socket = { readyState: 1, send: (text: string) => server.requests.push(JSON.parse(text).port) };
+    const transport = { isOpen: () => true, send: (message: { port: number }) => server.requests.push(message.port) };
     const timers = new Map<number, () => void>();
     const shown: string[] = [];
     const loading = { style: { display: 'none' } };
     let nextTimer = 1;
-    const { loadApp, targetPortAnswered, closed } = run(`
+    let closed = () => {};
+    const { loadApp, targetPortAnswered } = run(`
       let proxyTargetPort = 3000, previewPort = 3000, portChanges = [], unansweredChanges = 0, loadRetry, activeArtboard = null;
       ${declarations('loadApp', 'changeTargetPort', 'targetPortAnswered')}
-      ({ loadApp, targetPortAnswered, closed: ${listener('close', 'unansweredChanges')} })`, {
-      sourceTransport: { disconnected() {} }, updateConnectionState() {}, connectSocket() {},
-      dot: { classList: { add() {} } }, statusEl: {},
+      ${constant('transport')}
+      ({ loadApp, targetPortAnswered })`, {
+      createEditorTransport: (options: { closed: () => void }) => { closed = options.closed; return transport; },
+      window: { location: {} }, sourceMapping: {}, getFileDigest() {}, sameSourceFile() {}, handleServerMessage() {}, updateConnectionState() {},
       __glideBoot: { hosted: false, localOnly: false, appBase: '' },
-      WebSocket: { OPEN: 1 }, URL, socket,
-      document: { getElementById: (id: string) => id === 'canvas-loading' ? loading : null },
+      URL,
+      document: { getElementById: (id: string) => id === 'canvas-loading' ? loading : id.startsWith('ws-') ? { classList: { add() {} } } : null },
       homePreview: () => ({}), showToast() {},
       _doLoadApp: (path: string) => shown.push(server.port + path),
       setTimeout: (callback: () => void) => { timers.set(nextTimer, callback); return nextTimer++; },
       clearTimeout: (id: number) => timers.delete(id),
     });
     return {
-      server, socket, shown, loading,
+      server, transport, shown, loading,
       open: (port: number, path: string) => loadApp(`http://localhost:${port}${path}`),
       openPath: (path: string) => loadApp(path),
       /** Port 1 stands for one that the server rejects. */
@@ -1127,7 +1084,7 @@ describe('overlapping preview navigations', () => {
       /** The connection drops after the server moved its port and before the answers arrive. */
       drop() {
         for (const port of server.requests.splice(0)) if (port !== 1) server.port = port;
-        socket.readyState = 3;
+        transport.isOpen = () => false;
         closed();
       },
       runTimers() {
@@ -1211,7 +1168,7 @@ describe('overlapping preview navigations', () => {
     page.drop();
     expect(page.loading.style.display).toBe('none');
     page.server.port = 6000;
-    page.socket.readyState = 1;
+    page.transport.isOpen = () => true;
     page.runTimers();
     expect(page.server.requests).toEqual([]);
     expect(page.shown).toEqual([]);
@@ -1223,10 +1180,10 @@ describe('overlapping preview navigations', () => {
   test('an address opened while the connection closes is not replaced by the one before it', () => {
     const page = preview();
     page.open(4000, '/old');
-    page.socket.readyState = 2;
+    page.transport.isOpen = () => false;
     page.open(5000, '/new');
     page.drop();
-    page.socket.readyState = 1;
+    page.transport.isOpen = () => true;
     page.runTimers();
     page.answerAll();
     expect(page.shown).toEqual(['5000/new']);
@@ -1234,10 +1191,10 @@ describe('overlapping preview navigations', () => {
 
   test('a path without a port keeps the port that waits for the connection', () => {
     const page = preview();
-    page.socket.readyState = 0;
+    page.transport.isOpen = () => false;
     page.open(4000, '/app');
     page.openPath('/about');
-    page.socket.readyState = 1;
+    page.transport.isOpen = () => true;
     page.runTimers();
     page.answerAll();
     expect(page.shown).toEqual(['4000/about']);
@@ -1250,7 +1207,7 @@ describe('overlapping preview navigations', () => {
     page.open(1, '/rejected');
     page.answerNext();
     page.drop();
-    page.socket.readyState = 1;
+    page.transport.isOpen = () => true;
     page.open(1, '/rejected');
     page.answerAll();
     expect(page.shown).toEqual(['5000/second']);
@@ -1260,29 +1217,29 @@ describe('overlapping preview navigations', () => {
     const page = preview();
     page.open(4000, '/app');
     page.drop();
-    page.socket.readyState = 1;
+    page.transport.isOpen = () => true;
     page.open(3000, '/back');
     page.answerAll();
     expect(page.shown).toEqual(['3000/back']);
   });
 
-  test('a retry from before the socket opened does not replace a newer address', () => {
+  test('a retry from before the connection opened does not replace a newer address', () => {
     const page = preview();
-    page.socket.readyState = 0;
+    page.transport.isOpen = () => false;
     page.open(4000, '/old');
     page.open(3000, '/new');
-    page.socket.readyState = 1;
+    page.transport.isOpen = () => true;
     page.runTimers();
     page.answerAll();
     expect(page.shown).toEqual(['3000/new']);
   });
 
-  test('the first load waits for the socket and then for its port', () => {
+  test('the first load waits for the connection and then for its port', () => {
     const page = preview();
-    page.socket.readyState = 0;
+    page.transport.isOpen = () => false;
     page.open(4000, '/first');
     page.runTimers();
-    page.socket.readyState = 1;
+    page.transport.isOpen = () => true;
     page.runTimers();
     expect(page.shown).toEqual([]);
     page.answerAll();

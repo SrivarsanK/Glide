@@ -62,13 +62,13 @@ const editorScript = () => (cachedEditorScript ??= getEditorHTML().match(/<scrip
 function editor(names: string[]) {
   const context = vm.createContext({ createSourceMapping, createMutationScope, createComments, setTimeout, clearTimeout });
   vm.runInContext(`
-    const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), selectionSnapshots = new Map();
-    let currentFile = 'src/App.tsx', currentGeneration = 0, editScope = null, representation = '', stagingModeActive = false;
+    const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), ownerProofs = new Map(), selectionSnapshots = new Map();
+    let currentFile = 'src/App.tsx', editScope = null, representation = '', stagingModeActive = false;
     let selectedElement = null, selectedSources = [], selectedRects = [], selectedRect = null, selectedComputedStyles = null, selectedComputedSource = null;
     const iframeWidth = { current: 800 };
     const mutationScope = createMutationScope(() => ({ authoringRepresentation: representation || undefined }));
-    const sent = [], toasts = [], WebSocket = { OPEN: 1 };
-    const socket = { readyState: 1, send(value) { sent.push(JSON.parse(value)); } };
+    const sent = [], toasts = [];
+    const transport = { isOpen: () => true, send(message) { sent.push(message); } };
     const document = { getElementById: () => null, querySelectorAll: () => [], addEventListener() {} };
     function showToast(kind, message) { toasts.push(message); }
     let glideClipboard = null;
@@ -77,7 +77,7 @@ function editor(names: string[]) {
     function clearOverlay() {}
     function showNoSelection() {}
     function primaryPreview() { return document.getElementById('app-iframe'); }
-    ${pick(editorScript(), names)}
+    ${pick(editorScript(), [...new Set(['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', ...names])])}
   `, context);
   return context;
 }
@@ -779,7 +779,7 @@ describe('editor', () => {
       const replayed = [];
       function onPageMessage(event) { replayed.push(event.data.type + (event.data.source ? ' ' + event.data.source : '')); }
       let inFlight = 0;
-      const sourceTransport = { pending: () => inFlight };`, context);
+      transport.pending = () => inFlight;`, context);
     const hold = (data: object) => vm.runInContext('holdPageMessage', context)({ data });
     // With no save in flight, a re-render is handled at once.
     expect(hold({ type: 'glide:dom-tree', rendered: true })).toBe(false);
@@ -850,7 +850,7 @@ describe('editor', () => {
   });
 
   test('a resolved owner stack replaces the selection source and ignores a stale reply', () => {
-    const context = editor(['applyResolvedSource', 'resolveSeq', 'pendingResolve', 'ownerProofs']);
+    const context = editor(['applyResolvedSource', 'resolveSeq', 'pendingResolve']);
     vm.runInContext(`
       const panels = [];
       function drawOverlay() {}

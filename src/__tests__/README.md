@@ -110,6 +110,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `interactions.test.ts`: Link, anchor, new-tab, popover, and view-transition UI logic.
 - `layer-separation.test.ts`: Artboard-grouped Layers panel, workspace-only Lock/Hide, and `Ctrl/Cmd+click` select-behind.
 - `live-preview.test.ts`: Live Preview panel/pop-out URL anchoring, write reload, animation replay, and untrusted-frame isolation.
+- `editor-transport.test.ts`: The editor's connection: handshake order, refusal while disconnected, and resending after a reconnect.
 - `mutation-transport.test.ts`: Serialized mutation queue, transaction tracking, and ACK remapping.
 - `overlay.test.ts`: Served editor HTML/CSS generation, chrome controls, and inline script syntax.
 - `overlay-controllers.test.ts`: Extracted SVG overlay, color popup, and viewport preset controller units (`overlay-svg.ts`, `color-popup.ts`, `viewport-presets.ts`).
