@@ -50,6 +50,13 @@ export function findProjectEntryFile(projectDir: string): string | null {
     }
   } catch {}
 
+  // Next.js serves root `app/` and ignores `src/app/` when both exist (matching listRoutes).
+  const activeAppRel = fs.existsSync(path.resolve(projectDir, 'app'))
+    ? 'app'
+    : fs.existsSync(path.resolve(projectDir, 'src/app'))
+      ? 'src/app'
+      : null;
+
   const candidates = [
     'src/App.tsx',
     'src/App.jsx',
@@ -57,10 +64,7 @@ export function findProjectEntryFile(projectDir: string): string | null {
     'src/App.svelte',
     'src/routes/+page.svelte',
     'src/pages/index.astro',
-    'src/app/page.tsx',
-    'src/app/page.jsx',
-    'app/page.tsx',
-    'app/page.jsx',
+    ...(activeAppRel ? [`${activeAppRel}/page.tsx`, `${activeAppRel}/page.jsx`] : []),
     'src/main.tsx',
     'src/main.jsx',
     'src/index.tsx',

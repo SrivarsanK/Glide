@@ -3,22 +3,30 @@ import * as path from 'node:path';
 import { buildRegistry, formatErrorMessage, formatGlideLog, isGlideDebug, watchRegistry, type ComponentRegistry } from '@srivarsank/core';
 import { ProjectPaths } from './project-paths.js';
 
-function readPriorCompleteBuckets(
-  filePath: string,
-): { buckets: ComponentRegistry['buckets']; preservedFrom: string } | null {
+type PriorBucketsResult =
+  | { status: 'found'; buckets: ComponentRegistry['buckets']; preservedFrom: string }
+  | { status: 'absent' }
+  | { status: 'unreadable' };
+
+function readPriorCompleteBuckets(filePath: string): PriorBucketsResult {
+  let raw: string;
   try {
-    if (!fs.existsSync(filePath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Partial<ComponentRegistry>;
-    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.buckets)) return null;
+    raw = fs.readFileSync(filePath, 'utf-8');
+  } catch (err: unknown) {
+    return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT' ? { status: 'absent' } : { status: 'unreadable' };
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<ComponentRegistry>;
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.buckets)) return { status: 'absent' };
     if (!parsed.incomplete) {
-      return { buckets: parsed.buckets, preservedFrom: typeof parsed.generatedAt === 'string' ? parsed.generatedAt : '' };
+      return { status: 'found', buckets: parsed.buckets, preservedFrom: typeof parsed.generatedAt === 'string' ? parsed.generatedAt : '' };
     }
     if (typeof parsed.incomplete.preservedFrom === 'string') {
-      return { buckets: parsed.buckets, preservedFrom: parsed.incomplete.preservedFrom };
+      return { status: 'found', buckets: parsed.buckets, preservedFrom: parsed.incomplete.preservedFrom };
     }
-    return null;
+    return { status: 'absent' };
   } catch {
-    return null;
+    return { status: 'absent' };
   }
 }
 
@@ -38,7 +46,10 @@ export function maintainRegistryFile(
   const file = path.join(paths.root, 'glide-components.json');
   let lastComplete: { buckets: ComponentRegistry['buckets']; preservedFrom: string } | null = null;
   try {
-    lastComplete = readPriorCompleteBuckets(paths.metadataFile(file));
+    const seeded = readPriorCompleteBuckets(paths.metadataFile(file));
+    if (seeded.status === 'found') {
+      lastComplete = { buckets: seeded.buckets, preservedFrom: seeded.preservedFrom };
+    }
   } catch {
     // Let write() report metadata path errors consistently.
   }
@@ -54,7 +65,16 @@ export function maintainRegistryFile(
             `Component registry scan incomplete (${registry.incomplete.skippedFiles.length} file(s) skipped): ${registry.incomplete.reason}`,
           ),
         );
-        preserved = readPriorCompleteBuckets(target) ?? lastComplete;
+        const priorOnDisk = readPriorCompleteBuckets(target);
+        if (priorOnDisk.status === 'found') {
+          preserved = { buckets: priorOnDisk.buckets, preservedFrom: priorOnDisk.preservedFrom };
+        } else if (lastComplete) {
+          preserved = lastComplete;
+        } else if (priorOnDisk.status === 'unreadable') {
+          // Do not overwrite an existing unreadable (e.g. write-only 0200) index with partial data on an incomplete scan.
+          log(`Preserved unreadable ${path.basename(file)} unchanged during incomplete scan.`);
+          return;
+        }
         if (preserved) {
           toWrite = {
             ...registry,
@@ -67,7 +87,20 @@ export function maintainRegistryFile(
           log(`Preserved prior complete ${path.basename(file)} buckets with incomplete marker.`);
         }
       }
-      writeFile(target, JSON.stringify(toWrite, null, 2), 'utf-8');
+      let priorRaw: string | null = null;
+      try {
+        priorRaw = fs.readFileSync(target, 'utf-8');
+      } catch {
+        // Write-only or missing file: no restore source available.
+      }
+      try {
+        writeFile(target, JSON.stringify(toWrite, null, 2), 'utf-8');
+      } catch (writeError) {
+        if (priorRaw !== null) {
+          try { writeFile(target, priorRaw, 'utf-8'); } catch { /* best effort */ }
+        }
+        throw writeError;
+      }
       if (!registry.incomplete) {
         lastComplete = { buckets: registry.buckets, preservedFrom: registry.generatedAt };
       } else if (preserved) {
