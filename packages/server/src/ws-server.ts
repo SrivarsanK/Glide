@@ -24,12 +24,17 @@ import { createGlideRequestHandler, loopbackLiteral } from './http-routes.js';
 import { dispatchGlideWsMessage, type GlideWsContext } from './ws-protocol.js';
 import type { EditCallback, EditChange, EditMessage } from '@srivarsank/core';
 
-function findProjectEntryFile(projectDir: string): string | null {
+export function findProjectEntryFile(projectDir: string): string | null {
   try {
     const regPath = path.join(projectDir, 'glide-components.json');
     if (fs.existsSync(regPath)) {
       const reg = JSON.parse(fs.readFileSync(regPath, 'utf-8'));
-      if (reg && reg.buckets && reg.buckets.length > 0 && reg.buckets[0].file) {
+      const hasPreservedBuckets = Boolean(
+        reg && typeof reg === 'object'
+        && reg.incomplete && typeof reg.incomplete === 'object'
+        && reg.incomplete.preservedFrom !== undefined,
+      );
+      if (reg && !hasPreservedBuckets && Array.isArray(reg.buckets) && reg.buckets.length > 0 && typeof reg.buckets[0]?.file === 'string') {
         if (fs.existsSync(reg.buckets[0].file)) {
           return reg.buckets[0].file;
         }

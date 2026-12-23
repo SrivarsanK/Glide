@@ -35,10 +35,17 @@ export function maintainRegistryFile(
 ): () => Promise<void> {
   const paths = new ProjectPaths(projectRoot);
   const file = path.join(paths.root, 'glide-components.json');
+  let lastComplete: { buckets: ComponentRegistry['buckets']; preservedFrom: string } | null = null;
+  try {
+    lastComplete = readPriorCompleteBuckets(paths.metadataFile(file));
+  } catch {
+    // Let write() report metadata path errors consistently.
+  }
   const write = (registry: ComponentRegistry, verb: string) => {
     try {
       const target = paths.metadataFile(file);
       let toWrite = registry;
+      let preserved: { buckets: ComponentRegistry['buckets']; preservedFrom: string } | null = null;
       if (registry.incomplete) {
         console.warn(
           formatGlideLog(
@@ -46,20 +53,25 @@ export function maintainRegistryFile(
             `Component registry scan incomplete (${registry.incomplete.skippedFiles.length} file(s) skipped): ${registry.incomplete.reason}`,
           ),
         );
-        const prior = readPriorCompleteBuckets(target);
-        if (prior) {
+        preserved = readPriorCompleteBuckets(target) ?? lastComplete;
+        if (preserved) {
           toWrite = {
             ...registry,
-            buckets: prior.buckets,
+            buckets: preserved.buckets,
             incomplete: {
               ...registry.incomplete,
-              preservedFrom: prior.preservedFrom,
+              preservedFrom: preserved.preservedFrom,
             },
           };
           log(`Preserved prior complete ${path.basename(file)} buckets with incomplete marker.`);
         }
       }
       fs.writeFileSync(target, JSON.stringify(toWrite, null, 2), 'utf-8');
+      if (!registry.incomplete) {
+        lastComplete = { buckets: registry.buckets, preservedFrom: registry.generatedAt };
+      } else if (preserved) {
+        lastComplete = preserved;
+      }
       onUpdate?.(toWrite);
       log(`Component registry ${verb} -> ${path.basename(file)} (${toWrite.buckets.length} buckets)`);
     } catch (error) {
