@@ -1,4 +1,3 @@
-// Extracted from packages/overlay/src/editor-html.ts (Stage 1 Step 2a).
 // Bundled into an inline classic <script> by packages/overlay/src/editor-bundle.ts.
 import {
   trustedWindowMessage,
@@ -39,24 +38,7 @@ import { createColorPopup } from '../color-popup.js';
 import { createViewportPresets } from '../viewport-presets.js';
 import { createToolDock } from '../tool-dock.js';
 
-const __glideBootEl = typeof document !== 'undefined' && document.getElementById
-  ? document.getElementById('__glide_boot__')
-  : null;
-const __glideBoot: EditorBootConfig = __glideBootEl && __glideBootEl.textContent
-  ? JSON.parse(__glideBootEl.textContent)
-  : {
-      artboardLayoutKey: 'glide_artboards:default',
-      layerWorkspaceKey: 'glide_layer_workspace_v1:5173',
-      appBase: '/__glide_proxy__',
-      socketPath: '',
-      sessionToken: '',
-      defaultViewport: { width: 1280, height: 800 },
-      frameAttributes: { source: 'data-gl-source', selected: 'data-glide-selected', hover: 'data-glide-hover' },
-      targetPort: 5173,
-      localOnly: true,
-      hosted: false,
-      loadingStatus: 'Connecting via Glide proxy...',
-    };
+const __glideBoot: EditorBootConfig = JSON.parse(document.getElementById('__glide_boot__').textContent);
 
 // ═══════════════════════════════════════════════════════════════
 // STATE

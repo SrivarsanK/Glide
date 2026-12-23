@@ -19,7 +19,7 @@ function bootFromServedHTML(
   return { parsed, scriptCount, injectedTags };
 }
 
-describe('editor bundle and JSON boot config (Stage 1 Step 2a)', () => {
+describe('editor bundle and JSON boot config', () => {
   test('bundles editor/main.ts into a valid classic script without static imports, exports, or raw closing script tags', () => {
     const script = getEditorScript();
     expect(() => new vm.Script(script)).not.toThrow();
