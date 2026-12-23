@@ -1,0 +1,46 @@
+name: PR Artifacts
+
+on:
+  # Runs from main once CI has passed, because CI on a fork only gets a read-only token.
+  # This token can write, so never check out or run pull request code here.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  editor-screenshot:
+    name: Attach the editor screenshot
+    if: github.repository == 'SrivarsanK/Glide' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write # gh-pr-artifact needs it to upload an image
+      pull-requests: write
+    steps:
+      - name: Publish to the pull request's Artifacts tab
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD: ${{ github.event.workflow_run.head_repository.owner.login }}:${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          if ! gh run download "$RUN_ID" --name editor-screenshot --dir report; then
+            echo "::warning::Could not download a screenshot from $RUN_URL."
+            exit 0
+          fi
+          gh extension install github/gh-pr-artifact --pin v0.5.1
+          printf '%s\n' "A preview from [this CI run]($RUN_URL), which built commit $HEAD_SHA merged into the base branch. Pull request code made this image, so it is not a verified result." '' '![Glide editor with a button selected](./editor.png)' > report/report.md
+          # Looked up last, so a push during the steps above is noticed.
+          # GitHub does not name the pull request of a fork's run, but a branch has at most one open into main.
+          found=$(gh api --method GET "repos/$GH_REPO/pulls" -f state=open -f base=main -f head="$HEAD" --jq '.[] | "\(.number) \(.head.sha)"')
+          pr=${found% *}
+          if [ "${found#* }" != "$HEAD_SHA" ]; then
+            echo "No open pull request is at $HEAD_SHA."
+            exit 0
+          fi
+          gh pr-artifact publish "$pr" --name editor-screenshot --body-file report/report.md --attach report/editor.png --commit "$HEAD_SHA"
