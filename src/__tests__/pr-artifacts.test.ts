@@ -10,7 +10,7 @@ const script = publisher.split('run: |\n')[1].replace(/^ {10}/gm, '');
 /** Evaluates an `if:` made of `github.path == 'value'` parts joined by &&, and throws on anything else. */
 const guard = (source: string, github: object) => source.split(' && ').every(part => {
   const [, keys, value] = part.match(/^github\.([\w.]+) == '([^']*)'$/)!;
-  return keys.split('.').reduce((at: any, key) => at[key], github) === value;
+  return keys.split('.').reduce<unknown>((at, key) => (at as Record<string, unknown>)[key], github) === value;
 });
 
 const SHA = 'a'.repeat(40);
@@ -18,8 +18,9 @@ const hasBash = spawnSync('bash', ['-c', 'exit 0']).status === 0;
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 
+const DOWNLOAD = 'mkdir -p report && echo png > report/editor.png';
 /** Runs the workflow's own script. `gh` is a stub that knows the open pull requests as "head number sha" lines. */
-function publish(head: string, pulls: string[], artifact = true) {
+function publish(head: string, pulls: string[], download = DOWNLOAD) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-pr-artifacts-'));
   dirs.push(dir);
   fs.mkdirSync(path.join(dir, 'bin'));
@@ -28,7 +29,7 @@ function publish(head: string, pulls: string[], artifact = true) {
 echo "$*" >> calls
 case "$1" in
   api) while read -r head number sha; do [[ "$*" == *" head=$head "* ]] && echo "$number $sha"; done < pulls; exit 0 ;;
-  run) ${artifact ? 'mkdir -p report && echo png > report/editor.png' : 'exit 1'} ;;
+  run) ${download} ;;
 esac
 `, { mode: 0o755 });
   const { status } = spawnSync('bash', ['-e', '-c', script], {
@@ -46,9 +47,12 @@ esac
 
 describe('pr-artifacts workflow', () => {
   test('CI uploads the screenshot for pull requests only', () => {
-    const upload = read('ci.yml').split('- name: Upload editor screenshot')[1].match(/if: (.+)/)![1];
+    const step = read('ci.yml').split('- name: Upload editor screenshot')[1];
+    const upload = step.match(/if: (.+)/)![1];
     expect(guard(upload, { event_name: 'pull_request' })).toBe(true);
     expect(guard(upload, { event_name: 'push' })).toBe(false);
+    // The screenshot is an extra: losing it must not fail the checks.
+    expect(step).toContain('continue-on-error: true');
   });
 
   test('publishes only for a pull request run that passed in this repository', () => {
@@ -86,10 +90,13 @@ describe('pr-artifacts workflow', () => {
       }
     });
 
-    test('fails when the screenshot is missing', () => {
-      const result = publish('fork:main', [`fork:main 11 ${SHA}`], false);
-      expect(result.status).not.toBe(0);
-      expect(result.published).toEqual([]);
+    test('skips a pull request that gets a push while the screenshot downloads', () => {
+      const pushed = `${DOWNLOAD}; echo "fork:main 11 ${'b'.repeat(40)}" > pulls`;
+      expect(publish('fork:main', [`fork:main 11 ${SHA}`], pushed)).toMatchObject({ status: 0, published: [] });
+    });
+
+    test('skips a run without a screenshot', () => {
+      expect(publish('fork:main', [`fork:main 11 ${SHA}`], 'exit 1')).toMatchObject({ status: 0, published: [] });
     });
 
     test('does not run a branch name as a command', () => {

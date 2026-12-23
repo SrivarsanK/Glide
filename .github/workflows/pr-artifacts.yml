@@ -29,6 +29,12 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
+          if ! gh run download "$RUN_ID" --name editor-screenshot --dir report; then
+            echo "::warning::Could not download a screenshot from $RUN_URL."
+            exit 0
+          fi
+          gh extension install github/gh-pr-artifact --pin v0.5.1
+          # Looked up last, so a push during the steps above is noticed.
           # GitHub does not name the pull request of a fork's run, but a branch has at most one open into main.
           found=$(gh api --method GET "repos/$GH_REPO/pulls" -f state=open -f base=main -f head="$HEAD" --jq '.[] | "\(.number) \(.head.sha)"')
           pr=${found% *}
@@ -36,7 +42,5 @@ jobs:
             echo "No open pull request is at $HEAD_SHA."
             exit 0
           fi
-          gh run download "$RUN_ID" --name editor-screenshot --dir report
-          printf '%s\n' "The editor at $HEAD_SHA merged into \`main\`, from [this CI run]($RUN_URL). The pull request's own code made this image, so it is not a verified result." '' '![Glide editor with a button selected](./editor.png)' > report/report.md
-          gh extension install github/gh-pr-artifact --pin v0.5.1
+          printf '%s\n' "A preview of this pull request at $HEAD_SHA, from [this CI run]($RUN_URL). The pull request's own code made this image, so it is not a verified result." '' '![Glide editor with a button selected](./editor.png)' > report/report.md
           gh pr-artifact publish "$pr" --name editor-screenshot --body-file report/report.md --attach report/editor.png --commit "$HEAD_SHA"

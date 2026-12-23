@@ -62,9 +62,9 @@ jobs:
       # pr-artifacts.yml attaches it to the pull request.
       - name: Upload editor screenshot
         if: github.event_name == 'pull_request'
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: editor-screenshot
           path: ${{ runner.temp }}/editor.png
-          if-no-files-found: error
           retention-days: 7

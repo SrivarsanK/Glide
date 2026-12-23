@@ -148,7 +148,9 @@ try {
   const fitCanvas = await page.locator('#canvas-container').boundingBox();
   assert.ok(Math.abs(fitButton.x + fitButton.width / 2 - fitCanvas.x - fitCanvas.width / 2) < 2, 'Fit selection centers the selected element');
   await page.locator('#zoom-fit').click();
-  if (process.env.GLIDE_ACCEPTANCE_SCREENSHOT) await page.screenshot({ path: process.env.GLIDE_ACCEPTANCE_SCREENSHOT });
+  if (process.env.GLIDE_ACCEPTANCE_SCREENSHOT) {
+    await page.screenshot({ path: process.env.GLIDE_ACCEPTANCE_SCREENSHOT }).catch(error => console.warn('No screenshot:', error.message));
+  }
   console.log('PASS: polished shell at 1280/1600, shortcut help, zoom presets, fit selection');
   const breakpointBefore = await page.locator('#edit-breakpoint').inputValue();
   await page.locator('#btn-breakpoints').click();
