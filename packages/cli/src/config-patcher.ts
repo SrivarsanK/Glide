@@ -431,13 +431,22 @@ function findExistingGlideImport(body: t.Statement[]): ExistingGlideImport {
   return result;
 }
 
-/** Whether the file loads Glide by an `import()` or a `require()` that `findExistingGlideImport` does not read. */
-function loadsGlideElsewhere(ast: t.File, existing: ExistingGlideImport): boolean {
+/** Whether the file loads Glide in a way that `findExistingGlideImport` does not read, or gives the name of the import to something else. */
+function usesGlideElsewhere(ast: t.File, existing: ExistingGlideImport): boolean {
+  const imported = [existing.localName, existing.namespaceName].filter(name => name !== undefined);
+  const names = imported.length > 0 ? imported : [GLIDE_EXPORT_NAME];
   let calls = 0;
-  t.traverseFast(ast, node => {
-    if (t.isCallExpression(node) && t.isStringLiteral(node.arguments[0], { value: GLIDE_VITE_PLUGIN_SPECIFIER })) calls++;
+  let nameTaken = false;
+  traverse(ast, {
+    CallExpression({ node }) {
+      if (t.isStringLiteral(node.arguments[0], { value: GLIDE_VITE_PLUGIN_SPECIFIER })) calls++;
+    },
+    Scopable({ scope }) {
+      const holdsImport = imported.length > 0 && scope.path.isProgram();
+      if (!holdsImport && names.some(name => scope.hasOwnBinding(name))) nameTaken = true;
+    },
   });
-  return calls > (existing.cjsDeclEnd === undefined ? 0 : 1);
+  return nameTaken || calls > (existing.cjsDeclEnd === undefined ? 0 : 1);
 }
 
 function isDirectGlideCall(node: t.Expression, existing: ExistingGlideImport): boolean {
@@ -464,13 +473,15 @@ function combineGlidePresence(items: GlidePresence[]): GlidePresence {
 }
 
 /** Whether `node` uses the Glide import, also through the variables and functions of the file that it names. */
-function reachesGlide(node: t.Node, existing: ExistingGlideImport, bindings: Bindings, seen = new Set<Binding>()): boolean {
+function reachesGlide(node: t.Node, body: t.Statement[], existing: ExistingGlideImport, bindings: Bindings, seen = new Set<Binding>()): boolean {
   for (const [identifier, binding] of bindings) {
     if (identifier.start! < node.start! || identifier.end! > node.end!) continue;
     if (identifier.name === existing.localName || identifier.name === existing.namespaceName) return true;
     if (seen.has(binding)) continue;
     seen.add(binding);
-    if (reachesGlide(binding.path.node, existing, bindings, seen)) return true;
+    // A list that changes later can get Glide then.
+    if (binding.path.isVariableDeclarator() && identifierIsMutated(identifier, body, bindings)) return true;
+    if (reachesGlide(binding.path.node, body, existing, bindings, seen)) return true;
   }
   return false;
 }
@@ -524,7 +535,7 @@ function checkPluginsExprGlide(
       return presence === 'present' && !isDirectGlideCall(prop.argument, existing) ? 'unresolved' : presence;
     }));
   }
-  return reachesGlide(node, existing, bindings) ? 'unresolved' : 'absent';
+  return reachesGlide(node, body, existing, bindings) ? 'unresolved' : 'absent';
 }
 
 function findNextCommaOutsideComments(source: string, from: number, limit: number): number {
@@ -808,8 +819,8 @@ export function patchConfigSource(
 
   const body = ast.program.body;
   const existingImport = findExistingGlideImport(body);
-  if (loadsGlideElsewhere(ast, existingImport)) {
-    return { status: 'manual-required', reason: 'The config loads @srivarsank/glide/vite-plugin with import() or require() in a way that setup cannot follow. Check that the plugins list has glideSourceStamping() once.', snippet };
+  if (usesGlideElsewhere(ast, existingImport)) {
+    return { status: 'manual-required', reason: 'The config loads @srivarsank/glide/vite-plugin, or uses the name glideSourceStamping, in a way that setup cannot follow. Check that the plugins list has the Glide plugin once.', snippet };
   }
   const target = resolveConfigTarget(body, bindings);
   if (target.status === 'manual') {
@@ -919,8 +930,7 @@ export function patchConfigSource(
 
   const patched = applySplices(source, edits);
   try {
-    // The parser alone accepts a name that is declared twice.
-    collectBindings(parseTSX(patched, { jsx: false }));
+    parseTSX(patched, { jsx: false });
   } catch {
     return { status: 'manual-required', reason: 'Patched config failed syntax verification; original file left untouched.', snippet };
   }
