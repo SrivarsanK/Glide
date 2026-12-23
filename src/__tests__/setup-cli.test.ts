@@ -691,6 +691,49 @@ export default defineConfig({ site: 'https://example.com' });
     expect(fs.readFileSync(path.join(dir, 'vitest.config.mts'), 'utf8')).toBe(source);
   });
 
+  // Each expectation was read off the real CLI: Vite 8.4.2 and Astro 7.4.11 report which of these files they load.
+  test.each([
+    ['vite', 'vite frontend', 'patched', 'frontend/vite.config.mjs'],
+    ['vite', 'vite dev --port 3000 ./frontend/', 'patched', 'frontend/vite.config.mjs'],
+    ['vite', 'vite --strictPort frontend', 'patched', 'frontend/vite.config.mjs'],
+    ['vite', 'vite frontend --config a.mjs', 'patched', 'a.mjs'],
+    ['vite', 'vite empty', 'created', 'empty/vite.config.mjs'],
+    ['vite', 'vite --host frontend', 'created', 'vite.config.js'],
+    ['vite', 'node node_modules/vite/bin/vite.js --config a.mjs', 'patched', 'a.mjs'],
+    ['vite', 'vite --mode staging build --config a.mjs && vite --config b.mjs', 'patched', 'b.mjs'],
+    ['vite', 'vite --config a.mjs --config b.mjs', 'manual-required', undefined],
+    ['vite', 'vite -c a.mjs --config=b.mjs', 'manual-required', undefined],
+    ['vite', 'cd frontend && vite', 'manual-required', undefined],
+    ['vite', '(cd frontend && vite)', 'manual-required', undefined],
+    ['vite', 'npm run client', 'manual-required', undefined],
+    ['astro', 'astro check && astro dev --root=frontend', 'patched', 'frontend/astro.config.mjs'],
+    ['astro', 'astro dev --root frontend --config a.mjs', 'patched', 'frontend/a.mjs'],
+    ['astro', 'astro dev -c a.mjs', 'created', 'astro.config.mjs'],
+  ])('%s: "%s" is %s (%s)', async (kind, dev, status, file) => {
+    const dir = makeTempProject('glide-setup-dev-command-');
+    const source = 'export default { plugins: [], vite: { plugins: [] } };\n';
+    const configs = ['a.mjs', 'b.mjs', 'frontend/a.mjs', `frontend/${kind}.config.mjs`];
+    for (const folder of ['frontend', 'empty']) fs.mkdirSync(path.join(dir, folder));
+    for (const config of configs) fs.writeFileSync(path.join(dir, config), source);
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      name: 'demo-dev-command', type: 'module', scripts: { dev, client: dev === 'npm run client' ? 'vite --config a.mjs' : undefined },
+      devDependencies: { [kind]: '^8.0.0', '@srivarsank/glide': '^3.2.1' },
+    }));
+    const { config } = await setupProject({ project: dir });
+    expect([config.status, config.file]).toEqual([status, file]);
+    const changed = configs.filter(name => fs.readFileSync(path.join(dir, name), 'utf8') !== source);
+    expect(changed).toEqual(status === 'patched' ? [file] : []);
+  });
+
+  test('reads the dev script after the install, which can take minutes', async () => {
+    const dir = makeTempProject('glide-setup-late-dev-');
+    const writeDev = (dev: string) => fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo-late', scripts: { dev }, devDependencies: { vite: '^8.0.0' } }));
+    for (const name of ['a.mjs', 'b.mjs']) fs.writeFileSync(path.join(dir, name), 'export default { plugins: [] };\n');
+    writeDev('vite --config a.mjs');
+    const res = await setupProject({ project: dir, runInstall: async () => writeDev('vite --config b.mjs') });
+    expect(res.config).toEqual({ status: 'patched', file: 'b.mjs' });
+  });
+
   test('reports a folder that stands where a skill file or the Cursor rule belongs', async () => {
     const dir = makeTempProject('glide-setup-folder-entry-');
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));

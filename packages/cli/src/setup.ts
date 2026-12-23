@@ -256,32 +256,69 @@ function resolveMcpAgents(projectRoot: string, requested?: string): string[] {
 
 interface ProjectManifest {
   type?: unknown;
-  scripts?: { dev?: unknown };
+  scripts?: Record<string, unknown>;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
 }
 
-/** The configs that the Vite or Astro commands in the dev script load. Undefined stands for the default file names. */
-function configsFromDevScript(script: unknown, kind: ConfigKind): (string | undefined)[] {
+function readManifest(project: string): ProjectManifest {
+  const parsed = JSON.parse(fs.readFileSync(path.join(project, 'package.json'), 'utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('package.json must contain a JSON object.');
+  }
+  return parsed;
+}
+
+/** Vite flags that take no value, so a bare word after one is the root folder. */
+const VITE_SWITCH = /^--(?:cors|strictPort|force|clearScreen|experimentalBundle|bypass-lock|no-.+)$/;
+const NOT_DEV_COMMANDS: Record<ConfigKind, string[]> = { vite: ['build', 'preview', 'optimize'], astro: ['build', 'preview', 'check', 'sync'] };
+
+/** Split the words after a program into its flags, each with its value, and the bare words. */
+function readArguments(words: string[]): { bare: string[]; flags: [name: string, value: string][] } {
+  const bare: string[] = [];
+  const flags: [string, string][] = [];
+  for (let i = 0; i < words.length; i++) {
+    const [name, ...inline] = words[i].split('=');
+    if (!name.startsWith('-')) bare.push(words[i]);
+    else if (inline.length > 0) flags.push([name, inline.join('=')]);
+    else if (!VITE_SWITCH.test(name) && words[i + 1] !== undefined && !words[i + 1].startsWith('-')) flags.push([name, words[++i]]);
+  }
+  return { bare, flags };
+}
+
+function inFolder(folder: string, file: string): string {
+  return path.isAbsolute(file) ? file : path.posix.join(folder, file);
+}
+
+/**
+ * The configs that the Vite or Astro commands in a script can load, relative to the project.
+ * One that ends in a slash is a folder, where the default file names apply. More than one means setup cannot tell.
+ */
+function configsFromScript(script: unknown, kind: ConfigKind, project: string, folder = './'): string[] {
   if (typeof script !== 'string') return [];
-  const configs: (string | undefined)[] = [];
-  for (const command of script.match(/(?:"[^"]*"|'[^']*'|[^"'&|;])+/g) ?? []) {
+  const program = new RegExp(`^${kind}(?:\\.(?:m?js|cmd))?$`);
+  const configs: string[] = [];
+  for (const command of script.match(/(?:"[^"]*"|'[^']*'|[^"'&|;()])+/g) ?? []) {
     const raw = command.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? [];
     const words = raw.map(word => word.replace(/"([^"]*)"|'([^']*)'/g, (_, double, single) => double ?? single));
-    for (let i = 0; i < words.length; i++) {
-      if (path.win32.basename(words[i]) === kind && !['build', 'preview'].includes(words[i + 1])) {
-        const flag = words.findIndex((word, at) => at > i && /^(?:--config|-c)(?:=|$)/.test(word));
-        // In quotes after another program, this can be a whole command, and the flag can belong to that program.
-        if (flag === -1 || (i > 0 && /^["']/.test(raw[i]))) configs.push(undefined);
-        if (flag === -1) continue;
-        const inline = words[flag].indexOf('=');
-        configs.push(inline === -1 ? words[flag + 1] : words[flag].slice(inline + 1));
-        i = inline === -1 ? flag + 1 : flag;
-      } else if (/\s/.test(words[i])) {
-        // A whole command in quotes, as concurrently takes them.
-        configs.push(...configsFromDevScript(words[i], kind));
-      }
+    if (words[0] === 'cd' && words[1]) folder = inFolder(folder, `${words[1]}/`);
+    const at = words.findIndex(word => program.test(path.win32.basename(word)));
+    const { bare, flags } = readArguments(at === -1 ? [] : words.slice(at + 1));
+    // A whole command in quotes, as concurrently takes them.
+    for (const word of [...words.slice(0, at === -1 ? undefined : at), ...bare]) {
+      if (/\s/.test(word)) configs.push(...configsFromScript(word, kind, project, folder));
     }
+    if (at === -1 || NOT_DEV_COMMANDS[kind].includes(bare[0])) continue;
+
+    const rootWord = kind === 'astro' ? flags.find(([name]) => name === '--root')?.[1] : bare[['dev', 'serve'].includes(bare[0]) ? 1 : 0];
+    const rootFolder = inFolder(folder, `${rootWord ?? '.'}/`);
+    const root = fs.statSync(path.resolve(project, rootFolder), { throwIfNoEntry: false })?.isDirectory() ? rootFolder : folder;
+    // Vite finds a named config from the working folder. Astro finds it from the root, and has no -c.
+    const named = flags.filter(([name]) => name === '--config' || (kind === 'vite' && name === '-c'))
+      .map(([, file]) => inFolder(kind === 'astro' ? root : folder, file));
+    configs.push(...(named.length > 0 ? named : [root]));
+    // In quotes after another program, the flags can belong to that program. How long a cd lasts depends on the shell.
+    if ((at > 0 && /^["']/.test(raw[at])) || folder !== './') configs.push('./');
   }
   return [...new Set(configs)];
 }
@@ -298,18 +335,32 @@ function moduleTypeFor(config: string, project: string, projectType: unknown): u
 }
 
 /** Patch the Vite or Astro config, or create one when the project has none. */
-function setupConfig(project: string, kind: ConfigKind, pkg: ProjectManifest, deps: Record<string, string>, dryRun: boolean): SetupConfigStep {
+function setupConfig(project: string, kind: ConfigKind, deps: Record<string, string>, dryRun: boolean): SetupConfigStep {
+  // Read here, because the dev script can change while the install runs.
+  let pkg: ProjectManifest;
+  try {
+    pkg = readManifest(project);
+  } catch (err) {
+    return { status: 'failed', file: 'package.json', error: `Could not read package.json: ${formatErrorMessage(err)}` };
+  }
   const candidates = kind === 'astro' ? ASTRO_CONFIG_CANDIDATES : VITE_CONFIG_CANDIDATES;
-  const selected = configsFromDevScript(pkg.scripts?.dev, kind);
+  const scripts = pkg.scripts ?? {};
+  const direct = configsFromScript(scripts.dev, kind, project);
+  // A dev script that names no Vite or Astro command can still run one through another script.
+  const selected = direct.length > 0 ? direct
+    : [...new Set(['./', ...Object.values(scripts).flatMap(script => configsFromScript(script, kind, project))])];
   if (selected.length > 1) {
-    const names = selected.map(name => name ?? 'the default config').join(', ');
+    const names = selected.map(name => name === './' ? 'the default config' : name.endsWith('/') ? `the default config in ${name}` : name).join(', ');
     return {
       status: 'manual-required',
-      reason: `the dev script names more than one ${kind === 'astro' ? 'Astro' : 'Vite'} config (${names}). Add glideSourceStamping() to the one that serves your app.`,
+      reason: `setup cannot tell which ${kind === 'astro' ? 'Astro' : 'Vite'} config your dev script loads (${names}). Add glideSourceStamping() to the one that serves your app.`,
       snippet: manualSnippet(kind, 'esm'),
     };
   }
-  const existingName = selected[0] ?? candidates.find(name => fs.existsSync(path.join(project, name)));
+  const [target] = selected;
+  const folder = target.endsWith('/') ? target : './';
+  const defaults = candidates.map(name => inFolder(folder, name));
+  const existingName = target === folder ? defaults.find(name => fs.existsSync(path.resolve(project, name))) : target;
 
   if (existingName) {
     const fullPath = path.resolve(project, existingName);
@@ -352,22 +403,23 @@ function setupConfig(project: string, kind: ConfigKind, pkg: ProjectManifest, de
   }
 
   const useTs = Boolean(deps['typescript'] || fs.existsSync(path.join(project, 'tsconfig.json')));
-  let fileName: string;
+  // Another folder can have its own package.json, so its config gets an extension that is ESM in any case.
+  const esmPackage = folder === './' && pkg.type === 'module';
+  let baseName: string;
   if (kind === 'astro') {
-    fileName = 'astro.config.mjs';
+    baseName = 'astro.config.mjs';
   } else if (useTs) {
-    fileName = pkg.type === 'module' ? 'vite.config.ts' : 'vite.config.mts';
-  } else if (pkg.type === 'module') {
-    fileName = 'vite.config.js';
+    baseName = esmPackage ? 'vite.config.ts' : 'vite.config.mts';
   } else {
-    fileName = 'vite.config.mjs';
+    baseName = esmPackage ? 'vite.config.js' : 'vite.config.mjs';
   }
+  const fileName = inFolder(folder, baseName);
   const content = createMinimalConfig(kind, 'esm');
   try {
-    const targetConfigPath = path.join(project, fileName);
+    const targetConfigPath = path.resolve(project, fileName);
     assertContainedPath(targetConfigPath, project);
     if (!dryRun) {
-      const concurrentConfig = candidates.find(name => fs.existsSync(path.join(project, name)));
+      const concurrentConfig = defaults.find(name => fs.existsSync(path.resolve(project, name)));
       if (concurrentConfig) {
         throw new Error(`Another config file (${concurrentConfig}) appeared on disk while creating ${fileName}; left unchanged.`);
       }
@@ -517,11 +569,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
 
   let pkg: ProjectManifest;
   try {
-    const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('package.json must contain a JSON object.');
-    }
-    pkg = parsed;
+    pkg = readManifest(project);
   } catch (err) {
     return earlyFailure(`Could not read package.json: ${formatErrorMessage(err)}`);
   }
@@ -573,7 +621,7 @@ export async function setupProject(options: SetupOptions = {}): Promise<SetupRes
   // Next.js requires no config edit.
   const configStep: SetupConfigStep = stack === 'next'
     ? { status: 'not-needed' }
-    : setupConfig(project, stack, pkg, deps, dryRun);
+    : setupConfig(project, stack, deps, dryRun);
   const gitignoreStep = setupGitignore(project, dryRun);
   const aiStep: SetupAiStep | undefined = options.skills || options.mcp || options.withAi
     ? {
