@@ -16,6 +16,7 @@ import { handleMcp } from '../../packages/server/src/mcp.js';
 import { ProjectPaths } from '../../packages/server/src/project-paths.js';
 import { maintainRegistryFile } from '../../packages/server/src/registry-file.js';
 import { findTemplateElementRange } from '../../packages/server/src/template-mutations.js';
+import { findProjectEntryFile } from '../../packages/server/src/ws-server.js';
 
 const tempDirs: string[] = [];
 
@@ -326,5 +327,107 @@ describe('optional Vue and Svelte compiler resolution', () => {
         fs.chmodSync(roFile, 0o600);
       }
     }
+  });
+
+  test('maintainRegistryFile falls back to in-memory lastComplete when disk JSON is truncated before an incomplete scan', async () => {
+    const dir = makeTempDir('glide-reg-mem-fallback-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo-mixed', dependencies: { react: '^19.0.0' } }));
+    const vuePkgDir = path.join(dir, 'node_modules', '@vue', 'compiler-sfc');
+    fs.mkdirSync(vuePkgDir, { recursive: true });
+    fs.writeFileSync(path.join(vuePkgDir, 'package.json'), JSON.stringify({ name: '@vue/compiler-sfc', version: '3.3.13', main: 'index.cjs' }));
+    fs.writeFileSync(path.join(vuePkgDir, 'index.cjs'), 'exports.version = "3.3.13"; exports.parse = () => ({ errors: [], descriptor: { template: null } });\n');
+
+    const srcDir = path.join(dir, 'src');
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.writeFileSync(path.join(srcDir, 'App.tsx'), 'export function App() { return <div>Initial</div>; }\n');
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const updates: Array<{ generatedAt: string; buckets: Array<{ file: string }>; incomplete?: { reason: string; preservedFrom?: string } }> = [];
+    let resolveSecondUpdate!: () => void;
+    const secondUpdate = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for incomplete registry update')), 5000);
+      resolveSecondUpdate = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+
+    const stop = maintainRegistryFile(dir, () => {}, (reg) => {
+      updates.push(reg);
+      if (updates.length === 2) resolveSecondUpdate();
+    });
+    try {
+      expect(updates).toHaveLength(1);
+      expect(updates[0].incomplete).toBeUndefined();
+      expect(updates[0].buckets.some(b => b.file.endsWith('App.tsx'))).toBe(true);
+      const initialGeneratedAt = updates[0].generatedAt;
+
+      // Simulate a truncated glide-components.json left by a failed direct write (e.g. ENOSPC).
+      const regPath = path.join(dir, 'glide-components.json');
+      fs.writeFileSync(regPath, '{"projectRoot":', 'utf8');
+
+      // Give chokidar a moment to settle on src/, then add an unreadable Vue file to trigger an incomplete scan.
+      await new Promise(resolve => setTimeout(resolve, 150));
+      fs.writeFileSync(path.join(srcDir, 'Card.vue'), '<template><div>Vue</div></template>\n');
+      await secondUpdate;
+
+      const onDisk = JSON.parse(fs.readFileSync(regPath, 'utf8'));
+      expect(onDisk.buckets.some((b: { file: string }) => b.file.endsWith('App.tsx'))).toBe(true);
+      expect(onDisk.incomplete?.preservedFrom).toBe(initialGeneratedAt);
+      expect(onDisk.incomplete?.reason).toMatch(/UNSUPPORTED_OPERATION.*3\.5 or newer/);
+    } finally {
+      await stop();
+      warn.mockRestore();
+    }
+  });
+
+  test('findProjectEntryFile skips preserved incomplete buckets and falls back to live entry discovery', () => {
+    const dir = makeTempDir('glide-entry-preserved-');
+    const srcDir = path.join(dir, 'src');
+    fs.mkdirSync(srcDir, { recursive: true });
+    const legacyFile = path.join(srcDir, 'Legacy.tsx');
+    const appFile = path.join(srcDir, 'App.tsx');
+    fs.writeFileSync(legacyFile, 'export function Legacy() { return <div/>; }\n');
+    fs.writeFileSync(appFile, 'export function App() { return <main/>; }\n');
+
+    const regPath = path.join(dir, 'glide-components.json');
+    // Preserved incomplete snapshot: skip stale preserved bucket list and discover src/App.tsx.
+    fs.writeFileSync(regPath, JSON.stringify({
+      projectRoot: dir,
+      generatedAt: '2026-01-02T00:00:00.000Z',
+      framework: 'react',
+      buckets: [{ name: 'Legacy', file: legacyFile, exportType: 'named', line: 1, column: 0, elements: [], cssFiles: [] }],
+      incomplete: { reason: 'missing compiler', skippedFiles: ['src/Card.vue'], preservedFrom: '2026-01-01T00:00:00.000Z' },
+    }));
+    expect(findProjectEntryFile(dir)).toBe(appFile);
+
+    // Empty-string preservedFrom is still a preserved snapshot and must be skipped.
+    fs.writeFileSync(regPath, JSON.stringify({
+      projectRoot: dir,
+      generatedAt: '2026-01-02T00:00:00.000Z',
+      framework: 'react',
+      buckets: [{ name: 'Legacy', file: legacyFile, exportType: 'named', line: 1, column: 0, elements: [], cssFiles: [] }],
+      incomplete: { reason: 'missing compiler', skippedFiles: ['src/Card.vue'], preservedFrom: '' },
+    }));
+    expect(findProjectEntryFile(dir)).toBe(appFile);
+
+    // Complete snapshot still prefers the first indexed bucket.
+    fs.writeFileSync(regPath, JSON.stringify({
+      projectRoot: dir,
+      generatedAt: '2026-01-02T00:00:00.000Z',
+      framework: 'react',
+      buckets: [{ name: 'Legacy', file: legacyFile, exportType: 'named', line: 1, column: 0, elements: [], cssFiles: [] }],
+    }));
+    expect(findProjectEntryFile(dir)).toBe(legacyFile);
+
+    // Fresh non-preserved incomplete snapshot (no preservedFrom) still uses the current scan's first bucket.
+    fs.writeFileSync(regPath, JSON.stringify({
+      projectRoot: dir,
+      generatedAt: '2026-01-02T00:00:00.000Z',
+      framework: 'react',
+      buckets: [{ name: 'Legacy', file: legacyFile, exportType: 'named', line: 1, column: 0, elements: [], cssFiles: [] }],
+      incomplete: { reason: 'missing compiler', skippedFiles: ['src/Card.vue'] },
+    }));
+    expect(findProjectEntryFile(dir)).toBe(legacyFile);
   });
 });

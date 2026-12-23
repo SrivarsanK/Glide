@@ -1011,6 +1011,94 @@ export default defineConfig({ site: 'https://example.com' });
     expect(fs.existsSync(deadOnlyLock)).toBe(false);
     expect(fs.readFileSync(path.join(lockedDir, 'SKILL.md'), 'utf8')).toBe('# Recovered after dead lock\n');
 
+    // A stale lock whose PID was reused by a different process instance (different processToken on the same host/platform)
+    // is reclaimed automatically instead of blocking non-force or force installation forever.
+    const reusedDir = path.join(skillParent, 'glide-reused');
+    fs.mkdirSync(reusedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(reusedDir, '.glide-installing'),
+      JSON.stringify({ files: { 'SKILL.md': sha256('# Interrupted before PID reuse\n') } }) + '\n',
+    );
+    const reusedLockFile = path.join(skillParent, '.glide-reused.glide-lock-reused1');
+    fs.writeFileSync(reusedLockFile, JSON.stringify({
+      ownerId: 'reused1',
+      pid: process.pid,
+      host: os.hostname(),
+      platform: process.platform,
+      processToken: `${process.platform}:stale-previous-instance`,
+    }) + '\n');
+    const stageReused = path.join(skillParent, '.glide-reused.glide-tmp-recover');
+    fs.mkdirSync(stageReused, { recursive: true });
+    fs.writeFileSync(path.join(stageReused, 'SKILL.md'), '# Reclaimed after PID reuse\n');
+    expect(publishSkillDirectory(stageReused, reusedDir, false)).toBe('installed');
+    expect(fs.existsSync(reusedLockFile)).toBe(false);
+    expect(fs.readFileSync(path.join(reusedDir, 'SKILL.md'), 'utf8')).toBe('# Reclaimed after PID reuse\n');
+    expect(fs.existsSync(path.join(reusedDir, '.glide-installing'))).toBe(false);
+
+    // End-to-end setupProject --skills also reclaims a reused-PID stale lock automatically.
+    const reusedProj = makeTempProject('glide-setup-reused-pid-');
+    fs.writeFileSync(path.join(reusedProj, 'package.json'), JSON.stringify({ name: 'demo-next', dependencies: { next: '^16.0.0' } }));
+    const reusedSkillsDir = path.join(reusedProj, '.agents', 'skills');
+    fs.mkdirSync(reusedSkillsDir, { recursive: true });
+    const reusedProjLock = path.join(reusedSkillsDir, '.glide.glide-lock-reused2');
+    fs.writeFileSync(reusedProjLock, JSON.stringify({
+      ownerId: 'reused2',
+      pid: process.pid,
+      host: os.hostname(),
+      platform: process.platform,
+      processToken: `${process.platform}:stale-previous-instance`,
+    }) + '\n');
+    const reusedProjRes = await setupProject({ project: reusedProj, skills: true });
+    expect(reusedProjRes.ok).toBe(true);
+    expect(reusedProjRes.ai?.skills.status).toBe('installed');
+    expect(fs.existsSync(reusedProjLock)).toBe(false);
+
+    // Cross-host, cross-platform, and malformed lock files fail closed without unlinking and report the exact lock path.
+    const remoteDir = path.join(skillParent, 'glide-remote');
+    const remoteLockFile = path.join(skillParent, '.glide-remote.glide-lock-remote1');
+    fs.writeFileSync(remoteLockFile, JSON.stringify({
+      ownerId: 'remote1',
+      pid: 99999999,
+      host: 'other-host.invalid',
+      platform: process.platform,
+    }) + '\n');
+    const stageRemote = path.join(skillParent, '.glide-remote.glide-tmp-1');
+    fs.mkdirSync(stageRemote, { recursive: true });
+    fs.writeFileSync(path.join(stageRemote, 'SKILL.md'), '# Blocked by cross-host lock\n');
+    expect(() => publishSkillDirectory(stageRemote, remoteDir, true)).toThrow(remoteLockFile);
+    expect(fs.existsSync(remoteLockFile)).toBe(true);
+    expect(fs.existsSync(stageRemote)).toBe(false);
+    fs.unlinkSync(remoteLockFile);
+
+    const crossOsPlatform = process.platform === 'linux' ? 'win32' : 'linux';
+    const crossOsLockFile = path.join(skillParent, '.glide-remote.glide-lock-crossos1');
+    fs.writeFileSync(crossOsLockFile, JSON.stringify({
+      ownerId: 'crossos1',
+      pid: 99999999,
+      host: os.hostname(),
+      platform: crossOsPlatform,
+      processToken: `${crossOsPlatform}:12345`,
+    }) + '\n');
+    const stageCrossOs = path.join(skillParent, '.glide-remote.glide-tmp-2');
+    fs.mkdirSync(stageCrossOs, { recursive: true });
+    fs.writeFileSync(path.join(stageCrossOs, 'SKILL.md'), '# Blocked by cross-platform lock\n');
+    expect(() => publishSkillDirectory(stageCrossOs, remoteDir, false)).toThrow(crossOsLockFile);
+    expect(fs.existsSync(crossOsLockFile)).toBe(true);
+    fs.unlinkSync(crossOsLockFile);
+
+    const malformedLockFile = path.join(skillParent, '.glide-remote.glide-lock-badmeta1');
+    fs.writeFileSync(malformedLockFile, JSON.stringify({
+      ownerId: 'badmeta1',
+      pid: 99999999,
+      processToken: 123,
+    }) + '\n');
+    const stageMalformed = path.join(skillParent, '.glide-remote.glide-tmp-3');
+    fs.mkdirSync(stageMalformed, { recursive: true });
+    fs.writeFileSync(path.join(stageMalformed, 'SKILL.md'), '# Blocked by malformed lock\n');
+    expect(() => publishSkillDirectory(stageMalformed, remoteDir, false)).toThrow(malformedLockFile);
+    expect(fs.existsSync(malformedLockFile)).toBe(true);
+    fs.unlinkSync(malformedLockFile);
+
     // If lock acquisition itself throws (e.g. missing/unwritable target directory), stageDir is still cleaned up
     // while destination stays untouched.
     const stageFail = path.join(skillParent, '.glide-missing.glide-tmp-fail');
