@@ -93,8 +93,8 @@ export function writeFileAtomic(filePath: string, content: string, options: Atom
 
       // Always stage in a 0600 sibling file and fail closed if the parent directory disallows atomic replacement,
       // so the existing file is never truncated or partially rewritten on error.
-      fs.writeFileSync(temp, content, { encoding: 'utf8', mode: 0o600 });
       tempCreated = true;
+      fs.writeFileSync(temp, content, { encoding: 'utf8', mode: 0o600 });
       if (process.platform !== 'win32') {
         fs.chmodSync(temp, existingMode);
       }

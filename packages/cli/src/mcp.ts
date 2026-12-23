@@ -331,12 +331,11 @@ export function installMcpConfigDetailed(
     if (!options.silent) console.error(formatCliStatus('error', error));
     return { ok: false, file, status: 'failed' as const, error };
   };
-  if (options.containWithin) {
-    try {
-      assertContainedPath(file, options.containWithin);
-    } catch (err) {
-      return fail(`Could not write ${file}: ${formatErrorMessage(err)}`);
-    }
+  const containRoot = options.containWithin ?? project;
+  try {
+    assertContainedPath(file, containRoot);
+  } catch (err) {
+    return fail(`Could not write ${file}: ${formatErrorMessage(err)}`);
   }
   if (fs.existsSync(file)) {
     try {
@@ -411,7 +410,7 @@ export function installMcpConfigDetailed(
     writeFileAtomic(file, output, {
       expectedExisting: rawExisting,
       newFileMode: 0o600,
-      ...(options.containWithin ? { containWithin: options.containWithin } : {}),
+      containWithin: containRoot,
     });
   } catch (err) {
     return fail(`Could not write ${file}: ${formatErrorMessage(err)}. Check that its parent path is a writable directory.`);
