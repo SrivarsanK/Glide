@@ -84,6 +84,12 @@ function main() {
 
   const buckets = registry.buckets;
 
+  if (registry.incomplete) {
+    const { reason, skippedFiles, preservedFrom } = registry.incomplete;
+    const origin = preservedFrom ? ` The entries are from the last complete scan (${preservedFrom}).` : '';
+    console.error(`[Glide] The index is incomplete: ${skippedFiles?.length ?? 0} file(s) were skipped (${reason}).${origin} Check the source before you use a location or decide that a component does not exist.`);
+  }
+
   function rootTag(bucket) {
     const elements = Array.isArray(bucket.elements) ? bucket.elements : [];
     const rootEl = elements.find(e => e.isRoot);
