@@ -1102,7 +1102,7 @@ describe('overlapping preview navigations', () => {
     const { loadApp, targetPortAnswered, closed } = run(`
       let proxyTargetPort = 3000, previewPort = 3000, portChanges = [], unansweredChanges = 0, loadRetry, activeArtboard = null;
       ${declarations('loadApp', 'changeTargetPort', 'targetPortAnswered')}
-      ({ loadApp, targetPortAnswered, closed: ${listener('close', 'changeTargetPort')} })`, {
+      ({ loadApp, targetPortAnswered, closed: ${listener('close', 'unansweredChanges')} })`, {
       sourceTransport: { disconnected() {} }, updateConnectionState() {}, connectSocket() {},
       dot: { classList: { add() {} } }, statusEl: {},
       __glideBoot: { hosted: false, localOnly: false, appBase: '' },
@@ -1114,7 +1114,7 @@ describe('overlapping preview navigations', () => {
       clearTimeout: (id: number) => timers.delete(id),
     });
     return {
-      socket, shown, loading,
+      server, socket, shown, loading,
       open: (port: number, path: string) => loadApp(`http://localhost:${port}${path}`),
       openPath: (path: string) => loadApp(path),
       /** Port 1 stands for one that the server rejects. */
@@ -1205,14 +1205,17 @@ describe('overlapping preview navigations', () => {
     expect(page.shown).toEqual(['3000/about']);
   });
 
-  test('a port change whose answer is lost with the connection is asked for again', () => {
+  test('a port change whose answer is lost is asked for again only by a new Load, because another editor can move the port', () => {
     const page = preview();
     page.open(4000, '/app');
     page.drop();
-    page.runTimers();
-    expect(page.shown).toEqual([]);
+    expect(page.loading.style.display).toBe('none');
+    page.server.port = 6000;
     page.socket.readyState = 1;
     page.runTimers();
+    expect(page.server.requests).toEqual([]);
+    expect(page.shown).toEqual([]);
+    page.open(4000, '/app');
     page.answerAll();
     expect(page.shown).toEqual(['4000/app']);
   });
@@ -1248,7 +1251,7 @@ describe('overlapping preview navigations', () => {
     page.answerNext();
     page.drop();
     page.socket.readyState = 1;
-    page.runTimers();
+    page.open(1, '/rejected');
     page.answerAll();
     expect(page.shown).toEqual(['5000/second']);
   });
