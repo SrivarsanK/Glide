@@ -286,4 +286,22 @@ describe('optional Vue and Svelte compiler resolution', () => {
       /UNSUPPORTED_OPERATION: Editing \.svelte files requires svelte 5/,
     );
   });
+
+  test('maintainRegistryFile preserves restrictive POSIX permissions on existing glide-components.json', async () => {
+    if (process.platform === 'win32') return;
+    const dir = makeTempDir('glide-reg-perm-');
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'App.tsx'), 'export function App() { return <div>Hi</div>; }\n');
+    const regFile = path.join(dir, 'glide-components.json');
+    fs.writeFileSync(regFile, JSON.stringify({ generatedAt: '2026-01-01T00:00:00.000Z', buckets: [] }), { mode: 0o600 });
+    fs.chmodSync(regFile, 0o600);
+    const stop = maintainRegistryFile(dir);
+    try {
+      expect(fs.statSync(regFile).mode & 0o777).toBe(0o600);
+      const updated = JSON.parse(fs.readFileSync(regFile, 'utf8'));
+      expect(Array.isArray(updated.buckets)).toBe(true);
+    } finally {
+      await stop();
+    }
+  });
 });
