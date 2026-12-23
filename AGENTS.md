@@ -82,7 +82,7 @@ A hand check uses a local app that is not part of this repository. Rebuild Glide
 - Static source only. Dynamic expressions and spreads are refused.
 - A structural change runs in its own transaction.
 - Follow the Style format. Auto means Tailwind when `theme.version !== null`, and inline styles otherwise.
-- Validate at trust boundaries. Allowlist attribute names, never write `javascript:` URLs, and never write event handlers from the editor.
+- Validate at trust boundaries. Allowlist attribute names, never write `javascript:` URLs, and never write event handlers from the editor. Declare a new editor message or field in `packages/core/src/protocol.ts` and parse it in `packages/server/src/ws-messages.ts`.
 - Every new rule, parser, or branch gets a test in `src/__tests__/` that fails when the behavior breaks. For the editor's inline script, run the real code through `src/__tests__/editor-script.ts`; check layout in `scripts/consumer-acceptance.mjs`. Never assert on the text of `getEditorHTML()` or the bridge script: such a test passes while the feature is broken. `source-text-assertions.test.ts` holds the remaining ones, and its counts only go down.
 - When behavior that agents rely on changes, update `skills/glide/SKILL.md` and the README feature table.
 

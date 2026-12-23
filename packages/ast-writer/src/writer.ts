@@ -1,10 +1,10 @@
 import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import { parse as recastParse, print as recastPrint } from 'recast';
-import { mutateStructure, structuralKinds, type StructuralChange } from './structure.js';
+import { mutateStructure, structuralKinds } from './structure.js';
 import { mutateProp, setAttribute } from './props.js';
 import { layoutStyles } from './layout.js';
-import { readClassExpression, type BindingScope, type VariantOption } from './class-expression.js';
+import { readClassExpression, type BindingScope } from './class-expression.js';
 import { attributeNamed, mutateClass, mutateStyle, releaseTransition, staticClassValue } from './element-mutate.js';
 import { createTsParser, printEditedResult } from './jsx-print.js';
 import { DEFAULT_THEME, getNewClass, updateClassString } from './tailwind-class-plan.js';
@@ -18,10 +18,10 @@ import {
   parseSourceRef,
   parseTSX,
   transitionNameOf,
-  type ClassTarget,
   type ExternalSymbolResolver,
   type JsAnimationDetection,
   type MutationScope,
+  type SourceChange,
   type TailwindTheme,
 } from '@srivarsank/core';
 
@@ -93,14 +93,7 @@ export interface JSXMutation extends MutationScope {
   line: number;
   column: number;
   hash?: string;
-  change: StructuralChange & MutationScope & { property?: string; value?: any; scope?: string; layoutPosition?: string;
-    /** Explicit edit target discriminating element vs cva base vs cva variant. */
-    classTarget?: ClassTarget;
-    /** Edit one cva variant option instead of the element's own classes. */
-    variant?: VariantOption;
-    /** Color token the user picked. It wins over an earlier token with the same value. */
-    token?: string;
-    tokens?: Record<string, string>; };
+  change: SourceChange;
 }
 
 function jsxNodes(ast: t.File): t.JSXElement[] {

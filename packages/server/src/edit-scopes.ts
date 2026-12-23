@@ -1,40 +1,23 @@
 import type { WebSocket } from 'ws';
 import * as fs from 'fs';
-import { createModuleResolver, sourceKind, type ClassTarget } from '@srivarsank/core';
+import { createModuleResolver, sourceKind, type ClassTarget, type ClientMessage, type CvaScope, type ScopeFile } from '@srivarsank/core';
 import { activeCvaScopes, forwardsClassName, type ActiveCvaScope } from '@srivarsank/ast-writer';
 import { createFileSymbolResolver } from './external-symbols.js';
 import { contentDigest } from './mutation-service.js';
 import type { GlideWsContext } from './ws-protocol.js';
-
-interface InspectedFileEntry {
-  file: string;
-  canonicalFile: string;
-  relativeFile: string;
-  digest: string;
-  aliases?: string[];
-}
-
-interface WireCvaScope {
-  target: Exclude<ClassTarget, { kind: 'element' }>;
-  definition: string;
-  shared: boolean;
-  externalFile?: string;
-  sideEffectFiles?: string[];
-  disabledReason?: string;
-}
+import { sendMessage } from './ws-messages.js';
 
 /** Inspect component className forwarding and active cva scopes across enclosing call sites. */
-export function handleInspectScopes(ws: WebSocket, message: any, ctx: GlideWsContext): void {
+export function handleInspectScopes(ws: WebSocket, message: ClientMessage<'inspect-scopes'>, ctx: GlideWsContext): void {
   try {
-    const levels: any[] = Array.isArray(message.levels) ? message.levels.slice(0, 8) : [];
-    if (levels.length < 1 || levels.some(level => typeof level?.file !== 'string'
-      || !Number.isInteger(level.line) || !Number.isInteger(level.column))) {
+    const levels = message.levels.slice(0, 8);
+    if (levels.length < 1 || levels.some(level => !Number.isInteger(level.line) || !Number.isInteger(level.column))) {
       throw new Error('INVALID_MESSAGE: Edit scopes need at least the element.');
     }
     const moduleResolver = createModuleResolver(ctx.projectPaths.root, ctx.projectPaths);
     const byRequested = new Map<string, { canonical: string; code: string }>();
     const canonicalCode = new Map<string, string>();
-    const byCanonical = new Map<string, InspectedFileEntry>();
+    const byCanonical = new Map<string, ScopeFile>();
 
     const readCached = (canonical: string): string | null => {
       const existing = canonicalCode.get(canonical);
@@ -99,18 +82,16 @@ export function handleInspectScopes(ws: WebSocket, message: any, ctx: GlideWsCon
     // A usage edit reaches the element only if every level below it passes className on.
     const forwards = levels.slice(0, -1).map((level, index) => {
       const entry = read(level.file);
-      const ownerName = typeof levels[index + 1].name === 'string' ? levels[index + 1].name : undefined;
-      return forwardsClassName(entry.code, level.line, level.column, entry.canonical, ownerName, symbolResolverFor(entry.canonical));
+      return forwardsClassName(entry.code, level.line, level.column, entry.canonical, levels[index + 1].name, symbolResolverFor(entry.canonical));
     });
-    const props = levels.length > 1 && levels[1].props && typeof levels[1].props === 'object' ? levels[1].props : {};
     const first = read(levels[0].file);
-    const rootName = levels.length > 1 && typeof levels[1].name === 'string' ? levels[1].name : undefined;
-    const rawCvaScopes: ActiveCvaScope[] = activeCvaScopes(first.code, levels[0].line, levels[0].column, props, {
+    const owner = levels.at(1);
+    const rawCvaScopes: ActiveCvaScope[] = activeCvaScopes(first.code, levels[0].line, levels[0].column, owner?.props ?? {}, {
       filePath: first.canonical,
-      componentName: rootName,
+      componentName: owner?.name,
       resolveExternalSymbol: symbolResolverFor(first.canonical),
     });
-    const cvaScopes: WireCvaScope[] = rawCvaScopes.map(scope => {
+    const cvaScopes: CvaScope[] = rawCvaScopes.map(scope => {
       const sideEffectFiles: string[] = [];
       let externalFile: string | undefined;
       if (scope.externalFile) {
@@ -140,7 +121,7 @@ export function handleInspectScopes(ws: WebSocket, message: any, ctx: GlideWsCon
         shared: entry.shared,
       }));
     levels.forEach(level => read(level.file));
-    ws.send(JSON.stringify({
+    sendMessage(ws, {
       type: 'edit-scopes',
       requestId: message.requestId,
       success: true,
@@ -148,8 +129,8 @@ export function handleInspectScopes(ws: WebSocket, message: any, ctx: GlideWsCon
       variants,
       cvaScopes,
       files: [...byCanonical.values()],
-    }));
+    });
   } catch (error: any) {
-    ws.send(JSON.stringify({ type: 'edit-scopes', requestId: message.requestId, success: false, error: error.message }));
+    sendMessage(ws, { type: 'edit-scopes', requestId: message.requestId, success: false, error: error.message });
   }
 }

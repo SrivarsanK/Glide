@@ -180,7 +180,11 @@ root.append(
   }
   await page.locator('#mode-btn-live').click();
   await page.frameLocator('#app-iframe').locator('#hero-title').waitFor();
-  await page.waitForFunction(() => typeof getFileDigest === 'function' && !!getFileDigest('src/App.tsx'));
+  // The editor asks for the file on the canvas, which is index.html when the page loads before the socket is ready.
+  await page.waitForFunction(async () => {
+    await ensureDigest('src/App.tsx');
+    return !!getFileDigest('src/App.tsx');
+  });
 
   const iframeLocator = page.locator('#app-iframe');
   const getHomeFrame = async () => (await iframeLocator.elementHandle()).contentFrame();

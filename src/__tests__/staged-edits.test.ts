@@ -2,7 +2,8 @@ import { describe, expect, test, afterEach } from 'vitest';
 import { GlideServer } from '../../packages/server/src/ws-server.js';
 import WebSocket from 'ws';
 import { connectLocal } from './ws-client.js';
-import type { StagedPatch, StagedEditSet, BatchEditMessage } from '../../packages/core/src/staged-edits.js';
+import type { ClientMessage } from '../../packages/core/src/protocol.js';
+import type { StagedPatch, StagedEditSet } from '../../packages/core/src/staged-edits.js';
 
 describe('Staged Edits & Batch Protocol', () => {
   let server: GlideServer | null = null;
@@ -44,7 +45,7 @@ describe('Staged Edits & Batch Protocol', () => {
     staged.set(source2, [patch3]);
 
     let totalCount = 0;
-    const batchEdits: BatchEditMessage['edits'] = [];
+    const batchEdits: ClientMessage<'batch-edit'>['edits'] = [];
 
     staged.forEach((patches) => {
       totalCount += patches.length;
@@ -83,7 +84,7 @@ describe('Staged Edits & Batch Protocol', () => {
 
     const client = await connectLocal(testPort);
 
-    const batchMsg: BatchEditMessage = {
+    const batchMsg: ClientMessage<'batch-edit'> = {
       type: 'batch-edit',
       batchId: 'batch-test-123',
       edits: [

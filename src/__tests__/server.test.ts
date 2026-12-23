@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { GlideServer, isIgnoredWatchPath } from '../../packages/server/src/ws-server.js';
 import { contentDigest } from '../../packages/server/src/mutation-service.js';
 import { maintainRegistryFile } from '../../packages/server/src/registry-file.js';
@@ -60,6 +60,31 @@ test('unknown edits and stale revisions do not report success or move history', 
   expect(f.read()).toContain('// external');
 });
 
+test('a saved edit is reported as saved when its log line fails', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  let calls = 0;
+  f.server.onEdit(() => { calls++; });
+  const log = vi.spyOn(console, 'log').mockImplementation(() => { throw new Error('closed'); });
+  try {
+    expect(await request(client, f.edit({ type: 'text', value: 'Changed' }))).toMatchObject({ success: true });
+  } finally { log.mockRestore(); }
+  expect(f.read()).toContain('<button>Changed</button>');
+  expect(calls).toBe(1);
+});
+
+test('a saved edit gets one reply when the update after it fails', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  const replies: any[] = [];
+  client.on('message', data => { const message = JSON.parse(String(data)); if (message.type === 'status') replies.push(message); });
+  const broadcast = vi.spyOn(f.server, 'broadcast').mockImplementation(() => { throw new Error('closed'); });
+  try {
+    await request(client, f.edit({ type: 'text', value: 'Changed' }));
+    // A second reply to the edit would arrive before the answer to this request.
+    await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+  } finally { broadcast.mockRestore(); }
+  expect(replies).toMatchObject([{ action: 'edit', success: true }]);
+});
+
 test('retries a transaction without another write, observer notification, or history entry', async () => {
   const f = await startTestProject(), client = await f.connect();
   let calls = 0;
@@ -96,6 +121,18 @@ test('returns tree digests and the requested path alias', async () => {
   expect(tree.requestedFile).toBe('App.tsx');
   expect(tree.digest).toMatch(/^[a-f0-9]{64}$/);
   expect(tree.tree.length).toBeGreaterThan(0);
+});
+
+test('says why a file has no tree when the compiler of the project is too old', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  const compiler = 'node_modules/@vue/compiler-sfc';
+  fs.mkdirSync(path.join(f.root, compiler), { recursive: true });
+  f.write(`${compiler}/package.json`, '{ "name": "@vue/compiler-sfc", "version": "3.3.0", "main": "index.js" }');
+  f.write(`${compiler}/index.js`, 'exports.parse = () => ({});');
+  f.write('Card.vue', '<template><p>A</p></template>');
+  const reply = await request(client, { type: 'get-tree', file: 'Card.vue' }, 'tree');
+  expect(reply).toMatchObject({ relativeFile: 'Card.vue', requestedFile: 'Card.vue', tree: null });
+  expect(reply.error).toContain('requires @vue/compiler-sfc 3.5 or newer');
 });
 
 test('rejects stale undo and leaves history cursor unchanged', async () => {

@@ -9,11 +9,11 @@ import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import { parseJSXElements, inspectJSXAnimation, listWorkspaceObjects, readV3Animation } from '@srivarsank/ast-writer';
 import { HistoryStore } from './history-manager.js';
-import { MutationService, contentDigest, type MutationOperation } from './mutation-service.js';
+import { MutationService, contentDigest, isThemeChange, type MutationOperation } from './mutation-service.js';
 import { summarizeMutationForLog } from './mutation-log.js';
 import { handleMcp } from './mcp.js';
 import { ProjectPaths } from './project-paths.js';
-import { trustedRequest, validateMessage } from './session-security.js';
+import { trustedRequest } from './session-security.js';
 import type { ResolvedSource } from './source-map-resolve.js';
 import { saveUploadedAssetBuffer } from './assets.js';
 import { isTemplateFile, inspectTemplateAnimation } from './template-mutations.js';
@@ -21,8 +21,9 @@ import { maintainRegistryFile } from './registry-file.js';
 import { buildGlideBridgeInlineScript, isDevServerUpgrade, parsePathname, proxyUpgradeToDevServer, rewriteProxiedHtml, stripProxyPrefix } from './standalone-proxy.js';
 import { assessOwnerSource, checkOwnerEditError, loadOwnerModuleFromServer, ownerKeyFor, putBounded as putBoundedEntry } from './next-owner.js';
 import { createGlideRequestHandler, loopbackLiteral } from './http-routes.js';
-import { dispatchGlideWsMessage, type GlideWsContext } from './ws-protocol.js';
-import type { EditCallback, EditChange, EditMessage } from '@srivarsank/core';
+import { dispatchGlideWsMessage, type AnyEdit, type GlideWsContext, type MutationMessage } from './ws-protocol.js';
+import { parseEnvelope, parseRequest, sendMessage } from './ws-messages.js';
+import type { EditCallback, EditChange, MutationScope, ServerMessage } from '@srivarsank/core';
 
 export function findProjectEntryFile(projectDir: string): string | null {
   let preservedFallback: string | null = null;
@@ -84,7 +85,6 @@ export function findProjectEntryFile(projectDir: string): string | null {
 
 export { buildGlideBridgeInlineScript, rewriteProxiedHtml, isDevServerUpgrade };
 
-export type { EditChange, EditMessage, EditCallback };
 
 function normalizePathKey(filePath: string): string {
   let resolved = path.resolve(filePath);
@@ -111,7 +111,7 @@ export class GlideServer {
   /** Agents reach Glide over MCP with this token, written to a run file only the user can read. */
   private mcpToken = randomBytes(32).toString('hex');
   private editors = new Set<WebSocket>();
-  private agentQueries = new Map<number, (result: any) => void>();
+  private agentQueries = new Map<number, (result: unknown) => void>();
   private agentQuerySequence = 0;
   private readonly agentReads = new Map<string, string>();
   private wss: WebSocketServer | null = null;
@@ -148,9 +148,9 @@ export class GlideServer {
     this.fileGenerations.set(normPath, (this.fileGenerations.get(normPath) || 0) + 1);
   }
 
-  public broadcast(msg: string | object) {
+  public broadcast(msg: ServerMessage) {
     if (!this.wss || !this.wss.clients) return;
-    const data = typeof msg === 'string' ? msg : JSON.stringify(msg);
+    const data = JSON.stringify(msg);
     for (const client of this.wss.clients) {
       if (client.readyState === WebSocket.OPEN && this.authenticated.has(client)) {
         client.send(data);
@@ -249,7 +249,7 @@ export class GlideServer {
       // Wait up to 10 s for the connected editor to respond to a live page query.
       const timer = setTimeout(() => { this.agentQueries.delete(id); reject(new Error('NO_EDITOR: The Glide editor did not answer.')); }, 10000);
       this.agentQueries.set(id, result => { clearTimeout(timer); resolve(result); });
-      editor.send(JSON.stringify({ type: 'agent-query', id, query, ...(payload === undefined ? {} : { payload }) }));
+      sendMessage(editor, { type: 'agent-query', id, query, ...(payload === undefined ? {} : { payload }) });
     });
   }
 
@@ -536,14 +536,14 @@ export class GlideServer {
 
 
           ws.on('message', async (data: string) => {
+            let message: ReturnType<typeof parseEnvelope> | undefined;
             try {
-              const message = JSON.parse(data);
-              validateMessage(message);
+              message = parseEnvelope(JSON.parse(data));
               if (!this.authenticated.has(ws)) {
                 const token = typeof message.token === 'string' ? Buffer.from(message.token) : Buffer.alloc(0);
                 const expected = Buffer.from(this.sessionToken);
                 if (message.type !== 'hello' || token.length !== expected.length || !timingSafeEqual(token, expected)) {
-                  ws.send(JSON.stringify({ type: 'status', success: false, error: 'UNAUTHORIZED: Session handshake required.' }));
+                  sendMessage(ws, { type: 'status', success: false, error: 'UNAUTHORIZED: Session handshake required.' });
                   ws.close(1008, 'Session handshake required.');
                   return;
                 }
@@ -553,27 +553,31 @@ export class GlideServer {
                 clearTimeout(timer);
                 // The editor writes inline styles by default when the project cannot render a Tailwind class.
                 const theme = loadTailwindTheme(this.projectPaths.root);
-                ws.send(JSON.stringify({
+                sendMessage(ws, {
                   type: 'authenticated',
                   success: true,
                   tailwind: theme.version !== null,
                   breakpoints: theme.version !== null ? [...theme.breakpoints] : [],
                   theme: themePanel(theme),
-                }));
+                });
                 return;
               }
 
-              await dispatchGlideWsMessage(ws, message, this.wsProtocolContext());
+              await dispatchGlideWsMessage(ws, parseRequest(message), this.wsProtocolContext());
             } catch (err: any) {
               console.error(formatGlideLog('error', `WebSocket handler error: ${formatErrorMessage(err)}`));
-              ws.send(
-                JSON.stringify({
-                  type: 'status',
-                  success: false,
-                  // Only a parse failure is malformed JSON; other failures keep their own reason.
-                  error: err instanceof SyntaxError ? `Malformed JSON: ${err.message}` : String(err?.message ?? err),
-                })
-              );
+              const transactionId = message?.batchId ?? message?.transactionId;
+              const requestId = message?.requestId;
+              sendMessage(ws, {
+                type: 'status',
+                action: message?.type,
+                success: false,
+                // The editor's queue waits for a reply that names its transaction, and staged edits also need the action.
+                ...(typeof transactionId === 'string' ? { transactionId } : {}),
+                ...(typeof requestId === 'number' || typeof requestId === 'string' ? { requestId } : {}),
+                // Only a parse failure is malformed JSON; other failures keep their own reason.
+                error: err instanceof SyntaxError ? `Malformed JSON: ${err.message}` : String(err?.message ?? err),
+              });
             }
           });
         });
@@ -848,12 +852,12 @@ export class GlideServer {
     };
   }
 
-  private async handleSourceMutation(ws: WebSocket, message: any): Promise<void> {
-    const transactionId = message.batchId || message.transactionId;
-    let edits: any[];
+  private async handleSourceMutation(ws: WebSocket, message: MutationMessage): Promise<void> {
+    const transactionId = (message.type === 'batch-edit' && message.batchId) || message.transactionId || '';
+    let edits: AnyEdit[];
     if (message.type === 'batch-edit') {
-      if (!Array.isArray(message.edits) || !message.edits.length) {
-        ws.send(JSON.stringify({ type: 'status', action: message.type, transactionId, success: false, error: 'Empty or invalid batch-edit payload' }));
+      if (!message.edits.length) {
+        sendMessage(ws, { type: 'status', action: message.type, transactionId, success: false, error: 'Empty or invalid batch-edit payload' });
         return;
       }
       edits = message.edits;
@@ -867,21 +871,21 @@ export class GlideServer {
       edits = [{ ...message, line: parsed ? parsed.line : 0, column: parsed ? parsed.column + (parsed.local ? 1 : 0) : 0,
         hash: parsed?.hash, change: { ...message, source: target, parentId: message.newParentId || message.parentId, sources: message.selectedIds } }];
     }
-    const operations: MutationOperation[] = edits.map((item, index) => ({
-      operationId: item?.operationId || `${transactionId}:${index}`, filePath: item?.file,
-      expectedDigest: item?.expectedDigest, line: item?.line, column: item?.column,
-      hash: item?.hash, breakpoint: item?.breakpoint, pseudoState: item?.pseudoState,
-      authoringRepresentation: item?.authoringRepresentation,
-      ...(item?.sideEffectDigests && typeof item.sideEffectDigests === 'object' && !Array.isArray(item.sideEffectDigests)
-        ? { sideEffectDigests: item.sideEffectDigests } : {}),
-      change: { ...item?.change, breakpoint: item?.breakpoint ?? item?.change?.breakpoint,
-        pseudoState: item?.pseudoState ?? item?.change?.pseudoState,
-        authoringRepresentation: item?.authoringRepresentation ?? item?.change?.authoringRepresentation },
-    }));
+    const operations = edits.map((edit, index): MutationOperation => {
+      const { file, line, column, hash, sideEffectDigests, change } = edit;
+      const changeScope: MutationScope = isThemeChange(change) ? {} : change;
+      const scope: MutationScope = {
+        breakpoint: edit.breakpoint ?? changeScope.breakpoint,
+        pseudoState: edit.pseudoState ?? changeScope.pseudoState,
+        authoringRepresentation: edit.authoringRepresentation ?? changeScope.authoringRepresentation,
+      };
+      return { operationId: edit.operationId || `${transactionId}:${index}`, filePath: file, expectedDigest: edit.expectedDigest ?? '',
+        line, column, hash, sideEffectDigests, ...scope, change: { ...change, ...scope } };
+    });
     for (const op of operations) {
       const reason = this.ownerEditError(op.filePath, op.line, op.column);
       if (reason) {
-        ws.send(JSON.stringify({ type: 'status', action: message.type, transactionId, success: false, error: reason }));
+        sendMessage(ws, { type: 'status', action: message.type, transactionId, success: false, error: reason });
         return;
       }
       const proof = this.ownerProofFor(op.filePath, op.line, op.column);
@@ -889,26 +893,31 @@ export class GlideServer {
     }
     const startedAt = Date.now();
     const result = await this.mutations.execute(transactionId, operations);
+    // These steps run after persistence and cannot turn a committed result into a failure.
+    const afterCommit = async (name: string, step: () => unknown) => {
+      try { await step(); }
+      catch (error) { console.warn(formatGlideLog('warn', `Post-commit ${name} failed: ${formatErrorMessage(error)}`)); }
+    };
     if (result.success && !this.notifiedTransactions.has(transactionId)) {
       this.notifiedTransactions.add(transactionId);
       if (this.notifiedTransactions.size > 200) this.notifiedTransactions.delete(this.notifiedTransactions.values().next().value!);
       if (result.changedFiles.length > 0) {
-        const { target, detail } = summarizeMutationForLog(operations, result.changedFiles, this.projectPaths.root);
-        console.log(formatGlideLog('edit', target, { detail, durationMs: Date.now() - startedAt }));
+        await afterCommit('log', () => {
+          const { target, detail } = summarizeMutationForLog(operations, result.changedFiles, this.projectPaths.root);
+          console.log(formatGlideLog('edit', target, { detail, durationMs: Date.now() - startedAt }));
+        });
       }
       for (const op of operations) for (const callback of this.editCallbacks) {
-        // Observers run after persistence and cannot turn a committed result into a failure.
-        try { await callback(op.filePath, op.line, op.column, op.change as EditChange, op.hash); }
-        catch (error) { console.warn(formatGlideLog('warn', `Post-commit observer failed: ${formatErrorMessage(error)}`)); }
+        await afterCommit('observer', () => callback(op.filePath, op.line, op.column, op.change as EditChange, op.hash));
       }
     }
-    ws.send(JSON.stringify({ type: 'status', action: message.type, ...result,
-      count: result.success ? result.operationResults.length : 0 }));
-    if (result.success) {
+    sendMessage(ws, { type: 'status', action: message.type, ...result,
+      count: result.success ? result.operationResults.length : 0 });
+    if (result.success) await afterCommit('update', () => {
       this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
       const themeFile = result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path));
       if (themeFile) this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
-    }
+    });
   }
 
   /** Observe persisted edits. Callbacks must not perform source writes. */

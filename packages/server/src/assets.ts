@@ -1,33 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomBytes } from 'node:crypto';
-import { isIgnoredWatchPath } from '@srivarsank/core';
+import { isIgnoredWatchPath, type AssetCategory, type ProjectAsset } from '@srivarsank/core';
 import { ProjectPaths } from './project-paths.js';
-
-export type AssetCategory = 'image' | 'icon' | 'video' | 'audio' | 'font';
-
-export interface ProjectAsset {
-  /** Project-relative path using forward slashes (e.g. `public/assets/hero.png`). */
-  relPath: string;
-  /** Basename of the asset file. */
-  name: string;
-  /** Lowercase file extension including the dot. */
-  ext: string;
-  category: AssetCategory;
-  sizeBytes: number;
-  width?: number;
-  height?: number;
-  /** Public web URL (e.g. `/assets/hero.png`) for static-dir assets, or project-relative path for `src/assets/`. */
-  webUrl: string;
-  /** Authenticated/origin-checked editor thumbnail endpoint. */
-  previewUrl: string;
-  /** Source root bucket (`public`, `static`, or `src/assets`). */
-  directory: 'public' | 'static' | 'src/assets';
-  /** True when the asset can be placed directly as `<img src="/..." />`. */
-  insertable: boolean;
-  /** Project-relative source/stylesheet paths that reference this asset. */
-  usedIn: string[];
-}
 
 const ALLOWED_ASSET_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp',

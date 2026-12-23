@@ -1,13 +1,11 @@
 import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
-import { clampShapeCount, clampShapeInner, parseTSX, polygonPoints } from '@srivarsank/core';
+import { clampShapeCount, clampShapeInner, parseTSX, polygonPoints, type PropValue, type SourceProp, type SourceProps } from '@srivarsank/core';
 
 type TraverseFn = typeof traverseModule.default;
 const traverse = ((traverseModule as unknown as { default?: TraverseFn }).default ?? traverseModule) as unknown as TraverseFn;
-type Scalar = string | number | boolean;
-interface Prop { name: string; kind: string; value?: Scalar; choices?: Scalar[]; reason?: string }
 
-function literal(value: t.Node | null | undefined): Scalar | undefined {
+function literal(value: t.Node | null | undefined): PropValue | undefined {
   if (value === null || value === undefined) return true; // JSX shorthand boolean
   if (t.isJSXExpressionContainer(value)) return literal(value.expression);
   if (t.isStringLiteral(value) || t.isNumericLiteral(value) || t.isBooleanLiteral(value)) return value.value;
@@ -15,11 +13,11 @@ function literal(value: t.Node | null | undefined): Scalar | undefined {
   return undefined;
 }
 
-function describe(ast: t.File, node: t.JSXElement) {
+function describe(ast: t.File, node: t.JSXElement): SourceProps {
   const name = node.openingElement.name;
   const component = t.isJSXIdentifier(name) && /^[A-Z]/.test(name.name);
   const scope = component ? 'call-site' : 'source-element';
-  const schema = new Map<string, Prop>();
+  const schema = new Map<string, SourceProp>();
   // Only resolve local function declarations and simple parameter annotations.
   // Imported, generic, inherited and computed schemas remain explicitly unknown.
   traverse(ast, { JSXElement(p: NodePath<t.JSXElement>) {
@@ -48,13 +46,13 @@ function describe(ast: t.File, node: t.JSXElement) {
       const type = member.typeAnnotation?.typeAnnotation;
       const kind = t.isTSStringKeyword(type) ? 'string' : t.isTSNumberKeyword(type) ? 'number' : t.isTSBooleanKeyword(type) ? 'boolean' : 'unknown';
       const choices = t.isTSUnionType(type) ? type.types.map(item => t.isTSLiteralType(item) ? literal(item.literal) : undefined) : [];
-      if (choices.length && choices.every(item => item !== undefined)) schema.set(member.key.name, { name: member.key.name, kind: 'enum', choices: choices as Scalar[] });
+      if (choices.length && choices.every(item => item !== undefined)) schema.set(member.key.name, { name: member.key.name, kind: 'enum', choices: choices as PropValue[] });
       else if (kind !== 'unknown') schema.set(member.key.name, { name: member.key.name, kind });
     }
   } });
   const attributes = node.openingElement.attributes;
   const spread = attributes.some(t.isJSXSpreadAttribute);
-  const props = new Map<string, Prop>();
+  const props = new Map<string, SourceProp>();
   for (const [key, prop] of schema) props.set(key, { ...prop, reason: 'Not authored here; runtime default or inherited value is unknown.' });
   for (const attr of attributes) {
     if (!t.isJSXAttribute(attr) || !t.isJSXIdentifier(attr.name)) continue;
@@ -190,9 +188,9 @@ export function mutateProp(ast: t.File, node: t.JSXElement, property: string | u
   }
   const prop = info.props.find(item => item.name === property);
   if (!prop || prop.reason) throw new Error('UNSUPPORTED_OPERATION: ' + (prop?.reason || 'Only existing literal props are editable.'));
-  if (prop.kind === 'enum' ? !prop.choices?.includes(value as Scalar) : typeof value !== prop.kind) throw new Error('INVALID_PROP: The value does not match the authored type.');
+  if (prop.kind === 'enum' ? !prop.choices?.includes(value as PropValue) : typeof value !== prop.kind) throw new Error('INVALID_PROP: The value does not match the authored type.');
   if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('INVALID_PROP: Expected a finite number.');
   const attr = node.openingElement.attributes.find(a => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name: property })) as t.JSXAttribute;
   // Expressions ensure Babel escapes quotes, braces and markup safely.
-  attr.value = t.jsxExpressionContainer(t.valueToNode(value as Scalar) as t.Expression);
+  attr.value = t.jsxExpressionContainer(t.valueToNode(value as PropValue) as t.Expression);
 }
