@@ -820,9 +820,19 @@ export default defineConfig({ site: 'https://example.com' });
     expect(patchConfigSource(source, { kind: 'vite', syntax: 'esm' }).status).toBe('manual-required');
   });
 
-  test('patches an outer config that a function returns', () => {
-    const result = patchConfigSource('const config = { plugins: [a()] };\nexport default defineConfig(() => { function log() { const config = 1; } return config; });', { kind: 'vite', syntax: 'esm' });
+  test.each([
+    ['a nested function', 'function log() { const config = 1; }'],
+    ['a loop', 'for (const config of list) use(config);'],
+    ['a catch', 'try { load(); } catch (config) { warn(config); }'],
+    ['a nested block', 'if (mode) { const config = 1; }'],
+  ])('patches an outer config when only %s reuses its name', (_name, statement) => {
+    const result = patchConfigSource(`const config = { plugins: [a()] };\nexport default defineConfig(({ mode }) => { ${statement} return config; });`, { kind: 'vite', syntax: 'esm' });
     expect(result).toMatchObject({ status: 'patched', code: expect.stringContaining('[a(), glideSourceStamping()]') });
+  });
+
+  test('leaves a config alone that is declared twice', () => {
+    const source = 'if (a) { var config = { plugins: [] }; } else { var config = { plugins: [b()] }; }\nexport default config;';
+    expect(patchConfigSource(source, { kind: 'vite', syntax: 'esm' }).status).toBe('manual-required');
   });
 
   test('does not take an outer Astro vite block for the local one', () => {
