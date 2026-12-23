@@ -21,7 +21,6 @@
   "dependencies": {
     "@babel/parser": "^7.24.0",
     "@babel/traverse": "^7.24.0",
-    "@vue/compiler-sfc": "^3.5.47",
     "chokidar": "^6.0.0",
     "html-dom-parser": "^8.0.0",
     "jiti": "^2.7.0",

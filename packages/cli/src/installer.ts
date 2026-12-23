@@ -3,6 +3,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'node:url';
 import { formatCliHeader, formatCliStatus } from '@srivarsank/core';
 import packageInfo from '../../../package.json' with { type: 'json' };
+import { assertContainedPath } from './atomic-write.js';
 
 export interface AIEnvironmentInfo {
   antigravity: boolean;
@@ -31,6 +32,8 @@ export interface InstallOptions {
   dryRun?: boolean;
   /** Where to install: 'agents' (.agents/skills), 'claude' (.claude/skills) or 'all'. Default: by detection. */
   agent?: string;
+  /** When set, refuse to write skills or rules if any target path resolves outside this root directory. */
+  containWithin?: string;
 }
 
 const SKILL_NAMES = ['glide', 'glide-component-segregator', 'glide-setup'];
@@ -94,9 +97,30 @@ function skillsInstalled(projectRoot: string): boolean {
   return Object.values(SKILL_FOLDERS).some(target => fs.existsSync(path.join(projectRoot, target.folder, 'glide', 'SKILL.md')));
 }
 
+/** Copy bundled skill files into a newly claimed directory without ever overwriting or deleting existing files. */
+function copySkillTreeExclusive(srcRoot: string, destRoot: string, isRoot = true): void {
+  const entries = fs.readdirSync(srcRoot, { withFileTypes: true }).sort((a, b) => {
+    // Write SKILL.md last so companion files are in place before the skill entry file appears.
+    if (isRoot && a.name === 'SKILL.md') return 1;
+    if (isRoot && b.name === 'SKILL.md') return -1;
+    return a.name.localeCompare(b.name);
+  });
+  for (const entry of entries) {
+    if (isRoot && NOT_INSTALLED.has(entry.name)) continue;
+    const srcPath = path.join(srcRoot, entry.name);
+    const destPath = path.join(destRoot, entry.name);
+    if (entry.isDirectory()) {
+      fs.mkdirSync(destPath, { recursive: true });
+      copySkillTreeExclusive(srcPath, destPath, false);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, destPath, fs.constants.COPYFILE_EXCL);
+    }
+  }
+}
+
 /**
  * Copy the Glide skills into the project folders that AI agents read.
- * A skill that is already there is left alone unless `force` is set; with `force`
+ * A skill folder that already exists is left untouched unless `force` is set; with `force`
  * the folder is replaced, so files from an older version do not stay behind.
  * A dry run reports the same plan without writing anything.
  */
@@ -119,17 +143,39 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
       const srcSkillDir = path.join(sourceDir, skill);
       const destSkillDir = path.join(targetDir, skill);
       const destSkillFile = path.join(destSkillDir, 'SKILL.md');
-      if (!fs.existsSync(path.join(srcSkillDir, 'SKILL.md')) || (fs.existsSync(destSkillFile) && !options.force)) {
+      if (options.containWithin) {
+        assertContainedPath(destSkillDir, options.containWithin);
+      }
+      if (!fs.existsSync(path.join(srcSkillDir, 'SKILL.md')) || (!options.force && fs.existsSync(destSkillDir))) {
         skipped.push(destSkillFile);
         continue;
       }
       if (!options.dryRun) {
-        fs.rmSync(destSkillDir, { recursive: true, force: true });
-        fs.mkdirSync(destSkillDir, { recursive: true });
-        fs.cpSync(srcSkillDir, destSkillDir, {
-          recursive: true,
-          filter: source => !NOT_INSTALLED.has(path.basename(source)) || path.dirname(source) !== srcSkillDir,
-        });
+        if (options.force) {
+          fs.rmSync(destSkillDir, { recursive: true, force: true });
+          fs.mkdirSync(destSkillDir, { recursive: true });
+          fs.cpSync(srcSkillDir, destSkillDir, {
+            recursive: true,
+            filter: source => !NOT_INSTALLED.has(path.basename(source)) || path.dirname(source) !== srcSkillDir,
+          });
+        } else {
+          fs.mkdirSync(targetDir, { recursive: true });
+          if (options.containWithin) {
+            assertContainedPath(destSkillDir, options.containWithin);
+          }
+          // Claim destSkillDir atomically with non-recursive mkdir so a concurrently created directory
+          // (empty or populated) is left untouched rather than replaced or overwritten.
+          try {
+            fs.mkdirSync(destSkillDir);
+          } catch (err: unknown) {
+            if ((err as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
+              skipped.push(destSkillFile);
+              continue;
+            }
+            throw err;
+          }
+          copySkillTreeExclusive(srcSkillDir, destSkillDir);
+        }
       }
       installed.push(destSkillFile);
     }
@@ -138,13 +184,19 @@ export function installSkills(projectRoot: string, options: InstallOptions = {})
   // Cursor reads rules, not skill folders: a rule points it at the installed skills.
   if (envInfo.cursor) {
     const cursorMdcFile = path.join(projectRoot, '.cursor', 'rules', 'glide.mdc');
+    if (options.containWithin) {
+      assertContainedPath(cursorMdcFile, options.containWithin);
+    }
     if (fs.existsSync(cursorMdcFile) && !options.force) {
       skipped.push(cursorMdcFile);
     } else if (options.dryRun) {
       installed.push(cursorMdcFile);
     } else {
+      fs.mkdirSync(path.dirname(cursorMdcFile), { recursive: true });
+      if (options.containWithin) {
+        assertContainedPath(cursorMdcFile, options.containWithin);
+      }
       try {
-        fs.mkdirSync(path.dirname(cursorMdcFile), { recursive: true });
         fs.writeFileSync(cursorMdcFile, `---
 description: Glide visual editor: how to find and edit UI source in this project
 globs: *
@@ -153,10 +205,12 @@ alwaysApply: false
 # Glide
 - This project uses the Glide visual editor. Before a UI change, read \`.agents/skills/glide/SKILL.md\`.
 - To find a component by name, read \`.agents/skills/glide-component-segregator/SKILL.md\`.
-`, 'utf-8');
+`, { encoding: 'utf-8', flag: options.force ? 'w' : 'wx' });
         installed.push(cursorMdcFile);
-      } catch {
-        // Non-critical
+      } catch (err) {
+        // Written by someone else since the check above.
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        skipped.push(cursorMdcFile);
       }
     }
   }

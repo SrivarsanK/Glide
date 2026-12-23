@@ -8,7 +8,7 @@ import * as t from '@babel/types';
 import { parseTSX } from './tsx-parser.js';
 import { computeNodeHash, findAstroFrontmatterEnd, stampHTMLTemplate } from './utils.js';
 import parseDOMModule from 'html-dom-parser';
-import { parse as parseVueSFC } from '@vue/compiler-sfc';
+import { isOptionalCompilerError, loadVueCompilerSfc } from './optional-compiler.js';
 
 interface TreeDomNode {
   type?: string;
@@ -49,11 +49,13 @@ export function buildComponentTree(code: string, filepath?: string): import('./t
       return templateStart + index - removed;
     };
     if (isVue) {
+      const compiler = loadVueCompilerSfc({ resolveFrom: filepath });
       try {
-        const parsed = parseVueSFC(templateContent);
+        const parsed = compiler.parse(templateContent);
         templateContent = parsed.descriptor.template?.content || '';
         templateStart = parsed.descriptor.template?.loc.start.offset ?? 0;
       } catch (e) {
+        if (isOptionalCompilerError(e)) throw e;
         console.error('[Glide] Vue SFC parse error:', e);
       }
     } else if (isAstro) {

@@ -1,5 +1,5 @@
 import { checkAttributeValue, checkRetag, layoutStyles, RETAG_TARGETS, templateAttributeName, updateClassString, type JSXMutation, type RetagSurroundings } from '@srivarsank/ast-writer';
-import { assertTransitionResult, checkTransitionName, clampShapeCount, clampShapeInner, clearNullTransitionName, computeNodeHash, detectTemplateJsAnimation, mutationVariants, nameSetters, polygonPoints, transitionNameOf, type JsAnimationDetection, type TailwindTheme } from '@srivarsank/core';
+import { assertTransitionResult, checkTransitionName, clampShapeCount, clampShapeInner, clearNullTransitionName, computeNodeHash, detectTemplateJsAnimation, isOptionalCompilerError, mutationVariants, nameSetters, polygonPoints, skipBraceExpr, transitionNameOf, type JsAnimationDetection, type TailwindTheme } from '@srivarsank/core';
 import { acceptVue, listVueSpans, readVueAttribute, readVueClass, readVueTag, renameVueTag, updateVueSFCAttribute, updateVueSFCClass, updateVueSFCStyle, updateVueSFCText } from '@srivarsank/adapter-vue';
 import { assertAstroTemplate, listAstroSpans, readAstroAttributeAt, readAstroClassAt, readAstroTagAt, renameAstroTagAt, setAstroAttributeAt, setAstroClassAt, setAstroStyleAt, setAstroTextAt } from '@srivarsank/adapter-astro';
 import { acceptSvelte, listSvelteSpans, readSvelteAttributeAt, readSvelteClassAt, readSvelteTagAt, renameSvelteTagAt, setSvelteAttributeAt, setSvelteClassAt, setSvelteStyleAt, setSvelteTextAt } from '@srivarsank/adapter-svelte';
@@ -25,24 +25,34 @@ interface TemplateWriter {
 }
 
 const vueId = (line: number, column: number) => `vue:${line}:${column}`;
-const writers: Record<string, TemplateWriter> = {
-  '.vue': { label: 'Vue', spans: listVueSpans, accept: acceptVue,
-    readClass: (code, line, column) => readVueClass(code, vueId(line, column)),
-    setClass: (code, line, column, classes) => updateVueSFCClass(code, vueId(line, column), classes),
-    setStyle: (code, line, column, styles) => updateVueSFCStyle(code, vueId(line, column), styles),
-    setText: (code, line, column, text) => updateVueSFCText(code, vueId(line, column), text),
-    readAttribute: (code, line, column, name) => readVueAttribute(code, vueId(line, column), name),
-    setAttribute: (code, line, column, name, value) => updateVueSFCAttribute(code, vueId(line, column), name, value),
-    readTag: (code, line, column) => readVueTag(code, vueId(line, column)),
-    renameTag: (code, line, column, to) => renameVueTag(code, vueId(line, column), to) },
-  '.svelte': { label: 'Svelte', spans: listSvelteSpans, accept: acceptSvelte, readClass: readSvelteClassAt,
-    setClass: setSvelteClassAt, setStyle: setSvelteStyleAt, setText: setSvelteTextAt,
-    readAttribute: readSvelteAttributeAt, setAttribute: setSvelteAttributeAt, readTag: readSvelteTagAt, renameTag: renameSvelteTagAt },
-  '.astro': { label: 'Astro', spans: listAstroSpans, accept: assertAstroTemplate, readClass: readAstroClassAt,
+const writerFactories: Record<string, (file: string) => TemplateWriter> = {
+  '.vue': file => ({ label: 'Vue',
+    spans: code => listVueSpans(code, file),
+    accept: code => acceptVue(code, file),
+    readClass: (code, line, column) => readVueClass(code, vueId(line, column), file),
+    setClass: (code, line, column, classes) => updateVueSFCClass(code, vueId(line, column), classes, file),
+    setStyle: (code, line, column, styles) => updateVueSFCStyle(code, vueId(line, column), styles, file),
+    setText: (code, line, column, text) => updateVueSFCText(code, vueId(line, column), text, file),
+    readAttribute: (code, line, column, name) => readVueAttribute(code, vueId(line, column), name, file),
+    setAttribute: (code, line, column, name, value) => updateVueSFCAttribute(code, vueId(line, column), name, value, file),
+    readTag: (code, line, column) => readVueTag(code, vueId(line, column), file),
+    renameTag: (code, line, column, to) => renameVueTag(code, vueId(line, column), to, file) }),
+  '.svelte': file => ({ label: 'Svelte',
+    spans: code => listSvelteSpans(code, file),
+    accept: code => acceptSvelte(code, file),
+    readClass: (code, line, column) => readSvelteClassAt(code, line, column, file),
+    setClass: (code, line, column, classes) => setSvelteClassAt(code, line, column, classes, file),
+    setStyle: (code, line, column, styles) => setSvelteStyleAt(code, line, column, styles, file),
+    setText: (code, line, column, text) => setSvelteTextAt(code, line, column, text, file),
+    readAttribute: (code, line, column, name) => readSvelteAttributeAt(code, line, column, name, file),
+    setAttribute: (code, line, column, name, value) => setSvelteAttributeAt(code, line, column, name, value, file),
+    readTag: (code, line, column) => readSvelteTagAt(code, line, column, file),
+    renameTag: (code, line, column, to) => renameSvelteTagAt(code, line, column, to, file) }),
+  '.astro': () => ({ label: 'Astro', spans: listAstroSpans, accept: assertAstroTemplate, readClass: readAstroClassAt,
     setClass: setAstroClassAt, setStyle: setAstroStyleAt, setText: setAstroTextAt,
-    readAttribute: readAstroAttributeAt, setAttribute: setAstroAttributeAt, readTag: readAstroTagAt, renameTag: renameAstroTagAt },
+    readAttribute: readAstroAttributeAt, setAttribute: setAstroAttributeAt, readTag: readAstroTagAt, renameTag: renameAstroTagAt }),
   // Plain HTML uses the same tag scanner; it has no expressions, so braces in text are literal.
-  '.html': { label: 'HTML',
+  '.html': () => ({ label: 'HTML',
     spans: code => listAstroSpans(code, false),
     accept: code => assertAstroTemplate(code, false),
     readClass: (code, line, column) => readAstroClassAt(code, line, column, false),
@@ -52,12 +62,12 @@ const writers: Record<string, TemplateWriter> = {
     readAttribute: (code, line, column, name) => readAstroAttributeAt(code, line, column, name, false),
     setAttribute: (code, line, column, name, value) => setAstroAttributeAt(code, line, column, name, value, false),
     readTag: (code, line, column) => readAstroTagAt(code, line, column, false),
-    renameTag: (code, line, column, to) => renameAstroTagAt(code, line, column, to, false) },
+    renameTag: (code, line, column, to) => renameAstroTagAt(code, line, column, to, false) }),
 };
 
 function writerFor(file: string): TemplateWriter | undefined {
-  const extension = Object.keys(writers).find(item => file.toLowerCase().endsWith(item));
-  return extension ? writers[extension] : undefined;
+  const extension = Object.keys(writerFactories).find(item => file.toLowerCase().endsWith(item));
+  return extension ? writerFactories[extension](file) : undefined;
 }
 
 /** Whether edits to this file go through a template writer instead of the JSX writer. */
@@ -65,14 +75,126 @@ export function isTemplateFile(file: string): boolean {
   return !!writerFor(file);
 }
 
+/** Blank `{#...}`, `{/...}`, `{:...}`, and `{@...}` Svelte block delimiters while keeping every offset and newline intact. */
+function maskSvelteBlocks(code: string): string {
+  const blank = (segment: string) => segment.replace(/[^\r\n]/g, ' ');
+  const out: string[] = [];
+  let cursor = 0;
+  let i = 0;
+  const blankRange = (from: number, to: number) => {
+    if (from > cursor) out.push(code.slice(cursor, from));
+    out.push(blank(code.slice(from, to)));
+    cursor = to;
+  };
+  while (i < code.length) {
+    if (code.startsWith('<!--', i)) {
+      const close = code.indexOf('-->', i + 4);
+      i = close < 0 ? code.length : close + 3;
+      continue;
+    }
+    if (code[i] === '<' && /[a-zA-Z]/.test(code[i + 1] ?? '')) {
+      const rawMatch = /^<(script|style|textarea|title)(?=[\s/>])/i.exec(code.slice(i, i + 20));
+      let j = i + 2;
+      let quote = '';
+      let selfClosing = false;
+      while (j < code.length) {
+        const ch = code[j];
+        if (quote) {
+          if (ch === quote) quote = '';
+          j++;
+          continue;
+        }
+        if (ch === '{') {
+          const end = skipBraceExpr(code, j);
+          j = end < 0 ? code.length : end;
+          continue;
+        }
+        if (ch === '"' || ch === "'") { quote = ch; j++; continue; }
+        if (ch === '>') {
+          selfClosing = code[j - 1] === '/';
+          j++;
+          break;
+        }
+        j++;
+      }
+      if (rawMatch && !selfClosing) {
+        const closeRe = new RegExp(`</${rawMatch[1]}\\s*>`, 'gi');
+        closeRe.lastIndex = j;
+        const closeMatch = closeRe.exec(code);
+        i = closeMatch ? closeMatch.index + closeMatch[0].length : code.length;
+        continue;
+      }
+      i = j;
+      continue;
+    }
+    if (code[i] === '{') {
+      let sigilIdx = i + 1;
+      while (sigilIdx < code.length && /\s/.test(code[sigilIdx])) sigilIdx++;
+      const sigil = code[sigilIdx];
+      if (sigil === '/') {
+        const kwMatch = /^\/(?:if|each|await|key|snippet)(?=[\s}])/.exec(code.slice(sigilIdx, sigilIdx + 12));
+        if (kwMatch) {
+          let end = sigilIdx + kwMatch[0].length;
+          while (end < code.length && /\s/.test(code[end])) end++;
+          if (code[end] === '}') {
+            blankRange(i, end + 1);
+            i = end + 1;
+            continue;
+          }
+        }
+      }
+      if (
+        (sigil === '#' && /^#(?:if|each|await|key|snippet)(?![a-zA-Z0-9_$])/.test(code.slice(sigilIdx, sigilIdx + 12)))
+        || (sigil === ':' && /^:(?:else|then|catch)(?![a-zA-Z0-9_$])/.test(code.slice(sigilIdx, sigilIdx + 12)))
+        || (sigil === '@' && /^@(?:html|debug|const|render|attach)(?![a-zA-Z0-9_$])/.test(code.slice(sigilIdx, sigilIdx + 12)))
+      ) {
+        const end = skipBraceExpr(code, i);
+        const to = end < 0 ? code.length : end;
+        blankRange(i, to);
+        i = to;
+        continue;
+      }
+      // Skip ordinary `{...}` interpolations intact so strings like `{"{@ literal"}` or regexes like `{/[}]/}` stay untouched.
+      const exprEnd = skipBraceExpr(code, i);
+      if (exprEnd > i) {
+        i = exprEnd;
+        continue;
+      }
+    }
+    i++;
+  }
+  if (cursor < code.length) out.push(code.slice(cursor));
+  return out.join('');
+}
+
 /** Find the exact source byte span for an element in a Vue, Svelte, Astro, or HTML template. */
-export function findTemplateElementRange(file: string, code: string, line: number, column: number): { start: number; end: number; whole: boolean } | null {
+export function findTemplateElementRange(
+  file: string,
+  code: string,
+  line: number,
+  column: number,
+): { start: number; end: number; whole: boolean; readOnlyReason?: string } | null {
   const writer = writerFor(file);
   if (!writer) return null;
   try {
     const span = writer.spans(code).find(item => item.line === line && item.column === column);
     return span ? { start: span.start, end: span.end, whole: span.whole !== false } : null;
-  } catch {
+  } catch (err) {
+    if (isOptionalCompilerError(err)) {
+      // Svelte 4 / missing svelte/compiler still supports read-only markup inspection while refusing writes.
+      if (file.toLowerCase().endsWith('.svelte')) {
+        try {
+          const masked = maskSvelteBlocks(code);
+          const fallbackSpan = listAstroSpans(masked, true).find(item => item.line === line && item.column === column);
+          if (fallbackSpan) {
+            return { start: fallbackSpan.start, end: fallbackSpan.end, whole: fallbackSpan.whole !== false, readOnlyReason: err.message };
+          }
+        } catch {
+          // Fall through to surface the optional compiler prerequisite error.
+        }
+      }
+      throw err;
+    }
     return null;
   }
 }

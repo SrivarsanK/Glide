@@ -5,11 +5,13 @@
   &nbsp;·&nbsp;
   <a href="../INSTALL.md"><b>Install guide</b></a>
   &nbsp;·&nbsp;
+  <a href="#before-you-start"><b>Before you start</b></a>
+  &nbsp;·&nbsp;
   <a href="#setup"><b>Setup</b></a>
   &nbsp;·&nbsp;
   <a href="#your-first-visual-edit"><b>First edit</b></a>
   &nbsp;·&nbsp;
-  <a href="#astro-write-back-boundaries"><b>Boundaries</b></a>
+  <a href="#what-glide-can-and-cannot-edit"><b>Limits</b></a>
   &nbsp;·&nbsp;
   <a href="#troubleshooting"><b>Troubleshooting</b></a>
 </p>
@@ -18,25 +20,22 @@
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-# Astro + Glide Starter Guide
+# Astro starter guide
 
-Run **Glide** (`@srivarsank/glide`) inside an Astro dev server. Astro builds on Vite, so Glide attaches through the same `glideSourceStamping()` plugin and serves its editor at `/__glide/` on the Astro dev port.
-
-Astro templates have their own write-back rules. Static markup is fully editable, while frontmatter, `<script>`, and `<style>` stay untouched and dynamic template syntax is refused. Knowing which is which before your first edit saves you from avoidable `UNSUPPORTED_OPERATION` errors.
+Set up **Glide** (`@srivarsank/glide`) in an Astro project and save your first visual edit straight into a `.astro` page. Astro runs on Vite, so Glide opens right at `/__glide/` on your Astro dev port (`4321`) and leaves frontmatter, `<script>`, and `<style>` blocks untouched.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Prerequisites
+## Before you start
 
-- **Node.js `>= 22.22.0`** (check with `node -v`, matching `package.json`).
-- **An Astro project** with a working dev server (`npm run dev`). To create one:
-
-```bash
-npm create astro@latest glide-astro-test
-cd glide-astro-test
-```
+- **Node.js `22.22.0` or newer.** Check with `node -v`.
+- **An Astro project** (`npm run dev`). Need a fresh test project?
+  ```bash
+  npm create astro@latest glide-astro-test
+  cd glide-astro-test
+  ```
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
@@ -44,56 +43,61 @@ cd glide-astro-test
 
 ## Setup
 
-### 1. Install Glide
+### 1. Run automatic setup
+
+Run one command inside your Astro project folder:
 
 ```bash
-npm install -D @srivarsank/glide
+npx @srivarsank/glide setup
 ```
 
-### 2. Add the Plugin to `astro.config.mjs`
+This installs `@srivarsank/glide` if needed, wires `vite: { plugins: [glideSourceStamping()] }` into your existing `astro.config.*` without removing your integrations or reformatting your file, and adds `glide-components.json` to `.gitignore`.
 
-Astro passes Vite plugins through its `vite` option. The export name is **`glideSourceStamping`**, not `glide`:
+<details>
+<summary><strong>Prefer to edit <code>astro.config.mjs</code> by hand?</strong></summary>
 
-```js
-// astro.config.mjs
-import { defineConfig } from 'astro/config';
-import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
+<br>
 
-export default defineConfig({
-  vite: { plugins: [glideSourceStamping()] },
-});
-```
+1. Install Glide:
+   ```bash
+   npm install -D @srivarsank/glide
+   ```
+2. Add `glideSourceStamping()` under `vite.plugins` in `astro.config.mjs` (keep all existing `integrations` and options; the plugin does nothing during `astro build`):
+   ```js
+   // astro.config.mjs
+   import { defineConfig } from 'astro/config';
+   import { glideSourceStamping } from '@srivarsank/glide/vite-plugin';
 
-Keep any integrations you already use (`integrations: [react()]` and so on) alongside the `vite` option. In production builds, `glideSourceStamping()` is a no-op.
+   export default defineConfig({
+     vite: {
+       plugins: [glideSourceStamping()],
+     },
+   });
+   ```
+3. Add `glide-components.json` to `.gitignore`.
 
-### 3. Ignore `glide-components.json`
+</details>
 
-While Glide runs, it writes and refreshes `glide-components.json` in the project root as a live component index. Add it to `.gitignore`:
-
-```gitignore
-glide-components.json
-```
-
-### 4. Start Astro and Open the Editor
+### 2. Start Astro and open Glide
 
 ```bash
 npm run dev
 ```
 
-Open the loopback editor URL printed in your terminal, such as `http://127.0.0.1:4321/__glide/` (Astro's default port is `4321`). Opening the `localhost` form redirects to `127.0.0.1` automatically.
+Open `http://localhost:4321/__glide/` (or the `Glide:` URL printed in your terminal). Astro redirects the editor tab to `http://127.0.0.1:4321/__glide/` while your site loads on `localhost`.
 
 > [!TIP]
-> Glide discovers Astro routes automatically from `src/pages/**/*.{astro,md,mdx}`, skipping files and folders whose names start with `_`. They appear in the editor's route list without any configuration.
+> Glide discovers routes from `src/pages/**/*.{astro,md,mdx}` automatically (skipping files and folders starting with `_`), so your pages show up in the route switcher with zero extra config.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Your First Visual Edit
+## Your first visual edit
 
-### 1. Add a Static Page
+### 1. Add a sample page (optional for existing apps)
 
-Create `src/pages/glide-test.astro` with frontmatter, static markup, and a scoped `<style>` block:
+Create `src/pages/glide-test.astro`:
 
 ```astro
 ---
@@ -118,72 +122,52 @@ const title = 'Glide + Astro';
 </style>
 ```
 
-### 2. Edit the Heading Text
+### 2. Edit the heading text
 
-1. Open the `/glide-test` route in the editor and click the `<h1>`.
-2. Change its text to `Hello from Glide`.
-3. Click **Apply Changes** in the staged edits bar (a fresh editor defaults to **Staged** mode; switch the topbar writeback toggle to **Instant** to write on each change).
-
-The **`WATCH AST`** drawer (toggle with **`D`**) shows the exact change written to `src/pages/glide-test.astro`:
+1. Check the topbar writeback toggle and select **Staged** mode so you can review the edit before saving (Glide remembers the last mode you chose; if you previously selected **Instant**, edits save immediately).
+2. Pick `/glide-test` in the topbar route switcher and click the `<h1>`.
+3. In the right **Design** panel, change its text to `Hello from Glide`.
+4. Click **Apply Changes** in the bottom bar to write the edit to disk (switch the topbar toggle to **Instant** whenever you want edits to save on every change).
+5. Open the **WATCH AST** drawer (press `D` or click **AST DIFF**) to see the exact diff in `src/pages/glide-test.astro`:
 
 ```diff
- ---
- // src/pages/glide-test.astro
- const title = 'Glide + Astro';
- ---
- <html lang="en">
-   <head>
-     <title>{title}</title>
-   </head>
-   <body>
      <main class="card">
 -      <h1 class="heading">Welcome to Astro</h1>
 +      <h1 class="heading">Hello from Glide</h1>
        <p class="lede">Edit this page visually with Glide.</p>
      </main>
-   </body>
- </html>
-
- <style>
-   .card { max-width: 36rem; margin: 4rem auto; }
-   .heading { font-size: 2rem; }
- </style>
 ```
 
-Only the edited text node changes. The frontmatter, the `<style>` block, and the rest of the file are written back byte for byte. Glide masks frontmatter, comments, `<script>`, `<style>`, `<textarea>`, and `<title>` bodies, so an edit never lands inside them.
+Only the heading text changed. Your frontmatter (`--- ... ---`), `<script>`, and `<style>` blocks stayed byte-identical.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-## Astro Write-Back Boundaries
+## What Glide can and cannot edit
 
-The full rules are in [Framework adapters & write-back rules](../../skills/glide/references/framework-adapters.md#4-astro-components-packagesadaptersastro). In short:
+### Supported in `.astro` files
 
-### Supported
+- Static `class="..."` and static `style="..."` attributes
+- Plain text (elements with no `{expressions}` or child tags inside)
+- Static HTML attributes (`href`, `alt`, `id`, and similar)
+- Changing an HTML tag (`retag`)
+- Inserting, deleting, and moving elements (a component with a closing tag can be deleted, moved, or given a child)
 
-- Static `class` and static `style` attributes
-- The text of an element that holds only literal text
-- Other static attributes
-- `retag` (changing an element's tag name)
-- `insert`, `delete`, and `move`. A component with a closing tag can be deleted, moved, or given a child.
+### Refused (`UNSUPPORTED_OPERATION`) so dynamic Astro logic stays safe
 
-### Refused with `UNSUPPORTED_OPERATION`
-
-- `class:list` and any other `<attr>:*` directive
-- Expression attributes such as `class={...}`, template literals (`` class=`...` ``), and shorthand `{attr}`
-- `style={{...}}`
+- `class:list` or any `<attr>:*` directive
+- Dynamic expressions (`class={...}`, ``class=`...` ``, `{attr}`, `style={{...}}`, `{...spread}`)
 - `set:html` and `set:text`
-- `{...spread}` attributes and duplicate attributes
-- Text that contains expressions or child elements
-- Class, style, text, attribute, or retag edits on a capitalized component tag such as `<Card />`. Select an element inside the component, or open the component's own `.astro` file.
-- JSX-only operations: `group`, `duplicate`, `extract_component`, and the pasteboard
+- Text containing `{expressions}` or nested child tags
+- Style/text/attribute edits directly on a capitalized component tag like `<Card />` (edit elements inside `Card.astro` instead)
+- JSX-only operations (`group`, `duplicate`, `extract_component`, pasteboard)
 
-When an edit is refused, make it in source. Keeping the parts you want to edit visually as static markup (`class="..."` rather than `class:list={...}`) keeps them editable.
+### React / JSX islands inside Astro
 
-### Framework Islands
+Components written as `.tsx` or `.jsx` islands (for example with `client:load`) use Glide's JSX writer and get the full JSX feature set (`group`, `duplicate`, `extract_component`, `cn`/`clsx`/`cva`).
 
-Components written as `.tsx` or `.jsx` islands (for example React components hydrated with `client:load`) are edited by Glide's JSX writer, so they get full JSX support, including `group`, `duplicate`, `extract_component`, and `cn`/`clsx` class expressions. Open or select elements inside the island's own file to use them.
+Full rules live in [Framework adapters and write-back rules](../../skills/glide/references/framework-adapters.md#4-astro-components-packagesadaptersastro).
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
@@ -191,12 +175,11 @@ Components written as `.tsx` or `.jsx` islands (for example React components hyd
 
 ## Troubleshooting
 
-| Symptom | Cause & Solution |
+| What you see | How to fix it |
 | --- | --- |
-| `/__glide/` returns 404 | `glideSourceStamping()` is not in `vite.plugins` of `astro.config.mjs`, or it was passed `{ editor: false }`. Add it and restart `npm run dev`. |
-| Elements select, but edits are refused | The element uses dynamic syntax (`class:list`, `class={...}`, `{...spread}`) or is a component tag. See [the boundaries above](#astro-write-back-boundaries). |
-| Text edit refused | The element contains an expression (`{title}`) or child elements. Only elements holding literal text are editable as text. |
-| A page is missing from the route list | Files and folders under `src/pages/` whose names start with `_` are skipped, matching Astro's routing. |
-| `STALE_DIGEST` or `STALE_NODE` | The file changed on disk after you selected the element. Click the element again before saving. |
-
-For `glide.config.json`, MCP setup, and other frameworks, see the [Installation & integration guide](../INSTALL.md).
+| `/__glide/` returns 404 | Confirm `glideSourceStamping()` is under `vite.plugins` in `astro.config.*` (run `npx @srivarsank/glide setup`) and restart `npm run dev`. |
+| Canvas changed, but `.astro` file did not | Click **Apply Changes** in the bottom bar (Glide defaults to **Staged** mode). |
+| Edit refused with `UNSUPPORTED_OPERATION` | The element uses dynamic syntax (`class:list`, `class={...}`, `{...spread}`) or is a component tag. Edit dynamic syntax in code. |
+| Text edit refused | The element contains an expression (`{title}`) or child tags. Only plain literal text can be edited inline. |
+| `STALE_DIGEST` or `STALE_NODE` | The file changed on disk after selection. Click the element again and retry. |
+| Warnings during `npm install` (such as `EBADENGINE`, `audit`, or `allow-scripts`) | See [Install warnings and conflicts](../INSTALL.md#install-warnings-and-conflicts). |

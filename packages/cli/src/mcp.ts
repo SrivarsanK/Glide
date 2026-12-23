@@ -9,8 +9,10 @@ import * as net from 'node:net';
 import os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
-import { formatCliStatus, offlineMcpReply, parseJsonc, sanitizeTerminalText } from '@srivarsank/core';
+import { formatCliStatus, formatErrorMessage, offlineMcpReply, parseJsonc, sanitizeTerminalText } from '@srivarsank/core';
 import packageInfo from '../../../package.json' with { type: 'json' };
+import { insertGlideIntoJsonc } from './jsonc-edit.js';
+import { assertContainedPath, writeFileAtomic } from './atomic-write.js';
 
 const TLS_ERROR_CODES = new Set([
   'DEPTH_ZERO_SELF_SIGNED_CERT',
@@ -315,32 +317,113 @@ export function formatMcpStatus(status: McpStatus, json: boolean): string {
   return lines.join('\n');
 }
 
-export function installMcpConfig(project: string, agent: string): boolean {
-  const { file: relative, key, entry } = CONFIGS[agent];
+export function installMcpConfigDetailed(
+  project: string,
+  agent: string,
+  options: { silent?: boolean; overwrite?: boolean; allowJsoncInsert?: boolean; dryRun?: boolean; containWithin?: string } = {},
+): { ok: boolean; file: string; status: 'installed' | 'already-configured' | 'failed'; error?: string } {
+  const { file: relative, key, jsonc, entry } = CONFIGS[agent];
   const file = path.join(project, relative);
   let config: any = {};
+  let rawExisting: string | null = null;
+  let needsJsoncSplice = false;
+  const fail = (error: string) => {
+    if (!options.silent) console.error(formatCliStatus('error', error));
+    return { ok: false, file, status: 'failed' as const, error };
+  };
+  const containRoot = options.containWithin ?? project;
+  if (!fs.existsSync(containRoot)) {
+    return fail(`Project directory does not exist: ${containRoot}. Create it and run this again.`);
+  }
+  try {
+    assertContainedPath(file, containRoot);
+  } catch (err) {
+    return fail(`Could not write ${file}: ${formatErrorMessage(err)}`);
+  }
   if (fs.existsSync(file)) {
-    try { config = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {
-      console.error(formatCliStatus('error', `${file} is not valid JSON (comments are not supported here), so it was left unchanged. Add Glide by hand: npx -y @srivarsank/glide mcp`));
-      return false;
+    try {
+      rawExisting = fs.readFileSync(file, 'utf8');
+    } catch (err) {
+      return fail(`Could not read ${file}: ${formatErrorMessage(err)}. Check that the path is a readable file and run this again.`);
+    }
+    try {
+      config = JSON.parse(rawExisting);
+    } catch {
+      if (jsonc && options.allowJsoncInsert) {
+        try {
+          config = parseJsonc(rawExisting);
+          needsJsoncSplice = true;
+        } catch {
+          return fail(`${file} is not valid JSONC, so it was left unchanged. Fix the syntax and run this again.`);
+        }
+      } else if (options.overwrite === false && jsonc && inspectAgentConfig(project, relative, key, jsonc) === 'configured') {
+        if (!options.silent) console.log(formatCliStatus('info', `Preserved existing Glide entry in ${file}.`));
+        return { ok: true, file, status: 'already-configured' };
+      } else {
+        return fail(`${file} is not valid JSON (comments are not supported here), so it was left unchanged. Add Glide by hand: npx -y @srivarsank/glide mcp`);
+      }
     }
     // `[]` or `null` parse, but the servers would be dropped when written back.
     if (!config || typeof config !== 'object' || Array.isArray(config)) {
-      console.error(formatCliStatus('error', `${file} does not hold a JSON object, so it was left unchanged. Fix it and run this again.`));
-      return false;
+      return fail(`${file} does not hold a JSON object, so it was left unchanged. Fix it and run this again.`);
     }
     if (config[key] !== undefined && (typeof config[key] !== 'object' || config[key] === null || Array.isArray(config[key]))) {
-      console.error(formatCliStatus('error', `${file} has a non-object "${key}" field, so it was left unchanged. Fix it and run this again.`));
-      return false;
+      return fail(`${file} has a non-object "${key}" field, so it was left unchanged. Fix it and run this again.`);
+    }
+    if (options.overwrite === false && isRecord(config[key]) && config[key].glide !== undefined) {
+      if (isRecord(config[key].glide)) {
+        if (!options.silent) console.log(formatCliStatus('info', `Preserved existing Glide entry in ${file}.`));
+        return { ok: true, file, status: 'already-configured' };
+      }
+      if (needsJsoncSplice) {
+        return fail(`${file} has an invalid "${key}.glide" entry, so it was left unchanged. Fix or remove that entry manually in ${file} and re-run setup.`);
+      }
+      return fail(`${file} has an invalid "${key}.glide" entry, so it was left unchanged. Fix it or run "npx @srivarsank/glide mcp install --agent ${agent}" to replace it.`);
     }
   }
   // Native Windows runs npx through cmd.
   const [command, ...rest] = process.platform === 'win32' ? ['cmd', '/c', 'npx', '-y', '@srivarsank/glide', 'mcp'] : ['npx', '-y', '@srivarsank/glide', 'mcp'];
-  config[key] = { ...config[key], glide: entry(command, rest) };
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
-  console.log(formatCliStatus('ok', `Added Glide to ${file}.`));
-  return true;
+  const glideEntry = entry(command, rest);
+  let output: string;
+  if (needsJsoncSplice && rawExisting !== null) {
+    if (isRecord(config[key]) && config[key].glide !== undefined) {
+      return fail(`${file} uses JSONC comments or trailing commas and already has a "${key}.glide" entry, so it was left unchanged to preserve formatting. Edit or remove that entry manually and run this again.`);
+    }
+    const spliced = insertGlideIntoJsonc(rawExisting, key, glideEntry);
+    if (!spliced) {
+      return fail(`Could not insert Glide into JSONC file ${file} safely, so it was left unchanged. Add Glide by hand: npx -y @srivarsank/glide mcp`);
+    }
+    try {
+      const verified = parseJsonc(spliced);
+      if (!isRecord(verified) || !isRecord(verified[key]) || !isRecord((verified[key] as Record<string, unknown>).glide)) {
+        throw new Error('verification failed');
+      }
+    } catch {
+      return fail(`Could not verify updated JSONC for ${file}, so it was left unchanged. Add Glide by hand: npx -y @srivarsank/glide mcp`);
+    }
+    output = spliced;
+  } else {
+    config[key] = { ...config[key], glide: glideEntry };
+    output = JSON.stringify(config, null, 2) + '\n';
+  }
+  if (options.dryRun) {
+    return { ok: true, file, status: 'installed' };
+  }
+  try {
+    writeFileAtomic(file, output, {
+      expectedExisting: rawExisting,
+      newFileMode: 0o600,
+      containWithin: containRoot,
+    });
+  } catch (err) {
+    return fail(`Could not write ${file}: ${formatErrorMessage(err)}. Check that its parent path is a writable directory.`);
+  }
+  if (!options.silent) console.log(formatCliStatus('ok', `Added Glide to ${file}.`));
+  return { ok: true, file, status: 'installed' };
+}
+
+export function installMcpConfig(project: string, agent: string): boolean {
+  return installMcpConfigDetailed(project, agent, { allowJsoncInsert: true }).ok;
 }
 
 /** Serialize JSON-RPC stdio line handling so concurrent piped messages never reorder or race. */

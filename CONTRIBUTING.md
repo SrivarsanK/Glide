@@ -30,7 +30,7 @@
   <img src=".github/assets/docs/divider.svg" alt="" width="100%">
 </p>
 
-> Doc version: Glide 3.2.1 · Checked 2026-12-18 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+> Doc version: Glide 3.2.1 · Checked 2026-12-23 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
 Glide is an npm workspace that publishes one package, `@srivarsank/glide`. The packages under `packages/` are private modules that the build bundles into it.
 
@@ -74,7 +74,7 @@ Use npm for this repository, and commit `package-lock.json` with any dependency 
 | `packages/server/src/` | HTTP and WebSocket endpoints, transactions, multi-file history, asset serving/upload, Git branch publish, React source-map resolution and MCP endpoint |
 | `packages/vite-plugin/src/` | Source stamping, bridge injection and the hosted editor at `/__glide/` |
 | `packages/babel-plugin/src/` | JSX source-location stamping |
-| `packages/cli/src/` | The `glide` command, skill installer (`install-skills`) and stdio MCP bridge (`mcp`) |
+| `packages/cli/src/` | The `glide` command, automatic project setup (`setup`), skill installer (`install-skills`), and stdio MCP bridge (`mcp`) |
 | `src/index.ts` | Public library exports |
 | `src/__tests__/` | All Vitest suites and their helpers |
 | `scripts/` | Build, typecheck and packaged-product acceptance checks |
