@@ -422,6 +422,11 @@ describe('editor', () => {
     expect(comment().gone).toBeUndefined();
     expect(comment()).toMatchObject({ source: 'src/App.tsx:3:80', goneEntry: 'delete', verifiedEntry: 'move' });
 
+    // The next edit's reply names no position, so the editor has to remember the one from the undo.
+    vm.runInContext(`applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/Other.tsx', newDigest: 'x' }], selectionRemaps: [] })`, context);
+    expect(comment().gone).toBeUndefined();
+    expect(vm.runInContext('historyCurrentIndex', context)).toBe(1);
+
     vm.runInContext(`applyTransactionMappings({ success: true, action: 'undo', history: { stack: ${stack}, currentIndex: 0 },
       changedFiles: [{ path: 'src/App.tsx', newDigest: 'at40' }], selectionRemaps: [] })`, context);
     expect(comment()).toMatchObject({ source: 'src/App.tsx:3:80', gone: true });

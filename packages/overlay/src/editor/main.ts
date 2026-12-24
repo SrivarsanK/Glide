@@ -2019,7 +2019,8 @@ function applyTransactionMappings(message) {
   // A deleted element keeps its last reference. Remapping it would attach the request to whatever landed there.
   // shortcut: undo past the snapshot that revived a request detaches it instead of retargeting the source. Upgrade when a restoration should follow the element.
   const restoring = message.action === 'undo' || message.action === 'redo' || typeof message.action === 'number';
-  // A history step's reply names where it landed. Any other change has only the last update to go by.
+  // A history step's reply names where it landed. Any other change has only the last known position to go by.
+  if (message.history && message.history.currentIndex !== historyCurrentIndex) updateHistoryUI(historyStack, message.history.currentIndex);
   const landed = message.history || { stack: typeof historyStack !== 'undefined' ? historyStack : null, currentIndex: typeof historyCurrentIndex === 'number' ? historyCurrentIndex : -1 };
   const history = landed.stack;
   const historyIndex = history ? landed.currentIndex : -1;
