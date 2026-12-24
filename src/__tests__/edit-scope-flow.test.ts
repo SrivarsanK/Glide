@@ -10,7 +10,7 @@ import { createEditScope } from '../../packages/overlay/src/edit-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { DEFAULT_CONFIG } from '../../packages/core/src/index.js';
-import { servedStaging, servedTransport, stagingAlone } from './editor-script.js';
+import { servedHistory, servedStaging, servedTransport, stagingAlone } from './editor-script.js';
 import { closeTestProjects, request, startTestProject } from './server-fixture.js';
 
 afterEach(closeTestProjects);
@@ -616,6 +616,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
       showToast: () => {},
     });
     ${functions(script, ['requestEditScopes', 'acceptEditScopes', 'scopedEdit', 'applyTransactionMappings'])}
+    ${servedHistory()}
     requestEditScopes();
     acceptEditScopes({
       type: 'edit-scopes',
@@ -648,7 +649,8 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
   const guardCtx = vm.createContext({ createSourceMapping, createMutationScope });
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
-    let currentFile = 'C:/repo/src/About.tsx', selectedElement = null, lastRequestedTreeFile = 'src/About.tsx';
+    let currentFile = 'C:/repo/src/About.tsx', selectedElement = null;
+    const layers = { requestAnswered() {} };
     const sourceProps = { request() {} }, fileTrees = new Map(), movedFiles = new Map(), _styleTimers = new Map(), _editTimer = null, glideClipboard = null;
     const warnings = [], previewPosts = [], sent = [];
     const console = { warn(...args) { warnings.push(args); } };
@@ -959,6 +961,7 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
       remap() {},
     };
     ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'applyTransactionMappings'])}
+    ${servedHistory()}
     setFileDigest('src/Button.tsx', 'btn-1');
     setFileDigest('src/button-variants.ts', 'var-1');
     ${servedTransport()}
@@ -1077,6 +1080,7 @@ test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and
     function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {}
     function clearTimeout() {}
     ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'applyTransactionMappings'])}
+    ${servedHistory()}
 
     ${stagingAlone()}
     setFileDigest('src/Button.tsx', 'btn-1');

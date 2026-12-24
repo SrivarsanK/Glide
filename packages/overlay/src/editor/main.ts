@@ -18,6 +18,8 @@ import { createArtboards } from './artboards.js';
 import { createLivePreview } from './preview.js';
 import { createStaging } from './staging.js';
 import { createEditorTransport } from './transport.js';
+import { createHistory } from './history.js';
+import { createLayers } from './layers.js';
 import { createComments } from '../comments.js';
 import { createSourceProps } from '../source-props.js';
 import { createMutationScope } from '../mutation-scope.js';
@@ -27,7 +29,6 @@ import { createInteractions } from '../interactions.js';
 import { createSelectionFeedback } from '../selection-feedback.js';
 import { createWorkspaceCanvas } from '../workspace-canvas.js';
 import { createEditorNavigation } from '../editor-navigation.js';
-import { createLayerSeparation } from '../layer-separation.js';
 import { createPixelIcons } from '../pixel-icons.js';
 import { createUpdateUI } from '../update-ui.js';
 import { createStudioShell, computeLineDiff } from '../studio-shell.js';
@@ -119,7 +120,7 @@ const artboards = createArtboards({
   appBase: __glideBoot.appBase,
   canvas: () => ({
     zoom: zoomLevel, snapObject: snapObjectEnabled, snapPixel: snapPixelEnabled,
-    componentRoots: [...componentRootSources], guides,
+    componentRoots: layers.componentRoots(), guides,
   }),
   selecting: () => currentTool === 'select',
   selectedSource: () => selectedElement?.source || '',
@@ -131,16 +132,13 @@ const artboards = createArtboards({
     hoveredElement = null;
     hoveredRect = null;
   },
-  synced: syncArtboardLayerFlags,
+  synced: frame => layers.syncFlags(frame),
   activated(frame) {
     drawRulers();
-    const key = artboardKeyForFrame(frame);
-    expandedArtboards.add(key);
-    if (frame !== homePreview() && !(artboardTrees.get(key) || []).length) requestArtboardTree(frame);
-    if (layerTree !== null) renderLayersTree(layerTree);
     livePreview.sync();
+    layers.activated(frame);
   },
-  rendered: syncArtboardLayersAfterRender,
+  rendered: keys => layers.artboardsRendered(keys),
   addressed: () => livePreview.sync(),
   widthChanged: () => staging.reconcile(),
   resized(width, height) {
@@ -182,8 +180,47 @@ const staging = createStaging({
   counted: count => {
     if (!studioShell) return;
     studioShell.syncStagedCount(count);
-    studioShell.syncHistoryDiff(historyStack, historyCurrentIndex, count);
+    const { stack, currentIndex } = historyPanel.position();
+    studioShell.syncHistoryDiff(stack, currentIndex, count);
   },
+});
+const layers = createLayers({
+  dom: {
+    list: document.getElementById('layers-list'),
+    count: document.getElementById('layer-count'),
+    search: document.getElementById('layer-search-input') as HTMLInputElement,
+    searchButton: document.getElementById('btn-search-layers'),
+    searchBox: document.getElementById('search-container'),
+  },
+  storageKey: __glideBoot.layerWorkspaceKey,
+  artboards,
+  transport,
+  icons: pixelIcons,
+  escape: escapeHtml,
+  currentFile: () => currentFile,
+  openFile(file) { currentFile = file; },
+  parse: parseSource,
+  sameSource: isSourceMatch,
+  selected: source => isSourceSelected(source, selectedSources),
+  anySelected: () => selectedSources.length > 0,
+  domTree: frame => frameAskTo(frame, 'dom-tree'),
+  picking: () => workspaceCanvas.clearSelection(),
+  pickComponent: selectComponent,
+  editText: sendLayerTextEdit,
+});
+const historyPanel = createHistory({
+  dom: {
+    panel: document.getElementById('glide-history'),
+    list: document.getElementById('history-list'),
+    toggle: document.getElementById('btn-toggle-history'),
+    back: document.getElementById('btn-history-back'),
+  },
+  send: message => transport.send(message),
+  toggled(open) {
+    if (open && assetsPanelVisible) toggleAssets(false);
+    if (studioShell) studioShell.setRailMode(open ? 'history' : 'layers', true);
+  },
+  listed: historyListed,
 });
 const commentStore = createComments();
 let currentFile = null;
@@ -221,8 +258,6 @@ let selectedRect = null;
 let selectedComputedStyles = null;
 // The element the computed styles and the inspector's tag describe; a deselection can leave them behind.
 let selectedComputedSource = null;
-const componentRootSources = new Set<string>();
-const expandedNodeIds = new Set();
 
 // Phase 2 state
 let gridVisible = false;
@@ -238,30 +273,6 @@ let isFlippedV = false;
 // Clipboard state
 let glideClipboard = null; // { source: string }
 
-function findNodeBySource(nodes, source) {
-  for (const node of nodes) {
-    const nodeSource = convertNodeIdToSource(node.id, currentFile);
-    if (isSourceMatch(nodeSource, source)) return node;
-    if (node.children) {
-      const found = findNodeBySource(node.children, source);
-      if (found) return found;
-    }
-  }
-  return null;
-}
-
-function findAncestors(nodes, targetId, path = []) {
-  for (const node of nodes) {
-    if (node.id === targetId) {
-      return path;
-    }
-    if (node.children) {
-      const found = findAncestors(node.children, targetId, [...path, node.id]);
-      if (found) return found;
-    }
-  }
-  return null;
-}
 let selectedSources = [];
 let selectedRects = [];
 // Per-source inspector snapshot so Shift-deselect restores the remaining element's label, styles, text, and owners.
@@ -326,7 +337,7 @@ function clearEditorSelection() {
   selectedComputedSource = null;
   clearOverlay();
   showNoSelection();
-  document.querySelectorAll('.layer-item').forEach(item => item.classList.remove('active'));
+  layers.highlight();
   if (typeof workspaceCanvas !== 'undefined' && workspaceCanvas) workspaceCanvas.clearSelection();
 }
 
@@ -650,10 +661,6 @@ function handleServerMessage(message) {
         clearEditorSelection();
       }
     }
-    const dormantSources = (message.workspaceObjects || []).map(object => object.source);
-    const visibleLayers = nodes => nodes.filter(node => !dormantSources.some(source => isSourceMatch(convertNodeIdToSource(node.id, message.file), source)))
-      .map(node => ({ ...node, children: visibleLayers(node.children || []) }));
-    layerTree = visibleLayers(message.tree);
 
     const baseName = currentFile ? normalizePathSlash(currentFile).split('/').pop() : 'Page 1';
     const activePageName = document.getElementById('active-page-name');
@@ -662,47 +669,11 @@ function handleServerMessage(message) {
     if (headerFileName) { headerFileName.textContent = baseName; headerFileName.title = currentFile || ''; }
     if (typeof studioShell !== 'undefined' && studioShell) studioShell.syncFileAndBranch(currentFile || '', typeof activeBranch === 'string' && activeBranch ? activeBranch.split('/').pop() : undefined);
 
-    // Always expand all nodes when loading a (possibly new) file tree
-    if (layerTree) {
-      expandedNodeIds.clear();
-      function expandAll(nodes) {
-        if (!nodes || !Array.isArray(nodes)) return;
-        nodes.forEach(n => {
-          expandedNodeIds.add(n.id);
-          if (n.children && n.children.length > 0) expandAll(n.children);
-        });
-      }
-      expandAll(layerTree);
-    }
-
-    // Auto-expand ancestors of currently selected element(s)
-    if (layerTree && selectedSources.length > 0) {
-      selectedSources.forEach(source => {
-        const node = findNodeBySource(layerTree, source);
-        if (node) {
-          const ancestors = findAncestors(layerTree, node.id);
-          if (ancestors) {
-            ancestors.forEach(id => expandedNodeIds.add(id));
-          }
-        }
-      });
-    }
-
-    renderLayersTree(layerTree);
-
-    // Auto-scroll selected element into view
-    if (selectedSources.length > 0) {
-      requestAnimationFrame(() => {
-        const activeEl = document.querySelector('.layer-item.active');
-        if (activeEl) {
-          activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        }
-      });
-    }
+    layers.load(message.tree, (message.workspaceObjects || []).map(object => object.source));
   } else if (message.type === 'scene_update') {
     handleSceneUpdateMessage(message);
   } else if (message.type === 'HISTORY_UPDATE') {
-    updateHistoryUI(message.stack, message.currentIndex);
+    historyPanel.show(message.stack, message.currentIndex);
   } else if (message.type === 'status') {
     const acceptedStatus = transport.accept(message);
     const clearExclude = {};
@@ -1130,7 +1101,7 @@ function acceptTreeMessage(message) {
   if ((firstDigest || digestChanged) && selectedElement && typeof refreshAnimationPanel === 'function') {
     refreshAnimationPanel();
   }
-  lastRequestedTreeFile = null;
+  layers.requestAnswered();
   if (!message.tree) {
     console.warn('[Glide] Tree not available for file:', message.file, message.error);
     return false;
@@ -1291,8 +1262,8 @@ function applyTransactionMappings(message) {
   // shortcut: undo past the snapshot that revived a request detaches it instead of retargeting the source. Upgrade when a restoration should follow the element.
   const restoring = message.action === 'undo' || message.action === 'redo' || typeof message.action === 'number';
   // A history step's reply names where it landed. Any other change has only the last known position to go by.
-  if (message.history && message.history.currentIndex !== historyCurrentIndex) updateHistoryUI(historyStack, message.history.currentIndex);
-  const landed = message.history || { stack: typeof historyStack !== 'undefined' ? historyStack : null, currentIndex: typeof historyCurrentIndex === 'number' ? historyCurrentIndex : -1 };
+  if (message.history) historyPanel.moveTo(message.history.currentIndex);
+  const landed = message.history || historyPanel.position();
   const history = landed.stack;
   const historyIndex = history ? landed.currentIndex : -1;
   const historyId = history && historyIndex >= 0 && history[historyIndex] ? history[historyIndex].id : '';
@@ -1476,30 +1447,36 @@ function isSourceSelected(src, sources) {
   return sources.some(s => isSourceMatch(src, s));
 }
 
-function convertNodeIdToSource(nodeId, file) {
-  if (!nodeId || typeof nodeId !== 'string') return '';
-  const match = nodeId.match(/^line:([0-9]+):col:([0-9]+)(?::([a-fA-F0-9]+))?$/);
-  if (match) {
-    const line = parseInt(match[1], 10);
-    const col = parseInt(match[2], 10) + 1;
-    // Omit hash — DOM data-gl-source is stamped as "file:line:col" only
-    return (file ? normalizePathSlash(file) + ':' : '') + line + ':' + col;
-  }
-  return nodeId;
+/** Selects a component from its row. It renders no element of its own, so the canvas drops its selection. */
+function selectComponent(source, name) {
+  selectedElement = { source };
+  selectedSources = [source];
+  selectedRect = null;
+  selectedRects = [];
+  selectionSnapshots.clear();
+  selectedComputedStyles = null;
+  selectedComputedSource = null;
+  resetEditScope();
+  clearOverlay();
+  primaryPreview().contentWindow?.postMessage({ type: 'glide:clear-selection' }, '*');
+  showPropsPanel(name);
 }
 
-function findParentNodeInTree(tree, targetId) {
-  function search(nodes, id) {
-    for (const node of nodes) {
-      for (const child of node.children || []) {
-        if (child.id === id) return node;
-        const found = search([child], id);
-        if (found) return found;
-      }
+/** The history list changed. `added` is a save this editor had not seen before. */
+function historyListed(added) {
+  // A delete's status is handled before this entry exists, so the anchor learns the entry id here.
+  if (added) {
+    const stamp = item => (item?.goneEntry === '' ? { ...item, goneEntry: added.id } : item);
+    if (canvasComments.some(item => item?.goneEntry === '')) {
+      canvasComments = canvasComments.map(stamp);
+      saveComments();
     }
-    return null;
+    draftAnchor = stamp(draftAnchor);
   }
-  return search(tree, targetId);
+  if (!studioShell) return;
+  const { stack, currentIndex } = historyPanel.position();
+  studioShell.syncHistoryDiff(stack, currentIndex, staging.count());
+  if (added) studioShell.recordAgentActivity('AST', added.description || 'Source edit', added.diffs?.[0]?.file ?? (currentFile || ''));
 }
 
 function sendLayerTextEdit(source, newText, node) {
@@ -1512,13 +1489,13 @@ function sendLayerTextEdit(source, newText, node) {
     staging.stage(source, change);
   } else {
     if (!transport.isOpen()) {
-      renderLayersTree(layerTree);
+      layers.render();
       showToast('error', 'WebSocket not connected');
       return;
     }
     const parsed = parseSource(source);
     if (!parsed) {
-      renderLayersTree(layerTree);
+      layers.render();
       showToast('error', 'This element has no editable source mapping.');
       return;
     }
@@ -1534,7 +1511,7 @@ function sendLayerTextEdit(source, newText, node) {
       change: change
     });
     if (admitted === false) {
-      renderLayersTree(layerTree);
+      layers.render();
       return;
     }
     if (node) node.text = newText;
@@ -1558,7 +1535,7 @@ function sendLayerTextEdit(source, newText, node) {
     }, undefined, iframe);
   }
 
-  renderLayersTree(layerTree);
+  layers.render();
   showToast('success', 'Updated text to "' + (newText.length > 25 ? newText.slice(0, 22) + '…' : newText) + '"');
 }
 
@@ -2064,7 +2041,7 @@ document.addEventListener('keydown', (e) => {
     resetEditScope();
     clearOverlay();
     showNoSelection();
-    document.querySelectorAll('.layer-item.active').forEach(item => item.classList.remove('active'));
+    layers.highlight();
     if (typeof workspaceCanvas !== 'undefined' && workspaceCanvas) {
       workspaceCanvas.clearSelection();
       workspaceCanvas.refresh();
@@ -2141,7 +2118,7 @@ document.addEventListener('keydown', (e) => {
   // Toggle history panel: Ctrl+Alt+H
   if (ctrl && e.altKey && (key === 'h' || key === 'H')) {
     e.preventDefault();
-    toggleHistory();
+    historyPanel.toggle();
     return;
   }
   // Toggle code panel: Ctrl+Alt+C
@@ -2237,6 +2214,9 @@ function mutateWorkspace(source, change) {
 function selectWorkspaceObject(source, object) {
   // A pending Inspector value belongs to the previous selection.
   commitFocusedField();
+  // A drawn object has a list of its own. Its row under another artboard, whose page draws it too, stays unmarked.
+  selectedSources = [];
+  layers.highlight();
   selectedElement = { source: source, workspaceId: object ? object.id : undefined };
   selectedSources = [source];
   selectedRect = object ? { x: object.x, y: object.y, width: object.width, height: object.height } : null;
@@ -2245,7 +2225,6 @@ function selectWorkspaceObject(source, object) {
   selectedComputedStyles = null;
   selectedComputedSource = null;
   clearOverlay();
-  document.querySelectorAll('#layers-list .layer-item.active').forEach(el => el.classList.remove('active'));
   const iframe = primaryPreview();
   if (iframe && iframe.contentWindow) iframe.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
   if (!object) { showNoSelection(); return; }
@@ -2279,7 +2258,7 @@ const workspaceCanvas = createWorkspaceCanvas({
   error: message => showToast('error', message),
   select: selectWorkspaceObject,
   sameFile: sameSourceFile,
-  icon: tagName => getLayerIconSVG(tagName),
+  icon: layers.icon,
   actionIcons: { restore: pixelIcons.render('undo', 11), remove: pixelIcons.render('trash-2', 11) }
 });
 function detachToCanvas(source, x, y) {
@@ -2851,7 +2830,7 @@ function handleFinishShapeDraw(e) {
 // with another origin (the hosted editor) the bridge in the page answers.
 const frameQueryWaiters = new Map();
 let frameQuerySequence = 0;
-function frameAskTo(frame, query, payload) {
+function frameAskTo(frame, query, payload?) {
   if (!frame || !frame.contentWindow) return Promise.resolve(null);
   let doc = null;
   try { doc = frame.contentDocument; } catch (_) {}
@@ -3027,7 +3006,7 @@ document.addEventListener('click', (e) => {
     selectedComputedSource = null;
     clearOverlay();
     showNoSelection();
-    document.querySelectorAll('.layer-item').forEach(item => item.classList.remove('active'));
+    layers.highlight();
     if (typeof workspaceCanvas !== 'undefined' && workspaceCanvas) workspaceCanvas.clearSelection();
 
     const iframe = primaryPreview();
@@ -3171,14 +3150,7 @@ function acceptSelection(data) {
   selectedComputedSource = source;
   populatePropsFromComputed(data.computedStyles || {}, rect || {}, data.textContent);
 
-  // Highlight selected items in layers tree
-  document.querySelectorAll('.layer-item').forEach(item => {
-    if (isSourceSelected(item.dataset.source, selectedSources)) {
-      item.classList.add('active');
-    } else {
-      item.classList.remove('active');
-    }
-  });
+  layers.highlight();
 }
 
 // A save can reach the page before its confirmation reaches the editor. When the page reports a
@@ -3208,7 +3180,7 @@ function applyResolvedSource(message) {
   }
   selectedElement = { source: message.stamp, owners: selectedElement.owners || [], tagName: selectedElement.tagName };
   drawOverlay();
-  updateLayersPanel({ type: 'glide:element-selected', source: message.stamp });
+  layers.follow(message.stamp);
   if (typeof refreshCodePanel === 'function') refreshCodePanel();
   if (typeof refreshAnimationPanel === 'function') refreshAnimationPanel();
 }
@@ -3245,15 +3217,13 @@ function onPageMessage(event) {
   if (action === 'ignore') return;
   if (action === 'ready') {
     artboards.sync(sender);
-    if (typeof requestArtboardTree === 'function') requestArtboardTree(sender);
+    layers.request(sender);
     staging.replay(sender);
     return;
   }
   if (action === 'size') {
     artboards.fitHeight(sender, data.height);
-    if (typeof requestArtboardTree === 'function' && typeof artboardTrees !== 'undefined' && !(artboardTrees.get(artboardKeyForFrame(sender)) || []).length) {
-      requestArtboardTree(sender);
-    }
+    layers.requestMissing(sender);
     return;
   }
   if (holdPageMessage(event)) return;
@@ -3274,7 +3244,7 @@ function onPageMessage(event) {
       lastBridgeHref = data.href;
     }
     artboards.sync(sender);
-    if (typeof sender !== 'undefined' && sender && sender !== homePreview() && typeof requestArtboardTree === 'function') requestArtboardTree(sender);
+    if (sender !== homePreview()) layers.request(sender);
     staging.replay(sender);
     artboards.syncTool();
     importPageNotes();
@@ -3399,37 +3369,7 @@ function onPageMessage(event) {
     if (loadingEl) loadingEl.style.display = 'none';
 
     if (!data.tree || !Array.isArray(data.tree)) return;
-    if (typeof sender !== 'undefined' && sender && sender !== homePreview() && typeof artboardTrees !== 'undefined' && typeof artboardKeyForFrame === 'function') {
-      const senderKey = artboardKeyForFrame(sender);
-      if (data.tree.length > 0) {
-        artboardTrees.set(senderKey, data.tree);
-        const expandMirror = list => {
-          (list || []).forEach(n => {
-            expandedNodeIds.add(senderKey + ':' + n.id);
-            if (n.children && n.children.length) expandMirror(n.children);
-          });
-        };
-        expandMirror(data.tree);
-        renderLayersTree(layerTree);
-      }
-    } else {
-      if (data.tree.length > 0 && typeof artboardTrees !== 'undefined') artboardTrees.set('home', data.tree);
-      // Only adopt DOM tree if layerTree is currently empty
-      if (!layerTree || layerTree.length === 0) {
-        layerTree = data.tree;
-        if (expandedNodeIds.size === 0 && layerTree.length > 0) {
-          function expandAllCST(nodes) {
-            if (!nodes || !Array.isArray(nodes)) return;
-            nodes.forEach(function(n) {
-              expandedNodeIds.add(n.id);
-              if (n.children && n.children.length > 0) expandAllCST(n.children);
-            });
-          }
-          expandAllCST(layerTree);
-        }
-        renderLayersTree(layerTree);
-      }
-    }
+    layers.pageTree(sender, data.tree);
     drawRulers();
     // Sync iframe with current snap settings
     const ifrDOM = primaryPreview();
@@ -3459,7 +3399,7 @@ function onPageMessage(event) {
       selectOnRender = null;
       if (selectOnRenderTimer) { clearTimeout(selectOnRenderTimer); selectOnRenderTimer = null; }
     }
-    updateLayersPanel(data);
+    layers.follow(data.source);
   }
   if (data.type === 'glide:overlay') {
     // Bounds are runtime observations, not source writes. Never discard
@@ -3468,12 +3408,7 @@ function onPageMessage(event) {
     if (data.isHover) {
       hoveredElement = { source: data.source };
       hoveredRect = data.rect;
-      document.querySelectorAll('.layer-item.hovered').forEach(el => el.classList.remove('hovered'));
-      document.querySelectorAll('.layer-item').forEach(el => {
-        if (isSourceMatch(el.dataset.source, data.source)) {
-          el.classList.add('hovered');
-        }
-      });
+      layers.hover(data.source);
     } else {
       acceptSelection(data);
     }
@@ -3511,14 +3446,7 @@ function onPageMessage(event) {
     }
     drawOverlay();
 
-    // Update highlights in layers tree
-    document.querySelectorAll('.layer-item').forEach(item => {
-      if (isSourceSelected(item.dataset.source, selectedSources)) {
-        item.classList.add('active');
-      } else {
-        item.classList.remove('active');
-      }
-    });
+    layers.highlight();
   }
   if (data.type === 'glide:clear-selection') {
     // A rebuilt page looked on the old line. It clears the selection itself if the new one is gone too.
@@ -3528,7 +3456,7 @@ function onPageMessage(event) {
   if (data.type === 'glide:element-hover-exit') {
     hoveredElement = null;
     hoveredRect = null;
-    document.querySelectorAll('.layer-item.hovered').forEach(el => el.classList.remove('hovered'));
+    layers.hover(null);
     drawOverlay();
   }
   if (data.type === 'glide:inline-text-edit' || data.type === 'glide:text-edited') {
@@ -3682,762 +3610,6 @@ function onPageMessage(event) {
   artboards.highlight();
 }
 
-let lastRequestedTreeFile = null;
-
-function updateLayersPanel(data) {
-  if (data.type !== 'glide:element-selected') return;
-  if (!data.source) return;
-  const parsed = parseSource(data.source);
-  const newFile = (parsed && parsed.file && !parsed.cstSelector) ? parsed.file : null;
-
-  // Request get-tree when tree is empty OR when the selected element lives in a different file
-  if (transport.isOpen() && newFile) {
-    const fileChanged = !sameSourceFile(newFile, currentFile);
-    if (fileChanged || !layerTree || layerTree.length === 0) {
-      const normLast = lastRequestedTreeFile ? normalizePathSlash(lastRequestedTreeFile).toLowerCase() : null;
-      const normNew = normalizePathSlash(newFile).toLowerCase();
-      if (normNew !== normLast) {
-        lastRequestedTreeFile = newFile;
-        transport.send({ type: 'get-tree', file: newFile });
-        // currentFile updated in the tree response handler
-        return; // wait for tree response which will re-render and highlight
-      }
-    } else {
-      currentFile = newFile;
-    }
-  } else if (newFile) {
-    currentFile = newFile;
-  }
-
-  // Highlight active layer node in current tree
-  const targetSrc = data.source;
-  document.querySelectorAll('.layer-item').forEach(item => {
-    const itemSrc = item.dataset.source || item.dataset.nodeSource || '';
-    const matches = isSourceMatch(itemSrc, targetSrc);
-    if (matches) {
-      const newlySelected = !item.classList.contains('active');
-      item.classList.add('active');
-      if (newlySelected) item.scrollIntoView({ block: 'nearest', behavior: 'instant' });
-    } else if (!isSourceSelected(itemSrc, selectedSources)) {
-      item.classList.remove('active');
-    }
-  });
-}
-
-// ═══════════════════════════════════════════════════════════════
-// LAYERS TREE RENDERING
-// ═══════════════════════════════════════════════════════════════
-/* ── Layer icon SVGs — 8-bit Crisp Pixel Suite ── */
-const LAYER_ICONS = {
-  frame:     pixelIcons.render('frame', 12),
-  text:      pixelIcons.render('type', 12),
-  button:    pixelIcons.render('button', 12),
-  image:     pixelIcons.render('image', 12),
-  list:      pixelIcons.render('list', 12),
-  input:     pixelIcons.render('input', 12),
-  nav:       pixelIcons.render('nav', 12),
-  section:   pixelIcons.render('section', 12),
-  svg:       pixelIcons.render('triangle', 12),
-  link:      pixelIcons.render('link', 12),
-  component: pixelIcons.render('component', 12),
-  div:       pixelIcons.render('square', 12),
-  group:     pixelIcons.render('layers', 12),
-};
-
-function getLayerIconSVG(name) {
-  const n = name.toLowerCase();
-  if (n === 'svg') return LAYER_ICONS.svg;
-  if (n === 'img') return LAYER_ICONS.image;
-  if (n === 'a') return LAYER_ICONS.link;
-  if (n === 'button') return LAYER_ICONS.button;
-  if (['input','textarea','select'].includes(n)) return LAYER_ICONS.input;
-  if (['p','span','h1','h2','h3','h4','h5','h6','label','em','strong','small','b','i','code','pre','blockquote','kbd','samp','q','cite','abbr','time','sub','sup','mark','del','s','ins'].includes(n)) return LAYER_ICONS.text;
-  if (['ul','ol','li'].includes(n)) return LAYER_ICONS.list;
-  if (n === 'nav') return LAYER_ICONS.nav;
-  if (['section','article','header','footer','main','aside'].includes(n)) return LAYER_ICONS.section;
-  if (name[0] === name[0].toUpperCase() && name[0] !== name[0].toLowerCase()) return LAYER_ICONS.component;
-  return LAYER_ICONS.div;
-}
-
-function isGroupNode(node) {
-  return node.name.toLowerCase() === 'div' && node.id && String(node.id).includes('group');
-}
-
-let historyStack = [];
-let historyCurrentIndex = -1;
-let historyPanelVisible = false;
-
-function toggleHistory(forceState) {
-  historyPanelVisible = typeof forceState === 'boolean' ? forceState : !historyPanelVisible;
-  if (historyPanelVisible && typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof toggleAssets === 'function') {
-    toggleAssets(false);
-  }
-  const historyEl = document.getElementById('glide-history');
-  const toggleBtn = document.getElementById('btn-toggle-history');
-  if (historyEl) historyEl.style.display = historyPanelVisible ? 'flex' : 'none';
-  if (toggleBtn) {
-    toggleBtn.classList.toggle('active', historyPanelVisible);
-    toggleBtn.setAttribute('aria-pressed', String(historyPanelVisible));
-  }
-  if (typeof studioShell !== 'undefined' && studioShell) studioShell.setRailMode(historyPanelVisible ? 'history' : 'layers', true);
-
-  // If opening, request the latest history
-  if (historyPanelVisible) {
-    transport.send({ type: 'GET_HISTORY' });
-  }
-}
-
-function updateHistoryUI(stack, currentIndex) {
-  const incoming = stack && stack[currentIndex];
-  const incomingId = incoming && incoming.id;
-  let known = false;
-  if (incomingId) for (let i = 0; i < historyStack.length; i++) if (historyStack[i] && historyStack[i].id === incomingId) known = true;
-  // A delete's status is handled before this entry exists, so the anchor learns the entry id here.
-  if (incomingId && !known) {
-    const stamp = item => (item && item.goneEntry === '' ? { ...item, goneEntry: incomingId } : item);
-    if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item && item.goneEntry === '')) {
-      canvasComments = canvasComments.map(stamp);
-      if (typeof saveComments === 'function') saveComments();
-    }
-    if (typeof draftAnchor !== 'undefined' && draftAnchor && draftAnchor.goneEntry === '') draftAnchor = stamp(draftAnchor);
-  }
-  historyStack = stack;
-  historyCurrentIndex = currentIndex;
-
-  const panel = document.getElementById('glide-history');
-  if (!panel) return;
-
-  const list = document.getElementById('history-list');
-  if (!list) return;
-
-  list.innerHTML = '';
-
-  if (stack.length === 0) {
-    list.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-secondary);font-size:12px;line-height:1.5;">No edits yet.<br>Make a change on the canvas to start building history.</div>';
-    return;
-  }
-
-  const getRelativeTime = (timestamp) => {
-    const diff = Date.now() - timestamp;
-    if (diff < 60000) return 'just now';
-    const mins = Math.floor(diff / 60000);
-    if (mins < 60) return mins + 'm ago';
-    const hours = Math.floor(mins / 60);
-    return hours + 'h ago';
-  };
-
-  // Add Initial State Row
-  const isInitialCurrent = currentIndex === -1;
-  const initRow = document.createElement('div');
-  initRow.className = 'history-row' + (isInitialCurrent ? ' current' : '');
-  initRow.style.cssText = 'padding: 8px 14px; cursor: pointer; display: flex; align-items: center; gap: 8px; border-left: 2px solid ' + (isInitialCurrent ? '#0d99ff' : 'transparent') + '; background: ' + (isInitialCurrent ? 'rgba(13, 153, 255, 0.1)' : 'transparent') + '; color: ' + (isInitialCurrent ? 'var(--text-primary)' : 'var(--text-secondary)') + ';';
-  initRow.innerHTML = '<span style="color: #0d99ff">●</span><span style="font-size: 11px;">[initial state]</span>';
-  initRow.addEventListener('click', () => {
-    transport.send({ type: 'JUMP_TO_HISTORY', index: -1 });
-  });
-  list.appendChild(initRow);
-
-  // Add each stack entry
-  stack.forEach((entry, index) => {
-    const isCurrent = index === currentIndex;
-    const isPast = index < currentIndex;
-    const isFuture = index > currentIndex;
-
-    const row = document.createElement('div');
-    row.className = 'history-row' + (isCurrent ? ' current' : '');
-    row.style.cssText = 'padding: 8px 14px; cursor: pointer; display: flex; align-items: center; justify-content: space-between; border-left: 2px solid ' + (isCurrent ? '#0d99ff' : 'transparent') + '; background: ' + (isCurrent ? 'rgba(13, 153, 255, 0.1)' : 'transparent') + '; opacity: ' + (isFuture ? '0.4' : '1') + '; color: ' + (isCurrent ? 'var(--text-primary)' : 'var(--text-secondary)') + ';';
-
-    row.innerHTML = '<div style="display: flex; align-items: center; gap: 8px;"><span style="color: ' + (isCurrent ? '#0d99ff' : '#888') + '">' + (isPast || isCurrent ? '●' : '○') + '</span><span style="font-size: 11px; font-style: ' + (isFuture ? 'italic' : 'normal') + '">' + escapeHtml(entry.description) + '</span></div><span style="font-size: 10px; color: #666">' + getRelativeTime(entry.timestamp) + '</span>';
-
-    row.addEventListener('click', () => {
-      transport.send({ type: 'JUMP_TO_HISTORY', index: index });
-    });
-
-    list.appendChild(row);
-  });
-  if (typeof studioShell !== 'undefined' && studioShell) {
-    studioShell.syncHistoryDiff(stack, currentIndex, staging.count());
-    if (incomingId && !known && incoming) {
-      const diffFile = incoming.diffs && incoming.diffs[0] ? incoming.diffs[0].file : (currentFile || '');
-      studioShell.recordAgentActivity('AST', incoming.description || 'Source edit', diffFile);
-    }
-  }
-}
-
-// ── E3 LAYER SEPARATION (WORKSPACE-ONLY LOCK/HIDE + ARTBOARD TREES) ──
-const layerStorage = (() => { try { return window.localStorage; } catch (_) { return null; } })();
-const layerStorageKey = __glideBoot.layerWorkspaceKey;
-const layerSeparation = createLayerSeparation(layerStorage, layerStorageKey);
-const artboardTrees = new Map();
-const expandedArtboards = new Set(['home']);
-
-function artboardKeyForFrame(frame) {
-  if (!frame || frame === homePreview()) return 'home';
-  return (frame.dataset && frame.dataset.key) || 'home';
-}
-
-function syncArtboardLayerFlags(frame) {
-  if (!frame || !frame.contentWindow) return;
-  const key = artboardKeyForFrame(frame);
-  const flags = layerSeparation.flagsFor(key);
-  frame.contentWindow.postMessage({ type: 'glide:set-layer-flags', locked: flags.locked, hidden: flags.hidden }, '*');
-}
-
-function requestArtboardTree(frame) {
-  if (!frame || !frame.contentWindow) return;
-  try {
-    if (frame.contentDocument && frame.contentDocument.URL === 'about:blank' && frame.getAttribute('src')) return;
-  } catch (_) {}
-  const key = artboardKeyForFrame(frame);
-  frameAskTo(frame, 'dom-tree').then(nodes => {
-    if (!Array.isArray(nodes) || nodes.length === 0) return;
-    artboardTrees.set(key, nodes);
-    if (!expandedNodeIds.has(key + ':' + nodes[0].id)) {
-      const expandTop = list => {
-        (list || []).forEach(n => {
-          expandedNodeIds.add(key + ':' + n.id);
-          if (n.children && n.children.length) expandTop(n.children);
-        });
-      };
-      expandTop(nodes);
-    }
-    if (layerTree !== null || artboardTrees.size > 0) renderLayersTree(layerTree);
-  });
-}
-
-function syncArtboardLayersAfterRender(wantedKeys) {
-  const valid = ['home'];
-  wantedKeys.forEach(k => valid.push(k));
-  for (const k of Array.from(artboardTrees.keys())) {
-    if (!valid.includes(k)) artboardTrees.delete(k);
-  }
-  const host = document.getElementById('breakpoint-mirrors');
-  if (host) {
-    host.querySelectorAll('iframe.breakpoint-mirror').forEach(frame => {
-      const key = artboardKeyForFrame(frame);
-      if (!artboardTrees.has(key)) requestArtboardTree(frame);
-      syncArtboardLayerFlags(frame);
-    });
-  }
-  if (layerTree !== null || artboardTrees.size > 0) renderLayersTree(layerTree);
-}
-
-let layerTree = null;
-
-function renderLayersTree(tree) {
-  layerTree = tree;
-  const list = document.getElementById('layers-list');
-  list.innerHTML = '';
-
-  componentRootSources.clear();
-
-  const filterInput = document.getElementById('layer-search-input');
-  const filterVal = (filterInput ? filterInput.value : '').trim().toLowerCase();
-
-  function nodeMatchesQuery(n, q) {
-    if (n.name.toLowerCase().includes(q)) return true;
-    if (n.className && n.className.toLowerCase().includes(q)) return true;
-    if (n.text && n.text.toLowerCase().includes(q)) return true;
-    return false;
-  }
-  function hasMatchingDescendant(n, q) {
-    if (nodeMatchesQuery(n, q)) return true;
-    if (n.children) {
-      for (const child of n.children) {
-        if (hasMatchingDescendant(child, q)) return true;
-      }
-    }
-    return false;
-  }
-
-  const activeFrame = primaryPreview();
-  const hostEl = document.getElementById('breakpoint-mirrors');
-  const homeLabel = currentFile ? currentFile.replace(/\\/g, '/').split('/').pop() : 'Page';
-  const groups = [{
-    key: 'home',
-    label: homeLabel || 'Page',
-    meta: artboards.width() + 'px',
-    frame: homePreview(),
-    nodes: (tree && tree.length) ? tree : (artboardTrees.get('home') || []),
-  }];
-  artboards.specs().forEach(spec => {
-    const mirrorFrame = hostEl ? hostEl.querySelector<HTMLIFrameElement>('iframe[data-key="' + spec.key.replace(/"/g, '') + '"]') : null;
-    groups.push({
-      key: spec.key,
-      label: spec.name,
-      meta: spec.width + 'px',
-      frame: mirrorFrame,
-      nodes: artboardTrees.get(spec.key) || [],
-    });
-  });
-
-  let totalCount = 0;
-  function renderNode(node, depth, group, ancestorLastFlags = [], isLastSibling = true) {
-    if (filterVal && !hasMatchingDescendant(node, filterVal)) {
-      return;
-    }
-    totalCount++;
-
-    const isHome = group.key === 'home';
-    const expandKey = isHome ? node.id : (group.key + ':' + node.id);
-
-    const item = document.createElement('div');
-    item.className = 'layer-item';
-    item.tabIndex = 0;
-    item.setAttribute('aria-label', 'Select ' + node.name);
-    item.addEventListener('keydown', event => {
-      if (event.target === item && (event.key === 'Enter' || event.key === ' ')) {
-        event.preventDefault(); event.stopPropagation(); item.click();
-      }
-    });
-    item.dataset.nodeId = node.id;
-    item.dataset.artboardKey = group.key;
-
-    const nodeSource = isHome ? convertNodeIdToSource(node.id, currentFile) : node.id;
-    item.dataset.source = nodeSource;
-
-    const isLocked = layerSeparation.isLocked(group.key, nodeSource);
-    if (isLocked) item.classList.add('locked-node');
-
-    // Component root highlight
-    const isComponent = node.name.length > 0 && node.name[0].toUpperCase() === node.name[0] && node.name[0] !== node.name[0].toLowerCase();
-    if (isComponent) {
-      item.classList.add('component-root');
-      if (isHome) componentRootSources.add(nodeSource);
-    }
-
-    // Group container highlight
-    if (isGroupNode(node)) {
-      item.classList.add('group-container');
-    }
-
-    // Active state (belongs to the artboard that holds the editing stage)
-    if (group.frame === activeFrame && isSourceSelected(nodeSource, selectedSources)) {
-      item.classList.add('active');
-    }
-
-    const hasChildren = node.children && node.children.length > 0;
-    item.style.paddingLeft = '6px';
-    let guidesHTML = '';
-    if (depth > 1) {
-      let slots = '';
-      for (let gi = 0; gi < ancestorLastFlags.length; gi++) {
-        slots += ancestorLastFlags[gi] ? '<span class="lg-slot"></span>' : '<span class="lg-slot lg-v"></span>';
-      }
-      slots += '<span class="lg-slot ' + (isLastSibling ? 'lg-last' : 'lg-branch') + '"></span>';
-      guidesHTML = '<span class="layer-guides" aria-hidden="true">' + slots + '</span>';
-    }
-
-    const iconSVG = getLayerIconSVG(node.name);
-
-    // Determine element category
-    const nodeNameLower = (node.name || '').toLowerCase();
-    const isImage = nodeNameLower === 'img' || nodeNameLower === 'image';
-    const textTags = ['p', 'span', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'button', 'a', 'label', 'strong', 'em', 'b', 'i', 'small', 'sub', 'sup', 'caption', 'li', 'code', 'pre', 'blockquote', 'kbd', 'samp', 'q', 'cite', 'abbr', 'time', 'mark', 'del', 's', 'ins'];
-    const isTextTag = textTags.includes(nodeNameLower);
-    const hasText = typeof node.text === 'string' && node.text.trim().length > 0;
-    const isText = hasText || isTextTag;
-
-    let primaryLabel = '';
-    let secondaryType = '';
-
-    const firstClass = (node.className && typeof node.className === 'string')
-      ? node.className.split(' ').filter(Boolean)[0]
-      : '';
-    const classTag = firstClass ? '.' + firstClass : '';
-
-    if (isText && hasText) {
-      // Text element with text: Text first, then type + class
-      primaryLabel = node.text.trim();
-      secondaryType = node.name + classTag;
-    } else if (isImage) {
-      // Image element: image name/alt first, then 'img' + class
-      let imgName = node.imageLabel || node.alt || '';
-      if (!imgName && node.src) {
-        try {
-          const clean = node.src.split('?')[0].split('#')[0].split(String.fromCharCode(92)).join('/');
-          imgName = clean.substring(clean.lastIndexOf('/') + 1);
-        } catch (e) {}
-      }
-      primaryLabel = imgName || 'Image';
-      secondaryType = 'img' + classTag;
-    } else {
-      // Generic / container / text element without text yet
-      primaryLabel = node.name;
-      secondaryType = classTag;
-    }
-
-    const isHidden = layerSeparation.isHidden(group.key, nodeSource);
-    if (isHidden) item.classList.add('hidden-node');
-
-    const isExpanded = expandedNodeIds.has(expandKey);
-    const caretSVG = hasChildren
-      ? '<span class="layer-caret">' + pixelIcons.render(isExpanded ? 'chevron-down' : 'chevron-right', 10) + '</span>'
-      : '<span class="layer-caret" style="visibility:hidden">' + pixelIcons.render('chevron-right', 10) + '</span>';
-
-    // Eye icon SVG
-    const eyeSVG = isHidden
-      ? '<i data-lucide="eye-off" style="width: 12px; height: 12px;"></i>'
-      : '<i data-lucide="eye" style="width: 12px; height: 12px;"></i>';
-
-    // Lock icon SVG
-    const lockSVG = isLocked
-      ? '<i data-lucide="lock" style="width: 12px; height: 12px;"></i>'
-      : '<i data-lucide="unlock" style="width: 12px; height: 12px;"></i>';
-
-    const editSVG = pixelIcons.render('edit', 11);
-    const jumpSVG = pixelIcons.render('arrow-up-right', 11);
-    const jumpActionHTML = isComponent
-      ? '<button class="layer-action-btn jump-btn" data-component-name="' + escapeHtml(node.name) + '" title="Jump to <' + escapeHtml(node.name) + '> definition">' + jumpSVG + '</button>'
-      : '';
-
-    item.innerHTML =
-      guidesHTML +
-      caretSVG +
-      '<span class="layer-icon-svg">' + iconSVG + '</span>' +
-      '<span class="layer-label">' +
-        '<span class="layer-name layer-name-text" title="' + escapeHtml(primaryLabel) + '">' + escapeHtml(primaryLabel) + '</span>' +
-        (secondaryType ? '<span class="layer-tag" title="' + escapeHtml(secondaryType) + '">' + escapeHtml(secondaryType) + '</span>' : '') +
-      '</span>' +
-      '<div class="layer-actions">' +
-        jumpActionHTML +
-        '<button class="layer-action-btn edit-btn" data-node-id="' + escapeHtml(node.id) + '" title="Edit text directly">' + editSVG + '</button>' +
-        '<button class="layer-action-btn lock-btn' + (isLocked ? ' locked-state' : '') + '" data-node-id="' + escapeHtml(node.id) + '" title="' + (isLocked ? 'Unlock layer on canvas' : 'Lock layer (clicks pass through on canvas)') + '" aria-pressed="' + String(isLocked) + '">' + lockSVG + '</button>' +
-        '<button class="layer-action-btn eye-btn' + (isHidden ? ' hidden-state' : '') + '" data-node-id="' + escapeHtml(node.id) + '" title="' + (isHidden ? 'Show layer on canvas' : 'Hide layer on canvas only (never edits source)') + '" aria-pressed="' + String(isHidden) + '">' + eyeSVG + '</button>' +
-      '</div>';
-
-    if (isComponent) {
-      const jBtn = item.querySelector('.jump-btn');
-      if (jBtn) {
-        jBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const cName = jBtn.dataset.componentName;
-          if (cName) {
-            transport.send({
-              type: 'resolve_component',
-              file: currentFile,
-              componentName: cName,
-              openInEditor: true
-            });
-          }
-        });
-      }
-    }
-
-    // Caret click to toggle collapse/expand
-    if (hasChildren) {
-      item.querySelector('.layer-caret').addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (expandedNodeIds.has(expandKey)) {
-          expandedNodeIds.delete(expandKey);
-        } else {
-          expandedNodeIds.add(expandKey);
-        }
-        renderLayersTree(layerTree);
-      });
-    }
-
-    // Click → activate owning artboard if needed, then select
-    item.addEventListener('click', (e) => {
-      if (e.target.closest('.layer-actions') || e.target.closest('.layer-caret')) return;
-      if (group.frame && group.frame !== primaryPreview()) {
-        artboards.activate(group.frame);
-      }
-      if (typeof workspaceCanvas !== 'undefined' && workspaceCanvas) workspaceCanvas.clearSelection();
-      if (isComponent) {
-        selectedElement = { source: nodeSource };
-        selectedSources = [nodeSource];
-        selectedRect = null;
-        selectedRects = [];
-        selectionSnapshots.clear();
-        selectedComputedStyles = null;
-        selectedComputedSource = null;
-        resetEditScope();
-        clearOverlay();
-        document.querySelectorAll('.layer-item.active').forEach(el => el.classList.remove('active'));
-        item.classList.add('active');
-        const compIframe = primaryPreview();
-        if (compIframe && compIframe.contentWindow) {
-          compIframe.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
-        }
-        showPropsPanel(node.name || node.tagName);
-        return;
-      }
-      const isShift = e.shiftKey || e.ctrlKey || e.metaKey;
-      if (!isShift) {
-        document.querySelectorAll('.layer-item.active').forEach(el => el.classList.remove('active'));
-        item.classList.add('active');
-      } else {
-        item.classList.toggle('active');
-      }
-      const iframe = group.frame || primaryPreview();
-      if (iframe && iframe.contentWindow) {
-        iframe.contentWindow.postMessage({
-          type: 'glide:select-element-by-id',
-          id: nodeSource,
-          isShift: isShift
-        }, '*');
-      }
-    });
-
-    // Hover handlers to sync with canvas
-    item.addEventListener('mouseenter', () => {
-      const iframe = group.frame;
-      if (iframe && iframe === primaryPreview() && iframe.contentWindow) {
-        iframe.contentWindow.postMessage({
-          type: 'glide:hover-element-by-id',
-          id: nodeSource
-        }, '*');
-      }
-    });
-    item.addEventListener('mouseleave', () => {
-      const iframe = group.frame;
-      if (iframe && iframe === primaryPreview() && iframe.contentWindow) {
-        iframe.contentWindow.postMessage({
-          type: 'glide:hover-element-exit'
-        }, '*');
-      }
-    });
-
-    // Workspace-only Lock button (clicks pass through on canvas; never touches source)
-    item.querySelector('.lock-btn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      layerSeparation.toggleLock(group.key, nodeSource);
-      if (group.frame) syncArtboardLayerFlags(group.frame);
-      renderLayersTree(layerTree);
-    });
-
-    // Workspace-only Hide button (hides on canvas only; never touches source)
-    item.querySelector('.eye-btn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      layerSeparation.toggleHide(group.key, nodeSource);
-      if (group.frame) syncArtboardLayerFlags(group.frame);
-      renderLayersTree(layerTree);
-    });
-    // Drag-and-drop reorder (home artboard source tree only)
-    if (isHome) {
-      item.setAttribute('draggable', 'true');
-      item.addEventListener('dragstart', (e) => {
-        e.dataTransfer.setData('text/plain', nodeSource);
-        item.style.opacity = '0.4';
-        e.stopPropagation();
-      });
-      item.addEventListener('dragend', () => { item.style.opacity = ''; });
-      item.addEventListener('dragover', (e) => {
-        e.preventDefault();
-        const rect = item.getBoundingClientRect();
-        const mid = (e.clientY - rect.top) < rect.height / 2;
-        item.style.borderTop = mid ? '2px solid var(--accent-color)' : '';
-        item.style.borderBottom = mid ? '' : '2px solid var(--accent-color)';
-      });
-      item.addEventListener('dragleave', () => {
-        item.style.borderTop = '';
-        item.style.borderBottom = '';
-      });
-      item.addEventListener('drop', (e) => {
-        e.preventDefault();
-        item.style.borderTop = '';
-        item.style.borderBottom = '';
-        const draggedSource = e.dataTransfer.getData('text/plain');
-        if (!draggedSource || draggedSource === nodeSource) return;
-        const rect = item.getBoundingClientRect();
-
-        // Direct DOM order matching (natural visual order)
-        const mid = (e.clientY - rect.top) < rect.height / 2;
-        const position = mid ? 'before' : 'after';
-
-        const parentNode = findParentNodeInTree(layerTree, node.id);
-        if (parentNode && transport.isOpen()) {
-          const parentSource = convertNodeIdToSource(parentNode.id, currentFile);
-          transport.send({
-            type: 'reorder',
-            file: currentFile,
-            targetId: draggedSource,
-            parentId: parentSource,
-            siblingId: nodeSource,
-            position
-          });
-        }
-      });
-    }
-
-    // Direct inline text editing from Layers tab
-    function startInlineTextEdit() {
-      if (item.querySelector('.layer-inline-input')) return;
-
-      const nameSpan = item.querySelector('.layer-name-text');
-      const tagSpan = item.querySelector('.layer-tag');
-      if (!nameSpan) return;
-
-      const initialVal = (typeof node.text === 'string') ? node.text : (hasText ? primaryLabel : '');
-
-      const inp = document.createElement('input');
-      inp.type = 'text';
-      inp.className = 'layer-inline-input';
-      inp.value = initialVal;
-      inp.setAttribute('spellcheck', 'false');
-
-      if (tagSpan) tagSpan.style.display = 'none';
-      nameSpan.innerHTML = '';
-      nameSpan.appendChild(inp);
-
-      inp.focus();
-      inp.select();
-
-      let isCommitted = false;
-
-      const commit = () => {
-        if (isCommitted) return;
-        isCommitted = true;
-        const newText = inp.value;
-        if (newText !== initialVal) {
-          sendLayerTextEdit(nodeSource, newText, node);
-        } else {
-          renderLayersTree(layerTree);
-        }
-      };
-
-      const cancel = () => {
-        if (isCommitted) return;
-        isCommitted = true;
-        renderLayersTree(layerTree);
-      };
-
-      inp.addEventListener('click', (ev) => ev.stopPropagation());
-      inp.addEventListener('dblclick', (ev) => ev.stopPropagation());
-      inp.addEventListener('mousedown', (ev) => ev.stopPropagation());
-
-      inp.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') {
-          ev.preventDefault();
-          ev.stopPropagation();
-          commit();
-        } else if (ev.key === 'Escape') {
-          ev.preventDefault();
-          ev.stopPropagation();
-          cancel();
-        }
-      });
-
-      inp.addEventListener('blur', () => {
-        commit();
-      });
-    }
-
-    // Double-click on item → inline edit
-    item.addEventListener('dblclick', (e) => {
-      if (e.target.closest('.layer-actions') || e.target.closest('.layer-caret') || e.target.closest('.layer-inline-input')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      startInlineTextEdit();
-    });
-
-    // Edit button click in actions
-    const editBtn = item.querySelector('.edit-btn');
-    if (editBtn) {
-      editBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        startInlineTextEdit();
-      });
-    }
-
-    list.appendChild(item);
-
-    if (hasChildren && expandedNodeIds.has(expandKey)) {
-      // Natural DOM order (top-to-bottom) for easy web-page hierarchy
-      const nextAncestorFlags = depth === 1 ? [] : ancestorLastFlags.concat([isLastSibling]);
-      node.children.forEach((child, idx, arr) => renderNode(child, depth + 1, group, nextAncestorFlags, idx === arr.length - 1));
-    }
-  }
-
-  groups.forEach(group => {
-    const groupExpanded = expandedArtboards.has(group.key) || (!!filterVal && group.nodes.some(n => hasMatchingDescendant(n, filterVal)));
-    const flags = layerSeparation.flagsFor(group.key);
-    const flagCount = flags.locked.length + flags.hidden.length;
-    const header = document.createElement('div');
-    header.className = 'layer-artboard-row' + (group.frame === activeFrame ? ' active' : '');
-    header.dataset.artboardKey = group.key;
-    header.setAttribute('role', 'button');
-    header.tabIndex = 0;
-
-    const caret = document.createElement('span');
-    caret.className = 'layer-caret';
-    caret.innerHTML = '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="transform:' + (groupExpanded ? 'rotate(90deg)' : 'none') + ';transition:transform 0.15s ease"><polyline points="9 18 15 12 9 6"></polyline></svg>';
-    caret.addEventListener('click', e => {
-      e.stopPropagation();
-      if (expandedArtboards.has(group.key)) {
-        expandedArtboards.delete(group.key);
-      } else {
-        expandedArtboards.add(group.key);
-        if (!group.nodes.length && group.frame) requestArtboardTree(group.frame);
-      }
-      renderLayersTree(layerTree);
-    });
-
-    const title = document.createElement('span');
-    title.textContent = group.label;
-    title.style.overflow = 'hidden';
-    title.style.textOverflow = 'ellipsis';
-    title.style.whiteSpace = 'nowrap';
-
-    header.append(caret, title);
-    if (flagCount > 0) {
-      const badge = document.createElement('span');
-      badge.className = 'layer-artboard-badge';
-      badge.textContent = flagCount + ' hidden/locked';
-      badge.title = flags.locked.length + ' locked, ' + flags.hidden.length + ' hidden on canvas';
-      header.append(badge);
-    }
-    const meta = document.createElement('span');
-    meta.className = 'layer-artboard-meta';
-    meta.textContent = group.meta;
-    header.append(meta);
-
-    header.addEventListener('click', () => {
-      if (group.frame && group.frame !== primaryPreview()) artboards.activate(group.frame);
-      if (!expandedArtboards.has(group.key)) {
-        expandedArtboards.add(group.key);
-        if (!group.nodes.length && group.frame) requestArtboardTree(group.frame);
-        renderLayersTree(layerTree);
-      }
-    });
-    header.addEventListener('keydown', e => {
-      if (e.target === header && (e.key === 'Enter' || e.key === ' ')) {
-        e.preventDefault(); header.click();
-      }
-    });
-    list.appendChild(header);
-
-    if (groupExpanded && group.nodes && group.nodes.length > 0) {
-      group.nodes.forEach((node, idx, arr) => renderNode(node, 1, group, [], idx === arr.length - 1));
-    }
-  });
-
-  const countEl = document.getElementById('layer-count');
-  if (countEl) {
-    countEl.textContent = groups.length > 1
-      ? groups.length + ' artboards · ' + totalCount + ' elements'
-      : totalCount + ' elements';
-  }
-  if (totalCount === 0 && groups.length <= 1) {
-    const empty = document.createElement('div');
-    empty.style.cssText = 'padding:16px;text-align:center;color:var(--text-secondary);font-size:12px;';
-    empty.textContent = 'No elements found';
-    list.appendChild(empty);
-  }
-
-  // Sync component roots list to iframe
-  const iframe = primaryPreview();
-  if (iframe && iframe.contentWindow) {
-    iframe.contentWindow.postMessage({
-      type: 'glide:update-component-roots',
-      roots: Array.from(componentRootSources)
-    }, '*');
-  }
-  if (typeof hydrateIcons === 'function') hydrateIcons(list);
-}
-
 // ═══════════════════════════════════════════════════════════════
 // LOAD APP IFRAME
 // ═══════════════════════════════════════════════════════════════
@@ -4507,13 +3679,12 @@ function resetNavigationState() {
   selectedComputedSource = null;
   hoveredElement = null;
   hoveredRect = null;
-  layerTree = null;
-  lastRequestedTreeFile = null;
+  layers.clear();
   isPendingPositionUpdate = false;
   resetEditScope();
   clearOverlay();
   showNoSelection();
-  document.querySelectorAll('.layer-item.active').forEach(el => el.classList.remove('active'));
+  layers.highlight();
 }
 
 function _doLoadApp(url, iframe, loading, statusEl) {
@@ -4547,7 +3718,7 @@ function _doLoadApp(url, iframe, loading, statusEl) {
       iframe.contentWindow.postMessage({ type: 'glide:request-dom-tree' }, '*');
       iframe.contentWindow.postMessage({
         type: 'glide:update-component-roots',
-        roots: Array.from(componentRootSources)
+        roots: layers.componentRoots()
       }, '*');
       iframe.contentWindow.postMessage({ type: 'glide:set-snap-object', enabled: snapObjectEnabled }, '*');
       iframe.contentWindow.postMessage({ type: 'glide:set-snap-pixel', enabled: snapPixelEnabled }, '*');
@@ -6046,10 +5217,8 @@ function triggerCopy() {
 const PASTE_CONTAINERS = ['div', 'section', 'main', 'article', 'aside', 'header', 'footer', 'nav', 'form', 'ul', 'ol', 'li', 'figure'];
 function selectedElementTag() {
   if (selectedElement && selectedElement.tagName) return String(selectedElement.tagName).toLowerCase();
-  if (selectedElement && selectedElement.source && typeof layerTree !== 'undefined' && layerTree && typeof findNodeBySource === 'function') {
-    const found = findNodeBySource(layerTree, selectedElement.source);
-    if (found && found.name) return String(found.name).toLowerCase();
-  }
+  const listed = selectedElement?.source && layers.find(selectedElement.source);
+  if (listed) return listed.name.toLowerCase();
   const tagEl = document.getElementById('selected-tag');
   if (tagEl && tagEl.textContent) return tagEl.textContent.replace(/[<>]/g, '').trim().toLowerCase();
   return '';
@@ -7474,13 +6643,7 @@ function renderAssetsPanel(list) {
 
 function toggleAssets(forceState) {
   assetsPanelVisible = typeof forceState === 'boolean' ? forceState : !assetsPanelVisible;
-  if (assetsPanelVisible && historyPanelVisible) {
-    historyPanelVisible = false;
-    const historyEl = document.getElementById('glide-history');
-    const historyBtn = document.getElementById('btn-toggle-history');
-    if (historyEl) historyEl.style.display = 'none';
-    if (historyBtn) historyBtn.classList.remove('active');
-  }
+  if (assetsPanelVisible) historyPanel.hide();
   const panel = document.getElementById('glide-assets');
   const toggleBtn = document.getElementById('btn-toggle-assets');
   if (panel) panel.style.display = assetsPanelVisible ? 'flex' : 'none';
@@ -7883,36 +7046,6 @@ window.triggerUndo = function() {
   }
 };
 
-document.getElementById('btn-search-layers').addEventListener('click', () => {
-  const container = document.getElementById('search-container');
-  const input = document.getElementById('layer-search-input');
-  if (container) container.style.display = 'block';
-  if (input) input.focus();
-});
-
-document.getElementById('layer-search-input').addEventListener('input', () => {
-  renderLayersTree(layerTree);
-});
-
-document.getElementById('layer-search-input').addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    const input = document.getElementById('layer-search-input');
-    if (input) {
-      input.value = '';
-      input.blur();
-    }
-    renderLayersTree(layerTree);
-  }
-});
-
-document.getElementById('btn-toggle-history').addEventListener('click', () => {
-  toggleHistory();
-});
-
-document.getElementById('btn-history-back').addEventListener('click', () => {
-  toggleHistory();
-});
-
 // Visibility Toggle
 const visibilityToggle = document.getElementById('btn-visibility-toggle');
 if (visibilityToggle) {
@@ -8129,8 +7262,8 @@ studioShell = createStudioShell({
     syncViewportTriggerLabel(w, getCurrentViewportHeight());
     fitToScreen();
   },
-  onOpenHistory: function() { toggleHistory(true); },
-  onCloseHistory: function() { toggleHistory(false); },
+  onOpenHistory: function() { historyPanel.toggle(true); },
+  onCloseHistory: function() { historyPanel.toggle(false); },
   onOpenAssets: function() { toggleAssets(true); },
   onCloseAssets: function() { toggleAssets(false); },
   onToggleCode: function() { toggleCodePanel(); },
@@ -8149,8 +7282,9 @@ studioShell = createStudioShell({
       showToast('error', 'Not connected to Glide server.');
       return;
     }
-    if (typeof historyStack !== 'undefined' && historyStack.length > 0 && typeof historyCurrentIndex !== 'undefined' && historyCurrentIndex >= 0) {
-      transport.send({ type: 'JUMP_TO_HISTORY', index: historyCurrentIndex - 1 });
+    const { stack, currentIndex } = historyPanel.position();
+    if (stack.length > 0 && currentIndex >= 0) {
+      transport.send({ type: 'JUMP_TO_HISTORY', index: currentIndex - 1 });
       showToast('info', 'Reverting last source change...');
     } else {
       transport.send({ type: 'undo' });

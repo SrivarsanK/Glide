@@ -2,7 +2,11 @@
 // uses, listeners, sizes taken from inline styles, and iframes that keep what they are sent. `any` marks the parts
 // that stand in for a DOM type without having all of it.
 
+import parseDOMModule from 'html-dom-parser';
+
 type Listener = (event: any) => void;
+
+const parseDOM = (parseDOMModule as any).default || parseDOMModule;
 
 const kebab = (name: string) => name.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
 
@@ -27,6 +31,9 @@ export class FakeElement {
   posted: any[] = [];
   origins: string[] = [];
   contentWindow: any;
+  /** What it was asked to scroll with, each time it was brought into view. */
+  scrolled: object[] = [];
+  private markup = '';
   private attributes = new Map<string, string>();
   private listeners: { type: string; listener: Listener; once: boolean }[] = [];
   dataset: any = new Proxy({}, {
@@ -65,7 +72,35 @@ export class FakeElement {
   get offsetHeight(): number { return this.tag === 'iframe' ? parseFloat(this.style.height) || 0 : Math.max(0, ...this.children.map(child => child.offsetHeight)); }
   get clientWidth() { return this.offsetWidth; }
   get clientHeight() { return this.offsetHeight; }
-  getBoundingClientRect() { return { width: parseFloat(this.style.width) || 0 }; }
+  getBoundingClientRect(): object { return { width: parseFloat(this.style.width) || 0 }; }
+  scrollIntoView(options: object) { this.scrolled.push(options); }
+  focus() {}
+  blur() {}
+  select() {}
+  click() { this.fire('click'); }
+
+  /** The markup it was last given, parsed into children. A child added later is not in it. */
+  get innerHTML() { return this.markup; }
+  set innerHTML(html: string) {
+    this.replaceChildren();
+    this.markup = html;
+    const build = (parent: FakeElement, nodes: any[]) => nodes.forEach(node => {
+      if (node.type === 'text') { parent.append(node.data); return; }
+      const child = new FakeElement(node.name);
+      for (const [name, value] of Object.entries(node.attribs ?? {})) child.setAttribute(name, value as string);
+      build(child, node.children ?? []);
+      parent.append(child);
+    });
+    if (html) build(this, parseDOM(html));
+  }
+  replaceChildren(...items: (FakeElement | string)[]) {
+    [...this.children].forEach(child => child.remove());
+    this.textContent = this.markup = '';
+    this.append(...items);
+  }
+  closest(selectors: string): FakeElement | null {
+    return selectors.split(/,\s*/).some(selector => matches(this, selector)) ? this : this.parentElement?.closest(selectors) ?? null;
+  }
 
   append(...items: (FakeElement | string)[]) {
     for (const item of items) {
@@ -115,13 +150,14 @@ export class FakeElement {
 }
 
 /** A document whose body holds the given elements. */
-function fakeDocument(...elements: FakeElement[]) {
+export function fakeDocument(...elements: FakeElement[]) {
   const body = new FakeElement('body');
   body.append(...elements);
   return {
     body,
     createElement: (tag: string) => new FakeElement(tag),
     getElementById: (id: string) => body.querySelector('#' + id),
+    querySelector: (selector: string) => body.querySelector(selector),
     querySelectorAll: (selector: string) => body.querySelectorAll(selector),
   };
 }

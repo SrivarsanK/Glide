@@ -8,7 +8,7 @@ import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
-import { servedArtboards, servedStaging, stagingAlone } from './editor-script.js';
+import { servedArtboards, servedHistory, servedStaging, stagingAlone } from './editor-script.js';
 
 const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
 // Walked once: one test looks up dozens of pieces, and a walk per lookup took it past its time limit in CI.
@@ -52,14 +52,14 @@ test('Enter in the text field ends the edit instead of writing a line break; Shi
 test('hovering another component never requests its tree or replaces the active file', () => {
   const context = vm.createContext({ createSourceMapping });
   vm.runInContext(`
-    const sourceMapping = createSourceMapping(), sourceFileAliases = new Map();
-    let currentFile = 'src/App.tsx', layerTree = [{}], lastRequestedTreeFile = null;
-    const sent = [], transport = { isOpen: () => true, send(value) { sent.push(value); } };
-    ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('parseSource')} ${fn('updateLayersPanel')}
-    for (let i = 0; i < 20; i++) updateLayersPanel({ type: 'glide:element-hovered', source: 'src/Header.tsx:1:1' });
+    let isResizing = false, isDragging = false, hoveredElement = null, hoveredRect = null;
+    const calls = [], layers = { hover(source) { calls.push('hover ' + source); }, follow(source) { calls.push('follow ' + source); } };
+    function drawOverlay() {}
+    const data = { type: 'glide:overlay', isHover: true, source: 'src/Header.tsx:1:1', rect: { x: 0, y: 0, width: 1, height: 1 } };
+    (function() { ${branch('glide:overlay')} })();
   `, context);
-  expect(vm.runInContext('sent.length', context)).toBe(0);
-  expect(vm.runInContext('currentFile', context)).toBe('src/App.tsx');
+  // Only following a selection can ask for a tree or open a file.
+  expect(vm.runInContext('calls', context)).toEqual(['hover src/Header.tsx:1:1']);
 });
 
 test('selection bounds remain live while a persisted position update is pending', () => {
@@ -69,7 +69,7 @@ test('selection bounds remain live while a persisted position update is pending'
     let currentFile = 'App.tsx', isResizing = false, isDragging = false, isPendingPositionUpdate = true;
     let selectedElement, selectedRect, selectedComputedStyles, selectedComputedSource = null, selectedSources = [], selectedRects = [], pendingStampRemaps = [];
     const selectionSnapshots = new Map();
-    const document = { querySelectorAll() { return []; } };
+    const layers = { highlight() {} };
     let draws = 0;
     function drawOverlay() { draws++; } function populatePropsFromComputed() {} function commitFocusedField() {}
     ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('acceptSelection')}
@@ -87,7 +87,7 @@ test('deselecting one of two selected elements restores the other one\'s tag, st
     let currentFile = 'App.tsx', isResizing = false, isDragging = false, isPendingPositionUpdate = false;
     let selectedElement, selectedRect, selectedComputedStyles, selectedComputedSource = null, selectedSources = [], selectedRects = [], pendingStampRemaps = [];
     const selectionSnapshots = new Map(), populated = [];
-    const document = { querySelectorAll() { return []; } };
+    const marked = [], layers = { highlight() { marked.push(selectedSources.length); } };
     function drawOverlay() {} function resetEditScope() {} function showNoSelection() {} function commitFocusedField() {}
     function populatePropsFromComputed(styles, rect, text) { populated.push({ styles, rect, text }); }
     ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('acceptSelection')}
@@ -112,6 +112,8 @@ test('deselecting one of two selected elements restores the other one\'s tag, st
   expect(vm.runInContext('selectedElement', context)).toBeNull();
   expect(vm.runInContext('selectedComputedStyles', context)).toBeNull();
   expect(vm.runInContext('selectedComputedSource', context)).toBeNull();
+  // The Layers panel marks its rows each time, once the selection is the new one.
+  expect(vm.runInContext('marked', context)).toEqual([1, 2, 1, 0]);
 });
 
 test('deselecting after a source remap keeps the remaining element\'s snapshot and drops deleted snapshots', () => {
@@ -123,11 +125,12 @@ test('deselecting after a source remap keeps the remaining element\'s snapshot a
     let glideClipboard = null, elementsChanged = false;
     const staging = { remap() {} };
     const selectionSnapshots = new Map(), fileDigests = new Map(), _styleTimers = new Map(), _pendingEdits = [], posted = [];
-    const document = { querySelectorAll() { return []; } };
+    const layers = { highlight() {} };
     const primaryPreview = () => ({ contentWindow: { postMessage(message) { posted.push(message.type); } } });
     function drawOverlay() {} function populatePropsFromComputed() {} function commitFocusedField() {} function resetEditScope() {}
     function showNoSelection() {} function clearOverlay() {} function getFileDigest() {} function setFileDigest() {} function trackStaleStamps() {}
     ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('applyTransactionMappings')} ${fn('acceptSelection')} ${fn('clearEditorSelection')}
+    ${servedHistory()}
     const rect = { x: 0, y: 0, width: 10, height: 10 };
     const owners = [{ name: 'Card', source: 'App.tsx:7:1', props: {}, root: true }];
     acceptSelection({ source: 'App.tsx:1:1', rect, owners, computedStyles: { tagName: 'h1', color: 'red' }, textContent: 'Hello' });
@@ -173,8 +176,8 @@ test('clearing selection empties selectionSnapshots and computed styles', () => 
     const sourceMapping = createSourceMapping(), ownerProofs = new Map();
     let currentFile = 'App.tsx', isPendingPositionUpdate = false;
     let selectedElement, selectedRect, selectedComputedStyles, selectedComputedSource = null, selectedSources = [], selectedRects = [], pendingStampRemaps = [];
-    const selectionSnapshots = new Map();
-    const document = { querySelectorAll() { return []; } };
+    const selectionSnapshots = new Map(), marked = [];
+    const layers = { highlight() { marked.push(selectedSources.length); } };
     function populatePropsFromComputed() {} function commitFocusedField() {} function clearOverlay() {} function showNoSelection() {}
     ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('acceptSelection')} ${fn('clearEditorSelection')}
     const rect = { x: 0, y: 0, width: 10, height: 10 };
@@ -185,20 +188,20 @@ test('clearing selection empties selectionSnapshots and computed styles', () => 
   expect(vm.runInContext('selectionSnapshots.size', context)).toBe(0);
   expect(vm.runInContext('selectedComputedStyles', context)).toBeNull();
   expect(vm.runInContext('selectedComputedSource', context)).toBeNull();
+  expect(vm.runInContext('marked', context)).toEqual([1, 0]);
 });
 
-test('resolved relative and absolute file aliases do not repeatedly reload the tree', () => {
-  const context = vm.createContext({ createSourceMapping });
+test('selecting a drawn object leaves no Layers row marked, although another artboard can list it too', () => {
+  const context = vm.createContext({});
   vm.runInContext(`
-    const sourceMapping = createSourceMapping();
-    const sourceFileAliases = new Map([['src/App.tsx', 'C:/project/src/App.tsx']]);
-    const document = { querySelectorAll() { return []; } };
-    let currentFile = 'C:/project/src/App.tsx', layerTree = [{}], lastRequestedTreeFile = null;
-    const sent = [], transport = { isOpen: () => true, send(value) { sent.push(value); } };
-    ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('parseSource')} ${fn('updateLayersPanel')}
-    for (let i = 0; i < 20; i++) updateLayersPanel({ type: 'glide:element-selected', source: 'src/App.tsx:1:1' });
+    let selectedElement = { source: 'App.tsx:1:1' }, selectedSources = ['App.tsx:1:1'], selectedRect, selectedRects, selectedComputedStyles, selectedComputedSource;
+    const selectionSnapshots = new Map(), marked = [], layers = { highlight() { marked.push([...selectedSources]); } };
+    const primaryPreview = () => null;
+    function commitFocusedField() {} function clearOverlay() {} function showNoSelection() {}
+    ${fn('selectWorkspaceObject')}
+    selectWorkspaceObject('App.tsx:9:3', null);
   `, context);
-  expect(vm.runInContext('sent.length', context)).toBe(0);
+  expect(vm.runInContext('[marked, selectedSources]', context)).toEqual([[[]], ['App.tsx:9:3']]);
 });
 
 test.each(['Other.tsx', 'App.tsx'])('dragging over %s preserves file boundaries', destination => {
@@ -344,7 +347,7 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
         },
       };
       ${fn('normalizePathSlash')} ${fn('registerSourceAlias')} ${fn('sameSourceFile')} ${fn('isSourceMatch')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')}
-      ${fn('applyTransactionMappings')} ${fn('refreshSelectionPanels')} ${servedStaging()}
+      ${fn('applyTransactionMappings')} ${fn('refreshSelectionPanels')} ${servedStaging()} ${servedHistory()}
       setFileDigest('App.tsx', ${JSON.stringify(contentDigest(initial))});
     `, context);
 
@@ -480,7 +483,7 @@ test('active drag/resize ignores glide:overlay and Escape clears selection clean
     let selectedElement = null, selectedRect = null, selectedComputedStyles = null, selectedComputedSource = null;
     let selectedSources = [], selectedRects = [], pendingStampRemaps = [];
     const selectionSnapshots = new Map();
-    const document = { querySelectorAll() { return []; } };
+    const layers = { highlight() {} };
     let draws = 0;
     function drawOverlay() { draws++; } function populatePropsFromComputed() {} function commitFocusedField() {}
     ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('acceptSelection')}
@@ -687,6 +690,7 @@ test('a save moves staged edits to their new coordinates and version, and drops 
     function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {}
     ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')} ${fn('applyTransactionMappings')}
     ${stagingAlone()}
+    ${servedHistory()}
     const width = { type: 'class', property: 'width', value: '9px' }, height = { type: 'class', property: 'height', value: '9px' };
     setFileDigest('App.tsx', 'd1');
     staging.stage('App.tsx:2:1', width);
@@ -746,6 +750,7 @@ test('an agent edit made through Glide carries the selection and staged edits al
     ${['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'applyTransactionMappings',
       'refreshSelectionPanels', 'acceptAgentEdit'].map(fn).join(' ')}
     ${stagingAlone()}
+    ${servedHistory()}
     setFileDigest('App.tsx', 'd1');
     staging.stage('App.tsx:4:3', { type: 'text', value: 'Hi' });
     const agentEdit = (oldDigest, newDigest, from, to) => acceptAgentEdit({ type: 'agent-edit', success: true, changedFiles: [{ path: 'App.tsx', relativePath: 'App.tsx', oldDigest, newDigest }],
@@ -774,10 +779,10 @@ test('an outside change ends a selection or copy unless the same element is stil
       const sourceMapping = createSourceMapping();
       const sourceFileAliases = new Map(), fileDigests = new Map(), selectionSnapshots = new Map();
       const fileTrees = new Map(), movedFiles = new Map(), _styleTimers = new Map(), _pendingEdits = [], posted = [], sent = [];
-      let currentFile = 'App.tsx', selectedElement = null, selectedSources = [], glideClipboard = null, lastRequestedTreeFile = null;
+      let currentFile = 'App.tsx', selectedElement = null, selectedSources = [], glideClipboard = null;
       let pendingStampRemaps = [], elementsChanged = false, selectOnRender = null, _editTimer = null;
       const primaryPreview = () => ({ contentWindow: { postMessage(message) { posted.push(message.type); } } });
-      const sourceProps = { request() {} };
+      const sourceProps = { request() {} }, layers = { requestAnswered() {} };
       function showToast() {}
       function clearEditorSelection() { selectedElement = null; selectedSources = []; selectionSnapshots.clear(); }
       ${served}
@@ -961,15 +966,33 @@ test('Windows drive-letter case normalization, selectedRect x/y coordinates, ifr
   expect(spawned[0].style.top).not.toContain('NaN');
   expect(script).not.toContain('selectedRect.left + selectedRect.width / 2');
 
-  // Route navigation resets selection and layerTree (while same-URL HMR reload preserves active inspector)
-  const resetNavFn = fn('resetNavigationState');
-  expect(resetNavFn).toContain('selectedElement = null');
-  expect(resetNavFn).toContain('layerTree = null');
-  expect(resetNavFn).toContain('resetEditScope()');
+  // A same-URL HMR reload preserves the active inspector.
   expect(fn('_doLoadApp')).toContain('resetNavigationState()');
   expect(branch('glide:ready')).toContain('resetNavigationState()');
-  const renderLayersFn = fn('renderLayersTree');
-  expect(renderLayersFn).toMatch(/if\s*\(isComponent\)\s*\{[\s\S]{0,600}clearOverlay\(\)/);
+});
+
+test('another page starts without a selection or a tree, and a component picked in Layers replaces the selection', () => {
+  const context = vm.createContext({});
+  vm.runInContext(`
+    let selectedElement, selectedSources, selectedRect, selectedRects, selectedComputedStyles, selectedComputedSource, hoveredElement, hoveredRect, isPendingPositionUpdate;
+    const selectionSnapshots = new Map(), calls = [];
+    const layers = { clear() { calls.push('forget the tree'); }, highlight() { calls.push('mark ' + selectedSources.length); } };
+    const primaryPreview = () => ({ contentWindow: { postMessage(message) { calls.push(message.type); } } });
+    function resetEditScope() { calls.push('reset the scope'); } function clearOverlay() { calls.push('clear the overlay'); }
+    function showNoSelection() { calls.push('empty the inspector'); } function showPropsPanel(name) { calls.push('inspect ' + name); }
+    ${fn('resetNavigationState')} ${fn('selectComponent')}
+    const select = () => {
+      selectedElement = { source: 'App.tsx:1:1' }; selectedSources = ['App.tsx:1:1', 'App.tsx:2:1']; selectedRect = {}; selectedRects = [{}, {}];
+      selectedComputedStyles = {}; selectedComputedSource = 'App.tsx:1:1'; selectionSnapshots.set('App.tsx:1:1', {}); calls.length = 0;
+    };
+    const state = () => [selectedElement, selectedSources, selectedRect, selectedRects, selectedComputedStyles, selectedComputedSource, selectionSnapshots.size];
+  `, context);
+  vm.runInContext('select(); resetNavigationState()', context);
+  expect(vm.runInContext('state()', context)).toEqual([null, [], null, [], null, null, 0]);
+  expect(vm.runInContext('calls', context)).toEqual(['forget the tree', 'reset the scope', 'clear the overlay', 'empty the inspector', 'mark 0']);
+  vm.runInContext(`select(); selectComponent('App.tsx:9:3', 'Card')`, context);
+  expect(vm.runInContext('state()', context)).toEqual([{ source: 'App.tsx:9:3' }, ['App.tsx:9:3'], null, [], null, null, 0]);
+  expect(vm.runInContext('calls', context)).toEqual(['reset the scope', 'clear the overlay', 'glide:clear-selection', 'inspect Card']);
 });
 
 test('a click on the page commits the focused field to its own element, and a refresh leaves it focused', () => {
@@ -980,7 +1003,7 @@ test('a click on the page commits the focused field to its own element, and a re
     let selectedElement, selectedRect, selectedComputedStyles, selectedComputedSource = null, selectedSources = [], selectedRects = [], pendingStampRemaps = [];
     const selectionSnapshots = new Map(), blurs = [];
     const field = { closest: s => (s === '.sidebar-right' ? {} : null), blur() { blurs.push(selectedElement.source); document.activeElement = null; } };
-    const document = { activeElement: field, querySelectorAll() { return []; } };
+    const document = { activeElement: field }, layers = { highlight() {} };
     function populatePropsFromComputed() {}
     ${fn('commitFocusedField')} ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('acceptSelection')}
     const rect = { x: 0, y: 0, width: 10, height: 10 };
@@ -1003,7 +1026,7 @@ test('inactive home iframe HMR reload preserves the active mirror overlay', () =
     let selectedRects = [selectedRect], hoveredRect = null, isPendingPositionUpdate = false;
     let snapObjectEnabled = true, snapPixelEnabled = true, zoomLevel = 1;
     let overlayClears = 0, highlightCalls = 0, navResets = 0;
-    const componentRootSources = new Set();
+    const layers = { componentRoots: () => [] };
     const posted = [];
     const homeFrame = {
       src: '',

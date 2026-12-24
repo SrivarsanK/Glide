@@ -12,7 +12,7 @@ const allowed: Record<string, number> = {
   'animation-layer.test.ts': 1,
   'assets.test.ts': 8,
   'bridge.test.ts': 10,
-  'canvas-selection-regressions.test.ts': 23,
+  'canvas-selection-regressions.test.ts': 19,
   'cli.test.ts': 1,
   'code-panel.test.ts': 7,
   'edit-scope-flow.test.ts': 6,
