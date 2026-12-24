@@ -135,8 +135,8 @@ const artboards = createArtboards({
   synced: frame => layers.syncFlags(frame),
   activated(frame) {
     drawRulers();
-    layers.activated(frame);
     livePreview.sync();
+    layers.activated(frame);
   },
   rendered: keys => layers.artboardsRendered(keys),
   addressed: () => livePreview.sync(),

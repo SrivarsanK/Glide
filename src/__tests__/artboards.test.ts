@@ -1,6 +1,6 @@
 import vm from 'node:vm';
 import { expect, test } from 'vitest';
-import { declarations } from './editor-script.js';
+import { constant, declarations } from './editor-script.js';
 
 // Who may speak to the editor, and when a click may move the editing stage. The artboards themselves are in editor-artboards.test.ts.
 const ORIGIN = 'http://localhost:7777';
@@ -35,6 +35,18 @@ function router() {
   `, context);
   return (code: string) => vm.runInContext(code, context);
 }
+
+test('Live Preview follows the editing stage even when the Layers panel cannot draw', () => {
+  const context = vm.createContext({});
+  vm.runInContext(`
+    const calls = [], document = { getElementById: () => null }, __glideBoot = {};
+    const createArtboards = options => options, drawRulers = () => {}, showToast = () => {}, commitFocusedField = () => {};
+    const layers = { activated() { throw new Error('cannot draw'); } }, livePreview = { sync() { calls.push('follow'); } };
+    ${constant('artboards')}
+  `, context);
+  expect(() => vm.runInContext('artboards.activated({})', context)).toThrow('cannot draw');
+  expect(vm.runInContext('calls', context)).toEqual(['follow']);
+});
 
 test('a window that is not an artboard is ignored, whatever it sends', () => {
   const run = router();

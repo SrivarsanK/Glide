@@ -52,6 +52,16 @@ function sourceOf(id: string, file: string | null): string {
   return (file ? normalizePathSlash(file) + ':' : '') + Number(line) + ':' + (Number(column) + 1);
 }
 
+/** The elements in a page's answer. A page can answer with anything, so only what the panel can draw gets in. */
+function pageNodes(answer: unknown): ComponentTreeNode[] {
+  if (!Array.isArray(answer)) return [];
+  const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
+  return answer.filter(item => typeof item?.id === 'string' && typeof item.name === 'string').map(item => ({
+    id: item.id, name: item.name, className: text(item.className), text: text(item.text),
+    alt: text(item.alt), src: text(item.src), imageLabel: text(item.imageLabel), children: pageNodes(item.children),
+  }));
+}
+
 function findNode(nodes: ComponentTreeNode[], matches: (node: ComponentTreeNode) => boolean): ComponentTreeNode | null {
   for (const node of nodes) {
     const found = matches(node) ? node : findNode(node.children, matches);
@@ -139,8 +149,9 @@ export function createLayers(options: LayersOptions) {
     // Its address is set, but the page there has not replaced the blank one yet.
     if (frame.contentDocument?.URL === 'about:blank' && frame.getAttribute('src')) return;
     const key = keyOf(frame);
-    void options.domTree(frame).then(nodes => {
-      if (!Array.isArray(nodes) || !nodes.length) return;
+    void options.domTree(frame).then(answer => {
+      const nodes = pageNodes(answer);
+      if (!nodes.length) return;
       pageTrees.set(key, nodes);
       if (!openNodes.has(key + ':' + nodes[0].id)) openAll(nodes, key + ':');
       render();
@@ -434,8 +445,8 @@ export function createLayers(options: LayersOptions) {
     requestAnswered(): void { requested = ''; },
 
     /** An artboard's page reported its elements. */
-    pageTree(frame: HTMLIFrameElement, nodes: ComponentTreeNode[]): void {
-      const key = keyOf(frame), home = frame === artboards.home();
+    pageTree(frame: HTMLIFrameElement, answer: unknown): void {
+      const key = keyOf(frame), home = frame === artboards.home(), nodes = pageNodes(answer);
       if (nodes.length) pageTrees.set(key, nodes);
       if (home) {
         if (tree?.length) return;

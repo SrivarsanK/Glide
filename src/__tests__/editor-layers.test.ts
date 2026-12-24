@@ -455,6 +455,9 @@ test('without a source tree the panel lists the elements of the page, and a sour
   layers.pageTree(page as any, dom);
   expect(labels()).toEqual([['main', ''], ['Hi', 'p']]);
   expect(rows()[1].dataset.source).toBe('body>main>p');
+  layers.clear();
+  layers.pageTree(page as any, [node('a', 'p', { className: 'lead' }), node('b', 'img', { imageLabel: 'Logo' }), node('c', 'img', { alt: 'Team' }), node('d', 'img', { src: '/cat.png' })]);
+  expect(labels()).toEqual([['p', '.lead'], ['Logo', 'img'], ['Team', 'img'], ['cat.png', 'img']]);
   layers.load(TREE, []);
   layers.pageTree(page as any, dom);
   expect(labels()).toHaveLength(4);
@@ -559,6 +562,35 @@ test('an artboard is asked for its elements when it is loaded and none are known
   expect([md, lg].map(frame => frame.posted.map(message => message.type))).toEqual([['glide:set-layer-flags'], ['glide:set-layer-flags']]);
   // One that is gone is forgotten.
   layers.artboardsRendered(new Set(['bp:lg']));
+  asked.length = 0;
+  layers.requestMissing(md as any);
+  expect(asked).toEqual(['bp:md']);
+});
+
+test('a page that answers with something else than elements spoils neither the panel nor the next answer', async () => {
+  const { layers, page, trees, mirrors: [md], labels, editor, asked } = setup({ mirrors: ['bp:md'] });
+  // The page can send anything: no list of children, fields that are not text, and entries that are no element at all.
+  const answer = [
+    { id: 'a', name: 'p' }, { id: 'b', name: 'ul', children: 'none' }, { id: 'c', name: 'li', text: 5, className: {}, children: [{ id: 'd', name: 'b' }, null] },
+    { id: 'e', name: 'img', src: 1, alt: [], imageLabel: 2, children: [] }, null, 'text', { name: 'i', children: [] }, { id: 'f', children: [] }, { id: 7, name: 'i' },
+  ];
+  const listed = [['p', ''], ['ul', ''], ['li', ''], ['b', ''], ['Image', 'img']];
+  layers.pageTree(page as any, answer);
+  expect(labels()).toEqual(listed);
+  layers.load(TREE, []);
+  trees.set(md, answer);
+  layers.activated(md as any);
+  await settled();
+  expect(labels().slice(4)).toEqual(listed);
+  // The panel still draws after it, whichever artboard has the stage.
+  editor.active = md;
+  layers.activated(md as any);
+  expect(labels()).toHaveLength(9);
+  // An answer without a single element is no answer, so the artboard is asked again.
+  trees.set(md, [null, {}]);
+  layers.artboardsRendered(new Set());
+  await settled();
+  expect(labels()).toHaveLength(4);
   asked.length = 0;
   layers.requestMissing(md as any);
   expect(asked).toEqual(['bp:md']);
