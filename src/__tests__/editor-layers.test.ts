@@ -605,6 +605,10 @@ test('an element that a page lists inside itself, or in two places, is drawn onc
   const loop = node('a', 'nav');
   loop.children = [loop, node('b', 'i')];
   expect(drawn(loop)).toEqual([['nav', ''], ['i', '']]);
+  // It keeps the place that comes first in the panel, also when that one is deeper.
+  const twice = node('b', 'p');
+  expect(drawn(node('r', 'main', { children: [node('a', 'ul', { children: [twice, node('c', 'li')] }), twice, node('d', 'b')] })).map(([name]) => name))
+    .toEqual(['main', 'ul', 'p', 'li', 'b']);
   // Shared children would double the rows at every level.
   let shared = node('s', 'b');
   for (let level = 0; level < 8; level++) shared = node('s' + level, 'b', { children: [shared, shared] });

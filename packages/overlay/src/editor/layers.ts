@@ -56,10 +56,14 @@ function sourceOf(id: string, file: string | null): string {
 function pageNodes(answer: unknown, seen = new Set<unknown>()): ComponentTreeNode[] {
   if (!Array.isArray(answer)) return [];
   const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
-  return answer.filter(item => typeof item?.id === 'string' && typeof item.name === 'string' && !seen.has(item) && seen.add(item)).map(item => ({
-    id: item.id, name: item.name, className: text(item.className), text: text(item.text),
-    alt: text(item.alt), src: text(item.src), imageLabel: text(item.imageLabel), children: pageNodes(item.children, seen),
-  }));
+  return answer.flatMap(item => {
+    if (typeof item?.id !== 'string' || typeof item.name !== 'string' || seen.has(item)) return [];
+    seen.add(item);
+    return [{
+      id: item.id, name: item.name, className: text(item.className), text: text(item.text),
+      alt: text(item.alt), src: text(item.src), imageLabel: text(item.imageLabel), children: pageNodes(item.children, seen),
+    }];
+  });
 }
 
 function findNode(nodes: ComponentTreeNode[], matches: (node: ComponentTreeNode) => boolean): ComponentTreeNode | null {
