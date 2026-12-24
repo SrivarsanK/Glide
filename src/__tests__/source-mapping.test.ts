@@ -80,7 +80,7 @@ test('the served editor executes the typed mapper and consumes successful transa
     const selectionSnapshots = new Map([[selectedSources[0], { tagName: 'button', owners: [], computedStyles: selectedComputedStyles, textContent: 'Save' }]]);
     const sourceFileAliases = new Map(), fileDigests = new Map();
     const parseSource = value => sourceMapping.parse(value, currentFile);
-    const _styleTimers = new Map(), _pendingEdits = [];
+    const _styleTimers = new Map(), _pendingEdits = [], staging = { remap() {} };
     function trackStaleStamps() {}
     ${handler}
     const message = { success: true, changedFiles: [], selectionRemaps: [{ oldSourceId: 'App.tsx:1:1', oldHash: 'aaaaaaaa',

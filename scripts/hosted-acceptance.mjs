@@ -172,8 +172,8 @@ try {
   // Everything the editor's own listener is offered, so a message that was delivered and then ignored can be told from one that never came.
   await page.evaluate(() => { window.__delivered = []; window.addEventListener('message', event => window.__delivered.push(event.data && event.data.source), true); });
   const delivered = source => page.waitForFunction(source => window.__delivered.includes(source), source);
-  const reset = () => page.evaluate(() => { discardStagedEdits(); layerTree = []; altPressed = false; window.__delivered.length = 0; });
-  const seen = () => page.evaluate(() => ({ staged: getStagedCount() > 0, forgedTree: JSON.stringify(layerTree).includes('forged-node'),
+  const reset = () => page.evaluate(() => { staging.discard(); layerTree = []; altPressed = false; window.__delivered.length = 0; });
+  const seen = () => page.evaluate(() => ({ staged: staging.count() > 0, forgedTree: JSON.stringify(layerTree).includes('forged-node'),
     forgedSelection: JSON.stringify(selectedSources).includes('Forged.tsx'), alt: altPressed }));
   await reset();
   const forge = (target, source) => target.evaluate(source => {
@@ -279,22 +279,22 @@ try {
     await pickButton();
     await page.locator('#prop-w').fill(value);
     await page.locator('#prop-w').press('Enter');
-    await page.waitForFunction(() => getStagedCount() === 1);
+    await page.waitForFunction(() => staging.count() === 1);
   };
   await stageWidth('311');
   const savedOutside = await saveOutside('First');
   for (let attempt = 0; attempt < 2; attempt++) {
-    await page.evaluate(() => applyStagedEdits());
-    await page.waitForFunction(() => pendingBatch === null);
+    await page.evaluate(() => staging.apply());
+    await page.waitForFunction(() => transport.pending() === 0);
     assert.equal(read(), savedOutside, 'a staged edit made before an outside save is refused, however often it is applied');
-    assert.equal(await page.evaluate(() => getStagedCount()), 1, 'and it stays staged');
+    assert.equal(await page.evaluate(() => staging.count()), 1, 'and it stays staged');
   }
-  await page.evaluate(() => discardStagedEdits());
+  await page.evaluate(() => staging.discard());
   await pickButton();
   await saveOutside('Second');
   await page.waitForFunction(() => selectedElement === null, undefined, { timeout: 5000 });
   await stageWidth('322');
-  await page.evaluate(() => applyStagedEdits());
+  await page.evaluate(() => staging.apply());
   await waitForSource(code => /<button[^>]*322/.test(code), 'the edit on the element selected again');
   assert.equal(read().match(/322/g).length, 1);
   console.log('PASS: an outside save never moves an edit onto another element');
@@ -474,11 +474,10 @@ document.body.append(
     // Staging runs on the change event, so wait for it and print what the editor held if it never lands.
     const waitForStaged = async (count, what) => {
       try {
-        await page.waitForFunction(n => getStagedCount() === n, count, { timeout: 5000 });
+        await page.waitForFunction(n => staging.count() === n, count, { timeout: 5000 });
       } catch {
         const state = await page.evaluate(() => ({
-          count: getStagedCount(),
-          entries: Array.from(stagedEdits, ([source, props]) => [source, Array.from(props.keys())]),
+          count: staging.count(),
           scope: document.getElementById('edit-scope')?.selectedOptions[0]?.textContent,
           toasts: document.getElementById('toast-container')?.textContent || '',
         }));
@@ -577,7 +576,7 @@ document.body.append(
     await page.locator('#staging-apply-btn').click();
     await waitForFile(page, 'src/Button.tsx', code => code.includes('mt-4'), 'staged atomic Button.tsx mt-4');
     await waitForFile(page, 'src/button-variants.ts', code => code.includes('pb-4'), 'staged atomic button-variants.ts pb-4');
-    await page.waitForFunction(() => getStagedCount() === 0, undefined, { timeout: 5000 });
+    await page.waitForFunction(() => staging.count() === 0, undefined, { timeout: 5000 });
 
     await page.evaluate(() => document.activeElement?.blur());
     await page.keyboard.press('Control+z');

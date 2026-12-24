@@ -10,7 +10,7 @@ import { createEditScope } from '../../packages/overlay/src/edit-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { DEFAULT_CONFIG } from '../../packages/core/src/index.js';
-import { servedTransport } from './editor-script.js';
+import { servedStaging, servedTransport, stagingAlone } from './editor-script.js';
 import { closeTestProjects, request, startTestProject } from './server-fixture.js';
 
 afterEach(closeTestProjects);
@@ -597,10 +597,10 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
   const remapCtx = vm.createContext({ createSourceMapping, createMutationScope, createEditScope, owners: OWNERS });
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), selectionSnapshots = new Map();
-    const stagedEdits = new Map(), _styleTimers = new Map(), _pendingEdits = [];
+    const _styleTimers = new Map(), _pendingEdits = [], staging = { remap() {} };
     let currentFile = 'src/main.tsx', selectedElement = { source: 'src/Button.tsx:3:10', owners };
     let selectedSources = ['src/Button.tsx:3:10'], selectedRects = [], selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
-    function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} function updateStagingBarUI() {}
+    function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {}
     const elements = { 'source-mapping-error': { hidden: false }, 'edit-scope-row': { style: {} }, 'edit-scope': { value: '', options: [],
       replaceChildren(...options) { this.options = options; } } };
     const document = { getElementById: id => elements[id], createElement: () => ({ value: '', textContent: '', disabled: false }) };
@@ -644,35 +644,38 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
   expect(vm.runInContext('getFileDigest("src/main.tsx")', remapCtx)).toBe('d-main-2');
   expect(vm.runInContext('getFileDigest("./src/Button.tsx")', remapCtx)).toBe('d-btn-2');
 
-  // 2. Overlay guards: unsolicited non-current tree keeps currentFile/stagedEdits intact while syncing digests;
+  // 2. Overlay guards: unsolicited non-current tree keeps currentFile and staged edits intact while syncing digests;
   // a staged edit keeps the version its line number came from; file-digest syncs metadata only; scene_update reloads only the active file.
-  const guardCtx = vm.createContext({ createSourceMapping });
+  const guardCtx = vm.createContext({ createSourceMapping, createMutationScope });
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
-    const stagedEdits = new Map([
-      ['src/Other.tsx:1:1', new Map([['k', { parsed: { file: 'src/Other.tsx', expectedDigest: 'd-other-orig' } }]])],
-      ['src/About.tsx:1:1', new Map([['k', { parsed: { file: 'src/About.tsx', expectedDigest: 'd-about-orig' } }]])],
-    ]);
     let currentFile = 'C:/repo/src/About.tsx', selectedElement = null, lastRequestedTreeFile = 'src/About.tsx';
     const sourceProps = { request() {} }, fileTrees = new Map(), movedFiles = new Map(), _styleTimers = new Map(), _editTimer = null, glideClipboard = null;
     const warnings = [], previewPosts = [], sent = [];
     const console = { warn(...args) { warnings.push(args); } };
     const primaryPreview = () => ({ contentWindow: { postMessage(msg) { previewPosts.push(msg); } } });
     const transport = { isOpen: () => true, send(message) { sent.push(message); } };
-    ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest',
+    const mutationScope = createMutationScope(() => ({})), toasts = [];
+    function showToast(kind, message) { toasts.push(message); } function postToPreviewFrames() {}
+    ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource',
       'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'dropMovedReferences', 'acceptTreeMessage', 'handleSceneUpdateMessage'])}
     function dispatchTree(msg) {
       const ok = acceptTreeMessage(msg);
       if (ok) currentFile = msg.file;
       return ok;
     }
+    ${servedStaging()}
+    // Stages an edit on a version of a file; applyStaged() then tells what Apply says once the editor knows a newer one.
+    const stageOn = (file, digest) => { setFileDigest(file, digest); staging.stage(file + ':1:1', { type: 'text', value: 'x' }); };
+    const applyStaged = () => { toasts.length = 0; staging.apply(); const said = toasts.join(); staging.discard(); return said; };
+    stageOn('src/Other.tsx', 'd-other-orig');
   `, guardCtx);
   expect(vm.runInContext(
     `dispatchTree({ type: 'tree', file: 'C:/repo/src/Other.tsx', relativeFile: 'src/Other.tsx', digest: 'd-other-2', tree: [] })`,
     guardCtx,
   )).toBe(false);
   expect(vm.runInContext('currentFile', guardCtx)).toBe('C:/repo/src/About.tsx');
-  expect(vm.runInContext('stagedEdits.get("src/Other.tsx:1:1").get("k").parsed.expectedDigest', guardCtx)).toBe('d-other-orig');
+  expect(vm.runInContext('applyStaged()', guardCtx)).toMatch(/so none were saved/);
   expect(vm.runInContext('getFileDigest("src/Other.tsx")', guardCtx)).toBe('d-other-2');
   expect(vm.runInContext('sameSourceFile("src/Other.tsx", "C:/repo/src/Other.tsx")', guardCtx)).toBe(true);
 
@@ -694,14 +697,14 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     guardCtx,
   );
   expect(vm.runInContext('sent', guardCtx)).toEqual([{ type: 'get-tree', file: 'src/About.tsx' }]);
-  vm.runInContext(`currentFile = 'C:/repo/src/About.tsx'`, guardCtx);
+  vm.runInContext(`currentFile = 'C:/repo/src/About.tsx'; stageOn('src/About.tsx', 'd-about-orig')`, guardCtx);
 
   expect(vm.runInContext(
     `dispatchTree({ type: 'tree', file: 'C:/repo/src/About.tsx', requestedFile: 'src/About.tsx', relativeFile: 'src/About.tsx', digest: 'd-about-2', tree: [] })`,
     guardCtx,
   )).toBe(true);
   expect(vm.runInContext('getFileDigest("src/About.tsx")', guardCtx)).toBe('d-about-2');
-  expect(vm.runInContext('stagedEdits.get("src/About.tsx:1:1").get("k").parsed.expectedDigest', guardCtx)).toBe('d-about-orig');
+  expect(vm.runInContext('applyStaged()', guardCtx)).toMatch(/so none were saved/);
 
   expect(vm.runInContext(
     `acceptTreeMessage({ type: 'tree', file: 'C:/repo/src/About.tsx', requestedFile: 'src/About.tsx', tree: null, error: 'missing' })`,
@@ -939,32 +942,33 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
   const ctx = vm.createContext({ createSourceMapping, createMutationScope });
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
-    const stagedEdits = new Map(), selectionSnapshots = new Map(), _styleTimers = new Map(), _pendingEdits = [];
+    const selectionSnapshots = new Map(), _styleTimers = new Map(), _pendingEdits = [];
     const toasts = [], iframePosts = [], ownerProofs = new Map();
     let selectedSources = [], selectedRects = [];
-    let currentFile = 'src/Button.tsx', pendingBatch = null, stagingModeActive = true;
-    let previewState = 'after', selectedElement = { source: 'src/Button.tsx:3:10' };
+    let currentFile = 'src/Button.tsx', stagingModeActive = true;
+    let selectedElement = { source: 'src/Button.tsx:3:10' };
     let selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
     const iframeWidth = { current: 800 };
     const mutationScope = createMutationScope(() => ({ authoringRepresentation: 'tailwind' }));
     const crypto = { randomUUID: () => 'tx-1' };
     const primaryPreview = () => ({ contentWindow: { postMessage(msg) { iframePosts.push(msg); } } });
     const showToast = (kind, msg) => toasts.push(kind + ':' + msg);
-    function updateStagingBarUI() {} function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} function previewStyleInIframe() {}
+    function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} function postToPreviewFrames() {}
     let scopeResets = 0, scopeRequests = 0;
     const editScopeController = {
       reset() { scopeResets++; },
       request() { scopeRequests++; },
       remap() {},
     };
-    ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'stageEdit', 'applyTransactionMappings'])}
+    ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'applyTransactionMappings'])}
     setFileDigest('src/Button.tsx', 'btn-1');
     setFileDigest('src/button-variants.ts', 'var-1');
     ${servedTransport()}
+    ${servedStaging()}
 
     // Staging both own marginTop and cva-base marginTop creates two separate non-colliding entries.
-    stageEdit('src/Button.tsx:3:10', { type: 'class', property: 'marginTop', value: '8px', classTarget: { kind: 'element' } });
-    stageEdit('src/Button.tsx:3:10', { type: 'class', property: 'marginTop', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } }, 'src/Button.tsx:3:10', false, ['src/button-variants.ts']);
+    staging.stage('src/Button.tsx:3:10', { type: 'class', property: 'marginTop', value: '8px', classTarget: { kind: 'element' } });
+    staging.stage('src/Button.tsx:3:10', { type: 'class', property: 'marginTop', value: '16px', classTarget: { kind: 'cva-base', definition: 'buttonVariants' } }, 'src/Button.tsx:3:10', false, ['src/button-variants.ts']);
 
     // Applying mappings for changedFiles updates staged sideEffectDigests too.
     applyTransactionMappings({
@@ -983,15 +987,11 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
     receive({ type: 'status', transactionId: 'edit:tx-1', success: false, error: 'STALE_DIGEST: stale' });
   `, ctx);
 
-  expect(vm.runInContext('stagedEdits.get("src/Button.tsx:3:10").size', ctx)).toBe(2);
-  const cvaItemDigest = vm.runInContext(
-    'Array.from(stagedEdits.get("src/Button.tsx:3:10").values()).find(v => v.sideEffectDigests).sideEffectDigests["src/button-variants.ts"]',
-    ctx,
-  );
-  expect(cvaItemDigest).toBe('var-2');
   expect(vm.runInContext('sent', ctx)).toEqual([{ type: 'get-tree', file: 'src/Button.tsx' }]);
   expect(vm.runInContext('scopeResets', ctx)).toBe(1);
   expect(vm.runInContext('scopeRequests', ctx)).toBe(1);
+  expect(vm.runInContext('sent.length = 0; staging.apply(); sent[0].edits.map(edit => [edit.change.value, edit.sideEffectDigests])', ctx))
+    .toEqual([['8px', undefined], ['16px', { 'src/button-variants.ts': 'var-2' }]]);
 });
 
 test('createMutationScope separates colliding delimiters and createEditScope labels disabled cva-variant options', () => {
@@ -1067,22 +1067,22 @@ test('createMutationScope separates colliding delimiters and createEditScope lab
   expect(ctrl.current()?.reason).toBeFalsy();
 });
 
-test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and refreshes staged expectedDigest via relativePath', () => {
+test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and refreshes the version of staged edits via relativePath', () => {
   const html = getEditorHTML();
   const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)![1];
   const ctx = vm.createContext({ createSourceMapping });
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
-    const stagedEdits = new Map(), selectionSnapshots = new Map(), _styleTimers = new Map(), _pendingEdits = [];
+    const selectionSnapshots = new Map(), _styleTimers = new Map(), _pendingEdits = [];
     let selectedSources = [], selectedRects = [], currentFile = 'src/Button.tsx', selectedElement = { source: 'src/Button.tsx:3:10' };
     let selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
-    function updateStagingBarUI() {} function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {}
+    function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {}
     function clearTimeout() {}
     ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'applyTransactionMappings'])}
 
-    stagedEdits.set('src/Button.tsx:3:10', new Map([
-      ['k1', { parsed: { file: 'src/Button.tsx', line: 3, column: 10, hash: null, expectedDigest: 'btn-1' }, change: { type: 'class', property: 'marginTop', value: '8px' }, previewTarget: 'src/Button.tsx:3:10' }],
-    ]));
+    ${stagingAlone()}
+    setFileDigest('src/Button.tsx', 'btn-1');
+    staging.stage('src/Button.tsx:3:10', { type: 'class', property: 'marginTop', value: '8px' });
 
     // With selectionRemaps empty and empty path, relativePath refreshes staged expectedDigest.
     applyTransactionMappings({
@@ -1090,6 +1090,7 @@ test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and
       changedFiles: [{ path: '', relativePath: 'src/Button.tsx', oldDigest: 'btn-1', newDigest: 'btn-2' }],
       selectionRemaps: [],
     });
+    const first = saves();
 
     const scopeKey = '{"authoringRepresentation":"tailwind"}';
     _styleTimers.set('src/Button.tsx:3:10 ' + scopeKey, {
@@ -1118,8 +1119,7 @@ test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and
     });
   `, ctx);
 
-  expect(vm.runInContext('Array.from(stagedEdits.get("src/Button.tsx:5:10:bbbb2222").values())[0].parsed.expectedDigest', ctx)).toBe('btn-3');
-  // Verify the relativePath-only refresh happened on the first call before the remap call:
+  expect(vm.runInContext('[first, saves()]', ctx)).toEqual([[[3, undefined, 'btn-2']], [[5, 'bbbb2222', 'btn-3']]]);
   vm.runInContext(`
     applyTransactionMappings({
       success: true,
@@ -1127,7 +1127,7 @@ test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and
       selectionRemaps: [],
     });
   `, ctx);
-  expect(vm.runInContext('Array.from(stagedEdits.get("src/Button.tsx:5:10:bbbb2222").values())[0].parsed.expectedDigest', ctx)).toBe('btn-4');
+  expect(vm.runInContext('saves()', ctx)).toEqual([[5, 'bbbb2222', 'btn-4']]);
   const timers = vm.runInContext('Array.from(_styleTimers.values())', ctx) as Array<{ sideEffectFiles?: string[]; change: { value: Record<string, string> } }>;
   expect(timers).toHaveLength(1);
   expect(timers[0].change.value).toEqual({ paddingTop: '8px', paddingBottom: '12px' });

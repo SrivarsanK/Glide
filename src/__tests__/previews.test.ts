@@ -6,7 +6,7 @@ import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames, previewFrameOrigin } from '../../packages/overlay/src/previews.js';
-import { constant, declarations, run } from './editor-script.js';
+import { constant, declarations, run, servedStaging } from './editor-script.js';
 
 describe('preview widths', () => {
   test('picks a width under the first breakpoint, then the theme', () => {
@@ -177,11 +177,22 @@ test('the editor reaches the preview through one helper and can show mirrors', (
   expect(html.match(/document\.getElementById\(['"]app-iframe['"]\)/g)).toHaveLength(1);
 });
 
+/** Real staging on App.tsx, version d1. The context supplies the artboards; `scope` is what the edit controls are set to. */
+const stagingOnArtboards = (scope = '{}') => `
+    const sourceFileAliases = new Map(), fileDigests = new Map(), stagingModeActive = true;
+    const transport = { isOpen: () => false, send() {} };
+    let currentFile = 'App.tsx';
+    function showToast() {}
+    ${declarations('createSourceMapping', 'createMutationScope', 'normalizePathSlash', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource')}
+    const sourceMapping = createSourceMapping(), mutationScope = createMutationScope(() => (${scope}));
+    ${servedStaging()}
+    setFileDigest('App.tsx', 'd1');`;
+
 test('optimistic and staged previews broadcast to matching artboards and clear across every artboard', () => {
   const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
   const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
     'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'applyOptimisticStyle',
-    'previewStyleInIframe', 'clearOptimisticInIframe', 'clearPreviewInIframe'];
+    'clearOptimisticInIframe'];
   const functions = names.map(name => declared(script, name)).join('\n');
   const sent: Record<string, unknown[]> = { home: [], mobile: [], tablet: [] };
   const makeFrame = (key: string, width: number) => ({
@@ -211,21 +222,22 @@ test('optimistic and staged previews broadcast to matching artboards and clear a
     applyOptimisticStyle('App.tsx:2:1', { color: 'blue' }, 'md');
     applyOptimisticStyle('App.tsx:2:1', { backgroundColor: 'red' }, 'lg');
     clearOptimisticInIframe(true);
-    previewStyleInIframe('App.tsx:2:1', { opacity: '0.5' }, 'md');
-    clearPreviewInIframe('App.tsx:2:1');
+    ${stagingOnArtboards()}
+    staging.stage('App.tsx:2:1', { type: 'style', value: { opacity: '0.5' }, breakpoint: 'md' });
+    staging.discard();
   `, context);
 
   expect(sent.mobile).toEqual([
     { type: 'glide:optimistic-style', id: 'App.tsx:2:1', styles: { padding: '16px' } },
     { type: 'glide:clear-optimistic', settle: true },
-    { type: 'glide:clear-preview', sourceId: 'App.tsx:2:1' },
+    { type: 'glide:clear-preview' },
   ]);
   expect(sent.tablet).toEqual([
     { type: 'glide:optimistic-style', id: 'App.tsx:2:1', styles: { padding: '16px' } },
     { type: 'glide:optimistic-style', id: 'App.tsx:2:1', styles: { color: 'blue' } },
     { type: 'glide:clear-optimistic', settle: true },
     { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { opacity: '0.5' } },
-    { type: 'glide:clear-preview', sourceId: 'App.tsx:2:1' },
+    { type: 'glide:clear-preview' },
   ]);
   expect(sent.home).toEqual([
     { type: 'glide:optimistic-style', id: 'App.tsx:2:1', styles: { padding: '16px' } },
@@ -233,15 +245,14 @@ test('optimistic and staged previews broadcast to matching artboards and clear a
     { type: 'glide:optimistic-style', id: 'App.tsx:2:1', styles: { backgroundColor: 'red' } },
     { type: 'glide:clear-optimistic', settle: true },
     { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { opacity: '0.5' } },
-    { type: 'glide:clear-preview', sourceId: 'App.tsx:2:1' },
+    { type: 'glide:clear-preview' },
   ]);
 });
 
-test('reconcileStagedPreviews clears and re-filters staged previews when an artboard changes width', () => {
+test('staged previews are cleared and re-filtered when an artboard changes width', () => {
   const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
   const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
-    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'previewStyleInIframe',
-    'clearPreviewInIframe', 'applyStagedPreviews', 'reconcileStagedPreviews'];
+    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames'];
   const functions = names.map(name => declared(script, name)).join('\n');
   const sent: Record<string, unknown[]> = { home: [], route: [] };
   const makeFrame = (key: string, width: number) => ({
@@ -263,25 +274,21 @@ test('reconcileStagedPreviews clears and re-filters staged previews when an artb
     var activeArtboard = null;
     const iframeWidth = { current: 1440 };
     let projectBreakpoints = [['md', '48rem'], ['lg', '64rem']];
-    let previewState = 'after';
-    const stagedEdits = new Map([[
-      'App.tsx:2:1',
-      new Map([['lg:color', { previewTarget: 'App.tsx:2:1', change: { type: 'class', property: 'color', value: 'red', breakpoint: 'lg' } }]]),
-    ]]);
     ${functions}
+    ${stagingOnArtboards()}
     // Route starts at 1200px (receives lg), then shrinks to 800px and reconciles.
-    applyStagedPreviews();
+    staging.stage('App.tsx:2:1', { type: 'class', property: 'color', value: 'red', breakpoint: 'lg' });
     document.getElementById('breakpoint-mirrors').querySelectorAll()[0].style.width = '800px';
-    reconcileStagedPreviews();
+    staging.reconcile();
   `, context);
 
   expect(sent.route).toEqual([
     { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'red' } },
-    { type: 'glide:clear-preview', sourceId: undefined },
+    { type: 'glide:clear-preview' },
   ]);
   expect(sent.home).toEqual([
     { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'red' } },
-    { type: 'glide:clear-preview', sourceId: undefined },
+    { type: 'glide:clear-preview' },
     { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'red' } },
   ]);
 });
@@ -361,12 +368,10 @@ test('previewFrameOrigin and postToPreviewFrames bind targetOrigin and block cro
   expect(sent.evil).toEqual([]);
 });
 
-test('stageEdit applies staged styles in ascending breakpoint order and restores all targets when leaving Before mode', () => {
+test('staged styles show in ascending breakpoint order, and leaving Before restores every target', () => {
   const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
   const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
-    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'previewStyleInIframe',
-    'clearPreviewInIframe', 'applyStagedPreviews', 'stageEdit', 'togglePreviewMode',
-    'normalizePathSlash', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource'];
+    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames'];
   const functions = names.map(name => declared(script, name)).join('\n');
   const sent: Record<string, unknown[]> = { home: [], mobile: [] };
   const makeFrame = (key: string, width: number) => ({
@@ -383,7 +388,6 @@ test('stageEdit applies staged styles in ascending breakpoint order and restores
   const context = vm.createContext({
     URL,
     sent,
-    createSourceMapping,
     window: { location: { href: 'http://localhost:5173/__glide/' } },
     document: { getElementById: (id: string) => (id === 'app-iframe' ? home : id === 'breakpoint-mirrors' ? host : null) },
   });
@@ -391,28 +395,20 @@ test('stageEdit applies staged styles in ascending breakpoint order and restores
     var activeArtboard = null;
     const iframeWidth = { current: 1440 };
     let projectBreakpoints = [['md', '48rem'], ['lg', '64rem']];
-    let currentFile = 'App.tsx', pendingBatch = null, previewState = 'after', stagingModeActive = true;
-    const sourceFileAliases = new Map(), fileDigests = new Map(), stagedEdits = new Map();
-    const sourceMapping = createSourceMapping();
-    const mutationScope = {
-      capture: (c) => c,
-      entries: (c) => [{ key: (c.breakpoint || 'base') + ':' + (c.property || c.type), change: c }],
-    };
-    function showToast() {} function updateStagingBarUI() {}
     ${functions}
-    setFileDigest('App.tsx', 'd1');
+    ${stagingOnArtboards()}
 
     // Stage lg FIRST, then base SECOND on the same target: wide artboard must still see base before lg.
-    stageEdit('App.tsx:2:1', { type: 'class', property: 'color', value: 'red', breakpoint: 'lg' });
+    staging.stage('App.tsx:2:1', { type: 'class', property: 'color', value: 'red', breakpoint: 'lg' });
     sent.home.length = sent.mobile.length = 0;
-    stageEdit('App.tsx:2:1', { type: 'class', property: 'color', value: 'blue' });
+    staging.stage('App.tsx:2:1', { type: 'class', property: 'color', value: 'blue' });
     const afterBaseStage = { home: sent.home.slice(), mobile: sent.mobile.slice() };
 
     // Toggle to Before, then stage a second target: both targets must replay when returning to After.
-    togglePreviewMode();
+    staging.togglePreview();
     sent.home.length = sent.mobile.length = 0;
-    stageEdit('App.tsx:3:1', { type: 'text', value: 'Hello' });
-    const afterLeavingBefore = { home: sent.home.slice(), mobile: sent.mobile.slice(), previewState };
+    staging.stage('App.tsx:3:1', { type: 'text', value: 'Hello' });
+    const afterLeavingBefore = { home: sent.home.slice(), mobile: sent.mobile.slice(), button: stagingBar['staging-preview-label'].textContent };
   `, context);
 
   expect(vm.runInContext('afterBaseStage', context)).toEqual({
@@ -425,7 +421,7 @@ test('stageEdit applies staged styles in ascending breakpoint order and restores
     ],
   });
   expect(vm.runInContext('afterLeavingBefore', context)).toEqual({
-    previewState: 'after',
+    button: 'Before',
     home: [
       { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue' } },
       { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'red' } },
@@ -438,12 +434,11 @@ test('stageEdit applies staged styles in ascending breakpoint order and restores
   });
 });
 
-test('replayStagedPreviewsForFrame replays staged edits only to the newly ready artboard in width order', () => {
+test('staged edits replay only to the newly ready artboard, in width order', () => {
   const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
   const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
     'trustedWindowMessage', 'trustedArtboard', 'artboardMessageAction',
-    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'previewStyleInIframe',
-    'applyStagedPreviews', 'replayStagedPreviewsForFrame', 'onPageMessage'];
+    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'onPageMessage'];
   const functions = names.map(name => declared(script, name)).join('\n');
   const sent: Record<string, unknown[]> = { home: [], wideMirror: [], narrowMirror: [] };
   const makeFrame = (key: string, width: number) => ({
@@ -460,6 +455,7 @@ test('replayStagedPreviewsForFrame replays staged edits only to the newly ready 
 
   const context = vm.createContext({
     URL,
+    sent,
     home,
     wideMirror,
     narrowMirror,
@@ -469,17 +465,8 @@ test('replayStagedPreviewsForFrame replays staged edits only to the newly ready 
   vm.runInContext(`
     var activeArtboard = null;
     const iframeWidth = { current: 1440 };
-    const transport = { isOpen: () => false, send() {} };
     let projectBreakpoints = [['md', '48rem'], ['lg', '64rem']];
-    let previewState = 'after', lastBridgeHref = '', zoomLevel = 1, currentFile = 'App.tsx', mirrorFollowPrimary = false;
-    const stagedEdits = new Map([[
-      'App.tsx:2:1',
-      new Map([
-        ['lg:color', { previewTarget: 'App.tsx:2:1', change: { type: 'class', property: 'color', value: 'red', breakpoint: 'lg' } }],
-        ['base:color', { previewTarget: 'App.tsx:2:1', change: { type: 'class', property: 'color', value: 'blue' } }],
-        ['text', { previewTarget: 'App.tsx:2:1', change: { type: 'text', value: 'Updated' } }],
-      ]),
-    ]]);
+    let lastBridgeHref = '', zoomLevel = 1, mirrorFollowPrimary = false;
     function stageLocked() { return false; }
     function syncArtboard() {}
     function requestArtboardTree() {}
@@ -490,15 +477,19 @@ test('replayStagedPreviewsForFrame replays staged edits only to the newly ready 
     function syncMirrorSrc() {}
     function highlightMirrors() {}
     function importPageNotes() {}
-    function parseSource() { return null; }
     ${functions}
+    ${stagingOnArtboards()}
+    staging.stage('App.tsx:2:1', { type: 'class', property: 'color', value: 'red', breakpoint: 'lg' });
+    staging.stage('App.tsx:2:1', { type: 'class', property: 'color', value: 'blue' });
+    staging.stage('App.tsx:2:1', { type: 'text', value: 'Updated' });
+    Object.values(sent).forEach(messages => { messages.length = 0; });
     // Inactive mirrors report ready via action === 'ready'.
     onPageMessage({ source: wideMirror.contentWindow, origin: 'http://localhost:5173', data: { type: 'glide:ready' } });
     onPageMessage({ source: narrowMirror.contentWindow, origin: 'http://localhost:5173', data: { type: 'glide:ready' } });
     // Active home artboard reloads and reports ready via data.type === 'glide:ready'.
     onPageMessage({ source: home.contentWindow, origin: 'http://localhost:5173', data: { type: 'glide:ready', href: 'http://localhost:5173/' } });
-    // Before mode must not replay previews when a mirror reports ready.
-    previewState = 'before';
+    // Before clears the previews, and must not replay them when a mirror reports ready.
+    staging.togglePreview();
     onPageMessage({ source: wideMirror.contentWindow, origin: 'http://localhost:5173', data: { type: 'glide:ready' } });
   `, context);
 
@@ -511,10 +502,12 @@ test('replayStagedPreviewsForFrame replays staged edits only to the newly ready 
     { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue' } },
     { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'red' } },
     { type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Updated' },
+    { type: 'glide:clear-preview' },
   ]);
   expect(sent.narrowMirror).toEqual([
     { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'blue' } },
     { type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Updated' },
+    { type: 'glide:clear-preview' },
   ]);
 });
 
@@ -547,7 +540,7 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
     let projectBreakpoints = null, stagingModeActive = true, currentFile = 'App.tsx', layerTree = [];
     const stagedCalls = [], wsSent = [], toasts = [];
     const transport = { isOpen: () => true, send(message) { wsSent.push(message); } };
-    function stageEdit(source, change) { stagedCalls.push({ source, change }); }
+    const staging = { stage(source, change) { stagedCalls.push({ source, change }); } };
     function parseSource(source) { return { file: 'App.tsx', line: 2, column: 1, hash: 'aa11' }; }
     function renderLayersTree() {}
     function showToast(kind, msg) { toasts.push({ kind, msg }); }
@@ -632,12 +625,10 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
   });
 });
 
-test('applyStagedPreviews isolates pseudo-state scopes, preserves breakpoint ordering, and skips stale digests', () => {
+test('staged previews isolate pseudo-state scopes, preserve breakpoint ordering, and skip stale digests', () => {
   const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
   const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
-    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'previewStyleInIframe',
-    'clearPreviewInIframe', 'applyStagedPreviews', 'replayStagedPreviewsForFrame', 'stageEdit',
-    'normalizePathSlash', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource'];
+    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames'];
   const functions = names.map(name => declared(script, name)).join('\n');
   const sent: Record<string, unknown[]> = { home: [], mobile: [] };
   const makeFrame = (key: string, width: number) => ({
@@ -658,15 +649,12 @@ test('applyStagedPreviews isolates pseudo-state scopes, preserves breakpoint ord
     home,
     mobile,
     pseudoPicker,
-    createMutationScope,
-    createSourceMapping,
     window: { location: { href: 'http://localhost:5173/__glide/' } },
     document: {
       getElementById: (id: string) => (
         id === 'app-iframe' ? home
           : id === 'breakpoint-mirrors' ? host
-            : id === 'edit-pseudo-state' ? pseudoPicker
-              : null
+            : null
       ),
     },
   });
@@ -674,55 +662,46 @@ test('applyStagedPreviews isolates pseudo-state scopes, preserves breakpoint ord
     var activeArtboard = null;
     const iframeWidth = { current: 1440 };
     let projectBreakpoints = [['md', '48rem'], ['lg', '64rem']];
-    let currentFile = 'App.tsx', pendingBatch = null, previewState = 'after', stagingModeActive = true;
     let activeBreakpoint = '';
-    const sourceFileAliases = new Map(), fileDigests = new Map(), stagedEdits = new Map();
-    const sourceMapping = createSourceMapping();
-    const mutationScope = createMutationScope(() => ({
-      breakpoint: activeBreakpoint,
-      pseudoState: pseudoPicker.value,
-      authoringRepresentation: 'tailwind',
-    }));
-    function showToast() {} function updateStagingBarUI() {}
     ${functions}
-    setFileDigest('App.tsx', 'd1');
+    ${stagingOnArtboards("{ breakpoint: activeBreakpoint, pseudoState: pseudoPicker.value, authoringRepresentation: 'tailwind' }")}
 
     // Stage Default red, hover blue (+ hover backgroundColor), then Default green on the same element.
     pseudoPicker.value = '';
-    stageEdit('App.tsx:2:1', { type: 'class', property: 'color', value: 'red' });
+    staging.stage('App.tsx:2:1', { type: 'class', property: 'color', value: 'red' });
     pseudoPicker.value = 'hover';
-    stageEdit('App.tsx:2:1', { type: 'class', property: 'color', value: 'blue' });
-    stageEdit('App.tsx:2:1', { type: 'class', property: 'backgroundColor', value: 'navy' });
+    staging.stage('App.tsx:2:1', { type: 'class', property: 'color', value: 'blue' });
+    staging.stage('App.tsx:2:1', { type: 'class', property: 'backgroundColor', value: 'navy' });
     const afterHover = { home: sent.home.slice(), mobile: sent.mobile.slice() };
 
     sent.home.length = sent.mobile.length = 0;
     pseudoPicker.value = '';
-    stageEdit('App.tsx:2:1', { type: 'class', property: 'color', value: 'green' });
+    staging.stage('App.tsx:2:1', { type: 'class', property: 'color', value: 'green' });
     const afterDefaultGreen = { home: sent.home.slice(), mobile: sent.mobile.slice() };
 
     // Breakpoint ordering stays ascending within Default and Hover when both are staged.
     activeBreakpoint = 'lg';
-    stageEdit('App.tsx:2:1', { type: 'class', property: 'padding', value: '24px' });
+    staging.stage('App.tsx:2:1', { type: 'class', property: 'padding', value: '24px' });
     activeBreakpoint = '';
-    stageEdit('App.tsx:2:1', { type: 'class', property: 'padding', value: '8px' });
+    staging.stage('App.tsx:2:1', { type: 'class', property: 'padding', value: '8px' });
     sent.home.length = sent.mobile.length = 0;
     pseudoPicker.value = 'hover';
     activeBreakpoint = 'lg';
-    stageEdit('App.tsx:2:1', { type: 'class', property: 'opacity', value: '0.8' });
+    staging.stage('App.tsx:2:1', { type: 'class', property: 'opacity', value: '0.8' });
     const afterHoverWithBreakpoints = { home: sent.home.slice(), mobile: sent.mobile.slice() };
 
     // Default-only changes (transitionDuration / viewTransitionName) staged while Hover picker stays selected
     // keep authoring under Default while keeping every artboard previewing Hover.
     sent.home.length = sent.mobile.length = 0;
-    stageEdit('App.tsx:2:1', { type: 'multi-class', breakpoint: '', pseudoState: '', value: { transitionDuration: '200ms' } });
-    stageEdit('App.tsx:2:1', { type: 'style', breakpoint: '', pseudoState: '', value: { viewTransitionName: 'hero-card' } });
+    staging.stage('App.tsx:2:1', { type: 'multi-class', breakpoint: '', pseudoState: '', value: { transitionDuration: '200ms' } });
+    staging.stage('App.tsx:2:1', { type: 'style', breakpoint: '', pseudoState: '', value: { viewTransitionName: 'hero-card' } });
     const afterDefaultOnlyWhileHover = { home: sent.home.slice(-4), mobile: sent.mobile.slice(-2) };
 
     // When the file digest advances externally, ready-triggered mirror replay skips stale staged edits.
     sent.home.length = sent.mobile.length = 0;
     pseudoPicker.value = '';
     setFileDigest('App.tsx', 'd2');
-    replayStagedPreviewsForFrame(mobile);
+    staging.replay(mobile);
     const afterStaleReplay = mobile && sent.mobile.slice();
   `, context);
 
@@ -732,11 +711,11 @@ test('applyStagedPreviews isolates pseudo-state scopes, preserves breakpoint ord
   ]);
   expect(vm.runInContext('afterDefaultGreen', context)).toEqual({
     home: [
-      { type: 'glide:clear-preview', sourceId: undefined },
+      { type: 'glide:clear-preview' },
       { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'green' } },
     ],
     mobile: [
-      { type: 'glide:clear-preview', sourceId: undefined },
+      { type: 'glide:clear-preview' },
       { type: 'glide:preview-style', sourceId: 'App.tsx:2:1', styles: { color: 'green' } },
     ],
   });
@@ -873,7 +852,7 @@ test('resize pointercancel and no-change pointerup clear optimistic styles acros
     (function() { ${upBranch} })();
     const afterRefusedInstantUp = { events: events.slice(), selectedWidth: selectedRect.width };
 
-    // 6. Staged resize refused by stageEdit (returns false) does not advance selectedRect or double-clear.
+    // 6. Staged resize refused by staging.stage (returns false) does not advance selectedRect or double-clear.
     events.length = 0;
     stagingModeActive = true;
     selectedRect = { x: 100, y: 50, width: 120, height: 21 };

@@ -1,0 +1,236 @@
+import { beforeEach, expect, test } from 'vitest';
+import type { ServerMessage } from '../../packages/core/src/index.js';
+import { registerSourceAlias, setFileDigest } from '../../packages/overlay/src/editor/file-versions.js';
+import { createStaging } from '../../packages/overlay/src/editor/staging.js';
+import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
+import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
+
+const text = (value: string) => ({ type: 'text', value });
+const color = (value: string) => ({ type: 'class', property: 'color', value });
+
+function setup() {
+  const page = { sent: [] as any[], posted: [] as any[], toasts: [] as string[], counts: [] as number[], open: true, stagedMode: true, pseudoState: '' };
+  const element = () => ({ style: { display: '' }, textContent: '' }) as HTMLElement;
+  const dom = { bar: element(), count: element(), previewLabel: element() };
+  const mapping = createSourceMapping();
+  const staging = createStaging({
+    dom,
+    scope: createMutationScope(() => ({ pseudoState: page.pseudoState })),
+    transport: { isOpen: () => page.open, send: message => { page.sent.push(message); return true; } },
+    parse: source => mapping.parse(source, 'App.tsx'),
+    post: (message, breakpoint, frame) => { page.posted.push([message, breakpoint, frame]); },
+    breakpoints: () => null,
+    stagedMode: () => page.stagedMode,
+    toast: (_kind, message) => { page.toasts.push(message); },
+    counted: count => { page.counts.push(count); },
+  });
+  const bar = () => (dom.bar.style.display === 'none' ? 'hidden' : `${dom.count.textContent}, ${dom.previewLabel.textContent}`);
+  const reply = (extra: Partial<ServerMessage<'status'>> = {}) =>
+    staging.settle({ type: 'status', action: 'batch-edit', transactionId: page.sent.at(-1).batchId, success: true, ...extra });
+  const sentTypes = () => page.sent.map(message => message.edits.map((edit: any) => edit.change.type));
+  return { staging, page, bar, reply, sentTypes };
+}
+
+beforeEach(() => { setFileDigest('App.tsx', 'a1'); setFileDigest('Card.tsx', 'c1'); setFileDigest('variants.ts', 'v1'); });
+
+test('the Apply bar counts what is staged, and Discard empties it', () => {
+  const { staging, page, bar } = setup();
+  staging.stage('App.tsx:2:1', color('red'));
+  expect(bar()).toBe('1 change staged, Before');
+  staging.stage('App.tsx:2:1', color('blue'));
+  expect(bar()).toBe('1 change staged, Before');
+  staging.stage('App.tsx:3:1', text('Hi'));
+  expect(bar()).toBe('2 changes staged, Before');
+
+  staging.togglePreview();
+  expect(bar()).toBe('2 changes staged, After');
+  page.posted.length = 0;
+  staging.discard();
+  expect([bar(), staging.count(), page.counts.at(-1)]).toEqual(['hidden', 0, 0]);
+  expect(page.posted.map(([message]) => message.type)).toEqual(['glide:clear-preview']);
+  expect(page.toasts).toEqual(['Discarded all staged changes']);
+
+  // The next edit leaves Before, so it shows on the page.
+  staging.stage('App.tsx:2:1', color('red'));
+  expect(bar()).toBe('1 change staged, Before');
+});
+
+test('Apply saves ordinary edits together, then each structural one by itself, and reports them all once', () => {
+  const { staging, page, bar, reply, sentTypes } = setup();
+  staging.stage('App.tsx:2:1', { type: 'delete' });
+  staging.stage('App.tsx:3:1', text('Hi'));
+  staging.stage('App.tsx:4:1', { type: 'duplicate' });
+  staging.stage('App.tsx:5:1', color('red'));
+  page.posted.length = 0;
+
+  staging.apply();
+  expect(sentTypes()).toEqual([['text', 'class']]);
+  expect(page.sent[0].edits[0]).toMatchObject({ file: 'App.tsx', line: 3, column: 1, expectedDigest: 'a1', change: { value: 'Hi' } });
+  expect(page.toasts).toEqual(['Waiting for source persistence']);
+
+  expect(reply({ count: 2 })).toBe(true);
+  expect(bar()).toBe('2 changes staged, Before');
+  staging.applyRest();
+  expect(reply({ count: 1 })).toBe(true);
+  staging.applyRest();
+  expect(sentTypes()).toEqual([['text', 'class'], ['delete'], ['duplicate']]);
+  expect(page.posted).toEqual([]);
+
+  expect(reply({ count: 1 })).toBe(false);
+  expect(bar()).toBe('hidden');
+  expect(page.posted.map(([message]) => message.type)).toEqual(['glide:clear-preview']);
+  expect(page.toasts).toEqual(['Waiting for source persistence', 'Applied 4 source changes']);
+});
+
+test('while a batch is on its way nothing else is staged or discarded, and Apply sends the same batch again', () => {
+  const { staging, page, reply } = setup();
+  staging.stage('App.tsx:2:1', color('red'), null, false, ['variants.ts']);
+  staging.apply();
+  expect(staging.stage('App.tsx:3:1', text('late'))).toBe(false);
+  staging.discard();
+  staging.apply();
+  expect(page.sent[1]).toEqual(page.sent[0]);
+  expect([staging.count(), page.toasts.at(-1)]).toEqual([1, 'Wait for the current source changes to finish.']);
+
+  // Another save meanwhile moves the edit, not the batch that already left with it.
+  const left = structuredClone(page.sent[0]);
+  staging.remap([{ path: 'variants.ts', relativePath: '', oldDigest: 'v1', newDigest: 'v2', revisionId: '' }], source => source, () => false);
+  staging.apply();
+  expect(page.sent[2]).toEqual(left);
+
+  // Someone else's reply is not this batch's.
+  expect(reply({ transactionId: 'other' })).toBe(false);
+  expect(staging.stage('App.tsx:3:1', text('late'))).toBe(false);
+
+  // A refused save keeps the edits, so they can be applied again.
+  reply({ success: false });
+  expect(staging.count()).toBe(1);
+  expect(staging.stage('App.tsx:3:1', text('late'))).toBe(true);
+});
+
+test('a batch the transport could not send stops waiting for a reply', () => {
+  const { staging, page } = setup();
+  staging.stage('App.tsx:2:1', color('red'));
+  staging.apply();
+  staging.rejected('other');
+  expect(staging.stage('App.tsx:3:1', text('Hi'))).toBe(false);
+  staging.rejected(page.sent[0].batchId);
+  expect(staging.stage('App.tsx:3:1', text('Hi'))).toBe(true);
+});
+
+test('a stale refusal names the staged edits only when one of their batches was on its way', () => {
+  const { staging, page } = setup();
+  staging.stage('App.tsx:2:1', color('red'));
+  expect(staging.reportStale()).toBe(false);
+  expect(page.toasts).toEqual([]);
+  staging.apply();
+  expect(staging.reportStale()).toBe(true);
+  expect(page.toasts.at(-1)).toMatch(/so none were saved/);
+});
+
+test('Apply saves nothing when the editor already knows that a staged edit is stale', () => {
+  const { staging, page, reply, sentTypes } = setup();
+  const [none, rest] = [/so none were saved/, /so the rest were not saved/];
+  const apply = () => { page.sent.length = page.toasts.length = 0; staging.apply(); return [sentTypes(), page.toasts.at(-1)]; };
+
+  // The ordinary edit is fresh and goes first. The delete was staged before an outside save.
+  staging.stage('App.tsx:4:3', text('Hi'));
+  staging.stage('Card.tsx:4:3', { type: 'delete' });
+  setFileDigest('Card.tsx', 'c2');
+  expect(apply()).toEqual([[], expect.stringMatching(none)]);
+  expect(staging.count()).toBe(2);
+
+  // A file the edit also writes to counts too.
+  staging.stage('Card.tsx:4:3', { type: 'delete' }, null, false, ['variants.ts']);
+  setFileDigest('variants.ts', 'v2');
+  expect(apply()).toEqual([[], expect.stringMatching(none)]);
+  setFileDigest('variants.ts', 'v1');
+  expect(apply()[0]).toEqual([['text']]);
+
+  // This outside save comes after the first part was saved.
+  expect(reply({ count: 1 })).toBe(true);
+  setFileDigest('Card.tsx', 'c3');
+  staging.applyRest();
+  expect([sentTypes(), page.toasts.at(-1)]).toEqual([[['text']], expect.stringMatching(rest)]);
+});
+
+test('an edit is refused when its element or a file it writes to is unknown, and Apply needs a connection', () => {
+  const { staging, page } = setup();
+  expect(staging.stage('nowhere', color('red'))).toBe(false);
+  expect(staging.stage('Unknown.tsx:2:1', color('red'))).toBe(false);
+  expect(staging.stage('App.tsx:2:1', color('red'), null, false, ['variants.ts', 'unknown.ts'])).toBe(false);
+  expect(staging.count()).toBe(0);
+  staging.stage('App.tsx:2:1', color('red'));
+  page.open = false;
+  staging.apply();
+  expect(page.sent).toEqual([]);
+  expect(page.toasts).toEqual([
+    'This element has no editable source mapping.',
+    'Source mapping is not ready. Select the element again.',
+    'Source mapping is not ready. Select the element again.',
+    'WebSocket not connected',
+  ]);
+});
+
+test('an edit the page reported says that it waits for Apply only in Instant mode', () => {
+  const { staging, page } = setup();
+  staging.stage('App.tsx:2:1', color('red'), null, true);
+  expect(page.toasts).toEqual([]);
+  page.stagedMode = false;
+  staging.stage('App.tsx:2:1', color('blue'), null, true);
+  expect(page.toasts).toEqual(['Edits made on the page are staged. Click Apply to save them.']);
+});
+
+test('a save moves staged edits with their elements, except those made on another version of the file', () => {
+  const { staging, page, sentTypes } = setup();
+  registerSourceAlias('C:/repo/variants.ts', 'variants.ts');
+  staging.stage('App.tsx:2:1', color('red'), 'Button.tsx:9:1', false, ['variants.ts']);
+  staging.stage('App.tsx:5:1', text('gone'));
+  staging.stage('Card.tsx:2:1', text('stays'));
+  const change = (path: string, oldDigest: string, newDigest: string) => ({ path, relativePath: '', oldDigest, newDigest, revisionId: '' });
+  const move = (source: string) => ({ 'App.tsx:2:1': 'App.tsx:3:1:ab12', 'Button.tsx:9:1': 'Button.tsx:8:1:cd34' })[source] ?? source;
+  setFileDigest('App.tsx', 'a2');
+  setFileDigest('variants.ts', 'v2');
+  staging.remap([change('App.tsx', 'a1', 'a2'), change('C:/repo/variants.ts', 'v1', 'v2')], move, source => source === 'App.tsx:5:1');
+  expect([staging.count(), page.counts.at(-1)]).toEqual([2, 2]);
+
+  page.posted.length = 0;
+  staging.reconcile();
+  expect(page.posted.map(([message]) => message.sourceId ?? message.source)).toEqual([undefined, 'Button.tsx:8:1:cd34', 'Card.tsx:2:1']);
+  staging.apply();
+  expect(page.sent[0].edits).toMatchObject([
+    { file: 'App.tsx', line: 3, column: 1, hash: 'ab12', expectedDigest: 'a2', sideEffectDigests: { 'variants.ts': 'v2' } },
+    { file: 'Card.tsx', line: 2, expectedDigest: 'c1' },
+  ]);
+
+  // Card.tsx changed outside (c2) before this save (c3): the staged edit still belongs to c1, so nothing is saved.
+  staging.rejected(page.sent[0].batchId);
+  setFileDigest('Card.tsx', 'c3');
+  staging.remap([change('Card.tsx', 'c2', 'c3')], () => 'Card.tsx:9:1', source => source.startsWith('Card.tsx'));
+  staging.apply();
+  expect(sentTypes()).toHaveLength(1);
+  expect([staging.count(), page.toasts.at(-1)]).toEqual([2, expect.stringMatching(/so none were saved/)]);
+});
+
+test('previews follow the state being edited, and a frame that loads gets them only while After is shown', () => {
+  const { staging, page } = setup();
+  const frame = {} as HTMLIFrameElement;
+  staging.stage('App.tsx:2:1', color('red'));
+  page.pseudoState = 'hover';
+  staging.stage('App.tsx:2:1', color('blue'));
+  const styles = () => page.posted.map(([message, , onlyFrame]) => [message.styles?.color ?? message.type, onlyFrame]);
+
+  page.posted.length = 0;
+  staging.replay(frame);
+  expect(styles()).toEqual([['red', frame], ['blue', frame]]);
+  page.pseudoState = '';
+  page.posted.length = 0;
+  staging.stage('App.tsx:3:1', color('green'));
+  expect(styles()).toEqual([['glide:clear-preview', undefined], ['red', undefined], ['green', undefined]]);
+
+  staging.togglePreview();
+  page.posted.length = 0;
+  staging.replay(frame);
+  staging.reconcile();
+  expect(page.posted).toEqual([]);
+});

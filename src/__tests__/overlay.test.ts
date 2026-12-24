@@ -7,7 +7,7 @@ import { createToolDock } from '../../packages/overlay/src/tool-dock.js';
 import { parsePixels, formatComputedLineHeight, formatCssLength } from '../../packages/overlay/src/css-length.js';
 import { createWorkspaceCanvas } from '../../packages/overlay/src/workspace-canvas.js';
 import postcss from 'postcss';
-import { declarations, fakeElement, parsedMarkup, registration, run } from './editor-script.js';
+import { declarations, fakeElement, listener, parsedMarkup, registration, run } from './editor-script.js';
 
 describe('Editor page', () => {
   let mockWindow: any;
@@ -1180,10 +1180,14 @@ test('selecting an outside-frame object commits the pending Inspector field and 
 });
 
 test('the compact Staged toggle refuses to switch to Instant while staged edits wait', () => {
-  const html = getEditorHTML();
-  const clickStart = html.search(/btnModeStaged\.addEventListener\(['"]click['"]/);
-  const handler = clickStart >= 0 ? html.slice(clickStart, html.indexOf('syncWritebackModeUI();', clickStart)) : '';
-  expect(handler.indexOf('getStagedCount() > 0')).toBeGreaterThan(-1);
-  expect(handler.indexOf('getStagedCount() > 0')).toBeLessThan(handler.search(/setWritebackMode\(['"]live['"]\)/));
-  expect(handler).toContain('Apply or discard the staged changes before switching to Instant.');
+  const click = (staged: number) => {
+    const modes: string[] = [], toasts: string[] = [];
+    run(`(${listener('click', 'before switching to Instant')})()`, {
+      stagingModeActive: true, isWritebackToggleCompact: () => true, staging: { count: () => staged },
+      setWritebackMode: (mode: string) => modes.push(mode), showToast: (_kind: string, message: string) => toasts.push(message),
+    });
+    return { modes, toasts };
+  };
+  expect(click(1)).toEqual({ modes: [], toasts: ['Apply or discard the staged changes before switching to Instant.'] });
+  expect(click(0)).toEqual({ modes: ['live'], toasts: [] });
 });
