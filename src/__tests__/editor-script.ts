@@ -68,6 +68,21 @@ export const servedTransport = () => `
   receive({ type: 'authenticated' });
   sent.length = 0;`;
 
+/**
+ * The editor's artboards as the page wires them, on the context's `document`, `window` and `URL`; `breakpoints` is
+ * source text. The layer tree, a field being typed in and toasts are left out.
+ */
+export const servedArtboards = (breakpoints = 'null') => `
+  ${declarations('previewWidths', 'breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin', 'readArtboardLayout', 'createArtboards')}
+  ${constant('MAX_ROUTE_ARTBOARDS')}
+  const artboards = ((page, __glideBoot, showToast, commitFocusedField, syncArtboardLayerFlags, syncArtboardLayersAfterRender) => {
+    const document = { getElementById: id => page.getElementById(id) || { addEventListener() {}, querySelectorAll: () => [] } };
+    ${constant('artboards')}
+    return artboards;
+  })(document, { appBase: '', artboardLayoutKey: 'layout' }, () => {}, () => {}, () => {}, () => {});
+  ${constant('homePreview')}
+  artboards.setBreakpoints(${breakpoints});`;
+
 /** The editor's staging as the page wires it, with a stand-in Apply bar. The context supplies what else the wiring reads. */
 export const servedStaging = () => `
   ${declarations('isStale', 'createStaging')}
@@ -81,10 +96,10 @@ export const servedStaging = () => `
  * and `shown()` is what the artboards preview, as [source, ...properties].
  */
 export const stagingAlone = () => `
-  const applied = [], previews = [], projectBreakpoints = null, crypto = { randomUUID: () => 'id' };
+  const applied = [], previews = [], crypto = { randomUUID: () => 'id' };
   const transport = { isOpen: () => true, send(message) { applied.push(message); } };
   function showToast() {}
-  function postToPreviewFrames(message) { previews.push(message); }
+  const artboards = { post(message) { previews.push(message); }, breakpoints: () => null };
   ${declarations('createMutationScope', 'breakpointMinWidth')}
   const mutationScope = createMutationScope(() => ({}));
   ${servedStaging()}
@@ -194,10 +209,10 @@ export function renderLayers(tree: object[]) {
     },
     transport: { isOpen: () => true, send: (message: object) => writes.push(['transport.send', message]) },
     layerSeparation: separation,
-    layerTree: null, currentFile: 'src/App.tsx', selectedSources: [], iframeWidth: { current: 800 },
+    layerTree: null, currentFile: 'src/App.tsx', selectedSources: [],
     componentRootSources: new Set(), expandedNodeIds: new Set(), expandedArtboards: new Set(['home']),
     artboardTrees: new Map(), selectionSnapshots: new Map(),
-    artboardSpecs: () => [], primaryPreview: () => page, homePreview: () => page,
+    artboards: { width: () => 800, specs: () => [] }, primaryPreview: () => page, homePreview: () => page,
     convertNodeIdToSource: (id: string) => id, isGroupNode: () => false, isSourceSelected: () => false,
     getLayerIconSVG: () => '', pixelIcons: { render: () => '' },
   };

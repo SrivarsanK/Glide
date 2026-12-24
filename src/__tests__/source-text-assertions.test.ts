@@ -10,7 +10,6 @@ import { expect, test } from 'vitest';
 
 const allowed: Record<string, number> = {
   'animation-layer.test.ts': 1,
-  'artboards.test.ts': 1,
   'assets.test.ts': 8,
   'bridge.test.ts': 10,
   'canvas-selection-regressions.test.ts': 23,
@@ -20,10 +19,10 @@ const allowed: Record<string, number> = {
   'editor-navigation.test.ts': 2,
   'effects.test.ts': 4,
   'frame-queries.test.ts': 2,
-  'live-preview.test.ts': 9,
+  'live-preview.test.ts': 6,
   'overlay.test.ts': 66,
   'package-updates.test.ts': 5,
-  'previews.test.ts': 4,
+  'previews.test.ts': 3,
   'shapes.test.ts': 9,
   'test-app-regressions.test.ts': 11,
   'window-messages.test.ts': 2,

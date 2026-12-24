@@ -101,15 +101,18 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 
 ### 4. Overlay & Browser Runtime (`packages/overlay`)
 - `artboard-layout.test.ts`: Multi-artboard non-overlapping placement, both-axis drag snapping, and `localStorage` layout read/validation.
-- `artboard-routes.test.ts`: Route URL normalization, `fillRoute` encoding/hardening, and same-origin artboard guards.
-- `artboards.test.ts`: `onPageMessage` trust/routing, editing stage activation/locking, `routeSrc`/`proxyPath` origin guards, fit/fixed height, color schemes, and route artboard addition.
+- `artboard-routes.test.ts`: Route URL normalization, `fillRoute` encoding/hardening, and the `routeSrc`/`proxyPath` origin guards.
+- `artboards.test.ts`: `onPageMessage` trust/routing and the stage lock.
 - `canvas-selection-regressions.test.ts`: Editor UI regressions (inline text commit, hover focus, multi-select, workspace detach staging, Space panning, resize clamp, fill/border/shadow controls, staged Before/After live DOM preview, Windows path casing).
 - `canvas-viewport.test.ts`: Canvas zoom, pan, fit-to-screen, and coordinate conversions.
 - `comments.test.ts`: Canvas comments, element-pinned agent requests, and detached-pin tracking.
+- `editor-artboards.test.ts`: `createArtboards`: moving the editing stage, breakpoint and page artboards, settings, dragging, the saved layout, and which artboards a message reaches.
 - `editor-navigation.test.ts`: Editor keyboard shortcuts (`Ctrl+G`, `Ctrl/Cmd+Shift+Z`, `Shift+G`, `Shift+1`/`Shift+2`, `?` help dialog), input/popover shortcut suppression, and `Space` panning.
+- `editor-preview.test.ts`: `createLivePreview`: opening, following the page, reload after a save, animation replay, pop-out, and resizing.
+- `editor-staging.test.ts`: `createStaging`: the staged buffer, the Apply bar, Before/After, and batch replies.
 - `interactions.test.ts`: Link, anchor, new-tab, popover, and view-transition UI logic.
 - `layer-separation.test.ts`: Artboard-grouped Layers panel, workspace-only Lock/Hide, and `Ctrl/Cmd+click` select-behind.
-- `live-preview.test.ts`: Live Preview panel/pop-out URL anchoring, write reload, animation replay, and untrusted-frame isolation.
+- `live-preview.test.ts`: Live Preview URL anchoring, the bridge's replay and reload, and untrusted-frame isolation.
 - `editor-transport.test.ts`: The editor's connection: handshake order, refusal while disconnected, and resending after a reconnect.
 - `mutation-transport.test.ts`: Serialized mutation queue, transaction tracking, and ACK remapping.
 - `overlay.test.ts`: Served editor HTML/CSS generation, chrome controls, and inline script syntax.
@@ -117,7 +120,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `previews.test.ts`: Breakpoint preview mirrors and viewport widths.
 - `source-mapping.test.ts`: `data-gl-source` parsing and coordinate remapping after writes.
 - `source-text-assertions.test.ts`: Per-file counts of assertions that search served editor or bridge text. They only go down.
-- *Test Helpers*: `editor-script.ts` runs real functions and listeners from the served editor script (`declarations`, `listener`, `run`), renders the Layers panel with every source write recorded (`renderLayers`), and parses produced markup (`parsedMarkup`).
+- *Test Helpers*: `editor-script.ts` runs real functions and listeners from the served editor script (`declarations`, `listener`, `run`), renders the Layers panel with every source write recorded (`renderLayers`), and parses produced markup (`parsedMarkup`). `fake-dom.ts` is a small DOM for editor modules that build elements.
 
 Test an editor-script change by running it, not by searching `getEditorHTML()` for the code you wrote: that kind of test stays green when the feature breaks. Pick the function or listener with `editor-script.ts`, give it stub globals, and assert what it sends, renders, or cancels. Layout (sticky, overlap, scrolling) needs a browser, so it goes in `scripts/consumer-acceptance.mjs`.
 
