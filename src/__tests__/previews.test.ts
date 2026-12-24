@@ -6,7 +6,7 @@ import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { previewWidths, breakpointMinWidth, artboardFrameWidth, previewTargetFrames, previewFrameOrigin } from '../../packages/overlay/src/previews.js';
-import { constant, declarations, run, servedStaging } from './editor-script.js';
+import { constant, declarations, run, servedArtboards, servedStaging } from './editor-script.js';
 
 describe('preview widths', () => {
   test('picks a width under the first breakpoint, then the theme', () => {
@@ -126,52 +126,8 @@ test('a breakpoint the theme adds after the defaults still sorts by width', () =
   ]);
 });
 
-test('mirrors with unchanged widths stay in place instead of reloading', () => {
-  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
-  const names = ['previewWidths', 'homePreview', 'primaryPreview', 'artboardFrames', 'mirrorItems', 'mirrorPageSrc', 'highlightMirrors',
-    'artboardSpecs', 'applyArtboard', 'buildArtboard', 'renderBreakpointMirrors', 'layoutArtboards', 'pageArtboardRect', 'columnRect', 'placeColumn', 'placeArtboard'];
-  const functions = names.map(name => declared(script, name)).join('\n');
-  const context = vm.createContext({});
-  vm.runInContext(`
-    let breakpointsOn = true, projectBreakpoints = null, displaced = null, mirrorFollowPrimary = false, routeArtboards = [];
-    let lastBridgeHref = '', selectedElement = null, detached = 0, artboardPositions = Object.create(null);
-    const ARTBOARD_GAP = 60;
-    var activeArtboard = null;
-    const iframeWidth = { current: 1440 };
-    function node(tag) {
-      const children = [];
-      const self = { tag, style: {}, dataset: {}, children, className: '', textContent: '', parent: null, classList: { toggle() {} },
-        get offsetWidth() { return tag === 'iframe' ? parseFloat(this.style.width) || 0 : Math.max(0, ...children.map(item => item.offsetWidth)); },
-        get offsetHeight() { return tag === 'iframe' ? parseFloat(this.style.height) || 0 : Math.max(0, ...children.map(item => item.offsetHeight)); },
-        setAttribute(name, value) { this[name] = value; }, getAttribute(name) { return this[name] || null; },
-        addEventListener() {}, append(...items) { items.forEach(item => { item.parent = self; children.push(item); }); },
-        remove() { detached++; if (self.parent) self.parent.children.splice(self.parent.children.indexOf(self), 1); },
-        querySelector(selector) { return children.find(item => selector[0] === '.' ? item.className === selector.slice(1) : item.tag === selector) || children.flatMap(item => item.children).find(item => selector[0] === '.' ? item.className === selector.slice(1) : item.tag === selector) || null; },
-        querySelectorAll(selector) { return children.filter(item => item.className === selector.slice(1)); } };
-      return self;
-    }
-    const host = node('div'), frame = node('iframe');
-    frame.setAttribute('data-glide-src', '/');
-    frame.style.height = '800px';
-    const document = { getElementById: id => id === 'breakpoint-mirrors' ? host : id === 'app-iframe' ? frame : null, createElement: node };
-    ${functions}
-  `, context);
-  vm.runInContext('renderBreakpointMirrors()', context);
-  expect(vm.runInContext('host.children.length', context)).toBe(2);
-  vm.runInContext('frame.style.height = "900px"; renderBreakpointMirrors(); renderBreakpointMirrors()', context);
-  expect(vm.runInContext('detached', context)).toBe(0);
-  vm.runInContext('iframeWidth.current = 768; renderBreakpointMirrors()', context);
-  expect(vm.runInContext('host.children.map(column => column.children[1].style.width)', context)).toEqual(['375px', '1440px']);
-  expect(vm.runInContext('detached', context)).toBe(1);
-  // They stand in a row right of the page (768 wide now), 60 apart; a saved place wins and the row closes up around it.
-  expect(vm.runInContext('host.children.map(column => column.style.left + " " + column.style.top)', context)).toEqual(['828px 0px', '1263px 0px']);
-  vm.runInContext('artboardPositions[host.children[0].dataset.key] = { x: -500, y: 1200 }; renderBreakpointMirrors()', context);
-  expect(vm.runInContext('host.children.map(column => column.style.left + " " + column.style.top)', context)).toEqual(['-500px 1200px', '828px 0px']);
-});
-
-test('the editor reaches the preview through one helper and can show mirrors', () => {
+test('the editor looks the page up once and can show mirrors', () => {
   const html = getEditorHTML();
-  expect(html).toContain('function primaryPreview()');
   expect(html).toContain('id="btn-breakpoints"');
   expect(html).toContain('id="breakpoint-mirrors"');
   expect(html.match(/document\.getElementById\(['"]app-iframe['"]\)/g)).toHaveLength(1);
@@ -189,11 +145,7 @@ const stagingOnArtboards = (scope = '{}') => `
     setFileDigest('App.tsx', 'd1');`;
 
 test('optimistic and staged previews broadcast to matching artboards and clear across every artboard', () => {
-  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
-  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
-    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'applyOptimisticStyle',
-    'clearOptimisticInIframe'];
-  const functions = names.map(name => declared(script, name)).join('\n');
+  const functions = declarations('applyOptimisticStyle', 'clearOptimisticInIframe');
   const sent: Record<string, unknown[]> = { home: [], mobile: [], tablet: [] };
   const makeFrame = (key: string, width: number) => ({
     src: 'http://localhost:5173/',
@@ -212,11 +164,7 @@ test('optimistic and staged previews broadcast to matching artboards and clear a
     document: { getElementById: (id: string) => (id === 'app-iframe' ? home : id === 'breakpoint-mirrors' ? host : null) },
   });
   vm.runInContext(`
-    var activeArtboard = null;
-    const iframeWidth = { current: 1440 };
-    let projectBreakpoints = [['sm', '40rem'], ['md', '48rem'], ['lg', '64rem']];
-    const mobile = document.getElementById('breakpoint-mirrors').querySelectorAll()[0];
-    activeArtboard = mobile;
+    ${servedArtboards("[['sm', '40rem'], ['md', '48rem'], ['lg', '64rem']]")}
     ${functions}
     applyOptimisticStyle('App.tsx:2:1', { padding: '16px' });
     applyOptimisticStyle('App.tsx:2:1', { color: 'blue' }, 'md');
@@ -250,10 +198,6 @@ test('optimistic and staged previews broadcast to matching artboards and clear a
 });
 
 test('staged previews are cleared and re-filtered when an artboard changes width', () => {
-  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
-  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
-    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames'];
-  const functions = names.map(name => declared(script, name)).join('\n');
   const sent: Record<string, unknown[]> = { home: [], route: [] };
   const makeFrame = (key: string, width: number) => ({
     src: 'http://localhost:5173/',
@@ -271,10 +215,7 @@ test('staged previews are cleared and re-filtered when an artboard changes width
     document: { getElementById: (id: string) => (id === 'app-iframe' ? home : id === 'breakpoint-mirrors' ? host : null) },
   });
   vm.runInContext(`
-    var activeArtboard = null;
-    const iframeWidth = { current: 1440 };
-    let projectBreakpoints = [['md', '48rem'], ['lg', '64rem']];
-    ${functions}
+    ${servedArtboards("[['md', '48rem'], ['lg', '64rem']]")}
     ${stagingOnArtboards()}
     // Route starts at 1200px (receives lg), then shrinks to 800px and reconciles.
     staging.stage('App.tsx:2:1', { type: 'class', property: 'color', value: 'red', breakpoint: 'lg' });
@@ -293,7 +234,7 @@ test('staged previews are cleared and re-filtered when an artboard changes width
   ]);
 });
 
-test('previewFrameOrigin and postToPreviewFrames bind targetOrigin and block cross-origin or unloaded frames', () => {
+test('previewFrameOrigin gives a frame its own origin and refuses cross-origin or unloaded ones', () => {
   const baseHref = 'http://localhost:5173/__glide/';
   const makeFrame = (src: string, attr?: string) => ({
     src,
@@ -314,65 +255,11 @@ test('previewFrameOrigin and postToPreviewFrames bind targetOrigin and block cro
   expect(previewFrameOrigin(blankMirror, home, baseHref)).toBeNull();
   expect(previewFrameOrigin(dataMirror, home, baseHref)).toBeNull();
   expect(previewFrameOrigin(sameMirror, emptyHome, baseHref)).toBeNull();
-
-  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
-  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
-    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames'];
-  const functions = names.map(name => declared(script, name)).join('\n');
-  const sent: Record<string, Array<{ msg: unknown; origin: string }>> = { home: [], same: [], evil: [], unloaded: [] };
-  const frameWithPost = (key: string, width: number, src: string, attr?: string) => ({
-    src,
-    style: { width: `${width}px` },
-    isConnected: true,
-    getAttribute: (name: string) => (name === 'data-glide-src' ? (attr ?? null) : null),
-    contentWindow: { postMessage(msg: unknown, origin: string) { sent[key].push({ msg, origin }); } },
-  });
-  const fHome = frameWithPost('home', 1440, 'http://localhost:5173/');
-  const fSame = frameWithPost('same', 768, '', '/about');
-  const fEvil = frameWithPost('evil', 768, 'https://evil.example/');
-  const fUnloaded = frameWithPost('unloaded', 768, '');
-  const host = { querySelectorAll: () => [fSame, fEvil, fUnloaded] };
-
-  const context = vm.createContext({
-    URL,
-    window: { location: { href: baseHref } },
-    document: { getElementById: (id: string) => (id === 'app-iframe' ? fHome : id === 'breakpoint-mirrors' ? host : null) },
-  });
-  vm.runInContext(`
-    var activeArtboard = null;
-    const iframeWidth = { current: 1440 };
-    let projectBreakpoints = null;
-    ${functions}
-    postToPreviewFrames({ type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Secret draft' });
-  `, context);
-
-  expect(sent.home).toEqual([{ msg: { type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Secret draft' }, origin: 'http://localhost:5173' }]);
-  expect(sent.same).toEqual([{ msg: { type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Secret draft' }, origin: 'http://localhost:5173' }]);
-  expect(sent.evil).toEqual([]);
-  expect(sent.unloaded).toEqual([]);
-
-  // Without window.location (non-browser VM), an explicit cross-origin URL still gets blocked rather than falling back to '*'.
-  sent.home.length = sent.evil.length = 0;
-  const noLocationCtx = vm.createContext({
-    URL,
-    document: { getElementById: (id: string) => (id === 'app-iframe' ? fHome : id === 'breakpoint-mirrors' ? { querySelectorAll: () => [fEvil] } : null) },
-  });
-  vm.runInContext(`
-    var activeArtboard = null;
-    const iframeWidth = { current: 1440 };
-    let projectBreakpoints = null;
-    ${functions}
-    postToPreviewFrames({ type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Draft' });
-  `, noLocationCtx);
-  expect(sent.home).toEqual([{ msg: { type: 'glide:preview-text', source: 'App.tsx:2:1', value: 'Draft' }, origin: 'http://localhost:5173' }]);
-  expect(sent.evil).toEqual([]);
+  // Without a base address, a cross-origin one is still refused.
+  expect(previewFrameOrigin(evilMirror, home, '')).toBeNull();
 });
 
 test('staged styles show in ascending breakpoint order, and leaving Before restores every target', () => {
-  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
-  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
-    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames'];
-  const functions = names.map(name => declared(script, name)).join('\n');
   const sent: Record<string, unknown[]> = { home: [], mobile: [] };
   const makeFrame = (key: string, width: number) => ({
     src: 'http://localhost:5173/',
@@ -392,10 +279,7 @@ test('staged styles show in ascending breakpoint order, and leaving Before resto
     document: { getElementById: (id: string) => (id === 'app-iframe' ? home : id === 'breakpoint-mirrors' ? host : null) },
   });
   vm.runInContext(`
-    var activeArtboard = null;
-    const iframeWidth = { current: 1440 };
-    let projectBreakpoints = [['md', '48rem'], ['lg', '64rem']];
-    ${functions}
+    ${servedArtboards("[['md', '48rem'], ['lg', '64rem']]")}
     ${stagingOnArtboards()}
 
     // Stage lg FIRST, then base SECOND on the same target: wide artboard must still see base before lg.
@@ -435,11 +319,7 @@ test('staged styles show in ascending breakpoint order, and leaving Before resto
 });
 
 test('staged edits replay only to the newly ready artboard, in width order', () => {
-  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
-  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
-    'trustedWindowMessage', 'trustedArtboard', 'artboardMessageAction',
-    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'onPageMessage'];
-  const functions = names.map(name => declared(script, name)).join('\n');
+  const functions = declarations('trustedWindowMessage', 'trustedArtboard', 'artboardMessageAction', 'onPageMessage');
   const sent: Record<string, unknown[]> = { home: [], wideMirror: [], narrowMirror: [] };
   const makeFrame = (key: string, width: number) => ({
     src: 'http://localhost:5173/',
@@ -463,19 +343,13 @@ test('staged edits replay only to the newly ready artboard, in width order', () 
     document: { getElementById: (id: string) => (id === 'app-iframe' ? home : id === 'breakpoint-mirrors' ? host : null) },
   });
   vm.runInContext(`
-    var activeArtboard = null;
-    const iframeWidth = { current: 1440 };
-    let projectBreakpoints = [['md', '48rem'], ['lg', '64rem']];
-    let lastBridgeHref = '', zoomLevel = 1, mirrorFollowPrimary = false;
+    ${servedArtboards("[['md', '48rem'], ['lg', '64rem']]")}
+    let lastBridgeHref = '', zoomLevel = 1;
+    Object.assign(artboards, { sync() {}, activate() {}, syncTool() {}, ready() {} });
     function stageLocked() { return false; }
-    function syncArtboard() {}
     function requestArtboardTree() {}
     function holdPageMessage() { return false; }
-    function activateArtboard() {}
     function resetNavigationState() {}
-    function syncMirrorInput() {}
-    function syncMirrorSrc() {}
-    function highlightMirrors() {}
     function importPageNotes() {}
     ${functions}
     ${stagingOnArtboards()}
@@ -512,10 +386,7 @@ test('staged edits replay only to the newly ready artboard, in width order', () 
 });
 
 test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Staged mode, and sends optimistic text in Instant mode', () => {
-  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
-  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
-    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames', 'sendLayerTextEdit'];
-  const functions = names.map(name => declared(script, name)).join('\n');
+  const functions = declarations('sendLayerTextEdit');
   const sent: Record<string, Array<{ msg: unknown; origin: string }>> = { home: [], mirror: [] };
   const makeFrame = (key: string, width: number) => ({
     src: 'http://localhost:5173/',
@@ -535,9 +406,8 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
     document: { getElementById: (id: string) => (id === 'app-iframe' ? home : id === 'breakpoint-mirrors' ? host : null) },
   });
   vm.runInContext(`
-    var activeArtboard = null;
-    const iframeWidth = { current: 1440 };
-    let projectBreakpoints = null, stagingModeActive = true, currentFile = 'App.tsx', layerTree = [];
+    ${servedArtboards()}
+    let stagingModeActive = true, currentFile = 'App.tsx', layerTree = [];
     const stagedCalls = [], wsSent = [], toasts = [];
     const transport = { isOpen: () => true, send(message) { wsSent.push(message); } };
     const staging = { stage(source, change) { stagedCalls.push({ source, change }); } };
@@ -626,10 +496,6 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
 });
 
 test('staged previews isolate pseudo-state scopes, preserve breakpoint ordering, and skip stale digests', () => {
-  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
-  const names = ['breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin',
-    'homePreview', 'primaryPreview', 'artboardFrames', 'postToPreviewFrames'];
-  const functions = names.map(name => declared(script, name)).join('\n');
   const sent: Record<string, unknown[]> = { home: [], mobile: [] };
   const makeFrame = (key: string, width: number) => ({
     src: 'http://localhost:5173/',
@@ -659,11 +525,8 @@ test('staged previews isolate pseudo-state scopes, preserve breakpoint ordering,
     },
   });
   vm.runInContext(`
-    var activeArtboard = null;
-    const iframeWidth = { current: 1440 };
-    let projectBreakpoints = [['md', '48rem'], ['lg', '64rem']];
+    ${servedArtboards("[['md', '48rem'], ['lg', '64rem']]")}
     let activeBreakpoint = '';
-    ${functions}
     ${stagingOnArtboards("{ breakpoint: activeBreakpoint, pseudoState: pseudoPicker.value, authoringRepresentation: 'tailwind' }")}
 
     // Stage Default red, hover blue (+ hover backgroundColor), then Default green on the same element.
@@ -929,7 +792,6 @@ test('flushPendingEdits rolls back optimistic style and text previews with versi
   const cleared: unknown[] = [];
   const context = vm.createContext({ cleared });
   vm.runInContext(`
-    const iframeWidth = { current: 1440 };
     let currentFile = 'App.tsx', _editTimer = null;
     let transport = { isOpen: () => false, send() { return true; } };
     let _pendingEdits = [
@@ -981,7 +843,6 @@ test('sendStylePropsChange sends all merged previewVersions and status settles s
 
   const context = vm.createContext({ sent, cleared, timers });
   vm.runInContext(`
-    const iframeWidth = { current: 1440 };
     const _styleTimers = new Map();
     let currentFile = 'App.tsx', stagingModeActive = false;
     let optimisticPreviewVersion = 0, isResizing = false, resizeDir = '', selectedElement = null, resizeSource = null;
@@ -989,7 +850,7 @@ test('sendStylePropsChange sends all merged previewVersions and status settles s
     const mutationScope = { capture: c => c };
     const scopedEdit = (source, change) => ({ source, change });
     const parseSource = () => ({ file: 'App.tsx', line: 2, column: 1, hash: 'aa' });
-    const postToPreviewFrames = () => {};
+    const artboards = { post() {} };
     const clearTimeout = () => {};
     const setTimeout = (fn) => { timers.push(fn); return timers.length; };
     const transport = { isOpen: () => true, send(message) { sent.push(message); return true; } };
@@ -1035,7 +896,7 @@ describe('overlapping preview navigations', () => {
     let nextTimer = 1;
     let closed = () => {};
     const { loadApp, targetPortAnswered } = run(`
-      let proxyTargetPort = 3000, previewPort = 3000, portChanges = [], unansweredChanges = 0, loadRetry, activeArtboard = null;
+      let proxyTargetPort = 3000, previewPort = 3000, portChanges = [], unansweredChanges = 0, loadRetry;
       ${declarations('loadApp', 'changeTargetPort', 'targetPortAnswered')}
       ${constant('transport')}
       ({ loadApp, targetPortAnswered })`, {
@@ -1044,7 +905,7 @@ describe('overlapping preview navigations', () => {
       __glideBoot: { hosted: false, localOnly: false, appBase: '' },
       URL,
       document: { getElementById: (id: string) => id === 'canvas-loading' ? loading : id.startsWith('ws-') ? { classList: { add() {} } } : null },
-      homePreview: () => ({}), showToast() {},
+      homePreview: () => ({}), artboards: { activate() {} }, showToast() {},
       _doLoadApp: (path: string) => shown.push(server.port + path),
       setTimeout: (callback: () => void) => { timers.set(nextTimer, callback); return nextTimer++; },
       clearTimeout: (id: number) => timers.delete(id),

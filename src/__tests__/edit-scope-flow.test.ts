@@ -374,7 +374,6 @@ test('quick style changes carry the format, so Inline is refused for a usage sco
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
     let currentFile = 'src/main.tsx';
     let representation = '', stagingModeActive = false;
-    const iframeWidth = { current: 800 };
     const mutationScope = createMutationScope(() => ({ authoringRepresentation: representation || undefined }));
     let selectedElement = { source: 'src/Button.tsx:3:10', owners };
     const sent = [], toasts = [];
@@ -656,7 +655,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     const primaryPreview = () => ({ contentWindow: { postMessage(msg) { previewPosts.push(msg); } } });
     const transport = { isOpen: () => true, send(message) { sent.push(message); } };
     const mutationScope = createMutationScope(() => ({})), toasts = [];
-    function showToast(kind, message) { toasts.push(message); } function postToPreviewFrames() {}
+    function showToast(kind, message) { toasts.push(message); } const artboards = { post() {}, breakpoints: () => null };
     ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource',
       'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'dropMovedReferences', 'acceptTreeMessage', 'handleSceneUpdateMessage'])}
     function dispatchTree(msg) {
@@ -948,12 +947,11 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
     let currentFile = 'src/Button.tsx', stagingModeActive = true;
     let selectedElement = { source: 'src/Button.tsx:3:10' };
     let selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
-    const iframeWidth = { current: 800 };
     const mutationScope = createMutationScope(() => ({ authoringRepresentation: 'tailwind' }));
     const crypto = { randomUUID: () => 'tx-1' };
     const primaryPreview = () => ({ contentWindow: { postMessage(msg) { iframePosts.push(msg); } } });
     const showToast = (kind, msg) => toasts.push(kind + ':' + msg);
-    function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} function postToPreviewFrames() {}
+    function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} const artboards = { post() {}, breakpoints: () => null };
     let scopeResets = 0, scopeRequests = 0;
     const editScopeController = {
       reset() { scopeResets++; },

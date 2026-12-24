@@ -14,6 +14,8 @@ import { createSourceMapping } from '../source-mapping.js';
 import {
   getFileDigest, normalizePathSlash, ownerProofs, registerSourceAlias, sameSourceFile, setFileDigest,
 } from './file-versions.js';
+import { createArtboards } from './artboards.js';
+import { createLivePreview } from './preview.js';
 import { createStaging } from './staging.js';
 import { createEditorTransport } from './transport.js';
 import { createComments } from '../comments.js';
@@ -24,16 +26,8 @@ import { parsePixels, formatComputedLineHeight, formatCssLength } from '../css-l
 import { createInteractions } from '../interactions.js';
 import { createSelectionFeedback } from '../selection-feedback.js';
 import { createWorkspaceCanvas } from '../workspace-canvas.js';
-import { snapArtboard, placeArtboard, readArtboardLayout } from '../artboard-layout.js';
 import { createEditorNavigation } from '../editor-navigation.js';
-import {
-  previewWidths,
-  previewTargetFrames,
-  previewFrameOrigin,
-} from '../previews.js';
-import { routeParams, fillRoute } from '../artboards.js';
 import { createLayerSeparation } from '../layer-separation.js';
-import { resolveLivePreviewUrl } from '../live-preview.js';
 import { createPixelIcons } from '../pixel-icons.js';
 import { createUpdateUI } from '../update-ui.js';
 import { createStudioShell, computeLineDiff } from '../studio-shell.js';
@@ -113,6 +107,65 @@ const transport = createEditorTransport({
   },
   received: handleServerMessage,
 });
+const artboards = createArtboards({
+  dom: {
+    page: document.getElementById('app-iframe') as HTMLIFrameElement,
+    host: document.getElementById('breakpoint-mirrors'),
+    container: document.getElementById('canvas-container'),
+    breakpointsButton: document.getElementById('btn-breakpoints'),
+    breakpointSelect: document.getElementById('edit-breakpoint') as HTMLSelectElement,
+  },
+  layoutKey: __glideBoot.artboardLayoutKey,
+  appBase: __glideBoot.appBase,
+  canvas: () => ({
+    zoom: zoomLevel, snapObject: snapObjectEnabled, snapPixel: snapPixelEnabled,
+    componentRoots: [...componentRootSources], guides,
+  }),
+  selecting: () => currentTool === 'select',
+  selectedSource: () => selectedElement?.source || '',
+  pageHref: () => lastBridgeHref,
+  toast: showToast,
+  commitField: commitFocusedField,
+  clearSelection() {
+    clearEditorSelection();
+    hoveredElement = null;
+    hoveredRect = null;
+  },
+  synced: syncArtboardLayerFlags,
+  activated(frame) {
+    drawRulers();
+    const key = artboardKeyForFrame(frame);
+    expandedArtboards.add(key);
+    if (frame !== homePreview() && !(artboardTrees.get(key) || []).length) requestArtboardTree(frame);
+    if (layerTree !== null) renderLayersTree(layerTree);
+    livePreview.sync();
+  },
+  rendered: syncArtboardLayersAfterRender,
+  addressed: () => livePreview.sync(),
+  widthChanged: () => staging.reconcile(),
+  resized(width, height) {
+    drawRulers();
+    if (studioShell) studioShell.syncViewport(width, height || __glideBoot.defaultViewport.height);
+  },
+});
+// The page, which owns the route and the viewport size, and the artboard that has the editing stage.
+const homePreview = artboards.home, primaryPreview = artboards.active;
+const livePreview = createLivePreview({
+  dom: {
+    panel: document.getElementById('live-preview-panel'),
+    frame: document.getElementById('live-preview-iframe') as HTMLIFrameElement,
+    route: document.getElementById('live-preview-route'),
+    toggle: document.getElementById('btn-live-preview'),
+    close: document.getElementById('btn-live-preview-close'),
+    reload: document.getElementById('btn-live-preview-reload'),
+    popout: document.getElementById('btn-live-preview-popout'),
+    resizer: document.getElementById('live-preview-resizer'),
+  },
+  appBase: __glideBoot.appBase,
+  artboards,
+  toast: showToast,
+  resized: drawRulers,
+});
 const staging = createStaging({
   dom: {
     bar: document.getElementById('staging-bar'),
@@ -122,8 +175,8 @@ const staging = createStaging({
   scope: mutationScope,
   transport,
   parse: parseSource,
-  post: postToPreviewFrames,
-  breakpoints: () => projectBreakpoints,
+  post: artboards.post,
+  breakpoints: artboards.breakpoints,
   stagedMode: () => stagingModeActive,
   toast: showToast,
   counted: count => {
@@ -168,7 +221,7 @@ let selectedRect = null;
 let selectedComputedStyles = null;
 // The element the computed styles and the inspector's tag describe; a deselection can leave them behind.
 let selectedComputedSource = null;
-const componentRootSources = new Set();
+const componentRootSources = new Set<string>();
 const expandedNodeIds = new Set();
 
 // Phase 2 state
@@ -258,67 +311,9 @@ let resizeFinalH = 0;
     if (btnRight) btnRight.classList.toggle('active', !isCollapsed);
   }
 
- const iframeWidth = { current: 1440 };
-let breakpointsOn = false;
-// Pages the user added as artboards: { id, template, path, width, height (0 = fit content), scheme }. Editor state only.
-let routeArtboards = [], routeArtboardSeq = 0, knownRoutes = [];
-const MAX_ROUTE_ARTBOARDS = 12;
-let projectBreakpoints = null;
-let displaced = null;
-let mirrorFollowPrimary = false;
-// Where artboards sit and the pages the user added are workspace state: saved for this project in this browser, never in source.
-const ARTBOARD_LAYOUT_KEY = __glideBoot.artboardLayoutKey;
-const ARTBOARD_GAP = 60;
-let artboardPositions = Object.create(null);
-{
-  let saved = null;
-  try { saved = localStorage.getItem(ARTBOARD_LAYOUT_KEY); } catch (e) {}
-  const layout = readArtboardLayout(saved, MAX_ROUTE_ARTBOARDS);
-  routeArtboards = layout.routes; routeArtboardSeq = layout.seq; artboardPositions = layout.positions;
-}
-function saveArtboardLayout() {
-  const routes = routeArtboards.map(art => ({ id: art.id, template: art.template, path: art.path, width: art.width, height: art.height, scheme: art.scheme }));
-  try { localStorage.setItem(ARTBOARD_LAYOUT_KEY, JSON.stringify({ version: 1, seq: routeArtboardSeq, routes, positions: artboardPositions })); } catch (e) {}
-}
-// A change to the page artboards is one save and one render.
-function commitArtboards() {
-  saveArtboardLayout();
-  renderBreakpointMirrors();
-}
-// ── ARTBOARDS (E1b) ─────────────────────────────────────────────
-// The page is the first artboard and each breakpoint mirror another. All are real pages with
-// the bridge in them, trusted one by one (trustedArtboard) and never added by a message. The
-// editing stage (selection, handles, guides, tools) sits on one of them, the active artboard,
-// and moves when a click selects somewhere else. primaryPreview() is the active artboard;
-// homePreview() is the page itself, which owns the route, the viewport size and Preview.
-let activeArtboard = null;
-const STAGE_IDS = ['grid-overlay', 'iframe-blocker', 'draw-preview', 'overlay-svg', 'comments-container', 'asset-drop-shield'];
-function homePreview() {
-  return document.getElementById('app-iframe');
-}
-function primaryPreview() {
-  return activeArtboard && activeArtboard.isConnected ? activeArtboard : homePreview();
-}
 // The stage stays where it is during a gesture, another tool or a pan.
 function stageLocked() {
   return isDragging || isResizing || currentTool !== 'select' || spaceHeld;
-}
-function artboardFrames() {
-  const host = document.getElementById('breakpoint-mirrors');
-  return [homePreview()].concat(host ? Array.from(host.querySelectorAll('iframe.breakpoint-mirror')) : []);
-}
-// What the editor holds for a page it embeds: the canvas zoom, snapping and guides.
-function syncArtboard(frame) {
-  const win = frame && frame.contentWindow;
-  if (!win) return;
-  win.postMessage({ type: 'glide:set-zoom', zoom: zoomLevel }, '*');
-  win.postMessage({ type: 'glide:set-snap-object', enabled: snapObjectEnabled }, '*');
-  win.postMessage({ type: 'glide:set-snap-pixel', enabled: snapPixelEnabled }, '*');
-  win.postMessage({ type: 'glide:update-component-roots', roots: Array.from(componentRootSources) }, '*');
-  win.postMessage({ type: 'glide:update-user-guides', guides: guides }, '*');
-  // A page that reloaded has lost the scheme it was given.
-  if (frame.dataset && frame.dataset.scheme && frame.dataset.scheme !== 'auto') win.postMessage({ type: 'glide:set-color-scheme', scheme: frame.dataset.scheme }, '*');
-  if (typeof syncArtboardLayerFlags === 'function') syncArtboardLayerFlags(frame);
 }
 function clearEditorSelection() {
   isPendingPositionUpdate = false;
@@ -333,363 +328,6 @@ function clearEditorSelection() {
   showNoSelection();
   document.querySelectorAll('.layer-item').forEach(item => item.classList.remove('active'));
   if (typeof workspaceCanvas !== 'undefined' && workspaceCanvas) workspaceCanvas.clearSelection();
-}
-function activateArtboard(frame) {
-  const previous = primaryPreview();
-  const stage = frame && frame.parentElement;
-  if (!stage || frame === previous) return;
-  // A value being typed belongs to the selection it began on.
-  commitFocusedField();
-  // The selection and its handles are measured in one artboard's pixels, so another artboard starts afresh.
-  if (previous && previous.contentWindow) previous.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
-  clearEditorSelection();
-  hoveredElement = null;
-  hoveredRect = null;
-  const from = document.getElementById('frame-wrapper');
-  if (from) from.removeAttribute('id');
-  stage.id = 'frame-wrapper';
-  STAGE_IDS.forEach(id => { const part = document.getElementById(id); if (part) stage.appendChild(part); });
-  activeArtboard = frame === homePreview() ? null : frame;
-  syncArtboard(frame);
-  highlightMirrors();
-  drawRulers();
-  if (typeof expandedArtboards !== 'undefined') {
-    const activatedKey = frame === homePreview() ? 'home' : ((frame.dataset && frame.dataset.key) || 'home');
-    expandedArtboards.add(activatedKey);
-    if (frame !== homePreview() && typeof requestArtboardTree === 'function' && typeof artboardTrees !== 'undefined' && !(artboardTrees.get(activatedKey) || []).length) {
-      requestArtboardTree(frame);
-    }
-  }
-  if (typeof renderLayersTree === 'function' && typeof layerTree !== 'undefined' && layerTree !== null) {
-    renderLayersTree(layerTree);
-  }
-  if (typeof syncLivePreview === 'function') syncLivePreview();
-}
-function mirrorItems() {
-  const all = previewWidths(projectBreakpoints);
-  const primary = iframeWidth.current;
-  const list = [];
-  if (displaced && displaced.width !== primary && !all.some(item => item.width === displaced.width)) list.push(displaced);
-  all.forEach(item => { if (item.width !== primary) list.push(item); });
-  return list.slice(0, 3);
-}
-function proxyPath(href, assigned) {
-  try {
-    const ready = new URL(href, window.location.href);
-    const current = new URL(assigned || window.location.href, window.location.href);
-    const readyPath = ready.pathname + ready.search + ready.hash;
-    const currentPath = current.pathname + current.search + current.hash;
-    if (assigned && readyPath === currentPath && ready.origin === current.origin) return assigned;
-    const prefix = __glideBoot.appBase;
-    if (assigned && ready.origin === current.origin) {
-      if (prefix && readyPath !== prefix && readyPath.indexOf(prefix + '/') !== 0) return assigned;
-      return current.origin === window.location.origin ? readyPath : ready.href;
-    }
-    if (prefix && current.origin === window.location.origin) {
-      return (readyPath === prefix || readyPath.indexOf(prefix + '/') === 0) ? readyPath : prefix + readyPath;
-    }
-    return assigned;
-  } catch (err) {
-    return assigned;
-  }
-}
-function mirrorPageSrc() {
-  const primary = homePreview();
-  const assigned = (primary && primary.getAttribute('data-glide-src')) || '';
-  if (mirrorFollowPrimary || !lastBridgeHref) return assigned;
-  return proxyPath(lastBridgeHref, assigned);
-}
-// The selected element glows in every artboard but the one it is selected in.
-function highlightMirrors() {
-  const frames = artboardFrames();
-  if (frames.length < 2) return;
-  const source = selectedElement && selectedElement.source ? selectedElement.source : '';
-  const active = primaryPreview();
-  frames.forEach(frame => {
-    if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:highlight', source: frame === active ? '' : source }, '*');
-  });
-}
-function syncMirrorSrc() {
-  const next = mirrorPageSrc();
-  const primary = homePreview();
-  if (primary && next && !mirrorFollowPrimary) primary.setAttribute('data-glide-src', next);
-  const host = document.getElementById('breakpoint-mirrors');
-  if (!host || !next) return;
-  host.querySelectorAll('iframe.breakpoint-mirror:not([data-kind="route"])').forEach(frame => {
-    if (frame.getAttribute('data-glide-src') !== next) {
-      frame.setAttribute('data-glide-src', next);
-      frame.src = next;
-    }
-  });
-  if (typeof syncLivePreview === 'function') syncLivePreview();
-}
-// Every artboard but the page: the breakpoint previews of D3 (the page's route at other widths, while the
-// Breakpoints button is on) and the pages the user added. One list, one renderer.
-function artboardSpecs() {
-  const specs = breakpointsOn ? mirrorItems().map(item => ({ kind: 'breakpoint', key: 'bp:' + item.name + ':' + item.width,
-    name: item.name, width: item.width, height: 0, scheme: 'auto' })) : [];
-  routeArtboards.forEach(art => specs.push({ kind: 'route', key: 'route:' + art.id, id: art.id, name: art.path, path: art.path, width: art.width, height: art.height, scheme: art.scheme }));
-  return specs;
-}
-// A route of the page's own app, on the page's own origin: the origin is taken from the page, never from the route.
-function routeSrc(path) {
-  try {
-    const home = homePreview();
-    const anchor = (home && (home.src || home.getAttribute('data-glide-src'))) || '';
-    if (!anchor || typeof path !== 'string' || path.charAt(0) !== '/' || path.charAt(1) === '/' || path.indexOf('\\') >= 0) return null;
-    const base = new URL(anchor, window.location.href);
-    if (base.origin === 'null') return null;
-    const prefix = __glideBoot.appBase;
-    if (prefix && base.pathname !== prefix && base.pathname.indexOf(prefix + '/') !== 0) return null;
-    const src = base.origin + prefix + path;
-    const parsed = new URL(src);
-    if (parsed.origin !== base.origin) return null;
-    if (prefix && parsed.pathname !== prefix && parsed.pathname.indexOf(prefix + '/') !== 0) return null;
-    return src;
-  } catch (err) { return null; }
-}
-function setArtboardHeight(frame, height) {
-  if (!frame || !Number.isFinite(height)) return;
-  const next = Math.min(20000, Math.max(200, Math.round(height)));
-  frame.dataset.documentHeight = String(next);
-  // Fit content follows the page; a few pixels of change are not a reason to resize, which keeps a page that is as tall as its frame from growing.
-  if (frame.dataset.fit === '1' && Math.abs((parseFloat(frame.style.height) || 0) - next) >= 4) frame.style.height = next + 'px';
-}
-function applyArtboard(column, spec, homeHeight) {
-  const mirror = column.querySelector('iframe');
-  const route = spec.kind === 'route';
-  column.querySelector('.breakpoint-label').textContent = spec.name + ' · ' + spec.width;
-  mirror.title = spec.name;
-  const prevWidth = mirror.style.width;
-  mirror.style.width = spec.width + 'px';
-  if (prevWidth && prevWidth !== mirror.style.width) staging.reconcile();
-  mirror.dataset.fit = route && !spec.height ? '1' : '';
-  mirror.style.height = route && spec.height ? spec.height + 'px' : route && mirror.dataset.documentHeight ? mirror.dataset.documentHeight + 'px' : homeHeight;
-  if (route && !mirror.getAttribute('src')) {
-    const src = routeSrc(spec.path);
-    if (src) mirror.src = src;
-  }
-  if ((mirror.dataset.scheme || 'auto') !== spec.scheme) {
-    mirror.dataset.scheme = spec.scheme;
-    if (mirror.contentWindow) mirror.contentWindow.postMessage({ type: 'glide:set-color-scheme', scheme: spec.scheme }, '*');
-  }
-}
-function buildArtboard(spec) {
-  const column = document.createElement('div');
-  column.className = 'breakpoint-column';
-  column.dataset.key = spec.key;
-  const head = document.createElement('div');
-  head.className = 'breakpoint-head';
-  const label = document.createElement('button');
-  label.type = 'button';
-  label.className = 'breakpoint-label';
-  label.title = 'Drag to move';
-  // A drag that ends on the name is not a click on it.
-  label.addEventListener('click', event => { if (artboardDragged) { artboardDragged = false; event.stopImmediatePropagation(); } }, true);
-  label.addEventListener('pointerdown', event => startArtboardDrag(event, column, spec.key));
-  head.append(label);
-  const mirror = document.createElement('iframe');
-  mirror.className = 'breakpoint-mirror';
-  mirror.setAttribute('tabindex', '-1');
-  mirror.dataset.key = spec.key;
-  mirror.dataset.kind = spec.kind;
-  mirror.addEventListener('load', () => highlightMirrors());
-  if (spec.kind === 'breakpoint') {
-    label.addEventListener('click', () => swapWithPrimary({ name: spec.name, width: spec.width }));
-    const next = mirrorPageSrc();
-    if (next) { mirror.dataset.glideSrc = next; mirror.src = next; }
-  } else {
-    const gear = document.createElement('button');
-    gear.type = 'button'; gear.className = 'breakpoint-label'; gear.textContent = 'Settings'; gear.title = 'Width, height and colour scheme';
-    gear.addEventListener('click', () => toggleArtboardSettings(spec.id, head));
-    const close = document.createElement('button');
-    close.type = 'button'; close.className = 'breakpoint-label'; close.textContent = '×'; close.title = 'Remove this artboard'; close.setAttribute('aria-label', 'Remove artboard');
-    close.addEventListener('click', () => { routeArtboards = routeArtboards.filter(art => art.id !== spec.id); delete artboardPositions[spec.key]; commitArtboards(); });
-    head.append(gear, close);
-  }
-  column.append(head, mirror);
-  return column;
-}
-function toggleArtboardSettings(id, head) {
-  const open = head.querySelector('.artboard-settings');
-  if (open) { open.remove(); return; }
-  const art = routeArtboards.find(item => item.id === id);
-  if (!art) return;
-  const panel = document.createElement('div');
-  panel.className = 'artboard-settings';
-  const field = (text, control) => { const row = document.createElement('label'); row.append(text, control); panel.append(row); return control; };
-  const width = field('Width', Object.assign(document.createElement('input'), { type: 'number', min: 100, max: 4000, value: art.width }));
-  const height = field('Height', Object.assign(document.createElement('input'), { type: 'number', min: 200, max: 20000, placeholder: 'Fit content', value: art.height || '' }));
-  const scheme = field('Scheme', document.createElement('select'));
-  ['auto', 'light', 'dark'].forEach(name => scheme.append(new Option(name, name)));
-  scheme.value = art.scheme;
-  width.addEventListener('change', () => {
-    const next = Number(width.value);
-    if (Number.isInteger(next) && next >= 100 && next <= 4000) art.width = next; else width.value = art.width;
-    commitArtboards();
-  });
-  height.addEventListener('change', () => {
-    const next = height.value === '' ? 0 : Number(height.value);
-    if (next === 0 || (Number.isInteger(next) && next >= 200 && next <= 20000)) art.height = next; else height.value = art.height || '';
-    commitArtboards();
-  });
-  scheme.addEventListener('change', () => { art.scheme = scheme.value; commitArtboards(); });
-  head.append(panel);
-}
-/** Adds a route that list-routes returned as an artboard; a dynamic one asks for its values first. */
-function addRouteArtboard(templatePath) {
-  const route = knownRoutes.find(item => item.path === templatePath);
-  if (!route) return;
-  if (routeArtboards.length >= MAX_ROUTE_ARTBOARDS) { showToast('error', 'At most ' + MAX_ROUTE_ARTBOARDS + ' page artboards.'); return; }
-  const values = [];
-  for (const param of routeParams(route.path)) {
-    const answer = window.prompt('Value for ' + param.name + ' in ' + route.path + (param.rest ? ' (parts separated by /)' : '') + (param.optional ? ' (may be empty)' : ''), '');
-    if (answer === null) return;
-    values.push(answer);
-  }
-  const path = fillRoute(route.path, values);
-  if (path === null) { showToast('error', 'That value cannot be used in ' + route.path + '.'); return; }
-  if (!routeSrc(path)) { showToast('error', 'Load the app before adding a page.'); return; }
-  routeArtboards.push({ id: ++routeArtboardSeq, template: route.path, path, width: iframeWidth.current, height: 0, scheme: 'auto' });
-  commitArtboards();
-}
-function renderBreakpointMirrors() {
-  const host = document.getElementById('breakpoint-mirrors');
-  if (!host) return;
-  const specs = artboardSpecs();
-  host.classList.toggle('on', specs.length > 0);
-  const wanted = new Set(specs.map(spec => spec.key));
-  // The stage lives in the artboard it is on, so it goes back to the page before that artboard is removed.
-  if (activeArtboard && !wanted.has(activeArtboard.dataset.key)) activateArtboard(homePreview());
-  // An artboard that stays keeps its place: moving an iframe reloads it, so only removed ones leave and new ones are appended.
-  const existing = new Map();
-  host.querySelectorAll('.breakpoint-column').forEach(column => { if (wanted.has(column.dataset.key)) existing.set(column.dataset.key, column); else column.remove(); });
-  const frame = homePreview();
-  const height = frame ? (frame.style.height || (frame.offsetHeight >= 100 ? frame.offsetHeight + 'px' : '')) : '';
-  specs.forEach(spec => {
-    let column = existing.get(spec.key);
-    if (!column) { column = buildArtboard(spec); host.append(column); }
-    applyArtboard(column, spec, height);
-  });
-  layoutArtboards(specs);
-  highlightMirrors();
-  if (typeof syncArtboardLayersAfterRender === 'function') syncArtboardLayersAfterRender(wanted);
-}
-function pageArtboardRect() {
-  const page = homePreview();
-  return { x: 0, y: 0, width: (page && page.offsetWidth) || iframeWidth.current, height: (page && page.offsetHeight) || 0 };
-}
-function columnRect(column) {
-  return { x: parseFloat(column.style.left) || 0, y: parseFloat(column.style.top) || 0, width: column.offsetWidth, height: column.offsetHeight };
-}
-function placeColumn(column, point) {
-  column.style.left = point.x + 'px';
-  column.style.top = point.y + 'px';
-}
-// Positions are canvas units from the page's top-left corner. A saved place wins; every other artboard goes in the
-// row to the right of the page, or the first free place near it (placeArtboard), so none covers another.
-function layoutArtboards(specs) {
-  const host = document.getElementById('breakpoint-mirrors');
-  if (!host) return;
-  const columns = new Map();
-  host.querySelectorAll('.breakpoint-column').forEach(column => columns.set(column.dataset.key, column));
-  const page = pageArtboardRect();
-  const placed = [page];
-  specs.forEach(spec => {
-    const column = columns.get(spec.key), point = artboardPositions[spec.key];
-    if (column && point) { placeColumn(column, point); placed.push(columnRect(column)); }
-  });
-  let rowRight = page.width;
-  specs.forEach(spec => {
-    const column = columns.get(spec.key);
-    if (!column || artboardPositions[spec.key]) return;
-    const point = placeArtboard({ x: rowRight + ARTBOARD_GAP, y: 0, width: column.offsetWidth, height: column.offsetHeight }, placed, ARTBOARD_GAP);
-    placeColumn(column, point);
-    placed.push(columnRect(column));
-    rowRight = Math.max(rowRight, point.x + column.offsetWidth);
-  });
-}
-function drawArtboardGuides(lines) {
-  const host = document.getElementById('breakpoint-mirrors');
-  if (!host) return;
-  host.querySelectorAll('.artboard-guide').forEach(line => line.remove());
-  const thick = 1 / (zoomLevel || 1);
-  lines.forEach(line => {
-    const guide = document.createElement('div');
-    guide.className = 'artboard-guide';
-    const length = line.end - line.start;
-    Object.assign(guide.style, line.orientation === 'vertical'
-      ? { left: line.position + 'px', top: line.start + 'px', width: thick + 'px', height: length + 'px' }
-      : { left: line.start + 'px', top: line.position + 'px', width: length + 'px', height: thick + 'px' });
-    host.append(guide);
-  });
-}
-// An artboard moves by its name: 5 screen pixels before it does, in canvas units under any zoom, snapping to the
-// others unless Ctrl or Cmd is held. Its place is saved once, when the pointer is released.
-let artboardDragged = false;
-function startArtboardDrag(event, column, key) {
-  if (event.button !== 0 || currentTool !== 'select') return;
-  event.stopPropagation();
-  const handle = event.currentTarget;
-  const container = document.getElementById('canvas-container');
-  const startX = event.clientX, startY = event.clientY;
-  const from = columnRect(column);
-  let moved = false;
-  try { handle.setPointerCapture(event.pointerId); } catch (e) {}
-  const move = e => {
-    if (e.pointerId !== event.pointerId) return;
-    if (!moved && Math.hypot(e.clientX - startX, e.clientY - startY) < 5) return;
-    if (!moved) { moved = true; if (container) container.classList.add('artboard-dragging'); }
-    const drag = { x: from.x + (e.clientX - startX) / zoomLevel, y: from.y + (e.clientY - startY) / zoomLevel, width: from.width, height: from.height };
-    const others = [pageArtboardRect()];
-    document.querySelectorAll('#breakpoint-mirrors .breakpoint-column').forEach(other => { if (other !== column) others.push(columnRect(other)); });
-    const snapped = e.ctrlKey || e.metaKey ? { x: drag.x, y: drag.y, lines: [] } : snapArtboard(drag, others, 12);
-    placeColumn(column, snapped);
-    drawArtboardGuides(snapped.lines);
-  };
-  const end = e => {
-    if (e.pointerId !== event.pointerId) return;
-    handle.removeEventListener('pointermove', move);
-    handle.removeEventListener('pointerup', end);
-    handle.removeEventListener('pointercancel', end);
-    drawArtboardGuides([]);
-    if (container) container.classList.remove('artboard-dragging');
-    if (!moved) return;
-    artboardDragged = true;
-    setTimeout(() => { artboardDragged = false; }, 0);
-    const rect = columnRect(column);
-    artboardPositions[key] = { x: Math.round(rect.x), y: Math.round(rect.y) };
-    placeColumn(column, artboardPositions[key]);
-    saveArtboardLayout();
-  };
-  handle.addEventListener('pointermove', move);
-  handle.addEventListener('pointerup', end);
-  handle.addEventListener('pointercancel', end);
-}
-function suggestBreakpoint(width) {
-  const select = document.getElementById('edit-breakpoint');
-  if (!select) return;
-  let value = '';
-  previewWidths(projectBreakpoints).forEach(item => {
-    const listed = Array.prototype.some.call(select.options, option => option.value === item.name);
-    if (listed && item.width <= width) value = item.name;
-  });
-  select.value = value;
-}
-function swapWithPrimary(item) {
-  const previous = iframeWidth.current;
-  const known = previewWidths(projectBreakpoints).some(entry => entry.width === previous);
-  displaced = known ? null : { name: String(previous), width: previous };
-  setIframeWidth(item.width);
-  suggestBreakpoint(item.width);
-}
-const breakpointButton = document.getElementById('btn-breakpoints');
-if (breakpointButton) {
-  breakpointButton.addEventListener('click', () => {
-    breakpointsOn = !breakpointsOn;
-    breakpointButton.setAttribute('aria-pressed', breakpointsOn ? 'true' : 'false');
-    renderBreakpointMirrors();
-  });
 }
 
 function updateConnectionState(state) {
@@ -936,9 +574,8 @@ function handleServerMessage(message) {
   if (message.type === 'authenticated') {
     // shortcut: Tailwind from a CDN script is not detected, choose "Tailwind" in the Style format menu then.
     if (message.tailwind === false) document.getElementById('edit-representation').value = 'inline';
-    projectBreakpoints = Array.isArray(message.breakpoints) && message.breakpoints.length ? message.breakpoints : null;
     if (message.theme) renderThemePanel(message.theme);
-    if (breakpointsOn) renderBreakpointMirrors();
+    artboards.setBreakpoints(Array.isArray(message.breakpoints) && message.breakpoints.length ? message.breakpoints : null);
     transport.send({ type: 'get-tree', ...(currentFile ? { file: currentFile } : {}) });
     transport.send({ type: 'list-routes' });
     return;
@@ -1129,7 +766,7 @@ function handleServerMessage(message) {
         // Save feedback: subtle pulse on canvas border
         showSaveFlash();
       }
-      if (typeof scheduleLivePreviewReload === 'function') scheduleLivePreviewReload();
+      livePreview.scheduleReload();
     } else {
       console.error('[Glide] Server error:', message.error);
       workspaceCanvas.refresh();
@@ -1237,22 +874,6 @@ function handleServerMessage(message) {
   }
 }
 
-function postToPreviewFrames(payload, breakpoint, onlyFrame) {
-  const frames = onlyFrame ? [onlyFrame] : (typeof artboardFrames === 'function' ? artboardFrames() : [primaryPreview()]);
-  const home = typeof homePreview === 'function' ? homePreview() : primaryPreview();
-  const width = typeof iframeWidth !== 'undefined' && iframeWidth ? iframeWidth.current : 0;
-  const bps = typeof projectBreakpoints !== 'undefined' ? projectBreakpoints : null;
-  const targets = typeof previewTargetFrames === 'function'
-    ? previewTargetFrames(frames, home, width, breakpoint, bps)
-    : frames.filter(frame => frame && frame.contentWindow);
-  const baseHref = typeof window !== 'undefined' && window.location ? window.location.href : '';
-  targets.forEach(frame => {
-    const origin = typeof previewFrameOrigin === 'function' ? previewFrameOrigin(frame, home, baseHref) : null;
-    if (!origin) return;
-    frame.contentWindow.postMessage(payload, origin);
-  });
-}
-
 function applyOptimisticStyle(source, styles, breakpoint) {
   const version = typeof optimisticPreviewVersion === 'number' ? ++optimisticPreviewVersion : undefined;
   const payload = {
@@ -1261,7 +882,7 @@ function applyOptimisticStyle(source, styles, breakpoint) {
     styles: styles
   };
   if (version !== undefined) payload.version = version;
-  postToPreviewFrames(payload, breakpoint);
+  artboards.post(payload, breakpoint);
   return version;
 }
 
@@ -1320,7 +941,7 @@ function clearOptimisticInIframe(saved, sourceId, properties, options) {
   if (options && Array.isArray(options.excludeProperties) && options.excludeProperties.length > 0) {
     payload.excludeProperties = options.excludeProperties;
   }
-  postToPreviewFrames(payload);
+  artboards.post(payload);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1371,7 +992,7 @@ function sendEdit(change, fromPage) {
       value: change.value
     };
     if (previewVersion !== undefined) textPayload.version = previewVersion;
-    postToPreviewFrames(textPayload);
+    artboards.post(textPayload);
   }
 
   _pendingEdits.push({
@@ -1924,13 +1545,13 @@ function sendLayerTextEdit(source, newText, node) {
       value: newText
     };
     if (previewVersion !== undefined) textPayload.version = previewVersion;
-    postToPreviewFrames(textPayload);
+    artboards.post(textPayload);
   }
 
   // 2. Select element in active iframe so properties panel is in sync
   const iframe = primaryPreview();
   if (iframe && iframe.contentWindow) {
-    postToPreviewFrames({
+    artboards.post({
       type: 'glide:select-element-by-id',
       id: source,
       isShift: false
@@ -1947,7 +1568,7 @@ function sendLayerTextEdit(source, newText, node) {
 document.querySelectorAll('.device-btn[data-width]').forEach(btn => {
   btn.addEventListener('click', () => {
     const w = parseInt(btn.dataset.width, 10);
-    setIframeWidth(w);
+    artboards.setWidth(w);
     document.querySelectorAll('.device-btn[data-width]').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     document.getElementById('custom-width').value = '';
@@ -1957,36 +1578,10 @@ document.querySelectorAll('.device-btn[data-width]').forEach(btn => {
 document.getElementById('custom-width').addEventListener('change', (e) => {
   const w = parseInt(e.target.value, 10);
   if (w >= 100 && w <= 4000) {
-    setIframeWidth(w);
+    artboards.setWidth(w);
     document.querySelectorAll('.device-btn[data-width]').forEach(b => b.classList.remove('active'));
   }
 });
-
-function setIframeWidth(px) {
-  const frame = homePreview();
-  if (frame && Number.isFinite(px) && px >= 100 && px <= 4000) {
-    const prevWidth = frame.style.width;
-    frame.style.width = px + 'px';
-    iframeWidth.current = px;
-    if (typeof renderBreakpointMirrors === 'function') renderBreakpointMirrors();
-    if (prevWidth !== frame.style.width) staging.reconcile();
-    drawRulers();
-    if (typeof studioShell !== 'undefined' && studioShell) studioShell.syncViewport(px, parseInt(frame.style.height, 10) || frame.clientHeight || __glideBoot.defaultViewport.height);
-  }
-}
-
-function setIframeHeight(px) {
-  const frame = homePreview();
-  if (frame && Number.isFinite(px) && px >= 100 && px <= 4000) {
-    frame.style.height = px + 'px';
-    const wrapper = document.getElementById('frame-wrapper');
-    if (wrapper) wrapper.style.removeProperty('height');
-    const host = document.getElementById('breakpoint-mirrors');
-    if (host) host.querySelectorAll('iframe[data-kind="breakpoint"]').forEach(mirror => { mirror.style.height = frame.style.height; });
-    drawRulers();
-    if (typeof studioShell !== 'undefined' && studioShell) studioShell.syncViewport(iframeWidth.current, px);
-  }
-}
 
 // ═══════════════════════════════════════════════════════════════
 // ZOOM & PAN
@@ -2336,7 +1931,7 @@ function setTool(name) {
     return;
   }
   currentTool = name;
-  syncMirrorInput();
+  artboards.syncTool();
   if (name !== 'pen') {
     penPoints = [];
     const penEl = document.getElementById('pen-overlay');
@@ -2604,124 +2199,6 @@ document.addEventListener('keydown', (e) => {
 // CANVAS INTERACTIONS & SHAPE DRAWING
 // ═══════════════════════════════════════════════════════════════
 const canvasContainer = document.getElementById('canvas-container');
-// Only the Select tool works inside an artboard other than the page. Any other tool acts on the
-// page alone: the stage goes back to it and the other artboards stop taking pointer events.
-function syncMirrorInput() {
-  const pageOnly = currentTool !== 'select';
-  if (pageOnly && activeArtboard) activateArtboard(homePreview());
-  const mirrors = document.getElementById('breakpoint-mirrors');
-  if (mirrors) mirrors.classList.toggle('inert', pageOnly);
-}
-
-// ── E2 LIVE PREVIEW PANEL & POP-OUT ──────────────────────────────
-// Artboards stay frozen in design mode; the running app lives in #live-preview-iframe
-// (or a popped-out window) and is never trusted to send edits or selection to the editor.
-let livePreviewOpen = false;
-let livePreviewReloadTimer = null;
-const livePreviewWidthKey = 'glide_live_preview_width_v1';
-function resolveLivePreviewTarget() {
-  const home = homePreview();
-  const homeUrl = (home && (home.getAttribute('data-glide-src') || home.src)) || '';
-  if (!homeUrl) return null;
-  const active = primaryPreview();
-  let activeUrl = homeUrl;
-  if (active && active !== home && active.dataset && active.dataset.kind === 'route') {
-    activeUrl = active.getAttribute('data-glide-src') || active.src || homeUrl;
-  } else if (typeof mirrorPageSrc === 'function') {
-    activeUrl = mirrorPageSrc() || homeUrl;
-  }
-  return resolveLivePreviewUrl(activeUrl, homeUrl, window.location.href, __glideBoot.appBase);
-}
-function syncLivePreview(forceReload) {
-  const panel = document.getElementById('live-preview-panel');
-  const frame = document.getElementById('live-preview-iframe');
-  const routeEl = document.getElementById('live-preview-route');
-  const btn = document.getElementById('btn-live-preview');
-  if (btn) btn.setAttribute('aria-pressed', String(livePreviewOpen));
-  if (panel) panel.classList.toggle('open', livePreviewOpen);
-  if (!livePreviewOpen) {
-    if (frame && frame.getAttribute('src') && frame.getAttribute('src') !== 'about:blank') {
-      frame.removeAttribute('data-glide-src');
-      frame.src = 'about:blank';
-    }
-    return;
-  }
-  const target = resolveLivePreviewTarget();
-  if (!target || !frame) return;
-  if (routeEl) routeEl.textContent = target.routeLabel || '/';
-  const prevSrc = frame.getAttribute('data-glide-src') || '';
-  if (prevSrc !== target.iframeUrl) {
-    frame.setAttribute('data-glide-src', target.iframeUrl);
-    frame.src = target.iframeUrl;
-  } else if (forceReload) {
-    if (frame.contentWindow) {
-      frame.contentWindow.postMessage({ type: 'glide:reload' }, '*');
-    } else {
-      frame.src = target.iframeUrl;
-    }
-  }
-}
-function setLivePreviewOpen(open) {
-  livePreviewOpen = !!open;
-  if (livePreviewOpen) {
-    const panel = document.getElementById('live-preview-panel');
-    try {
-      const saved = Number(window.localStorage.getItem(livePreviewWidthKey));
-      if (panel && Number.isFinite(saved) && saved >= 280 && saved <= 960) panel.style.width = saved + 'px';
-    } catch (_) {}
-  }
-  syncLivePreview(false);
-  if (typeof drawRulers === 'function') drawRulers();
-}
-function scheduleLivePreviewReload() {
-  if (!livePreviewOpen) return;
-  if (livePreviewReloadTimer) clearTimeout(livePreviewReloadTimer);
-  livePreviewReloadTimer = setTimeout(() => {
-    livePreviewReloadTimer = null;
-    syncLivePreview(true);
-  }, 150);
-}
-function popOutLivePreview() {
-  const target = resolveLivePreviewTarget();
-  if (!target) { showToast('info', 'Load the app before popping out Live Preview.'); return; }
-  window.open(target.popoutUrl, '_blank', 'noopener,noreferrer');
-}
-const livePreviewBtn = document.getElementById('btn-live-preview');
-if (livePreviewBtn) livePreviewBtn.addEventListener('click', () => setLivePreviewOpen(!livePreviewOpen));
-const livePreviewCloseBtn = document.getElementById('btn-live-preview-close');
-if (livePreviewCloseBtn) livePreviewCloseBtn.addEventListener('click', () => setLivePreviewOpen(false));
-const livePreviewReloadBtn = document.getElementById('btn-live-preview-reload');
-if (livePreviewReloadBtn) livePreviewReloadBtn.addEventListener('click', () => syncLivePreview(true));
-const livePreviewPopoutBtn = document.getElementById('btn-live-preview-popout');
-if (livePreviewPopoutBtn) livePreviewPopoutBtn.addEventListener('click', popOutLivePreview);
-const livePreviewResizer = document.getElementById('live-preview-resizer');
-if (livePreviewResizer) {
-  livePreviewResizer.addEventListener('pointerdown', (e) => {
-    const panel = document.getElementById('live-preview-panel');
-    if (!panel || e.button !== 0) return;
-    e.preventDefault();
-    const startX = e.clientX;
-    const startWidth = panel.getBoundingClientRect().width || 420;
-    panel.classList.add('resizing');
-    let finalWidth = startWidth;
-    const onMove = (ev) => {
-      const maxW = Math.min(960, Math.max(320, Math.round(window.innerWidth * 0.6)));
-      finalWidth = Math.max(280, Math.min(maxW, Math.round(startWidth + (startX - ev.clientX))));
-      panel.style.width = finalWidth + 'px';
-    };
-    const onUp = () => {
-      panel.classList.remove('resizing');
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      try { window.localStorage.setItem(livePreviewWidthKey, String(finalWidth)); } catch (_) {}
-      if (typeof drawRulers === 'function') drawRulers();
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-  });
-}
 // A gesture that begins in the editor (a handle, a tool, a pan) must not be handed to the page it passes over.
 // Pages never deliver their own pointer events to the editor, so a press seen here began on the editor.
 let activePointerGesture = false;
@@ -3760,27 +3237,27 @@ function releasePageMessages() {
 window.addEventListener('message', onPageMessage);
 function onPageMessage(event) {
   // Each artboard is trusted on its own window and origin; see trustedArtboard. Only the active one is heard in full.
-  const sender = trustedArtboard(event, artboardFrames(), trustedWindowMessage, window.location.href);
+  const sender = trustedArtboard(event, artboards.frames(), trustedWindowMessage, window.location.href);
   if (!sender) return;
   const data = event.data;
   if (!data || !data.type) return;
   const action = artboardMessageAction(data, sender === primaryPreview(), stageLocked());
   if (action === 'ignore') return;
   if (action === 'ready') {
-    syncArtboard(sender);
+    artboards.sync(sender);
     if (typeof requestArtboardTree === 'function') requestArtboardTree(sender);
     staging.replay(sender);
     return;
   }
   if (action === 'size') {
-    setArtboardHeight(sender, data.height);
+    artboards.fitHeight(sender, data.height);
     if (typeof requestArtboardTree === 'function' && typeof artboardTrees !== 'undefined' && !(artboardTrees.get(artboardKeyForFrame(sender)) || []).length) {
       requestArtboardTree(sender);
     }
     return;
   }
   if (holdPageMessage(event)) return;
-  if (action === 'activate') activateArtboard(sender);
+  if (action === 'activate') artboards.activate(sender);
 
   if (data.type === 'glide:query-result') {
     const waiter = frameQueryWaiters.get(data.id);
@@ -3796,10 +3273,10 @@ function onPageMessage(event) {
       }
       lastBridgeHref = data.href;
     }
-    syncArtboard(sender);
+    artboards.sync(sender);
     if (typeof sender !== 'undefined' && sender && sender !== homePreview() && typeof requestArtboardTree === 'function') requestArtboardTree(sender);
     staging.replay(sender);
-    syncMirrorInput();
+    artboards.syncTool();
     importPageNotes();
     const loadingEl = document.getElementById('canvas-loading');
     if (loadingEl) loadingEl.style.display = 'none';
@@ -3817,9 +3294,7 @@ function onPageMessage(event) {
       currentFile = parsed.file;
       transport.send({ type: 'get-tree', file: parsed.file });
     }
-    mirrorFollowPrimary = false;
-    syncMirrorSrc();
-    highlightMirrors();
+    artboards.ready();
     return;
   }
 
@@ -3832,7 +3307,7 @@ function onPageMessage(event) {
   if (data.type === 'glide:document-height') {
     const iframe = primaryPreview();
     // Content extent is metadata. The selected viewport controls layout and media queries; only an artboard set to fit its content follows it.
-    if (iframe) setArtboardHeight(iframe, data.height);
+    if (iframe) artboards.fitHeight(iframe, data.height);
     return;
   }
 
@@ -4094,7 +3569,7 @@ function onPageMessage(event) {
     isDragging = false;
     if (data.outsideViewport && data.source && data.rect) {
       staging.stage(data.source, { type: 'detach', workspaceId: crypto.randomUUID(), x: Math.round(data.rect.x), y: Math.round(data.rect.y) }, data.source, true);
-      clearOverlay(); renderSnapGuides([]); highlightMirrors(); return;
+      clearOverlay(); renderSnapGuides([]); artboards.highlight(); return;
     }
     isPendingPositionUpdate = true;
     clearTimeout(window.__glide_pending_position_timeout);
@@ -4204,7 +3679,7 @@ function onPageMessage(event) {
   if (data.type === 'glide:element-selected-by-id') {
     selectedElement = { source: data.source };
   }
-  highlightMirrors();
+  artboards.highlight();
 }
 
 let lastRequestedTreeFile = null;
@@ -4481,12 +3956,12 @@ function renderLayersTree(tree) {
   const groups = [{
     key: 'home',
     label: homeLabel || 'Page',
-    meta: iframeWidth.current + 'px',
+    meta: artboards.width() + 'px',
     frame: homePreview(),
     nodes: (tree && tree.length) ? tree : (artboardTrees.get('home') || []),
   }];
-  artboardSpecs().forEach(spec => {
-    const mirrorFrame = hostEl ? hostEl.querySelector('iframe[data-key="' + spec.key.replace(/"/g, '') + '"]') : null;
+  artboards.specs().forEach(spec => {
+    const mirrorFrame = hostEl ? hostEl.querySelector<HTMLIFrameElement>('iframe[data-key="' + spec.key.replace(/"/g, '') + '"]') : null;
     groups.push({
       key: spec.key,
       label: spec.name,
@@ -4666,7 +4141,7 @@ function renderLayersTree(tree) {
     item.addEventListener('click', (e) => {
       if (e.target.closest('.layer-actions') || e.target.closest('.layer-caret')) return;
       if (group.frame && group.frame !== primaryPreview()) {
-        activateArtboard(group.frame);
+        artboards.activate(group.frame);
       }
       if (typeof workspaceCanvas !== 'undefined' && workspaceCanvas) workspaceCanvas.clearSelection();
       if (isComponent) {
@@ -4920,7 +4395,7 @@ function renderLayersTree(tree) {
     header.append(meta);
 
     header.addEventListener('click', () => {
-      if (group.frame && group.frame !== primaryPreview()) activateArtboard(group.frame);
+      if (group.frame && group.frame !== primaryPreview()) artboards.activate(group.frame);
       if (!expandedArtboards.has(group.key)) {
         expandedArtboards.add(group.key);
         if (!group.nodes.length && group.frame) requestArtboardTree(group.frame);
@@ -5064,7 +4539,7 @@ function _doLoadApp(url, iframe, loading, statusEl) {
         clearOverlay();
       }
     } else {
-      highlightMirrors();
+      artboards.highlight();
     }
     setTimeout(function() { if (loading) loading.style.display = 'none'; }, 300);
     if (iframe.contentWindow) {
@@ -5082,18 +4557,13 @@ function _doLoadApp(url, iframe, loading, statusEl) {
   iframe.onerror = function() {
     if (statusEl) statusEl.textContent = '❌ Failed to load. Is the app running at ' + url + '?';
   };
-  iframe.setAttribute('data-glide-src', url);
-  mirrorFollowPrimary = true;
-  iframe.src = url;
-  syncMirrorSrc();
-  // Page artboards restored before the app had an address get theirs now.
-  if (routeArtboards.length) renderBreakpointMirrors();
+  artboards.load(url);
 }
 
 function loadApp(url) {
   clearTimeout(loadRetry);
   // The route belongs to the page: its ready message has to be heard in full, so the page takes the stage back first.
-  if (activeArtboard) activateArtboard(homePreview());
+  artboards.activate(homePreview());
   const iframe = homePreview();
   const loading = document.getElementById('canvas-loading');
   const statusEl = document.getElementById('load-status');
@@ -5198,7 +4668,7 @@ function showNoSelection() {
   document.getElementById('selected-tag').textContent = '';
   const jumpBtn = document.getElementById('btn-jump-definition');
   if (jumpBtn) jumpBtn.style.display = 'none';
-  highlightMirrors();
+  artboards.highlight();
   if (typeof codePanelActive !== 'undefined' && codePanelActive && typeof renderCodePanelEmpty === 'function') {
     renderCodePanelEmpty('Select an element on the canvas to inspect its source code.');
   }
@@ -5210,7 +4680,7 @@ function showNoSelection() {
 }
 
 function showPropsPanel(tagName) {
-  highlightMirrors();
+  artboards.highlight();
   selectionFeedback(!!selectedElement, !!(selectedElement && parseSource(selectedElement.source)));
   // A mapped template can render more than one element. Make the scope
   // of source edits visible instead of implying an instance-only edit.
@@ -6803,7 +6273,7 @@ document.getElementById('selected-tag-picker').addEventListener('change', event 
 /** Lists the app's file routes in the Pages panel; apps without file routes keep the current page. */
 function renderRoutes(routes) {
   const list = document.getElementById('pages-list');
-  knownRoutes = routes;
+  artboards.setRoutes(routes);
   document.getElementById('route-options').replaceChildren(...routes.filter(route => !route.dynamic).map(route => new Option(route.path, route.path)));
   if (!routes.length) return;
   list.replaceChildren(...routes.map(route => {
@@ -6827,7 +6297,7 @@ function renderRoutes(routes) {
     const add = document.createElement('button');
     add.type = 'button'; add.className = 'page-add'; add.textContent = '+'; add.title = 'Add ' + route.path + ' to the canvas'; add.setAttribute('aria-label', 'Add ' + route.path + ' as an artboard');
     add.style.cssText = 'flex:none;width:24px;background:transparent;border:none;color:var(--text-secondary);cursor:pointer;font-size:14px;';
-    add.addEventListener('click', () => addRouteArtboard(route.path));
+    add.addEventListener('click', () => artboards.addRoute(route.path));
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;align-items:center;';
     item.style.flex = '1';
@@ -7126,20 +6596,7 @@ function refreshAnimationPanel() {
 }
 
 function replaySelectedAnimation() {
-  if (!selectedElement || !selectedElement.source) return;
-  const source = selectedElement.source;
-  const liveFrame = document.getElementById('live-preview-iframe');
-  if (!liveFrame) return;
-  if (!livePreviewOpen) {
-    setLivePreviewOpen(true);
-    liveFrame.addEventListener('load', () => {
-      if (liveFrame.contentWindow) liveFrame.contentWindow.postMessage({ type: 'glide:replay-animation', source }, '*');
-    }, { once: true });
-    return;
-  }
-  if (liveFrame.contentWindow) {
-    liveFrame.contentWindow.postMessage({ type: 'glide:replay-animation', source }, '*');
-  }
+  if (selectedElement?.source) livePreview.replay(selectedElement.source);
 }
 
 const animTriggerEl = document.getElementById('anim-trigger');
@@ -8512,9 +7969,9 @@ const viewportController = createViewportPresets({
   defaultWidth: __glideBoot.defaultViewport.width,
   defaultHeight: __glideBoot.defaultViewport.height,
   getHomePreview: () => homePreview(),
-  getIframeWidth: () => iframeWidth.current,
-  setIframeWidth: (w) => setIframeWidth(w),
-  setIframeHeight: (h) => setIframeHeight(h),
+  getIframeWidth: artboards.width,
+  setIframeWidth: artboards.setWidth,
+  setIframeHeight: artboards.setHeight,
   fitToScreen: () => fitToScreen(),
   closeStudioPopovers: (id) => {
     if (typeof studioShell !== 'undefined' && studioShell && studioShell.closePopovers) {
@@ -8667,7 +8124,7 @@ studioShell = createStudioShell({
   lineDiff: computeDiffHelper,
   onViewportPreset: function(w) {
     viewportController.clearActivePreset();
-    setIframeWidth(w);
+    artboards.setWidth(w);
     viewportController.setWidthInput(w);
     syncViewportTriggerLabel(w, getCurrentViewportHeight());
     fitToScreen();

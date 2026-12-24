@@ -8,7 +8,7 @@ import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
-import { servedStaging, stagingAlone } from './editor-script.js';
+import { servedArtboards, servedStaging, stagingAlone } from './editor-script.js';
 
 const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
 // Walked once: one test looks up dozens of pieces, and a walk per lookup took it past its time limit in CI.
@@ -229,11 +229,11 @@ test('dropping an element outside the page stages its move to the canvas instead
   const context = vm.createContext({ crypto: { randomUUID: () => 'w1' } });
   vm.runInContext(`
     let isDragging = true, isPendingPositionUpdate = false;
-    const staged = [], written = [], window = {};
+    const staged = [], written = [], window = {}, artboards = { highlight() {} };
     const staging = { stage(source, change, previewTarget, fromPage) { staged.push({ source, change, fromPage }); } };
     function mutateWorkspace(...args) { written.push(args); }
     function detachToCanvas(...args) { written.push(args); }
-    function clearOverlay() {} function renderSnapGuides() {} function highlightMirrors() {}
+    function clearOverlay() {} function renderSnapGuides() {}
     const data = { type: 'glide:element-drag-end', outsideViewport: true, source: 'App.tsx:2:1', rect: { x: 900.4, y: 30.6, width: 100, height: 40 } };
     (function() { ${branch('glide:element-drag-end')} })();
   `, context);
@@ -318,7 +318,6 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
       const mutationScope = createMutationScope(() => ({}));
       const sourceFileAliases = new Map(), fileDigests = new Map(), selectionSnapshots = new Map();
       const _styleTimers = new Map(), _pendingEdits = [];
-      const iframeWidth = { current: 1440 };
       const toasts = [], sentBatches = [];
       const appliedTransactions = new Set();
       let currentFile = 'App.tsx', stagingModeActive = false, pendingStampRemaps = [];
@@ -329,9 +328,10 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
       const document = { getElementById: () => null };
       const window = {};
       function primaryPreview() { return null; }
-      ${fn('postToPreviewFrames')}
+      const artboards = { post() {}, breakpoints: () => null, highlight() {} };
+      const livePreview = { scheduleReload() {} };
       function clearOptimisticInIframe() {}
-      function clearOverlay() {} function showNoSelection() {} function renderSnapGuides() {} function highlightMirrors() {}
+      function clearOverlay() {} function showNoSelection() {} function renderSnapGuides() {}
       function showSaveFlash() {} function releasePageMessages() {} function trackStaleStamps() {}
       function showToast(kind, text) { toasts.push({ kind, text }); }
       const transport = {
@@ -549,7 +549,7 @@ test('edits the page reports wait for Apply even in Instant mode; edits made in 
   vm.runInContext(`
     let stagingModeActive = false, selectedElement = { source: 'App.tsx:2:1' }, selectedComputedStyles = null, _editTimer = null, _pendingEdits = [];
     let currentFile = 'App.tsx';
-    const iframeWidth = { current: 800 }, staged = [], sent = [];
+    const staged = [], sent = [], artboards = { post() {} };
     const transport = { isOpen: () => true, send(message) { sent.push(message); } };
     const mutationScope = { capture: change => change };
     const document = { getElementById: () => null };
@@ -559,7 +559,7 @@ test('edits the page reports wait for Apply even in Instant mode; edits made in 
     function parseSource(source) { return { file: 'App.tsx', line: 2, column: 1 }; }
     function applyOptimisticStyle() {}
     function clearTimeout() {} function setTimeout(fn) { fn(); }
-    ${fn('postToPreviewFrames')} ${fn('sendEdit')} ${fn('flushPendingEdits')} ${fn('sendPositionChange')}
+    ${fn('sendEdit')} ${fn('flushPendingEdits')} ${fn('sendPositionChange')}
     sendEdit({ type: 'text', value: 'From page' }, true);
     sendPositionChange('App.tsx:2:1', { left: '4px', top: '8px' }, 'static', true);
     sendEdit({ type: 'text', value: 'From editor' });
@@ -905,8 +905,7 @@ test('staged Before/After previews style, layout, text, and call-site scope targ
     };
     function showToast() {}
     ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')}
-    var activeArtboard = null;
-    ${fn('previewFrameOrigin')} ${fn('homePreview')} ${fn('primaryPreview')} ${fn('postToPreviewFrames')} ${servedStaging()}
+    ${servedArtboards()} ${servedStaging()}
     setFileDigest('Parent.tsx', 'dig-p');
     setFileDigest('App.tsx', 'dig-a');
     staging.stage('Parent.tsx:10:5', { type: 'style', value: { color: 'red' } }, 'Button.tsx:4:3');
@@ -1002,9 +1001,9 @@ test('inactive home iframe HMR reload preserves the active mirror overlay', () =
     let lastLoadedAppUrl = null, lastBridgeHref = 'http://localhost:7777/__glide_proxy__/';
     let selectedRect = { x: 10, y: 20, width: 100, height: 40 };
     let selectedRects = [selectedRect], hoveredRect = null, isPendingPositionUpdate = false;
-    let mirrorFollowPrimary = false, snapObjectEnabled = true, snapPixelEnabled = true, zoomLevel = 1;
+    let snapObjectEnabled = true, snapPixelEnabled = true, zoomLevel = 1;
     let overlayClears = 0, highlightCalls = 0, navResets = 0;
-    const componentRootSources = new Set(), routeArtboards = [];
+    const componentRootSources = new Set();
     const posted = [];
     const homeFrame = {
       src: '',
@@ -1019,9 +1018,7 @@ test('inactive home iframe HMR reload preserves the active mirror overlay', () =
     function primaryPreview() { return active; }
     function resetNavigationState() { navResets++; }
     function clearOverlay() { overlayClears++; }
-    function highlightMirrors() { highlightCalls++; }
-    function syncMirrorSrc() {}
-    function renderBreakpointMirrors() {}
+    const artboards = { load() {}, highlight() { highlightCalls++; } };
     ${fn('_doLoadApp')}
     _doLoadApp('http://localhost:7777/__glide_proxy__/', homeFrame, null, null);
     // Reload finishes while a mirror artboard holds the active stage.
