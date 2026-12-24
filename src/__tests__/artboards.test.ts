@@ -39,7 +39,7 @@ function router() {
     const mirror = { name: 'mirror', src: '${ORIGIN}/', contentWindow: { name: 'mirror' } };
     let frames = [home, mirror], active = home;
     let locked = false, held = false;
-    const log = [], frameQueryWaiters = new Map();
+    const log = [], frameQueryWaiters = new Map(), staging = { replay() {} };
     function stageLocked() { return locked; }
     function artboardFrames() { return frames; }
     function primaryPreview() { return active; }

@@ -14,6 +14,7 @@ import { createSourceMapping } from '../source-mapping.js';
 import {
   getFileDigest, normalizePathSlash, ownerProofs, registerSourceAlias, sameSourceFile, setFileDigest,
 } from './file-versions.js';
+import { createStaging } from './staging.js';
 import { createEditorTransport } from './transport.js';
 import { createComments } from '../comments.js';
 import { createSourceProps } from '../source-props.js';
@@ -27,7 +28,6 @@ import { snapArtboard, placeArtboard, readArtboardLayout } from '../artboard-lay
 import { createEditorNavigation } from '../editor-navigation.js';
 import {
   previewWidths,
-  breakpointMinWidth,
   previewTargetFrames,
   previewFrameOrigin,
 } from '../previews.js';
@@ -76,12 +76,7 @@ const transport = createEditorTransport({
     };
   },
   error: error => showToast('error', error),
-  rejected: transactionId => {
-    if (pendingBatch && pendingBatch.batchId === transactionId) {
-      pendingBatch = null;
-      updateStagingBarUI();
-    }
-  },
+  rejected: transactionId => staging.rejected(transactionId),
   // The files changed outside the editor: reload their digests/scopes so the next edit can save.
   stale: files => {
     files.forEach(file => {
@@ -89,8 +84,7 @@ const transport = createEditorTransport({
     });
     editScopeController.reset();
     editScopeController.request();
-    if (pendingBatch) reportStaleEdits();
-    else showToast('info', 'The file changed outside Glide. Glide reloaded it; make the edit again.');
+    if (!staging.reportStale()) showToast('info', 'The file changed outside Glide. Glide reloaded it; make the edit again.');
   },
   connecting: () => updateConnectionState('connecting'),
   opened: () => {
@@ -119,6 +113,25 @@ const transport = createEditorTransport({
   },
   received: handleServerMessage,
 });
+const staging = createStaging({
+  dom: {
+    bar: document.getElementById('staging-bar'),
+    count: document.getElementById('staging-count'),
+    previewLabel: document.getElementById('staging-preview-label'),
+  },
+  scope: mutationScope,
+  transport,
+  parse: parseSource,
+  post: postToPreviewFrames,
+  breakpoints: () => projectBreakpoints,
+  stagedMode: () => stagingModeActive,
+  toast: showToast,
+  counted: count => {
+    if (!studioShell) return;
+    studioShell.syncStagedCount(count);
+    studioShell.syncHistoryDiff(historyStack, historyCurrentIndex, count);
+  },
+});
 const commentStore = createComments();
 let currentFile = null;
 let selectedElement = null;
@@ -146,7 +159,7 @@ const sourceProps = createSourceProps({
   digest: file => getFileDigest(file),
   send: message => transport.send(message),
   edit: (source, change, digest) => {
-    if (stagingModeActive) { stageEdit(source, change, selectedElement ? selectedElement.source : source); return; }
+    if (stagingModeActive) { staging.stage(source, change, selectedElement ? selectedElement.source : source); return; }
     const parsed = parseSource(source);
     if (parsed) transport.send({ type: 'edit', ...parsed, expectedDigest: digest, change });
   }
@@ -449,9 +462,7 @@ function applyArtboard(column, spec, homeHeight) {
   mirror.title = spec.name;
   const prevWidth = mirror.style.width;
   mirror.style.width = spec.width + 'px';
-  if (prevWidth && prevWidth !== mirror.style.width && typeof reconcileStagedPreviews === 'function') {
-    reconcileStagedPreviews();
-  }
+  if (prevWidth && prevWidth !== mirror.style.width) staging.reconcile();
   mirror.dataset.fit = route && !spec.height ? '1' : '';
   mirror.style.height = route && spec.height ? spec.height + 'px' : route && mirror.dataset.documentHeight ? mirror.dataset.documentHeight + 'px' : homeHeight;
   if (route && !mirror.getAttribute('src')) {
@@ -1088,28 +1099,7 @@ function handleServerMessage(message) {
       appliedTransactions.add(message.transactionId);
       if (appliedTransactions.size > 200) appliedTransactions.delete(appliedTransactions.values().next().value);
     }
-    let continueStagedApply = false;
-    if (message.action === 'batch-edit' && pendingBatch && message.transactionId === pendingBatch.batchId) {
-      const finishedBatch = pendingBatch;
-      pendingBatch = null;
-      if (message.success) {
-        finishedBatch.items.forEach(({ source, key, item }) => {
-          const props = stagedEdits.get(source);
-          if (props && props.get(key) === item) props.delete(key);
-          if (props && props.size === 0) stagedEdits.delete(source);
-        });
-        stagedAppliedCount += (typeof message.count === 'number' ? message.count : finishedBatch.edits.length);
-        continueStagedApply = !!(finishedBatch.continueAfter && getStagedCount() > 0);
-        if (!continueStagedApply) {
-          clearPreviewInIframe();
-          showToast('success', 'Applied ' + stagedAppliedCount + ' source changes');
-          stagedAppliedCount = 0;
-        }
-      } else {
-        stagedAppliedCount = 0;
-      }
-      updateStagingBarUI();
-    }
+    const continueStagedApply = staging.settle(message);
     if (message.transactionId && (message.transactionId === duplicateTransaction || message.transactionId === insertTransaction)) {
       if (message.transactionId === duplicateTransaction) duplicateTransaction = null;
       if (message.transactionId === insertTransaction) insertTransaction = null;
@@ -1125,9 +1115,7 @@ function handleServerMessage(message) {
     }
     if (message.success) {
       applyTransactionMappings(message);
-      if (continueStagedApply && getStagedCount() > 0) {
-        applyStagedEdits(true);
-      }
+      if (continueStagedApply) staging.applyRest();
       refreshSelectionPanels();
       if (typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof requestProjectAssets === 'function') {
         requestProjectAssets();
@@ -1280,7 +1268,7 @@ function applyOptimisticStyle(source, styles, breakpoint) {
 let _editTimer = null;
 let _pendingEdits = [];
 
-// ── STAGED EDITS BUFFER STATE ──
+// ── WRITEBACK MODE: STAGED OR INSTANT ──
 let stagingModeActive = true;
 try {
   const savedMode = localStorage.getItem('glide_writeback_mode');
@@ -1290,33 +1278,23 @@ try {
     stagingModeActive = true;
   }
 } catch(e) {}
-const stagedEdits = new Map(); // sourceId -> Map<propKey, { change, parsed, timestamp }>
-let pendingBatch = null;
-let stagedAppliedCount = 0;
 const appliedTransactions = new Set();
-const STAGED_STRUCTURAL_TYPES = new Set([
-  'delete', 'duplicate', 'paste', 'insert', 'group', 'ungroup',
-  'reorder', 'reparent', 'arrange', 'detach', 'attach',
-  'workspace-position', 'retag', 'extract', 'insert-markup'
-]);
-let previewState = 'after'; // 'after' = previewing staged, 'before' = previewing original
 
 function syncWritebackModeUI() {
   const btnLive = document.getElementById('mode-btn-live');
   const btnStaged = document.getElementById('mode-btn-staged');
   if (btnLive) btnLive.classList.toggle('active', !stagingModeActive);
   if (btnStaged) btnStaged.classList.toggle('active', stagingModeActive);
-  updateStagingBarUI();
 }
 
 function setWritebackMode(mode) {
   if (mode === 'live') {
-    const count = getStagedCount();
+    const count = staging.count();
     stagingModeActive = false;
     try { localStorage.setItem('glide_writeback_mode', 'live'); } catch(e) {}
     syncWritebackModeUI();
     if (count > 0) {
-      applyStagedEdits();
+      staging.apply();
       showToast('success', '⚡ Instant Mode active: applied ' + count + ' staged edit' + (count > 1 ? 's' : '') + ' directly to disk.');
     } else {
       showToast('info', '⚡ Instant Mode active: edits write directly to source code on disk immediately.');
@@ -1327,14 +1305,6 @@ function setWritebackMode(mode) {
     syncWritebackModeUI();
     showToast('info', '📦 Staged Mode active: edits are buffered in memory. Click "Apply Changes" at bottom to commit to code.');
   }
-}
-
-function previewStyleInIframe(sourceId, styles, breakpoint, onlyFrame) {
-  postToPreviewFrames({
-    type: 'glide:preview-style',
-    sourceId: sourceId,
-    styles: styles
-  }, breakpoint, onlyFrame);
 }
 
 /** Ends Instant-mode previews across every artboard: now for a failed save, after re-render for a saved one, or scoped/excluded by element. */
@@ -1351,286 +1321,6 @@ function clearOptimisticInIframe(saved, sourceId, properties, options) {
     payload.excludeProperties = options.excludeProperties;
   }
   postToPreviewFrames(payload);
-}
-
-function clearPreviewInIframe(sourceId) {
-  postToPreviewFrames({
-    type: 'glide:clear-preview',
-    sourceId: sourceId || undefined
-  });
-}
-
-function getStagedCount() {
-  let count = 0;
-  stagedEdits.forEach(propMap => {
-    count += propMap.size;
-  });
-  return count;
-}
-
-function updateStagingBarUI() {
-  const bar = document.getElementById('staging-bar');
-  const countEl = document.getElementById('staging-count');
-  const previewLabel = document.getElementById('staging-preview-label');
-  const count = getStagedCount();
-  if (typeof studioShell !== 'undefined' && studioShell) {
-    studioShell.syncStagedCount(count);
-    studioShell.syncHistoryDiff(typeof historyStack !== 'undefined' ? historyStack : [], typeof historyCurrentIndex !== 'undefined' ? historyCurrentIndex : -1, count);
-  }
-  if (!bar || !countEl || !previewLabel) return;
-
-  // Edits made on the page are staged in Instant mode too, so the bar shows whenever any wait.
-  if (count > 0) {
-    bar.style.display = 'inline-flex';
-    countEl.textContent = count + ' change' + (count > 1 ? 's' : '') + ' staged';
-    previewLabel.textContent = previewState === 'after' ? 'Before' : 'After';
-  } else {
-    bar.style.display = 'none';
-  }
-}
-
-// fromPage: the page reported this edit. Its scripts can post that message without the user doing
-// anything, so it waits for Apply, a click in the editor, even in Instant mode.
-function stageEdit(source, change, previewTarget, fromPage, sideEffectFiles) {
-  change = mutationScope.capture(change);
-  if (pendingBatch) {
-    showToast('info', 'Wait for the current source changes to finish.');
-    return false;
-  }
-  const parsed = parseSource(source);
-  if (!parsed) {
-    showToast('error', 'This element has no editable source mapping.');
-    return false;
-  }
-  parsed.expectedDigest = getFileDigest(parsed.file);
-  if (!parsed.expectedDigest) {
-    showToast('error', 'Source mapping is not ready. Select the element again.');
-    return false;
-  }
-  let sideEffectDigests = null;
-  if (Array.isArray(sideEffectFiles) && sideEffectFiles.length) {
-    sideEffectDigests = {};
-    for (let i = 0; i < sideEffectFiles.length; i++) {
-      const seFile = sideEffectFiles[i];
-      const seDigest = getFileDigest(seFile);
-      if (!seDigest) {
-        showToast('error', 'Source mapping is not ready. Select the element again.');
-        return false;
-      }
-      sideEffectDigests[seFile] = seDigest;
-    }
-  }
-
-  const domTarget = previewTarget || source;
-  if (!stagedEdits.has(source)) {
-    stagedEdits.set(source, new Map());
-  }
-  const propMap = stagedEdits.get(source);
-  mutationScope.entries(change).forEach(entry => {
-    propMap.set(entry.key, {
-      change: entry.change,
-      parsed,
-      ...(sideEffectFiles && sideEffectFiles.length
-        ? { sideEffectFiles: sideEffectFiles.slice(), sideEffectDigests: { ...sideEffectDigests } }
-        : {}),
-      previewTarget: domTarget,
-      timestamp: Date.now()
-    });
-  });
-
-  const wasBefore = previewState !== 'after';
-  previewState = 'after';
-  if (typeof applyStagedPreviews === 'function') {
-    applyStagedPreviews(wasBefore ? null : domTarget);
-  } else if (change.type === 'class' && change.property) {
-    previewStyleInIframe(domTarget, { [change.property]: change.value }, change.breakpoint);
-  } else if (['multi-class', 'style', 'layout'].includes(change.type) && typeof change.value === 'object') {
-    previewStyleInIframe(domTarget, change.value, change.breakpoint);
-  } else if (change.type === 'text') {
-    postToPreviewFrames({
-      type: 'glide:preview-text',
-      source: domTarget,
-      value: change.value
-    });
-  } else if (change.property) {
-    previewStyleInIframe(domTarget, { [change.property]: change.value }, change.breakpoint);
-  }
-
-  updateStagingBarUI();
-  if (fromPage && !stagingModeActive) showToast('info', 'Edits made on the page are staged. Click Apply to save them.');
-  return true;
-}
-
-function applyStagedPreviews(filterTarget, onlyFrame, activePseudoState) {
-  const pickerEl = typeof document !== 'undefined' && document.getElementById ? document.getElementById('edit-pseudo-state') : null;
-  const selectedState = typeof activePseudoState === 'string' ? activePseudoState : ((pickerEl && pickerEl.value) || '');
-  const prevPseudo = applyStagedPreviews._lastPseudoState || '';
-  if (!onlyFrame && prevPseudo && prevPseudo !== selectedState) {
-    if (typeof clearPreviewInIframe === 'function') clearPreviewInIframe();
-    filterTarget = null;
-  }
-  if (!onlyFrame) applyStagedPreviews._lastPseudoState = selectedState;
-
-  const stylesByTarget = new Map();
-  const textByTarget = new Map();
-  stagedEdits.forEach((propMap, source) => {
-    propMap.forEach((item) => {
-      const domTarget = item.previewTarget || source;
-      if (filterTarget && domTarget !== filterTarget) return;
-      if (item.parsed && item.parsed.file && item.parsed.expectedDigest) {
-        const curDigest = getFileDigest(item.parsed.file);
-        if (curDigest && curDigest !== item.parsed.expectedDigest) return;
-      }
-      if (item.sideEffectDigests) {
-        const seFiles = Object.keys(item.sideEffectDigests);
-        for (let si = 0; si < seFiles.length; si++) {
-          const curSe = getFileDigest(seFiles[si]);
-          if (curSe && curSe !== item.sideEffectDigests[seFiles[si]]) return;
-        }
-      }
-      const ch = item.change;
-      if (ch.type === 'text') {
-        textByTarget.set(domTarget, ch.value);
-        return;
-      }
-      const ps = ch.pseudoState || '';
-      if (ps && ps !== selectedState) return;
-      const bp = ch.breakpoint || '';
-      const bucketKey = JSON.stringify([domTarget, ps, bp]);
-      if (['multi-class', 'style', 'layout'].includes(ch.type) && ch.value && typeof ch.value === 'object') {
-        if (!stylesByTarget.has(bucketKey)) stylesByTarget.set(bucketKey, { domTarget, pseudoState: ps, breakpoint: bp, styles: {} });
-        Object.assign(stylesByTarget.get(bucketKey).styles, ch.value);
-      } else if (ch.property) {
-        if (!stylesByTarget.has(bucketKey)) stylesByTarget.set(bucketKey, { domTarget, pseudoState: ps, breakpoint: bp, styles: {} });
-        stylesByTarget.get(bucketKey).styles[ch.property] = ch.value;
-      }
-    });
-  });
-  const bps = typeof projectBreakpoints !== 'undefined' ? projectBreakpoints : null;
-  Array.from(stylesByTarget.values()).sort((a, b) => {
-    const pa = a.pseudoState ? 1 : 0;
-    const pb = b.pseudoState ? 1 : 0;
-    if (pa !== pb) return pa - pb;
-    const wa = typeof breakpointMinWidth === 'function' ? (breakpointMinWidth(a.breakpoint, bps) ?? 0) : 0;
-    const wb = typeof breakpointMinWidth === 'function' ? (breakpointMinWidth(b.breakpoint, bps) ?? 0) : 0;
-    return wa - wb;
-  }).forEach(({ domTarget, breakpoint, styles }) => {
-    if (Object.keys(styles).length > 0) previewStyleInIframe(domTarget, styles, breakpoint || undefined, onlyFrame);
-  });
-  textByTarget.forEach((value, domTarget) => {
-    postToPreviewFrames({ type: 'glide:preview-text', source: domTarget, value }, undefined, onlyFrame);
-  });
-}
-
-function replayStagedPreviewsForFrame(frame) {
-  if (!frame || typeof stagedEdits === 'undefined' || !stagedEdits.size || previewState !== 'after') return;
-  applyStagedPreviews(null, frame);
-}
-
-function reconcileStagedPreviews() {
-  if (typeof stagedEdits === 'undefined' || !stagedEdits.size || previewState !== 'after') return;
-  clearPreviewInIframe();
-  applyStagedPreviews._lastPseudoState = '';
-  applyStagedPreviews();
-}
-
-function togglePreviewMode() {
-  if (previewState === 'after') {
-    previewState = 'before';
-    clearPreviewInIframe();
-    applyStagedPreviews._lastPseudoState = '';
-  } else {
-    previewState = 'after';
-    applyStagedPreviews();
-  }
-  updateStagingBarUI();
-}
-
-function discardStagedEdits() {
-  if (pendingBatch) return;
-  clearPreviewInIframe();
-  applyStagedPreviews._lastPseudoState = '';
-  stagedEdits.clear();
-  previewState = 'after';
-  updateStagingBarUI();
-  showToast('info', 'Discarded all staged changes');
-}
-
-function reportStaleEdits() {
-  showToast('info', 'A file changed after you staged these edits, so ' + (stagedAppliedCount ? 'the rest were not' : 'none were')
-    + ' saved. Discard them and make them again.');
-}
-
-function applyStagedEdits(continuing) {
-  const isContinuation = continuing === true;
-  if (!transport.isOpen()) {
-    showToast('error', 'WebSocket not connected');
-    return;
-  }
-  if (pendingBatch) {
-    transport.send({ type: 'batch-edit', batchId: pendingBatch.batchId, edits: pendingBatch.edits });
-    return;
-  }
-  if (!isContinuation) stagedAppliedCount = 0;
-  const regularEdits = [];
-  const regularItems = [];
-  const structuralEdits = [];
-  const structuralItems = [];
-  stagedEdits.forEach((propMap, source) => {
-    propMap.forEach((item, key) => {
-      const payload = {
-        file: item.parsed.file,
-        expectedDigest: item.parsed.expectedDigest,
-        line: item.parsed.line,
-        column: item.parsed.column,
-        hash: item.parsed.hash,
-        ...(item.sideEffectFiles ? { sideEffectFiles: item.sideEffectFiles } : {}),
-        ...(item.sideEffectDigests ? { sideEffectDigests: item.sideEffectDigests } : {}),
-        change: item.change
-      };
-      if (item.change && STAGED_STRUCTURAL_TYPES.has(item.change.type)) {
-        structuralItems.push({ source, key, item });
-        structuralEdits.push(payload);
-      } else {
-        regularItems.push({ source, key, item });
-        regularEdits.push(payload);
-      }
-    });
-  });
-
-  // The server refuses a stale edit, but only once its own transaction comes. By then the ones before it are saved.
-  const outdated = (file, digest) => (getFileDigest(file) || digest) !== digest;
-  if (regularEdits.concat(structuralEdits).some(edit => outdated(edit.file, edit.expectedDigest)
-    || Object.entries(edit.sideEffectDigests || {}).some(([file, digest]) => outdated(file, digest)))) {
-    reportStaleEdits();
-    return;
-  }
-
-  // Structural actions (such as a staged drag-out detach) must each run in their own transaction.
-  // Run non-structural edits first, then each structural edit one at a time after remapping.
-  let edits = [];
-  let items = [];
-  let continueAfter = false;
-  if (regularEdits.length > 0) {
-    edits = regularEdits;
-    items = regularItems;
-    continueAfter = structuralEdits.length > 0;
-  } else if (structuralEdits.length > 0) {
-    edits = [structuralEdits[0]];
-    items = [structuralItems[0]];
-    continueAfter = structuralEdits.length > 1;
-  }
-
-  if (edits.length === 0) return;
-
-  pendingBatch = { batchId: 'batch:' + crypto.randomUUID(), edits, items, continueAfter };
-  transport.send({
-    type: 'batch-edit',
-    batchId: pendingBatch.batchId,
-    edits: edits
-  });
-
-  if (!isContinuation) showToast('info', 'Waiting for source persistence');
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1662,7 +1352,7 @@ function sendEdit(change, fromPage) {
 
   // Intercept style & class edits when Staged Mode is enabled
   if ((stagingModeActive || fromPage) && change.type !== 'position' && change.type !== 'bake-position') {
-    stageEdit(target, change, selectedElement.source, fromPage, sideEffectFiles);
+    staging.stage(target, change, selectedElement.source, fromPage, sideEffectFiles);
     return;
   }
 
@@ -1974,47 +1664,7 @@ function applyTransactionMappings(message) {
   });
 
   const remap = source => (remaps.length ? sourceMapping.remap(source, remaps, currentFile) : source);
-  if (typeof stagedEdits !== 'undefined' && stagedEdits.size) {
-    const entries = Array.from(stagedEdits.entries());
-    stagedEdits.clear();
-    const stage = (key, propKey, item) => {
-      if (!stagedEdits.has(key)) stagedEdits.set(key, new Map());
-      stagedEdits.get(key).set(propKey, item);
-    };
-    entries.forEach(([sourceKey, propMap]) => {
-      const nextKey = remap(sourceKey);
-      const nextParsed = parseSource(nextKey);
-      propMap.forEach((item, propKey) => {
-        const inFile = file => !!file && sameSourceFile(file, item.parsed.file);
-        const changed = changedFiles.find(f => inFile(f.path) || inFile(f.relativePath));
-        // Made before an outside change: this save's moves say nothing about its line.
-        if (changed && item.parsed.expectedDigest !== changed.oldDigest) { stage(sourceKey, propKey, item); return; }
-        if (isDeleted(sourceKey)) return;
-        const baseParsed = nextParsed ? { ...item.parsed, ...nextParsed } : { ...item.parsed };
-        if (changed) baseParsed.expectedDigest = changed.newDigest;
-        let nextSideEffectDigests = item.sideEffectDigests;
-        if (item.sideEffectDigests && changedFiles.length) {
-          const updatedDigests = { ...item.sideEffectDigests };
-          Object.keys(updatedDigests).forEach(seKey => {
-            const seChanged = changedFiles.find(f =>
-              (f.path && sameSourceFile(f.path, seKey))
-              || (f.relativePath && sameSourceFile(f.relativePath, seKey))
-            );
-            if (seChanged && seChanged.newDigest && updatedDigests[seKey] === seChanged.oldDigest) updatedDigests[seKey] = seChanged.newDigest;
-          });
-          nextSideEffectDigests = updatedDigests;
-        }
-        const nextPreview = item.previewTarget ? remap(item.previewTarget) : nextKey;
-        // The same object: a batch on its way finds the items it applied by identity.
-        stage(nextKey, propKey, Object.assign(item, {
-          parsed: baseParsed,
-          ...(nextSideEffectDigests ? { sideEffectDigests: nextSideEffectDigests } : {}),
-          previewTarget: nextPreview
-        }));
-      });
-    });
-    if (typeof updateStagingBarUI === 'function') updateStagingBarUI();
-  }
+  staging.remap(changedFiles, remap, isDeleted);
 
   // A deleted element keeps its last reference. Remapping it would attach the request to whatever landed there.
   // shortcut: undo past the snapshot that revived a request detaches it instead of retargeting the source. Upgrade when a restoration should follow the element.
@@ -2238,7 +1888,7 @@ function sendLayerTextEdit(source, newText, node) {
   // 1. Staged Mode (single rollback path via glide:preview-text) or Direct Mode (validated WS + optimistic)
   if (stagingModeActive) {
     if (node) node.text = newText;
-    stageEdit(source, change);
+    staging.stage(source, change);
   } else {
     if (!transport.isOpen()) {
       renderLayersTree(layerTree);
@@ -2319,7 +1969,7 @@ function setIframeWidth(px) {
     frame.style.width = px + 'px';
     iframeWidth.current = px;
     if (typeof renderBreakpointMirrors === 'function') renderBreakpointMirrors();
-    if (prevWidth !== frame.style.width && typeof reconcileStagedPreviews === 'function') reconcileStagedPreviews();
+    if (prevWidth !== frame.style.width) staging.reconcile();
     drawRulers();
     if (typeof studioShell !== 'undefined' && studioShell) studioShell.syncViewport(px, parseInt(frame.style.height, 10) || frame.clientHeight || __glideBoot.defaultViewport.height);
   }
@@ -4119,7 +3769,7 @@ function onPageMessage(event) {
   if (action === 'ready') {
     syncArtboard(sender);
     if (typeof requestArtboardTree === 'function') requestArtboardTree(sender);
-    if (typeof replayStagedPreviewsForFrame === 'function') replayStagedPreviewsForFrame(sender);
+    staging.replay(sender);
     return;
   }
   if (action === 'size') {
@@ -4148,7 +3798,7 @@ function onPageMessage(event) {
     }
     syncArtboard(sender);
     if (typeof sender !== 'undefined' && sender && sender !== homePreview() && typeof requestArtboardTree === 'function') requestArtboardTree(sender);
-    if (typeof replayStagedPreviewsForFrame === 'function') replayStagedPreviewsForFrame(sender);
+    staging.replay(sender);
     syncMirrorInput();
     importPageNotes();
     const loadingEl = document.getElementById('canvas-loading');
@@ -4443,7 +4093,7 @@ function onPageMessage(event) {
    if (data.type === 'glide:element-drag-end') {
     isDragging = false;
     if (data.outsideViewport && data.source && data.rect) {
-      stageEdit(data.source, { type: 'detach', workspaceId: crypto.randomUUID(), x: Math.round(data.rect.x), y: Math.round(data.rect.y) }, data.source, true);
+      staging.stage(data.source, { type: 'detach', workspaceId: crypto.randomUUID(), x: Math.round(data.rect.x), y: Math.round(data.rect.y) }, data.source, true);
       clearOverlay(); renderSnapGuides([]); highlightMirrors(); return;
     }
     isPendingPositionUpdate = true;
@@ -4731,7 +4381,7 @@ function updateHistoryUI(stack, currentIndex) {
     list.appendChild(row);
   });
   if (typeof studioShell !== 'undefined' && studioShell) {
-    studioShell.syncHistoryDiff(stack, currentIndex, typeof getStagedCount === 'function' ? getStagedCount() : 0);
+    studioShell.syncHistoryDiff(stack, currentIndex, staging.count());
     if (incomingId && !known && incoming) {
       const diffFile = incoming.diffs && incoming.diffs[0] ? incoming.diffs[0].file : (currentFile || '');
       studioShell.recordAgentActivity('AST', incoming.description || 'Source edit', diffFile);
@@ -6650,7 +6300,7 @@ document.querySelectorAll('.props-section').forEach(section => {
 function sendStyleChange(source, property, value) {
   const scoped = scopedEdit(source, mutationScope.capture({ type: 'class', property, value }));
   if (!scoped) return;
-  if (stagingModeActive) { stageEdit(scoped.source, scoped.change, source, false, scoped.sideEffectFiles); return; }
+  if (stagingModeActive) { staging.stage(scoped.source, scoped.change, source, false, scoped.sideEffectFiles); return; }
   if (!transport.isOpen()) return;
   const parsed = parseSource(scoped.source);
   if (!parsed) return;
@@ -6758,7 +6408,7 @@ function sendStylePropsChange(source, styles, tokens) {
   let change = scoped.change;
   const sideEffectFiles = scoped.sideEffectFiles;
   if (tokens) change = { ...change, tokens: { ...(change.tokens || {}), ...tokens } };
-  if (stagingModeActive) { stageEdit(scoped.source, change, source, false, sideEffectFiles); return; }
+  if (stagingModeActive) { staging.stage(scoped.source, change, source, false, sideEffectFiles); return; }
   if (!transport.isOpen()) return;
 
   // Apply optimistically immediately
@@ -6833,7 +6483,7 @@ function sendMultiClassChange(source, styles) {
   const scoped = scopedEdit(source, mutationScope.capture({ type: 'multi-class', value: styles }));
   if (!scoped) return;
   if (stagingModeActive) {
-    stageEdit(scoped.source, scoped.change, source, false, scoped.sideEffectFiles);
+    staging.stage(scoped.source, scoped.change, source, false, scoped.sideEffectFiles);
     return;
   }
   if (!transport.isOpen()) return;
@@ -6854,7 +6504,7 @@ function sendMultiClassChange(source, styles) {
 function sendPositionChange(source, styles, layoutPosition, fromPage, previewVersion) {
   const change = mutationScope.capture({ type: 'layout', value: styles,
     layoutPosition: layoutPosition || (selectedComputedStyles && selectedComputedStyles.position) || 'static' });
-  if (stagingModeActive || fromPage) return stageEdit(source, change, source, fromPage);
+  if (stagingModeActive || fromPage) return staging.stage(source, change, source, fromPage);
   if (!transport.isOpen()) return false;
   const parsed = parseSource(source);
   if (!parsed) return false;
@@ -7296,7 +6946,7 @@ document.querySelectorAll('[data-interaction-state]').forEach(button => button.a
 }));
 document.getElementById('edit-pseudo-state').addEventListener('change', () => {
   renderStates();
-  if (typeof reconcileStagedPreviews === 'function') reconcileStagedPreviews();
+  staging.reconcile();
 });
 document.getElementById('edit-representation').addEventListener('change', renderStates);
 let interactionMotionInline = false;
@@ -7573,7 +7223,7 @@ document.getElementById('btn-extract').addEventListener('click', () => {
   if (!parsed || !transport.isOpen()) return;
   if (!/^[A-Z][A-Za-z0-9]*$/.test(name)) { showToast('error', 'Name the component with a capital letter, like PricingCard.'); return; }
   // Staged edits keep the positions they were made at; extraction would move them.
-  if (stagedEdits.size) { showToast('info', 'Apply or discard the staged changes first, then extract.'); return; }
+  if (staging.count()) { showToast('info', 'Apply or discard the staged changes first, then extract.'); return; }
   transport.send({ type: 'edit', file: parsed.file, line: parsed.line, column: parsed.column,
     expectedDigest: getFileDigest(parsed.file), change: { type: 'extract', name } });
 });
@@ -8985,7 +8635,7 @@ if (btnModeStaged) {
   btnModeStaged.addEventListener('click', () => {
     if (!(isWritebackToggleCompact() && stagingModeActive)) { setWritebackMode('staged'); return; }
     // The compact toggle shows only the active mode, so leaving Staged must not write the queue as a side effect.
-    if (getStagedCount() > 0) { showToast('info', 'Apply or discard the staged changes before switching to Instant.'); return; }
+    if (staging.count() > 0) { showToast('info', 'Apply or discard the staged changes before switching to Instant.'); return; }
     setWritebackMode('live');
   });
 }
@@ -8994,17 +8644,17 @@ syncWritebackModeUI();
 
 const btnTogglePreview = document.getElementById('staging-toggle-preview');
 if (btnTogglePreview) {
-  btnTogglePreview.addEventListener('click', togglePreviewMode);
+  btnTogglePreview.addEventListener('click', staging.togglePreview);
 }
 
 const btnDiscardStaged = document.getElementById('staging-discard-btn');
 if (btnDiscardStaged) {
-  btnDiscardStaged.addEventListener('click', discardStagedEdits);
+  btnDiscardStaged.addEventListener('click', staging.discard);
 }
 
 const btnApplyStaged = document.getElementById('staging-apply-btn');
 if (btnApplyStaged) {
-  btnApplyStaged.addEventListener('click', applyStagedEdits);
+  btnApplyStaged.addEventListener('click', staging.apply);
 }
 
 // Initialize 8-bit pixel icon suite, Hybrid Studio shell & footer changelog/npm updater

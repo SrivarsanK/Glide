@@ -72,6 +72,7 @@ function editor(names: string[]) {
     const document = { getElementById: () => null, querySelectorAll: () => [], addEventListener() {} };
     function showToast(kind, message) { toasts.push(message); }
     let glideClipboard = null;
+    const staging = { remap() {} };
     function applyOptimisticStyle() {}
     function populatePropsFromComputed() {} function commitFocusedField() {}
     function clearOverlay() {}

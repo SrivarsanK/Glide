@@ -21,7 +21,7 @@ const allowed: Record<string, number> = {
   'effects.test.ts': 4,
   'frame-queries.test.ts': 2,
   'live-preview.test.ts': 9,
-  'overlay.test.ts': 69,
+  'overlay.test.ts': 66,
   'package-updates.test.ts': 5,
   'previews.test.ts': 4,
   'shapes.test.ts': 9,

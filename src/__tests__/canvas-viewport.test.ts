@@ -64,6 +64,7 @@ function canvasHarness() {
     let expandedNodeIds = new Set();
     const snapObjectEnabled = true, snapPixelEnabled = true;
     var activeArtboard = null;
+    const staging = { reconcile() {} };
     function renderLayersTree() {}
     function pageRendered() {}
     ${functions}
