@@ -52,13 +52,13 @@ function sourceOf(id: string, file: string | null): string {
   return (file ? normalizePathSlash(file) + ':' : '') + Number(line) + ':' + (Number(column) + 1);
 }
 
-/** The elements in a page's answer. A page can answer with anything, so only what the panel can draw gets in. */
-function pageNodes(answer: unknown): ComponentTreeNode[] {
+/** The elements in a page's answer, each once. A page can answer with anything, so only what the panel can draw gets in. */
+function pageNodes(answer: unknown, seen = new Set<unknown>()): ComponentTreeNode[] {
   if (!Array.isArray(answer)) return [];
   const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
-  return answer.filter(item => typeof item?.id === 'string' && typeof item.name === 'string').map(item => ({
+  return answer.filter(item => typeof item?.id === 'string' && typeof item.name === 'string' && !seen.has(item) && seen.add(item)).map(item => ({
     id: item.id, name: item.name, className: text(item.className), text: text(item.text),
-    alt: text(item.alt), src: text(item.src), imageLabel: text(item.imageLabel), children: pageNodes(item.children),
+    alt: text(item.alt), src: text(item.src), imageLabel: text(item.imageLabel), children: pageNodes(item.children, seen),
   }));
 }
 

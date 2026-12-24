@@ -596,6 +596,21 @@ test('a page that answers with something else than elements spoils neither the p
   expect(asked).toEqual(['bp:md']);
 });
 
+test('an element that a page lists inside itself, or in two places, is drawn once', () => {
+  const drawn = (tree: unknown) => {
+    const { layers, page, labels } = setup();
+    layers.pageTree(page as any, [tree]);
+    return labels();
+  };
+  const loop = node('a', 'nav');
+  loop.children = [loop, node('b', 'i')];
+  expect(drawn(loop)).toEqual([['nav', ''], ['i', '']]);
+  // Shared children would double the rows at every level.
+  let shared = node('s', 'b');
+  for (let level = 0; level < 8; level++) shared = node('s' + level, 'b', { children: [shared, shared] });
+  expect(drawn(shared)).toHaveLength(9);
+});
+
 test('nothing is drawn before there is anything to list', () => {
   const { layers, page, rows, headers } = setup();
   layers.activated(page as any);
