@@ -29,7 +29,7 @@ Every request to the Glide editor and its server must pass two checks:
 1. **Host header.** The `Host` header must be in `allowedHosts`. The default list is `localhost:<port>`, `127.0.0.1:<port>` and `[::1]:<port>`.
 2. **Origin header.** If the browser sends an `Origin` header, it must be in `allowedOrigins`. The default is the request's own scheme and host, so `http://` or `https://` plus the `Host` value.
 
-Requests that fail both checks get `403 Request origin or host is not allowed.`
+A request is refused with `403 Request origin or host is not allowed.` if either check fails. Passing one check does not make up for failing the other.
 
 By default, the editor is served on `127.0.0.1` (or `[::1]`) and your app preview on `localhost`. Those two origins are different, so app scripts cannot run inside the editor's origin and read its session token. This is the loopback origin isolation.
 
@@ -68,22 +68,16 @@ export default defineConfig({
 });
 ```
 
-`glide.config.json`:
+You do not need a `remoteAccess` block for this. `localhost:5173` and `127.0.0.1:5173` are allowed by default, and adding `remoteAccess` turns off the loopback origin isolation described above.
 
-```json
-{
-  "remoteAccess": {
-    "allowedHosts": ["localhost:5173", "127.0.0.1:5173"],
-    "allowedOrigins": ["http://localhost:5173", "http://127.0.0.1:5173"]
-  }
-}
-```
-
-Publish the port when you start the container, for example `docker run -p 5173:5173 ...`. In a devcontainer, add `"forwardPorts": [5173]` to `devcontainer.json`. Then open the printed `Glide:` URL in your host browser.
+Publish the port to the host's loopback address only, so it stays on your own machine: `docker run -p 127.0.0.1:5173:5173 ...`. In a devcontainer, add `"forwardPorts": [5173]` to `devcontainer.json`. Then open the printed `Glide:` URL in your host browser.
 
 ## WSL2 and LAN
 
-Use the address your browser types. For the same machine under WSL2, that is usually `localhost`. For another device on your network, use the machine's LAN address (for example `192.168.1.20`) and the dev server port.
+Use the address your browser types. For the same machine under WSL2, that is usually `localhost`. For another device on your network, use the machine's LAN address (for example `192.168.1.20`) and the dev server port. Glide is served under `/__glide/`, so open `http://192.168.1.20:5173/__glide/` in the other device's browser. The address `http://192.168.1.20:5173` opens your app, not Glide. The printed local URL uses `localhost`, which refers to the remote device when opened there, so replace it with the LAN address.
+
+> [!CAUTION]
+> Only open a LAN address on a network you trust. The host and origin lists check the address a request uses, but they do not identify who is connecting. Use network-level access controls, such as a firewall or a private network, for any LAN example in this guide.
 
 `vite.config.ts`:
 
@@ -131,7 +125,7 @@ If your dev server uses HTTPS (Vite `server.https`), the browser sends an `https
 }
 ```
 
-For `glide mcp`, Node must trust your local development certificate authority. Set `NODE_EXTRA_CA_CERTS` to the CA file's path before the agent starts, then restart the client so its child process inherits the setting. See [MCP workflows](mcp-workflows.md) for the MCP setup steps.
+For `glide mcp`, Node must trust your local development certificate authority. Set `NODE_EXTRA_CA_CERTS` to the CA file's path before the agent starts, then restart the client so its child process inherits the setting. `glide mcp` connects by IP address (usually `127.0.0.1`), so the certificate must also cover that address in its subject alternative names, as well as `dev.internal`. Trusting the CA alone is not enough. See [MCP workflows](mcp-workflows.md) for the MCP setup steps.
 
 ## Troubleshooting
 
