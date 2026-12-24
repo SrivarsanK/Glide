@@ -85,6 +85,59 @@ test('a saved edit gets one reply when the update after it fails', async () => {
   expect(replies).toMatchObject([{ action: 'edit', success: true }]);
 });
 
+test('a saved undo, redo, or history jump gets one reply, and it says saved, when a step after it fails', async () => {
+  const f = await startTestProject(), client = await f.connect(), before = f.read();
+  await request(client, f.edit({ type: 'text', value: 'Changed' }));
+  const after = f.read(), received: any[] = [];
+  client.on('message', data => {
+    const message = JSON.parse(String(data));
+    if (message.type === 'status') received.push([message.action, message.success]);
+    if (message.type === 'HISTORY_UPDATE') received.push(message.type);
+  });
+  const answers = async (message: object) => {
+    received.length = 0;
+    const { history } = await request(client, message);
+    // Anything else the message caused arrives before the answer to this request.
+    await request(client, { type: 'list-routes' }, 'routes');
+    const answered = [...received];
+    // The reply names the restored position itself, because the update may not have arrived.
+    const now = await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+    expect(history).toEqual({ stack: now.stack.map(({ id }: { id: string }) => ({ id })), currentIndex: now.currentIndex });
+    return answered;
+  };
+  const fail = () => { throw new Error('closed'); };
+  const broadcast = vi.spyOn(f.server, 'broadcast').mockImplementation(fail);
+  try {
+    expect(await answers({ type: 'undo' })).toEqual([['undo', true]]);
+    expect(f.read()).toBe(before);
+    expect(await answers({ type: 'redo' })).toEqual([['redo', true]]);
+    expect(f.read()).toBe(after);
+    expect(await answers({ type: 'JUMP_TO_HISTORY', index: -1 })).toEqual([[-1, true]]);
+    expect(f.read()).toBe(before);
+  } finally { broadcast.mockRestore(); }
+  const log = vi.spyOn(console, 'log').mockImplementation(fail);
+  try { expect(await answers({ type: 'redo' })).toEqual(['HISTORY_UPDATE', ['redo', true]]); }
+  finally { log.mockRestore(); }
+});
+
+test('two undos sent at once each announce the history position they restored', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  await request(client, f.edit({ type: 'text', value: 'Changed' }));
+  await request(client, f.edit({ type: 'retag', tagName: 'a' }));
+  const received: any[] = [];
+  client.on('message', data => {
+    const message = JSON.parse(String(data));
+    if (message.type === 'HISTORY_UPDATE') received.push(message.currentIndex);
+    if (message.type === 'status') received.push([message.transactionId, message.history?.currentIndex]);
+  });
+  await Promise.all([
+    request(client, { type: 'undo', transactionId: 'first' }, 'status'),
+    request(client, { type: 'undo', transactionId: 'second' }, 'status'),
+  ]);
+  await request(client, { type: 'list-routes' }, 'routes');
+  expect(received).toEqual([0, ['first', 0], -1, ['second', -1]]);
+});
+
 test('retries a transaction without another write, observer notification, or history entry', async () => {
   const f = await startTestProject(), client = await f.connect();
   let calls = 0;

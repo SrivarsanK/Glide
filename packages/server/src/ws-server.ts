@@ -21,7 +21,7 @@ import { maintainRegistryFile } from './registry-file.js';
 import { buildGlideBridgeInlineScript, isDevServerUpgrade, parsePathname, proxyUpgradeToDevServer, rewriteProxiedHtml, stripProxyPrefix } from './standalone-proxy.js';
 import { assessOwnerSource, checkOwnerEditError, loadOwnerModuleFromServer, ownerKeyFor, putBounded as putBoundedEntry } from './next-owner.js';
 import { createGlideRequestHandler, loopbackLiteral } from './http-routes.js';
-import { dispatchGlideWsMessage, type AnyEdit, type GlideWsContext, type MutationMessage } from './ws-protocol.js';
+import { afterCommit, dispatchGlideWsMessage, type AnyEdit, type GlideWsContext, type MutationMessage } from './ws-protocol.js';
 import { parseEnvelope, parseRequest, sendMessage } from './ws-messages.js';
 import type { EditCallback, EditChange, MutationScope, ServerMessage } from '@srivarsank/core';
 
@@ -893,11 +893,6 @@ export class GlideServer {
     }
     const startedAt = Date.now();
     const result = await this.mutations.execute(transactionId, operations);
-    // These steps run after persistence and cannot turn a committed result into a failure.
-    const afterCommit = async (name: string, step: () => unknown) => {
-      try { await step(); }
-      catch (error) { console.warn(formatGlideLog('warn', `Post-commit ${name} failed: ${formatErrorMessage(error)}`)); }
-    };
     if (result.success && !this.notifiedTransactions.has(transactionId)) {
       this.notifiedTransactions.add(transactionId);
       if (this.notifiedTransactions.size > 200) this.notifiedTransactions.delete(this.notifiedTransactions.values().next().value!);
