@@ -13,6 +13,7 @@ import { buildGlideBridgeInlineScript } from '../../packages/server/src/ws-serve
 import { transformTemplateBatch } from '../../packages/server/src/template-mutations.js';
 import { transformJSXBatch } from '../../packages/ast-writer/src/index.js';
 import { DEFAULT_CONFIG, loadTailwindTheme } from '../../packages/core/src/index.js';
+import { servedHistory } from './editor-script.js';
 
 const declarationCache = new Map<string, Map<string, string>>();
 
@@ -71,13 +72,14 @@ function editor(names: string[]) {
     const document = { getElementById: () => null, querySelectorAll: () => [], addEventListener() {} };
     function showToast(kind, message) { toasts.push(message); }
     let glideClipboard = null;
-    const staging = { remap() {} };
+    const staging = { remap() {} }, layers = { highlight() {}, follow() {} }, studioShell = null;
     function applyOptimisticStyle() {}
     function populatePropsFromComputed() {} function commitFocusedField() {}
-    function clearOverlay() {}
+    function clearOverlay() {} function saveComments() {}
     function showNoSelection() {}
     function primaryPreview() { return document.getElementById('app-iframe'); }
     ${pick(editorScript(), [...new Set(['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', ...names])])}
+    ${servedHistory()}
   `, context);
   return context;
 }
@@ -334,8 +336,7 @@ describe('editor', () => {
     expect(anchor().draft).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
 
     vm.runInContext(`
-      historyStack = [{ id: 'move' }, { id: 'delete' }];
-      historyCurrentIndex = 0;
+      historyPanel.show([{ id: 'move' }, { id: 'delete' }], 0);
       applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'before' }], selectionRemaps: [] });
     `, context);
     expect(anchor().comment.gone).toBeUndefined();
@@ -344,7 +345,7 @@ describe('editor', () => {
     expect(anchor().draft.goneEntry).toBe('delete');
 
     vm.runInContext(`
-      historyCurrentIndex = 1;
+      historyPanel.moveTo(1);
       applyTransactionMappings({ success: true, action: 'redo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }], selectionRemaps: [] });
     `, context);
     expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
@@ -353,7 +354,7 @@ describe('editor', () => {
 
   test('undo past a revived request detaches it, and the same bytes from another delete do not', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor',
-      'historyStack', 'historyCurrentIndex', 'updateHistoryUI', ...saved]);
+      'historyListed', ...saved]);
     const anchor = () => vm.runInContext('({ comment: canvasComments[0], draft: draftAnchor })', context);
     const stack = `[{ id: 'base' }, { id: 'move' }, { id: 'delete' }]`;
     vm.runInContext(`
@@ -362,13 +363,13 @@ describe('editor', () => {
       fileDigests.set('src/App.tsx', 'at80');
       applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }],
         deletedSourceIds: ['src/App.tsx:3:80'], selectionRemaps: [] });
-      updateHistoryUI(${stack}, 2);
+      historyPanel.show(${stack}, 2);
     `, context);
     expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:80', gone: true, goneEntry: 'delete', reviveDigest: 'at80', goneDigest: 'deleted' });
     expect(anchor().draft.goneEntry).toBe('delete');
 
     vm.runInContext(`
-      updateHistoryUI(${stack}, 1);
+      historyPanel.show(${stack}, 1);
       applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'at80' }], selectionRemaps: [] });
     `, context);
     expect(anchor().comment.gone).toBeUndefined();
@@ -381,7 +382,7 @@ describe('editor', () => {
     expect(anchor().draft.gone).toBeUndefined();
 
     vm.runInContext(`
-      historyCurrentIndex = 0;
+      historyPanel.moveTo(0);
       applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/Other.tsx', newDigest: 'x' }], selectionRemaps: [] });
     `, context);
     expect(anchor().comment.gone).toBeUndefined();
@@ -391,14 +392,14 @@ describe('editor', () => {
     expect(anchor().draft).toMatchObject({ source: 'src/App.tsx:3:80', gone: true });
 
     vm.runInContext(`
-      historyCurrentIndex = 1;
+      historyPanel.moveTo(1);
       applyTransactionMappings({ success: true, action: 'redo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'at80' }], selectionRemaps: [] });
     `, context);
     expect(anchor().comment.gone).toBeUndefined();
     expect(anchor().comment.source).toBe('src/App.tsx:3:80');
 
     vm.runInContext(`
-      historyCurrentIndex = 2;
+      historyPanel.moveTo(2);
       applyTransactionMappings({ success: true, action: 'redo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'gone-again' }], selectionRemaps: [] });
     `, context);
     expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:80', gone: true });
@@ -407,7 +408,7 @@ describe('editor', () => {
 
   test('an undo reply restores a request at its own history position when the history update never arrived', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor',
-      'historyStack', 'historyCurrentIndex', 'updateHistoryUI', ...saved]);
+      'historyListed', ...saved]);
     const comment = () => vm.runInContext('canvasComments[0]', context);
     const stack = `[{ id: 'base' }, { id: 'move' }, { id: 'delete' }]`;
     vm.runInContext(`
@@ -415,7 +416,7 @@ describe('editor', () => {
       fileDigests.set('src/App.tsx', 'at80');
       applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }],
         deletedSourceIds: ['src/App.tsx:3:80'], selectionRemaps: [] });
-      updateHistoryUI(${stack}, 2);
+      historyPanel.show(${stack}, 2);
       applyTransactionMappings({ success: true, action: 'undo', history: { stack: ${stack}, currentIndex: 1 },
         changedFiles: [{ path: 'src/App.tsx', newDigest: 'at80' }], selectionRemaps: [] });
     `, context);
@@ -425,7 +426,7 @@ describe('editor', () => {
     // The next edit's reply names no position, so the editor has to remember the one from the undo.
     vm.runInContext(`applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/Other.tsx', newDigest: 'x' }], selectionRemaps: [] })`, context);
     expect(comment().gone).toBeUndefined();
-    expect(vm.runInContext('historyCurrentIndex', context)).toBe(1);
+    expect(vm.runInContext('historyPanel.position().currentIndex', context)).toBe(1);
 
     vm.runInContext(`applyTransactionMappings({ success: true, action: 'undo', history: { stack: ${stack}, currentIndex: 0 },
       changedFiles: [{ path: 'src/App.tsx', newDigest: 'at40' }], selectionRemaps: [] })`, context);
@@ -434,7 +435,7 @@ describe('editor', () => {
 
   test('a jump past the entry that deleted a request detaches it', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor',
-      'historyStack', 'historyCurrentIndex', 'updateHistoryUI', ...saved]);
+      'historyListed', ...saved]);
     const anchor = () => vm.runInContext('({ comment: canvasComments[0], draft: draftAnchor })', context);
     const stack = `[{ id: 'base' }, { id: 'delete' }, { id: 'other' }]`;
     vm.runInContext(`
@@ -443,26 +444,26 @@ describe('editor', () => {
       fileDigests.set('src/App.tsx', 'alive');
       applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }],
         deletedSourceIds: ['src/App.tsx:3:40'], selectionRemaps: [] });
-      updateHistoryUI(${stack}, 1);
+      historyPanel.show(${stack}, 1);
     `, context);
     expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', gone: true, goneEntry: 'delete', reviveDigest: 'alive' });
 
     vm.runInContext(`
-      updateHistoryUI(${stack}, 0);
+      historyPanel.show(${stack}, 0);
       applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'alive' }], selectionRemaps: [] });
     `, context);
     expect(anchor().comment.gone).toBeUndefined();
     expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', goneEntry: 'delete', verifiedEntry: 'base' });
 
     vm.runInContext(`
-      updateHistoryUI(${stack}, 2);
+      historyPanel.show(${stack}, 2);
       applyTransactionMappings({ success: true, action: 2, changedFiles: [{ path: 'src/App.tsx', newDigest: 'shifted' }], selectionRemaps: [] });
     `, context);
     expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
     expect(anchor().draft).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
 
     vm.runInContext(`
-      updateHistoryUI(${stack}, 0);
+      historyPanel.show(${stack}, 0);
       applyTransactionMappings({ success: true, action: 0, changedFiles: [{ path: 'src/App.tsx', newDigest: 'alive' }], selectionRemaps: [] });
     `, context);
     expect(anchor().comment.gone).toBeUndefined();
@@ -485,7 +486,7 @@ describe('editor', () => {
       `applyTransactionMappings(${JSON.stringify({ success: true, transactionId: id, changedFiles: [{ path: 'src/App.tsx', oldDigest: `v${i}`, newDigest: `v${i + 1}` }],
         deletedSourceIds: ['src/App.tsx:4:3'],
         selectionRemaps: [5, 6, 7, 8].map(line => ({ oldSourceId: `src/App.tsx:${line}:3`, oldHash: 'aaaaaaaa', newHash: 'aaaaaaaa', newCoordinates: { line: line - 1, column: 3 } })) })})`,
-      `updateHistoryUI(${JSON.stringify([{ id: 'base' }, { id: 'one' }, { id: 'two' }].slice(0, i + 2))}, ${i + 1})`,
+      `historyPanel.show(${JSON.stringify([{ id: 'base' }, { id: 'one' }, { id: 'two' }].slice(0, i + 2))}, ${i + 1})`,
     ]);
     const follows = ['one', 'two'];
     const expected = [
@@ -502,7 +503,7 @@ describe('editor', () => {
       let stored = current;
       const tab = (name: string, notes: string) => {
         const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor', 'loadComments', 'saveComments',
-          'historyStack', 'historyCurrentIndex', 'updateHistoryUI', ...saved]);
+          'historyListed', ...saved]);
         let seen = current;
         context.localStorage = { getItem: () => (lagging === name ? seen : stored), setItem: (_key: string, value: string) => { seen = stored = value; } };
         context.renderComments = () => {};
@@ -531,7 +532,7 @@ describe('editor', () => {
 
   test('undo of a delete keeps a revived comment at its restored coordinate instead of remapping it with a shifted sibling', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor',
-      'historyStack', 'historyCurrentIndex', 'updateHistoryUI', ...saved]);
+      'historyListed', ...saved]);
     vm.runInContext(`
       canvasComments = [
         { id: 'c_revive', x: 0, y: 0, author: 'Ana', text: 'Was deleted', timestamp: 1, source: 'src/App.tsx:3:40', tag: 'button', kind: 'request' },
@@ -539,7 +540,7 @@ describe('editor', () => {
       ];
       draftAnchor = { source: 'src/App.tsx:3:40', tag: 'button' };
       fileDigests.set('src/App.tsx', 'before');
-      updateHistoryUI([{ id: 'base' }, { id: 'delete' }], 1);
+      historyPanel.show([{ id: 'base' }, { id: 'delete' }], 1);
       applyTransactionMappings({
         success: true,
         changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }],
@@ -553,7 +554,7 @@ describe('editor', () => {
     ]);
 
     vm.runInContext(`
-      updateHistoryUI([{ id: 'base' }, { id: 'delete' }], 0);
+      historyPanel.show([{ id: 'base' }, { id: 'delete' }], 0);
       applyTransactionMappings({
         success: true,
         action: 'undo',
@@ -881,7 +882,7 @@ describe('editor', () => {
     vm.runInContext(`
       const panels = [];
       function drawOverlay() {}
-      function updateLayersPanel(data) { panels.push(data.source); }
+      layers.follow = source => { panels.push(source); };
       selectedElement = { source: 'css-1', owners: [{ name: 'App' }], tagName: 'div' };
       selectedSources = ['css-1'];
       selectedComputedSource = 'css-1';

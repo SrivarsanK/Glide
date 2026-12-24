@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
-import { declarations } from './editor-script.js';
+import { declarations, servedHistory } from './editor-script.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { computeNodeHash, updateClassName, updateJSXStyleProp, updateJSXText } from '../../packages/ast-writer/src/writer.js';
@@ -81,6 +81,7 @@ test('the served editor executes the typed mapper and consumes successful transa
     const sourceFileAliases = new Map(), fileDigests = new Map();
     const parseSource = value => sourceMapping.parse(value, currentFile);
     const _styleTimers = new Map(), _pendingEdits = [], staging = { remap() {} };
+    ${servedHistory()}
     function trackStaleStamps() {}
     ${handler}
     const message = { success: true, changedFiles: [], selectionRemaps: [{ oldSourceId: 'App.tsx:1:1', oldHash: 'aaaaaaaa',
@@ -94,17 +95,6 @@ test('the served editor executes the typed mapper and consumes successful transa
       || glideClipboard.source !== selectedElement.source || fileDigests.get('App.tsx') !== 'digest-two') {
       throw new Error('Served transaction handler did not update selection and revision');
     }`, context);
-});
-
-test('the Layers drop finds the parent of a row at any depth', () => {
-  const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
-  const lookup = script.slice(script.indexOf('function findParentNodeInTree('), script.indexOf('function sendLayerTextEdit('));
-  const leaf = { id: 'leaf', children: [] };
-  const section = { id: 'section', children: [leaf] };
-  const main = { id: 'main', children: [section] };
-  const tree = [{ id: 'html', children: [{ id: 'body', children: [main] }] }];
-  const parentOf = (id: string) => vm.runInNewContext(`${lookup}; findParentNodeInTree(tree, id)?.id ?? null`, { tree, id });
-  expect(['body', 'main', 'section', 'leaf', 'html'].map(parentOf)).toEqual(['html', 'body', 'main', 'section', null]);
 });
 
 test('a saved source maps back to the stamp the page still shows until it re-renders', () => {

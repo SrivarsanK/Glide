@@ -107,11 +107,13 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `canvas-viewport.test.ts`: Canvas zoom, pan, fit-to-screen, and coordinate conversions.
 - `comments.test.ts`: Canvas comments, element-pinned agent requests, and detached-pin tracking.
 - `editor-artboards.test.ts`: `createArtboards`: moving the editing stage, breakpoint and page artboards, settings, dragging, the saved layout, and which artboards a message reaches.
+- `editor-history.test.ts`: `createHistory`: the panel, its steps and the current one, jumps, and which step is new.
+- `editor-layers.test.ts`: `createLayers`: the element tree of each artboard, search, selecting and following the selection, text edits in a row, reordering, lock and hide, and which trees are asked for.
 - `editor-navigation.test.ts`: Editor keyboard shortcuts (`Ctrl+G`, `Ctrl/Cmd+Shift+Z`, `Shift+G`, `Shift+1`/`Shift+2`, `?` help dialog), input/popover shortcut suppression, and `Space` panning.
 - `editor-preview.test.ts`: `createLivePreview`: opening, following the page, reload after a save, animation replay, pop-out, and resizing.
 - `editor-staging.test.ts`: `createStaging`: the staged buffer, the Apply bar, Before/After, and batch replies.
 - `interactions.test.ts`: Link, anchor, new-tab, popover, and view-transition UI logic.
-- `layer-separation.test.ts`: Artboard-grouped Layers panel, workspace-only Lock/Hide, and `Ctrl/Cmd+click` select-behind.
+- `layer-separation.test.ts`: Workspace-only Lock/Hide flags, and `Ctrl/Cmd+click` select-behind.
 - `live-preview.test.ts`: Live Preview URL anchoring, the bridge's replay and reload, and untrusted-frame isolation.
 - `editor-transport.test.ts`: The editor's connection: handshake order, refusal while disconnected, and resending after a reconnect.
 - `mutation-transport.test.ts`: Serialized mutation queue, transaction tracking, and ACK remapping.
@@ -120,7 +122,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `previews.test.ts`: Breakpoint preview mirrors and viewport widths.
 - `source-mapping.test.ts`: `data-gl-source` parsing and coordinate remapping after writes.
 - `source-text-assertions.test.ts`: Per-file counts of assertions that search served editor or bridge text. They only go down.
-- *Test Helpers*: `editor-script.ts` runs real functions and listeners from the served editor script (`declarations`, `listener`, `run`), renders the Layers panel with every source write recorded (`renderLayers`), and parses produced markup (`parsedMarkup`). `fake-dom.ts` is a small DOM for editor modules that build elements.
+- *Test Helpers*: `editor-script.ts` runs real functions and listeners from the served editor script (`declarations`, `listener`, `run`), and parses produced markup (`parsedMarkup`). `fake-dom.ts` is a small DOM for editor modules that build elements.
 
 Test an editor-script change by running it, not by searching `getEditorHTML()` for the code you wrote: that kind of test stays green when the feature breaks. Pick the function or listener with `editor-script.ts`, give it stub globals, and assert what it sends, renders, or cancels. Layout (sticky, overlap, scrolling) needs a browser, so it goes in `scripts/consumer-acceptance.mjs`.
 

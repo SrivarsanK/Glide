@@ -1,6 +1,6 @@
 import vm from 'node:vm';
 import { expect, test } from 'vitest';
-import { declarations } from './editor-script.js';
+import { constant, declarations } from './editor-script.js';
 
 // Who may speak to the editor, and when a click may move the editing stage. The artboards themselves are in editor-artboards.test.ts.
 const ORIGIN = 'http://localhost:7777';
@@ -20,7 +20,7 @@ function router() {
     const mirror = { name: 'mirror', src: '${ORIGIN}/', contentWindow: { name: 'mirror' } };
     let frames = [home, mirror], active = home;
     let locked = false, held = false;
-    const log = [], frameQueryWaiters = new Map(), staging = { replay() {} };
+    const log = [], frameQueryWaiters = new Map(), staging = { replay() {} }, layers = { request() {}, requestMissing() {} };
     function stageLocked() { return locked; }
     function primaryPreview() { return active; }
     const artboards = {
@@ -35,6 +35,26 @@ function router() {
   `, context);
   return (code: string) => vm.runInContext(code, context);
 }
+
+test('Live Preview follows the editing stage even when the Layers panel cannot draw', () => {
+  const context = vm.createContext({});
+  vm.runInContext(`
+    const calls = [], document = { getElementById: () => null }, __glideBoot = {};
+    const createArtboards = options => options, drawRulers = () => {}, showToast = () => {}, commitFocusedField = () => {};
+    const layers = { activated() { throw new Error('cannot draw'); } }, livePreview = { sync() { calls.push('follow'); } };
+    ${constant('artboards')}
+  `, context);
+  expect(() => vm.runInContext('artboards.activated({})', context)).toThrow('cannot draw');
+  expect(vm.runInContext('calls', context)).toEqual(['follow']);
+});
+
+test('an artboard that was removed after it was asked cannot answer any more', () => {
+  const run = router();
+  run("const answers = []; for (const id of [1, 2]) frameQueryWaiters.set(id, { frame: mirror, resolve: result => answers.push(result) })");
+  run("send(mirror, { type: 'glide:query-result', id: 1, result: 'in time' })");
+  run("frames = [home]; send(mirror, { type: 'glide:query-result', id: 2, result: 'too late' })");
+  expect(run('answers.join()')).toBe('in time');
+});
 
 test('a window that is not an artboard is ignored, whatever it sends', () => {
   const run = router();
