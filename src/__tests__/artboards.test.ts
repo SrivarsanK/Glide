@@ -48,6 +48,14 @@ test('Live Preview follows the editing stage even when the Layers panel cannot d
   expect(vm.runInContext('calls', context)).toEqual(['follow']);
 });
 
+test('an artboard that was removed after it was asked cannot answer any more', () => {
+  const run = router();
+  run("const answers = []; for (const id of [1, 2]) frameQueryWaiters.set(id, { frame: mirror, resolve: result => answers.push(result) })");
+  run("send(mirror, { type: 'glide:query-result', id: 1, result: 'in time' })");
+  run("frames = [home]; send(mirror, { type: 'glide:query-result', id: 2, result: 'too late' })");
+  expect(run('answers.join()')).toBe('in time');
+});
+
 test('a window that is not an artboard is ignored, whatever it sends', () => {
   const run = router();
   run(`send({ contentWindow: { name: 'stranger' } }, { type: 'glide:alt-state', pressed: true });
