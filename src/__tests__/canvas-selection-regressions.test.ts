@@ -8,6 +8,7 @@ import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
+import { servedStaging, stagingAlone } from './editor-script.js';
 
 const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
 // Walked once: one test looks up dozens of pieces, and a walk per lookup took it past its time limit in CI.
@@ -120,6 +121,7 @@ test('deselecting after a source remap keeps the remaining element\'s snapshot a
     let currentFile = 'App.tsx', isResizing = false, isDragging = false, isPendingPositionUpdate = false;
     let selectedElement, selectedRect, selectedComputedStyles, selectedComputedSource = null, selectedSources = [], selectedRects = [], pendingStampRemaps = [];
     let glideClipboard = null, elementsChanged = false;
+    const staging = { remap() {} };
     const selectionSnapshots = new Map(), fileDigests = new Map(), _styleTimers = new Map(), _pendingEdits = [], posted = [];
     const document = { querySelectorAll() { return []; } };
     const primaryPreview = () => ({ contentWindow: { postMessage(message) { posted.push(message.type); } } });
@@ -228,7 +230,7 @@ test('dropping an element outside the page stages its move to the canvas instead
   vm.runInContext(`
     let isDragging = true, isPendingPositionUpdate = false;
     const staged = [], written = [], window = {};
-    function stageEdit(source, change, previewTarget, fromPage) { staged.push({ source, change, fromPage }); }
+    const staging = { stage(source, change, previewTarget, fromPage) { staged.push({ source, change, fromPage }); } };
     function mutateWorkspace(...args) { written.push(args); }
     function detachToCanvas(...args) { written.push(args); }
     function clearOverlay() {} function renderSnapGuides() {} function highlightMirrors() {}
@@ -314,18 +316,12 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
     vm.runInContext(`
       const sourceMapping = createSourceMapping();
       const mutationScope = createMutationScope(() => ({}));
-      const sourceFileAliases = new Map(), fileDigests = new Map(), stagedEdits = new Map(), selectionSnapshots = new Map();
+      const sourceFileAliases = new Map(), fileDigests = new Map(), selectionSnapshots = new Map();
       const _styleTimers = new Map(), _pendingEdits = [];
       const iframeWidth = { current: 1440 };
-      const STAGED_STRUCTURAL_TYPES = new Set([
-        'delete', 'duplicate', 'paste', 'insert', 'group', 'ungroup',
-        'reorder', 'reparent', 'arrange', 'detach', 'attach',
-        'workspace-position', 'retag', 'extract', 'insert-markup'
-      ]);
       const toasts = [], sentBatches = [];
       const appliedTransactions = new Set();
       let currentFile = 'App.tsx', stagingModeActive = false, pendingStampRemaps = [];
-      let pendingBatch = null, stagedAppliedCount = 0, previewState = 'after';
       let isDragging = true, isPendingPositionUpdate = false;
       let selectedElement = null, selectedSources = [], selectedRects = [], selectedComputedStyles = null, selectedComputedSource = null, glideClipboard = null;
       let duplicateTransaction = null, insertTransaction = null, selectOnRender = null, selectOnRenderTimer = null;
@@ -334,9 +330,9 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
       const window = {};
       function primaryPreview() { return null; }
       ${fn('postToPreviewFrames')}
-      function previewStyleInIframe() {} function clearPreviewInIframe() {} function clearOptimisticInIframe() {}
+      function clearOptimisticInIframe() {}
       function clearOverlay() {} function showNoSelection() {} function renderSnapGuides() {} function highlightMirrors() {}
-      function updateStagingBarUI() {} function showSaveFlash() {} function releasePageMessages() {} function trackStaleStamps() {}
+      function showSaveFlash() {} function releasePageMessages() {} function trackStaleStamps() {}
       function showToast(kind, text) { toasts.push({ kind, text }); }
       const transport = {
         isOpen: () => true, accept() {}, pending: () => 0,
@@ -348,12 +344,12 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
         },
       };
       ${fn('normalizePathSlash')} ${fn('registerSourceAlias')} ${fn('sameSourceFile')} ${fn('isSourceMatch')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')}
-      ${fn('getStagedCount')} ${fn('stageEdit')} ${fn('applyStagedEdits')} ${fn('applyTransactionMappings')} ${fn('refreshSelectionPanels')}
+      ${fn('applyTransactionMappings')} ${fn('refreshSelectionPanels')} ${servedStaging()}
       setFileDigest('App.tsx', ${JSON.stringify(contentDigest(initial))});
     `, context);
 
     if (stageExtraTextEdit) {
-      vm.runInContext(`stageEdit('App.tsx:2:16', { type: 'text', value: 'Renamed' }, 'App.tsx:2:16', true);`, context);
+      vm.runInContext(`staging.stage('App.tsx:2:16', { type: 'text', value: 'Renamed' }, 'App.tsx:2:16', true);`, context);
     }
     vm.runInContext(`
       const data = { type: 'glide:element-drag-end', outsideViewport: true, source: 'App.tsx:2:16', rect: { x: 900.4, y: 30.6, width: 100, height: 40 } };
@@ -362,10 +358,10 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
 
     // Before clicking Apply, nothing has been written to disk.
     expect(fs.readFileSync(file, 'utf8')).toBe(initial);
-    expect(vm.runInContext('getStagedCount()', context)).toBe(stageExtraTextEdit ? 2 : 1);
+    expect(vm.runInContext('staging.count()', context)).toBe(stageExtraTextEdit ? 2 : 1);
 
     // Click Apply (passing a click-like event object to verify event arg is not confused with continuation).
-    vm.runInContext(`applyStagedEdits({ type: 'click' });`, context);
+    vm.runInContext(`staging.apply({ type: 'click' });`, context);
     while (queued.length) {
       const next = queued.shift()!;
       await next;
@@ -373,7 +369,7 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
 
     return {
       code: fs.readFileSync(file, 'utf8'),
-      remainingStaged: vm.runInContext('getStagedCount()', context),
+      remainingStaged: vm.runInContext('staging.count()', context),
       batchCount: vm.runInContext('sentBatches.length', context),
       errors: vm.runInContext('toasts.filter(t => t.kind === "error")', context),
     };
@@ -559,7 +555,7 @@ test('edits the page reports wait for Apply even in Instant mode; edits made in 
     const document = { getElementById: () => null };
     function primaryPreview() { return document.getElementById('app-iframe'); }
     function scopedEdit(source, change) { return { source, change }; }
-    function stageEdit(source, change, previewTarget, fromPage) { staged.push({ source, type: change.type, fromPage }); }
+    const staging = { stage(source, change, previewTarget, fromPage) { staged.push({ source, type: change.type, fromPage }); } };
     function parseSource(source) { return { file: 'App.tsx', line: 2, column: 1 }; }
     function applyOptimisticStyle() {}
     function clearTimeout() {} function setTimeout(fn) { fn(); }
@@ -680,23 +676,21 @@ test('border swatch binds prop-border-color, section action icons do not collaps
   expect(left + 220).toBeLessThanOrEqual(1200);
 });
 
-test('applyTransactionMappings remaps stagedEdits keys, coordinates, and expectedDigest and drops deleted entries', () => {
+test('a save moves staged edits to their new coordinates and version, and drops those of deleted elements', () => {
   const context = vm.createContext({ createSourceMapping });
   vm.runInContext(`
     const sourceMapping = createSourceMapping();
     const sourceFileAliases = new Map(), selectionSnapshots = new Map(), fileDigests = new Map();
     const _styleTimers = new Map(), _pendingEdits = [];
-    const stagedEdits = new Map();
     let currentFile = 'App.tsx', selectedElement = null, selectedRects = [], selectedComputedStyles = null;
     let selectedComputedSource = null, selectedSources = [], glideClipboard = null, pendingStampRemaps = [];
-    function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} function updateStagingBarUI() {}
+    function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {}
     ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')} ${fn('applyTransactionMappings')}
-    stagedEdits.set('App.tsx:2:1', new Map([
-      ['k1', { change: { type: 'class', property: 'color', value: 'red' }, parsed: { file: 'App.tsx', line: 2, column: 1, hash: null, expectedDigest: 'd1' }, previewTarget: 'App.tsx:2:1', timestamp: 1 }],
-    ]));
-    stagedEdits.set('App.tsx:5:1', new Map([
-      ['k2', { change: { type: 'class', property: 'padding', value: '8px' }, parsed: { file: 'App.tsx', line: 5, column: 1, hash: null, expectedDigest: 'd1' }, previewTarget: 'App.tsx:5:1', timestamp: 2 }],
-    ]));
+    ${stagingAlone()}
+    const width = { type: 'class', property: 'width', value: '9px' }, height = { type: 'class', property: 'height', value: '9px' };
+    setFileDigest('App.tsx', 'd1');
+    staging.stage('App.tsx:2:1', width);
+    staging.stage('App.tsx:5:1', height);
     applyTransactionMappings({
       success: true,
       changedFiles: [{ path: 'App.tsx', oldDigest: 'd1', newDigest: 'd2' }],
@@ -704,18 +698,17 @@ test('applyTransactionMappings remaps stagedEdits keys, coordinates, and expecte
       deletedSourceIds: ['App.tsx:5:1'],
     });
   `, context);
-  expect(vm.runInContext('stagedEdits.has("App.tsx:5:1")', context)).toBe(false);
-  expect(vm.runInContext('stagedEdits.has("App.tsx:3:1:aa11")', context)).toBe(true);
-  const remappedItem = vm.runInContext('stagedEdits.get("App.tsx:3:1:aa11").get("k1")', context);
-  expect(remappedItem.parsed).toMatchObject({ file: 'App.tsx', line: 3, column: 1, hash: 'aa11', expectedDigest: 'd2' });
+  expect(vm.runInContext('[staging.count(), saves(), shown()]', context)).toEqual([1, [[3, 'aa11', 'd2']], [['App.tsx:3:1:aa11', 'width']]]);
 
-  // Both were made before an outside save (d0). Their lines mean nothing in d2, so this save must not move them,
+  // Two were made before an outside save (d0). Their lines mean nothing in d2, so this save must not move them,
   // give them its version, or drop one because another element was deleted from its line.
   vm.runInContext(`
-    const staleEdit = line => ({ change: { type: 'class', property: 'width', value: '9px' }, parsed: { file: 'App.tsx', line, column: 1, hash: null, expectedDigest: 'd0' }, previewTarget: 'App.tsx:' + line + ':1', timestamp: 3 });
-    stagedEdits.clear();
-    stagedEdits.set('App.tsx:2:1', new Map([['stale', staleEdit(2)], ['fresh', { ...staleEdit(2), parsed: { file: 'App.tsx', line: 2, column: 1, hash: null, expectedDigest: 'd2' } }]]));
-    stagedEdits.set('App.tsx:7:1', new Map([['stale', staleEdit(7)]]));
+    staging.discard();
+    setFileDigest('App.tsx', 'd0');
+    staging.stage('App.tsx:2:1', width);
+    staging.stage('App.tsx:7:1', width);
+    setFileDigest('App.tsx', 'd2');
+    staging.stage('App.tsx:2:1', height);
     applyTransactionMappings({
       success: true,
       changedFiles: [{ path: 'App.tsx', oldDigest: 'd2', newDigest: 'd3' }],
@@ -723,49 +716,50 @@ test('applyTransactionMappings remaps stagedEdits keys, coordinates, and expecte
       deletedSourceIds: ['App.tsx:7:1'],
     });
   `, context);
-  const staged = JSON.parse(vm.runInContext(`JSON.stringify([...stagedEdits].flatMap(([source, props]) => [...props].map(([key, item]) => [source, key, item.parsed.line, item.parsed.expectedDigest])))`, context));
-  expect(staged.sort()).toEqual([
-    ['App.tsx:2:1', 'stale', 2, 'd0'],
-    ['App.tsx:4:1:bb22', 'fresh', 4, 'd3'],
-    ['App.tsx:7:1', 'stale', 7, 'd0'],
-  ]);
+  expect(vm.runInContext('[staging.count(), saves(), shown()]', context)).toEqual([3, [], [['App.tsx:4:1:bb22', 'height']]]);
+  // Back on d0, those two are where they were made.
+  expect(vm.runInContext(`setFileDigest('App.tsx', 'd0'); shown()`, context)).toEqual([['App.tsx:2:1', 'width'], ['App.tsx:7:1', 'width']]);
 
   // The same for a file an edit also writes to: one made before an outside save there stays stale after a later save.
   vm.runInContext(`
-    stagedEdits.clear();
-    stagedEdits.set('App.tsx:2:1', new Map(['v1', 'v2'].map(digest => [digest, { ...staleEdit(2), sideEffectDigests: { 'variants.ts': digest } }])));
+    staging.discard();
+    setFileDigest('variants.ts', 'v1');
+    staging.stage('App.tsx:2:1', width, null, false, ['variants.ts']);
+    setFileDigest('variants.ts', 'v2');
+    staging.stage('App.tsx:2:1', height, null, false, ['variants.ts']);
     applyTransactionMappings({ success: true, changedFiles: [{ path: 'variants.ts', oldDigest: 'v2', newDigest: 'v3' }] });
   `, context);
-  expect(JSON.parse(vm.runInContext(`JSON.stringify([...stagedEdits.get('App.tsx:2:1')].map(([was, item]) => [was, item.sideEffectDigests['variants.ts']]))`, context)))
-    .toEqual([['v1', 'v1'], ['v2', 'v3']]);
+  expect(vm.runInContext('shown()', context)).toEqual([['App.tsx:2:1', 'height']]);
+  expect(vm.runInContext(`setFileDigest('variants.ts', 'v1'); shown()`, context)).toEqual([['App.tsx:2:1', 'width']]);
 });
 
 test('an agent edit made through Glide carries the selection and staged edits along, unless it was made on a version the editor has not seen', () => {
   const context = vm.createContext({ createSourceMapping });
   vm.runInContext(`
     const sourceMapping = createSourceMapping(), refreshed = [];
-    const sourceFileAliases = new Map(), selectionSnapshots = new Map(), fileDigests = new Map(), stagedEdits = new Map();
+    const sourceFileAliases = new Map(), selectionSnapshots = new Map(), fileDigests = new Map();
     const _styleTimers = new Map(), _pendingEdits = [], sourceProps = { request() { refreshed.push('props'); } };
     let currentFile = 'App.tsx', selectedElement = { source: 'App.tsx:4:3' }, selectedSources = ['App.tsx:4:3'], selectedRects = [];
     let selectedComputedStyles = null, selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
-    function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} function updateStagingBarUI() {}
+    function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {}
     function refreshCodePanel() { refreshed.push('code'); } function refreshAnimationPanel() { refreshed.push('animation'); }
     ${['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'applyTransactionMappings',
       'refreshSelectionPanels', 'acceptAgentEdit'].map(fn).join(' ')}
+    ${stagingAlone()}
     setFileDigest('App.tsx', 'd1');
-    stagedEdits.set('App.tsx:4:3', new Map([['k', { change: {}, parsed: { file: 'App.tsx', line: 4, column: 3, hash: null, expectedDigest: 'd1' }, previewTarget: 'App.tsx:4:3' }]]));
+    staging.stage('App.tsx:4:3', { type: 'text', value: 'Hi' });
     const agentEdit = (oldDigest, newDigest, from, to) => acceptAgentEdit({ type: 'agent-edit', success: true, changedFiles: [{ path: 'App.tsx', relativePath: 'App.tsx', oldDigest, newDigest }],
       selectionRemaps: [{ oldSourceId: 'App.tsx:' + from + ':3', oldHash: '', newHash: 'ab12', newDigest, newCoordinates: { line: to, column: 3 } }] });
-    const state = () => JSON.stringify([selectedElement.source.split(':')[1], getFileDigest('App.tsx'), [...stagedEdits.values()].map(props => [props.get('k').parsed.line, props.get('k').parsed.expectedDigest])]);
+    const state = () => JSON.stringify([selectedElement.source.split(':')[1], getFileDigest('App.tsx'), saves()]);
     agentEdit('d1', 'd2', 4, 5);
   `, context);
   const state = () => JSON.parse(vm.runInContext('state()', context));
-  expect(state()).toEqual(['5', 'd2', [[5, 'd2']]]);
+  expect(state()).toEqual(['5', 'd2', [[5, 'ab12', 'd2']]]);
   expect(vm.runInContext('refreshed.join()', context)).toBe('props,code,animation');
 
   // An outside save (d3) came first and its tree is still on the way: line 5 here is not line 5 there.
   vm.runInContext(`agentEdit('d3', 'd4', 5, 9)`, context);
-  expect(state()).toEqual(['5', 'd2', [[5, 'd2']]]);
+  expect(state()).toEqual(['5', 'd2', [[5, 'ab12', 'd2']]]);
 });
 
 test('an outside change ends a selection or copy unless the same element is still at its line', () => {
@@ -778,7 +772,7 @@ test('an outside change ends a selection or copy unless the same element is stil
     const context = vm.createContext({ createSourceMapping });
     vm.runInContext(`
       const sourceMapping = createSourceMapping();
-      const sourceFileAliases = new Map(), fileDigests = new Map(), stagedEdits = new Map(), selectionSnapshots = new Map();
+      const sourceFileAliases = new Map(), fileDigests = new Map(), selectionSnapshots = new Map();
       const fileTrees = new Map(), movedFiles = new Map(), _styleTimers = new Map(), _pendingEdits = [], posted = [], sent = [];
       let currentFile = 'App.tsx', selectedElement = null, selectedSources = [], glideClipboard = null, lastRequestedTreeFile = null;
       let pendingStampRemaps = [], elementsChanged = false, selectOnRender = null, _editTimer = null;
@@ -894,42 +888,14 @@ test('a page that lost the selected element in a save is told where it is now, w
   expect(vm.runInContext('[selectedElement, posted.length]', context)).toEqual([null, 1]);
 });
 
-test('Apply saves nothing when the editor already knows that a staged edit is stale', () => {
-  const context = vm.createContext({ createSourceMapping, crypto: { randomUUID: () => 'id' } });
-  vm.runInContext(`
-    const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), stagedEdits = new Map();
-    const sent = [], toasts = [], iframeWidth = { current: 1440 }, STAGED_STRUCTURAL_TYPES = new Set(['delete']);
-    const transport = { isOpen: () => true, send(message) { sent.push(message.edits.map(edit => edit.change.type)); } };
-    let currentFile = 'App.tsx', pendingBatch = null, stagedAppliedCount = 0;
-    function showToast(kind, text) { toasts.push(text); }
-    ${['normalizePathSlash', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'reportStaleEdits', 'applyStagedEdits'].map(fn).join(' ')}
-    const stage = (file, type, expectedDigest, extra = {}) => stagedEdits.set(file + ':4:3', new Map([[type, { change: { type }, parsed: { file, line: 4, column: 3, hash: null, expectedDigest }, ...extra }]]));
-    const apply = continuing => { sent.length = toasts.length = 0; pendingBatch = null; applyStagedEdits(continuing); return JSON.stringify([sent, toasts.join()]); };
-    setFileDigest('App.tsx', 'a2'); setFileDigest('Card.tsx', 'c1'); setFileDigest('variants.ts', 'v2');
-    stage('App.tsx', 'text', 'a2');
-  `, context);
-  const apply = (code = '', continuing = false) => JSON.parse(vm.runInContext(`${code}; apply(${continuing})`, context)) as [string[][], string];
-  const [none, rest] = [/so none were saved/, /so the rest were not saved/];
-
-  // The ordinary edit is fresh and goes first. The delete was staged before an outside save.
-  expect(apply(`stage('Card.tsx', 'delete', 'c0')`)).toEqual([[], expect.stringMatching(none)]);
-  expect(vm.runInContext('stagedEdits.size', context)).toBe(2);
-  expect(apply(`stage('Card.tsx', 'delete', 'c1')`)[0]).toEqual([['text']]);
-  // A file the edit also writes to counts too. The editor is not told about every file, and then the server checks.
-  expect(apply(`stage('Card.tsx', 'delete', 'c1', { sideEffectDigests: { 'variants.ts': 'v1' } })`)).toEqual([[], expect.stringMatching(none)]);
-  expect(apply(`stage('Card.tsx', 'delete', 'c1', { sideEffectDigests: { 'app.css': 's1' } })`)[0]).toEqual([['text']]);
-  // The outside save came after the first part was saved.
-  expect(apply(`stagedEdits.delete('App.tsx:4:3'); stagedAppliedCount = 1; stage('Card.tsx', 'delete', 'c0')`, true)).toEqual([[], expect.stringMatching(rest)]);
-});
-
 test('staged Before/After previews style, layout, text, and call-site scope targets on the live DOM element', () => {
   const context = vm.createContext({ createSourceMapping, URL });
   vm.runInContext(`
     const sourceMapping = createSourceMapping();
     const sourceFileAliases = new Map(), fileDigests = new Map();
-    const stagedEdits = new Map();
     const posted = [];
-    let currentFile = 'App.tsx', pendingBatch = null, previewState = 'after';
+    let currentFile = 'App.tsx';
+    const transport = { isOpen: () => false, send() {} };
     const iframe = { src: 'http://localhost:5173/', getAttribute: () => null, contentWindow: { postMessage(msg) { posted.push(msg); } } };
     const window = { location: { href: 'http://localhost:5173/__glide/' } };
     const document = { getElementById: (id) => (id === 'app-iframe' ? iframe : null) };
@@ -937,20 +903,20 @@ test('staged Before/After previews style, layout, text, and call-site scope targ
       capture: (c) => c,
       entries: (c) => [{ key: c.type + ':' + (c.property || 'val'), change: c }],
     };
-    function showToast() {} function updateStagingBarUI() {}
+    function showToast() {}
     ${fn('normalizePathSlash')} ${fn('sameSourceFile')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')}
     var activeArtboard = null;
-    ${fn('previewFrameOrigin')} ${fn('homePreview')} ${fn('primaryPreview')} ${fn('postToPreviewFrames')} ${fn('previewStyleInIframe')} ${fn('clearPreviewInIframe')} ${fn('applyStagedPreviews')} ${fn('stageEdit')} ${fn('togglePreviewMode')}
+    ${fn('previewFrameOrigin')} ${fn('homePreview')} ${fn('primaryPreview')} ${fn('postToPreviewFrames')} ${servedStaging()}
     setFileDigest('Parent.tsx', 'dig-p');
     setFileDigest('App.tsx', 'dig-a');
-    stageEdit('Parent.tsx:10:5', { type: 'style', value: { color: 'red' } }, 'Button.tsx:4:3');
-    stageEdit('App.tsx:2:1', { type: 'text', value: 'Updated' }, 'App.tsx:2:1');
+    staging.stage('Parent.tsx:10:5', { type: 'style', value: { color: 'red' } }, 'Button.tsx:4:3');
+    staging.stage('App.tsx:2:1', { type: 'text', value: 'Updated' }, 'App.tsx:2:1');
     const initialPosted = posted.slice();
     posted.length = 0;
-    togglePreviewMode(); // -> before
+    staging.togglePreview(); // -> before
     const beforePosted = posted.slice();
     posted.length = 0;
-    togglePreviewMode(); // -> after
+    staging.togglePreview(); // -> after
     const afterPosted = posted.slice();
   `, context);
   expect(vm.runInContext('initialPosted', context)).toEqual([

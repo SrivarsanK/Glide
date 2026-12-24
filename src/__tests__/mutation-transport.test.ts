@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { declarations, servedTransport } from './editor-script.js';
+import { declarations, servedStaging, servedTransport } from './editor-script.js';
+import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createMutationTransport } from '../../packages/overlay/src/mutation-transport.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import * as vm from 'node:vm';
@@ -88,28 +89,27 @@ test('does not attach a fresh digest to a queued reference with a mismatched nod
 });
 
 test('the served transport releases a cancelled Apply without discarding staged changes', () => {
-  const context = vm.createContext({ createSourceMapping });
+  const context = vm.createContext({ createSourceMapping, createMutationScope });
   vm.runInContext(`
-    ${declarations('normalizePathSlash', 'sameSourceFile', 'getFileDigest')}
+    ${declarations('normalizePathSlash', 'sameSourceFile', 'getFileDigest', 'parseSource')}
     const sourceMapping = createSourceMapping();
-    const errors = [], ownerProofs = new Map(), mutationScope = { capture: change => change };
+    const ownerProofs = new Map(), mutationScope = createMutationScope(() => ({}));
     const fileDigests = new Map([['App.tsx', 'before']]), sourceFileAliases = new Map();
     let currentFile = 'App.tsx';
     const crypto = { randomUUID: () => 'live' };
-    const showToast = (kind, value) => errors.push(value);
-    let pendingBatch = { batchId: 'staged' };
-    const stagedEdits = new Map([['target', 'unsaved']]);
-    let refreshed = false;
-    const updateStagingBarUI = () => { refreshed = true; };
+    function showToast() {} function postToPreviewFrames() {}
     ${servedTransport()}
-    const edit = { file: 'App.tsx', line: 1, column: 1, change: { type: 'text', value: 'New' } };
-    transport.send({ type: 'edit', ...edit });
-    transport.send({ type: 'batch-edit', batchId: 'staged', edits: [edit] });
+    ${servedStaging()}
+    staging.stage('App.tsx:1:1', { type: 'text', value: 'New' });
+    transport.send({ type: 'edit', file: 'App.tsx', line: 1, column: 1, change: { type: 'text', value: 'New' } });
+    staging.apply();
+    const queued = sent.length;
     receive({ type: 'status', transactionId: 'edit:live', success: false });
-    if (pendingBatch !== null || !refreshed || stagedEdits.get('target') !== 'unsaved' || sent.length !== 1) {
-      throw new Error('Served Apply state was not preserved and released');
-    }
+    const cancelled = [staging.count(), stagingBar['staging-count'].textContent, sent.length];
+    staging.apply();
   `, context);
+  expect(vm.runInContext('[queued, cancelled, sent.map(message => message.batchId)]', context))
+    .toEqual([1, [1, '1 change staged', 1], ['edit:live', 'batch:live']]);
 });
 
 test('serializes theme messages behind source edits and blocks history while theme is in flight', () => {

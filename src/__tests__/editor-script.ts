@@ -68,6 +68,38 @@ export const servedTransport = () => `
   receive({ type: 'authenticated' });
   sent.length = 0;`;
 
+/** The editor's staging as the page wires it, with a stand-in Apply bar. The context supplies what else the wiring reads. */
+export const servedStaging = () => `
+  ${declarations('isStale', 'createStaging')}
+  ${constant('STRUCTURAL_TYPES')}
+  const stagingBar = {};
+  const staging = ((document, studioShell) => { ${constant('staging')} return staging; })(
+    { getElementById: id => stagingBar[id] ||= { style: {}, textContent: '' } }, null);`;
+
+/**
+ * `servedStaging` with a stand-in transport and page. `saves()` is what Apply would send now, as [line, hash, version],
+ * and `shown()` is what the artboards preview, as [source, ...properties].
+ */
+export const stagingAlone = () => `
+  const applied = [], previews = [], projectBreakpoints = null, crypto = { randomUUID: () => 'id' };
+  const transport = { isOpen: () => true, send(message) { applied.push(message); } };
+  function showToast() {}
+  function postToPreviewFrames(message) { previews.push(message); }
+  ${declarations('createMutationScope', 'breakpointMinWidth')}
+  const mutationScope = createMutationScope(() => ({}));
+  ${servedStaging()}
+  const saves = () => {
+    applied.length = 0;
+    staging.apply();
+    applied.forEach(message => staging.rejected(message.batchId));
+    return applied.flatMap(message => message.edits.map(edit => [edit.line, edit.hash, edit.expectedDigest]));
+  };
+  const shown = () => {
+    previews.length = 0;
+    staging.reconcile();
+    return previews.filter(message => message.styles).map(message => [message.sourceId, ...Object.keys(message.styles)]);
+  };`;
+
 function listenerCall(type: string, marker: string) {
   const { script, nodes } = editorScript();
   const calls = nodes.filter(node => (node.type === 'CallExpression' || node.type === 'OptionalCallExpression')
