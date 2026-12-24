@@ -347,7 +347,7 @@ test('staged edits replay only to the newly ready artboard, in width order', () 
     let lastBridgeHref = '', zoomLevel = 1;
     Object.assign(artboards, { sync() {}, activate() {}, syncTool() {}, ready() {} });
     function stageLocked() { return false; }
-    function requestArtboardTree() {}
+    const layers = { request() {}, requestMissing() {} };
     function holdPageMessage() { return false; }
     function resetNavigationState() {}
     function importPageNotes() {}
@@ -407,12 +407,12 @@ test('sendLayerTextEdit avoids ReferenceError, uses single rollback path in Stag
   });
   vm.runInContext(`
     ${servedArtboards()}
-    let stagingModeActive = true, currentFile = 'App.tsx', layerTree = [];
+    let stagingModeActive = true, currentFile = 'App.tsx';
     const stagedCalls = [], wsSent = [], toasts = [];
     const transport = { isOpen: () => true, send(message) { wsSent.push(message); } };
     const staging = { stage(source, change) { stagedCalls.push({ source, change }); } };
     function parseSource(source) { return { file: 'App.tsx', line: 2, column: 1, hash: 'aa11' }; }
-    function renderLayersTree() {}
+    const layers = { render() {} };
     function showToast(kind, msg) { toasts.push({ kind, msg }); }
     ${functions}
     const node = { text: 'Before' };

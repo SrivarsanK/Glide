@@ -5,7 +5,6 @@ import { parse } from '@babel/parser';
 import parseDOMModule from 'html-dom-parser';
 import { expect } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
-import { createLayerSeparation } from '../../packages/overlay/src/layer-separation.js';
 
 const parseDOM = (parseDOMModule as any).default || parseDOMModule;
 
@@ -70,16 +69,17 @@ export const servedTransport = () => `
 
 /**
  * The editor's artboards as the page wires them, on the context's `document`, `window` and `URL`; `breakpoints` is
- * source text. The layer tree, a field being typed in and toasts are left out.
+ * source text. The Layers panel, a field being typed in and toasts are left out.
  */
 export const servedArtboards = (breakpoints = 'null') => `
   ${declarations('previewWidths', 'breakpointMinWidth', 'artboardFrameWidth', 'previewTargetFrames', 'previewFrameOrigin', 'readArtboardLayout', 'createArtboards')}
   ${constant('MAX_ROUTE_ARTBOARDS')}
-  const artboards = ((page, __glideBoot, showToast, commitFocusedField, syncArtboardLayerFlags, syncArtboardLayersAfterRender) => {
+  const artboards = ((page, __glideBoot, showToast, commitFocusedField, layers) => {
     const document = { getElementById: id => page.getElementById(id) || { addEventListener() {}, querySelectorAll: () => [] } };
     ${constant('artboards')}
     return artboards;
-  })(document, { appBase: '', artboardLayoutKey: 'layout' }, () => {}, () => {}, () => {}, () => {});
+  })(document, { appBase: '', artboardLayoutKey: 'layout' }, () => {}, () => {},
+    { componentRoots: () => [], syncFlags() {}, activated() {}, artboardsRendered() {} });
   ${constant('homePreview')}
   artboards.setBreakpoints(${breakpoints});`;
 
@@ -114,6 +114,20 @@ export const stagingAlone = () => `
     staging.reconcile();
     return previews.filter(message => message.styles).map(message => [message.sourceId, ...Object.keys(message.styles)]);
   };`;
+
+/**
+ * The editor's history as the page wires it, with a stand-in panel. A context without `historyListed` leaves out what the
+ * editor does with a new step.
+ */
+export const servedHistory = () => `
+  const historyPanel = ((document, historyListed) => {
+    ${declarations('historyAge', 'historyText', 'createHistory')}
+    ${constant('historyPanel')}
+    return historyPanel;
+  })((element => ({
+    getElementById: element, createElement: element,
+  }))(() => ({ style: {}, classList: { toggle() {} }, setAttribute() {}, append() {}, replaceChildren() {}, addEventListener() {} })),
+  typeof historyListed === 'function' ? historyListed : () => {});`;
 
 function listenerCall(type: string, marker: string) {
   const { script, nodes } = editorScript();
@@ -187,39 +201,4 @@ export function fakeElement(): any {
     append(...children: unknown[]) { element.children.push(...children); },
   };
   return element;
-}
-
-// Every editor function that sends an edit to the server, which writes it into a source file.
-const sourceWriters = ['sendAnimation', 'sendEdit', 'sendLayerTextEdit', 'sendMultiClassChange',
-  'sendPositionChange', 'sendStyleChange', 'sendStylePropsChange', 'sendThemeEdit'];
-
-/** Render the Layers panel with the real renderLayersTree, recording every write it attempts. */
-export function renderLayers(tree: object[]) {
-  const writes: unknown[][] = [];
-  const posted: any[] = [];
-  const created: any[] = [];
-  const byId: Record<string, unknown> = { 'layers-list': fakeElement(), 'layer-count': fakeElement() };
-  const page = { contentWindow: { postMessage: (message: unknown) => posted.push(message) } };
-  const separation = createLayerSeparation(null);
-  const globals: Record<string, unknown> = {
-    document: {
-      getElementById: (id: string) => byId[id] ?? null,
-      createElement: () => { const element = fakeElement(); created.push(element); return element; },
-      querySelectorAll: () => [],
-    },
-    transport: { isOpen: () => true, send: (message: object) => writes.push(['transport.send', message]) },
-    layerSeparation: separation,
-    layerTree: null, currentFile: 'src/App.tsx', selectedSources: [],
-    componentRootSources: new Set(), expandedNodeIds: new Set(), expandedArtboards: new Set(['home']),
-    artboardTrees: new Map(), selectionSnapshots: new Map(),
-    artboards: { width: () => 800, specs: () => [] }, primaryPreview: () => page, homePreview: () => page,
-    convertNodeIdToSource: (id: string) => id, isGroupNode: () => false, isSourceSelected: () => false,
-    getLayerIconSVG: () => '', pixelIcons: { render: () => '' },
-  };
-  for (const name of sourceWriters) globals[name] = (...args: unknown[]) => writes.push([name, ...args]);
-  run(`${declarations('escapeHtml', 'artboardKeyForFrame', 'syncArtboardLayerFlags', 'renderLayersTree')}
-renderLayersTree(tree);`, { ...globals, tree });
-  // A click re-renders the panel, so the last row with an id is the one on screen.
-  const row = (id: string) => created.findLast(element => element.className === 'layer-item' && element.dataset.nodeId === id);
-  return { row, elements: created, writes, posted, separation };
 }

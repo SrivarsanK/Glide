@@ -143,7 +143,7 @@ try {
   }, port);
   assert.deepEqual(attack, { parentDocument: false, ownOrigin: null, editorOrigin: null, socketEditorHost: 'refused', socketAppHost: 'refused', nestedOrigin: `http://localhost:${port}` });
   // A hostile glide:dom-tree message from the app iframe must not inject HTML/JS via node.id.
-  await page.evaluate(() => { layerTree = []; window.__glideXssCheck = false; });
+  await page.evaluate(() => { layers.clear(); window.__glideXssCheck = false; });
   await appFrame.evaluate(() => {
     window.parent.postMessage({
       type: 'glide:dom-tree',
@@ -172,8 +172,8 @@ try {
   // Everything the editor's own listener is offered, so a message that was delivered and then ignored can be told from one that never came.
   await page.evaluate(() => { window.__delivered = []; window.addEventListener('message', event => window.__delivered.push(event.data && event.data.source), true); });
   const delivered = source => page.waitForFunction(source => window.__delivered.includes(source), source);
-  const reset = () => page.evaluate(() => { staging.discard(); layerTree = []; altPressed = false; window.__delivered.length = 0; });
-  const seen = () => page.evaluate(() => ({ staged: staging.count() > 0, forgedTree: JSON.stringify(layerTree).includes('forged-node'),
+  const reset = () => page.evaluate(() => { staging.discard(); layers.clear(); altPressed = false; window.__delivered.length = 0; });
+  const seen = () => page.evaluate(() => ({ staged: staging.count() > 0, forgedTree: !!layers.find('forged-node'),
     forgedSelection: JSON.stringify(selectedSources).includes('Forged.tsx'), alt: altPressed }));
   await reset();
   const forge = (target, source) => target.evaluate(source => {
@@ -513,7 +513,7 @@ document.body.append(
     await waitForFile(page, 'src/button-variants.ts', code => code.includes('pb-4') && code.includes('pt-3'), 'second consecutive cva-base edit (pb-4)');
     const toastTextAfterEdits = await page.locator('#toast-container').textContent();
     assert.doesNotMatch(toastTextAfterEdits || '', /STALE_DIGEST/);
-    const editorState = await page.evaluate(() => ({ currentFile, layersCount: Array.isArray(layerTree) ? layerTree.length : 0 }));
+    const editorState = await page.evaluate(() => ({ currentFile, layersCount: document.querySelectorAll('#layers-list .layer-item').length }));
     assert.doesNotMatch(editorState.currentFile || '', /button-variants\.ts$/);
     assert.match(editorState.currentFile || '', /(?:Button\.tsx|App\.tsx)$/);
     assert.ok(editorState.layersCount > 0, 'Layers panel tree stays populated across .ts cva edits');
