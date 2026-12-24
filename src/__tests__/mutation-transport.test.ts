@@ -97,7 +97,7 @@ test('the served transport releases a cancelled Apply without discarding staged 
     const fileDigests = new Map([['App.tsx', 'before']]), sourceFileAliases = new Map();
     let currentFile = 'App.tsx';
     const crypto = { randomUUID: () => 'live' };
-    function showToast() {} function postToPreviewFrames() {}
+    function showToast() {} const artboards = { post() {}, breakpoints: () => null };
     ${servedTransport()}
     ${servedStaging()}
     staging.stage('App.tsx:1:1', { type: 'text', value: 'New' });

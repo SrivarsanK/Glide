@@ -358,7 +358,7 @@ root.append(
   console.log('PASS: canvas matches fresh page load byte-for-byte across all 9 edit kinds (class, inline style, text, attribute, insert, move, group, delete, undo)');
 
   // 10. Multi-artboard optimistic preview timing & breakpoint filtering (with both <1024px and >=1024px artboards)
-  await page.evaluate(() => { setIframeWidth(1280); });
+  await page.evaluate(() => { artboards.setWidth(1280); });
   await page.waitForFunction(() => parseInt(document.getElementById('app-iframe')?.style.width || '0', 10) === 1280);
   await page.locator('#btn-breakpoints').click();
   await page.waitForFunction(() => document.querySelectorAll('#breakpoint-mirrors iframe.breakpoint-mirror').length >= 2);

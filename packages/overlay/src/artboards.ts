@@ -34,3 +34,39 @@ export function fillRoute(route: string, values: string[]): string | null {
   if (result.split('/').some(segment => segment === '.' || segment === '..')) return null;
   return result;
 }
+
+/**
+ * A route of the page's own app, or null when it is refused. The origin comes from the page's address, never from
+ * the route, and with a proxy path (`appBase`, empty when hosted) the result stays inside it.
+ */
+export function routeSrc(path: string, pageUrl: string, base: string, appBase: string): string | null {
+  const proxied = (pathname: string) => !appBase || pathname === appBase || pathname.startsWith(appBase + '/');
+  try {
+    if (!pageUrl || typeof path !== 'string' || path.charAt(0) !== '/' || path.charAt(1) === '/' || path.includes('\\')) return null;
+    const page = new URL(pageUrl, base);
+    if (page.origin === 'null' || !proxied(page.pathname)) return null;
+    const src = page.origin + appBase + path;
+    const parsed = new URL(src);
+    return parsed.origin === page.origin && proxied(parsed.pathname) ? src : null;
+  } catch { return null; }
+}
+
+/**
+ * The address for the other artboards when the page reports `href`: through the proxy path when there is one.
+ * An address on another origin, or outside the proxy path, gives `assigned`, the address the page was given.
+ */
+export function proxyPath(href: string, assigned: string, base: string, appBase: string): string {
+  try {
+    const editorOrigin = new URL(base).origin;
+    const ready = new URL(href, base);
+    const current = new URL(assigned || base, base);
+    const path = ready.pathname + ready.search + ready.hash;
+    const proxied = path === appBase || path.startsWith(appBase + '/');
+    if (assigned && ready.origin === current.origin) {
+      if (path === current.pathname + current.search + current.hash || (appBase && !proxied)) return assigned;
+      return current.origin === editorOrigin ? path : ready.href;
+    }
+    if (appBase && current.origin === editorOrigin) return proxied ? path : appBase + path;
+    return assigned;
+  } catch { return assigned; }
+}

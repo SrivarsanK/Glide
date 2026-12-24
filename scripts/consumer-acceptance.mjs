@@ -371,7 +371,7 @@ try {
   await phoneColumn.locator('.breakpoint-label').first().click();
   assert.equal(await page.locator('#app-iframe').evaluate(el => parseFloat(el.style.width)), 375);
   assert.equal(await page.locator('#edit-breakpoint').inputValue(), '', 'A preset width suggests Base when it is under every named breakpoint');
-  await page.evaluate(() => setIframeWidth(1440));
+  await page.evaluate(() => artboards.setWidth(1440));
   assert.deepEqual(outbound, [], 'Editor must not request remote assets');
   assert.deepEqual(errors, [], 'Served editor must run without browser errors');
   for (const asset of ['lucide.js', ...[300, 400, 500, 600, 700].map(w => `inter-${w}.woff2`)]) {

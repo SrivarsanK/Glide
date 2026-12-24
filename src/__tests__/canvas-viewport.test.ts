@@ -3,12 +3,13 @@ import { parse } from '@babel/parser';
 import * as t from '@babel/types';
 import { describe, expect, test } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
+import { servedArtboards } from './editor-script.js';
 
 const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)?.[1] ?? '';
 const ast = parse(script);
 const functionNames = new Set([
   'framePointFromClient', 'zoomCanvasTo', 'applyTransform', 'scaleSelectionLabel',
-  'setIframeWidth', 'setIframeHeight', 'setArtboardHeight', 'fitToScreen', 'primaryPreview', 'homePreview',
+  'fitToScreen',
 ]);
 const functions = ast.program.body
   .filter(node => node.type === 'FunctionDeclaration' && functionNames.has(node.id?.name ?? ''))
@@ -30,7 +31,7 @@ function canvasHarness() {
   const context = vm.createContext({});
   vm.runInContext(`
     let zoomLevel = 0.5, panX = 73, panY = -42;
-    const iframeWidth = { current: 800 };
+    const studioShell = null;
     let rulerUpdates = 0;
     function drawRulers() { rulerUpdates++; }
     function style() {
@@ -57,16 +58,17 @@ function canvasHarness() {
     const elements = {
       'app-iframe': frame, 'frame-wrapper': wrapper, 'canvas-container': container,
       'canvas-viewport': { style: style() }, 'zoom-label': {},
+      'breakpoint-mirrors': { classList: { toggle() {} }, querySelectorAll: () => [] },
       'draw-zoom-select': {}, 'canvas-loading': { style: style() },
     };
     const document = { getElementById(id) { return elements[id] || null; }, querySelectorAll() { return []; } };
     let layerTree = [{ id: 'existing' }];
     let expandedNodeIds = new Set();
     const snapObjectEnabled = true, snapPixelEnabled = true;
-    var activeArtboard = null;
     const staging = { reconcile() {} };
     function renderLayersTree() {}
     function pageRendered() {}
+    ${servedArtboards()}
     ${functions}
     function receive(data) {
       ${messageBranch('glide:document-height')}
@@ -98,8 +100,8 @@ describe('served canvas viewport behavior', () => {
     const run = canvasHarness();
     run(`
       wrapper.style.height = '2040px';
-      setIframeWidth(375);
-      setIframeHeight(812);
+      artboards.setWidth(375);
+      artboards.setHeight(812);
       for (const height of [2000, 4000, 6000, 1000]) {
         receive({ type: 'glide:document-height', height });
         receive({ type: 'glide:dom-tree', tree: [] });
