@@ -814,21 +814,22 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
   }
   try {
     const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action);
+    const state = ctx.history.getState();
     if (result.success) {
-      // Neither step is awaited: a pause here lets the next restore move the history before this one's update and reply.
+      // Neither step is awaited, so this update and reply go out before the next restore's.
       if (result.changedFiles.length > 0) void afterCommit('log', () => {
         const firstRelFile = formatRelativeProjectPath(ctx.projectPaths.root, result.changedFiles[0].path);
         console.log(formatGlideLog(action === 'redo' ? 'redo' : 'undo', firstRelFile));
       });
-      // Sent before the reply: the editor reads the restored history position while it handles the reply.
       void afterCommit('update', () => {
-        ctx.broadcast({ type: 'HISTORY_UPDATE', ...ctx.history.getState() });
+        ctx.broadcast({ type: 'HISTORY_UPDATE', ...state });
         if (result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path))) {
           ctx.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(ctx.projectPaths.root)) });
         }
       });
     }
-    sendMessage(ws, { type: 'status', action, ...result });
+    // Only the entry IDs: the full entries hold whole files, and the update already carries them.
+    sendMessage(ws, { type: 'status', action, ...result, history: { stack: state.stack.map(({ id }) => ({ id })), currentIndex: state.currentIndex } });
   } catch (err: any) {
     sendMessage(ws, { type: 'status', action, transactionId, success: false, error: err.message });
   }

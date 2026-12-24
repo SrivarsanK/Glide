@@ -405,6 +405,28 @@ describe('editor', () => {
     expect(anchor().draft.gone).toBe(true);
   });
 
+  test('an undo reply restores a request at its own history position when the history update never arrived', () => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor',
+      'historyStack', 'historyCurrentIndex', 'updateHistoryUI', ...saved]);
+    const comment = () => vm.runInContext('canvasComments[0]', context);
+    const stack = `[{ id: 'base' }, { id: 'move' }, { id: 'delete' }]`;
+    vm.runInContext(`
+      canvasComments = [{ id: 'c_6', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 6, source: 'src/App.tsx:3:80', tag: 'button', kind: 'request' }];
+      fileDigests.set('src/App.tsx', 'at80');
+      applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }],
+        deletedSourceIds: ['src/App.tsx:3:80'], selectionRemaps: [] });
+      updateHistoryUI(${stack}, 2);
+      applyTransactionMappings({ success: true, action: 'undo', history: { stack: ${stack}, currentIndex: 1 },
+        changedFiles: [{ path: 'src/App.tsx', newDigest: 'at80' }], selectionRemaps: [] });
+    `, context);
+    expect(comment().gone).toBeUndefined();
+    expect(comment()).toMatchObject({ source: 'src/App.tsx:3:80', goneEntry: 'delete', verifiedEntry: 'move' });
+
+    vm.runInContext(`applyTransactionMappings({ success: true, action: 'undo', history: { stack: ${stack}, currentIndex: 0 },
+      changedFiles: [{ path: 'src/App.tsx', newDigest: 'at40' }], selectionRemaps: [] })`, context);
+    expect(comment()).toMatchObject({ source: 'src/App.tsx:3:80', gone: true });
+  });
+
   test('a jump past the entry that deleted a request detaches it', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor',
       'historyStack', 'historyCurrentIndex', 'updateHistoryUI', ...saved]);

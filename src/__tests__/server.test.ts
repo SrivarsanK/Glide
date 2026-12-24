@@ -96,10 +96,14 @@ test('a saved undo, redo, or history jump gets one reply, and it says saved, whe
   });
   const answers = async (message: object) => {
     received.length = 0;
-    await request(client, message);
+    const { history } = await request(client, message);
     // Anything else the message caused arrives before the answer to this request.
     await request(client, { type: 'list-routes' }, 'routes');
-    return [...received];
+    const answered = [...received];
+    // The reply names the restored position itself, because the update may not have arrived.
+    const now = await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+    expect(history).toEqual({ stack: now.stack.map(({ id }: { id: string }) => ({ id })), currentIndex: now.currentIndex });
+    return answered;
   };
   const fail = () => { throw new Error('closed'); };
   const broadcast = vi.spyOn(f.server, 'broadcast').mockImplementation(fail);
@@ -112,7 +116,6 @@ test('a saved undo, redo, or history jump gets one reply, and it says saved, whe
     expect(f.read()).toBe(before);
   } finally { broadcast.mockRestore(); }
   const log = vi.spyOn(console, 'log').mockImplementation(fail);
-  // The update comes first: the editor reads the restored history position while it handles the reply.
   try { expect(await answers({ type: 'redo' })).toEqual(['HISTORY_UPDATE', ['redo', true]]); }
   finally { log.mockRestore(); }
 });
@@ -125,14 +128,14 @@ test('two undos sent at once each announce the history position they restored', 
   client.on('message', data => {
     const message = JSON.parse(String(data));
     if (message.type === 'HISTORY_UPDATE') received.push(message.currentIndex);
-    if (message.type === 'status') received.push(message.transactionId);
+    if (message.type === 'status') received.push([message.transactionId, message.history?.currentIndex]);
   });
   await Promise.all([
     request(client, { type: 'undo', transactionId: 'first' }, 'status'),
     request(client, { type: 'undo', transactionId: 'second' }, 'status'),
   ]);
   await request(client, { type: 'list-routes' }, 'routes');
-  expect(received).toEqual([0, 'first', -1, 'second']);
+  expect(received).toEqual([0, ['first', 0], -1, ['second', -1]]);
 });
 
 test('retries a transaction without another write, observer notification, or history entry', async () => {
