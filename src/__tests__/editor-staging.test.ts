@@ -294,19 +294,23 @@ test.each([['first', ['App.tsx:2:1', 'App.tsx:4:1']], ['second', ['App.tsx:4:1',
   });
 
 test('a newer value replaces the staged edit of its own element when the file is back at an older version', () => {
-  const { staging, page } = setup();
-  staging.stage('App.tsx:2:1', color('deleted'));
-  staging.stage('App.tsx:4:1', color('kept'));
-  setFileDigest('App.tsx', 'a2');
-  staging.remap(save('you', [['App.tsx', 'a1', 'a2']], ['App.tsx:4:1'], { deletedSourceIds: ['App.tsx:2:1'] }), source => source.replace(':4:', ':2:'));
-  // The other program changed the element that was kept, so nothing says where that one went.
-  setFileDigest('App.tsx', 'a1');
-  staging.remap(save('external', [['App.tsx', 'a2', 'a1']], [], { deletedSourceIds: ['App.tsx:2:1'] }), source => source);
-  staging.stage('App.tsx:2:1', color('newer'));
-  expect(staging.count()).toBe(2);
-  staging.apply();
-  const sent = page.sent.map(batch => batch.edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value]));
-  expect(sent.find(([[, version]]) => version === 'a1')).toEqual([[2, 'a1', 'newer']]);
+  // The page names an element without a hash. A save adds one.
+  for (const hash of ['', ':abc123']) {
+    setFileDigest('App.tsx', 'a1');
+    const { staging, page } = setup();
+    staging.stage('App.tsx:2:1', color('deleted'));
+    staging.stage('App.tsx:4:1', color('kept'));
+    setFileDigest('App.tsx', 'a2');
+    staging.remap(save('you', [['App.tsx', 'a1', 'a2']], ['App.tsx:4:1'], { deletedSourceIds: ['App.tsx:2:1'] }), source => source.replace(':4:1', ':2:1' + hash));
+    // The other program changed the element that was kept, so nothing says where that one went.
+    setFileDigest('App.tsx', 'a1');
+    staging.remap(save('external', [['App.tsx', 'a2', 'a1']], [], { deletedSourceIds: ['App.tsx:2:1'] }), source => source);
+    staging.stage('App.tsx:2:1' + hash, color('newer'));
+    expect(staging.count()).toBe(2);
+    staging.apply();
+    const sent = page.sent.map(batch => batch.edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value]));
+    expect(sent.find(([[, version]]) => version === 'a1')).toEqual([[2, 'a1', 'newer']]);
+  }
 });
 
 test('a file that an edit also writes to: only a save by Glide moves the edit to its new version', () => {
