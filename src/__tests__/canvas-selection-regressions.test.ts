@@ -673,8 +673,10 @@ test('a save moves staged edits to their new coordinates and version, and drops 
     staging.stage('App.tsx:2:1', height, null, false, ['variants.ts']);
     applyTransactionMappings({ success: true, changedFiles: [{ path: 'variants.ts', oldDigest: 'v2', newDigest: 'v3' }] });
     applied.length = 0; staging.apply();
+    staging.settle({ type: 'status', action: 'batch-edit', transactionId: applied[0].batchId, success: true });
+    staging.applyRest();
   `, context);
-  expect(vm.runInContext(`applied[0].edits.map(edit => edit.sideEffectDigests['variants.ts'])`, context)).toEqual(['v1', 'v3']);
+  expect(vm.runInContext(`applied.map(batch => batch.edits.map(edit => edit.sideEffectDigests['variants.ts']))`, context)).toEqual([['v3'], ['v1']]);
 });
 
 test('a new version of a file without a tree is taken from a reply, after the live edits that hold the old one', () => {

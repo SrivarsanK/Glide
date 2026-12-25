@@ -301,10 +301,10 @@ test('the first edit of an element that took the place of another one leaves the
   };
   const sent = () => page.sent.at(-1).edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value]).sort();
   staging.stage('App.tsx:2:1', color('first'));
-  // Another program changed the element where it is, so a newer value still replaces this one.
+  // Another program changed what stands there, so nothing says that it is still the same element.
   heard('a1', 'a2', { 'App.tsx:2:1': 'App.tsx:2:1:ab12' }, { rewrittenSourceIds: ['App.tsx:2:1'] }, 'external');
   staging.stage('App.tsx:2:1:ab12', color('gone'));
-  expect(staging.count()).toBe(1);
+  expect(staging.count()).toBe(2);
   heard('a2', 'a3', { 'App.tsx:2:1': 'App.tsx:2:1:cd34' }, { rewrittenSourceIds: ['App.tsx:2:1'] }, 'external');
 
   // Now the element is deleted, and the next one moves up to its line.
@@ -317,7 +317,7 @@ test('the first edit of an element that took the place of another one leaves the
   expect(sent()).toEqual([[3, 'a5', 'newer']]);
   reply({ count: 1 });
   staging.applyRest();
-  expect(sent()).toEqual([[2, 'a2', 'gone']]);
+  expect(sent()).toEqual([[2, 'a1', 'first'], [2, 'a2', 'gone']]);
   staging.rejected(page.sent.at(-1).batchId);
 
   // Back at its version, the element is at that line again, and a newer value replaces its edit.
@@ -341,6 +341,21 @@ test('an edit whose version is back does not lose its place to one from a versio
   expect(page.sent[0].edits.map((edit: any) => [edit.expectedDigest, edit.change.value])).toEqual([['a1', 'first']]);
 });
 
+test('an edit whose version is back goes along with the next save, so a newer value replaces it', () => {
+  const { staging, page } = setup();
+  staging.stage('App.tsx:2:1', color('old'));
+  setFileDigest('App.tsx', 'a2');
+  staging.remap(save('agent', [['App.tsx', 'a1', 'a2']], [], { deletedSourceIds: ['App.tsx:2:1'] }), source => source);
+  setFileDigest('App.tsx', 'a1');
+  staging.remap(save('you', [['App.tsx', 'a2', 'a1']], []), source => source);
+  setFileDigest('App.tsx', 'a3');
+  staging.remap(save('agent', [['App.tsx', 'a1', 'a3']], ['App.tsx:2:1']), source => source.replace(':2:1', ':5:1'));
+  staging.stage('App.tsx:5:1', color('new'));
+  expect(staging.count()).toBe(1);
+  staging.apply();
+  expect(page.sent[0].edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value])).toEqual([[5, 'a3', 'new']]);
+});
+
 test('a newer value replaces the staged edit of its own element when the file is back at an older version', () => {
   // The page names an element without a hash. A save adds one.
   for (const hash of ['', ':abc123']) {
@@ -359,6 +374,42 @@ test('a newer value replaces the staged edit of its own element when the file is
     const sent = page.sent.map(batch => batch.edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value]));
     expect(sent.find(([[, version]]) => version === 'a1')).toEqual([[2, 'a1', 'newer']]);
   }
+});
+
+test('a newer value replaces an edit that was set apart when a tree shows the file at its version again', () => {
+  const { staging, page } = setup();
+  staging.stage('App.tsx:2:1', color('old'));
+  setFileDigest('App.tsx', 'a2');
+  staging.remap(save('agent', [['App.tsx', 'a1', 'a2']], ['App.tsx:4:1'], { deletedSourceIds: ['App.tsx:2:1'] }), source => source.replace(':4:1', ':2:1'));
+  // The editor did not hear of the save that brought the element back.
+  setFileDigest('App.tsx', 'a1');
+  staging.stage('App.tsx:2:1', color('new'));
+  expect(staging.count()).toBe(1);
+  staging.apply();
+  expect(page.sent[0].edits.map((edit: any) => [edit.expectedDigest, edit.change.value])).toEqual([['a1', 'new']]);
+});
+
+test('a newer text replaces the one that an agent wrote over', () => {
+  const { staging, page } = setup();
+  staging.stage('App.tsx:2:1', text('old'));
+  setFileDigest('App.tsx', 'a2');
+  staging.remap(save('agent', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1'], { rewrittenSourceIds: ['App.tsx:2:1'] }), source => source);
+  staging.stage('App.tsx:2:1', text('new'));
+  staging.apply();
+  expect(page.sent[0].edits.map((edit: any) => [edit.expectedDigest, edit.change.value])).toEqual([['a2', 'new']]);
+  expect(staging.count()).toBe(1);
+});
+
+test('an edit that also writes to a file another program saved goes after the ones that can be saved', () => {
+  const { staging, page, reply, sentTypes } = setup();
+  staging.stage('App.tsx:4:3', color('red'), null, false, ['variants.ts']);
+  staging.stage('App.tsx:5:3', text('Hi'));
+  setFileDigest('variants.ts', 'v2');
+  staging.apply();
+  expect(sentTypes()).toEqual([['text']]);
+  expect(reply({ count: 1 })).toBe(true);
+  staging.applyRest();
+  expect(page.sent[1].edits).toMatchObject([{ change: color('red'), sideEffectDigests: { 'variants.ts': 'v1' } }]);
 });
 
 test('a file that an edit also writes to: only a save by Glide moves the edit to its new version', () => {

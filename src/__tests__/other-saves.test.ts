@@ -91,6 +91,16 @@ test('an element that another program changed in place stays selected, and can b
   expect(run('toasts')).toEqual([]);
 });
 
+test('an element with another tag in the same place does not take over the selection', () => {
+  const { run, outside } = setup();
+  run(`click('App.tsx:4:5')`);
+  outside(H1, '<b>Uno</b>', B);
+  expect(run('[selected(), toasts]')).toEqual([null, ['App.tsx changed. Select the element again.']]);
+  // No stamp changes, so the page never reports this render.
+  run('clock += 2000');
+  expect(run(`pick('App.tsx:4:5')`)).toBe('4:5');
+});
+
 test('an element stays selected when another program changes what is in it', () => {
   const { run, outside } = setup();
   run(`click('App.tsx:2:3')`);

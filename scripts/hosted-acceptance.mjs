@@ -218,7 +218,10 @@ try {
   const freshMirror = await (await page.locator('#breakpoint-mirrors iframe').first().elementHandle()).contentFrame();
   await freshMirror.getByRole('button', { name: 'Hosted button' }).click();
   await page.waitForFunction(() => !document.getElementById('frame-wrapper').contains(document.getElementById('app-iframe')));
-  await page.waitForFunction(source => selectedElement && selectedElement.source === source, hostedSource);
+  await page.waitForFunction(source => selectedElement && selectedElement.source === source, hostedSource).catch(async cause => {
+    const state = await page.evaluate(() => ({ selectedSources, held: heldPageMessages.length, saves: otherSaves, said: document.getElementById('toast-container')?.textContent }));
+    throw new Error(`A click in a fresh mirror did not select ${hostedSource}: ${JSON.stringify(state)}`, { cause });
+  });
   // The mirrors go while one holds the stage: it returns to the page first and is never left in a removed column.
   await page.locator('#btn-breakpoints').click();
   assert.equal(await holdsPage(), true, 'removing the mirrors returns the stage to the page');

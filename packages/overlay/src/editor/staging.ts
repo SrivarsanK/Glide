@@ -51,9 +51,18 @@ const STRUCTURAL_TYPES = new Set([
   'workspace-position', 'retag', 'extract', 'insert-markup',
 ]);
 
+function isOld(file: string, digest: string): boolean {
+  return (getFileDigest(file) || digest) !== digest;
+}
+
 /** The edit was not followed through a later save, so its line may hold another element now. */
-function isStale({ parsed: { file, expectedDigest } }: StagedEdit): boolean {
-  return (getFileDigest(file) || expectedDigest) !== expectedDigest;
+function isStale({ parsed }: StagedEdit): boolean {
+  return isOld(parsed.file, parsed.expectedDigest);
+}
+
+/** The server can refuse the edit, and would refuse every other edit of its batch with it. */
+function isAtRisk(item: StagedEdit): boolean {
+  return isStale(item) || Object.entries(item.sideEffectDigests ?? {}).some(([file, digest]) => isOld(file, digest));
 }
 
 /** Edits that wait for Apply: the buffer, the batch being saved, the previews on the artboards, and the Apply bar. */
@@ -63,6 +72,8 @@ export function createStaging(options: StagingOptions) {
   const staged = new Map<string, Map<string, StagedEdit>>();
   /** Without the hash, which a save adds to a source and the page does not know. */
   const placeOf = ({ file, line, column }: SourceReference) => `${file}:${line}:${column}`;
+  /** For an edit whose place another element may have now, so that both stay. */
+  const apart = (place: string, digest: string) => `${place}@${digest}`;
   let pendingBatch: Batch | null = null;
   let appliedCount = 0;
   let previewState: 'after' | 'before' = 'after';
@@ -144,12 +155,17 @@ export function createStaging(options: StagingOptions) {
     const target = previewTarget || source;
     const place = placeOf(parsed), byKey = staged.get(place) ?? new Map<string, StagedEdit>();
     staged.set(place, byKey);
-    options.scope.entries(change).forEach(entry => byKey.set(entry.key, {
-      change: entry.change as SourceChange, // Each entry is the change it was given, cut to one property.
-      parsed: { ...parsed, expectedDigest },
-      previewTarget: target,
-      ...(digests.length ? { sideEffectDigests: Object.fromEntries(digests) as Record<string, string> } : {}),
-    }));
+    // The file can be back at the version of an edit that was set apart. Then that one is for the same element.
+    const same = staged.get(apart(place, expectedDigest));
+    options.scope.entries(change).forEach(entry => {
+      same?.delete(entry.key);
+      byKey.set(entry.key, {
+        change: entry.change as SourceChange, // Each entry is the change it was given, cut to one property.
+        parsed: { ...parsed, expectedDigest },
+        previewTarget: target,
+        ...(digests.length ? { sideEffectDigests: Object.fromEntries(digests) as Record<string, string> } : {}),
+      });
+    });
 
     const wasBefore = previewState === 'before';
     previewState = 'after';
@@ -199,8 +215,7 @@ export function createStaging(options: StagingOptions) {
     }
     if (!continuing) appliedCount = 0;
     const all = [...staged.values()].flatMap(byKey => [...byKey.values()]);
-    // The server can refuse a stale edit, so those go last, when the others are saved.
-    const fresh = all.filter(item => !isStale(item)), next = fresh.length ? fresh : all;
+    const safe = all.filter(item => !isAtRisk(item)), next = safe.length ? safe : all;
 
     // Structural actions (such as a staged drag-out detach) must each run in their own transaction.
     // Run non-structural edits first, then each structural edit one at a time after remapping.
@@ -308,12 +323,13 @@ export function createStaging(options: StagingOptions) {
         keep(key, item);
       });
     });
-    // A newer value for the element at a place replaces the edit there. Once another element has the place, the old edit
-    // goes under its version too, so that it stays until the server has seen it.
+    // A newer value for the element at a place replaces the edit there. Once another element has the place, or can have it
+    // because another program changed what is there, the old edit is set apart until the server has seen it.
     left.forEach(([source, key, item]) => {
       const at = follows(source) && options.parse(move(source));
-      const stays = at && placeOf(at) === source && !staged.get(source)?.has(key);
-      keep(key, item, stays ? source : `${source}@${item.parsed.expectedDigest}`);
+      const replaced = save.actor === 'external' && save.rewrittenSourceIds?.includes(source);
+      const stays = at && placeOf(at) === source && !replaced && !staged.get(source)?.has(key);
+      keep(key, item, stays ? source : apart(source, item.parsed.expectedDigest));
     });
     updateBar();
   }
