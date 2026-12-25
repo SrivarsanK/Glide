@@ -1,4 +1,4 @@
-import type { ClientMessage, HistoryEntry } from '@srivarsank/core';
+import type { ClientMessage, HistoryEntry, HistoryStepName } from '@srivarsank/core';
 
 interface HistoryOptions {
   dom: { panel: HTMLElement; list: HTMLElement; toggle: HTMLElement; back: HTMLElement };
@@ -83,15 +83,25 @@ export function createHistory(options: HistoryOptions) {
     options.listed(added);
   }
 
+  /** What an undo takes back: the current step as the list shows it. No step has the empty name, so the server refuses that. */
+  function last(): HistoryStepName {
+    const { id, timestamp } = stack[currentIndex] ?? { id: '', timestamp: 0 };
+    return { id, timestamp };
+  }
+
   options.dom.toggle.addEventListener('click', () => toggle());
   options.dom.back.addEventListener('click', () => toggle());
 
   return {
-    toggle, show,
+    toggle, show, last,
     /** Another panel takes the place of this one. */
     hide: () => display(false),
-    /** A history step's reply can name its position before the list with it arrives. */
-    moveTo(index: number): void { if (index !== currentIndex) show(stack, index); },
+    /** `step` is the current one by a reply. A list without it missed an update, so ask for a new one. */
+    moveTo(index: number, step?: HistoryStepName): void {
+      if (index !== currentIndex) show(stack, index);
+      const listed = last();
+      if (step && (listed.id !== step.id || listed.timestamp !== step.timestamp)) options.send({ type: 'GET_HISTORY' });
+    },
     position: () => ({ stack, currentIndex }),
   };
 }

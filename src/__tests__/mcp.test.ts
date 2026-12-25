@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -185,13 +185,17 @@ test('capture_screenshot returns an image, and both live tools refuse without an
   expect((await call(broken, 'capture_screenshot')).text).toMatch(/cross-origin/);
 });
 
-test('open editors hear what an agent edit moved before they get the new tree', async () => {
+test.each([false, true])('open editors hear of the step an agent edit made, then what it moved, then the new tree (history update lost: %s)', async lost => {
   const { root } = project();
   const file = path.join(root, 'App.tsx'), before = fs.readFileSync(file, 'utf8');
   server = new GlideServer(7996, 5173, DEFAULT_CONFIG, root);
   await server.start();
   const run = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/.cache/glide/mcp.json'), 'utf8'));
   const editor = await connectLocal(7996);
+  if (lost) {
+    const broadcast = server.broadcast.bind(server);
+    vi.spyOn(server, 'broadcast').mockImplementation(message => { if (message.type === 'HISTORY_UPDATE') throw new Error('closed'); broadcast(message); });
+  }
   const messages: any[] = [];
   const tree = new Promise<any>(resolve => editor.on('message', data => {
     const message = JSON.parse(String(data));
@@ -202,8 +206,12 @@ test('open editors hear what an agent edit moved before they get the new tree', 
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'delete_element', arguments: { source: 'App.tsx:3:5' } } }) });
   expect((await reply.json()).result.isError).toBeUndefined();
   const { digest } = await tree;
-  const order = messages.map(message => message.type).filter(type => type === 'agent-edit' || type === 'tree');
-  expect(order).toEqual(['agent-edit', 'tree']);
+  const order = messages.map(message => message.type).filter(type => ['HISTORY_UPDATE', 'agent-edit', 'tree'].includes(type));
+  expect(order).toEqual([...(lost ? [] : ['HISTORY_UPDATE']), 'agent-edit', 'tree']);
+  const update = messages.find(message => message.type === 'HISTORY_UPDATE');
+  if (!lost) expect(update.stack[update.currentIndex]).toMatchObject({
+    diffs: [{ before, after: fs.readFileSync(file, 'utf8') }], deletedSourceIds: expect.arrayContaining([expect.stringMatching(/App\.tsx:3:5$/)]),
+  });
   expect(messages.find(message => message.type === 'agent-edit')).toMatchObject({
     success: true, changedFiles: [{ relativePath: 'App.tsx', oldDigest: contentDigest(before), newDigest: digest }],
     deletedSourceIds: expect.arrayContaining([expect.stringMatching(/App\.tsx:3:5$/)]),

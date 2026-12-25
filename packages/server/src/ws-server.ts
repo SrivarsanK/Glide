@@ -286,9 +286,10 @@ export class GlideServer {
       entryFile: () => findProjectEntryFile(this.projectPaths.root), askEditor: (query, payload) => this.askEditor(query, payload),
       // The write is recorded as Glide's own, so the watcher stays quiet; tell open editors here instead.
       committed: (files, result) => {
+        // First, as for a save: the editor may act on the list as soon as it hears of the edit.
+        void afterCommit('update', () => this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() }));
         this.broadcast({ ...result, type: 'agent-edit' });
         for (const file of files) this.announceDrift(file);
-        this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
       },
       ownerEditError: (file, line, column) => this.ownerEditError(file, line, column),
       ownerProof: (file, line, column) => this.ownerProofFor(file, line, column) });
@@ -906,10 +907,11 @@ export class GlideServer {
         await afterCommit('observer', () => callback(op.filePath, op.line, op.column, op.change as EditChange, op.hash));
       }
     }
+    // Before the reply, as for an undo: the editor may act on the list as soon as it has the reply.
+    if (result.success) void afterCommit('update', () => this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() }));
     sendMessage(ws, { type: 'status', action: message.type, ...result,
-      count: result.success ? result.operationResults.length : 0 });
-    if (result.success) await afterCommit('update', () => {
-      this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
+      ...(result.success ? { count: result.operationResults.length, history: this.history.getPosition() } : { count: 0 }) });
+    if (result.success) await afterCommit('theme', () => {
       const themeFile = result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path));
       if (themeFile) this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
     });

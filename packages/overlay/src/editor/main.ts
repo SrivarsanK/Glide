@@ -584,6 +584,8 @@ function handleServerMessage(message) {
     artboards.setBreakpoints(Array.isArray(message.breakpoints) && message.breakpoints.length ? message.breakpoints : null);
     transport.send({ type: 'get-tree', ...(currentFile ? { file: currentFile } : {}) });
     transport.send({ type: 'list-routes' });
+    // Steps saved while this editor was disconnected went unheard.
+    transport.send({ type: 'GET_HISTORY' });
     return;
   }
   if (message.type === 'routes') { renderRoutes(message.routes || []); return; }
@@ -1248,8 +1250,8 @@ function applyTransactionMappings(message) {
   // A deleted element keeps its last reference. Remapping it would attach the request to whatever landed there.
   // shortcut: undo past the snapshot that revived a request detaches it instead of retargeting the source. Upgrade when a restoration should follow the element.
   const restoring = message.action === 'undo' || message.action === 'redo' || typeof message.action === 'number';
-  // A history step's reply names where it landed. Any other change has only the last known position to go by.
-  if (message.history) historyPanel.moveTo(message.history.currentIndex);
+  // The reply to a save or a history step names where it landed. Any other change has only the last known position to go by.
+  if (message.history) historyPanel.moveTo(message.history.currentIndex, message.history.stack[message.history.currentIndex]);
   const landed = message.history || historyPanel.position();
   const history = landed.stack;
   const historyIndex = history ? landed.currentIndex : -1;
@@ -1274,9 +1276,18 @@ function applyTransactionMappings(message) {
       const restored = { ...item };
       delete restored.gone;
       if (historyId) restored.verifiedEntry = historyId;
-      // Status for a delete arrives before its history entry exists. Undo has the entry on the redo stack.
-      if (!restored.goneEntry && history && history[historyIndex + 1] && history[historyIndex + 1].id) restored.goneEntry = history[historyIndex + 1].id;
-      else if (restored.goneEntry === '') delete restored.goneEntry;
+      delete restored.goneEntry;
+      // An undo or a jump leaves the step that deleted it on the redo stack.
+      if (restoring) {
+        // The status names steps by id only: the panel has what they changed.
+        const ids = (history || []).slice(historyIndex + 1).map(entry => entry.id);
+        const later = historyPanel.position().stack.filter(entry => ids.includes(entry.id));
+        const textBefore = entry => entry.diffs?.find(diff => sameSourceFile(diff.file, parsed.file))?.before;
+        // Another element can have been deleted at the same place, but not from the text the file has now.
+        const text = later.map(textBefore).find(before => before !== undefined);
+        const deletion = later.find(entry => textBefore(entry) === text && entry.deletedSourceIds?.includes(parsed.file + ':' + parsed.line + ':' + parsed.column));
+        if (deletion) restored.goneEntry = deletion.id;
+      }
       return restored;
     }
     // The same bytes can come from deleting a different element. Only this delete's history entry counts.
@@ -1451,15 +1462,6 @@ function selectComponent(source, name) {
 
 /** The history list changed. `added` is a save this editor had not seen before. */
 function historyListed(added) {
-  // A delete's status is handled before this entry exists, so the anchor learns the entry id here.
-  if (added) {
-    const stamp = item => (item?.goneEntry === '' ? { ...item, goneEntry: added.id } : item);
-    if (canvasComments.some(item => item?.goneEntry === '')) {
-      canvasComments = canvasComments.map(stamp);
-      saveComments();
-    }
-    draftAnchor = stamp(draftAnchor);
-  }
   if (!studioShell) return;
   const { stack, currentIndex } = historyPanel.position();
   studioShell.syncHistoryDiff(stack, currentIndex, staging.count());
@@ -2124,18 +2126,12 @@ document.addEventListener('keydown', (e) => {
   // Ctrl+Z = undo, Ctrl+Shift+Z / Ctrl+Y = redo
   if (ctrl && (key === 'z' || key === 'Z') && !e.shiftKey) {
     e.preventDefault();
-    if (transport.isOpen()) {
-      transport.send({ type: 'undo' });
-      showToast('info', 'Undoing last change...');
-    }
+    triggerUndo();
     return;
   }
   if (ctrl && (((key === 'z' || key === 'Z') && e.shiftKey) || key === 'y' || key === 'Y')) {
     e.preventDefault();
-    if (transport.isOpen()) {
-      transport.send({ type: 'redo' });
-      showToast('info', 'Redoing last change...');
-    }
+    if (transport.isOpen() && transport.send({ type: 'redo' })) showToast('info', 'Redoing last change...');
     return;
   }
 
@@ -5950,12 +5946,11 @@ function showSaveFlash() {
   el.addEventListener('animationend', () => el.remove());
 }
 
-window.triggerUndo = function() {
-  if (transport.isOpen()) {
-    transport.send({ type: 'undo' });
-    showToast('info', 'Undoing last change...');
-  }
-};
+function triggerUndo() {
+  // The transport refuses it while a save is running, and says so itself.
+  if (transport.isOpen() && transport.send({ type: 'undo', entry: historyPanel.last() })) showToast('info', 'Undoing last change...');
+}
+window.triggerUndo = triggerUndo;
 
 // ═══════════════════════════════════════════════════════════════
 // PAGE-LEVEL PROPERTIES LISTENERS (FIGMA COPY)
@@ -6115,14 +6110,7 @@ studioShell = createStudioShell({
       showToast('error', 'Not connected to Glide server.');
       return;
     }
-    const { stack, currentIndex } = historyPanel.position();
-    if (stack.length > 0 && currentIndex >= 0) {
-      transport.send({ type: 'JUMP_TO_HISTORY', index: currentIndex - 1 });
-      showToast('info', 'Reverting last source change...');
-    } else {
-      transport.send({ type: 'undo' });
-      showToast('info', 'Undoing last change...');
-    }
+    triggerUndo();
   },
   onOpenBranchModal: function() {
     const btn = document.getElementById('btn-branching');
