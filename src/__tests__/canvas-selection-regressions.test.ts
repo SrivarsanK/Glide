@@ -685,7 +685,7 @@ test('a new version of a file without a tree is taken from a reply, after the li
   run(`
     const sourceFileAliases = new Map(), fileDigests = new Map([['App.tsx', 'a1']]), _styleTimers = new Map(), sent = [];
     let _editTimer = null;
-    ${['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'syncFileMetadata', 'flushLiveEdits', 'setTreelessDigest'].map(fn).join(' ')}
+    ${['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'syncFileMetadata', 'flushLiveEdits', 'leaveVersion', 'setTreelessDigest'].map(fn).join(' ')}
     const scopeReply = { ${setDigest} };
     const outsideTs = message => { ${fileDigest} };`);
   // The version of a file with a tree moves with the tree, which also settles what holds the old lines.

@@ -17,7 +17,7 @@ The user selects the mode in the editor (`localStorage` key `glide_writeback_mod
 1. **Preview**: an edit is applied to the page in the iframe. No file is written.
 2. **Buffer**: edits are collected in the editor, by element and property.
 3. **Staging bar**: shows the count (e.g. `3 changes staged`) and a Before / After preview toggle.
-4. **Apply Changes**: sends the edits as one or more `batch-edit` transactions, one after the other. The first has all ordinary edits. Structural edits (delete, insert, drag-out and similar) follow, each in its own transaction. Edits that the editor could not follow through a save by someone else go last, with the version they were made on, so the server decides.
+4. **Apply Changes**: sends the edits as one or more `batch-edit` transactions, one after the other. First come the edits on the newest version the editor knows: all ordinary ones together, then each structural one (delete, insert, drag-out and similar) in its own transaction. Then come the edits that the editor could not follow through a save by someone else, in the same order and with the version they were made on, so the server decides.
 5. **Discard**: clears the buffer and removes the preview styles.
 
 Each transaction writes all its files or none. If one fails (for example `CONFLICT`, when someone else changed the element), it changes no file, and its edits and the ones after it stay staged. The transactions before it stay saved.

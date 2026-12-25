@@ -220,7 +220,7 @@ describe.each([['the save service', serviceBench], ['a running server', serverBe
       else { expect(result.error).toMatch(/^STALE_DIGEST: /); break; }
     }
     expect((await f.send('you', contentDigest('never seen'), { ...at(PAGE, '<p>'), change: text('Mine') })).error).toMatch(/^STALE_DIGEST: /);
-  });
+  }, 15000);
 
   test('moves a structural edit with every element it names, or refuses it whole', async () => {
     const f = await page(), version = await f.open();

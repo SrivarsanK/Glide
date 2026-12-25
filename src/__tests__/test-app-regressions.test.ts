@@ -298,7 +298,7 @@ describe('editor', () => {
     context.localStorage = { getItem: () => stored, setItem: (key: string, value: string) => { if (key === 'glide_canvas_comments') stored = value; } };
     vm.runInContext(`nodes.filter(item => item.handlers['#comment-post-btn']).pop().handlers['#comment-post-btn']({ stopPropagation() {} })`, context);
     expect(vm.runInContext('canvasComments[canvasComments.length - 1]', context)).toMatchObject({
-      text: 'Make it blue', source: 'src/App.tsx:3:12:aaaaaaaa', tag: 'button', kind: 'request' });
+      text: 'Make it blue', source: 'src/App.tsx:3:12:aaaaaaaa', digest: 'd', tag: 'button', kind: 'request' });
     expect(JSON.parse(stored).map((item: { text: string }) => item.text)).toEqual(['Hi', 'Elsewhere', 'Make it blue']);
     delete context.localStorage;
 
@@ -312,7 +312,7 @@ describe('editor', () => {
       nodes.filter(item => item.handlers['#comment-post-btn']).pop().handlers['#comment-post-btn']({ stopPropagation() {} });
     `, context);
     expect(vm.runInContext('canvasComments[canvasComments.length - 1]', context)).toMatchObject({
-      source: 'src/App.tsx:3:40', tag: 'div', gone: true, kind: 'request', reviveDigest: 'd', goneDigest: 'e' });
+      source: 'src/App.tsx:3:40', digest: 'd', tag: 'div', gone: true, kind: 'request', reviveDigest: 'd', goneDigest: 'e' });
   });
 
   test('undo of a delete restores that request, and a different file does not', () => {
@@ -490,10 +490,10 @@ describe('editor', () => {
     ]);
     const follows = ['one', 'two'];
     const expected = [
-      { ...loaded[0], gone: true, goneEntry: 'one', goneDigest: 'v1', reviveDigest: 'v0', follows },
-      { ...loaded[1], source: 'src/App.tsx:4:3:aaaaaaaa', gone: true, goneEntry: 'two', goneDigest: 'v2', reviveDigest: 'v1', follows },
-      { ...loaded[2], done, source: 'src/App.tsx:4:3:aaaaaaaa', follows },
-      { ...note('added', 8), source: 'src/App.tsx:6:3:aaaaaaaa', follows },
+      { ...loaded[0], gone: true, goneEntry: 'one', goneDigest: 'v1', reviveDigest: 'v0', digest: 'v0', follows },
+      { ...loaded[1], source: 'src/App.tsx:4:3:aaaaaaaa', gone: true, goneEntry: 'two', goneDigest: 'v2', reviveDigest: 'v1', digest: 'v1', follows },
+      { ...loaded[2], done, source: 'src/App.tsx:4:3:aaaaaaaa', digest: 'v2', follows },
+      { ...note('added', 8), source: 'src/App.tsx:6:3:aaaaaaaa', digest: 'v2', follows },
     ];
 
     // Tabs are separate processes: a lagging one still reads what was saved before the other one's last write.

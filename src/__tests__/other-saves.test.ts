@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import vm from 'node:vm';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 import { DEFAULT_CONFIG, type ServerMessage } from '../../packages/core/src/index.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { GlideServer } from '../../packages/server/src/ws-server.js';
@@ -17,7 +17,7 @@ let editorCode: string | undefined;
 const served = () => (editorCode ??= `
   ${['pendingStampRemaps', 'elementsChanged', 'otherSaves', 'justSaved', 'selectOnRender', 'heldPageMessages', 'releasedRender', 'syncId', 'holdTimer'].map(constant).join('\n')}
   ${declarations('normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'isSourceMatch',
-    'isSourceSelected', 'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'flushPendingEdits', 'setTreelessDigest', 'endSelection',
+    'isSourceSelected', 'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'flushPendingEdits', 'leaveVersion', 'setTreelessDigest', 'endSelection',
     'dropReferences', 'acceptTreeMessage', 'savedSource', 'trackStaleStamps', 'nameSelection', 'pageRendered', 'refreshSelectionPanels',
     'noteSave', 'acceptOwnSave', 'acceptOtherSave', 'holdPageMessage', 'releasePageMessages', 'renderSettled', 'applyTransactionMappings', 'acceptSelection', 'clearEditorSelection')}
   ${stagingAlone()}
@@ -162,16 +162,59 @@ test('a save this editor did not hear of ends every reference to the file, and l
   expect(run(`[selected(), applied[0] === first, pick('App.tsx:3:5')]`)).toEqual([null, true, null]);
 });
 
-test('a comment pin made on another version than a save started from stays where it is, so it is right when that version comes back', () => {
-  const { run, unheard, outside } = setup();
-  run(`var canvasComments = [{ source: 'App.tsx:3:5' }], draftAnchor = { source: 'App.tsx:4:5' }; const pins = () => [...canvasComments, draftAnchor].map(pin => [place(pin.source), !!pin.gone])`);
-  unheard('<nav>Menu</nav>', H1, P, B);
-  // The line that is deleted held the menu, not the pinned heading.
-  outside(H1, P, B);
-  expect(run('pins()')).toEqual([['3:5', false], ['4:5', false]]);
-  unheard('<nav>Menu</nav>', H1, P, B);
-  outside('<hr />', '<nav>Menu</nav>', H1, P, B);
-  expect(run('pins()')).toEqual([['3:5', false], ['4:5', false]]);
+describe('a comment pin belongs to the version it was placed on', () => {
+  const pinned = (run: (script: string) => unknown) => run(`var canvasComments = [{ id: 'c', source: 'App.tsx:3:5' }], draftAnchor = { source: 'App.tsx:4:5' };
+    var stored = JSON.stringify(canvasComments); const localStorage = { getItem: () => stored, setItem(key, value) { stored = value; } };
+    const commentStore = { load: raw => JSON.parse(raw) }; function renderComments() {} ${declarations('loadComments', 'openComments', 'saveComments')}
+    const pins = () => [...canvasComments, draftAnchor].map(pin => [place(pin.source), !!pin.gone])`);
+  const placed = [['3:5', false], ['4:5', false]];
+  const versionOf = ([message]: ServerMessage[]) => (message.type === 'source-saved' ? message.changedFiles[0].newDigest : '');
+
+  test('saves that started from other versions leave it alone, so it is right when its own version comes back', () => {
+    const { run, unheard, outside } = setup();
+    pinned(run);
+    unheard('<nav>Menu</nav>', H1, P, B);
+    // The line that is deleted held the menu, not the pinned heading.
+    outside(H1, P, B);
+    expect(run('pins()')).toEqual(placed);
+    unheard('<nav>Menu</nav>', H1, P, B);
+    outside('<hr />', '<nav>Menu</nav>', H1, P, B);
+    outside('<nav>Menu</nav>', H1, P, B);
+    expect(run('pins()')).toEqual(placed);
+    outside(H1, P, B);
+    expect(run('pins()')).toEqual(placed);
+    // From here on it goes along again.
+    outside('<nav>Menu</nav>', H1, P, B);
+    expect(run('pins()')).toEqual([['4:5', false], ['5:5', false]]);
+  });
+
+  test('a tree with a version that no save led to does not make the pin part of that version', () => {
+    const { run, unheard, outside, receive } = setup();
+    pinned(run);
+    const digest = versionOf(unheard('<nav>Menu</nav>', H1, P, B));
+    receive({ type: 'tree', file: 'App.tsx', requestedFile: 'App.tsx', digest, tree: [], workspaceObjects: [], generation: 1 });
+    outside(H1, P, B);
+    expect(run('pins()')).toEqual(placed);
+  });
+
+  test('a page that is opened again takes the notes as placed on the version it finds, except for deleted ones', () => {
+    const { run, outside } = setup();
+    pinned(run);
+    run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:3:5', digest: 'yesterday' }, { id: 'd', source: 'App.tsx:9:5', digest: 'yesterday', gone: true, reviveDigest: 'yesterday' }]);
+      loadComments(); openComments()`);
+    outside('<nav>Menu</nav>', H1, P, B);
+    expect(run('pins().slice(0, 2)')).toEqual([['4:5', false], ['9:5', true]]);
+    expect(run('canvasComments[1].digest')).toBe('yesterday');
+  });
+
+  test('a tab that missed a save takes the place from a tab that heard it', () => {
+    const { run, unheard, outside } = setup();
+    pinned(run);
+    const digest = versionOf(unheard('<nav>Menu</nav>', H1, P, B));
+    run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:4:5', digest: '${digest}', follows: ['other'] }])`);
+    outside('<hr />', '<nav>Menu</nav>', H1, P, B);
+    expect(run('pins()')).toEqual([['5:5', false], ['4:5', false]]);
+  });
 });
 
 test('a render that waited while another save came can be from before that save, so what the save moved cannot be clicked until the next one', () => {

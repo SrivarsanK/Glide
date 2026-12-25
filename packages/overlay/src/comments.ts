@@ -8,6 +8,8 @@ export interface CanvasComment {
   /** The element under the pin, when there was one. */
   source?: string;
   tag?: string;
+  /** The version of the file that `source` is a place in. Without it, the one the editor knows. */
+  digest?: string;
   /** A request is a comment for the user's agent. */
   kind?: 'request';
   /** The anchored element was deleted. `source` stays its last reference. */

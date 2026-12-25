@@ -97,8 +97,8 @@ moved off the page to keep for later. It never renders. Do not delete it as dead
 **Expect a conflict only on an element you change yourself.** Each canvas edit carries a digest of the
 file, and the server remembers the last 100 saves of each file. When you write a file, the user's
 selection and staged edits follow elements that only moved. A staged edit on an element whose own lines
-you changed or removed is refused (`CONFLICT` or `STALE_NODE`), stays staged, and nothing is written.
-This is the safety working. Tell the user to select the element again, and to discard and redo that
+you changed or removed is refused (`CONFLICT` or `STALE_NODE`) and stays staged. Its transaction writes
+nothing. This is the safety working. Tell the user to select the element again, and to discard and redo that
 staged edit. **Apply Changes** can take several transactions. Each one saves completely or not at all, so
 those before a refused one stay saved.
 

@@ -659,7 +659,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     const mutationScope = createMutationScope(() => ({})), toasts = [];
     function showToast(kind, message) { toasts.push(message); } const artboards = { post() {}, breakpoints: () => null };
     ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource',
-      'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'dropReferences', 'acceptTreeMessage', 'handleSceneUpdateMessage'])}
+      'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'leaveVersion', 'dropReferences', 'acceptTreeMessage', 'handleSceneUpdateMessage'])}
     function dispatchTree(msg) {
       const ok = acceptTreeMessage(msg);
       if (ok) currentFile = msg.file;

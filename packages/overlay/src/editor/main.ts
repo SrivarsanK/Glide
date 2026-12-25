@@ -1015,10 +1015,20 @@ function flushLiveEdits() {
   if (_editTimer) { clearTimeout(_editTimer); flushPendingEdits(); }
 }
 
-/** A version that comes without a tree. The edits still waiting were aimed at the one before. */
+/** The file has a newer version, and this editor heard of no save that led to it. Edits and pins stay with the one it knew. */
+function leaveVersion(file, known) {
+  flushLiveEdits();
+  if (typeof canvasComments === 'undefined') return;
+  const date = item => (item && item.source && !item.digest && sameSourceFile((parseSource(item.source) || {}).file, file) ? { ...item, digest: known } : item);
+  loadComments();
+  if (canvasComments.some(item => date(item) !== item)) { canvasComments = canvasComments.map(date); saveComments(); }
+  draftAnchor = date(draftAnchor);
+}
+
+/** A version that comes without a tree. */
 function setTreelessDigest(file, digest) {
   const known = getFileDigest(file);
-  if (known && known !== digest) flushLiveEdits();
+  if (known && known !== digest) leaveVersion(file, known);
   setFileDigest(file, digest);
 }
 
@@ -1068,7 +1078,7 @@ function acceptTreeMessage(message) {
   );
   // The server announces every save before a tree that has it. This one went unheard, so nothing says where the elements went.
   if (known && digestChanged) {
-    flushLiveEdits();
+    leaveVersion(message.file, known);
     dropReferences(message.file);
     otherSaves.push({ file: message.file, kept: new Set(), stamps: pendingStampRemaps, until: Date.now() });
   }
@@ -1206,14 +1216,11 @@ function refreshSelectionPanels() {
   refreshCodePanel();
   refreshAnimationPanel();
 }
-/**
- * Notes which stamps on the page a save makes unusable. Returns the files whose stamps it cannot carry along, and those that
- * this editor knew in another version than the save started from.
- */
+/** Notes which stamps on the page a save makes unusable. Returns the files whose stamps it cannot carry along. */
 function noteSave(message) {
   // A page that did not report a render for a minute will not do so for these.
   otherSaves = otherSaves.filter(save => Date.now() < save.until + 60000);
-  const untracked = [], unheard = [], waiting = heldPageMessages.slice();
+  const untracked = [], waiting = heldPageMessages.slice();
   (message.changedFiles || []).forEach(({ path, oldDigest }) => {
     const placeOf = id => { const at = parseSource(id); return at && sameSourceFile(at.file, path) ? at.line + ':' + at.column : null; };
     const placesOf = ids => (ids || []).map(placeOf).filter(Boolean);
@@ -1224,7 +1231,6 @@ function noteSave(message) {
     // Elements that only trade places leave the page with the same stamps, so it never reports that it rendered them.
     const traded = stayed.length < moves.size && before.size === after.size && [...before].every(place => after.has(place));
     const known = (getFileDigest(path) || oldDigest) === oldDigest;
-    if (!known) unheard.push(path);
     if (!known || traded) untracked.push(path);
     const followed = new Set(!known ? [] : traded ? stayed : moves.keys());
     // A waiting render can be from before this save or after it. Only what stayed in place has the same stamp in both.
@@ -1234,7 +1240,7 @@ function noteSave(message) {
     // An element that Glide deleted needs no message: the user or their agent did that on purpose.
     if (message.actor) dropReferences(path, message.actor === 'external' ? followed : new Set([...followed, ...placesOf(message.deletedSourceIds)]));
   });
-  return { untracked, unheard };
+  return untracked;
 }
 /** This tab saved. Its own saves reach it before the page can show them, so only a render that was already waiting is in doubt. */
 function acceptOwnSave(message) {
@@ -1252,12 +1258,13 @@ function acceptOtherSave(message) {
   }
 }
 
-function applyTransactionMappings(message, { untracked, unheard } = { untracked: [], unheard: [] }) {
+function applyTransactionMappings(message, untracked = []) {
   if (!message.success) return;
   const changedFiles = message.changedFiles || [];
   // Read before the write below. Undo of a delete comes back as these bytes and carries no anchor mapping.
   const priorDigests = changedFiles.map(file => ({
     path: file.path,
+    from: file.oldDigest,
     prior: getFileDigest(file.path) || file.oldDigest,
     next: file.newDigest
   }));
@@ -1313,27 +1320,34 @@ function applyTransactionMappings(message, { untracked, unheard } = { untracked:
   const history = landed.stack;
   const historyIndex = history ? landed.currentIndex : -1;
   const historyId = history && historyIndex >= 0 && history[historyIndex] ? history[historyIndex].id : '';
-  // A comment was pinned in the version this editor knew. A save that started from another one says nothing about its lines.
-  const pinFollows = source => !unheard.some(file => sameSourceFile((parseSource(source) || {}).file, file));
-  const isPinDeleted = source => pinFollows(source) && isDeleted(source);
-  const remapPin = source => (pinFollows(source) ? remap(source) : source);
-  const movedSource = source => {
+  const savedFile = item => {
+    const parsed = parseSource(item.source);
+    return parsed && parsed.file ? priorDigests.find(entry => sameSourceFile(entry.path, parsed.file)) : undefined;
+  };
+  // A save says nothing about a pin that was placed on another version than the save started from. It can come back.
+  const versionOf = item => item.digest || (savedFile(item) || {}).prior;
+  const pinFollows = item => { const file = savedFile(item); return !file || !file.from || versionOf(item) === file.from; };
+  const isPinDeleted = item => pinFollows(item) && isDeleted(item.source);
+  const movePin = item => {
+    const file = savedFile(item);
+    if (!file) return { ...item, source: remap(item.source) };
+    return pinFollows(item) ? { ...item, source: remap(item.source), digest: file.next } : { ...item, digest: versionOf(item) };
+  };
+  const movedSource = item => {
     if (!remaps.length) return false;
-    const next = remapPin(source);
     const at = value => { const parsed = parseSource(value); return parsed ? parsed.line + ':' + parsed.column : ''; };
-    return at(next) !== at(source);
+    return at(movePin(item).source) !== at(item.source);
   };
   const applyAnchor = item => {
     if (!item || !item.source) return item;
-    const parsed = parseSource(item.source);
-    const file = parsed && parsed.file ? priorDigests.find(entry => sameSourceFile(entry.path, parsed.file)) : undefined;
-    if (!item.gone && isPinDeleted(item.source)) {
+    const file = savedFile(item);
+    if (!item.gone && isPinDeleted(item)) {
       const next = { ...item, gone: true, goneEntry: '' };
       if (file && file.next) next.goneDigest = file.next;
-      if (file && typeof file.prior === 'string') next.reviveDigest = file.prior;
+      if (typeof versionOf(item) === 'string') next.digest = next.reviveDigest = versionOf(item);
       return next;
     }
-    if (item.gone && file && file.next && file.next === item.reviveDigest && !isPinDeleted(item.source)) {
+    if (item.gone && file && file.next && file.next === item.reviveDigest && !isPinDeleted(item)) {
       const restored = { ...item };
       delete restored.gone;
       if (historyId) restored.verifiedEntry = historyId;
@@ -1346,11 +1360,11 @@ function applyTransactionMappings(message, { untracked, unheard } = { untracked:
     if (!item.gone && item.goneEntry && historyId && item.goneEntry === historyId) return { ...item, gone: true };
     // A jump can land past that entry. Every later snapshot still contains the deletion.
     const goneAt = (!item.gone && restoring && item.goneEntry && history) ? history.findIndex(entry => entry && entry.id === item.goneEntry) : -1;
-    if (goneAt >= 0 && historyIndex >= goneAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item.source)) {
+    if (goneAt >= 0 && historyIndex >= goneAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item)) {
       return { ...item, gone: true };
     }
     const verifiedAt = (!item.gone && restoring && item.verifiedEntry && history) ? history.findIndex(entry => entry && entry.id === item.verifiedEntry) : -1;
-    if (verifiedAt >= 0 && historyIndex < verifiedAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item.source)) {
+    if (verifiedAt >= 0 && historyIndex < verifiedAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item)) {
       return { ...item, gone: true };
     }
     return item;
@@ -1382,12 +1396,11 @@ function applyTransactionMappings(message, { untracked, unheard } = { untracked:
   }
   trackStaleStamps(remaps.filter(item => !untracked.some(file => sameSourceFile((parseSource(item.oldSourceId) || {}).file, file))));
   if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item.source && !item.gone && !settledComments.has(item))) {
-    canvasComments = canvasComments.map(item => (item.source && !item.gone && !settledComments.has(item) ? { ...item, source: remapPin(item.source) } : item));
+    canvasComments = canvasComments.map(item => (item.source && !item.gone && !settledComments.has(item) ? movePin(item) : item));
     commentsMoved = true;
   }
   if (typeof draftAnchor !== 'undefined' && draftAnchor && draftAnchor.source && !draftAnchor.gone && !draftRevived) {
-    const nextSource = remapPin(draftAnchor.source);
-    if (nextSource !== draftAnchor.source) draftAnchor = { ...draftAnchor, source: nextSource };
+    draftAnchor = movePin(draftAnchor);
   }
   if (commentsMoved && typeof saveComments === 'function') saveComments();
   selectedSources = selectedSources.map(remap);
@@ -5057,6 +5070,12 @@ function loadComments() {
   } catch(e) {}
 }
 
+/** Nothing says how a file changed while no editor was open, so each note counts as placed on the version this page opens with. */
+function openComments() {
+  canvasComments.forEach(item => { if (!item.gone) delete item.digest; });
+  if (canvasComments.length) saveComments();
+}
+
 function saveComments() {
   try {
     localStorage.setItem('glide_canvas_comments', JSON.stringify(canvasComments));
@@ -5232,6 +5251,7 @@ function openNewCommentComposer(x, y, anchor) {
       y: y,
       author: author,
       text: text,
+      digest: draftAnchor?.digest,
       timestamp: Date.now()
     };
     const placed = draftAnchor || anchor;
@@ -5799,7 +5819,7 @@ document.addEventListener('click', (e) => {
 });
 
 // Initial render of saved comments
-renderComments();
+openComments();
 
 // Reaction selector button listeners
 document.querySelectorAll('.reaction-btn').forEach(btn => {
