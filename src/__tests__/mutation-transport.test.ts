@@ -88,7 +88,7 @@ test('the served transport releases a cancelled Apply without discarding staged 
     const ownerProofs = new Map(), mutationScope = createMutationScope(() => ({}));
     const fileDigests = new Map([['App.tsx', 'before']]), sourceFileAliases = new Map();
     let currentFile = 'App.tsx';
-    const crypto = { randomUUID: () => 'live' };
+    const crypto = { randomUUID: () => 'live', getRandomValues: values => values };
     function showToast() {} const artboards = { post() {}, breakpoints: () => null };
     ${servedTransport()}
     ${servedStaging()}

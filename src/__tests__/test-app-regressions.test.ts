@@ -690,6 +690,29 @@ describe('editor', () => {
     expect(vm.runInContext('asked', context)).toEqual(['src/App.tsx:3:10']);
   });
 
+  test('the agent and the user can both see that another program changed what a request is pinned to', async () => {
+    const context = editor(['activeCommentId', 'normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
+      'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+    vm.runInContext(`
+      const node = () => ({ style: {}, isConnected: true, marks: [], classList: { add(name) { this.marks.push(name); }, marks: [] }, appendChild(child) { drawn.push(child); }, addEventListener() {} });
+      var drawn = [];
+      document.createElement = node;
+      document.getElementById = id => (id === 'comments-container' ? node() : null);
+      var frameAsk = async () => ({ tag: 'button', className: 'other' });
+      const pin = id => ({ id, x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 2, source: 'src/App.tsx:3:' + id, tag: 'button', kind: 'request' });
+      canvasComments = [pin('10'), pin('40')];
+      const same = column => ({ oldSourceId: 'src/App.tsx:3:' + column, oldHash: 'ab12', newHash: 'cd34', newCoordinates: { line: 3, column } });
+      applyTransactionMappings({ success: true, actor: 'external', changedFiles: [{ path: 'src/App.tsx', oldDigest: 'one', newDigest: 'two' }],
+        guessedSourceIds: ['src/App.tsx:3:10'], selectionRemaps: [same(10), same(40)] });
+      pageRendered();
+    `, context);
+    await vm.runInContext(`answerAgent({ id: 1, query: 'requests', payload: {} })`, context);
+    expect(vm.runInContext('sent.at(-1).result.requests', context)).toMatchObject([
+      { id: '10', className: 'other', detached: false, changed: true }, { id: '40', className: 'other', detached: false, changed: false }]);
+    expect(vm.runInContext(`drawn.filter(item => (item.className || '').startsWith('comment-pin')).slice(-2).map(item => [item.title || '', item.classList.marks])`, context))
+      .toEqual([['Another program changed its element', ['detached']], ['', []]]);
+  });
+
   test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
       'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);

@@ -10,7 +10,7 @@ import chokidar, { type FSWatcher } from 'chokidar';
 import { parseJSXElements, inspectJSXAnimation, listWorkspaceObjects, readV3Animation } from '@srivarsank/ast-writer';
 import { HistoryStore } from './history-manager.js';
 import { MutationService, isThemeChange, type MutationOperation } from './mutation-service.js';
-import type { OutsideSave, Place } from './revisions.js';
+import { contentDigest, type OutsideSave, type Place } from './revisions.js';
 import { summarizeMutationForLog } from './mutation-log.js';
 import { handleMcp } from './mcp.js';
 import { ProjectPaths } from './project-paths.js';
@@ -131,6 +131,8 @@ export class GlideServer {
   private announced = new WeakSet<MutationResult>();
   /** file:line:column found from a React fiber, and why that position stays read-only. */
   private ownerReadonly = new Map<string, string>();
+  /** The same for older versions of the files, by file and digest. */
+  private pastReadonly = new Map<string, [place: string, reason: string][]>();
   /** Digest and element hash captured when a fiber position was proved. */
   private ownerProof = new Map<string, { digest: string; hash: string }>();
   private webpackModules = new Map<string, string>();
@@ -173,7 +175,7 @@ export class GlideServer {
         for (const diff of diffs) this.bumpGeneration(diff.file);
       },
       onOutsideSave: save => this.announceOutsideSave(save),
-      onSaved: (file, moves) => this.moveReadonly(file, moves),
+      onSaved: (file, moves, before, after) => this.moveReadonly(file, moves, contentDigest(before), contentDigest(after)),
       readOnlyReason: (file, line, column) => this.ownerReadonly.get(this.ownerKey(file, line, column) ?? ''),
     });
     this.port = port;
@@ -350,7 +352,7 @@ export class GlideServer {
   }
 
   /** Another program saved a file: tell every editor where its elements went, then send the file's new tree. */
-  private announceOutsideSave({ file, content, oldDigest, newDigest, moves, rewritten, gone, created }: OutsideSave): void {
+  private announceOutsideSave({ file, content, oldDigest, newDigest, moves, rewritten, guessed, gone, created }: OutsideSave): void {
     const relativePath = this.projectPaths.relative(file), names = [file.replace(/\\/g, '/'), relativePath];
     const ids = (places: string[]) => names.flatMap(name => places.map(place => `${name}:${place}`));
     this.broadcast({
@@ -360,19 +362,25 @@ export class GlideServer {
         oldSourceId: `${name}:${place}`, oldHash, newHash: hash, newDigest, newCoordinates: { line, column },
       }))),
       deletedSourceIds: ids(gone), createdSourceIds: ids(created), rewrittenSourceIds: ids(rewritten),
+      guessedSourceIds: ids(guessed),
     });
     const unchanged = new Map([...moves].filter(([place]) => !rewritten.includes(place)));
-    this.moveReadonly(file, unchanged);
+    this.moveReadonly(file, unchanged, oldDigest, newDigest);
     this.announceDrift(file, content);
   }
 
-  /** Takes the read-only verdicts of a saved file along with their elements, or drops them so that they cannot reach other ones. */
-  private moveReadonly(filePath: string, moves?: ReadonlyMap<string, Place>): void {
+  /**
+   * Takes the read-only verdicts of a saved file along with their elements, or drops them so that they cannot reach other ones.
+   * When the file is back at an older version, such as after Redo, the verdicts of that version hold again.
+   */
+  private moveReadonly(filePath: string, moves?: ReadonlyMap<string, Place>, from?: string, to?: string): void {
     try {
       const canonical = fs.existsSync(filePath) ? fs.realpathSync.native(filePath) : filePath;
       const prefix = `${this.projectPaths.relative(this.projectPaths.resolve(canonical, false))}:`;
       const verdicts = [...this.ownerReadonly].filter(([key]) => key.startsWith(prefix));
       for (const [key] of verdicts) this.ownerReadonly.delete(key);
+      for (const [key, reason] of this.pastReadonly.get(prefix + to) ?? []) this.ownerReadonly.set(key, reason);
+      if (from) this.putBounded(this.pastReadonly, prefix + from, verdicts, 500);
       for (const [key, reason] of verdicts) {
         const now = moves?.get(key.slice(prefix.length));
         if (now) this.ownerReadonly.set(`${prefix}${now.line}:${now.column}`, reason);
@@ -878,7 +886,7 @@ export class GlideServer {
     return true;
   }
 
-  private async handleSourceMutation(ws: WebSocket, message: MutationMessage): Promise<boolean> {
+  private async handleSourceMutation(ws: WebSocket, message: MutationMessage): Promise<boolean | undefined> {
     const transactionId = (message.type === 'batch-edit' && message.batchId) || message.transactionId || '';
     let edits: AnyEdit[];
     if (message.type === 'batch-edit') {
@@ -941,7 +949,7 @@ export class GlideServer {
       const themeFile = result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path));
       if (themeFile) this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
     });
-    return saved;
+    return result.leftInPlace ? undefined : saved;
   }
 
   /** Observe persisted edits. Callbacks must not perform source writes. */

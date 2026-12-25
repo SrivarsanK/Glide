@@ -192,6 +192,15 @@ describe.each([['the save service', serviceBench], ['a running server', serverBe
     expect(f.read()).toMatch(/<footer[^]*color: "blue"[^]*Foot/);
   });
 
+  test('refuses an edit that wants its element unchanged also once the same page changed it, unlike a delete', async () => {
+    const f = await page(), version = await f.open(), edit = (more: { change: SourceChange; ifUnchanged?: boolean }) => f.send('you', version, { ...at(PAGE, '<p>'), ...more });
+    expect((await edit({ change: style({ color: 'red' }) })).success).toBe(true);
+    const saved = f.read();
+    expect((await edit({ change: style({ color: 'blue' }), ifUnchanged: true })).error).toMatch(/^CONFLICT: A newer edit changed /);
+    expect(f.read()).toBe(saved);
+    expect((await edit({ change: remove })).error ?? '').toBe('');
+  });
+
   test('replaces text of its own that was still on its way', async () => {
     const f = await page(), version = await f.open();
     for (const value of ['M', 'Mi', 'Mine']) expect((await f.send('you', version, { ...at(PAGE, '<p>'), change: text(value) })).success).toBe(true);
@@ -534,6 +543,26 @@ describe('what a running server tells the open editors', () => {
     expect(f.read()).toMatch(/<Card \/><p [^>]*>Body/);
   });
 
+  test('a component that Redo brings back is read-only again, without a new lookup', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), reason = 'UNMAPPED_SOURCE: a component call site stays read-only';
+    const { ownerReadonly } = f.server as unknown as { ownerReadonly: Map<string, string> };
+    const step = async (message: object) => expect((await request(client, { transactionId: randomUUID(), ...message })).error ?? '').toBe('');
+    await step({ type: 'clipboard-paste', kind: 'html', content: '<p>Card</p>', ...target('<main>'), expectedDigest: contentDigest(PAGE) });
+    const pasted = f.read(), card = target('<p>Card', pasted);
+    ownerReadonly.set(`App.tsx:${card.line}:${card.column}`, reason);
+    await step({ type: 'undo' });
+    expect(ownerReadonly.size).toBe(0);
+    await step({ type: 'redo' });
+    expect(f.read()).toBe(pasted);
+    expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...card, expectedDigest: contentDigest(pasted), change: style({ color: 'red' }) })).error).toBe(reason);
+
+    // A lookup that found it editable since then counts, also for the next Redo.
+    ownerReadonly.clear();
+    await step({ type: 'undo' });
+    await step({ type: 'redo' });
+    await step({ type: 'edit', ...card, expectedDigest: contentDigest(pasted), change: style({ color: 'red' }) });
+  });
+
   test('a component stays read-only after a save by an agent, and nothing moves into it or is grouped with it', async () => {
     const LONG = 'const App = () => (\n  <main><aside>123456789</aside><Card /><p>Body</p></main>\n);\n';
     const f = await startTestProject(LONG), client = await f.connect();
@@ -688,6 +717,34 @@ describe('what a running server tells the open editors', () => {
     await sync(client);
     const [, graphic] = /src="(.*?)"/.exec(f.read())!;
     expect(fs.existsSync(path.join(f.root, 'public', graphic))).toBe(true);
+  });
+
+  test('a pasted graphic stays when another program renames the file before the failed save can be taken back', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
+    const { options } = (f.server as unknown as { mutations: { options: { onSaved?: () => void } } }).mutations;
+    options.onSaved = () => {
+      fs.renameSync(path.join(f.root, 'App.tsx'), path.join(f.root, 'Page.tsx'));
+      throw new Error('Disk full');
+    };
+    expect((await request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content, ...target('<main>'), expectedDigest: contentDigest(PAGE) })).success).toBe(false);
+    await sync(client);
+    const [, graphic] = /src="(.*?)"/.exec(fs.readFileSync(path.join(f.root, 'Page.tsx'), 'utf8'))!;
+    expect(fs.existsSync(path.join(f.root, 'public', graphic))).toBe(true);
+  });
+
+  test('text typed into two elements is two undo steps, also when the second one now has the place that the first one had', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const version = (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest;
+    const type = async (tag: string, code: string, expectedDigest: string | undefined, value: string) =>
+      (await request(client, { type: 'edit', transactionId: randomUUID(), ...target(tag, code), expectedDigest, change: text(value) })).error ?? '';
+    const shifted = PAGE.replace('    <p>', '    <b>New</b>\n    <p>');
+    f.write('App.tsx', shifted);
+    expect(at(shifted, '<b>')).toEqual(at(PAGE, '<p>'));
+    expect(await type('<p>', PAGE, version, 'First')).toBe('');
+    expect(await type('<b>', f.read(), contentDigest(f.read()), 'Second')).toBe('');
+    await request(client, { type: 'undo' });
+    expect(f.read()).toBe(shifted.replace('Body', 'First'));
   });
 
   test('observers and the log hear of the element that was edited, not of the place it had before', async () => {

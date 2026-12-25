@@ -78,7 +78,8 @@ export interface GlideWsContext {
   putBounded: <V>(map: Map<string, V>, key: string, value: V, limit: number) => void;
   inspectAnimationAt: (file: string, line: number, column: number) => InspectedAnimation;
   /** Returns whether this call saved something. */
-  handleSourceMutation: (ws: WebSocket, message: MutationMessage) => Promise<boolean>;
+  /** Whether it saved something new. Undefined when a failed save could not be taken back. */
+  handleSourceMutation: (ws: WebSocket, message: MutationMessage) => Promise<boolean | undefined>;
   broadcast: (msg: ServerMessage, except?: WebSocket) => void;
   pageOf: (ws: WebSocket) => string | undefined;
   isNews: (result: MutationResult) => boolean;
@@ -409,9 +410,8 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
       },
     });
     // The paste was refused, or an earlier try of the same request saved it with a file of its own. A failed save that could
-    // not be taken back leaves the markup in the source.
-    const used = () => fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(graphic);
-    if (graphic && !saved && !used()) fs.rmSync(ctx.projectPaths.resolve(`public${graphic}`));
+    // not be taken back leaves the markup in the source, whatever its file is called now.
+    if (graphic && saved === false) fs.rmSync(ctx.projectPaths.resolve(`public${graphic}`));
   } catch (error: any) {
     sendMessage(ws, {
       type: 'status',

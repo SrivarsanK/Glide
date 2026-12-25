@@ -1336,10 +1336,13 @@ function applyTransactionMappings(message, untracked = []) {
   const versionOf = item => item.digest || (savedFile(item) || {}).prior;
   const pinFollows = item => { const file = savedFile(item); return !file || !file.from || versionOf(item) === file.from; };
   const isPinDeleted = item => pinFollows(item) && isDeleted(item.source);
+  // The same element with other classes, or another element with the same tag. The server cannot tell.
+  const guessed = message.guessedSourceIds || [];
+  const isPinChanged = item => { const { file, line, column } = parseSource(item.source) || {}; return guessed.includes(file + ':' + line + ':' + column); };
   const movePin = item => {
     const file = savedFile(item);
     if (!file) return { ...item, source: remap(item.source) };
-    return pinFollows(item) ? { ...item, source: remap(item.source), digest: file.next } : { ...item, digest: versionOf(item) };
+    return pinFollows(item) ? { ...item, source: remap(item.source), digest: file.next, ...(isPinChanged(item) ? { changed: true } : {}) } : { ...item, digest: versionOf(item) };
   };
   const movedSource = item => {
     if (!remaps.length) return false;
@@ -4917,7 +4920,7 @@ async function answerAgent(message) {
       const row = (item, found, detached) => ({
         id: item.id, text: item.text, author: item.author, time: new Date(item.timestamp).toISOString(),
         source: item.source || null, tag: !detached && found ? found.tag : item.tag || null,
-        className: !detached && found ? found.className : null, detached: detached
+        className: !detached && found ? found.className : null, detached: detached, changed: !!item.changed
       });
       const openPin = id => canvasComments.find(item => item.id === id && item.kind === 'request' && !item.done);
       // Each inspect waits on the frame. A save during that wait replaces the pin's object, and the answer can be from before it.
@@ -5128,6 +5131,7 @@ function renderComments() {
         frameAsk('inspect', { source: stamp }).then(found => {
           if (!pin.isConnected) return;
           if (!found) { pin.classList.add('detached'); pin.title = 'Its element is gone'; }
+          else if (c.changed) { pin.classList.add('detached'); pin.title = 'Another program changed its element'; }
         });
       }
     }

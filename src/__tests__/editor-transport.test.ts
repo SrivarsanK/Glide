@@ -83,6 +83,18 @@ test('after a reconnect an edit waits for the session again', () => {
   expect(next.sent[1]).toMatchObject({ type: 'batch-edit', edits: [{ change: { value: 'new' } }] });
 });
 
+test('no page can guess the name of another one, which would let it save over that page as if it were its own', () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  const names = [0, 1].map(index => {
+    connected();
+    FakeSocket.all[index].open();
+    return FakeSocket.all[index].sent[0].editor;
+  });
+  expect(new Set(names).size).toBe(2);
+  // The server gives a longer name up for one of its own, and the page would then be another one after a reconnect.
+  for (const name of names) expect(name).toMatch(/^[\da-z-]{20,64}$/);
+});
+
 test('a message that is not JSON does not stop the ones after it', () => {
   const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
   const { socket, received } = connected();

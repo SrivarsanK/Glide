@@ -90,8 +90,7 @@ function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: 
   if (edit.expectedDigest === buffer.digest) return edit;
   const { source, parentId, siblingId, sources, variant, classTarget } = edit.change;
   if (variant || (classTarget && classTarget.kind !== 'element')) revisions.refuseOutsideSaves(buffer.file, edit.expectedDigest);
-  // A delete already asks for an element that nobody else changed.
-  const type = edit.ifUnchanged ? 'delete' : edit.change.type;
+  const type = edit.ifUnchanged ? 'unchanged' : edit.change.type;
   const follow = (place: Place) => revisions.follow(buffer.file, edit.expectedDigest, actor, type, place, page);
   const followRef = <T extends string | undefined>(ref: T): T => {
     const point = refPlace(ref);
@@ -123,7 +122,7 @@ export class MutationService {
     /** Tailwind theme for class edits; defaults to the project's own theme. */
     theme?: () => TailwindTheme;
     /** Called for every file that a save wrote, with where its elements went. */
-    onSaved?: (file: string, moves: ReadonlyMap<string, Move>) => void;
+    onSaved?: (file: string, moves: ReadonlyMap<string, Move>, before: string, after: string) => void;
     /** Why the element at this place cannot be edited, if it is known to be read-only. */
     readOnlyReason?: (file: string, line: number, column: number) => string | undefined;
     /** Called as soon as Glide reads a file that another program saved. */
@@ -581,7 +580,7 @@ export class MutationService {
             after,
             ...(aliases?.size ? { aliases: [...aliases] } : {}),
           })),
-          operations,
+          applied,
           {
             selectionRemaps,
             deletedSourceIds,
@@ -598,7 +597,7 @@ export class MutationService {
         buffer.rewritten.add(placeKey(place));
         rewrittenSourceIds.push(remap.oldSourceId);
       }
-      for (const { file, moves } of written) this.options.onSaved?.(file, moves);
+      for (const { file, moves, before, after } of written) this.options.onSaved?.(file, moves, before, after);
       const result: MutationResult = {
         transactionId, success: true,
         changedFiles: written.map(buffer => ({
@@ -619,7 +618,7 @@ export class MutationService {
       if (this.completed.size > 200) this.completed.delete(this.completed.keys().next().value!);
       return result;
     } catch (error) {
-      let reason = error instanceof Error ? error.message : String(error);
+      let reason = error instanceof Error ? error.message : String(error), leftInPlace = false;
       for (const buffer of written.reverse()) {
         let recovery: string | undefined;
         try {
@@ -632,13 +631,14 @@ export class MutationService {
           recovery = undefined;
         } catch (rollbackError) {
           reason += ` ${String(rollbackError)}`;
+          leftInPlace = true;
         } finally {
           if (recovery) {
             try { fs.rmSync(recovery, { force: true }); } catch {}
           }
         }
       }
-      return failure(reason);
+      return { ...failure(reason), ...(leftInPlace ? { leftInPlace } : {}) };
     } finally {
       for (const buffer of buffers.values()) {
         if (buffer.temporary) {

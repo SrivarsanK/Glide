@@ -951,7 +951,7 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
     let selectedElement = { source: 'src/Button.tsx:3:10' };
     let selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
     const mutationScope = createMutationScope(() => ({ authoringRepresentation: 'tailwind' }));
-    const crypto = { randomUUID: () => 'tx-1' };
+    const crypto = { randomUUID: () => 'tx-1', getRandomValues: values => values };
     const primaryPreview = () => ({ contentWindow: { postMessage(msg) { iframePosts.push(msg); } } });
     const showToast = (kind, msg) => toasts.push(kind + ':' + msg);
     function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} const artboards = { post() {}, breakpoints: () => null };

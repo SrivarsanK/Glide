@@ -54,6 +54,8 @@ export interface OutsideSave {
   gone: string[];
   /** Elements that were not there before, by `line:column` after the save. */
   created: string[];
+  /** Those of `rewritten` that were taken for the same element only because of their place and tag. */
+  guessed: string[];
 }
 
 export interface LineHunk {
@@ -149,8 +151,9 @@ function step({ actor, page: saver, moves, rewritten }: Revision, at: Place, sen
   }
   // Only a page knows its own typing. An agent gets a new version with every answer, so an older one has not seen this text.
   const own = actor === 'you' && sender === 'you' && saver === page;
-  if (!own && ((type === 'text' && rewritten.has(key)) || (type === 'delete' && move.hash !== move.oldHash))) {
-    throw new Error(`CONFLICT: ${actor === 'agent' ? 'An agent' : sender === 'you' ? 'Another tab' : 'The user'} changed this element after you ${
+  const changed = move.hash !== move.oldHash;
+  if ((!own && ((type === 'text' && rewritten.has(key)) || (type === 'delete' && changed))) || (type === 'unchanged' && changed)) {
+    throw new Error(`CONFLICT: ${actor === 'agent' ? 'An agent' : own ? 'A newer edit' : sender === 'you' ? 'Another tab' : 'The user'} changed this element after you ${
       sender === 'you' ? 'made this edit' : 'read it'}, and saving would lose that.`);
   }
   // Nobody tells an agent where its own edit moved things, so the line it names now may be the old one or the new one.
@@ -217,7 +220,7 @@ export class RevisionLog {
     }
 
     const hunks = lineHunks(log.content, content);
-    const moves = new Map<string, Move>(), rewritten = new Set<string>(), elements: Element[] = [];
+    const moves = new Map<string, Move>(), rewritten = new Set<string>(), guessed: string[] = [], elements: Element[] = [];
     const before = listElements(file, log.content) ?? log.elements, after = listElements(file, content);
     const now = new Map(after?.map(element => [keyOf(element), element]));
     for (const element of before) {
@@ -247,14 +250,17 @@ export class RevisionLog {
     if (now.size === before.length && before.every(element => now.has(keyOf(element)) && keyOf(moves.get(keyOf(element)) ?? element) === keyOf(element))) {
       for (const element of before) {
         const { line, column, tag, hash } = element, key = keyOf(element), there = now.get(key)!;
-        if (!moves.has(key)) rewritten.add(key);
+        if (!moves.has(key)) {
+          rewritten.add(key);
+          if (there.tag === tag) guessed.push(key);
+        }
         if (there.tag === tag) moves.set(key, { line, column, hash: there.hash, oldHash: hash });
       }
     }
     const oldDigest = log.digest, reached = new Set([...moves.values()].map(keyOf));
     this.append(log, { actor: 'external', moves, rewritten }, content, digest, elements);
     this.outside?.({
-      file, content, oldDigest, newDigest: digest, moves, rewritten: [...rewritten].filter(place => moves.has(place)),
+      file, content, oldDigest, newDigest: digest, moves, rewritten: [...rewritten].filter(place => moves.has(place)), guessed,
       gone: before.map(keyOf).filter(place => !moves.has(place)), created: [...now.keys()].filter(place => !reached.has(place)),
     });
     return digest;

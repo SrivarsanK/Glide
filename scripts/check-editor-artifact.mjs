@@ -73,5 +73,5 @@ vm.runInNewContext(`
   assert.equal(sent.length, 3);
   // It names the version it was made on, and the server follows it from there.
   assert.deepEqual([sent[2].edits[0].line, sent[2].edits[0].column, sent[2].edits[0].expectedDigest], [1, 5, 'before']);
-`, { assert });
+`, { assert, crypto });
 console.log('PASS: bundled editor parses; served transport serializes and retries queued edits, each on the version it was made on.');

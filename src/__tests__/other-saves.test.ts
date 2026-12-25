@@ -198,6 +198,22 @@ describe('a comment pin belongs to the version it was placed on', () => {
     expect(run('pins()')).toEqual([['4:5', false], ['5:5', false]]);
   });
 
+  test('it is marked once another program changed what stands there, and not when its element only moved', () => {
+    const { run, outside } = setup();
+    pinned(run);
+    const marks = () => run('[...canvasComments, draftAnchor].map(pin => !!pin.changed)');
+    outside('<nav>Menu</nav>', H1, P, B);
+    expect(marks()).toEqual([false, false]);
+    outside('<nav>Menu</nav>', '<h1>Other</h1>', P, B);
+    expect([run('pins()'), marks()]).toEqual([[['4:5', false], ['5:5', false]], [true, false]]);
+    outside('<nav>Menu</nav>', '<hr />', '<h1>Other</h1>', P, B);
+    expect(marks()).toEqual([true, false]);
+    // What is around a change starts as it did before, so there is no doubt about it.
+    run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:2:3', digest: getFileDigest('App.tsx') }])`);
+    outside('<nav>Menu</nav>', '<hr />', '<h1>Other</h1>', '<p>Uno</p>', B);
+    expect([run('pins()[0]'), marks()]).toEqual([['2:3', false], [false, true]]);
+  });
+
   test('a tree with a version that no save led to does not make the pin part of that version', () => {
     const { run, unheard, outside, receive } = setup();
     pinned(run);

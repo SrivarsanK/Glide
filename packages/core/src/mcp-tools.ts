@@ -17,7 +17,7 @@ export const MCP_TOOLS = [
     annotations: { readOnlyHint: true } },
   { name: 'inspect_element', description: 'The tag, classes, box in page pixels, computed styles and child count of one element on the live page. Needs the Glide editor open.',
     inputSchema: { type: 'object', properties: { source }, required: ['source'] }, annotations: { readOnlyHint: true } },
-  { name: 'get_requests', description: 'Open requests the user pinned to elements on the Glide canvas for you: id, text, author, time, and the element\'s source reference, tag and classes. When detached is true the element is gone, or its file changed while the editor was not connected, and source is its last known reference. Needs the Glide editor open.',
+  { name: 'get_requests', description: 'Open requests the user pinned to elements on the Glide canvas for you: id, text, author, time, and the element\'s source reference, tag and classes. When detached is true the element is gone, or its file changed while the editor was not connected, and source is its last known reference. When changed is true another program changed the element, or put another one in its place, so check that the text still fits it. Needs the Glide editor open.',
     inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
   { name: 'resolve_request', description: 'Mark a request from get_requests done. The user sees the note on its pin.',
     inputSchema: { type: 'object', properties: { id: { type: 'string' }, note: { type: 'string', description: 'What you did, in one line.' } }, required: ['id'] },

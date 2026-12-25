@@ -515,7 +515,7 @@ Browse all 18 tools, check the quality score, or test Glide online with [MCP Ins
 | `get_selection` | Currently selected canvas elements with source references and computed styles |
 | `capture_screenshot` | PNG of one element or the visible viewport (long side capped at 1568 px) |
 | `inspect_element` | Tag, classes, page box, computed styles and child count of one element |
-| `get_requests` | Open user requests pinned to canvas elements (including `detached` flags) |
+| `get_requests` | Open user requests pinned to canvas elements (including `detached` and `changed` flags) |
 | `resolve_request` | Mark a pinned request done with a one-line note shown on its pin |
 | `get_tree` | Element tree of one source file with source references |
 | `get_source` | Exact source (JSX, Vue, Svelte, Astro, HTML) and SHA-256 file digest |
