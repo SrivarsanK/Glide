@@ -1454,9 +1454,14 @@ function selectComponent(source, name) {
 /** The history list changed. `added` is a save this editor had not seen before. */
 function historyListed(added) {
   // A delete's status is handled before this entry exists, so the anchor learns the entry id here.
+  // The newest step after a reconnect can be a later one, so only the step that deleted the element counts.
   if (added) {
-    const stamp = item => (item?.goneEntry === '' ? { ...item, goneEntry: added.id } : item);
-    if (canvasComments.some(item => item?.goneEntry === '')) {
+    const stamp = item => {
+      const at = item?.goneEntry === '' && parseSource(item.source);
+      return at && added.deletedSourceIds?.includes(at.file + ':' + at.line + ':' + at.column) ? { ...item, goneEntry: added.id } : item;
+    };
+    if (canvasComments.some(item => stamp(item) !== item)) {
+      if (typeof loadComments === 'function') loadComments();
       canvasComments = canvasComments.map(stamp);
       saveComments();
     }

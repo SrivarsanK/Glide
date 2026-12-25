@@ -356,7 +356,7 @@ describe('editor', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor',
       'historyListed', ...saved]);
     const anchor = () => vm.runInContext('({ comment: canvasComments[0], draft: draftAnchor })', context);
-    const stack = `[{ id: 'base' }, { id: 'move' }, { id: 'delete' }]`;
+    const stack = `[{ id: 'base' }, { id: 'move' }, { id: 'delete', deletedSourceIds: ['src/App.tsx:3:80'] }]`;
     vm.runInContext(`
       canvasComments = [{ id: 'c_4', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 4, source: 'src/App.tsx:3:80', tag: 'button', kind: 'request' }];
       draftAnchor = { source: 'src/App.tsx:3:80', tag: 'button' };
@@ -437,7 +437,7 @@ describe('editor', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor',
       'historyListed', ...saved]);
     const anchor = () => vm.runInContext('({ comment: canvasComments[0], draft: draftAnchor })', context);
-    const stack = `[{ id: 'base' }, { id: 'delete' }, { id: 'other' }]`;
+    const stack = `[{ id: 'base' }, { id: 'delete', deletedSourceIds: ['src/App.tsx:3:40'] }, { id: 'other' }]`;
     vm.runInContext(`
       canvasComments = [{ id: 'c_5', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 5, source: 'src/App.tsx:3:40', tag: 'button', kind: 'request' }];
       draftAnchor = { source: 'src/App.tsx:3:40', tag: 'button' };
@@ -486,7 +486,7 @@ describe('editor', () => {
       `applyTransactionMappings(${JSON.stringify({ success: true, transactionId: id, changedFiles: [{ path: 'src/App.tsx', oldDigest: `v${i}`, newDigest: `v${i + 1}` }],
         deletedSourceIds: ['src/App.tsx:4:3'],
         selectionRemaps: [5, 6, 7, 8].map(line => ({ oldSourceId: `src/App.tsx:${line}:3`, oldHash: 'aaaaaaaa', newHash: 'aaaaaaaa', newCoordinates: { line: line - 1, column: 3 } })) })})`,
-      `historyPanel.show(${JSON.stringify([{ id: 'base' }, { id: 'one' }, { id: 'two' }].slice(0, i + 2))}, ${i + 1})`,
+      `historyPanel.show(${JSON.stringify([{ id: 'base' }, ...['one', 'two'].map(step => ({ id: step, deletedSourceIds: ['src/App.tsx:4:3'] }))].slice(0, i + 2))}, ${i + 1})`,
     ]);
     const follows = ['one', 'two'];
     const expected = [
@@ -528,6 +528,23 @@ describe('editor', () => {
       await vm.runInContext(`canvasComments = [${JSON.stringify(note('old'))}]; ${step}`, context);
       expect(JSON.parse(stored).map((item: { id: string; done?: object }) => item.id + (item.done ? ' done' : '')), who).toEqual(who === 'user' ? ['new'] : ['old done', 'new']);
     }
+  });
+
+  test('steps saved while a tab was disconnected keep the notes of other tabs, and only the delete marks its note', () => {
+    const gone = { id: 'gone', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 1, source: 'src/App.tsx:3:40:aaaaaaaa', gone: true, goneEntry: '' };
+    const elsewhere = { id: 'elsewhere', x: 1, y: 1, author: 'Bo', text: 'Saved meanwhile', timestamp: 2 };
+    const listed = (step: object) => {
+      const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor', 'loadComments', 'saveComments',
+        'historyListed', ...saved]);
+      let stored = JSON.stringify([gone, elsewhere]);
+      context.localStorage = { getItem: () => stored, setItem: (_key: string, value: string) => { stored = value; } };
+      context.renderComments = () => {};
+      vm.runInContext(`canvasComments = [${JSON.stringify(gone)}]; historyPanel.show([${JSON.stringify(step)}], 0)`, context);
+      return JSON.parse(stored);
+    };
+    expect(listed({ id: 'delete', deletedSourceIds: ['src/App.tsx:3:40'] })).toEqual([{ ...gone, goneEntry: 'delete' }, elsewhere]);
+    expect(listed({ id: 'later', deletedSourceIds: ['src/App.tsx:9:1'] })).toEqual([gone, elsewhere]);
+    expect(listed({ id: 'later' })).toEqual([gone, elsewhere]);
   });
 
   test('undo of a delete keeps a revived comment at its restored coordinate instead of remapping it with a shifted sibling', () => {
