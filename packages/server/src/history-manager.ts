@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
 import * as path from 'path';
 import { HistoryEntry, HistoryRemap, FileDiff, parseSourceRef } from '@srivarsank/core';
+import { contentDigest } from './revisions.js';
 
 interface HistoryTransition {
   selectionRemaps: HistoryRemap[];
@@ -344,6 +345,11 @@ export class HistoryStore {
 
     this.currentIndex = targetIndex;
     return writes;
+  }
+
+  /** The digests of every version that Undo and Redo can bring back. */
+  public versions(): Set<string> {
+    return new Set(this.stack.flatMap(({ diffs }) => diffs.flatMap(({ before, after }) => [contentDigest(before), contentDigest(after)])));
   }
 
   public getState(): { stack: HistoryEntry[]; currentIndex: number } {

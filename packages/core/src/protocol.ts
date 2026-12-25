@@ -187,8 +187,6 @@ export interface MutationResult {
   createdSourceIds?: string[];
   /** Elements whose text the transaction set, or that another program changed. */
   rewrittenSourceIds?: string[];
-  /** Those that another program changed so much that only their place and tag say they are still the same elements. */
-  guessedSourceIds?: string[];
   /** The save failed, and what it wrote could not all be taken back. */
   leftInPlace?: boolean;
 }

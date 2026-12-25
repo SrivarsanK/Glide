@@ -372,11 +372,12 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
     }
     const { line, column, expectedDigest, hash } = requireEditTarget(file, message, ctx);
     const { kind, alt = '', content = '' } = message;
-    let markup = '', graphic = '';
+    let markup = '', graphic = '', svg = '';
     if (kind === 'svg') {
       const sanitized = sanitizeClipboardMarkup(content, 'svg');
       if (Buffer.byteLength(content, 'utf8') > SVG_INLINE_LIMIT_BYTES) {
-        graphic = saveUploadedAssetBuffer(ctx.projectPaths.root, Buffer.from(sanitized.svgXml!, 'utf8'), 'pasted-graphic.svg', { allowSvg: true });
+        svg = sanitized.svgXml!;
+        graphic = saveUploadedAssetBuffer(ctx.projectPaths.root, Buffer.from(svg, 'utf8'), 'pasted-graphic.svg', { allowSvg: true });
         markup = `<img src=${jsxStringAttr(graphic)} alt=${jsxStringAttr(alt)} />`;
       } else {
         markup = sanitized.jsx;
@@ -411,7 +412,11 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
     });
     // The paste was refused, or an earlier try of the same request saved it with a file of its own. A failed save that could
     // not be taken back leaves the markup in the source, whatever its file is called now.
-    if (graphic && saved === false) fs.rmSync(ctx.projectPaths.resolve(`public${graphic}`));
+    if (graphic && saved === false) {
+      const asset = ctx.projectPaths.resolve(`public${graphic}`, false);
+      // Another program can have put a file of its own there since.
+      if (fs.existsSync(asset) && fs.readFileSync(asset, 'utf8') === svg) fs.rmSync(asset);
+    }
   } catch (error: any) {
     sendMessage(ws, {
       type: 'status',

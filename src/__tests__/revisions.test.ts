@@ -563,6 +563,24 @@ describe('what a running server tells the open editors', () => {
     await step({ type: 'edit', ...card, expectedDigest: contentDigest(pasted), change: style({ color: 'red' }) });
   });
 
+  test('a component that Redo brings back is read-only again, however often other files were saved since', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), reason = 'UNMAPPED_SOURCE: a component call site stays read-only';
+    const server = f.server as unknown as { ownerReadonly: Map<string, string>; pastReadonly: Map<string, unknown>;
+      moveReadonly(file: string, moves: Map<string, { line: number; column: number }>, from: string, to: string): void };
+    const step = async (message: object) => expect((await request(client, { transactionId: randomUUID(), ...message })).error ?? '').toBe('');
+    await step({ type: 'clipboard-paste', kind: 'html', content: '<p>Card</p>', ...target('<main>'), expectedDigest: contentDigest(PAGE) });
+    const pasted = f.read(), card = target('<p>Card', pasted);
+    server.ownerReadonly.set(`App.tsx:${card.line}:${card.column}`, reason);
+    await step({ type: 'undo' });
+    f.write('Other.tsx', PAGE);
+    server.ownerReadonly.set('Other.tsx:1:1', reason);
+    for (let save = 0; save < 700; save++) server.moveReadonly(path.join(f.root, 'Other.tsx'), new Map([['1:1', { line: 1, column: 1 }]]), `v${save}`, `v${save + 1}`);
+    // Versions that nothing can bring back are dropped now and then.
+    expect(server.pastReadonly.size).toBeLessThan(600);
+    await step({ type: 'redo' });
+    expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...card, expectedDigest: contentDigest(pasted), change: style({ color: 'red' }) })).error).toBe(reason);
+  });
+
   test('a component stays read-only after a save by an agent, and nothing moves into it or is grouped with it', async () => {
     const LONG = 'const App = () => (\n  <main><aside>123456789</aside><Card /><p>Body</p></main>\n);\n';
     const f = await startTestProject(LONG), client = await f.connect();
@@ -731,6 +749,27 @@ describe('what a running server tells the open editors', () => {
     await sync(client);
     const [, graphic] = /src="(.*?)"/.exec(fs.readFileSync(path.join(f.root, 'Page.tsx'), 'utf8'))!;
     expect(fs.existsSync(path.join(f.root, 'public', graphic))).toBe(true);
+  });
+
+  test('a refused paste leaves a file alone that another program put in the place of its graphic, or that is gone', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), assets = path.join(f.root, 'public', 'assets');
+    const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
+    const { mutations } = f.server as unknown as { mutations: MutationService };
+    const paste = async (meanwhile: (asset: string) => void) => {
+      vi.spyOn(mutations, 'execute').mockImplementationOnce(async transactionId => {
+        meanwhile(path.join(assets, fs.readdirSync(assets)[0]));
+        return { transactionId, success: false, error: 'STALE_NODE: Refused', changedFiles: [], operationResults: [], selectionRemaps: [] };
+      });
+      const heard: string[] = [], listener = (data: unknown) => { heard.push(String(JSON.parse(String(data)).error ?? '')); };
+      client.on('message', listener);
+      await request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content, ...target('<main>'), expectedDigest: contentDigest(PAGE) });
+      await sync(client);
+      client.off('message', listener);
+      expect(heard.filter(Boolean)).toEqual(['STALE_NODE: Refused']);
+    };
+    await paste(asset => fs.rmSync(asset));
+    await paste(asset => fs.writeFileSync(asset, '<svg>Mine</svg>'));
+    expect(fs.readdirSync(assets).map(name => fs.readFileSync(path.join(assets, name), 'utf8'))).toEqual(['<svg>Mine</svg>']);
   });
 
   test('text typed into two elements is two undo steps, also when the second one now has the place that the first one had', async () => {

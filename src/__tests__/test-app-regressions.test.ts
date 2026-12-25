@@ -703,7 +703,7 @@ describe('editor', () => {
       canvasComments = [pin('10'), pin('40')];
       const same = column => ({ oldSourceId: 'src/App.tsx:3:' + column, oldHash: 'ab12', newHash: 'cd34', newCoordinates: { line: 3, column } });
       applyTransactionMappings({ success: true, actor: 'external', changedFiles: [{ path: 'src/App.tsx', oldDigest: 'one', newDigest: 'two' }],
-        guessedSourceIds: ['src/App.tsx:3:10'], selectionRemaps: [same(10), same(40)] });
+        rewrittenSourceIds: ['src/App.tsx:3:10'], selectionRemaps: [same(10), same(40)] });
       pageRendered();
     `, context);
     await vm.runInContext(`answerAgent({ id: 1, query: 'requests', payload: {} })`, context);

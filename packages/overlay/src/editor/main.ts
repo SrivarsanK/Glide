@@ -1336,9 +1336,9 @@ function applyTransactionMappings(message, untracked = []) {
   const versionOf = item => item.digest || (savedFile(item) || {}).prior;
   const pinFollows = item => { const file = savedFile(item); return !file || !file.from || versionOf(item) === file.from; };
   const isPinDeleted = item => pinFollows(item) && isDeleted(item.source);
-  // The same element with other classes, or another element with the same tag. The server cannot tell.
-  const guessed = message.guessedSourceIds || [];
-  const isPinChanged = item => { const { file, line, column } = parseSource(item.source) || {}; return guessed.includes(file + ':' + line + ':' + column); };
+  // The same element with something else in it, or another element with the same tag. The server cannot tell.
+  const rewritten = message.actor === 'external' ? message.rewrittenSourceIds || [] : [];
+  const isPinChanged = item => { const { file, line, column } = parseSource(item.source) || {}; return rewritten.includes(file + ':' + line + ':' + column); };
   const movePin = item => {
     const file = savedFile(item);
     if (!file) return { ...item, source: remap(item.source) };

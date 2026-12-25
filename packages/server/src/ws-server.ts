@@ -131,7 +131,7 @@ export class GlideServer {
   private announced = new WeakSet<MutationResult>();
   /** file:line:column found from a React fiber, and why that position stays read-only. */
   private ownerReadonly = new Map<string, string>();
-  /** The same for older versions of the files, by file and digest. */
+  /** The same for older versions of the files, by file and digest. What Undo and Redo can bring back is always kept. */
   private pastReadonly = new Map<string, [place: string, reason: string][]>();
   /** Digest and element hash captured when a fiber position was proved. */
   private ownerProof = new Map<string, { digest: string; hash: string }>();
@@ -352,7 +352,7 @@ export class GlideServer {
   }
 
   /** Another program saved a file: tell every editor where its elements went, then send the file's new tree. */
-  private announceOutsideSave({ file, content, oldDigest, newDigest, moves, rewritten, guessed, gone, created }: OutsideSave): void {
+  private announceOutsideSave({ file, content, oldDigest, newDigest, moves, rewritten, gone, created }: OutsideSave): void {
     const relativePath = this.projectPaths.relative(file), names = [file.replace(/\\/g, '/'), relativePath];
     const ids = (places: string[]) => names.flatMap(name => places.map(place => `${name}:${place}`));
     this.broadcast({
@@ -362,7 +362,6 @@ export class GlideServer {
         oldSourceId: `${name}:${place}`, oldHash, newHash: hash, newDigest, newCoordinates: { line, column },
       }))),
       deletedSourceIds: ids(gone), createdSourceIds: ids(created), rewrittenSourceIds: ids(rewritten),
-      guessedSourceIds: ids(guessed),
     });
     const unchanged = new Map([...moves].filter(([place]) => !rewritten.includes(place)));
     this.moveReadonly(file, unchanged, oldDigest, newDigest);
@@ -380,7 +379,12 @@ export class GlideServer {
       const verdicts = [...this.ownerReadonly].filter(([key]) => key.startsWith(prefix));
       for (const [key] of verdicts) this.ownerReadonly.delete(key);
       for (const [key, reason] of this.pastReadonly.get(prefix + to) ?? []) this.ownerReadonly.set(key, reason);
-      if (from) this.putBounded(this.pastReadonly, prefix + from, verdicts, 500);
+      this.pastReadonly.delete(prefix + from);
+      if (from && verdicts.length) this.pastReadonly.set(prefix + from, verdicts);
+      if (this.pastReadonly.size > 500) {
+        const kept = this.history.versions();
+        for (const version of this.pastReadonly.keys()) if (!kept.has(version.slice(version.lastIndexOf(':') + 1))) this.pastReadonly.delete(version);
+      }
       for (const [key, reason] of verdicts) {
         const now = moves?.get(key.slice(prefix.length));
         if (now) this.ownerReadonly.set(`${prefix}${now.line}:${now.column}`, reason);
