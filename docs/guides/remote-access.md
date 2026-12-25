@@ -31,6 +31,8 @@ Every request to the Glide editor and its server must pass two checks:
 
 A request is refused with `403 Request origin or host is not allowed.` if either check fails. Passing one check does not make up for failing the other.
 
+The MCP endpoint `/__glide/mcp` is the exception. It does not use these checks: it rejects any request with an `Origin` header and requires the MCP bearer token instead. `allowedHosts` does not restrict it.
+
 By default, the editor is served on `127.0.0.1` (or `[::1]`) and your app preview on `localhost`. Those two origins are different, so app scripts cannot run inside the editor's origin and read its session token. This is the loopback origin isolation.
 
 > [!WARNING]
@@ -98,7 +100,7 @@ export default defineConfig({
 }
 ```
 
-If you use standalone mode, set `bindAddress` as well so Glide's own server listens on the LAN interface:
+If you use standalone mode, set `bindAddress` as well so Glide's own server listens on the LAN interface. In standalone mode the editor is served at the root path, so open `http://192.168.1.20:7777/` rather than `/__glide/`:
 
 ```json
 {
@@ -132,9 +134,9 @@ For `glide mcp`, Node must trust your local development certificate authority. S
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | `403 Request origin or host is not allowed.` | The `Host` header is not in `allowedHosts`, or the browser's `Origin` is not in `allowedOrigins`. | Add the exact host and port from the address bar to `allowedHosts`, and the exact origin (scheme, host, port) to `allowedOrigins`. Restart Glide after editing the config. |
-| Editor shows `Disconnected` | The editor opened on an address that is not allowed, or the server is not reachable from the browser. | Open the `Glide:` URL printed in the terminal. Check that the port is published or forwarded, and that `server.host` is `0.0.0.0`. |
+| Editor shows `Disconnected` | The editor opened on an address that is not allowed, or the server is not reachable from the browser. | Open the `Glide:` URL printed in the terminal. If that URL says `localhost` and you are on another device, open the allowed LAN address instead (for example `http://192.168.1.20:5173/__glide/`); the printed `localhost` URL is not valid there. Check that the port is published or forwarded, and that `server.host` is `0.0.0.0`. |
 | MCP request fails with `403` | A request carrying an `Origin` header reached `POST /__glide/mcp`. MCP clients must not send `Origin`. | Use the MCP client from `glide mcp` (not a browser), and keep the agent connected to the loopback address in the run file. |
-| MCP request fails with `HTTP 401` | The bearer token is stale. | Restart Glide, then the agent. See [MCP workflows](mcp-workflows.md). |
+| MCP request fails with `HTTP 401` | The bearer token is stale, or the client sends no token. | If the token is stale, restart Glide, then the agent. If the client sends no token, use `glide mcp` or check the client's authorization configuration. See [MCP workflows](mcp-workflows.md). |
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
