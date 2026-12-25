@@ -315,6 +315,13 @@ describe('editor', () => {
       source: 'src/App.tsx:3:40', tag: 'div', gone: true, kind: 'request', reviveDigest: 'd', goneDigest: 'e' });
   });
 
+  test('the reply to a save tells the editor its last step before the list arrives', () => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor', ...saved]);
+    vm.runInContext(`applyTransactionMappings({ success: true, action: 'edit', changedFiles: [{ path: 'src/App.tsx', newDigest: 'after' }], selectionRemaps: [],
+      history: { stack: [{ id: 'first', timestamp: 1 }, { id: 'saved', timestamp: 2 }], currentIndex: 1 } })`, context);
+    expect(vm.runInContext('historyPanel.last()', context)).toEqual({ id: 'saved', timestamp: 2 });
+  });
+
   test('undo of a delete restores that request, and a different file does not', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor', ...saved]);
     const anchor = () => vm.runInContext('({ comment: canvasComments[0], draft: draftAnchor })', context);

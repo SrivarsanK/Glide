@@ -64,7 +64,7 @@ function harness({ zoomMenuOpen = false } = {}) {
       getElementById: (id: string) => ({ click: () => calls.click(id), style: { display: 'none' } }),
       querySelector: (query: string) => zoomMenuOpen && query.includes(':popover-open') ? {} : null,
     },
-    transport: { isOpen: () => true, send: calls.send }, historyPanel: { position: () => ({ stack: [{ id: 'last' }], currentIndex: 0 }) },
+    transport: { isOpen: () => true, send: calls.send }, historyPanel: { last: () => ({ id: 'last', timestamp: 1 }) },
     showToast: calls.toast, setTool: calls.tool,
     selectedElement: null, selectedSources: [],
     spaceHeld: false, isDragging: false, canvasContainer: (() => { const classes = new Set<string>(); return { style: { cursor: 'default' }, classes, classList: { add: (name: string) => classes.add(name), remove: (name: string) => classes.delete(name) } }; })(),
@@ -110,7 +110,7 @@ test('Ctrl+Z sends undo once and Ctrl+Y sends redo once without duplicate firing
   const { calls, handle } = harness();
   handle(event('z', { ctrlKey: true }));
   handle(event('y', { ctrlKey: true }));
-  expect(calls.send.mock.calls).toEqual([[{ type: 'undo', entry: 'last' }], [{ type: 'redo' }]]);
+  expect(calls.send.mock.calls).toEqual([[{ type: 'undo', entry: { id: 'last', timestamp: 1 } }], [{ type: 'redo' }]]);
 });
 
 test('backslash toggles both sidebars without overwriting button icon content', () => {

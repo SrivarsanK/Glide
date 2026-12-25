@@ -1,4 +1,4 @@
-import type { ClientMessage, HistoryEntry } from '@srivarsank/core';
+import type { ClientMessage, HistoryEntry, HistoryStepName } from '@srivarsank/core';
 
 interface HistoryOptions {
   dom: { panel: HTMLElement; list: HTMLElement; toggle: HTMLElement; back: HTMLElement };
@@ -28,6 +28,10 @@ export function createHistory(options: HistoryOptions) {
   let stack: HistoryEntry[] = [];
   /** The current step in `stack`, or -1 before the first one. */
   let currentIndex = -1;
+  /** No step has this name, so the server refuses an undo of it and sends the list. */
+  const noStep: HistoryStepName = { id: '', timestamp: 0 };
+  /** The current step as the server named it most recently. `stack` can be behind it. */
+  let last = noStep;
   let open = false;
 
   function display(next: boolean): void {
@@ -72,6 +76,7 @@ export function createHistory(options: HistoryOptions) {
     const added = current && !stack.some(entry => entry.id === current.id) ? current : null;
     stack = nextStack;
     currentIndex = nextIndex;
+    last = current ?? noStep;
     if (!stack.length) {
       list.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-secondary);font-size:12px;line-height:1.5;">No edits yet.<br>Make a change on the canvas to start building history.</div>';
       return;
@@ -90,8 +95,13 @@ export function createHistory(options: HistoryOptions) {
     toggle, show,
     /** Another panel takes the place of this one. */
     hide: () => display(false),
-    /** A history step's reply can name its position before the list with it arrives. */
-    moveTo(index: number): void { if (index !== currentIndex) show(stack, index); },
+    /** A reply can name the position and its step before the list with it arrives. */
+    moveTo(index: number, step?: HistoryStepName): void {
+      if (index !== currentIndex) show(stack, index);
+      if (step) last = step;
+    },
     position: () => ({ stack, currentIndex }),
+    /** What an undo takes back. */
+    last: () => ({ id: last.id, timestamp: last.timestamp }),
   };
 }

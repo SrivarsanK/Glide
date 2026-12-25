@@ -115,8 +115,11 @@ interface InsertionPoint {
 export type RequestId = number | string;
 
 interface HistoryStep { transactionId?: string }
-/** `entry` is the id of the step to take back. When another step is the last one by then, nothing is undone. */
-interface UndoStep extends HistoryStep { entry?: string }
+/** Names a step as it was at one time. Typing that adds to the last step keeps its id and gives it a later time. */
+export type HistoryStepName = Pick<HistoryEntry, 'id' | 'timestamp'>;
+
+/** `entry` is the step to take back. When it is not the last one any more, or has more in it, nothing is undone. */
+interface UndoStep extends HistoryStep { entry?: HistoryStepName }
 
 interface NoFields {}
 
@@ -268,8 +271,8 @@ export interface ServerMessages {
   /** The outcome of an edit or a history step, or the refusal of any message. */
   status: Partial<MutationResult> & {
     success: boolean; action?: string | number; requestId?: RequestId; count?: number;
-    /** Where a history step landed. The editor cannot count on the matching HISTORY_UPDATE having arrived. */
-    history?: { stack: Pick<HistoryEntry, 'id'>[]; currentIndex: number };
+    /** Where a save or a history step landed. The editor cannot count on the matching HISTORY_UPDATE having arrived. */
+    history?: { stack: HistoryStepName[]; currentIndex: number };
   };
   'source-resolved': { requestId?: RequestId } & ({ success: false } | { success: true; source: string; stamp: string; digest?: string; hash?: string });
   tree: { file: string | null; requestedFile?: string } & (
