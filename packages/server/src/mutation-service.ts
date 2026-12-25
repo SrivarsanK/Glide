@@ -100,7 +100,7 @@ export class MutationService {
   restoreHistory(transactionId: string, history: HistoryStore, action: 'undo' | 'redo' | number, entry?: string): Promise<MutationResult> {
     const run = this.queue.then(() => {
       if (!transactionId) throw new Error('INVALID_TRANSACTION: A transaction needs an ID.');
-      const signature = `history:${JSON.stringify(action)}`;
+      const signature = `history:${JSON.stringify([action, entry])}`;
       const previous = this.completed.get(transactionId);
       if (previous) {
         if (previous.signature !== signature) throw new Error('TRANSACTION_CONFLICT: This ID belongs to another request.');
@@ -113,7 +113,7 @@ export class MutationService {
         // Undo at the start of history is a plain no-op for the user, not a history error.
         if (target < -1) throw new Error('NOTHING_TO_UNDO: Nothing to undo.');
         // Another editor undid it or saved since, or this is a request sent again after its reply was lost.
-        if (entry && state.stack[state.currentIndex].id !== entry) {
+        if (entry !== undefined && state.stack[state.currentIndex].id !== entry) {
           throw new Error('NOTHING_TO_UNDO: Nothing undone. The last change is a different one now.');
         }
       } else if (action === 'redo') {

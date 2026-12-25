@@ -160,6 +160,23 @@ test('two tabs that undo the same step take back that step only', async () => {
   expect((await request(tab2, { type: 'undo', transactionId: 'undo-next', entry: stack[0].id })).success).toBe(true);
 });
 
+test('an undo that names no known step, or reuses the ID of an undo of another step, changes nothing', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  await request(client, f.edit({ type: 'text', value: 'Changed' }));
+  const before = f.read();
+  await request(client, f.edit({ type: 'retag', tagName: 'a' }));
+  const { stack } = await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+  const after = f.read();
+  expect((await request(client, { type: 'undo', transactionId: 'empty', entry: '' })).error).toMatch(/^NOTHING_TO_UNDO: Nothing undone/);
+  expect(f.read()).toBe(after);
+  const undo = { type: 'undo', transactionId: 'same', entry: stack[1].id };
+  const first = await request(client, undo);
+  expect(first.success).toBe(true);
+  expect(await request(client, undo)).toEqual(first);
+  expect((await request(client, { ...undo, entry: stack[0].id })).error).toMatch(/^TRANSACTION_CONFLICT/);
+  expect(f.read()).toBe(before);
+});
+
 test('retries a transaction without another write, observer notification, or history entry', async () => {
   const f = await startTestProject(), client = await f.connect();
   let calls = 0;
