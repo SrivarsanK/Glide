@@ -113,6 +113,8 @@ export class MutationService {
     onRestore?: (diffs: { file: string; before: string; after: string }[]) => void;
     /** Tailwind theme for class edits; defaults to the project's own theme. */
     theme?: () => TailwindTheme;
+    /** Why the element at this place cannot be edited, if it is known to be read-only. */
+    readOnlyReason?: (file: string, line: number, column: number) => string | undefined;
     /** Called as soon as Glide reads a file that another program saved. */
     onOutsideSave?: (save: OutsideSave) => void;
   } = {}) {
@@ -324,6 +326,7 @@ export class MutationService {
             oldHash: remap.oldHash, newHash: remap.newHash,
             newDigest,
             newCoordinates: remap.newCoordinates,
+            ...(buffer.rewritten.has(`${remap.oldLine}:${remap.oldColumn}`) ? { rewritten: true } : {}),
           })));
         }
       };
@@ -406,7 +409,10 @@ export class MutationService {
             // resolved filesystem identities rather than their displayed strings.
             if (path.relative(this.resolveFile(match[1]), buffer.file) !== '') throw new Error('INVALID_TARGET: Structural references must belong to the same file.');
           }
-          return followEdit({ ...edit, change }, buffer, this.revisions, actor, page);
+          const followed = followEdit({ ...edit, change }, buffer, this.revisions, actor, page);
+          const readOnly = this.options.readOnlyReason?.(buffer.file, followed.line, followed.column);
+          if (readOnly) throw new Error(readOnly);
+          return followed;
         });
         if (isTemplateFile(buffer.file)) {
           const transformed = transformTemplateBatch(buffer.file, buffer.before, edits, getTheme());
@@ -567,8 +573,7 @@ export class MutationService {
         const buffer = place && buffers.get(path.resolve(this.projectRoot, place.file));
         if (!buffer) continue;
         buffer.moves.set(placeKey(place), { ...remap.newCoordinates, hash: remap.newHash, oldHash: remap.oldHash });
-        // History does not say which element got its old text back, so every element it changed counts.
-        if (remap.newHash === remap.oldHash) continue;
+        if (!remap.rewritten || remap.newHash === remap.oldHash) continue;
         buffer.rewritten.add(placeKey(place));
         rewrittenSourceIds.push(remap.oldSourceId);
       }

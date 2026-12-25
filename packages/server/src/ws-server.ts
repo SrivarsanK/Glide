@@ -24,7 +24,7 @@ import { assessOwnerSource, checkOwnerEditError, loadOwnerModuleFromServer, owne
 import { createGlideRequestHandler, loopbackLiteral } from './http-routes.js';
 import { afterCommit, dispatchGlideWsMessage, type AnyEdit, type GlideWsContext, type MutationMessage } from './ws-protocol.js';
 import { parseEnvelope, parseRequest, sendMessage } from './ws-messages.js';
-import type { EditCallback, EditChange, MutationScope, ServerMessage } from '@srivarsank/core';
+import type { EditCallback, EditChange, MutationResult, MutationScope, ServerMessage } from '@srivarsank/core';
 
 export function findProjectEntryFile(projectDir: string): string | null {
   let preservedFallback: string | null = null;
@@ -126,7 +126,7 @@ export class GlideServer {
   private projectPaths: ProjectPaths;
   private mutations: MutationService;
   private history: HistoryStore;
-  private notifiedTransactions = new Set<string>();
+  private announced = new WeakSet<MutationResult>();
   /** file:line:column found from a React fiber, and why that position stays read-only. */
   private ownerReadonly = new Map<string, string>();
   /** Digest and element hash captured when a fiber position was proved. */
@@ -171,6 +171,7 @@ export class GlideServer {
         for (const diff of diffs) this.bumpGeneration(diff.file);
       },
       onOutsideSave: save => this.announceOutsideSave(save),
+      readOnlyReason: (file, line, column) => this.ownerReadonly.get(this.ownerKey(file, line, column) ?? ''),
     });
     this.port = port;
     this.targetPort = targetPort;
@@ -547,7 +548,9 @@ export class GlideServer {
                   ws.close(1008, 'Session handshake required.');
                   return;
                 }
-                this.authenticated.set(ws, typeof message.editor === 'string' && message.editor.length <= 64 ? message.editor : randomUUID());
+                // A page that reconnects keeps its id. While another connection has that id open, this is not the same page.
+                const { editor } = message, taken = [...this.editors].some(other => other.readyState === WebSocket.OPEN && this.authenticated.get(other) === editor);
+                this.authenticated.set(ws, typeof editor === 'string' && editor.length <= 64 && !taken ? editor : randomUUID());
                 this.editors.add(ws);
                 ws.on('close', () => this.editors.delete(ws));
                 clearTimeout(timer);
@@ -738,7 +741,7 @@ export class GlideServer {
       handleSourceMutation: (ws, message) => this.handleSourceMutation(ws, message),
       broadcast: (msg, except) => this.broadcast(msg, except),
       pageOf: ws => this.authenticated.get(ws),
-      isNews: transactionId => this.isNews(transactionId),
+      isNews: result => this.isNews(result),
     };
   }
 
@@ -854,11 +857,10 @@ export class GlideServer {
     };
   }
 
-  /** True once for each transaction. One that is sent again gets its answer again, but the other tabs have heard of it. */
-  private isNews(transactionId: string): boolean {
-    if (this.notifiedTransactions.has(transactionId)) return false;
-    this.notifiedTransactions.add(transactionId);
-    if (this.notifiedTransactions.size > 200) this.notifiedTransactions.delete(this.notifiedTransactions.values().next().value!);
+  /** True once for each save. A transaction that is sent again gets the same result again, but the other tabs have heard of it. */
+  private isNews(result: MutationResult): boolean {
+    if (this.announced.has(result)) return false;
+    this.announced.add(result);
     return true;
   }
 
@@ -903,7 +905,7 @@ export class GlideServer {
     }
     const startedAt = Date.now();
     const result = await this.mutations.execute(transactionId, operations, 'you', this.authenticated.get(ws));
-    const saved = result.success && this.isNews(transactionId);
+    const saved = result.success && this.isNews(result);
     // Before anything that can wait, so every tab hears of the saves in the order they were made.
     sendMessage(ws, { type: 'status', action: message.type, ...result,
       count: result.success ? result.operationResults.length : 0 });

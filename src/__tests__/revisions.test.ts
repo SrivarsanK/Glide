@@ -446,6 +446,68 @@ describe('what a running server tells the open editors', () => {
     expect(undone.rewrittenSourceIds).toEqual(expect.arrayContaining([`App.tsx:${line}:${column}`]));
   });
 
+  test('an undo of a style change leaves the text staged in another tab alone, and a jump over both names the text only', async () => {
+    const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
+    const heard = listen(b);
+    const send = async (client: WebSocket, code: string, change: SourceChange, tag = '<p') =>
+      (await request(client, { type: 'edit', transactionId: randomUUID(), ...target(tag, code), expectedDigest: contentDigest(code), change })).error;
+    expect(await send(a, PAGE, style({ color: 'red' }))).toBeUndefined();
+    const styled = f.read();
+    await request(a, { type: 'undo', transactionId: randomUUID() });
+    expect(await send(b, styled, text('Staged'))).toBeUndefined();
+    expect(f.read()).toContain('<p>Staged</p>');
+    // Typing is one step in History, and the style of the heading is another.
+    for (const value of ['Staged M', 'Staged Mi']) expect(await send(b, f.read(), text(value))).toBeUndefined();
+    expect(await send(b, f.read(), style({ color: 'red' }), '<h1')).toBeUndefined();
+    await sync(b);
+    heard.length = 0;
+    await request(a, { type: 'JUMP_TO_HISTORY', index: -1, transactionId: randomUUID() });
+    await request(a, { type: 'JUMP_TO_HISTORY', index: 2, transactionId: randomUUID() });
+    await sync(b);
+    const { line, column } = at(PAGE, '<p>');
+    const names = heard.filter(message => message.type === 'source-saved').map(({ rewrittenSourceIds = [] }) =>
+      [...new Set(rewrittenSourceIds.map((id: string) => id.split(':').slice(-2).join(':')))]);
+    expect(names).toEqual([[`${line}:${column}`], [`${line}:${column}`]]);
+  });
+
+  test('an edit that follows its element to a read-only place is refused there', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const reason = 'UNMAPPED_SOURCE: a component call site stays read-only';
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    f.write('App.tsx', addLines(PAGE));
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const now = target('<p>', addLines(PAGE));
+    // The owner lookup of a Next.js page leaves this.
+    (f.server as unknown as { ownerReadonly: Map<string, string> }).ownerReadonly.set(`App.tsx:${now.line}:${now.column}`, reason);
+    const edit = (tag: string) => request(client, { type: 'edit', transactionId: randomUUID(), ...target(tag), expectedDigest: contentDigest(PAGE), change: style({ color: 'red' }) });
+    expect((await edit('<p>')).error).toBe(reason);
+    expect(f.read()).toBe(addLines(PAGE));
+    expect((await edit('<footer>')).success).toBe(true);
+  });
+
+  test('a save is announced when its ID was already used by one that the server has forgotten', async () => {
+    const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
+    const heard = listen(b), transactionId = randomUUID();
+    const edit = async (value: string) => (await request(a, { type: 'edit', transactionId, ...target('<p>', f.read().replace(/<p .*?>/, '<p>')),
+      expectedDigest: contentDigest(f.read()), change: style({ color: value }) })).success;
+    expect(await edit('red')).toBe(true);
+    // Saves by agents push it out.
+    (f.server as unknown as { mutations: { completed: Map<string, unknown> } }).mutations.completed.clear();
+    expect(await edit('blue')).toBe(true);
+    await sync(b);
+    expect(heard.map(message => message.type)).toEqual(['source-saved', 'source-saved', 'synced']);
+  });
+
+  test('two open connections with one name are two tabs, so neither saves over the other one', async () => {
+    const f = await startTestProject(PAGE), a = await f.connect('one'), b = await f.connect('one');
+    const type = async (client: WebSocket, value: string) => (await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>'),
+      expectedDigest: contentDigest(PAGE), change: text(value) })).error ?? '';
+    await request(a, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    expect([await type(a, 'M'), await type(a, 'Mi')]).toEqual(['', '']);
+    expect(await type(b, 'Yours')).toMatch(/^CONFLICT: Another tab /);
+    expect(f.read()).toContain('<p>Mi</p>');
+  });
+
   test('an undo that is sent again gets its answer again, and the other editors hear of it once', async () => {
     const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
     const undo = { type: 'undo', transactionId: randomUUID() };
@@ -468,6 +530,12 @@ describe('what a running server tells the open editors', () => {
     expect([await type('one', 'M'), await type('one', 'Mi')]).toEqual(['', '']);
     expect(await type('two', 'Yours')).toMatch(/^CONFLICT: Another tab /);
     expect(f.read()).toContain('<p>Mi</p>');
+    // The old connection can still be closing when the page is back.
+    const closing = await f.connect('one');
+    closing.close();
+    closing.pause();
+    expect(await type('one', 'Min')).toBe('');
+    closing.terminate();
   });
 
   test('a file read for the first time right after it was saved is marked, since the page may still show the version before', async () => {

@@ -103,7 +103,7 @@ Glide has two separate installers. Choose the one that matches the task.
 
 ## Try a small edit
 
-Start each session with `get_guide`. Before an edit, read the element with `get_source` and pass the returned file digest as `expectedDigest`. Glide finds elements that moved since. If you see `CONFLICT`, `STALE_NODE` or `STALE_DIGEST`, the element itself changed or is gone, or the digest is too old: find it with `get_tree` and check what changed before retrying.
+Start each session with `get_guide`. Before an edit, read the element with `get_source` and pass the returned file digest as `expectedDigest`. Glide finds elements that the user or another program moved since. If you see `CONFLICT`, `STALE_NODE` or `STALE_DIGEST`, the element itself changed or is gone, an agent moved it, or the digest is too old: find it with `get_tree` and check what changed before retrying.
 
 ### 1. Adjust the selected button
 

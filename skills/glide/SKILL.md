@@ -107,11 +107,11 @@ deleted the element, or if you both set its text. When you both set the same sty
 save wins and both stay in History.
 
 **With the MCP tools, pass `expectedDigest` with the references you read.** Glide then finds elements that
-others moved since, and each answer has the digest to pass with those same references next. Your edit is
-refused when:
+the user or another program moved since, and each answer has the digest to pass with those same references
+next. Your edit is refused when:
 
 - another program changed the element, or someone else set the text that you set or delete (`CONFLICT`)
-- the element was deleted, or your own earlier edit moved it (`STALE_NODE`)
+- the element was deleted, or an earlier edit by an agent moved it, you or another one (`STALE_NODE`)
 - your version is more than 100 saves old, or Glide restarted since (`STALE_DIGEST`)
 
 Call `get_tree` after your own insert, delete or move, because the answer does not say where the other

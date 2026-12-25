@@ -28,6 +28,7 @@ import {
   type ComponentTreeNode,
   type GlideConfig,
   type InspectedAnimation,
+  type MutationResult,
   type ServerMessage,
   type SourceEdit,
   type WorkspaceObject,
@@ -79,7 +80,7 @@ export interface GlideWsContext {
   handleSourceMutation: (ws: WebSocket, message: MutationMessage) => Promise<void>;
   broadcast: (msg: ServerMessage, except?: WebSocket) => void;
   pageOf: (ws: WebSocket) => string | undefined;
-  isNews: (transactionId: string) => boolean;
+  isNews: (result: MutationResult) => boolean;
 }
 
 function jsxStringAttr(value: string): string {
@@ -825,7 +826,7 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
     // Only the entry IDs: the full entries hold whole files, and the update already carries them.
     const outcome = { action, ...result, history: { stack: state.stack.map(({ id }) => ({ id })), currentIndex: state.currentIndex } };
     if (result.success) {
-      const isNews = ctx.isNews(transactionId);
+      const isNews = ctx.isNews(result);
       // No step is awaited, so these updates and the reply go out before the next restore's.
       if (isNews) void afterCommit('update', () => ctx.broadcast({ type: 'source-saved', actor: 'you', ...outcome }, ws));
       if (isNews && result.changedFiles.length > 0) void afterCommit('log', () => {

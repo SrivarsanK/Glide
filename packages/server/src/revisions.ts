@@ -154,8 +154,9 @@ function step({ actor, page: saver, moves, rewritten }: Revision, at: Place, sen
       sender === 'you' ? 'made this edit' : 'read it'}, and saving would lose that.`);
   }
   // Nobody tells an agent where its own edit moved things, so the line it names now may be the old one or the new one.
+  // Agents have no names, so the edit of another one counts too.
   if (actor === 'agent' && sender === 'agent' && key !== keyOf(move)) {
-    throw new Error('STALE_NODE: Your own earlier edit moved this element.');
+    throw new Error('STALE_NODE: An earlier edit by an agent moved this element.');
   }
   return move;
 }
