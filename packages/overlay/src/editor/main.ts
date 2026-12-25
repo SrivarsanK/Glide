@@ -584,6 +584,8 @@ function handleServerMessage(message) {
     artboards.setBreakpoints(Array.isArray(message.breakpoints) && message.breakpoints.length ? message.breakpoints : null);
     transport.send({ type: 'get-tree', ...(currentFile ? { file: currentFile } : {}) });
     transport.send({ type: 'list-routes' });
+    // Steps saved while this editor was disconnected went unheard.
+    transport.send({ type: 'GET_HISTORY' });
     return;
   }
   if (message.type === 'routes') { renderRoutes(message.routes || []); return; }
@@ -6115,14 +6117,8 @@ studioShell = createStudioShell({
       showToast('error', 'Not connected to Glide server.');
       return;
     }
-    const { stack, currentIndex } = historyPanel.position();
-    if (stack.length > 0 && currentIndex >= 0) {
-      transport.send({ type: 'JUMP_TO_HISTORY', index: currentIndex - 1 });
-      showToast('info', 'Reverting last source change...');
-    } else {
-      transport.send({ type: 'undo' });
-      showToast('info', 'Undoing last change...');
-    }
+    transport.send({ type: 'undo' });
+    showToast('info', 'Undoing last change...');
   },
   onOpenBranchModal: function() {
     const btn = document.getElementById('btn-branching');

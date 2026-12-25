@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { createHistory } from '../../packages/overlay/src/editor/history.js';
+import { declarations, option, run } from './editor-script.js';
 import { FakeElement, fakeDocument } from './fake-dom.js';
 
 const NOW = 1_700_000_000_000;
@@ -116,4 +117,23 @@ test('a history step\'s reply moves the position in the steps already listed', (
   history.moveTo(0);
   // The second one was already there.
   expect(calls).toEqual(['listed nothing new at 0']);
+});
+
+test('Undo Last asks the server for one step back, wherever this editor thinks the project is', () => {
+  const sent: object[] = [];
+  run(`(${option('createStudioShell', 'onUndoLast')})()`, {
+    transport: { isOpen: () => true, send: (message: object) => sent.push(message) }, showToast() {},
+    // Two steps behind the server: a jump to the step before this one would take back three.
+    historyPanel: { position: () => ({ stack: [entry('a'), entry('b')], currentIndex: 1 }) },
+  });
+  expect(sent).toEqual([{ type: 'undo' }]);
+});
+
+test('each connection asks for the steps, since the ones saved while it was down went unheard', () => {
+  const sent: object[] = [];
+  run(`(${declarations('handleServerMessage')})({ type: 'authenticated', success: true })`, {
+    transport: { send: (message: object) => sent.push(message) }, currentFile: 'src/App.tsx',
+    sourceProps: { accept() {} }, acceptEditScopes() {}, artboards: { setBreakpoints() {} },
+  });
+  expect(sent).toContainEqual({ type: 'GET_HISTORY' });
 });
