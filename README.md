@@ -710,6 +710,12 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
         </a>
       </td>
       <td align="center" valign="top" width="140">
+        <a href="https://github.com/xuerui-cheng">
+          <img src="https://avatars.githubusercontent.com/u/212592023?v=4&amp;s=96" width="64" height="64" alt="@xuerui-cheng"><br>
+          <sub><b>@xuerui-cheng</b></sub>
+        </a>
+      </td>
+      <td align="center" valign="top" width="140">
         <a href="https://github.com/Yuren0312">
           <img src="https://avatars.githubusercontent.com/u/168316868?v=4&amp;s=96" width="64" height="64" alt="@Yuren0312"><br>
           <sub><b>@Yuren0312</b></sub>
@@ -727,14 +733,14 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
           <sub><b>@A3GlS</b></sub>
         </a>
       </td>
+    </tr>
+    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/Cat441">
           <img src="https://avatars.githubusercontent.com/u/173510439?v=4&amp;s=96" width="64" height="64" alt="@Cat441"><br>
           <sub><b>@Cat441</b></sub>
         </a>
       </td>
-    </tr>
-    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/Om-Murugan-o7">
           <img src="https://avatars.githubusercontent.com/u/222051853?v=4&amp;s=96" width="64" height="64" alt="@Om-Murugan-o7"><br>
