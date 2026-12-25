@@ -44,7 +44,7 @@ for (const config of configs) {
 }
 
 // editor/main.ts is not strict yet, so its known errors are counted. When you fix some, lower the number.
-const KNOWN_EDITOR_ERRORS = 469;
+const KNOWN_EDITOR_ERRORS = 294;
 const editorConfig = path.join('packages', 'overlay', 'tsconfig.editor.json');
 console.log(`Typechecking ${editorConfig}...`);
 const editor = spawnSync(process.execPath, [compiler, '-p', editorConfig, '--pretty', 'false'], {

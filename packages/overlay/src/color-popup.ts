@@ -3,8 +3,7 @@ interface ColorPopupTarget {
   swatchEl?: HTMLElement | null;
   styleProp: string | null;
   hexInputId?: string | null;
-  isGradient?: boolean;
-  isGradEnd?: boolean;
+  /** Takes the color in place of `styleProp`. */
   onSelect?: (hex: string) => void;
 }
 
@@ -14,10 +13,8 @@ interface ColorTokenSelection {
 }
 
 interface ColorPopupDeps {
-  getHomePreview: () => HTMLElement | null;
   getSelectedElement: () => { source: string } | null;
   setSelectedElement: (el: { source: string } | null) => void;
-  getGradType: () => string;
   sendStylePropsChange: (source: string, props: Record<string, string>, picked?: Record<string, string>) => void;
 }
 
@@ -50,7 +47,7 @@ export function createColorPopup(deps: ColorPopupDeps) {
 
   function _applyColorToTarget(hex: string, tokenName?: string) {
     if (!_cpTarget) return;
-    const { swatchId, swatchEl, styleProp, hexInputId, isGradient, isGradEnd, onSelect } = _cpTarget;
+    const { swatchId, swatchEl, styleProp, hexInputId, onSelect } = _cpTarget;
     const swatch = swatchEl || (swatchId ? document.getElementById(swatchId) : null);
     if (swatch) swatch.style.background = hex;
     if (hexInputId) {
@@ -66,31 +63,9 @@ export function createColorPopup(deps: ColorPopupDeps) {
       onSelect(hex);
       return;
     }
-    if (hexInputId === 'prop-page-bg-hex') {
-      const home = deps.getHomePreview();
-      const fw = home && home.parentElement;
-      if (fw) fw.style.backgroundColor = hex;
-      return;
-    }
     const selectedElement = deps.getSelectedElement();
-    if (!selectedElement) return;
-    if (isGradient) {
-      const gv = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value || '';
-      const startHex = isGradEnd ? gv('prop-grad-start-hex') : hex;
-      const endHex = isGradEnd ? hex : gv('prop-grad-end-hex');
-      const angle = gv('prop-grad-angle') || '90';
-      const type = deps.getGradType();
-      const gradVal = type === 'linear'
-        ? 'linear-gradient(' + angle + 'deg, ' + startHex + ', ' + endHex + ')'
-        : 'radial-gradient(circle, ' + startHex + ', ' + endHex + ')';
-      const gp = document.getElementById('grad-preview');
-      if (gp) gp.style.background = gradVal;
-      deps.sendStylePropsChange(selectedElement.source, { backgroundImage: gradVal, backgroundColor: 'transparent' });
-    } else if (styleProp) {
-      const picked: Record<string, string> = {};
-      picked[styleProp] = tokenName || '';
-      deps.sendStylePropsChange(selectedElement.source, { [styleProp]: hex }, picked);
-    }
+    if (!selectedElement || !styleProp) return;
+    deps.sendStylePropsChange(selectedElement.source, { [styleProp]: hex }, { [styleProp]: tokenName || '' });
   }
 
   function closeColorPopup() {

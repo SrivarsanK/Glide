@@ -16,7 +16,10 @@ function matches(element: FakeElement, selector: string): boolean {
   return (!tag || element.tag === tag)
     && (!id || element.id === id.slice(1))
     && classes.split('.').filter(Boolean).every(name => element.classList.contains(name))
-    && [...attributes.matchAll(/\[([\w-]+)="([^"]*)"\]/g)].every(([, name, value]) => element.getAttribute(name) === value)
+    && [...attributes.matchAll(/\[([\w-]+)(?:(\^?)="([^"]*)")?\]/g)].every(([, name, prefix, value]) => {
+      const held = element.getAttribute(name);
+      return value === undefined ? held !== null : prefix ? !!held?.startsWith(value) : held === value;
+    })
     && !(not && matches(element, not));
 }
 
@@ -26,6 +29,7 @@ export class FakeElement {
   style: any = { removeProperty(name: string) { delete this[name]; } };
   textContent = '';
   value: any = '';
+  disabled = false;
   /** How often it left its parent: a real iframe reloads each time. */
   detached = 0;
   posted: any[] = [];
@@ -89,6 +93,8 @@ export class FakeElement {
       const child = new FakeElement(node.name);
       for (const [name, value] of Object.entries(node.attribs ?? {})) child.setAttribute(name, value as string);
       build(child, node.children ?? []);
+      const chosen = node.name === 'select' ? child.children.find(option => option.getAttribute('selected') !== null) ?? child.children[0] : child;
+      child.value = chosen?.getAttribute('value') ?? '';
       parent.append(child);
     });
     if (html) build(this, parseDOM(html));
@@ -127,6 +133,8 @@ export class FakeElement {
   }
   querySelector(selector: string) { return this.querySelectorAll(selector)[0] ?? null; }
   get options() { return this.children; }
+  get lastElementChild() { return this.children.at(-1) ?? null; }
+  contains(other: FakeElement | null): boolean { return !!other && (other === this || this.contains(other.parentElement)); }
 
   addEventListener(type: string, listener: Listener, options?: boolean | { once?: boolean }) {
     this.listeners.push({ type, listener, once: typeof options === 'object' && !!options.once });
@@ -146,6 +154,7 @@ export class FakeElement {
     }
     return bubbles;
   }
+  dispatchEvent(event: { type: string }) { return this.fire(event.type); }
   setPointerCapture() {}
 }
 

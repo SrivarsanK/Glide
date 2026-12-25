@@ -7,7 +7,7 @@ import { createToolDock } from '../../packages/overlay/src/tool-dock.js';
 import { parsePixels, formatComputedLineHeight, formatCssLength } from '../../packages/overlay/src/css-length.js';
 import { createWorkspaceCanvas } from '../../packages/overlay/src/workspace-canvas.js';
 import postcss from 'postcss';
-import { declarations, fakeElement, listener, parsedMarkup, registration, run } from './editor-script.js';
+import { declarations, listener, run } from './editor-script.js';
 
 describe('Editor page', () => {
   let mockWindow: any;
@@ -75,23 +75,14 @@ describe('Editor page', () => {
     expect(html.includes('let didReparent')).toBe(false);
   });
 
-  test('jump to definition asks the server for the component and opens the file it resolves', () => {
+  test('jump to definition opens the file the server resolves', () => {
     const sent: any[] = [], toasts: string[][] = [];
-    // The editor registers with ?.addEventListener, so a button missing from the served markup gets no handler.
-    const servedIds = new Set(parsedMarkup(getEditorHTML()).map(element => element.attributes.id));
-    const button = fakeElement();
-    button.dataset.component = 'Button';
     const editor: Record<string, unknown> = {
       currentFile: 'src/App.tsx',
       transport: { isOpen: () => true, send: (message: object) => sent.push(message) },
-      document: { getElementById: (id: string) => (id === 'btn-jump-definition' && servedIds.has(id) ? button : null) },
       showToast: (kind: string, message: string) => toasts.push([kind, message]),
       sourceProps: { accept() {} }, acceptEditScopes() {},
     };
-    run(registration('click', 'btn?.dataset.component'), editor);
-    button.dispatch('click');
-    expect(sent).toEqual([{ type: 'resolve_component', file: 'src/App.tsx', componentName: 'Button', openInEditor: true }]);
-
     const receive = run(`(${declarations('handleServerMessage')})`, editor);
     receive({ type: 'resolved_component', success: false, componentName: 'Button', error: 'No export named Button' });
     expect(editor.currentFile).toBe('src/App.tsx');
@@ -123,7 +114,6 @@ test('Frame tool guards toolbar clicks, falls back to first-container, auto-sele
   expect(html).toContain("resolveParentAtPoint(Math.round(x + width / 2), Math.round(y + height / 2))");
   expect(html).toMatch(/insertTransaction = !detached \? ['"]edit:['"] \+ crypto\.randomUUID\(\) : null/);
   expect(html).toContain("message.transactionId === insertTransaction");
-  expect(html).toMatch(/\[['"]prop-x['"], ['"]prop-y['"]\]\.forEach/);
 
   const mkEl = (tag: string) => {
     const attrs: Record<string, string> = {};
@@ -432,202 +422,6 @@ function extractServedFunction(ast: unknown, script: string, name: string): stri
     `function ${name}`,
   );
 }
-
-test('populatePropsFromComputed and numericClassMap preserve computed line-height units through round-trip commits', () => {
-  const html = getEditorHTML();
-  expect(html).toMatch(/id="prop-line-height"[^>]*type="text"/);
-  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)?.[1];
-  expect(script).toBeTruthy();
-  const ast = parse(script!);
-  const fnParsePixels = extractServedFunction(ast, script!, 'parsePixels');
-  const fnFormatComputedLineHeight = extractServedFunction(ast, script!, 'formatComputedLineHeight');
-  const fnFormatCssLength = extractServedFunction(ast, script!, 'formatCssLength');
-  const fnPopulateProps = extractServedFunction(ast, script!, 'populatePropsFromComputed');
-  const numericClassMapDecl = extractServedNode(
-    ast,
-    script!,
-    (record) =>
-      record.type === 'VariableDeclaration'
-      && Array.isArray(record.declarations)
-      && typeof record.declarations[0] === 'object'
-      && record.declarations[0] !== null
-      && typeof (record.declarations[0] as Record<string, unknown>).id === 'object'
-      && (record.declarations[0] as Record<string, unknown>).id !== null
-      && ((record.declarations[0] as Record<string, unknown>).id as Record<string, unknown>).name === 'numericClassMap',
-    'const numericClassMap',
-  );
-  const numericClassListeners = extractServedNode(
-    ast,
-    script!,
-    (record, slice) =>
-      record.type === 'ExpressionStatement'
-      && slice.startsWith('Object.entries(numericClassMap)'),
-    'Object.entries(numericClassMap) listener registration',
-  );
-
-  const context = vm.createContext({});
-  vm.runInContext([
-    'const elems = new Map();',
-    'const edits = [];',
-    'const el = (id) => {',
-    '  if (!elems.has(id)) {',
-    '    elems.set(id, { id, value: "", disabled: false, style: {}, listeners: {}, classList: { toggle() {} }, setAttribute() {}, addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); } });',
-    '  }',
-    '  return elems.get(id);',
-    '};',
-    'const document = { activeElement: null, getElementById: el };',
-    'let gradType = "linear";',
-    'function sendEdit(edit) { edits.push(edit); }',
-    'function showPropsPanel() {}',
-    'function setActiveBtn() {}',
-    'function setFillMode() {}',
-    'function rgbToHex(v) { return v || "#000000"; }',
-    'function rotationFromTransform() { return 0; }',
-    'function renderEffects() {}',
-    fnParsePixels,
-    fnFormatComputedLineHeight,
-    fnFormatCssLength,
-    fnPopulateProps,
-    numericClassMapDecl,
-    numericClassListeners,
-    'function probe(lh) {',
-    '  populatePropsFromComputed({ lineHeight: lh }, { x: 0, y: 0, width: 100, height: 24 });',
-    '  const input = el("prop-line-height");',
-    '  for (const fn of input.listeners.change || []) fn({ target: input });',
-    '  return { displayed: input.value, edit: edits[edits.length - 1] };',
-    '}',
-  ].join('\n'), context);
-
-  const probe = vm.runInContext('probe', context) as (lh: string) => {
-    displayed: string;
-    edit: { type: string; property: string; value: string };
-  };
-  const cases: Array<[string, string, string]> = [
-    ['24px', '24px', '24px'],
-    ['normal', '', ''],
-    ['24.5px', '24.5px', '24.5px'],
-    ['24.0px', '24px', '24px'],
-    ['1.5rem', '1.5rem', '1.5rem'],
-    ['1.4', '1.4', '1.4'],
-    ['150%', '150%', '150%'],
-    ['0px', '0px', '0px'],
-    ['-10px', '', ''],
-  ];
-  for (const [computed, expectedDisplay, expectedCommitted] of cases) {
-    expect(probe(computed)).toEqual({
-      displayed: expectedDisplay,
-      edit: { type: 'class', property: 'lineHeight', value: expectedCommitted },
-    });
-  }
-});
-
-test('populatePropsFromComputed preserves focused inputs during live refreshes while updating unfocused fields', () => {
-  const html = getEditorHTML();
-  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)?.[1];
-  expect(script).toBeTruthy();
-  const ast = parse(script!);
-  const fnParsePixels = extractServedFunction(ast, script!, 'parsePixels');
-  const fnFormatComputedLineHeight = extractServedFunction(ast, script!, 'formatComputedLineHeight');
-  const fnPopulateProps = extractServedFunction(ast, script!, 'populatePropsFromComputed');
-
-  const context = vm.createContext({});
-  vm.runInContext([
-    'const elems = new Map();',
-    'const el = (id) => {',
-    '  if (!elems.has(id)) {',
-    '    elems.set(id, { id, value: "", disabled: false, style: {}, dataset: {} });',
-    '  }',
-    '  return elems.get(id);',
-    '};',
-    'const document = { activeElement: null, getElementById: el };',
-    'let gradType = "linear";',
-    'function showPropsPanel() {}',
-    'function setActiveBtn() {}',
-    'function setFillMode() {}',
-    'function rgbToHex(v) { return v || "#000000"; }',
-    'function rotationFromTransform() { return 0; }',
-    'function renderEffects() {}',
-    fnParsePixels,
-    fnFormatComputedLineHeight,
-    fnPopulateProps,
-  ].join('\n'), context);
-
-  const run = (fnBody: string) => vm.runInContext(`(() => { ${fnBody} })()`, context);
-
-  const pbState = run(`
-    el('prop-pb').value = '16';
-    document.activeElement = el('prop-pb');
-    populatePropsFromComputed(
-      {
-        paddingBottom: '1px',
-        paddingTop: '8px',
-        marginTop: '4px',
-        borderWidth: '2px',
-        borderTopLeftRadius: '6px',
-        opacity: '0.5',
-        backgroundImage: 'linear-gradient(45deg, #111111, #222222)',
-      },
-      { x: 0, y: 0, width: 100, height: 32 },
-    );
-    return {
-      pb: el('prop-pb').value,
-      pt: el('prop-pt').value,
-      mt: el('prop-mt').value,
-      bw: el('prop-border-width').value,
-      brTl: el('prop-br-tl').value,
-      opacity: el('prop-opacity').value,
-      gradAngle: el('prop-grad-angle').value,
-    };
-  `);
-  expect(pbState).toEqual({
-    pb: '16',
-    pt: 8,
-    mt: 4,
-    bw: 2,
-    brTl: 6,
-    opacity: 50,
-    gradAngle: '45',
-  });
-
-  const directFieldCases = [
-    { id: 'prop-border-width', typed: '12', styles: { borderWidth: '2px' } },
-    { id: 'prop-border-style', typed: 'dashed', styles: { borderStyle: 'solid' } },
-    { id: 'prop-br-tl', typed: '14', styles: { borderTopLeftRadius: '4px' } },
-    { id: 'prop-grad-angle', typed: '135', styles: { backgroundImage: 'linear-gradient(45deg, #111111, #222222)' } },
-    { id: 'prop-w-mode', typed: 'fill', styles: { width: 'fit-content', inlineStyle: 'width: fit-content' } },
-  ];
-  for (const c of directFieldCases) {
-    const val = run(`
-      el(${JSON.stringify(c.id)}).value = ${JSON.stringify(c.typed)};
-      document.activeElement = el(${JSON.stringify(c.id)});
-      populatePropsFromComputed(${JSON.stringify(c.styles)}, { x: 0, y: 0, width: 100, height: 32 });
-      return el(${JSON.stringify(c.id)}).value;
-    `);
-    expect(val, `focused ${c.id} should not be clobbered`).toBe(c.typed);
-  }
-
-  expect(run(`
-    el('prop-opacity').value = '75';
-    el('prop-opacity-slider').value = '75';
-    document.activeElement = el('prop-opacity');
-    populatePropsFromComputed({ opacity: '0.2' }, { x: 0, y: 0, width: 100, height: 32 });
-    return { input: el('prop-opacity').value, slider: el('prop-opacity-slider').value };
-  `)).toEqual({ input: '75', slider: '75' });
-
-  expect(run(`
-    el('prop-opacity').value = '80';
-    el('prop-opacity-slider').value = '80';
-    document.activeElement = el('prop-opacity-slider');
-    populatePropsFromComputed({ opacity: '0.2' }, { x: 0, y: 0, width: 100, height: 32 });
-    return { input: el('prop-opacity').value, slider: el('prop-opacity-slider').value };
-  `)).toEqual({ input: '80', slider: '80' });
-
-  expect(run(`
-    document.activeElement = null;
-    populatePropsFromComputed({ paddingBottom: '1px' }, { x: 0, y: 0, width: 100, height: 32 });
-    return el('prop-pb').value;
-  `)).toBe(1);
-});
 
 test('refreshInteractions and handleElementAnimation preserve active or dirty inputs during live refreshes', async () => {
   const html = getEditorHTML();
@@ -1161,22 +955,13 @@ test('closing a dock menu returns keyboard focus to its trigger but leaves mouse
   expect(keydownSection).toMatch(/document\.querySelector\(['"]#figma-toolbar \.dock-menu:not\(\[hidden\]\)['"]\)/);
 });
 
-test('selecting an outside-frame object commits the pending Inspector field and shows only position, size and text', () => {
+test('an outside-frame object shows only its position, size and text', () => {
   const html = getEditorHTML();
   const css = html.match(/<style>([\s\S]*?)<\/style>/)![1];
-  const fn = html.slice(html.indexOf('function selectWorkspaceObject('), html.search(/(?:const|var) workspaceCanvas =/));
-  expect(fn.indexOf('commitFocusedField();')).toBeGreaterThan(-1);
-  expect(fn.indexOf('commitFocusedField();')).toBeLessThan(fn.indexOf('selectedElement = {'));
-  expect(fn).toMatch(/classList\.add\(['"]is-workspace-object['"]\)/);
-  const panel = html.slice(html.indexOf('function showPropsPanel('), html.indexOf('function populatePropsFromComputed('));
-  expect(panel).toMatch(/classList\.remove\(['"]is-workspace-object['"]\)/);
   expect(css).toMatch(/#props-content\.is-workspace-object > :not\(#section-geometry\):not\(#section-content\),\s*#props-content\.is-workspace-object \.page-only,\s*#props-content\.is-workspace-object #section-shape \{ display: none !important; \}/);
   expect(html).toContain('<div class="props-subheader page-only">Rotation</div>');
   // Hug and Fill cannot be drawn for an outside-frame object, so its W and H modes are hidden.
   expect(html).toMatch(/<div class="props-grid page-only"[^>]*>\s*<div class="props-field">\s*<span[^>]*>W Mode<\/span>/);
-  // Its text writes once on change instead of staging per keystroke, and a source refresh updates an unfocused text field.
-  expect(html).toMatch(/if \(selectedElement && selectedElement\.workspaceId\) mutateWorkspace\(selectedElement\.source, \{ type: ['"]text['"], value: e\.target\.value \}\);/);
-  expect(html).toMatch(/syncWsField\(['"]prop-text-content['"], updatedWs\.text \|\| ['"]['"]\);/);
 });
 
 test('the compact Staged toggle refuses to switch to Instant while staged edits wait', () => {

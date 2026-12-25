@@ -103,7 +103,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `artboard-layout.test.ts`: Multi-artboard non-overlapping placement, both-axis drag snapping, and `localStorage` layout read/validation.
 - `artboard-routes.test.ts`: Route URL normalization, `fillRoute` encoding/hardening, and the `routeSrc`/`proxyPath` origin guards.
 - `artboards.test.ts`: `onPageMessage` trust/routing and the stage lock.
-- `canvas-selection-regressions.test.ts`: Editor UI regressions (inline text commit, hover focus, multi-select, workspace detach staging, Space panning, resize clamp, fill/border/shadow controls, staged Before/After live DOM preview, Windows path casing).
+- `canvas-selection-regressions.test.ts`: Editor UI regressions (inline text commit, hover focus, multi-select, workspace detach staging, Space panning, resize clamp, staged Before/After live DOM preview, Windows path casing).
 - `canvas-viewport.test.ts`: Canvas zoom, pan, fit-to-screen, and coordinate conversions.
 - `comments.test.ts`: Canvas comments, element-pinned agent requests, and detached-pin tracking.
 - `editor-artboards.test.ts`: `createArtboards`: moving the editing stage, breakpoint and page artboards, settings, dragging, the saved layout, and which artboards a message reaches.
@@ -111,6 +111,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `editor-layers.test.ts`: `createLayers`: the element tree of each artboard, search, selecting and following the selection, text edits in a row, reordering, lock and hide, and which trees are asked for.
 - `editor-navigation.test.ts`: Editor keyboard shortcuts (`Ctrl+G`, `Ctrl/Cmd+Shift+Z`, `Shift+G`, `Shift+1`/`Shift+2`, `?` help dialog), input/popover shortcut suppression, and `Space` panning.
 - `editor-preview.test.ts`: `createLivePreview`: opening, following the page, reload after a save, animation replay, pop-out, and resizing.
+- `editor-properties.test.ts`: `createProperties` and `createEffects`: what the Design tab shows for an element, a component, a drawn object and no selection, and what each control writes.
 - `editor-staging.test.ts`: `createStaging`: the staged buffer, the Apply bar, Before/After, and batch replies.
 - `interactions.test.ts`: Link, anchor, new-tab, popover, and view-transition UI logic.
 - `layer-separation.test.ts`: Workspace-only Lock/Hide flags, and `Ctrl/Cmd+click` select-behind.
