@@ -165,7 +165,7 @@ test('a save this editor did not hear of ends every reference to the file, and l
 describe('a comment pin belongs to the version it was placed on', () => {
   const pinned = (run: (script: string) => unknown) => run(`var canvasComments = [{ id: 'c', source: 'App.tsx:3:5' }], draftAnchor = { source: 'App.tsx:4:5' };
     var stored = JSON.stringify(canvasComments); const localStorage = { getItem: () => stored, setItem(key, value) { stored = value; } };
-    const commentStore = { load: raw => JSON.parse(raw) }; function renderComments() {} ${declarations('loadComments', 'openComments', 'saveComments')}
+    const commentStore = { load: raw => JSON.parse(raw) }; var drawn = []; function renderComments() { drawn = canvasComments.map(isPinLost); } ${declarations('isPinLost', 'loadComments', 'openComments', 'saveComments')}
     const pins = () => [...canvasComments, draftAnchor].map(pin => [place(pin.source), !!pin.gone])`);
   const placed = [['3:5', false], ['4:5', false]];
   const versionOf = ([message]: ServerMessage[]) => (message.type === 'source-saved' ? message.changedFiles[0].newDigest : '');
@@ -193,6 +193,7 @@ describe('a comment pin belongs to the version it was placed on', () => {
     pinned(run);
     const digest = versionOf(unheard('<nav>Menu</nav>', H1, P, B));
     receive({ type: 'tree', file: 'App.tsx', requestedFile: 'App.tsx', digest, tree: [], workspaceObjects: [], generation: 1 });
+    expect(run('drawn')).toEqual([true]);
     outside(H1, P, B);
     expect(run('pins()')).toEqual(placed);
   });

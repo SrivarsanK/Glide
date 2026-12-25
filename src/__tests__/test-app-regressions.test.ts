@@ -243,7 +243,7 @@ describe('editor', () => {
 
   test('an open note survives a save, and the posted request uses the element where it landed', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'activeCommentId',
-      'draftAnchor', 'loadComments', 'saveComments', 'renderComments', 'openNewCommentComposer', 'escapeHtml', ...saved]);
+      'draftAnchor', 'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'openNewCommentComposer', 'escapeHtml', ...saved]);
     vm.runInContext(`
       var nodes = [], focused = null;
       var writing = { selectionStart: 4, selectionEnd: 4, focus() { focused = this; }, setSelectionRange(start, end) { this.range = [start, end]; } };
@@ -573,9 +573,74 @@ describe('editor', () => {
     expect(vm.runInContext('draftAnchor.source', context)).toBe('src/App.tsx:3:40');
   });
 
+  test('a request whose place is from another version of the file is detached, for the agent and on the canvas', async () => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'activeCommentId', 'draftAnchor', 'otherSaves', 'setTreelessDigest',
+      'leaveVersion', 'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+    vm.runInContext(`
+      function flushLiveEdits() {}
+      const node = () => ({ className: '', style: {}, isConnected: true, classList: { add(name) { this.names = (this.names || []).concat(name); } }, appendChild() {}, addEventListener() {} });
+      var pins = [];
+      const box = { set innerHTML(value) { pins = []; }, appendChild(pin) { pins.push(pin); } };
+      document.createElement = node;
+      document.getElementById = id => (id === 'comments-container' ? box : null);
+      const saveFrom = (oldDigest, newDigest) => applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', oldDigest, newDigest }], selectionRemaps: [
+        { oldSourceId: 'src/App.tsx:9:1', oldHash: '', newHash: '', newCoordinates: { line: 9, column: 1 } }] });
+      const shown = async () => { await null; await null; return pins.map(pin => (pin.classList.names || []).includes('detached')); };
+      const listed = async () => { await answerAgent({ id: 1, query: 'requests', payload: {} }); return sent.at(-1).result.requests.map(item => [item.source, item.tag, item.className, item.detached]); };
+      var asked = 0, during = () => {};
+      // Whatever is asked for, there is some element at that place.
+      frameAsk = async () => { asked++; during(); return { tag: 'div', className: 'imposter' }; };
+      fileDigests.set('src/App.tsx', 'one');
+      canvasComments = [{ id: 'c_1', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 2, source: 'src/App.tsx:3:10', digest: 'one', tag: 'button', kind: 'request' }];
+      renderComments();
+    `, context);
+    const there = [['src/App.tsx:3:10', 'div', 'imposter', false]], lost = [['src/App.tsx:3:10', 'button', null, true]];
+    expect([await vm.runInContext('shown()', context), await vm.runInContext('listed()', context)]).toEqual([[false], there]);
+
+    // The editor missed the save that led to "two".
+    vm.runInContext(`saveFrom('two', 'three'); asked = 0`, context);
+    expect([await vm.runInContext('shown()', context), await vm.runInContext('listed()', context), vm.runInContext('asked', context)]).toEqual([[true], lost, 0]);
+    vm.runInContext(`setTreelessDigest('src/App.tsx', 'one')`, context);
+    expect([await vm.runInContext('shown()', context), await vm.runInContext('listed()', context)]).toEqual([[false], there]);
+    vm.runInContext(`setTreelessDigest('src/App.tsx', 'four')`, context);
+    expect(await vm.runInContext('shown()', context)).toEqual([true]);
+
+    // The place stays the same while the page is asked, but the version does not.
+    vm.runInContext(`setTreelessDigest('src/App.tsx', 'one'); during = () => { during = () => {}; saveFrom('two', 'three'); }`, context);
+    expect(await vm.runInContext('listed()', context)).toEqual(lost);
+
+    // The first request is answered before the version changes, and the second one after it.
+    vm.runInContext(`
+      setTreelessDigest('src/App.tsx', 'one');
+      canvasComments = [canvasComments[0], { ...canvasComments[0], id: 'c_2', source: 'src/App.tsx:5:10' }];
+      frameAsk = async (query, { source }) => {
+        if (source === 'src/App.tsx:5:10') { await new Promise(resolve => setTimeout(resolve)); saveFrom('two', 'three'); }
+        return { tag: 'div', className: 'imposter' };
+      };
+    `, context);
+    expect(await vm.runInContext('listed()', context)).toEqual([...lost, ['src/App.tsx:5:10', 'button', null, true]]);
+
+    // The version changes while the first one is asked for, and is back before the reply. That answer was about another version.
+    vm.runInContext(`
+      setTreelessDigest('src/App.tsx', 'one');
+      const tick = () => new Promise(resolve => setTimeout(resolve));
+      var first = 0, changed;
+      const change = new Promise(resolve => { changed = resolve; });
+      frameAsk = async (query, { source }) => {
+        if (source === 'src/App.tsx:5:10') { await change; await tick(); setTreelessDigest('src/App.tsx', 'one'); return { tag: 'p', className: 'second' }; }
+        if (first++) return { tag: 'button', className: 'first' };
+        await tick();
+        saveFrom('two', 'three');
+        changed();
+        return { tag: 'div', className: 'imposter' };
+      };
+    `, context);
+    expect(await vm.runInContext('listed()', context)).toEqual([['src/App.tsx:3:10', 'button', 'first', false], ['src/App.tsx:5:10', 'p', 'second', false]]);
+  });
+
   test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
-      'loadComments', 'saveComments', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+      'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`
       var lookups = [], asked = [];
       document.getElementById = id => { lookups.push(id); return null; };

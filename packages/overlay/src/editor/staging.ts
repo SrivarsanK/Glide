@@ -276,9 +276,11 @@ export function createStaging(options: StagingOptions) {
       const byKey = staged.get(source) ?? new Map<string, StagedEdit>();
       staged.set(source, byKey.set(key, item));
     };
+    const left: [source: string, key: string, item: StagedEdit][] = [];
     before.forEach(([source, byKey]) => {
       const nextSource = move(source);
-      byKey.forEach((item, key) => {
+      byKey.forEach((item, slot) => {
+        const key = slot.trimEnd();
         const { change, parsed } = item, changed = changeTo(parsed.file);
         const current = !changed || parsed.expectedDigest === changed.oldDigest;
         if (current && !save.actor && names(save.deletedSourceIds, source)) return;
@@ -287,7 +289,7 @@ export function createStaging(options: StagingOptions) {
         // A cva definition is not part of the element, so nothing here says whether the other program changed it.
         const elsewhere = save.actor === 'external' && (change.variant || (change.classTarget && change.classTarget.kind !== 'element'));
         if (!current || !follows(source) || (changed && (rewritten || elsewhere))) {
-          keep(source, key, item);
+          left.push([source, key, item]);
           return;
         }
         item.parsed = { ...parsed, ...options.parse(nextSource), expectedDigest: changed ? changed.newDigest : parsed.expectedDigest };
@@ -302,6 +304,12 @@ export function createStaging(options: StagingOptions) {
         // The same object: a batch on its way finds the items it applied by identity.
         keep(nextSource, key, item);
       });
+    });
+    // Another element can have moved to the place of a deleted one. Its edit keeps the key, so that a newer value replaces that one.
+    // Keys are JSON, so a space at the end only sets the other edit apart.
+    left.forEach(([source, key, item]) => {
+      while (staged.get(source)?.has(key)) key += ' ';
+      keep(source, key, item);
     });
     updateBar();
   }

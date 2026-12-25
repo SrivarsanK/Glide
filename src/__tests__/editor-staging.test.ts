@@ -261,6 +261,37 @@ test('a staged edit outlives saves by an agent, another tab and other programs, 
   }
 });
 
+test.each([['first', ['App.tsx:2:1', 'App.tsx:4:1']], ['second', ['App.tsx:4:1', 'App.tsx:2:1']]])(
+  'an edit of a deleted element and one of the element that took its place both stay staged, with the %s staged first', (_name, order) => {
+    const { staging, page, reply } = setup();
+    const heard = (from: string, to: string, moves: Record<string, string>, extra = {}) => {
+      setFileDigest('App.tsx', to);
+      staging.remap(save('you', [['App.tsx', from, to]], Object.keys(moves), extra), source => moves[source.split(':').slice(0, 3).join(':')] ?? source);
+    };
+    const sent = () => page.sent.at(-1).edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value]);
+    order.forEach(source => staging.stage(source, color(source === 'App.tsx:2:1' ? 'deleted' : 'kept')));
+    heard('a1', 'a2', { 'App.tsx:2:1': 'App.tsx:3:1:ab12', 'App.tsx:4:1': 'App.tsx:5:1:ab12' });
+    heard('a2', 'a3', { 'App.tsx:5:1': 'App.tsx:3:1:ab12' }, { deletedSourceIds: ['App.tsx:3:1'] });
+    expect(staging.count()).toBe(2);
+    staging.apply();
+    expect(sent()).toEqual([[3, 'a3', 'kept']]);
+    staging.rejected(page.sent.at(-1).batchId);
+
+    // A newer value replaces the edit of the element that is there now.
+    staging.stage('App.tsx:3:1:ab12', color('newer'));
+    staging.apply();
+    expect(sent()).toEqual([[3, 'a3', 'newer']]);
+    staging.rejected(page.sent.at(-1).batchId);
+
+    // An undo of the delete gives the first element its place back, and a newer value replaces its edit again.
+    heard('a3', 'a2', { 'App.tsx:3:1': 'App.tsx:5:1:ab12' });
+    staging.stage('App.tsx:3:1:ab12', color('back'));
+    staging.apply();
+    expect(sent().sort()).toEqual([[3, 'a2', 'back'], [5, 'a2', 'newer']]);
+    reply({ count: 2 });
+    expect(staging.count()).toBe(0);
+  });
+
 test('a file that an edit also writes to: only a save by Glide moves the edit to its new version', () => {
   for (const [actor, version] of [['agent', 'v2'], ['external', 'v1']] as const) {
     setFileDigest('variants.ts', 'v1');

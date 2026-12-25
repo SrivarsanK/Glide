@@ -1025,11 +1025,18 @@ function leaveVersion(file, known) {
   draftAnchor = date(draftAnchor);
 }
 
+/** The pin's element is gone, or its place is in another version of the file, where another element can be now. */
+function isPinLost(item) {
+  const known = item.digest && getFileDigest((parseSource(item.source) || {}).file);
+  return !!(item.gone || (known && known !== item.digest));
+}
+
 /** A version that comes without a tree. */
 function setTreelessDigest(file, digest) {
-  const known = getFileDigest(file);
-  if (known && known !== digest) leaveVersion(file, known);
+  const known = getFileDigest(file), left = known && known !== digest;
+  if (left) leaveVersion(file, known);
   setFileDigest(file, digest);
+  if (left && typeof renderComments === 'function') renderComments();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1083,6 +1090,7 @@ function acceptTreeMessage(message) {
     otherSaves.push({ file: message.file, kept: new Set(), stamps: pendingStampRemaps, until: Date.now() });
   }
   syncFileMetadata(message);
+  if (known && digestChanged && typeof renderComments === 'function') renderComments();
   const applyTree = shouldApplyTree(message);
   if (message.justSaved) justSaved = { file: message.file, until: Date.now() + 2000 };
   // The first selection in a file asks for its props before the file's digest arrives; ask again.
@@ -4917,16 +4925,16 @@ async function answerAgent(message) {
         for (let attempt = 0; attempt < attemptsLeft; attempt++) {
           const item = canvasComments.find(entry => entry.id === start.id);
           if (!item || item.kind !== 'request' || item.done) return null;
-          if (item.gone) return { row: row(item, null, true), source: item.source, gone: true };
+          if (isPinLost(item)) return { row: row(item, null, true), source: item.source, lost: true };
           const source = item.source;
           const found = await frameAsk('inspect', { source: live(source) });
           const after = canvasComments.find(entry => entry.id === start.id);
           if (!after || after.kind !== 'request' || after.done) return null;
-          if (after.gone) return { row: row(after, null, true), source: after.source, gone: true };
-          if (after.source === source) return { row: row(after, found, !found), source: after.source, gone: false };
+          if (isPinLost(after)) return { row: row(after, null, true), source: after.source, lost: true };
+          if (after.source === source) return { row: row(after, found, !found), source: after.source, lost: false };
         }
         const item = canvasComments.find(entry => entry.id === start.id);
-        return item && item.kind === 'request' && !item.done ? { row: row(item, null, true), source: item.source, gone: !!item.gone } : null;
+        return item && item.kind === 'request' && !item.done ? { row: row(item, null, true), source: item.source, lost: isPinLost(item) } : null;
       };
       const settled = await Promise.all(commentStore.open(canvasComments).map(start => settle(start, 3)));
       // A reinspection waits on the frame too. Judge every row again after that wait, and do not reply from the earlier pass.
@@ -4934,8 +4942,8 @@ async function answerAgent(message) {
         if (!entry) return { row: null };
         const current = canvasComments.find(item => item.id === entry.row.id);
         if (!current || current.kind !== 'request' || current.done) return { row: null };
-        if (current.gone) return { row: row(current, null, true) };
-        if (!entry.gone && current.source === entry.source) return { row: entry.row };
+        if (isPinLost(current)) return { row: row(current, null, true) };
+        if (!entry.lost && current.source === entry.source) return { row: entry.row };
         return { again: current };
       };
       let pending = settled;
@@ -5113,9 +5121,9 @@ function renderComments() {
     const pin = document.createElement('div');
     pin.className = 'comment-pin' + (activeCommentId === c.id ? ' active' : '') + (c.kind === 'request' ? ' request' : '') + (c.done ? ' done' : '');
     if (c.kind === 'request' && !c.done) {
-      if (c.gone) {
+      if (isPinLost(c)) {
         pin.classList.add('detached');
-        pin.title = 'Its element is gone';
+        pin.title = c.gone ? 'Its element is gone' : 'Its file changed while the editor was not connected';
       } else {
         const stamp = pendingStampRemaps.length && c.source ? sourceMapping.unmap(c.source, pendingStampRemaps, currentFile) : c.source;
         frameAsk('inspect', { source: stamp }).then(found => {

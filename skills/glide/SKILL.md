@@ -31,7 +31,7 @@ If your tool list includes Glide's MCP tools (`get_selection`, `get_source`, `up
 - **Design freeze vs. Live Preview:** Design-mode artboards hold still once settled (entrance animations rest at their end state while loops, repeating timers, and media pause); motion, scroll parallax, and interactions run in Live Preview.
 - **Workspace UI state:** Controls span the `40px` topbar (`55`-preset Figma frame picker, zoom, Light/Dark toggle), `42px` icon rail (`Layers`, `Pages`, `Assets`, `History`, `MCP Hub`, `Code`), `Design`/`Code`/`Tokens` inspector tabs, `WATCH AST` diff drawer (`D`), and footer updater. Artboard positions, Layers lock/hide flags, Live Preview width, writeback mode, and Carbon Obsidian Dark / Daylight Ash Light theme live only in editor `localStorage`.
 
-When the user says "do my Glide requests", call `get_requests`, make each change, then call `resolve_request` with its id and a one-line note on what you did. A `detached` request's element is gone: ask the user before you guess.
+When the user says "do my Glide requests", call `get_requests`, make each change, then call `resolve_request` with its id and a one-line note on what you did. A `detached` request's element is gone, or its file changed while the editor was not connected: ask the user before you guess.
 
 ## Find the element
 
