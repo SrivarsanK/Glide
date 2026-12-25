@@ -146,17 +146,19 @@ export function checkOwnerEditError(
   file: unknown,
   line: unknown,
   column: unknown,
+  expectedDigest?: string,
 ): string | null {
   if (typeof file !== 'string' || typeof line !== 'number' || typeof column !== 'number') return null;
   const key = ownerKeyFor(projectPaths, file, line, column);
   if (!key) return null;
-  const refused = ownerReadonly.get(key);
-  if (refused) return refused;
-  const proof = ownerProof.get(key);
-  if (!proof) return null;
+  const refused = ownerReadonly.get(key), proof = ownerProof.get(key);
+  if (!refused && !proof) return null;
   try {
     const resolvedFile = projectPaths.resolve(file);
     const code = fs.readFileSync(resolvedFile, 'utf8');
+    // An older version can have another element at this place. The save looks at where that one is now.
+    if (refused && (!expectedDigest || expectedDigest === contentDigest(code))) return refused;
+    if (!proof) return null;
     if (contentDigest(code) !== proof.digest) return 'STALE_DIGEST: File changed before operation. Select the element again.';
     const range = jsxElementRange(code, line, column, resolvedFile);
     if (!range || computeNodeHash(code.slice(range.start, range.end)) !== proof.hash) return 'STALE_NODE: Reference is stale. Select the element again.';

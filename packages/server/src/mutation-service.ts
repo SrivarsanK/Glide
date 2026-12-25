@@ -113,6 +113,8 @@ export class MutationService {
     onRestore?: (diffs: { file: string; before: string; after: string }[]) => void;
     /** Tailwind theme for class edits; defaults to the project's own theme. */
     theme?: () => TailwindTheme;
+    /** Called for every file that a save wrote, with where its elements went. */
+    onSaved?: (file: string, moves: ReadonlyMap<string, Move>) => void;
     /** Why the element at this place cannot be edited, if it is known to be read-only. */
     readOnlyReason?: (file: string, line: number, column: number) => string | undefined;
     /** Called as soon as Glide reads a file that another program saved. */
@@ -577,6 +579,7 @@ export class MutationService {
         buffer.rewritten.add(placeKey(place));
         rewrittenSourceIds.push(remap.oldSourceId);
       }
+      for (const { file, moves } of written) this.options.onSaved?.(file, moves);
       const result: MutationResult = {
         transactionId, success: true,
         changedFiles: written.map(buffer => ({

@@ -10,7 +10,7 @@ import chokidar, { type FSWatcher } from 'chokidar';
 import { parseJSXElements, inspectJSXAnimation, listWorkspaceObjects, readV3Animation } from '@srivarsank/ast-writer';
 import { HistoryStore } from './history-manager.js';
 import { MutationService, isThemeChange, type MutationOperation } from './mutation-service.js';
-import type { OutsideSave } from './revisions.js';
+import type { OutsideSave, Place } from './revisions.js';
 import { summarizeMutationForLog } from './mutation-log.js';
 import { handleMcp } from './mcp.js';
 import { ProjectPaths } from './project-paths.js';
@@ -171,6 +171,7 @@ export class GlideServer {
         for (const diff of diffs) this.bumpGeneration(diff.file);
       },
       onOutsideSave: save => this.announceOutsideSave(save),
+      onSaved: (file, moves) => this.moveReadonly(file, moves),
       readOnlyReason: (file, line, column) => this.ownerReadonly.get(this.ownerKey(file, line, column) ?? ''),
     });
     this.port = port;
@@ -290,7 +291,7 @@ export class GlideServer {
         for (const file of files) this.announceDrift(file);
         this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
       },
-      ownerEditError: (file, line, column) => this.ownerEditError(file, line, column),
+      ownerEditError: (file, line, column, expectedDigest) => this.ownerEditError(file, line, column, expectedDigest),
       ownerProof: (file, line, column) => this.ownerProofFor(file, line, column) });
     if (reply === null) return send(202);
     send(200, reply);
@@ -361,18 +362,23 @@ export class GlideServer {
     this.announceDrift(file, content);
   }
 
-  /** A source file changed: bump its generation and send open editors the new elements, tree and digest. */
-  private announceDrift(filePath: string, content?: string): void {
-    // Clear stale owner-stack read-only verdicts for the changed file so later stamped or re-mapped positions are not poisoned.
+  /** Takes the read-only verdicts of a saved file along with their elements, or drops them so that they cannot reach other ones. */
+  private moveReadonly(filePath: string, moves?: ReadonlyMap<string, Place>): void {
     try {
       const canonical = fs.existsSync(filePath) ? fs.realpathSync.native(filePath) : filePath;
-      const full = this.projectPaths.resolve(canonical, false);
-      const relative = this.projectPaths.relative(full);
-      const prefix = `${relative}:`;
-      for (const key of this.ownerReadonly.keys()) {
-        if (key.startsWith(prefix)) this.ownerReadonly.delete(key);
+      const prefix = `${this.projectPaths.relative(this.projectPaths.resolve(canonical, false))}:`;
+      const verdicts = [...this.ownerReadonly].filter(([key]) => key.startsWith(prefix));
+      for (const [key] of verdicts) this.ownerReadonly.delete(key);
+      for (const [key, reason] of verdicts) {
+        const now = moves?.get(key.slice(prefix.length));
+        if (now) this.ownerReadonly.set(`${prefix}${now.line}:${now.column}`, reason);
       }
     } catch { /* ignore outside paths */ }
+  }
+
+  /** A source file changed: bump its generation and send open editors the new elements, tree and digest. */
+  private announceDrift(filePath: string, content?: string): void {
+    this.moveReadonly(filePath);
     const generation = this.bumpGeneration(filePath), justSaved = !this.mutations.revisions.knows(filePath);
     if (isGlideDebug()) {
       console.log(formatGlideLog('debug', `File drift detected on ${filePath}, bumping generation counter to ${generation}`));
@@ -773,8 +779,8 @@ export class GlideServer {
     return key ? this.ownerProof.get(key) ?? null : null;
   }
 
-  private ownerEditError(file: unknown, line: unknown, column: unknown): string | null {
-    return checkOwnerEditError(this.projectPaths, this.ownerReadonly, this.ownerProof, file, line, column);
+  private ownerEditError(file: unknown, line: unknown, column: unknown, expectedDigest?: string): string | null {
+    return checkOwnerEditError(this.projectPaths, this.ownerReadonly, this.ownerProof, file, line, column, expectedDigest);
   }
 
   /** Inspect an element's authored animation from disk (source file + project CSS/Tailwind config). */
@@ -895,7 +901,7 @@ export class GlideServer {
         line, column, hash, sideEffectDigests, ...scope, change: { ...change, ...scope } };
     });
     for (const op of operations) {
-      const reason = this.ownerEditError(op.filePath, op.line, op.column);
+      const reason = this.ownerEditError(op.filePath, op.line, op.column, op.expectedDigest);
       if (reason) {
         sendMessage(ws, { type: 'status', action: message.type, transactionId, success: false, error: reason });
         return;

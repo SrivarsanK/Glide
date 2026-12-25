@@ -344,7 +344,7 @@ function requireEditTarget(
   if (!Number.isInteger(line) || line < 1 || !Number.isInteger(column) || column < 1) {
     throw new Error('INVALID_TARGET: Source coordinates are missing.');
   }
-  const ownerError = checkOwnerEditError(ctx.projectPaths, ctx.ownerReadonly, ctx.ownerProof, file, line, column);
+  const ownerError = checkOwnerEditError(ctx.projectPaths, ctx.ownerReadonly, ctx.ownerProof, file, line, column, message.expectedDigest);
   if (ownerError) throw new Error(ownerError);
   const key = ctx.ownerKey(file, line, column);
   const proof = key ? ctx.ownerProof.get(key) : undefined;
@@ -354,7 +354,10 @@ function requireEditTarget(
   }
   const hash = proof?.hash ?? message.hash;
   ctx.mutations.revisions.observe(file, fs.readFileSync(file, 'utf8'));
-  return { line, column, expectedDigest, hash, now: ctx.mutations.revisions.follow(file, expectedDigest, 'you', 'attribute', { line, column, hash }) };
+  const now = ctx.mutations.revisions.follow(file, expectedDigest, 'you', 'attribute', { line, column, hash });
+  const readOnly = ctx.ownerReadonly.get(ctx.ownerKey(file, now.line, now.column) ?? '');
+  if (readOnly) throw new Error(readOnly);
+  return { line, column, expectedDigest, hash, now };
 }
 
 async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipboard-paste'>, ctx: GlideWsContext): Promise<void> {

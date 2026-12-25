@@ -485,6 +485,43 @@ describe('what a running server tells the open editors', () => {
     expect((await edit('<footer>')).success).toBe(true);
   });
 
+  test('what makes a component read-only goes with it through the saves of Glide, and stays off the elements around it', async () => {
+    const LONG = 'const App = () => (\n  <main><aside>123456789</aside><Card /><p>Body</p></main>\n);\n';
+    const f = await startTestProject(LONG), client = await f.connect();
+    const reason = 'UNMAPPED_SOURCE: a component call site stays read-only';
+    const send = (type: string, tag: string, code: string, more: object) =>
+      request(client, { type, transactionId: randomUUID(), ...target(tag, code), expectedDigest: contentDigest(code), ...more });
+    const edit = (tag: string, code: string, change = style({ color: 'red' })) => send('edit', tag, code, { change });
+    const undo = () => request(client, { type: 'undo', transactionId: randomUUID() });
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const card = target('<Card', LONG);
+    (f.server as unknown as { ownerReadonly: Map<string, string> }).ownerReadonly.set(`App.tsx:${card.line}:${card.column}`, reason);
+
+    expect((await edit('<aside>', LONG, text('1'))).success).toBe(true);
+    const SHORT = f.read();
+    expect(target('<p>', SHORT)).toEqual(card);
+    for (const code of [LONG, SHORT]) expect((await edit('<Card', code)).error).toBe(reason);
+    expect((await edit('<p>', LONG)).success).toBe(true);
+
+    // Now the component is back at the place where the shorter version has the paragraph.
+    await undo();
+    await undo();
+    expect(f.read()).toBe(LONG);
+    for (const code of [LONG, SHORT]) expect((await edit('<Card', code)).error).toBe(reason);
+    expect((await edit('<p>', SHORT)).success).toBe(true);
+    await undo();
+    expect((await send('clipboard-paste', '<p>', SHORT, { kind: 'text', content: 'Pasted' })).success).toBe(true);
+    await undo();
+    // A graphic of this size becomes a file, which a refused paste must not leave behind.
+    const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
+    expect((await send('clipboard-paste', '<Card', SHORT, { kind: 'svg', content })).error).toBe(reason);
+    expect(fs.existsSync(path.join(f.root, 'public'))).toBe(false);
+    const { line, column } = card;
+    const agent = await callTool(f, 'update_styles', { source: `App.tsx:${line}:${column}`, expectedDigest: contentDigest(SHORT), styles: { color: 'red' } });
+    expect(agent.text).not.toContain(reason);
+    expect(f.read()).toMatch(/<Card \/><p [^>]*>Body/);
+  });
+
   test('a save is announced when its ID was already used by one that the server has forgotten', async () => {
     const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
     const heard = listen(b), transactionId = randomUUID();

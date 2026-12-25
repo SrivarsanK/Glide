@@ -23,7 +23,7 @@ export interface McpContext {
   /** Called after an edit is saved, so an open editor can follow what moved and reload what changed. */
   committed?(files: string[], result: MutationResult): void;
   /** Set when a position came from a React fiber. Returns the refusal, or null when the edit may proceed. */
-  ownerEditError?(file: string, line: number, column: number): string | null;
+  ownerEditError?(file: string, line: number, column: number, expectedDigest?: string): string | null;
   /** Digest and element hash frozen when that fiber position was proved. */
   ownerProof?(file: string, line: number, column: number): { digest: string; hash: string } | null;
 }
@@ -194,7 +194,7 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
           // The project's own format: Tailwind classes when it has a Tailwind theme, inline styles otherwise.
           authoringRepresentation: theme.version !== null ? 'tailwind' : 'inline' };
       if (name === 'update_styles' && (typeof args.styles !== 'object' || Array.isArray(args.styles) || !args.styles)) throw new Error('INVALID_OPERATION: styles is an object of CSS properties.');
-      const blocked = ctx.ownerEditError?.(relative(full), ref.line, ref.column);
+      const blocked = ctx.ownerEditError?.(relative(full), ref.line, ref.column, args.expectedDigest);
       if (blocked) throw new Error(blocked);
       const proof = ctx.ownerProof?.(relative(full), ref.line, ref.column);
       const newest = ctx.mutations.revisions.observe(full, code);
