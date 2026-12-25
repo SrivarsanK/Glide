@@ -71,8 +71,7 @@ vm.runInNewContext(`
     { oldSourceId: 'App.tsx:1:5', oldHash: 'aaaaaaaa', newHash: 'bbbbbbbb', newDigest: 'after', newCoordinates: { line: 2, column: 7 } },
   ] });
   assert.equal(sent.length, 3);
-  assert.equal(sent[2].edits[0].line, 2);
-  assert.equal(sent[2].edits[0].column, 7);
-  assert.equal(sent[2].edits[0].expectedDigest, 'after');
+  // It names the version it was made on, and the server follows it from there.
+  assert.deepEqual([sent[2].edits[0].line, sent[2].edits[0].column, sent[2].edits[0].expectedDigest], [1, 5, 'before']);
 `, { assert });
-console.log('PASS: bundled editor parses; served transport serializes, retries, and remaps queued edits.');
+console.log('PASS: bundled editor parses; served transport serializes and retries queued edits, each on the version it was made on.');

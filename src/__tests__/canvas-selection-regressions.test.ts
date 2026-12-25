@@ -24,6 +24,9 @@ function extract(predicate: (node: any) => boolean): string {
   return script.slice(found.start, found.end);
 }
 const fn = (name: string) => extract(node => node.type === 'FunctionDeclaration' && node.id?.name === name);
+// Reads a stamp the page reports, which can be from before a save.
+const pageStamps = extract(node => node.type === 'VariableDeclaration' && node.declarations[0].id.name === 'otherSaves')
+  + ['savedSource', 'dropReferences', 'endSelection'].map(fn).join(' ');
 const branch = (name: string) => extract(node => node.type === 'IfStatement'
   && node.consequent?.type === 'BlockStatement'
   && new RegExp(`data\\.type === ['"]${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`).test(script.slice(node.start, node.consequent.start)));
@@ -51,7 +54,7 @@ test('selection bounds remain live while a persisted position update is pending'
     const layers = { highlight() {} };
     let draws = 0;
     function drawOverlay() { draws++; } function populatePropsFromComputed() {} function commitFocusedField() {}
-    ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('acceptSelection')}
+    ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${pageStamps} ${fn('acceptSelection')}
     const data = { type: 'glide:overlay', source: 'App.tsx:1:1', rect: { x: 40, y: 25, width: 200, height: 50 } };
     (function() { ${branch('glide:overlay')} })();
   `, context);
@@ -69,7 +72,7 @@ test('deselecting one of two selected elements restores the other one\'s tag, st
     const marked = [], layers = { highlight() { marked.push(selectedSources.length); } };
     function drawOverlay() {} function resetEditScope() {} function showNoSelection() {} function commitFocusedField() {}
     function populatePropsFromComputed(styles, rect, text) { populated.push({ styles, rect, text }); }
-    ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('acceptSelection')}
+    ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${pageStamps} ${fn('acceptSelection')}
     const rectA = { x: 0, y: 0, width: 100, height: 40 };
     const rectB = { x: 0, y: 50, width: 80, height: 20 };
     acceptSelection({ source: 'App.tsx:1:1', rect: rectA, owners: [{ name: 'Hero' }], computedStyles: { tagName: 'h1', color: 'rgb(10, 20, 30)' }, textContent: 'Title' });
@@ -108,7 +111,7 @@ test('deselecting after a source remap keeps the remaining element\'s snapshot a
     const primaryPreview = () => ({ contentWindow: { postMessage(message) { posted.push(message.type); } } });
     function drawOverlay() {} function populatePropsFromComputed() {} function commitFocusedField() {} function resetEditScope() {}
     function showNoSelection() {} function clearOverlay() {} function getFileDigest() {} function setFileDigest() {} function trackStaleStamps() {}
-    ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('applyTransactionMappings')} ${fn('acceptSelection')} ${fn('clearEditorSelection')}
+    ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('applyTransactionMappings')} ${pageStamps} ${fn('acceptSelection')} ${fn('clearEditorSelection')}
     ${servedHistory()}
     const rect = { x: 0, y: 0, width: 10, height: 10 };
     const owners = [{ name: 'Card', source: 'App.tsx:7:1', props: {}, root: true }];
@@ -158,7 +161,7 @@ test('clearing selection empties selectionSnapshots and computed styles', () => 
     const selectionSnapshots = new Map(), marked = [];
     const layers = { highlight() { marked.push(selectedSources.length); } };
     function populatePropsFromComputed() {} function commitFocusedField() {} function clearOverlay() {} function showNoSelection() {}
-    ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('acceptSelection')} ${fn('clearEditorSelection')}
+    ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${pageStamps} ${fn('acceptSelection')} ${fn('clearEditorSelection')}
     const rect = { x: 0, y: 0, width: 10, height: 10 };
     acceptSelection({ source: 'App.tsx:1:1', rect, computedStyles: { tagName: 'h1' }, textContent: 'Title' });
     const data = { type: 'glide:clear-selection' };
@@ -314,7 +317,7 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
       const livePreview = { scheduleReload() {} };
       function clearOptimisticInIframe() {}
       function clearOverlay() {} function showNoSelection() {} function renderSnapGuides() {}
-      function showSaveFlash() {} function releasePageMessages() {} function trackStaleStamps() {}
+      function showSaveFlash() {} function trackStaleStamps() {}
       function showToast(kind, text) { toasts.push({ kind, text }); }
       const transport = {
         isOpen: () => true, accept() {}, pending: () => 0,
@@ -466,7 +469,7 @@ test('active drag/resize ignores glide:overlay and Escape clears selection clean
     const layers = { highlight() {} };
     let draws = 0;
     function drawOverlay() { draws++; } function populatePropsFromComputed() {} function commitFocusedField() {}
-    ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('acceptSelection')}
+    ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${pageStamps} ${fn('acceptSelection')}
     const data = { type: 'glide:overlay', source: 'App.tsx:1:1', rect: { x: 40, y: 25, width: 200, height: 50 } };
     (function() { ${branch('glide:overlay')} })();
   `, context);
@@ -490,6 +493,7 @@ test('inline text edit preserves selectedElement owners/tagName and remaps stale
     let pendingStampRemaps = [{ oldSourceId: 'App.tsx:2:1', oldHash: '', newHash: 'abcd', newCoordinates: { line: 4, column: 3 } }];
     let selectedElement = { source: 'App.tsx:4:3:abcd', owners: [{ name: 'Card' }], tagName: 'p' };
     const sent = [];
+    ${fn('parseSource')} ${pageStamps}
     function sendEdit(change, fromPage) { sent.push({ selected: selectedElement, change, fromPage }); }
     const data = { type: 'glide:inline-text-edit', source: 'App.tsx:2:1', value: 'Updated' };
     (function() { ${inlineBranch} })();
@@ -655,11 +659,11 @@ test('a save moves staged edits to their new coordinates and version, and drops 
       deletedSourceIds: ['App.tsx:7:1'],
     });
   `, context);
-  expect(vm.runInContext('[staging.count(), saves(), shown()]', context)).toEqual([3, [], [['App.tsx:4:1:bb22', 'height']]]);
+  expect(vm.runInContext('[staging.count(), saves(), shown()]', context)).toEqual([3, [[4, 'bb22', 'd3']], [['App.tsx:4:1:bb22', 'height']]]);
   // Back on d0, those two are where they were made.
   expect(vm.runInContext(`setFileDigest('App.tsx', 'd0'); shown()`, context)).toEqual([['App.tsx:2:1', 'width'], ['App.tsx:7:1', 'width']]);
 
-  // The same for a file an edit also writes to: one made before an outside save there stays stale after a later save.
+  // A file the edit also writes to: one made before an outside save there keeps that version, for the server to compare.
   vm.runInContext(`
     staging.discard();
     setFileDigest('variants.ts', 'v1');
@@ -667,144 +671,45 @@ test('a save moves staged edits to their new coordinates and version, and drops 
     setFileDigest('variants.ts', 'v2');
     staging.stage('App.tsx:2:1', height, null, false, ['variants.ts']);
     applyTransactionMappings({ success: true, changedFiles: [{ path: 'variants.ts', oldDigest: 'v2', newDigest: 'v3' }] });
+    applied.length = 0; staging.apply();
   `, context);
-  expect(vm.runInContext('shown()', context)).toEqual([['App.tsx:2:1', 'height']]);
-  expect(vm.runInContext(`setFileDigest('variants.ts', 'v1'); shown()`, context)).toEqual([['App.tsx:2:1', 'width']]);
+  expect(vm.runInContext(`applied[0].edits.map(edit => edit.sideEffectDigests['variants.ts'])`, context)).toEqual(['v1', 'v3']);
 });
 
-test('an agent edit made through Glide carries the selection and staged edits along, unless it was made on a version the editor has not seen', () => {
-  const context = vm.createContext({ createSourceMapping });
-  vm.runInContext(`
-    const sourceMapping = createSourceMapping(), refreshed = [];
-    const sourceFileAliases = new Map(), selectionSnapshots = new Map(), fileDigests = new Map();
-    const _styleTimers = new Map(), _pendingEdits = [], sourceProps = { request() { refreshed.push('props'); } };
-    let currentFile = 'App.tsx', selectedElement = { source: 'App.tsx:4:3' }, selectedSources = ['App.tsx:4:3'], selectedRects = [];
-    let selectedComputedStyles = null, selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
-    function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {}
-    function refreshCodePanel() { refreshed.push('code'); } function refreshAnimationPanel() { refreshed.push('animation'); }
-    ${['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'applyTransactionMappings',
-      'refreshSelectionPanels', 'acceptAgentEdit'].map(fn).join(' ')}
-    ${stagingAlone()}
-    ${servedHistory()}
-    setFileDigest('App.tsx', 'd1');
-    staging.stage('App.tsx:4:3', { type: 'text', value: 'Hi' });
-    const agentEdit = (oldDigest, newDigest, from, to) => acceptAgentEdit({ type: 'agent-edit', success: true, changedFiles: [{ path: 'App.tsx', relativePath: 'App.tsx', oldDigest, newDigest }],
-      selectionRemaps: [{ oldSourceId: 'App.tsx:' + from + ':3', oldHash: '', newHash: 'ab12', newDigest, newCoordinates: { line: to, column: 3 } }] });
-    const state = () => JSON.stringify([selectedElement.source.split(':')[1], getFileDigest('App.tsx'), saves()]);
-    agentEdit('d1', 'd2', 4, 5);
-  `, context);
-  const state = () => JSON.parse(vm.runInContext('state()', context));
-  expect(state()).toEqual(['5', 'd2', [[5, 'ab12', 'd2']]]);
-  expect(vm.runInContext('refreshed.join()', context)).toBe('props,code,animation');
-
-  // An outside save (d3) came first and its tree is still on the way: line 5 here is not line 5 there.
-  vm.runInContext(`agentEdit('d3', 'd4', 5, 9)`, context);
-  expect(state()).toEqual(['5', 'd2', [[5, 'ab12', 'd2']]]);
-});
-
-test('an outside change ends a selection or copy unless the same element is still at its line', () => {
-  // Looked up once: each lookup searches the whole editor script.
-  const served = ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'syncFileMetadata',
-    'shouldApplyTree', 'flushLiveEdits', 'flushPendingEdits', 'setTreelessDigest', 'dropMovedReferences', 'acceptTreeMessage', 'pageRendered'].map(fn).join(' ');
+test('a new version of a file without a tree is taken from a reply, after the live edits that hold the old one', () => {
   const setDigest = extract(node => node.type === 'ObjectProperty' && node.key.name === 'setDigest');
   const fileDigest = extract(node => node.type === 'IfStatement' && /message\.type === ['"]file-digest['"]/.test(script.slice(node.start, node.consequent.start)));
-  const setup = () => {
-    const context = vm.createContext({ createSourceMapping });
-    vm.runInContext(`
-      const sourceMapping = createSourceMapping();
-      const sourceFileAliases = new Map(), fileDigests = new Map(), selectionSnapshots = new Map();
-      const fileTrees = new Map(), movedFiles = new Map(), _styleTimers = new Map(), _pendingEdits = [], posted = [], sent = [];
-      let currentFile = 'App.tsx', selectedElement = null, selectedSources = [], glideClipboard = null;
-      let pendingStampRemaps = [], elementsChanged = false, selectOnRender = null, _editTimer = null;
-      const primaryPreview = () => ({ contentWindow: { postMessage(message) { posted.push(message.type); } } });
-      const sourceProps = { request() {} }, layers = { requestAnswered() {} };
-      function showToast() {}
-      function clearEditorSelection() { selectedElement = null; selectedSources = []; selectionSnapshots.clear(); }
-      ${served}
-      const scopeReply = { ${setDigest} };
-      const outsideTs = message => { ${fileDigest} };
-      const node = (line, className) => ({ id: 'line:' + line + ':col:2:' + className.repeat(8), children: [] });
-      const tree = (file, digest, ...nodes) => acceptTreeMessage({ type: 'tree', file, digest, tree: nodes });
-      const select = (source, owners = [], extra = {}) => { selectedElement = { source, owners, ...extra }; selectedSources = [source]; selectionSnapshots.set(source, { owners }); };
-      tree('App.tsx', 'a1', node(3, 'a'), node(4, 'b'));
-      tree('Button.tsx', 'b1', node(3, 'a'));
-    `, context);
-    return (code: string) => vm.runInContext(code, context);
-  };
-
-  // A line added above: the selection and the copied element would now point at their neighbours.
-  let run = setup();
-  run(`select('App.tsx:4:3'); glideClipboard = { source: 'App.tsx:3:3' }; tree('App.tsx', 'a2', node(3, 'd'), node(4, 'a'), node(5, 'b'))`);
-  expect(run('[selectedElement, glideClipboard]')).toEqual([null, null]);
-  expect(run('posted')).toEqual(['glide:clear-selection']);
-  // The page still shows the old lines until it re-renders, so a click in between is dropped too.
-  run(`select('App.tsx:4:3'); pageRendered()`);
-  expect(run('selectedElement')).toBeNull();
-  run(`select('App.tsx:5:3'); pageRendered()`);
-  expect(run('selectedElement.source')).toBe('App.tsx:5:3');
-
-  // Two lines swapped: every position is taken as before, by another element.
-  run = setup();
-  run(`select('App.tsx:4:3'); tree('App.tsx', 'a2', node(3, 'b'), node(4, 'a'))`);
-  expect(run('selectedElement')).toBeNull();
-
-  // Glide's own save moved the element from line 3 to 4, then an outside save undid that. The last tree is from before both.
-  run = setup();
-  run(`setFileDigest('App.tsx', 'a2'); select('App.tsx:4:3'); tree('App.tsx', 'a3', node(3, 'a'), node(4, 'b'))`);
-  expect(run('selectedElement')).toBeNull();
-
-  // Two outside saves before the page re-renders, the first one heard of in a reply: a click still uses the lines from before both.
-  run = setup();
-  run(`acceptTreeMessage({ type: 'tree', file: 'App.tsx', requestedFile: 'App.tsx', digest: 'a2', tree: [node(3, 'd'), node(4, 'a'), node(5, 'b')] });
-    tree('App.tsx', 'a3', node(3, 'e'), node(4, 'a'), node(5, 'b')); select('App.tsx:4:3'); pageRendered()`);
-  expect(run('selectedElement')).toBeNull();
-
-  // An outside save that moved nothing never re-renders the page. The next render is Glide's own save, and the selection survives it.
-  run = setup();
-  run(`tree('App.tsx', 'a2', node(3, 'a'), node(4, 'c')); select('App.tsx:4:3'); setFileDigest('App.tsx', 'a3'); pageRendered()`);
-  expect(run('selectedElement.source')).toBe('App.tsx:4:3');
-
-  // Template trees name an element by its stamp, and what it holds apart from that. Two links can differ in their href alone.
-  for (const [line, hash, kept] of [[5, 'aa', null], [4, 'bb', null], [4, 'aa', 'App.vue:4:3']] as const) {
-    run = setup();
-    run(`const stamped = (line, hash) => [{ id: 'App.vue:' + line + ':3', name: 'a', text: 'Open', hash, children: [] }];
-      acceptTreeMessage({ type: 'tree', file: 'App.vue', digest: 'v1', tree: stamped(4, 'aa') });
-      select('App.vue:4:3');
-      acceptTreeMessage({ type: 'tree', file: 'App.vue', digest: 'v2', tree: stamped(${line}, '${hash}') })`);
-    expect(run('selectedElement && selectedElement.source')).toBe(kept);
-  }
-
-  // A component's call site is edited through the file that uses it.
-  run = setup();
-  run(`select('Button.tsx:3:3', [{ source: 'App.tsx:4:3' }]); tree('App.tsx', 'a2', node(9, 'a'), node(10, 'b'))`);
-  expect(run('selectedElement')).toBeNull();
-
-  // A change elsewhere in the file, in another file, or to a drawn object found again by its id: the selection stays.
-  run = setup();
-  run(`select('App.tsx:4:3'); tree('App.tsx', 'a2', node(3, 'c'), node(4, 'b')); tree('Button.tsx', 'b2', node(8, 'a'))`);
-  expect(run('selectedElement.source')).toBe('App.tsx:4:3');
-  run(`select('App.tsx:4:3', [], { workspaceId: 'ws-1' }); tree('App.tsx', 'a3', node(8, 'a'))`);
-  expect(run('selectedElement.workspaceId')).toBe('ws-1');
-
-  // A live edit still waiting to be sent leaves with the version its line came from.
-  run = setup();
-  run(`_styleTimers.set('k', { timer: null, flush() { sent.push(getFileDigest('App.tsx')); } }); tree('App.tsx', 'a2', node(9, 'a'))`);
-  expect(run('sent')).toEqual(['a1']);
-  expect(run(`getFileDigest('App.tsx')`)).toBe('a2');
-
-  // An edit scope reply can read the outside save from disk before its tree arrives. The version still moves with
-  // the tree, which also settles the edits and the selection that hold old lines.
-  run = setup();
-  run(`select('App.tsx:4:3'); _styleTimers.set('k', { timer: null, flush() { sent.push(getFileDigest('App.tsx')); } });
-    scopeReply.setDigest('App.tsx', 'a2'); tree('App.tsx', 'a2', node(9, 'a'))`);
-  expect(run('[selectedElement, sent]')).toEqual([null, ['a1']]);
-  // A file first heard of in a reply takes its version from there, and so does a .ts file, which has no tree.
-  run(`scopeReply.setDigest('New.tsx', 'n1'); scopeReply.setDigest('variants.ts', 'v1'); scopeReply.setDigest('variants.ts', 'v2')`);
-  expect(run(`[getFileDigest('New.tsx'), getFileDigest('variants.ts')]`)).toEqual(['n1', 'v2']);
+  const context = vm.createContext({});
+  const run = (code: string) => vm.runInContext(code, context);
+  run(`
+    const sourceFileAliases = new Map(), fileDigests = new Map([['App.tsx', 'a1']]), _styleTimers = new Map(), sent = [];
+    let _editTimer = null;
+    ${['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'syncFileMetadata', 'flushLiveEdits', 'setTreelessDigest'].map(fn).join(' ')}
+    const scopeReply = { ${setDigest} };
+    const outsideTs = message => { ${fileDigest} };`);
+  // The version of a file with a tree moves with the tree, which also settles what holds the old lines.
+  run(`scopeReply.setDigest('App.tsx', 'a2'); scopeReply.setDigest('New.tsx', 'n1'); scopeReply.setDigest('variants.ts', 'v1'); scopeReply.setDigest('variants.ts', 'v2')`);
+  expect(run(`[getFileDigest('App.tsx'), getFileDigest('New.tsx'), getFileDigest('variants.ts')]`)).toEqual(['a1', 'n1', 'v2']);
   // A live edit of a variant there, still waiting to be sent, leaves first on both ways a new version comes in.
-  run(`sent.length = 0; _styleTimers.set('k', { timer: null, flush() { sent.push(getFileDigest('variants.ts')); } });
+  run(`_styleTimers.set('k', { timer: null, flush() { sent.push(getFileDigest('variants.ts')); } });
     scopeReply.setDigest('variants.ts', 'v2'); scopeReply.setDigest('variants.ts', 'v3'); outsideTs({ type: 'file-digest', file: 'variants.ts', digest: 'v4' })`);
   expect(run(`[sent, getFileDigest('variants.ts')]`)).toEqual([['v2', 'v3'], 'v4']);
+});
+
+test('after a reconnect the editor asks for every file it knows, the open one last, and again for an answer the page waits on', () => {
+  const authenticated = extract(node => node.type === 'IfStatement' && /message\.type === ['"]authenticated['"]/.test(script.slice(node.start, node.consequent.start))
+    && script.slice(node.start, node.end).includes('list-routes'));
+  const context = vm.createContext({});
+  vm.runInContext(`
+    const sourceFileAliases = new Map([['App.tsx', 'C:/repo/App.tsx']]), sent = [];
+    const fileDigests = new Map(['C:/repo/App.tsx', 'App.tsx', 'Card.tsx', 'variants.ts', 'index.css'].map(file => [file, 'v1']));
+    const transport = { send(message) { sent.push(message); } }, artboards = { setBreakpoints() {} };
+    let currentFile = 'App.tsx', heldPageMessages = [{}], syncId = 4;
+    ${['normalizePathSlash', 'sameSourceFile', 'knownFiles'].map(fn).join(' ')}
+    (message => { ${authenticated} })({ type: 'authenticated' });`, context);
+  expect(vm.runInContext('sent', context)).toEqual([
+    { type: 'get-tree', file: 'Card.tsx' }, { type: 'get-tree', file: 'App.tsx' }, { type: 'sync', requestId: 4 }, { type: 'list-routes' },
+  ]);
 });
 
 test('a page that lost the selected element in a save is told where it is now, with the rest of the selection', () => {
@@ -940,7 +845,7 @@ test('a click on the page commits the focused field to its own element, and a re
     const field = { closest: s => (s === '.sidebar-right' ? {} : null), blur() { blurs.push(selectedElement.source); document.activeElement = null; } };
     const document = { activeElement: field }, layers = { highlight() {} };
     function populatePropsFromComputed() {}
-    ${fn('commitFocusedField')} ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${fn('acceptSelection')}
+    ${fn('commitFocusedField')} ${fn('parseSource')} ${fn('normalizePathSlash')} ${fn('isSourceMatch')} ${fn('isSourceSelected')} ${pageStamps} ${fn('acceptSelection')}
     const rect = { x: 0, y: 0, width: 10, height: 10 };
     selectedElement = { source: 'App.tsx:1:1' }; selectedSources = ['App.tsx:1:1']; selectedRects = [rect];
     acceptSelection({ source: 'App.tsx:1:1', rect, refresh: true, computedStyles: {} });

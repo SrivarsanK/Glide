@@ -31,6 +31,13 @@ function setup() {
   return { staging, page, bar, reply, sentTypes };
 }
 
+/** A save as the server reports it: the files with their versions, and the elements that are still there. */
+const save = (actor: 'you' | 'agent' | 'external', files: [string, string, string][], kept: string[] = [], extra: Partial<ServerMessage<'source-saved'>> = {}): ServerMessage<'source-saved'> => ({
+  type: 'source-saved', actor, transactionId: 't', success: true, operationResults: [], deletedSourceIds: [],
+  changedFiles: files.map(([path, oldDigest, newDigest]) => ({ path, relativePath: '', oldDigest, newDigest, revisionId: '' })),
+  selectionRemaps: kept.map(oldSourceId => ({ oldSourceId, oldHash: '', newHash: '', newDigest: '', newCoordinates: { line: 1, column: 1 } })), ...extra,
+});
+
 beforeEach(() => { setFileDigest('App.tsx', 'a1'); setFileDigest('Card.tsx', 'c1'); setFileDigest('variants.ts', 'v1'); });
 
 test('the Apply bar counts what is staged, and Discard empties it', () => {
@@ -94,7 +101,7 @@ test('while a batch is on its way nothing else is staged or discarded, and Apply
 
   // Another save meanwhile moves the edit, not the batch that already left with it.
   const left = structuredClone(page.sent[0]);
-  staging.remap([{ path: 'variants.ts', relativePath: '', oldDigest: 'v1', newDigest: 'v2', revisionId: '' }], source => source, () => false);
+  staging.remap(save('you', [['variants.ts', 'v1', 'v2']]), source => source);
   staging.apply();
   expect(page.sent[2]).toEqual(left);
 
@@ -128,30 +135,25 @@ test('a stale refusal names the staged edits only when one of their batches was 
   expect(page.toasts.at(-1)).toMatch(/so none were saved/);
 });
 
-test('Apply saves nothing when the editor already knows that a staged edit is stale', () => {
+test('Apply saves the edits it can follow first, and leaves the rest to the server', () => {
   const { staging, page, reply, sentTypes } = setup();
-  const [none, rest] = [/so none were saved/, /so the rest were not saved/];
-  const apply = () => { page.sent.length = page.toasts.length = 0; staging.apply(); return [sentTypes(), page.toasts.at(-1)]; };
-
-  // The ordinary edit is fresh and goes first. The delete was staged before an outside save.
-  staging.stage('App.tsx:4:3', text('Hi'));
-  staging.stage('Card.tsx:4:3', { type: 'delete' });
+  staging.stage('Card.tsx:4:3', color('red'));
   setFileDigest('Card.tsx', 'c2');
-  expect(apply()).toEqual([[], expect.stringMatching(none)]);
-  expect(staging.count()).toBe(2);
-
-  // A file the edit also writes to counts too.
-  staging.stage('Card.tsx:4:3', { type: 'delete' }, null, false, ['variants.ts']);
-  setFileDigest('variants.ts', 'v2');
-  expect(apply()).toEqual([[], expect.stringMatching(none)]);
-  setFileDigest('variants.ts', 'v1');
-  expect(apply()[0]).toEqual([['text']]);
-
-  // This outside save comes after the first part was saved.
+  staging.stage('App.tsx:4:3', text('Hi'));
+  staging.stage('App.tsx:5:3', { type: 'delete' });
+  staging.apply();
   expect(reply({ count: 1 })).toBe(true);
-  setFileDigest('Card.tsx', 'c3');
   staging.applyRest();
-  expect([sentTypes(), page.toasts.at(-1)]).toEqual([[['text']], expect.stringMatching(rest)]);
+  expect(reply({ count: 1 })).toBe(true);
+  staging.applyRest();
+  expect(sentTypes()).toEqual([['text'], ['delete'], ['class']]);
+  // It still names the version it was made on.
+  expect(page.sent[2].edits[0]).toMatchObject({ file: 'Card.tsx', expectedDigest: 'c1' });
+
+  expect(staging.reportStale()).toBe(true);
+  expect(page.toasts.at(-1)).toMatch(/so the rest were not saved/);
+  reply({ success: false, error: 'CONFLICT: This element changed.' });
+  expect(staging.count()).toBe(1);
 });
 
 test('an edit is refused when its element or a file it writes to is unknown, and Apply needs a connection', () => {
@@ -182,16 +184,15 @@ test('an edit the page reported says that it waits for Apply only in Instant mod
 });
 
 test('a save moves staged edits with their elements, except those made on another version of the file', () => {
-  const { staging, page, sentTypes } = setup();
+  const { staging, page, reply } = setup();
   registerSourceAlias('C:/repo/variants.ts', 'variants.ts');
   staging.stage('App.tsx:2:1', color('red'), 'Button.tsx:9:1', false, ['variants.ts']);
   staging.stage('App.tsx:5:1', text('gone'));
   staging.stage('Card.tsx:2:1', text('stays'));
-  const change = (path: string, oldDigest: string, newDigest: string) => ({ path, relativePath: '', oldDigest, newDigest, revisionId: '' });
   const move = (source: string) => ({ 'App.tsx:2:1': 'App.tsx:3:1:ab12', 'Button.tsx:9:1': 'Button.tsx:8:1:cd34' })[source] ?? source;
   setFileDigest('App.tsx', 'a2');
   setFileDigest('variants.ts', 'v2');
-  staging.remap([change('App.tsx', 'a1', 'a2'), change('C:/repo/variants.ts', 'v1', 'v2')], move, source => source === 'App.tsx:5:1');
+  staging.remap(save('you', [['App.tsx', 'a1', 'a2'], ['C:/repo/variants.ts', 'v1', 'v2']], ['App.tsx:2:1'], { deletedSourceIds: ['App.tsx:5:1'] }), move);
   expect([staging.count(), page.counts.at(-1)]).toEqual([2, 2]);
 
   page.posted.length = 0;
@@ -203,13 +204,57 @@ test('a save moves staged edits with their elements, except those made on anothe
     { file: 'Card.tsx', line: 2, expectedDigest: 'c1' },
   ]);
 
-  // Card.tsx changed outside (c2) before this save (c3): the staged edit still belongs to c1, so nothing is saved.
+  // Card.tsx changed (c2) before this save (c3): the staged edit still belongs to c1, whatever this one moved or deleted there.
   staging.rejected(page.sent[0].batchId);
   setFileDigest('Card.tsx', 'c3');
-  staging.remap([change('Card.tsx', 'c2', 'c3')], () => 'Card.tsx:9:1', source => source.startsWith('Card.tsx'));
+  staging.remap(save('you', [['Card.tsx', 'c2', 'c3']], [], { deletedSourceIds: ['Card.tsx:2:1'] }), source => source.startsWith('Card.tsx') ? 'Card.tsx:9:1' : source);
   staging.apply();
-  expect(sentTypes()).toHaveLength(1);
-  expect([staging.count(), page.toasts.at(-1)]).toEqual([2, expect.stringMatching(/so none were saved/)]);
+  reply({ count: 1 });
+  staging.applyRest();
+  expect(page.sent.slice(1).map(message => message.edits.map((edit: { file: string; line: number; expectedDigest: string }) => [edit.file, edit.line, edit.expectedDigest])))
+    .toEqual([[['App.tsx', 3, 'a2']], [['Card.tsx', 2, 'c1']]]);
+});
+
+test('a staged edit outlives saves by an agent and other programs, and keeps its version when it cannot follow one', () => {
+  const definition = { kind: 'cva-base', definition: 'button' };
+  const cases: [string, object, ServerMessage<'source-saved'>, string][] = [
+    ['moved by an agent', color('red'), save('agent', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1']), 'a2'],
+    ['deleted by an agent', color('red'), save('agent', [['App.tsx', 'a1', 'a2']], [], { deletedSourceIds: ['App.tsx:2:1'] }), 'a1'],
+    ['its text set by an agent, new color', color('red'), save('agent', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1'], { rewrittenSourceIds: ['App.tsx:2:1'] }), 'a2'],
+    ['its text set by an agent, new text', text('Hi'), save('agent', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1'], { rewrittenSourceIds: ['App.tsx:2:1'] }), 'a1'],
+    ['its text set in another tab, new text', text('Hi'), save('you', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1'], { rewrittenSourceIds: ['App.tsx:2:1'] }), 'a2'],
+    ['moved from outside', color('red'), save('external', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1']), 'a2'],
+    ['changed from outside', color('red'), save('external', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1'], { rewrittenSourceIds: ['App.tsx:2:1'] }), 'a1'],
+    ['gone from outside', color('red'), save('external', [['App.tsx', 'a1', 'a2']], [], { deletedSourceIds: ['App.tsx:2:1'] }), 'a1'],
+    ['moved from outside, but the edit is for its cva definition', { ...color('red'), classTarget: definition }, save('external', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1']), 'a1'],
+    ['moved by an agent, and the edit is for its cva definition', { ...color('red'), classTarget: definition }, save('agent', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1']), 'a2'],
+    ['another file changed from outside', color('red'), save('external', [['Card.tsx', 'c1', 'c2']]), 'a1'],
+  ];
+  for (const [name, change, saved, version] of cases) {
+    setFileDigest('App.tsx', 'a1');
+    const { staging, page } = setup();
+    staging.stage('App.tsx:2:1', change as Parameters<typeof staging.stage>[1]);
+    for (const file of saved.changedFiles) setFileDigest(file.path, file.newDigest);
+    page.posted.length = 0;
+    staging.remap(saved, source => source);
+    staging.reconcile();
+    // One that stays behind is not drawn on the page, where its line can hold another element.
+    const drawn = page.posted.some(([message]) => message.type !== 'glide:clear-preview');
+    staging.apply();
+    expect([page.sent[0].edits[0].expectedDigest, drawn], name).toEqual([version, version === 'a2' || saved.changedFiles[0].path !== 'App.tsx']);
+  }
+});
+
+test('a file that an edit also writes to: only a save by Glide moves the edit to its new version', () => {
+  for (const [actor, version] of [['agent', 'v2'], ['external', 'v1']] as const) {
+    setFileDigest('variants.ts', 'v1');
+    const { staging, page } = setup();
+    staging.stage('App.tsx:2:1', color('red'), null, false, ['variants.ts']);
+    setFileDigest('variants.ts', 'v2');
+    staging.remap(save(actor, [['variants.ts', 'v1', 'v2']]), source => source);
+    staging.apply();
+    expect(page.sent[0].edits[0]).toMatchObject({ expectedDigest: 'a1', sideEffectDigests: { 'variants.ts': version } });
+  }
 });
 
 test('previews follow the state being edited, and a frame that loads gets them only while After is shown', () => {

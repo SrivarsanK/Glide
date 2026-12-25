@@ -129,6 +129,7 @@ const REQUESTS: { [T in RequestType]: Fields<ClientMessages[T]> } = {
   REDO: { transactionId },
   JUMP_TO_HISTORY: { transactionId, index: optional(number) },
   GET_HISTORY: {},
+  sync: { requestId },
 };
 
 /** Check the shape and size limits every message shares, before anything reads it. */

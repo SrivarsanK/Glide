@@ -1,0 +1,205 @@
+// What the editor does with a save it did not make. The server's own messages go to the served script.
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import vm from 'node:vm';
+import { afterEach, expect, test } from 'vitest';
+import { DEFAULT_CONFIG, type ServerMessage } from '../../packages/core/src/index.js';
+import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
+import { GlideServer } from '../../packages/server/src/ws-server.js';
+import { constant, declarations, servedHistory, stagingAlone } from './editor-script.js';
+
+const code = (...lines: string[]) => ['const App = () => (', '  <main>', ...lines.map(line => `    ${line}`), '  </main>', ');', ''].join('\n');
+const [H1, P, B] = ['<h1>Title</h1>', '<p>One</p>', '<b>Two</b>'];
+
+// Looked up once: each lookup searches the whole editor script.
+let editorCode: string | undefined;
+const served = () => (editorCode ??= `
+  ${['pendingStampRemaps', 'elementsChanged', 'otherSaves', 'justSaved', 'selectOnRender'].map(constant).join('\n')}
+  ${declarations('normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'isSourceMatch',
+    'isSourceSelected', 'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'flushPendingEdits', 'setTreelessDigest', 'endSelection',
+    'dropReferences', 'acceptTreeMessage', 'savedSource', 'trackStaleStamps', 'nameSelection', 'pageRendered', 'refreshSelectionPanels',
+    'acceptOtherSave', 'renderSettled', 'applyTransactionMappings', 'acceptSelection', 'clearEditorSelection')}
+  ${stagingAlone()}
+  ${servedHistory()}`);
+
+const roots: string[] = [];
+afterEach(() => { roots.splice(0).forEach(root => fs.rmSync(root, { recursive: true, force: true })); });
+
+/** An editor with App.tsx open, a server that reads the same file, and a page that still shows the first version. */
+function setup(initial = code(H1, P, B)) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-other-saves-')));
+  roots.push(root);
+  const file = path.join(root, 'App.tsx'), messages: ServerMessage[] = [];
+  const server = new GlideServer(0, 5173, DEFAULT_CONFIG, root);
+  server.broadcast = message => { messages.push(message); };
+  const { mutations } = server as unknown as { mutations: { revisions: { observe(file: string, content: string): string } } };
+  const context = vm.createContext({ createSourceMapping });
+  const run = (script: string) => vm.runInContext(script, context);
+  run(`
+    const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map(), ownerProofs = new Map(), selectionSnapshots = new Map();
+    const _styleTimers = new Map(), posted = [], toasts = [], refreshed = [], agentWaits = new Set();
+    let currentFile = 'App.tsx', selectedElement = null, selectedSources = [], selectedRects = [], selectedRect = null, glideClipboard = null;
+    let selectedComputedStyles = null, selectedComputedSource = null, isPendingPositionUpdate = false, _pendingEdits = [], _editTimer = null;
+    let clock = 0, waits = 0;
+    const setTimeout = callback => { waits++; callback(); };
+    const Date = { now: () => clock };
+    const primaryPreview = () => ({ contentWindow: { postMessage(message) { posted.push(message.type); } } });
+    const sourceProps = { request() { refreshed.push('props'); } }, layers = { requestAnswered() {}, highlight() {} };
+    function clearOverlay() {} function showNoSelection() {} function commitFocusedField() {} function populatePropsFromComputed() {}
+    function refreshCodePanel() { refreshed.push('code'); } function refreshAnimationPanel() { refreshed.push('animation'); }
+    ${served()}
+    function showToast(kind, message) { toasts.push(message); }
+    const click = (source, extra) => acceptSelection({ source, rect: {}, computedStyles: {}, ...extra });
+    const place = source => source ? source.split(':').slice(-3).filter(part => /^[0-9]+$/.test(part)).slice(0, 2).join(':') : null;
+    const selected = () => place(selectedElement && selectedElement.source);
+    const pick = source => { click(source); return selected(); };`);
+  const receive = (message: ServerMessage) => {
+    context.message = message;
+    if (message.type === 'source-saved') run('acceptOtherSave(message)');
+    if (message.type === 'tree') run('acceptTreeMessage(message)');
+  };
+  const deliver = () => { const heard = messages.splice(0); heard.forEach(receive); return heard; };
+  run(`setFileDigest('App.tsx', '${mutations.revisions.observe(file, initial)}'); registerSourceAlias(${JSON.stringify(file.replace(/\\/g, '/'))}, 'App.tsx')`);
+  return {
+    run, receive, deliver, file,
+    /** Another program saves the file, and the editor hears of it. */
+    outside: (...lines: string[]) => { mutations.revisions.observe(file, code(...lines)); return deliver(); },
+    unheard: (...lines: string[]) => { mutations.revisions.observe(file, code(...lines)); return messages.splice(0); },
+  };
+}
+
+test('a selection and a copy follow lines that another program adds, and so does a click on the page before it renders them', () => {
+  const { run, outside } = setup();
+  run(`click('App.tsx:4:5'); glideClipboard = { source: 'App.tsx:3:5' }; refreshed.length = 0`);
+  outside('<nav>Menu</nav>', H1, P, B);
+  expect(run('[selected(), place(glideClipboard.source), refreshed.join()]')).toEqual(['5:5', '4:5', 'props,code,animation']);
+  // The page still has the old stamps, where 5:5 is the last element.
+  expect(run(`pick('App.tsx:5:5')`)).toBe('6:5');
+  run('pageRendered()');
+  expect(run(`pick('App.tsx:5:5')`)).toBe('5:5');
+  expect(run('toasts')).toEqual([]);
+});
+
+test('an element that another program changed in place stays selected, and can be clicked at once', () => {
+  const { run, outside } = setup();
+  run(`click('App.tsx:4:5')`);
+  outside(H1, '<p className="big">Uno</p>', B);
+  expect(run('selected()')).toBe('4:5');
+  // No stamp changes, so the page never reports this render.
+  expect(run(`[pick('App.tsx:5:5'), pick('App.tsx:4:5')]`)).toEqual(['5:5', '4:5']);
+  expect(run('toasts')).toEqual([]);
+});
+
+test('an element stays selected when another program changes what is in it', () => {
+  const { run, outside } = setup();
+  run(`click('App.tsx:2:3')`);
+  outside(H1, '<i>New</i>', '<p>Uno</p>', B);
+  expect(run('[selected(), toasts.length]')).toEqual(['2:3', 0]);
+});
+
+test('the selection ends when nothing says where its element went, and a click on it waits for the page to render', () => {
+  const { run, outside } = setup();
+  run(`click('App.tsx:4:5'); glideClipboard = { source: 'App.tsx:4:5' }`);
+  outside('<nav>Menu</nav>', H1, '<p>Uno</p>', B);
+  expect(run('[selected(), glideClipboard, posted.join()]')).toEqual([null, null, 'glide:clear-selection']);
+  expect(run('toasts')).toEqual(['App.tsx changed. Select the element again.']);
+  expect(run(`[pick('App.tsx:4:5'), toasts.length]`)).toEqual([null, 2]);
+  expect(run(`pick('App.tsx:3:5')`)).toBe('4:5');
+  run('pageRendered()');
+  expect(run(`pick('App.tsx:5:5')`)).toBe('5:5');
+});
+
+test('two lines that trade places: neither element is taken for the other', () => {
+  const { run, outside } = setup();
+  run(`click('App.tsx:4:5')`);
+  outside(H1, B, P);
+  expect(run(`[selected(), pick('App.tsx:4:5'), pick('App.tsx:5:5'), pick('App.tsx:3:5')]`)).toEqual([null, null, null, '3:5']);
+  // The page ends up with the same stamps on other elements, so it never reports that render.
+  run('clock += 2000');
+  expect(run(`[pick('App.tsx:4:5'), pick('App.tsx:5:5')]`)).toEqual(['4:5', '5:5']);
+});
+
+test('a click that had to guess ends when the page renders the save after all, unless Glide has saved since', () => {
+  for (const [since, kept] of [['', null], [`setFileDigest('App.tsx', 'own save')`, '4:5']] as const) {
+    const { run, outside } = setup();
+    outside('<nav>Menu</nav>', H1, '<p>Uno</p>', B);
+    run('clock += 2000');
+    expect(run(`pick('App.tsx:4:5')`)).toBe('4:5');
+    run(`${since}; pageRendered()`);
+    expect(run('selected()')).toBe(kept);
+  }
+});
+
+test('a call site counts as part of the selection, and a drawn object is found again by its id', () => {
+  let { run, outside } = setup();
+  run(`click('Button.tsx:3:3', { owners: [{ source: 'App.tsx:4:5' }] })`);
+  outside(H1, '<nav>Menu</nav>', '<p>Uno</p>', B);
+  expect(run('selected()')).toBeNull();
+  ({ run, outside } = setup());
+  run(`selectedElement = { source: 'App.tsx:4:5', workspaceId: 'ws-1' }; selectedSources = ['App.tsx:4:5']`);
+  outside(H1, '<nav>Menu</nav>', '<p>Uno</p>', B);
+  expect(run('selectedElement.workspaceId')).toBe('ws-1');
+});
+
+test('a save this editor did not hear of ends every reference to the file, and live edits leave with the old version first', () => {
+  const waiting = `_styleTimers.set('k', { timer: null, flush() { applied.push(getFileDigest('App.tsx')); } }); applied.length = 0; const first = getFileDigest('App.tsx')`;
+  // Its tree is the first to tell.
+  let { run, receive, unheard, outside, file } = setup();
+  run(`click('App.tsx:3:5'); ${waiting}`);
+  unheard('<nav>Menu</nav>', H1, P, B);
+  const tree = { type: 'tree', file: file.replace(/\\/g, '/'), requestedFile: 'App.tsx', relativeFile: 'App.tsx', digest: 'a2', tree: [], workspaceObjects: [], generation: 1 } as const;
+  receive(tree);
+  expect(run(`[selected(), applied[0] === first, getFileDigest('App.tsx')]`)).toEqual([null, true, 'a2']);
+  // The page may still show the lines from before, and a click in between ends once it renders.
+  expect(run(`[pick('App.tsx:3:5'), pageRendered(), selected()]`)).toEqual(['3:5', undefined, null]);
+
+  // The next save is the first to tell.
+  ({ run, unheard, outside } = setup());
+  run(`click('App.tsx:3:5'); ${waiting}`);
+  unheard('<nav>Menu</nav>', H1, P, B);
+  outside('<nav>Menu</nav>', '<hr />', H1, P, B);
+  expect(run(`[selected(), applied[0] === first, pick('App.tsx:3:5')]`)).toEqual([null, true, null]);
+});
+
+test('a file first read right after a save: an element picked by its old line is dropped when the page renders', () => {
+  for (const [wait, kept] of [[100, null], [2000, '3:5']] as const) {
+    const { run, receive } = setup();
+    run(`click('Card.tsx:3:5')`);
+    receive({ type: 'tree', file: 'Card.tsx', relativeFile: 'Card.tsx', digest: 'c1', tree: [], workspaceObjects: [], generation: 1, justSaved: true });
+    expect(run('selected()')).toBe('3:5');
+    run(`clock += ${wait}; pageRendered()`);
+    expect(run('selected()')).toBe(kept);
+  }
+});
+
+test('an agent question waits for the page only when a save left an element unaccounted for', async () => {
+  // Both change the paragraph. Only the second also moves it, so its old line can hold another element.
+  for (const [lines, waits] of [[[H1, '<p>Uno</p>', B], false], [['<nav>Menu</nav>', H1, '<p>Uno</p>', B], true]] as const) {
+    const { run, outside } = setup();
+    outside(...lines);
+    await run('renderSettled()');
+    expect(run('waits > 0')).toBe(waits);
+  }
+});
+
+test('saves that the page never reports are forgotten after a minute', () => {
+  const { run, outside } = setup();
+  for (let i = 0; i < 5; i++) { outside(H1, `<p>${i}</p>`, B); run('clock += 30_000'); }
+  expect(run('otherSaves.length')).toBeLessThan(4);
+});
+
+test('an agent save carries the selection and staged edits along, and deletes the selected element without a message', () => {
+  const { run } = setup();
+  run(`click('App.tsx:4:5')`);
+  const save = (moves: [string, string][], deleted: string[]) => `acceptOtherSave({ type: 'source-saved', actor: 'agent', success: true, transactionId: 't', operationResults: [],
+    changedFiles: [{ path: 'App.tsx', relativePath: 'App.tsx', oldDigest: getFileDigest('App.tsx'), newDigest: getFileDigest('App.tsx') + '+', revisionId: '' }],
+    selectionRemaps: ${JSON.stringify(moves)}.map(([from, to]) => ({ oldSourceId: 'App.tsx:' + from, oldHash: '', newHash: 'ab12', newDigest: getFileDigest('App.tsx') + '+',
+      newCoordinates: { line: Number(to.split(':')[0]), column: Number(to.split(':')[1]) } })), deletedSourceIds: ${JSON.stringify(deleted.map(place => `App.tsx:${place}`))} })`;
+  run(`staging.stage('App.tsx:4:5', { type: 'text', value: 'Hi' })`);
+  run(save([['2:3', '2:3'], ['4:5', '3:5'], ['5:5', '4:5']], ['3:5']));
+  expect(run('[selected(), saves()[0].slice(0, 2)]')).toEqual(['3:5', [3, 'ab12']]);
+  run('toasts.length = 0');
+  run(save([['2:3', '2:3'], ['4:5', '3:5']], ['3:5']));
+  expect(run('[selected(), toasts.length]')).toEqual([null, 0]);
+});

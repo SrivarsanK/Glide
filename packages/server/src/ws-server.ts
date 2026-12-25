@@ -3,13 +3,14 @@ import { createServer, Server, type IncomingMessage, type ServerResponse } from 
 import type { Duplex } from 'stream';
 import { Server as TlsServer } from 'node:tls';
 import * as fs from 'fs';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { buildComponentTree, parseSourceRef, GlideConfig, DEFAULT_CONFIG, loadTailwindTheme, isIgnoredWatchPath, themeConfigFile, themePanel, sanitizeClipboardMarkup, projectStylesheets, animationTokens, extractAnimationClasses, readPlainCssAnimation, readV4Animation, formatErrorMessage, formatGlideLog, isGlideDebug, sourceKind, type InspectedAnimation } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import { parseJSXElements, inspectJSXAnimation, listWorkspaceObjects, readV3Animation } from '@srivarsank/ast-writer';
 import { HistoryStore } from './history-manager.js';
-import { MutationService, contentDigest, isThemeChange, type MutationOperation } from './mutation-service.js';
+import { MutationService, isThemeChange, type MutationOperation } from './mutation-service.js';
+import type { OutsideSave } from './revisions.js';
 import { summarizeMutationForLog } from './mutation-log.js';
 import { handleMcp } from './mcp.js';
 import { ProjectPaths } from './project-paths.js';
@@ -132,7 +133,6 @@ export class GlideServer {
   private webpackModules = new Map<string, string>();
   private fileGenerations = new Map<string, number>();
   private watcher: FSWatcher | null = null;
-  private lastSelfWrites = new Map<string, string>();
   private proxiedSockets = new Set<Duplex>();
   private updateInFlight = false;
   /** Set by attach(): a dev server that serves Glide alongside the app, with no proxy. */
@@ -141,18 +141,17 @@ export class GlideServer {
   private stopRegistry: (() => Promise<void>) | null = null;
   private publishInFlight = false;
 
-  public recordSelfWrite(filePath: string, digest?: string) {
-    const normPath = normalizePathKey(filePath);
-    const recorded = digest ?? (fs.existsSync(filePath) ? contentDigest(fs.readFileSync(filePath, 'utf8')) : undefined);
-    if (recorded !== undefined) this.lastSelfWrites.set(normPath, recorded);
-    this.fileGenerations.set(normPath, (this.fileGenerations.get(normPath) || 0) + 1);
+  private bumpGeneration(filePath: string): number {
+    const normPath = normalizePathKey(filePath), generation = (this.fileGenerations.get(normPath) || 0) + 1;
+    this.fileGenerations.set(normPath, generation);
+    return generation;
   }
 
-  public broadcast(msg: ServerMessage) {
+  public broadcast(msg: ServerMessage, except?: WebSocket) {
     if (!this.wss || !this.wss.clients) return;
     const data = JSON.stringify(msg);
     for (const client of this.wss.clients) {
-      if (client.readyState === WebSocket.OPEN && this.authenticated.has(client)) {
+      if (client !== except && client.readyState === WebSocket.OPEN && this.authenticated.has(client)) {
         client.send(data);
       }
     }
@@ -164,13 +163,13 @@ export class GlideServer {
     this.mutations = new MutationService(this.projectPaths.root, {
       onPersist: (diffs, operations, meta) => {
         if (!diffs.length) return;
-        // Record precomputed digests synchronously before pushing history so no disk re-read can throw after commit.
-        for (const diff of diffs) this.recordSelfWrite(diff.file, contentDigest(diff.after));
+        for (const diff of diffs) this.bumpGeneration(diff.file);
         this.history.push({ description: 'Apply source changes', diffs, ...typingStep(operations), ...meta });
       },
       onRestore: diffs => {
-        for (const diff of diffs) this.recordSelfWrite(diff.file, contentDigest(diff.after));
+        for (const diff of diffs) this.bumpGeneration(diff.file);
       },
+      onOutsideSave: save => this.announceOutsideSave(save),
     });
     this.port = port;
     this.targetPort = targetPort;
@@ -284,9 +283,8 @@ export class GlideServer {
     }
     const reply = await handleMcp(body, { paths: this.projectPaths, mutations: this.mutations, lastRead: this.agentReads,
       entryFile: () => findProjectEntryFile(this.projectPaths.root), askEditor: (query, payload) => this.askEditor(query, payload),
-      // The write is recorded as Glide's own, so the watcher stays quiet; tell open editors here instead.
       committed: (files, result) => {
-        this.broadcast({ ...result, type: 'agent-edit' });
+        this.broadcast({ ...result, type: 'source-saved', actor: 'agent' });
         for (const file of files) this.announceDrift(file);
         this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
       },
@@ -346,11 +344,23 @@ export class GlideServer {
     send(200, { url });
   }
 
+  /** Another program saved a file: tell every editor where its elements went, then send the file's new tree. */
+  private announceOutsideSave({ file, content, oldDigest, newDigest, moves, rewritten, gone, created }: OutsideSave): void {
+    const relativePath = this.projectPaths.relative(file), names = [file.replace(/\\/g, '/'), relativePath];
+    const ids = (places: string[]) => names.flatMap(name => places.map(place => `${name}:${place}`));
+    this.broadcast({
+      type: 'source-saved', actor: 'external', transactionId: randomUUID(), success: true, operationResults: [],
+      changedFiles: [{ path: file, relativePath, oldDigest, newDigest, revisionId: randomUUID() }],
+      selectionRemaps: names.flatMap(name => [...moves].map(([place, { line, column, hash, oldHash }]) => ({
+        oldSourceId: `${name}:${place}`, oldHash, newHash: hash, newDigest, newCoordinates: { line, column },
+      }))),
+      deletedSourceIds: ids(gone), createdSourceIds: ids(created), rewrittenSourceIds: ids(rewritten),
+    });
+    this.announceDrift(file, content);
+  }
+
   /** A source file changed: bump its generation and send open editors the new elements, tree and digest. */
-  private announceDrift(filePath: string): void {
-    const normPath = normalizePathKey(filePath);
-    // Clear stale self-write digest so a subsequent external revert back to that revision is never suppressed.
-    this.lastSelfWrites.delete(normPath);
+  private announceDrift(filePath: string, content?: string): void {
     // Clear stale owner-stack read-only verdicts for the changed file so later stamped or re-mapped positions are not poisoned.
     try {
       const canonical = fs.existsSync(filePath) ? fs.realpathSync.native(filePath) : filePath;
@@ -361,19 +371,18 @@ export class GlideServer {
         if (key.startsWith(prefix)) this.ownerReadonly.delete(key);
       }
     } catch { /* ignore outside paths */ }
-    this.fileGenerations.set(normPath, (this.fileGenerations.get(normPath) || 0) + 1);
+    const generation = this.bumpGeneration(filePath), justSaved = !this.mutations.revisions.knows(filePath);
     if (isGlideDebug()) {
-      console.log(formatGlideLog('debug', `File drift detected on ${normPath}, bumping generation counter to ${this.fileGenerations.get(normPath)}`));
+      console.log(formatGlideLog('debug', `File drift detected on ${filePath}, bumping generation counter to ${generation}`));
     }
 
     // Bidirectional sync: update stale history flags and parse JSX elements on drift
     try {
-      const exists = fs.existsSync(filePath);
-      const diskContent = exists ? fs.readFileSync(filePath, 'utf-8') : undefined;
+      const diskContent = content ?? (fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf-8') : undefined);
       if (this.history.markFileDrifted(filePath, diskContent)) {
         this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
       }
-      if (exists && diskContent !== undefined) {
+      if (diskContent !== undefined) {
         const ext = path.extname(filePath).toLowerCase();
         if (ext === '.css' || /tailwind\.config\./i.test(filePath)) {
           this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
@@ -384,8 +393,8 @@ export class GlideServer {
             type: 'file-digest',
             file: filePath,
             relativeFile: this.projectPaths.relative(filePath),
-            digest: contentDigest(diskContent),
-            generation: this.fileGenerations.get(normPath) || 0,
+            digest: this.mutations.revisions.observe(filePath, diskContent),
+            generation,
           });
         } else if (kind === 'jsx' || kind === 'template') {
           const code = diskContent;
@@ -396,7 +405,7 @@ export class GlideServer {
               file: filePath,
               relativeFile: this.projectPaths.relative(filePath),
               elements,
-              generation: this.fileGenerations.get(normPath) || 0
+              generation,
             });
           }
 
@@ -409,8 +418,9 @@ export class GlideServer {
               relativeFile: this.projectPaths.relative(filePath),
               tree,
               workspaceObjects: kind === 'jsx' ? listWorkspaceObjects(code, filePath) : [],
-              digest: contentDigest(code),
-              generation: this.fileGenerations.get(normPath) || 0
+              digest: this.mutations.revisions.observe(filePath, code),
+              generation,
+              ...(justSaved ? { justSaved } : {}),
             });
           } catch {}
         }
@@ -457,22 +467,8 @@ export class GlideServer {
           ignored: (filePath: string) => isIgnoredWatchPath(srcPath, filePath),
         });
         this.watcher.on('change', (filePath: string) => {
-          const normPath = normalizePathKey(filePath);
-          const lastWrite = this.lastSelfWrites.get(normPath);
-          if (lastWrite) {
-            try {
-              if (fs.existsSync(filePath) && contentDigest(fs.readFileSync(filePath, 'utf8')) === lastWrite) {
-                if (isGlideDebug()) {
-                  console.log(formatGlideLog('debug', `Ignoring self-write change event on ${normPath}`));
-                }
-                return;
-              }
-            } catch {
-              // File may be transiently locked (EBUSY/EPERM) or deleted between event and read.
-              return;
-            }
-          }
-          this.announceDrift(filePath);
+          // The log tells Glide's own saves apart, and announces the others.
+          if (!this.mutations.revisions.refresh(filePath)) this.announceDrift(filePath);
         });
         this.watcher.on('error', (err: any) => {
           console.error(formatGlideLog('error', `Watcher error: ${formatErrorMessage(err)}`));
@@ -736,7 +732,7 @@ export class GlideServer {
       putBounded: (map, key, value, limit) => this.putBounded(map, key, value, limit),
       inspectAnimationAt: (file, line, column) => this.inspectAnimationAt(file, line, column),
       handleSourceMutation: (ws, message) => this.handleSourceMutation(ws, message),
-      broadcast: msg => this.broadcast(msg),
+      broadcast: (msg, except) => this.broadcast(msg, except),
     };
   }
 
@@ -893,7 +889,12 @@ export class GlideServer {
     }
     const startedAt = Date.now();
     const result = await this.mutations.execute(transactionId, operations);
-    if (result.success && !this.notifiedTransactions.has(transactionId)) {
+    const saved = result.success && !this.notifiedTransactions.has(transactionId);
+    // Before anything that can wait, so every tab hears of the saves in the order they were made.
+    sendMessage(ws, { type: 'status', action: message.type, ...result,
+      count: result.success ? result.operationResults.length : 0 });
+    if (saved) {
+      void afterCommit('update', () => this.broadcast({ ...result, type: 'source-saved', actor: 'you' }, ws));
       this.notifiedTransactions.add(transactionId);
       if (this.notifiedTransactions.size > 200) this.notifiedTransactions.delete(this.notifiedTransactions.values().next().value!);
       if (result.changedFiles.length > 0) {
@@ -906,8 +907,6 @@ export class GlideServer {
         await afterCommit('observer', () => callback(op.filePath, op.line, op.column, op.change as EditChange, op.hash));
       }
     }
-    sendMessage(ws, { type: 'status', action: message.type, ...result,
-      count: result.success ? result.operationResults.length : 0 });
     if (result.success) await afterCommit('update', () => {
       this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
       const themeFile = result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path));

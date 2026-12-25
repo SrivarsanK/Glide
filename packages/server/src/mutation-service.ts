@@ -1,16 +1,15 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { transformJSXTransaction, v3ColorVariable, writeV3Animation, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
-import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseTSX, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type ExternalSymbolResolver, type HistoryRemap, type ModuleResolver, type MutationResult, type MutationScope, type SourceChange, type TailwindTheme, type ThemeTokenWrite } from '@srivarsank/core';
+import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseSourceRef, parseTSX, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type Actor, type ExternalSymbolResolver, type HistoryRemap, type ModuleResolver, type MutationResult, type MutationScope, type SourceChange, type TailwindTheme, type ThemeTokenWrite } from '@srivarsank/core';
 import { createFileSymbolResolver } from './external-symbols.js';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
+import { RevisionLog, contentDigest, type Move, type OutsideSave, type Place } from './revisions.js';
 import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
 
-export function contentDigest(content: string): string {
-  return createHash('sha256').update(content).digest('hex');
-}
+export { contentDigest };
 
 /**
  * Windows refuses to replace a file that another process (the dev server's watcher, antivirus)
@@ -70,6 +69,35 @@ interface BufferState {
   mode: number;
   temporary?: string;
   aliases?: Set<string>;
+  /** The version of `before`. */
+  digest: string;
+  /** The older versions the edits were made on. */
+  behind: Set<string>;
+  /** Where this save leaves the elements, and which ones get new text. */
+  moves: Map<string, Move>;
+  rewritten: Set<string>;
+}
+
+const placeKey = ({ line, column }: Place) => `${line}:${column}`;
+
+/** Points an edit made on an older version at the same elements in the newest one. */
+function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: BufferState, revisions: RevisionLog, actor: Actor): MutationOperation {
+  if (edit.expectedDigest === buffer.digest) return edit;
+  const follow = (place: Place) => revisions.follow(buffer.file, edit.expectedDigest, actor, edit.change.type, place);
+  const followRef = <T extends string | undefined>(ref: T): T => {
+    const point = parseSourceRef(ref, { allowLocal: true, minCoord: 0 });
+    if (!point) return ref;
+    const { line, column, hash } = follow({ ...point, column: point.column + (point.local ? 1 : 0) });
+    return (point.local ? `line:${line}:col:${column - 1}` : `${point.file}:${line}:${column}`) + (hash ? `:${hash}` : '') as T;
+  };
+  const { source, parentId, siblingId, sources } = edit.change;
+  return {
+    ...edit, ...follow(edit),
+    change: {
+      ...edit.change, source: followRef(source), parentId: followRef(parentId), siblingId: followRef(siblingId),
+      ...(sources ? { sources: sources.map(followRef) } : {}),
+    },
+  };
 }
 
 /** Apply edits in memory before any file write. */
@@ -77,6 +105,7 @@ export class MutationService {
   private queue: Promise<unknown> = Promise.resolve();
   private completed = new Map<string, { signature: string; result: MutationResult }>();
   readonly projectRoot: string;
+  readonly revisions: RevisionLog;
   private paths: ProjectPaths;
 
   constructor(projectRoot: string, private readonly options: {
@@ -85,13 +114,16 @@ export class MutationService {
     onRestore?: (diffs: { file: string; before: string; after: string }[]) => void;
     /** Tailwind theme for class edits; defaults to the project's own theme. */
     theme?: () => TailwindTheme;
+    /** Called as soon as Glide reads a file that another program saved. */
+    onOutsideSave?: (save: OutsideSave) => void;
   } = {}) {
+    this.revisions = new RevisionLog(options.onOutsideSave);
     this.paths = new ProjectPaths(projectRoot);
     this.projectRoot = this.paths.root;
   }
 
-  execute(transactionId: string, operations: MutationOperation[]): Promise<MutationResult> {
-    const run = this.queue.then(() => this.apply(transactionId, operations));
+  execute(transactionId: string, operations: MutationOperation[], actor: Actor = 'you'): Promise<MutationResult> {
+    const run = this.queue.then(() => this.apply(transactionId, operations, actor));
     this.queue = run.catch(() => undefined);
     return run;
   }
@@ -134,7 +166,7 @@ export class MutationService {
         operationId: `${transactionId}:${index}`, filePath: diff.file, expectedDigest: contentDigest(diff.before),
         line: 1, column: 1, change: { type: 'restore' },
       }));
-      return this.apply(transactionId, operations, {
+      return this.apply(transactionId, operations, 'you', {
         contents: plan.writes.map(diff => diff.after),
         confirm: plan.confirm,
         signature,
@@ -147,25 +179,28 @@ export class MutationService {
     return run;
   }
 
+  private openBuffer(file: string, before = fs.readFileSync(file, 'utf8'), mode = fs.statSync(file).mode): BufferState {
+    return {
+      file, before, after: before, mode, digest: this.revisions.observe(file, before),
+      behind: new Set(), moves: new Map(), rewritten: new Set(),
+    };
+  }
+
   private verifySideEffectDigest(
-    file: string,
-    before: string,
+    buffer: BufferState,
     operations: MutationOperation[],
     requireDigest = false,
   ): void {
-    const absNorm = file.replace(/\\/g, '/');
-    const relNorm = this.paths.relative(file);
+    const absNorm = buffer.file.replace(/\\/g, '/');
+    const relNorm = this.paths.relative(buffer.file);
     const caseInsensitive = process.platform === 'win32' || /^[a-z]:/i.test(absNorm);
-    const actual = contentDigest(before);
     let matched = 0;
     for (const op of operations) {
       if (!op.sideEffectDigests) continue;
       for (const [key, expected] of Object.entries(op.sideEffectDigests)) {
         if (!matchesSideEffectDigestKey(absNorm, relNorm, key, caseInsensitive)) continue;
         matched++;
-        if (expected !== actual) {
-          throw new Error(`STALE_DIGEST: File changed before operation ${op.operationId}.`);
-        }
+        if (expected !== buffer.digest) buffer.behind.add(expected);
       }
     }
     if (requireDigest && matched === 0) {
@@ -182,7 +217,7 @@ export class MutationService {
     return resolved;
   }
 
-  private apply(transactionId: string, operations: MutationOperation[], restoration?: {
+  private apply(transactionId: string, operations: MutationOperation[], actor: Actor, restoration?: {
     contents: string[];
     confirm: () => void;
     signature: string;
@@ -221,12 +256,13 @@ export class MutationService {
         const file = css || config ? this.paths.sourceFile(op.filePath) : this.resolveFile(op.filePath);
         let buffer = buffers.get(file);
         if (!buffer) {
-          const before = fs.readFileSync(file, 'utf8');
-          buffer = { file, before, after: before, mode: fs.statSync(file).mode };
+          buffer = this.openBuffer(file);
           buffers.set(file, buffer);
         }
-        if (contentDigest(buffer.before) !== op.expectedDigest) {
-          throw new Error(`STALE_DIGEST: File changed before operation ${op.operationId}.`);
+        if (op.expectedDigest !== buffer.digest) {
+          // Only elements can be followed. Undo and theme edits replace what they saw.
+          if (restoration || themeWrite) throw new Error(`STALE_DIGEST: File changed before operation ${op.operationId}.`);
+          buffer.behind.add(op.expectedDigest);
         }
         return buffer;
       });
@@ -236,6 +272,7 @@ export class MutationService {
       }));
       const deletedSourceIds: string[] = [...(restoration?.deletedSourceIds ?? [])];
       const createdSourceIds: string[] = [...(restoration?.createdSourceIds ?? [])];
+      const rewrittenSourceIds: string[] = [];
       const variableWrites: { file: string; variable: string; channels: boolean; hasAlphaSlot?: boolean; dark: boolean; value: string }[] = [];
       const externalSnapshots = new Map<string, { content: string; mode: number }>();
       const openSideEffectBuffer = (
@@ -246,14 +283,12 @@ export class MutationService {
         let existing = buffers.get(resolved);
         if (!existing) {
           const snap = externalSnapshots.get(resolved);
-          const before = snap ? snap.content : fs.readFileSync(resolved, 'utf8');
-          const mode = snap ? snap.mode : fs.statSync(resolved).mode;
-          existing = { file: resolved, before, after: before, mode };
+          existing = this.openBuffer(resolved, snap?.content, snap?.mode);
           buffers.set(resolved, existing);
         }
-        this.verifySideEffectDigest(existing.file, existing.before, opts.ops ?? operations, opts.requireDigest ?? false);
+        this.verifySideEffectDigest(existing, opts.ops ?? operations, opts.requireDigest ?? false);
         if (opts.requireDigest && opts.ops) {
-          this.verifySideEffectDigest(existing.file, existing.before, operations, false);
+          this.verifySideEffectDigest(existing, operations, false);
         }
         return existing;
       };
@@ -279,7 +314,11 @@ export class MutationService {
         const newDigest = contentDigest(buffer.after);
         const canonical = buffer.file.replace(/\\/g, '/');
         const aliases = new Set([canonical, ...(buffer.aliases ?? [])]);
+        for (const { oldLine, oldColumn, oldHash, newHash, newCoordinates } of remaps) {
+          buffer.moves.set(`${oldLine}:${oldColumn}`, { ...newCoordinates, hash: newHash, oldHash });
+        }
         for (const file of aliases) {
+          rewrittenSourceIds.push(...[...buffer.rewritten].map(place => `${file}:${place}`));
           deletedSourceIds.push(...removed.map(node => `${file}:${node.line}:${node.column}`));
           selectionRemaps.push(...remaps.map(remap => ({
             oldSourceId: `${file}:${remap.oldLine}:${remap.oldColumn}`,
@@ -306,6 +345,7 @@ export class MutationService {
           if (alias && alias !== canonical) {
             (buffer.aliases ??= new Set()).add(alias);
           }
+          if (edit.change.type === 'text') buffer.rewritten.add(placeKey(edit));
         }
         recordRemaps(buffer, transformed.remaps, transformed.removed);
       };
@@ -328,12 +368,12 @@ export class MutationService {
           }
           continue;
         }
-        const edits = operations.filter((_, index) => targets[index] === buffer);
+        const sent = operations.filter((_, index) => targets[index] === buffer);
         if (path.extname(buffer.file).toLowerCase() === '.css' || isThemeConfig(buffer.file)) {
           let next = buffer.before;
           const configFile = isThemeConfig(buffer.file);
           const write = configFile ? writeV3Theme : writeV4Theme;
-          for (const edit of edits) {
+          for (const edit of sent) {
             if (!isThemeChange(edit.change)) throw new Error('INVALID_OPERATION: A change kind is required.');
             const ref = edit.change.kind === 'color'
               ? (configFile ? v3ColorVariable(next, edit.change.name) : v4ColorVariable(next, edit.change.name))
@@ -353,7 +393,7 @@ export class MutationService {
           buffer.after = next;
           continue;
         }
-        for (const edit of edits) {
+        const edits = sent.map(edit => {
           const change = edit.change;
           if (!change || typeof change.type !== 'string') throw new Error('INVALID_OPERATION: A change kind is required.');
           if (isThemeChange(change)) throw new Error('INVALID_TARGET: A theme token is written in a stylesheet.');
@@ -367,7 +407,8 @@ export class MutationService {
             // resolved filesystem identities rather than their displayed strings.
             if (path.relative(this.resolveFile(match[1]), buffer.file) !== '') throw new Error('INVALID_TARGET: Structural references must belong to the same file.');
           }
-        }
+          return followEdit({ ...edit, change }, buffer, this.revisions, actor);
+        });
         if (isTemplateFile(buffer.file)) {
           const transformed = transformTemplateBatch(buffer.file, buffer.before, edits, getTheme());
           buffer.after = transformed.code;
@@ -483,6 +524,7 @@ export class MutationService {
         }
       }
       for (const buffer of buffers.values()) {
+        for (const digest of buffer.behind) this.revisions.keepOutsideSaves(buffer.file, digest, buffer.after);
         if (buffer.after !== buffer.before) {
           buffer.temporary = path.join(path.dirname(buffer.file), `.glide-${randomUUID()}.tmp`);
           fs.writeFileSync(buffer.temporary, buffer.after, { encoding: 'utf8', flag: 'wx', mode: buffer.mode });
@@ -522,19 +564,28 @@ export class MutationService {
           },
         );
       }
+      for (const remap of restoration?.selectionRemaps ?? []) {
+        const place = parseSourceRef(remap.oldSourceId, { allowHash: false });
+        const buffer = place && buffers.get(path.resolve(this.projectRoot, place.file));
+        if (!buffer) continue;
+        buffer.moves.set(placeKey(place), { ...remap.newCoordinates, hash: remap.newHash, oldHash: remap.oldHash });
+        // History does not say which element got its old text back, so every element it changed counts.
+        if (remap.newHash !== remap.oldHash) buffer.rewritten.add(placeKey(place));
+      }
       const result: MutationResult = {
         transactionId, success: true,
         changedFiles: written.map(buffer => ({
           path: buffer.file,
           relativePath: this.paths.relative(buffer.file),
-          oldDigest: contentDigest(buffer.before),
-          newDigest: contentDigest(buffer.after),
+          oldDigest: buffer.digest,
+          newDigest: this.revisions.commit(buffer.file, buffer.after, actor, buffer.moves, buffer.rewritten),
           revisionId: randomUUID(),
         })),
         operationResults: operations.map(op => ({ operationId: op.operationId, ok: true })),
         selectionRemaps,
         deletedSourceIds,
         createdSourceIds,
+        rewrittenSourceIds,
       };
       this.completed.set(transactionId, { signature, result });
       // Results are kept only so a retried request gets the same answer; drop the oldest in a long session.

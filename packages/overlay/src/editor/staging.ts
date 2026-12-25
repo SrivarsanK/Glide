@@ -6,7 +6,8 @@ import { getFileDigest, sameSourceFile } from './file-versions.js';
 import type { createEditorTransport } from './transport.js';
 
 type StatusMessage = ServerMessage<'status'>;
-type ChangedFile = NonNullable<StatusMessage['changedFiles']>[number];
+/** This tab's own save, or one it heard of. */
+type Save = StatusMessage & Partial<Pick<ServerMessage<'source-saved'>, 'actor'>>;
 
 interface StagedEdit {
   change: SourceChange;
@@ -50,11 +51,9 @@ const STRUCTURAL_TYPES = new Set([
   'workspace-position', 'retag', 'extract', 'insert-markup',
 ]);
 
-/** A file this edit writes to has changed since, so its line may hold another element now. */
-function isStale(item: StagedEdit): boolean {
-  const changed = (file: string, digest: string) => (getFileDigest(file) || digest) !== digest;
-  return changed(item.parsed.file, item.parsed.expectedDigest)
-    || Object.entries(item.sideEffectDigests ?? {}).some(([file, digest]) => changed(file, digest));
+/** The edit was not followed through a later save, so its line may hold another element now. */
+function isStale({ parsed: { file, expectedDigest } }: StagedEdit): boolean {
+  return (getFileDigest(file) || expectedDigest) !== expectedDigest;
 }
 
 /** Edits that wait for Apply: the buffer, the batch being saved, the previews on the artboards, and the Apply bar. */
@@ -104,7 +103,7 @@ export function createStaging(options: StagingOptions) {
     const texts = new Map<string, string>();
     staged.forEach(byKey => byKey.forEach(item => {
       const { change, previewTarget } = item;
-      if ((target && previewTarget !== target) || isStale(item)) return;
+      if (!previewTarget || (target && previewTarget !== target) || isStale(item)) return;
       if (change.type === 'text') { texts.set(previewTarget, change.value); return; }
       const { pseudoState = '', breakpoint = '' } = change;
       if (pseudoState && pseudoState !== selectedState) return;
@@ -198,13 +197,13 @@ export function createStaging(options: StagingOptions) {
     }
     if (!continuing) appliedCount = 0;
     const all = [...staged].flatMap(([source, byKey]) => [...byKey].map(([key, item]) => ({ source, key, item })));
-    // The server refuses a stale edit, but only once its own transaction comes. By then the ones before it are saved.
-    if (all.some(({ item }) => isStale(item))) { toastStale(); return; }
+    // The server can refuse a stale edit, so those go last, when the others are saved.
+    const fresh = all.filter(({ item }) => !isStale(item)), next = fresh.length ? fresh : all;
 
     // Structural actions (such as a staged drag-out detach) must each run in their own transaction.
     // Run non-structural edits first, then each structural edit one at a time after remapping.
-    const regular = all.filter(({ item }) => !STRUCTURAL_TYPES.has(item.change.type));
-    const items = regular.length ? regular : all.slice(0, 1);
+    const regular = next.filter(({ item }) => !STRUCTURAL_TYPES.has(item.change.type));
+    const items = regular.length ? regular : next.slice(0, 1);
     if (!items.length) return;
     pendingBatch = {
       batchId: 'batch:' + crypto.randomUUID(),
@@ -259,11 +258,18 @@ export function createStaging(options: StagingOptions) {
     return true;
   }
 
-  /** Follows a save, so each staged edit keeps naming its own element in the new version of the file. */
-  function remap(changedFiles: ChangedFile[], move: (source: string) => string, isDeleted: (source: string) => boolean): void {
+  /**
+   * Follows a save, so each staged edit keeps naming its own element in the new version of the file. An edit that cannot be
+   * followed keeps the version it was made on, and Apply lets the server decide.
+   */
+  function remap(save: Save, move: (source: string) => string): void {
     if (!staged.size) return;
+    const placeOf = (source: string) => { const at = options.parse(source); return at && `${at.file}:${at.line}:${at.column}`; };
+    const kept = new Set(save.selectionRemaps?.map(item => item.oldSourceId));
+    const names = (ids: string[] | undefined, source: string) => { const place = placeOf(source); return !!place && !!ids?.includes(place); };
     const changeTo = (path: string) =>
-      changedFiles.find(file => sameSourceFile(file.path, path) || sameSourceFile(file.relativePath, path));
+      save.changedFiles?.find(file => sameSourceFile(file.path, path) || sameSourceFile(file.relativePath, path));
+    const follows = (source: string) => { const at = options.parse(source); return !at || !changeTo(at.file) || kept.has(placeOf(source)!); };
     const before = [...staged];
     staged.clear();
     const keep = (source: string, key: string, item: StagedEdit) => {
@@ -273,20 +279,26 @@ export function createStaging(options: StagingOptions) {
     before.forEach(([source, byKey]) => {
       const nextSource = move(source);
       byKey.forEach((item, key) => {
-        const changed = changeTo(item.parsed.file);
-        // Made before an outside change: this save's moves say nothing about its line.
-        if (changed && item.parsed.expectedDigest !== changed.oldDigest) { keep(source, key, item); return; }
-        if (isDeleted(source)) return;
-        item.parsed = {
-          ...item.parsed, ...options.parse(nextSource), expectedDigest: changed ? changed.newDigest : item.parsed.expectedDigest,
-        };
-        if (item.sideEffectDigests) {
+        const { change, parsed } = item, changed = changeTo(parsed.file);
+        const current = !changed || parsed.expectedDigest === changed.oldDigest;
+        if (current && (!save.actor || save.actor === 'you') && names(save.deletedSourceIds, source)) return;
+        // The agent wrote this text after the user did, or another program changed the element. Saving would lose that.
+        const rewritten = (save.actor === 'external' || (save.actor === 'agent' && change.type === 'text')) && names(save.rewrittenSourceIds, source);
+        // A cva definition is not part of the element, so nothing here says whether the other program changed it.
+        const elsewhere = save.actor === 'external' && (change.variant || (change.classTarget && change.classTarget.kind !== 'element'));
+        if (!current || !follows(source) || (changed && (rewritten || elsewhere))) {
+          keep(source, key, item);
+          return;
+        }
+        item.parsed = { ...parsed, ...options.parse(nextSource), expectedDigest: changed ? changed.newDigest : parsed.expectedDigest };
+        // The server compares another program's changes to these files with what the edit writes.
+        if (item.sideEffectDigests && save.actor !== 'external') {
           item.sideEffectDigests = Object.fromEntries(Object.entries(item.sideEffectDigests).map(([file, digest]) => {
             const sideEffect = changeTo(file);
             return [file, sideEffect?.newDigest && digest === sideEffect.oldDigest ? sideEffect.newDigest : digest];
           }));
         }
-        item.previewTarget = move(item.previewTarget);
+        item.previewTarget = follows(item.previewTarget) ? move(item.previewTarget) : '';
         // The same object: a batch on its way finds the items it applied by identity.
         keep(nextSource, key, item);
       });

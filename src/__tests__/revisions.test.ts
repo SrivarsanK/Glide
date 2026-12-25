@@ -1,0 +1,479 @@
+import { afterEach, describe, expect, test } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type WebSocket from 'ws';
+import type { Actor, SourceChange } from '../../packages/core/src/index.js';
+import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
+import { RevisionLog, lineHunks } from '../../packages/server/src/revisions.js';
+import { closeTestProjects, request, startTestProject } from './server-fixture.js';
+
+const roots: string[] = [];
+afterEach(async () => {
+  await closeTestProjects();
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+const PAGE = [
+  'const App = () => (',
+  '  <main>',
+  '    <h1 className="title">Head</h1>',
+  '    <p>Body</p>',
+  '    <ul>',
+  '      <li>One</li>',
+  '      <li>Two</li>',
+  '    </ul>',
+  '    <footer>Foot</footer>',
+  '  </main>',
+  ');',
+  '',
+].join('\n');
+
+interface Edit { file?: string; line: number; column: number; change: SourceChange; sideEffectDigests?: Record<string, string> }
+interface Outcome { success: boolean; error?: string }
+interface Bench {
+  read(file?: string): string;
+  /** Another program saves the file. Glide is not told. */
+  outside(change: (code: string) => string, file?: string): void;
+  /** Reads the file through Glide, as an editor or agent does before it edits, and returns the version it got. */
+  open(file?: string): Promise<string>;
+  send(actor: Exclude<Actor, 'external'>, version: string, ...edits: Edit[]): Promise<Outcome>;
+  saves(): Promise<number>;
+}
+
+async function serviceBench(files: Record<string, string>): Promise<Bench> {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-revisions-')));
+  roots.push(root);
+  const at = (file = 'App.tsx') => path.join(root, file);
+  for (const [file, code] of Object.entries(files)) fs.writeFileSync(at(file), code);
+  let saves = 0;
+  const service = new MutationService(root, { onPersist: () => { saves++; } });
+  const read = (file?: string) => fs.readFileSync(at(file), 'utf8');
+  return {
+    read,
+    outside: (change, file) => fs.writeFileSync(at(file), change(read(file))),
+    open: async file => service.revisions.observe(at(file), read(file)),
+    send: (actor, version, ...edits) => service.execute(randomUUID(), edits.map((edit, index) => ({
+      operationId: String(index), filePath: edit.file ?? 'App.tsx', expectedDigest: version, ...edit,
+    })), actor),
+    saves: async () => saves,
+  };
+}
+
+/** Calls an agent's tool on a running server, and returns what the agent gets to read. */
+async function callTool(project: Awaited<ReturnType<typeof startTestProject>>, name: string, args: object): Promise<{ isError?: boolean; text: string }> {
+  const mcp = JSON.parse(project.read('node_modules/.cache/glide/mcp.json'));
+  const reply = await fetch(mcp.url, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${mcp.token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  const { result } = await reply.json() as { result: { isError?: boolean; content: { text: string }[] } };
+  return { isError: result.isError, text: result.content[0].text };
+}
+
+async function serverBench(files: Record<string, string>): Promise<Bench> {
+  const project = await startTestProject(files['App.tsx']);
+  for (const [file, code] of Object.entries(files)) project.write(file, code);
+  const client: WebSocket = await project.connect();
+  const tool = ({ change, line, column, file = 'App.tsx' }: Edit): [string, object] => {
+    const source = `${file}:${line}:${column}`;
+    if (change.type === 'text') return ['set_text', { source, text: change.value }];
+    if (change.type === 'delete') return ['delete_element', { source }];
+    if (change.type === 'style') return ['update_styles', { source, styles: change.value }];
+    throw new Error(`No tool for ${change.type}`);
+  };
+  return {
+    read: project.read,
+    outside: (change, file = 'App.tsx') => project.write(file, change(project.read(file))),
+    open: async (file = 'App.tsx') => file.endsWith('.ts')
+      ? (await request(client, { type: 'inspect-scopes', requestId: 1, levels: [{ file: 'App.tsx', ...at(project.read(), '<a') }] }, 'edit-scopes'))
+        .files.find((item: { relativeFile: string }) => item.relativeFile === file).digest
+      : (await request(client, { type: 'get-tree', file }, 'tree')).digest,
+    send: async (actor, version, ...edits) => {
+      if (actor === 'you') {
+        return request(client, { type: 'batch-edit', batchId: randomUUID(), edits: edits.map(edit => ({ file: 'App.tsx', expectedDigest: version, ...edit })) });
+      }
+      const [name, args] = tool(edits[0]);
+      const { isError, text: error } = await callTool(project, name, { ...args, expectedDigest: version });
+      return { success: !isError, error };
+    },
+    saves: async () => (await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE')).stack.length,
+  };
+}
+
+/** Where a tag starts in this version of the file. */
+function at(code: string, tag: string): { line: number; column: number } {
+  const before = code.slice(0, code.indexOf(tag)).split('\n');
+  return { line: before.length, column: before[before.length - 1].length + 1 };
+}
+const style = (value: Record<string, string>): SourceChange => ({ type: 'style', value, authoringRepresentation: 'inline' });
+const text = (value: string): SourceChange => ({ type: 'text', value });
+const remove: SourceChange = { type: 'delete' };
+
+/** Adds a line at the top and one near the end, so the elements between move by one change and the rest by both. */
+const addLines = (code: string) => code.replace('  <main>', '  <main>\n    <nav>Menu</nav>').replace('    <footer>', '    <hr />\n    <footer>');
+
+describe.each([['the save service', serviceBench], ['a running server', serverBench]])('an edit made on an older version, through %s', (_name, bench) => {
+  const page = () => bench({ 'App.tsx': PAGE });
+
+  test('saves when nothing changed', async () => {
+    const f = await page(), version = await f.open();
+    expect(await f.send('you', version, { ...at(PAGE, '<p>'), change: text('Mine') })).toMatchObject({ success: true });
+    expect(f.read()).toBe(PAGE.replace('Body', 'Mine'));
+  });
+
+  test('follows an element that an outside save moved', async () => {
+    const f = await page(), version = await f.open();
+    f.outside(addLines);
+    const result = await f.send('you', version,
+      { ...at(PAGE, '<p>'), change: text('Mine') }, { ...at(PAGE, '<footer>'), change: text('Mine too') });
+    expect(result.error ?? '').toBe('');
+    expect(f.read()).toBe(addLines(PAGE).replace('Body', 'Mine').replace('Foot', 'Mine too'));
+  });
+
+  test('follows an element that a save through Glide moved', async () => {
+    const f = await page(), version = await f.open();
+    expect((await f.send('agent', version, { ...at(PAGE, '<h1'), change: remove })).success).toBe(true);
+    expect((await f.send('you', version, { ...at(PAGE, '<p>'), change: text('Mine') })).success).toBe(true);
+    expect(f.read()).toBe(PAGE.replace('    <h1 className="title">Head</h1>\n', '').replace('Body', 'Mine'));
+  });
+
+  test('follows through a mix of outside saves and saves of its own', async () => {
+    const f = await page(), version = await f.open();
+    f.outside(code => code.replace('  <main>', '  <main>\n    <nav>Menu</nav>'));
+    expect((await f.send('you', version, { ...at(PAGE, '<h1'), change: remove })).success).toBe(true);
+    f.outside(code => code.replace('  <main>', '  <main>\n    <hr />\n    <hr />'));
+    expect((await f.send('you', version, { ...at(PAGE, '<li>Two'), change: text('Mine') })).success).toBe(true);
+    expect(f.read()).toContain('<li>One</li>\n      <li>Mine</li>');
+  });
+
+  test('keeps both when Glide saved another property of the same element', async () => {
+    const f = await page(), version = await f.open();
+    expect((await f.send('agent', version, { ...at(PAGE, '<p>'), change: style({ color: 'red' }) })).success).toBe(true);
+    expect((await f.send('you', version, { ...at(PAGE, '<p>'), change: style({ width: '9px' }) })).success).toBe(true);
+    expect(f.read()).toMatch(/color: "red"/);
+    expect(f.read()).toMatch(/width: "9px"/);
+  });
+
+  test('lets the last save win when Glide saved the same property, and history keeps both', async () => {
+    const f = await page(), version = await f.open();
+    expect((await f.send('agent', version, { ...at(PAGE, '<p>'), change: style({ color: 'red' }) })).success).toBe(true);
+    expect((await f.send('you', version, { ...at(PAGE, '<p>'), change: style({ color: 'blue' }) })).success).toBe(true);
+    expect(f.read()).toMatch(/color: "blue"/);
+    expect(f.read()).not.toMatch(/color: "red"/);
+    expect(await f.saves()).toBe(2);
+  });
+
+  test.each([['agent', 'you'], ['you', 'agent']] as const)('refuses to replace text that the %s wrote since, or to delete it', async (first, second) => {
+    const f = await page(), version = await f.open();
+    expect((await f.send(first, version, { ...at(PAGE, '<li>One'), change: text('New prose') })).success).toBe(true);
+    const saved = f.read();
+    for (const [tag, change] of [['<li>One', text('Old idea')], ['<li>One', remove], ['<ul>', remove]] as const) {
+      const refused = await f.send(second, version, { ...at(PAGE, tag), change });
+      expect(refused).toMatchObject({ success: false, error: expect.stringMatching(/^CONFLICT: /) });
+    }
+    expect(f.read()).toBe(saved);
+    // A style does not touch the prose, so both stay.
+    expect((await f.send(second, version, { ...at(PAGE, '<li>One'), change: style({ color: 'red' }) })).success).toBe(true);
+    expect(f.read()).toMatch(/color: "red"[^]*New prose/);
+  });
+
+  test('replaces text of its own that was still on its way', async () => {
+    const f = await page(), version = await f.open();
+    for (const value of ['M', 'Mi', 'Mine']) expect((await f.send('you', version, { ...at(PAGE, '<p>'), change: text(value) })).success).toBe(true);
+    expect(f.read()).toBe(PAGE.replace('Body', 'Mine'));
+  });
+
+  test.each([
+    ['its text', '<li>One', 'One', 'Uno', /^CONFLICT: /],
+    ['its opening tag', '<h1', 'className="title"', 'className="big"', /^CONFLICT: /],
+    ['something inside it', '<ul>', 'Two', 'Dos', /^CONFLICT: /],
+    ['the element itself, for another one', '<p>', '<p>Body</p>', '<Card />', /^CONFLICT: /],
+    ['the element away', '<p>', '    <p>Body</p>\n', '', /^STALE_NODE: /],
+  ])('refuses when an outside save changed %s', async (_what, tag, from, to, reason) => {
+    const f = await page(), version = await f.open();
+    f.outside(code => addLines(code).replace(from, to));
+    const saved = f.read();
+    expect(await f.send('you', version, { ...at(PAGE, tag), change: style({ color: 'red' }) }))
+      .toMatchObject({ success: false, error: expect.stringMatching(reason) });
+    expect(f.read()).toBe(saved);
+  });
+
+  test('refuses an element that Glide deleted', async () => {
+    const f = await page(), version = await f.open();
+    expect((await f.send('agent', version, { ...at(PAGE, '<ul>'), change: remove })).success).toBe(true);
+    const saved = f.read();
+    expect(await f.send('you', version, { ...at(PAGE, '<li>One'), change: style({ color: 'red' }) }))
+      .toMatchObject({ success: false, error: expect.stringMatching(/^STALE_NODE: /) });
+    expect(f.read()).toBe(saved);
+  });
+
+  test('refuses a version from more than 100 saves ago, and one it never gave out', async () => {
+    const f = await page(), version = await f.open();
+    for (let i = 0; i < 101; i++) {
+      f.outside(code => `// ${i}\n${code}`);
+      const result = await f.send('you', version, { ...at(PAGE, '<p>'), change: text(`Save ${i}`) });
+      // Each round is two saves, the outside one and this one.
+      if (i < 50) expect(result.error ?? '', String(i)).toBe('');
+      else { expect(result.error).toMatch(/^STALE_DIGEST: /); break; }
+    }
+    expect((await f.send('you', contentDigest('never seen'), { ...at(PAGE, '<p>'), change: text('Mine') })).error).toMatch(/^STALE_DIGEST: /);
+  });
+
+  test('moves a structural edit with every element it names, or refuses it whole', async () => {
+    const f = await page(), version = await f.open();
+    const ref = (tag: string) => { const { line, column } = at(PAGE, tag); return `App.tsx:${line}:${column}`; };
+    const move: Edit = { ...at(PAGE, '<p>'), change: { type: 'reparent', source: ref('<p>'), parentId: ref('<ul>'), siblingId: ref('<li>One'), position: 'after' } };
+    f.outside(addLines);
+    expect((await f.send('you', version, move)).error ?? '').toBe('');
+    expect(f.read()).toMatch(/<li>One<\/li>\s*<p>Body<\/p>\s*<li>Two<\/li>/);
+
+    const next = await f.open(), code = f.read();
+    const again = (tag: string) => { const { line, column } = at(code, tag); return `App.tsx:${line}:${column}`; };
+    f.outside(now => now.replace('Two', 'Dos'));
+    const saved = f.read();
+    // The heading is as it was, but the list it would go into is not.
+    expect(await f.send('you', next, { ...at(code, '<h1'), change: { type: 'reparent', source: again('<h1'), parentId: again('<ul>') } }))
+      .toMatchObject({ success: false, error: expect.stringMatching(/^CONFLICT: /) });
+    expect(f.read()).toBe(saved);
+  });
+
+  test('checks the other files that an edit writes to', async () => {
+    const variants = [
+      'import { cva } from "class-variance-authority";',
+      'export const button = cva("rounded", {',
+      '  variants: { size: {',
+      '    sm: "h-8",',
+      '    lg: "h-10",',
+      '  } },',
+      '});',
+      '',
+    ].join('\n');
+    const app = 'import { button } from "./variants";\nexport function App() {\n  return <a className={button({ size: "lg" })}>Go</a>;\n}\n';
+    const f = await bench({ 'App.tsx': app, 'variants.ts': variants, 'package.json': '{"dependencies":{"react":"19"}}' });
+    const version = await f.open(), other = await f.open('variants.ts');
+    const edit = (value: string): Edit => ({
+      ...at(app, '<a'), sideEffectDigests: { 'variants.ts': other },
+      change: { type: 'class', property: 'height', value, classTarget: { kind: 'cva-variant', definition: 'button', group: 'size', option: 'lg' }, authoringRepresentation: 'tailwind' },
+    });
+
+    f.outside(code => `// Sizes\n${code.replace('"h-8"', '"h-9"')}`, 'variants.ts');
+    expect((await f.send('you', version, edit('48px'))).error ?? '').toBe('');
+    expect(f.read('variants.ts')).toMatch(/^\/\/ Sizes[^]*sm: "h-9"[^]*lg: "h-12"/);
+
+    f.outside(code => code.replace('lg: "h-12"', 'lg: "h-12 px-6"'), 'variants.ts');
+    f.outside(code => `// Page\n${code}`);
+    const saved = [f.read(), f.read('variants.ts')];
+    expect(await f.send('you', version, edit('64px'))).toMatchObject({ success: false, error: expect.stringMatching(/^CONFLICT: .*variants\.ts/) });
+    expect([f.read(), f.read('variants.ts')]).toEqual(saved);
+  });
+
+  test.each([
+    ['App.vue', '<template>\n  <main>\n    <p>Body</p>\n    <b>Bold</b>\n  </main>\n</template>\n'],
+    ['App.svelte', '<main>\n  <p>Body</p>\n  <b>Bold</b>\n</main>\n'],
+    ['App.astro', '---\nconst a = 1;\n---\n<main>\n  <p>Body</p>\n  <b>Bold</b>\n</main>\n'],
+    ['page.html', '<main>\n  <p>Body</p>\n  <b>Bold</b>\n</main>\n'],
+  ])('follows and refuses in %s the same way', async (file, code) => {
+    const f = await bench({ 'App.tsx': PAGE, [file]: code });
+    const version = await f.open(file);
+    f.outside(now => now.replace(/( *)<p>/, '$1<hr />\n$1<p>').replace('Bold', 'Heavy'), file);
+    expect((await f.send('you', version, { file, ...at(code, '<p>'), change: text('Mine') })).error ?? '').toBe('');
+    expect(f.read(file)).toMatch(/<hr \/>\n *<p>Mine<\/p>\n *<b>Heavy<\/b>/);
+    expect((await f.send('you', version, { file, ...at(code, '<b>'), change: text('Mine') })).error).toMatch(/^CONFLICT: /);
+  });
+});
+
+describe('the lines an outside save changed', () => {
+  test('are separate groups, each with what it took out and put in', () => {
+    expect(lineHunks('a\nb\nc\nd\ne', 'a\nB\nc\nd\nx\ne')).toMatchObject([{ start: 1, removed: 1, added: 1 }, { start: 4, removed: 0, added: 1 }]);
+    expect(lineHunks('a\nb', 'a\nb')).toEqual([]);
+  });
+
+  test('are one group when the files are too large to compare line by line', () => {
+    const lines = (prefix: string) => Array.from({ length: 3000 }, (_, i) => `${prefix}${i}`).join('\n');
+    expect(lineHunks(`top\n${lines('a')}\nend`, `top\n${lines('b')}\nend`)).toMatchObject([{ start: 1, removed: 3000, added: 3000 }]);
+  });
+
+  const file = path.resolve('List.tsx');
+  const list = (...rows: string[]) => `const List = () => (\n  <ul>\n${rows.map(row => `    <li>${row}</li>\n`).join('')}  </ul>\n);\n`;
+  const follow = (codes: string[], line: number) => {
+    const log = new RevisionLog();
+    const [first] = codes.map(code => log.observe(file, code));
+    return log.follow(file, first, 'you', 'style', { line, column: 5 }).line;
+  };
+
+  test('leave out which of two equal lines went, so neither is followed', () => {
+    const before = list('A', 'Same', 'Same', 'B');
+    expect(() => follow([before, list('A', 'Same', 'B')], 4)).toThrow('STALE_NODE');
+    expect(() => follow([before, list('A', 'Same', 'B')], 5)).toThrow('STALE_NODE');
+    expect(follow([before, list('A', 'Same', 'B')], 6)).toBe(5);
+  });
+
+  test('still place the other elements when the file did not parse for a while', () => {
+    const before = list('A', 'B', 'C'), broken = before.replace('<li>A</li>', '<li>A</l'), after = list('New', 'A2', 'B', 'C');
+    expect(follow([before, broken, after], 5)).toBe(6);
+    expect(() => follow([before, broken, after], 3)).toThrow('CONFLICT');
+  });
+});
+
+describe('what a running server tells the open editors', () => {
+  type Heard = Record<string, any>; // any: messages of every type, read by the fields each test names
+  const listen = (client: WebSocket, type = 'source-saved') => {
+    const heard: Heard[] = [];
+    client.on('message', data => { const message = JSON.parse(String(data)); if (message.type === type || message.type === 'synced') heard.push(message); });
+    return heard;
+  };
+  let syncs = 0;
+  /** The answer comes after every save made so far, so nothing has to be waited for. */
+  const sync = (client: WebSocket) => request(client, { type: 'sync', requestId: ++syncs }, 'synced');
+  const target = (tag: string, code = PAGE) => ({ file: 'App.tsx', ...at(code, tag) });
+
+  test('each save by anyone reaches the other editors once, in order, with where the elements went', async () => {
+    const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
+    const first = (await request(b, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest;
+    const own = listen(a), other = listen(b);
+    const versions = [first];
+    const saved = () => versions.push(contentDigest(f.read()));
+
+    expect((await request(a, { type: 'edit', transactionId: randomUUID(), ...target('<h1'), expectedDigest: first, change: remove })).success).toBe(true);
+    saved();
+    expect((await request(a, { type: 'undo', transactionId: randomUUID() })).success).toBe(true);
+    saved();
+    expect((await callTool(f, 'set_text', { source: 'App.tsx:4:5', text: 'Agent' })).isError).toBeFalsy();
+    saved();
+    f.write('App.tsx', f.read().replace('  <main>', '  <main>\n    <nav>Menu</nav>'));
+    saved();
+    await Promise.all([sync(a), sync(b)]);
+
+    // The editor that made a save has it in its reply.
+    expect(own.map(message => message.actor ?? message.type)).toEqual(['agent', 'external', 'synced']);
+    expect(other.map(message => message.actor ?? message.type)).toEqual(['you', 'you', 'agent', 'external', 'synced']);
+    expect(other.slice(0, 4).map(message => [message.changedFiles[0].oldDigest, message.changedFiles[0].newDigest]))
+      .toEqual(versions.slice(1).map((version, index) => [versions[index], version]));
+    // Where the paragraph was before each save, and after it.
+    const went = other.slice(0, 4).map((message, index) => message.selectionRemaps
+      .find((move: Heard) => move.oldSourceId === `App.tsx:${[4, 3, 4, 4][index]}:5`)?.newCoordinates.line);
+    expect(went).toEqual([3, 4, 4, 5]);
+    expect(other[0].deletedSourceIds).toContain('App.tsx:3:5');
+    expect(other[1]).toMatchObject({ action: 'undo', history: { stack: [{ id: expect.any(String) }], currentIndex: -1 } });
+    expect(other[2].rewrittenSourceIds).toContain('App.tsx:4:5');
+    expect(other[3].createdSourceIds).toContain('App.tsx:3:5');
+  });
+
+  test('an outside save tells which elements it changed, removed and added', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const heard = listen(client);
+    const outside = async (change: (code: string) => string) => { f.write('App.tsx', change(f.read())); await sync(client); return heard.filter(message => message.type === 'source-saved').at(-1)!; };
+    const lines = (ids: string[]) => ids.filter(id => id.startsWith('App.tsx:')).map(id => Number(id.split(':')[1])).sort((x, y) => x - y);
+    const moves = (message: Heard) => Object.fromEntries(message.selectionRemaps.filter((move: Heard) => move.oldSourceId.startsWith('App.tsx:'))
+      .map((move: Heard) => [Number(move.oldSourceId.split(':')[1]), move.newCoordinates.line]));
+
+    // Every element is still in its place: the page shows no other lines, so each stands for itself.
+    let message = await outside(code => code.replace('Two', 'Dos'));
+    expect(moves(message)).toEqual({ 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 9: 9 });
+    expect([message.rewrittenSourceIds, message.deletedSourceIds, message.createdSourceIds].map(lines)).toEqual([[2, 5, 7], [], []]);
+
+    // A new line, and a change that leaves nothing to tell the item by. The list around it still starts with the same line.
+    message = await outside(code => code.replace('    <h1', '    <nav>Menu</nav>\n    <h1').replace('<li>One</li>', '<li>Uno</li>'));
+    expect(moves(message)).toEqual({ 2: 2, 3: 4, 4: 5, 5: 6, 7: 8, 9: 10 });
+    expect([message.rewrittenSourceIds, message.deletedSourceIds, message.createdSourceIds].map(lines)).toEqual([[2, 5], [6], [3, 7]]);
+  });
+
+  test('sync reads the files itself, so a save that was not noticed yet is reported before the answer', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const heard = listen(client);
+    for (let i = 0; i < 5; i++) {
+      f.write('App.tsx', `// ${i}\n${f.read()}`);
+      expect((await sync(client)).requestId).toBe(syncs);
+    }
+    expect(heard.map(message => message.type)).toEqual(Array(5).fill(['source-saved', 'synced']).flat());
+  });
+
+  test('a file read for the first time right after it was saved is marked, since the page may still show the version before', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const read = (file: string) => request(client, { type: 'get-tree', file }, 'tree');
+    f.write('New.tsx', PAGE);
+    f.write('Old.tsx', PAGE);
+    const before = new Date(Date.now() - 60_000);
+    fs.utimesSync(path.join(f.root, 'Old.tsx'), before, before);
+    expect([(await read('New.tsx')).justSaved, (await read('New.tsx')).justSaved, (await read('Old.tsx')).justSaved]).toEqual([true, undefined, undefined]);
+  });
+
+  test('pasting, a new image and an animation follow their element too', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    f.write('index.css', 'body { margin: 0; }\n');
+    const { digest } = await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    f.write('App.tsx', addLines(f.read()));
+    const answers = [
+      await request(client, { type: 'clipboard-paste', ...target('<p>'), expectedDigest: digest, kind: 'html', content: '<em>Pasted</em>' }),
+      await request(client, { type: 'insert-asset', ...target('<footer>'), expectedDigest: digest, webUrl: '/logo.png', alt: 'Logo' }),
+      await request(client, { type: 'apply-animation', transactionId: 'fade', ...target('<h1'), expectedDigest: digest, authoringRepresentation: 'inline',
+        animation: { trigger: 'enter', preset: 'fade', duration: '300ms', delay: '0ms', easing: 'ease', repeat: '1' } }),
+    ];
+    expect(answers.map(answer => answer.error ?? '')).toEqual(['', '', '']);
+    expect(f.read()).toContain('<p>Body<em>Pasted</em></p>');
+    expect(f.read()).toMatch(/<footer>Foot<img[^>]*logo\.png[^>]*><\/footer>/);
+    expect(f.read()).toMatch(/<h1[^>]*glide-anim-fade/);
+    f.write('App.tsx', f.read().replace('<p>Body', '<p>Another'));
+    expect((await request(client, { type: 'clipboard-paste', ...target('<p>'), expectedDigest: digest, kind: 'text', content: 'x' })).error).toMatch(/^CONFLICT: /);
+  });
+
+  test('an agent can go on with the lines it read, whatever is saved in between', async () => {
+    const f = await startTestProject(PAGE);
+    const read = JSON.parse((await callTool(f, 'get_tree', { file: 'App.tsx' })).text);
+    f.write('App.tsx', addLines(f.read()));
+    let version = read.digest;
+    for (const [tag, text] of [['<p>', 'One'], ['<li>Two', 'Second'], ['<footer>', 'Three']] as const) {
+      const { line, column } = at(PAGE, tag);
+      const answer = await callTool(f, 'set_text', { source: `App.tsx:${line}:${column}`, text, expectedDigest: version });
+      expect(answer.isError, answer.text).toBeFalsy();
+      version = JSON.parse(answer.text).digest;
+    }
+    expect(f.read()).toBe(addLines(PAGE).replace('Body', 'One').replace('Two', 'Second').replace('Foot', 'Three'));
+  });
+});
+
+test('no order of outside saves makes an edit land on another element', () => {
+  // A fixed seed, so a failure repeats.
+  let seed = 7;
+  const pick = (count: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 2147483648 * count); };
+  const file = path.resolve('Random.tsx');
+  const code = (rows: string[]) => `const App = () => (\n  <main>\n${rows.join('\n')}\n  </main>\n);\n`;
+  let followed = 0, refused = 0;
+  for (let round = 0; round < 300; round++) {
+    const log = new RevisionLog();
+    let next = 0;
+    // Every third row spans lines, so an element can change without its first line changing.
+    const row = () => { const id = next++; return id % 3 ? `    <p id="${id}">Row</p>` : `    <div id="${id}">\n      <b>Bold ${id % 2}</b>\n    </div>`; };
+    let rows = Array.from({ length: 8 }, row);
+    const start = code(rows), version = log.observe(file, start);
+    for (let save = 0; save < 1 + pick(3); save++) {
+      for (let change = 0; change < 1 + pick(3); change++) {
+        const i = pick(rows.length);
+        switch (pick(5)) {
+          case 0: rows.splice(i, 0, row()); break;
+          case 1: rows.splice(i, 1, ...(rows.length > 2 ? [] : [row()])); break;
+          case 2: rows[i] = rows[i].replace(/Row|Bold/, `Edited ${save}`); break;
+          case 3: rows.splice(pick(rows.length), 0, ...rows.splice(i, 1)); break;
+          default: rows = [...rows.slice(i), ...rows.slice(0, i)];
+        }
+      }
+      log.observe(file, code(rows));
+    }
+    const now = code(rows).split('\n'), then = start.split('\n');
+    then.forEach((line, index) => {
+      const id = line.match(/^ {4}<\w+ id="(\d+)">/)?.[1];
+      if (!id) return;
+      let line2: number;
+      try { line2 = log.follow(file, version, 'you', 'style', { line: index + 1, column: 5 }).line; } catch { refused++; return; }
+      followed++;
+      expect(now[line2 - 1], `round ${round}`).toContain(`id="${id}"`);
+    });
+  }
+  // The check means something only if both happen often.
+  expect(followed).toBeGreaterThan(500);
+  expect(refused).toBeGreaterThan(200);
+});

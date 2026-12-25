@@ -1,0 +1,305 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { createHash } from 'node:crypto';
+import * as t from '@babel/types';
+import { computeNodeHash, parseTSX, sourceKind, type Actor } from '@srivarsank/core';
+import { isTemplateFile, listTemplateSpans } from './template-mutations.js';
+
+/** How many saves of one file an edit can be behind and still be followed. */
+const KEPT_REVISIONS = 100;
+
+export function contentDigest(content: string): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+/** Where an element starts, both counted from one. */
+export interface Place { line: number; column: number; hash?: string }
+
+/** Where a save left an element, and the hash of its source before and after. */
+export interface Move extends Place { hash: string; oldHash: string }
+
+interface Revision {
+  actor: Actor;
+  before: string;
+  beforeDigest: string;
+  /** Every element that is still there, by its `line:column` before. */
+  moves: Map<string, Move>;
+  /** Elements whose text the save set, or that another program changed. */
+  rewritten: Set<string>;
+}
+
+interface Element { line: number; column: number; endLine: number; hash: string }
+
+interface FileLog {
+  file: string;
+  content: string;
+  digest: string;
+  revisions: Revision[];
+  /** The elements known to be in `content`, for when it does not parse. */
+  elements: Element[];
+}
+
+/** A save made outside Glide. */
+export interface OutsideSave {
+  file: string;
+  content: string;
+  oldDigest: string;
+  newDigest: string;
+  moves: Map<string, Move>;
+  /** Elements in `moves` that hold something else now. */
+  rewritten: string[];
+  /** Elements that are gone or cannot be recognised, by `line:column` before the save. */
+  gone: string[];
+  /** Elements that were not there before, by `line:column` after the save. */
+  created: string[];
+}
+
+export interface LineHunk {
+  /** Lines of the older text above the change. */
+  start: number;
+  removed: number;
+  added: number;
+  /**
+   * The lowest and highest `start` that describe the same change. They differ when equal lines meet: after one of
+   * two equal rows is deleted, nothing says which one it was.
+   */
+  first: number;
+  last: number;
+}
+
+/** The groups of lines that differ between two texts, from top to bottom. */
+export function lineHunks(before: string, after: string): LineHunk[] {
+  const a = before.split('\n'), b = after.split('\n');
+  let top = 0, aEnd = a.length, bEnd = b.length;
+  while (top < aEnd && top < bEnd && a[top] === b[top]) top++;
+  while (aEnd > top && bEnd > top && a[aEnd - 1] === b[bEnd - 1]) { aEnd--; bEnd--; }
+
+  const rows = aEnd - top, columns = bEnd - top, width = columns + 1;
+  // shortcut: past 4 million pairs of lines the whole middle is one change, so a larger rewrite refuses more elements
+  // than it must. Upgrade to a Myers diff if that happens to real files.
+  const compared = rows * columns <= 4_000_000;
+  /** How many lines the rest of both texts share, from line i of one and line j of the other. */
+  const shared = new Uint32Array(compared ? (rows + 1) * width : 0);
+  const same = (i: number, j: number) => compared && i < rows && j < columns && a[top + i] === b[top + j];
+  for (let i = rows - 1; compared && i >= 0; i--) {
+    for (let j = columns - 1; j >= 0; j--) {
+      shared[i * width + j] = same(i, j) ? shared[(i + 1) * width + j + 1] + 1
+        : Math.max(shared[(i + 1) * width + j], shared[i * width + j + 1]);
+    }
+  }
+
+  const hunks: LineHunk[] = [];
+  let i = 0, j = 0;
+  while (i < rows || j < columns) {
+    const from = i, into = j;
+    while ((i < rows || j < columns) && !same(i, j)) {
+      if (!compared) { i = rows; j = columns; }
+      else if (j === columns || (i < rows && shared[(i + 1) * width + j] >= shared[i * width + j + 1])) i++;
+      else j++;
+    }
+    hunks.push({ start: top + from, removed: i - from, added: j - into, first: top + from, last: top + from });
+    while (same(i, j)) { i++; j++; }
+  }
+
+  let shift = 0;
+  hunks.forEach((hunk, index) => {
+    const { start, removed, added } = hunk;
+    if (!removed || !added) {
+      const lines = removed ? a : b, size = removed || added, at = removed ? start : start + shift;
+      const above = hunks[index - 1], below = hunks[index + 1];
+      const lowest = above ? above.start + above.removed : 0, highest = (below ? below.start : a.length) - removed;
+      const line = (position: number) => lines[at + position - start];
+      while (hunk.first > lowest && line(hunk.first - 1) === line(hunk.first - 1 + size)) hunk.first--;
+      while (hunk.last < highest && line(hunk.last) === line(hunk.last + size)) hunk.last++;
+    }
+    shift += added - removed;
+  });
+  return hunks;
+}
+
+/** Every element with the lines it spans, or null when the file does not parse. */
+function listElements(file: string, code: string): Element[] | null {
+  try {
+    const spans: { line: number; column: number; start: number; end: number }[] = [];
+    if (isTemplateFile(file)) spans.push(...listTemplateSpans(file, code));
+    else if (sourceKind(file) === 'jsx') {
+      t.traverseFast(parseTSX(code, { filePath: file }), node => {
+        if (t.isJSXElement(node)) spans.push({ line: node.loc!.start.line, column: node.loc!.start.column + 1, start: node.start!, end: node.end! });
+      });
+    }
+    return spans.map(({ line, column, start, end }) => {
+      const source = code.slice(start, end);
+      return { line, column, endLine: line + source.split('\n').length - 1, hash: computeNodeHash(source) };
+    });
+  } catch { return null; }
+}
+
+const keyOf = ({ line, column }: Place) => `${line}:${column}`;
+
+/** Follows an element through one save. */
+function step({ actor, moves, rewritten }: Revision, at: Place, sender: Actor, type: string): Place {
+  const key = keyOf(at), move = moves.get(key);
+  if (rewritten.has(key) && (!move || actor === 'external')) {
+    throw new Error('CONFLICT: This element changed outside Glide after you made this edit. Select it again.');
+  }
+  if (!move || (at.hash && at.hash !== 'nohash' && at.hash !== move.oldHash)) {
+    throw new Error('STALE_NODE: This element was deleted or replaced after you made this edit.');
+  }
+  if (actor !== sender && ((type === 'text' && rewritten.has(key)) || (type === 'delete' && move.hash !== move.oldHash))) {
+    throw new Error(`CONFLICT: ${sender === 'you' ? 'An agent' : 'The user'} changed this element after you ${
+      sender === 'you' ? 'made this edit' : 'read it'}, and saving would lose that.`);
+  }
+  // Nobody tells an agent where its own edit moved things, so the line it names now may be the old one or the new one.
+  if (actor === 'agent' && sender === 'agent' && key !== keyOf(move)) {
+    throw new Error('STALE_NODE: Your own earlier edit moved this element.');
+  }
+  return move;
+}
+
+/**
+ * The last saves of every file Glide has read, and who made them. An edit names the version it was made on; the log
+ * finds the same element in the newest version, or refuses when it cannot tell exactly which one that is.
+ */
+export class RevisionLog {
+  private files = new Map<string, FileLog>();
+
+  /** `outside` hears of every save another program made, as soon as Glide reads the file. */
+  constructor(private readonly outside?: (save: OutsideSave) => void) {}
+
+  private find(file: string): FileLog | undefined {
+    return this.files.get(this.key(file));
+  }
+
+  private key(file: string): string {
+    const full = path.resolve(file);
+    return process.platform === 'win32' ? full.toLowerCase() : full;
+  }
+
+  knows(file: string): boolean {
+    return !!this.find(file);
+  }
+
+  /** Looks for an outside save of a file Glide has read. False when it has not read it. */
+  refresh(file: string): boolean {
+    const log = this.find(file);
+    if (!log) return false;
+    let content = '';
+    try { content = fs.readFileSync(log.file, 'utf8'); } catch { /* Locked or deleted. An edit reads it again. */ }
+    // A program that truncates before it writes leaves the file empty for a moment.
+    if (content) this.observe(log.file, content);
+    return true;
+  }
+
+  refreshAll(): void {
+    for (const { file } of [...this.files.values()]) this.refresh(file);
+  }
+
+  /** Takes what was just read from disk and returns its version. Every version Glide gives out must come from here. */
+  observe(file: string, content: string): string {
+    const log = this.find(file);
+    if (log?.content === content) return log.digest;
+    const digest = contentDigest(content);
+    if (!log) {
+      this.files.set(this.key(file), { file, content, digest, revisions: [], elements: [] });
+      return digest;
+    }
+
+    const hunks = lineHunks(log.content, content);
+    const moves = new Map<string, Move>(), rewritten = new Set<string>(), elements: Element[] = [];
+    const before = listElements(file, log.content) ?? log.elements, after = listElements(file, content);
+    const now = new Map(after?.map(element => [keyOf(element), element]));
+    for (const element of before) {
+      const { line, column, endLine, hash } = element;
+      let shift = 0, whole = true, found = true, deleted = false;
+      for (const hunk of hunks) {
+        // The element is still whole if the change fits above it or below it. If both fit, an equal element took its place,
+        // and if its first line can be one of the removed ones, the element that is left can be its equal neighbour.
+        const above = hunk.first + hunk.removed < line, below = hunk.last >= endLine;
+        const firstLineRemoved = hunk.removed > 0 && hunk.first < line && line <= hunk.last + hunk.removed;
+        if (above) shift += hunk.added - hunk.removed;
+        if (above !== below && !firstLineRemoved) continue;
+        whole = false;
+        // A change below its first line leaves the element where it is, with something else in it.
+        if (above || firstLineRemoved || hunk.last < line) found = false;
+        if (!hunk.added && hunk.first < line && endLine <= hunk.last + hunk.removed) deleted = true;
+      }
+      const moved = { ...element, line: line + shift, endLine: endLine + shift };
+      // New content that does not parse can still hold the whole element.
+      const target = after ? now.get(keyOf(moved)) : whole ? moved : undefined;
+      if (whole && target) elements.push(moved);
+      if (found && target) moves.set(keyOf(element), { line: moved.line, column, hash: target.hash, oldHash: hash });
+      if (!whole && !deleted) rewritten.add(keyOf(element));
+    }
+    // When elements stand in all the same places and none came from another one, each is taken for the one that was there.
+    if (now.size === before.length && before.every(element => now.has(keyOf(element)) && keyOf(moves.get(keyOf(element)) ?? element) === keyOf(element))) {
+      for (const element of before) {
+        const { line, column, hash } = element, key = keyOf(element);
+        if (!moves.has(key)) rewritten.add(key);
+        moves.set(key, { line, column, hash: now.get(key)!.hash, oldHash: hash });
+      }
+    }
+    const oldDigest = log.digest, reached = new Set([...moves.values()].map(keyOf));
+    this.append(log, 'external', content, digest, moves, rewritten, elements);
+    this.outside?.({
+      file, content, oldDigest, newDigest: digest, moves, rewritten: [...rewritten].filter(place => moves.has(place)),
+      gone: before.map(keyOf).filter(place => !moves.has(place)), created: [...now.keys()].filter(place => !reached.has(place)),
+    });
+    return digest;
+  }
+
+  /** Records a save Glide made to the content it last observed, and returns the new version. */
+  commit(file: string, content: string, actor: Actor, moves: Map<string, Move>, rewritten: Set<string>): string {
+    const digest = contentDigest(content);
+    this.append(this.find(file)!, actor, content, digest, moves, rewritten, []);
+    return digest;
+  }
+
+  private append(log: FileLog, actor: Actor, content: string, digest: string, moves: Map<string, Move>, rewritten: Set<string>, elements: Element[]): void {
+    log.revisions.push({ actor, before: log.content, beforeDigest: log.digest, moves, rewritten });
+    if (log.revisions.length > KEPT_REVISIONS) log.revisions.shift();
+    Object.assign(log, { content, digest, elements });
+  }
+
+  /** The saves since a version. The same content can come back, and then the last time is the one that counts. */
+  private since(file: string, digest: string): Revision[] {
+    const log = this.find(file);
+    if (log?.digest === digest) return [];
+    const from = log ? log.revisions.map(revision => revision.beforeDigest).lastIndexOf(digest) : -1;
+    if (from < 0) throw new Error('STALE_DIGEST: The file changed, and Glide does not have the version this edit was made on.');
+    return log!.revisions.slice(from);
+  }
+
+  /** Where the element that an edit of this type names in an older version is now. */
+  follow(file: string, digest: string, sender: Actor, type: string, place: Place): Place {
+    return this.since(file, digest).reduce((at, revision) => step(revision, at, sender, type), place);
+  }
+
+  /** Refuses new content that rewrites a line another program changed after this version. */
+  keepOutsideSaves(file: string, digest: string, next: string): void {
+    const revisions = this.since(file, digest), current = this.find(file)!.content;
+    let outside: { start: number; end: number }[] = [];
+    revisions.forEach(({ actor, before }, index) => {
+      if (actor !== 'external' && !outside.length) return;
+      const hunks = lineHunks(before, revisions[index + 1]?.before ?? current);
+      outside = outside.map(range => {
+        let { start, end } = range, above = 0, within = 0;
+        for (const hunk of hunks) {
+          const hunkEnd = hunk.start + hunk.removed, by = hunk.added - hunk.removed;
+          if (hunkEnd <= range.start) above += by;
+          else if (hunk.start < range.end) { start = Math.min(start, hunk.start); end = Math.max(end, hunkEnd); within += by; }
+        }
+        return { start: start + above, end: end + above + within };
+      });
+      if (actor !== 'external') return;
+      let shift = 0;
+      for (const { start, removed, added } of hunks) {
+        outside.push({ start: start + shift, end: start + shift + added });
+        shift += added - removed;
+      }
+    });
+    if (outside.length && lineHunks(current, next).some(({ start, removed }) =>
+      outside.some(range => start < range.end && range.start < start + removed))) {
+      throw new Error(`CONFLICT: Another program changed the same lines of ${path.basename(file)} after this edit was made.`);
+    }
+  }
+}

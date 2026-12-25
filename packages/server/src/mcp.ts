@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import * as t from '@babel/types';
 import { buildComponentTree, detectProjectMeta, listRoutes, loadTailwindTheme, MCP_TOOLS, MCP_INSTRUCTIONS, MCP_PROTOCOLS, MCP_GUIDE, parseSourceRef, parseTSX, sourceKind } from '@srivarsank/core';
 import type { ComponentTreeNode, MutationResult } from '@srivarsank/core';
-import { contentDigest, type MutationService } from './mutation-service.js';
+import type { MutationService } from './mutation-service.js';
 import { readInstalledGlideVersion } from './package-updates.js';
 import type { ProjectPaths } from './project-paths.js';
 import { findTemplateElementRange, isTemplateFile } from './template-mutations.js';
@@ -28,6 +28,8 @@ export interface McpContext {
   ownerProof?(file: string, line: number, column: number): { digest: string; hash: string } | null;
 }
 
+
+const hint = ' Elements may have moved or changed: find yours again with get_tree, then retry.';
 
 type Rpc = { jsonrpc?: string; id?: string | number | null; method?: string; params?: any };
 
@@ -81,7 +83,7 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
   const root = ctx.paths.root;
   const relative = (file: string) => path.relative(root, file).split(path.sep).join('/');
   const read = (file: string) => { const full = ctx.paths.sourceFile(file); return { full, code: fs.readFileSync(full, 'utf8') }; };
-  const readDigest = (full: string, code: string) => { const digest = contentDigest(code); ctx.lastRead.set(full, digest); return digest; };
+  const readDigest = (full: string, code: string) => { const digest = ctx.mutations.revisions.observe(full, code); ctx.lastRead.set(full, digest); return digest; };
   // Template stamps are project-relative; JSX stamps are absolute. Both spellings go in one request.
   // A second lookup would run after this one returns, and can land on the element that replaced a deleted one.
   const live = async (query: string, source: unknown, extra: object = {}) => {
@@ -195,23 +197,28 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
       const blocked = ctx.ownerEditError?.(relative(full), ref.line, ref.column);
       if (blocked) throw new Error(blocked);
       const proof = ctx.ownerProof?.(relative(full), ref.line, ref.column);
-      const expectedDigest = proof?.digest ?? (typeof args.expectedDigest === 'string' ? args.expectedDigest : ctx.lastRead.get(full) ?? contentDigest(code));
+      const newest = ctx.mutations.revisions.observe(full, code);
+      const version: string | undefined = proof?.digest ?? (typeof args.expectedDigest === 'string' ? args.expectedDigest : undefined);
+      const expectedDigest = version ?? ctx.lastRead.get(full) ?? newest;
+      // Without a version, the lines can come from Glide's last read or from the agent's own look at the file.
+      for (const at of version ? [] : [args.source, args.parent, args.sibling].filter(Boolean).map(parseReference)) {
+        const now = ctx.mutations.revisions.follow(full, expectedDigest, 'agent', change.type, { line: at.line, column: at.column });
+        if (now.line !== at.line || now.column !== at.column) throw new Error(`STALE_NODE: The file changed after you read it.${hint}`);
+      }
       const result = await ctx.mutations.execute(`mcp-${Date.now()}-${Math.random().toString(36).slice(2)}`, [{
         operationId: 'mcp', filePath: relative(full),
         expectedDigest,
-        hash: proof?.hash, line: ref.line, column: ref.column, change: change as any }]);
-      if (!result.success) {
-        const hint = /STALE/.test(result.error ?? '') ? ' Elements may have moved: find yours again with get_tree, then retry.' : '';
-        throw new Error((result.error ?? 'The edit was refused.') + hint);
-      }
-      // The agent's other references are still good only if this edit moved no element.
+        hash: proof?.hash, line: ref.line, column: ref.column, change: change as any }], 'agent');
+      if (!result.success) throw new Error((result.error ?? 'The edit was refused.') + (/^(STALE_|CONFLICT)/.test(result.error ?? '') ? hint : ''));
+      // The agent's other references belong to the new version only if they came from the one before it and nothing moved.
       const inPlace = result.selectionRemaps.every(({ oldSourceId, newCoordinates }) => oldSourceId.endsWith(`:${newCoordinates.line}:${newCoordinates.column}`));
-      ctx.lastRead.set(full, (inPlace && result.changedFiles.find(file => file.path === full)?.newDigest) || expectedDigest);
+      const changed = result.changedFiles.find(file => file.path === full);
+      const digest = inPlace && changed?.oldDigest === expectedDigest ? changed.newDigest : expectedDigest;
+      ctx.lastRead.set(full, digest);
       ctx.committed?.(result.changedFiles.length ? result.changedFiles.map(file => file.path) : [full], result);
-      // Line numbers after the element may have moved; get_tree gives the new references.
       return {
         ok: true,
-        digest: result.changedFiles[0]?.newDigest,
+        digest,
         ...(result.changedFiles.length > 1
           ? { changedFiles: result.changedFiles.map(file => ({ file: file.relativePath, digest: file.newDigest })) }
           : {}),

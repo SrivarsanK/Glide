@@ -169,6 +169,6 @@ Static `className` strings, static strings inside `cn`/`clsx`/`twMerge`, templat
 | Elements highlight, but the right panel is disabled | Make sure Next.js is running `npm run dev` (not a production build) and Glide is attached to its port (`npx @srivarsank/glide 3000`). |
 | Canvas changed, but `page.tsx` did not | Click **Apply Changes** in the bottom bar (Glide defaults to **Staged** mode). |
 | `Could not reach dev server` on port `7777` | Check what port Next.js started on and pass it (`npx @srivarsank/glide <port>`), or change it in the topbar **Dev Target** popover. |
-| `STALE_DIGEST` or `STALE_NODE` | You edited the file outside Glide after selecting the element. Click the element again and retry. |
+| `CONFLICT`, `STALE_NODE` or `STALE_DIGEST` | You changed the element outside Glide after selecting it. Click the element again and retry. |
 | Port `7777` is already in use | Run `npx @srivarsank/glide -p 8888 3000` or set `"port"` in `glide.config.json`. |
 | Warnings during `npm install` | See [Install warnings and conflicts](../INSTALL.md#install-warnings-and-conflicts). |

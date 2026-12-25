@@ -144,7 +144,7 @@ describe('editor', () => {
   });
 
   test('a selection refresh from the page keeps a shift-click multi-selection', () => {
-    const context = editor(['normalizePathSlash', 'parseSource', 'isSourceMatch', 'isSourceSelected', 'acceptSelection', 'pendingStampRemaps']);
+    const context = editor(['normalizePathSlash', 'parseSource', 'isSourceMatch', 'isSourceSelected', 'savedSource', 'otherSaves', 'acceptSelection', 'pendingStampRemaps']);
     const rect = { x: 1, y: 1, width: 10, height: 10 };
     const select = (data: object) => vm.runInContext('acceptSelection', context)({ rect, computedStyles: {}, ...data });
     select({ source: 'src/App.tsx:3:5', isShift: false });
@@ -162,8 +162,8 @@ describe('editor', () => {
     pairs.map(([from, to]) => `{ oldSourceId: 'src/App.tsx:3:${from}', oldHash: '00000000', newHash: '00000000', newCoordinates: { line: 3, column: ${to} } }`).join(', ')}] }`;
 
   test('a click on the page before it re-renders a save lands on the saved coordinates', () => {
-    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'isSourceMatch', 'isSourceSelected', 'acceptSelection',
-      'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', ...saved]);
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'isSourceMatch', 'isSourceSelected', 'savedSource', 'acceptSelection',
+      'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', ...saved]);
     const select = (source: string) => {
       vm.runInContext('acceptSelection', context)({ source, isShift: false, rect: {}, computedStyles: {} });
       return vm.runInContext('parseSource(selectedElement.source).column', context);
@@ -180,8 +180,8 @@ describe('editor', () => {
   });
 
   test('an agent query waits for the page to show a pending save, so it reads the saved element', async () => {
-    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled',
-      'replyAgent', 'answerAgent', ...saved]);
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled',
+      'replyAgent', 'answerAgent', 'savedSource', ...saved]);
     vm.runInContext(`var asked = []; var frameAsk = async (query, payload) => { asked.push(payload.source); return { source: payload.source }; };`, context);
     vm.runInContext(`applyTransactionMappings(${moved([[40, 42]])})`, context);
     const answered = vm.runInContext(`answerAgent({ id: 1, query: 'inspect', payload: { source: 'src/App.tsx:3:42' } })`, context);
@@ -215,8 +215,8 @@ describe('editor', () => {
   });
 
   test('a relative agent request matches an absolute deletion and follows an absolute move', async () => {
-    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled',
-      'replyAgent', 'answerAgent', ...saved]);
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled',
+      'replyAgent', 'answerAgent', 'savedSource', ...saved]);
     const hold = `{ oldSourceId: 'C:/repo/src/App.tsx:3:10', oldHash: '00000000', newHash: 'cccccccc', newCoordinates: { line: 3, column: 12 } }`;
     vm.runInContext(`var asked = []; var frameAsk = async (query, payload) => { asked.push(payload.source); return String(payload.source).indexOf('C:/repo/') === 0 ? { source: payload.source } : null; };
       applyTransactionMappings({ success: true, changedFiles: [{ path: 'C:/repo/src/App.tsx', newDigest: 'd' }], selectionRemaps: [${hold}] });`, context);
@@ -521,7 +521,7 @@ describe('editor', () => {
     const note = (id: string) => ({ id, x: 0, y: 0, author: 'Ana', text: id, timestamp: 1, kind: 'request' });
     const steps = { user: `resolveComment('old')`, agent: `answerAgent({ id: 1, query: 'resolve-request', payload: { id: 'old', note: 'Done' } })` };
     for (const [who, step] of Object.entries(steps)) {
-      const context = editor(['commentStore', 'canvasComments', 'activeCommentId', 'loadComments', 'saveComments', 'resolveComment', 'agentWaits', 'renderSettled', 'pendingStampRemaps', 'answerAgent', 'replyAgent']);
+      const context = editor(['commentStore', 'canvasComments', 'activeCommentId', 'loadComments', 'saveComments', 'resolveComment', 'agentWaits', 'renderSettled', 'pendingStampRemaps', 'otherSaves', 'answerAgent', 'replyAgent']);
       let stored = JSON.stringify([note('old'), note('new')]);
       context.localStorage = { getItem: () => stored, setItem: (_key: string, value: string) => { stored = value; } };
       context.renderComments = () => {};
@@ -573,7 +573,7 @@ describe('editor', () => {
 
   test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
-      'loadComments', 'saveComments', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+      'loadComments', 'saveComments', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`
       var lookups = [], asked = [];
       document.getElementById = id => { lookups.push(id); return null; };
@@ -760,7 +760,7 @@ describe('editor', () => {
   });
 
   test('a duplicate is selected once the page shows it', () => {
-    const context = editor(['pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'pendingStampRemaps', 'selectOnRender']);
+    const context = editor(['pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'pendingStampRemaps', 'selectOnRender']);
     vm.runInContext(`var posted = [];
       document.getElementById = () => ({ contentWindow: { postMessage: message => posted.push(message) } });
       selectOnRender = 'src/App.tsx:3:60';
@@ -769,7 +769,7 @@ describe('editor', () => {
   });
 
   test('after a save that moved elements, the page is told which one is selected', () => {
-    const context = editor(['pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'pendingStampRemaps', 'selectOnRender']);
+    const context = editor(['pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'pendingStampRemaps', 'selectOnRender']);
     const posted = (code: string) => JSON.parse(vm.runInContext(`posted = []; ${code}; pageRendered(); JSON.stringify(posted)`, context));
     vm.runInContext(`var posted = [];
       document.getElementById = () => ({ contentWindow: { postMessage: message => posted.push(message) } });
@@ -789,8 +789,8 @@ describe('editor', () => {
   });
 
   test('a save that moves no stamp leaves the page stamps alone', () => {
-    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'isSourceMatch', 'isSourceSelected', 'acceptSelection',
-      'pageRendered', 'elementsChanged', 'nameSelection', 'movedFiles', 'selectOnRender', ...saved]);
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'isSourceMatch', 'isSourceSelected', 'savedSource', 'acceptSelection',
+      'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', ...saved]);
     // A class edit on its own line: nothing moves, so the page never re-renders its stamps, and none may be rewritten.
     vm.runInContext(`applyTransactionMappings(${moved([[5, 5], [40, 40]])})`, context);
     vm.runInContext('acceptSelection', context)({ source: 'src/App.tsx:3:40', isShift: false, rect: {}, computedStyles: {} });
@@ -801,26 +801,37 @@ describe('editor', () => {
     expect(vm.runInContext('parseSource(selectedElement.source).column', context)).toBe(42);
   });
 
-  test('page messages after a re-render that beats its save confirmation are replayed after the confirmation', () => {
-    const context = editor(['holdPageMessage', 'releasePageMessages', 'heldPageMessages', 'holdingPage']);
-    vm.runInContext(`
-      const replayed = [];
-      function onPageMessage(event) { replayed.push(event.data.type + (event.data.source ? ' ' + event.data.source : '')); }
-      let inFlight = 0;
-      transport.pending = () => inFlight;`, context);
-    const hold = (data: object) => vm.runInContext('holdPageMessage', context)({ data });
-    // With no save in flight, a re-render is handled at once.
-    expect(hold({ type: 'glide:dom-tree', rendered: true })).toBe(false);
-    vm.runInContext('inFlight = 1', context);
-    // A click before the page re-renders carries the old stamps, which the confirmation remaps: handled at once.
-    expect(hold({ type: 'glide:overlay', source: 'App.tsx:3:40' })).toBe(false);
-    // The page re-rendered before the confirmation: it and what follows wait for it.
-    expect(hold({ type: 'glide:dom-tree', rendered: true })).toBe(true);
-    expect(hold({ type: 'glide:overlay', source: 'App.tsx:3:42' })).toBe(true);
-    expect(hold({ type: 'glide:element-hovered' })).toBe(false);
-    vm.runInContext('inFlight = 0; releasePageMessages()', context);
-    expect(vm.runInContext('replayed', context)).toEqual(['glide:dom-tree', 'glide:overlay App.tsx:3:42']);
-    expect(hold({ type: 'glide:overlay', source: 'App.tsx:3:42' })).toBe(false);
+  test('page messages after a re-render wait until the server has reported every save, then run in order', () => {
+    const context = editor(['holdPageMessage', 'releasePageMessages', 'heldPageMessages', 'releasedRender', 'syncId', 'holdTimer']);
+    const run = (code: string) => vm.runInContext(code, context);
+    run(`
+      const replayed = [], timers = [];
+      let connected = true, inFlight = 0;
+      transport.pending = () => inFlight;
+      transport.send = message => { if (connected) sent.push(message); return connected; };
+      var setTimeout = callback => timers.push(callback) - 1, clearTimeout = id => { delete timers[id]; };
+      function onPageMessage(event) { if (!holdPageMessage(event)) replayed.push(event.data.type.slice(6) + (event.data.source ? ' ' + event.data.source : '')); }
+      const page = (type, extra) => onPageMessage({ data: { type: 'glide:' + type, ...extra } });
+      const took = () => replayed.splice(0);`);
+    // Before the page re-renders, a click carries the old stamps, which every save the editor heard of has moved on.
+    run(`page('overlay', { source: 'App.tsx:3:40' }); page('dom-tree', { rendered: false })`);
+    expect(run('took()')).toEqual(['overlay App.tsx:3:40', 'dom-tree']);
+
+    run(`page('dom-tree', { rendered: true }); page('overlay', { source: 'App.tsx:3:42' }); page('text-edited', { source: 'App.tsx:3:42' }); page('element-hovered')`);
+    expect(run('[took(), sent]')).toEqual([['element-hovered'], [{ type: 'sync', requestId: 1 }]]);
+    // The next render can show a later save, so it waits for an answer of its own, with what follows it.
+    run(`page('dom-tree', { rendered: true }); page('overlay', { source: 'App.tsx:3:44' }); releasePageMessages()`);
+    expect(run('[took(), sent.length]')).toEqual([['dom-tree', 'overlay App.tsx:3:42', 'text-edited App.tsx:3:42'], 2]);
+    // A lost answer must not hold them for good.
+    run('timers.forEach(callback => callback())');
+    expect(run('took()')).toEqual(['dom-tree', 'overlay App.tsx:3:44']);
+    expect(run('[took(), heldPageMessages.length]')).toEqual([[], 0]);
+
+    // Without a connection nobody answers. Only an edit that is on its way is worth waiting for.
+    run(`connected = false; page('dom-tree', { rendered: true })`);
+    expect(run('took()')).toEqual(['dom-tree']);
+    run(`inFlight = 1; page('dom-tree', { rendered: true })`);
+    expect(run('took()')).toEqual([]);
   });
 
   test('a style edit still waiting to be sent follows a save that moved its element', async () => {
