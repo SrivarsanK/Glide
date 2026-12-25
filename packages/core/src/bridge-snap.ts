@@ -7,29 +7,29 @@ interface SnapRect {
   height: number;
 }
 
-interface SnapGap {
-  type: 'h' | 'v';
-  a: SnapRect;
-  b: SnapRect;
-  size: number;
+// Project both directions onto the same axis. For x, low/high are the top and bottom.
+interface Span {
+  start: number;
+  end: number;
+  low: number;
+  high: number;
 }
 
-interface SnapGapGuide {
-  type: 'gap-distribution';
-  axis: 'x' | 'y';
-  gapSize: number;
-  rects: SnapRect[];
-}
-
-interface SnapAnchor {
-  anchor: number;
-  isCenter: boolean;
-}
-
-interface SnapCandidate {
+interface SnapLine {
   pos: number;
-  isCenter: boolean;
-  rect: SnapRect | null;
+  center: boolean;
+  order: number;
+  low: number;
+  high: number;
+}
+
+interface GapTarget {
+  pos: number;
+  low: number;
+  high: number;
+  first: number;
+  second: number;
+  size: number;
 }
 
 interface SnapUserGuide {
@@ -53,334 +53,274 @@ export function createBridgeSnap(
 ) {
   const gapDetectionLimit = typeof maxGapDetection === 'number' && maxGapDetection > 0 ? maxGapDetection : 500;
   const distanceIndicatorLimit = typeof maxDistanceIndicator === 'number' && maxDistanceIndicator > 0 ? maxDistanceIndicator : 120;
+  const tieTolerance = 1e-9; // Decimal CSS coordinates can round differently on either side of an anchor.
 
-  function xCandidates(r: SnapRect): SnapCandidate[] {
-    return [
-      { pos: r.left, isCenter: false, rect: r },
-      { pos: r.right, isCenter: false, rect: r },
-      { pos: r.left + r.width / 2, isCenter: true, rect: r },
-    ];
+  function lowerBound<K extends 'pos' | 'start' | 'end'>(items: Record<K, number>[], key: K, value: number) {
+    let lo = 0;
+    let hi = items.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (items[mid][key] < value) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
   }
 
-  function yCandidates(r: SnapRect): SnapCandidate[] {
-    return [
-      { pos: r.top, isCenter: false, rect: r },
-      { pos: r.bottom, isCenter: false, rect: r },
-      { pos: r.top + r.height / 2, isCenter: true, rect: r },
-    ];
+  function contains(outer: Span, inner: Span) {
+    return outer.start <= inner.start && outer.end >= inner.end && outer.low <= inner.low && outer.high >= inner.high;
   }
 
-  function dragXAnchors(r: SnapRect, dx: number): SnapAnchor[] {
-    return [
-      { anchor: r.left + dx, isCenter: false },
-      { anchor: r.right + dx, isCenter: false },
-      { anchor: r.left + dx + r.width / 2, isCenter: true },
-    ];
-  }
+  // Sweep the trailing edges. At A.end, the active boxes already extend into
+  // the corridor. Each new leading edge B.start closes another part of A's
+  // visible band for subsequent boxes. Touching a boundary does not block.
+  function gapTargets(starts: Span[], ends: Span[], size: number) {
+    const targets: GapTarget[] = [];
+    const active = new Set<Span>();
+    const blockers: Span[] = [];
+    // Outer placements introduce a second corridor. The prefix maximum lets
+    // us stop looking left as soon as no earlier box can reach that corridor.
+    const farthestEnd: number[] = [];
+    let farthest = -Infinity;
+    for (const s of starts) {
+      farthest = Math.max(farthest, s.end);
+      farthestEnd.push(farthest);
+    }
+    function clearExtension(left: number, right: number, low: number, high: number, a: Span, b: Span) {
+      for (let i = lowerBound(starts, 'start', right) - 1; i >= 0 && farthestEnd[i] > left; i--) {
+        const c = starts[i];
+        if (c.end <= left || c.low >= high || c.high <= low) continue;
+        if (contains(c, a) && contains(c, b)) continue;
+        return false;
+      }
+      return true;
+    }
 
-  function dragYAnchors(r: SnapRect, dy: number): SnapAnchor[] {
-    return [
-      { anchor: r.top + dy, isCenter: false },
-      { anchor: r.bottom + dy, isCenter: false },
-      { anchor: r.top + dy + r.height / 2, isCenter: true },
-    ];
-  }
+    let next = 0;
+    for (const a of ends) {
+      while (next < starts.length && starts[next].start <= a.end) {
+        const c = starts[next++];
+        if (c.end > a.end) active.add(c);
+      }
+      active.delete(a);
+      blockers.length = 0;
+      for (const c of active) {
+        if (c.end > a.end && c.low < a.high && c.high > a.low) blockers.push(c);
+      }
 
-  function resolveSnapAxis(rawOffset: number, dragAnchors: SnapAnchor[], sibCands: SnapCandidate[], threshold: number) {
-    let bestDelta = Infinity;
-    let bestGuide: number | null = null;
-    let bestIsCenter = true;
-    let bestAnchorOffset = 0;
-    let bestRect: SnapRect | null = null;
-    for (let i = 0; i < dragAnchors.length; i++) {
-      const da = dragAnchors[i];
-      for (let j = 0; j < sibCands.length; j++) {
-        const cp = sibCands[j];
-        const delta = Math.abs(da.anchor - cp.pos);
-        if (delta > threshold) continue;
-        const currentIsCenter = cp.isCenter;
-        const currentIsEdge = !currentIsCenter;
-        let isBetter = false;
-        if (delta < bestDelta) {
-          isBetter = true;
-        } else if (delta === bestDelta) {
-          isBetter = currentIsEdge && bestIsCenter;
+      let limit = a.end + size + 2 * gapDetectionLimit;
+      for (let j = next; j < starts.length; j++) {
+        const b = starts[j];
+        if (b.start > limit) break;
+        const low = Math.max(a.low, b.low);
+        const high = Math.min(a.high, b.high);
+        if (low >= high) continue;
+
+        let visible = true;
+        for (const c of blockers) {
+          if (c.start >= b.start) break;
+          if (c.low >= high || c.high <= low) continue;
+          // The bridge includes the parent for alignment. It surrounds the
+          // pair rather than occupying the space between the two children.
+          if (contains(c, a) && contains(c, b)) continue;
+          visible = false;
+          break;
         }
-        if (isBetter) {
-          bestDelta = delta;
-          bestGuide = cp.pos;
-          bestIsCenter = currentIsCenter;
-          bestAnchorOffset = cp.pos - da.anchor;
-          bestRect = cp.rect;
+        blockers.push(b);
+        if (low === a.low && high === a.high) limit = b.start;
+        if (!visible) continue;
+
+        const gap = b.start - a.end;
+        if (gap < gapDetectionLimit) {
+          if (clearExtension(b.end, b.end + gap, low, high, a, b)) {
+            targets.push({ pos: b.end + gap, low, high, first: a.end, second: b.end, size: gap });
+          }
+          if (clearExtension(a.start - gap, a.start, low, high, a, b)) {
+            targets.push({ pos: a.start - gap - size, low, high, first: a.start - gap, second: a.end, size: gap });
+          }
+        }
+        const side = (gap - size) / 2;
+        if (side > 0 && side < gapDetectionLimit) {
+          targets.push({ pos: a.end + side, low, high, first: a.end, second: b.start - side, size: side });
         }
       }
     }
+    return targets.sort((a, b) => a.pos - b.pos);
+  }
+
+  function prepareAxis(axis: 'x' | 'y', origin: number, size: number, siblings: SnapRect[]) {
+    const starts: Span[] = [];
+    const lines = new Map<number, SnapLine>();
+    function addLine(pos: number, center: boolean, span: Span) {
+      const line = lines.get(pos);
+      if (!line) {
+        lines.set(pos, { pos, center, order: starts.length, low: span.low, high: span.high });
+        return;
+      }
+      line.low = Math.min(line.low, span.low);
+      line.high = Math.max(line.high, span.high);
+      if (line.center && !center) {
+        line.center = false;
+        line.order = starts.length;
+      }
+    }
+    for (const r of siblings) {
+      if (r.width <= 0 || r.height <= 0) continue;
+      const span = axis === 'x'
+        ? { start: r.left, end: r.right, low: r.top, high: r.bottom }
+        : { start: r.top, end: r.bottom, low: r.left, high: r.right };
+      starts.push(span);
+      addLine(span.start, false, span);
+      addLine(span.end, false, span);
+      addLine((span.start + span.end) / 2, true, span);
+    }
+    starts.sort((a, b) => a.start - b.start);
+    const ends = starts.slice().sort((a, b) => a.end - b.end);
     return {
-      snappedOffset: bestGuide === null ? rawOffset : rawOffset + bestAnchorOffset,
-      guidePosition: bestGuide,
-      rect: bestRect,
+      axis, origin, size, starts, ends,
+      lines: Array.from(lines.values()).sort((a, b) => a.pos - b.pos),
+      gaps: gapTargets(starts, ends, size),
+      // Reuse only the search state. Returned guide arrays belong to the caller.
+      start: origin,
+      line: null as SnapLine | null,
+      ruler: null as number | null,
+      gap: null as GapTarget | null,
     };
   }
 
-  function findHorizontalGaps(siblings: SnapRect[]): SnapGap[] {
-    const gaps: SnapGap[] = [];
-    const sorted = siblings.slice().sort(function(a, b) { return a.left - b.left; });
-    for (let i = 0; i < sorted.length - 1; i++) {
-      const a = sorted[i];
-      const b = sorted[i + 1];
-      const overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-      if (overlap > 0) {
-        const gap = b.left - a.right;
-        if (gap > 0 && gap < gapDetectionLimit) {
-          gaps.push({ type: 'h', a: a, b: b, size: gap });
-        }
+  type Axis = ReturnType<typeof prepareAxis>;
+
+  function align(axis: Axis, offset: number, rulers: SnapUserGuide[]) {
+    const start = axis.origin + offset;
+    axis.start = start;
+    axis.line = null;
+    axis.ruler = null;
+    axis.gap = null;
+    let best = Infinity;
+    let center = true;
+    let rank = Infinity;
+    // Keep the original anchor and sibling order for ties after edge priority.
+    for (let i = 0; i < 3; i++) {
+      const shift = i === 0 ? 0 : i === 1 ? axis.size : axis.size / 2;
+      const anchor = start + shift;
+      const base = i * (axis.starts.length + 1);
+      for (let j = lowerBound(axis.lines, 'pos', anchor - snapThresholdPx); j < axis.lines.length; j++) {
+        const line = axis.lines[j];
+        if (line.pos > anchor + snapThresholdPx) break;
+        const delta = Math.abs(line.pos - anchor);
+        if (delta > best + tieTolerance) continue;
+        if (Math.abs(delta - best) <= tieTolerance && (line.center !== center ? line.center : base + line.order >= rank)) continue;
+        best = delta;
+        center = line.center;
+        rank = base + line.order;
+        axis.line = line;
+        axis.ruler = null;
+        axis.start = line.pos - shift;
+      }
+      // Ruler guides can change during a drag without invalidating sibling geometry.
+      for (const ruler of rulers) {
+        if (ruler.axis !== axis.axis) continue;
+        const delta = Math.abs(ruler.position - anchor);
+        if (delta > snapThresholdPx || delta > best + tieTolerance || (Math.abs(delta - best) <= tieTolerance && !center)) continue;
+        best = delta;
+        center = false;
+        rank = base + axis.starts.length + 1;
+        axis.line = null;
+        axis.ruler = ruler.position;
+        axis.start = ruler.position - shift;
       }
     }
-    return gaps;
   }
 
-  function findVerticalGaps(siblings: SnapRect[]): SnapGap[] {
-    const gaps: SnapGap[] = [];
-    const sorted = siblings.slice().sort(function(a, b) { return a.top - b.top; });
-    for (let i = 0; i < sorted.length - 1; i++) {
-      const a = sorted[i];
-      const b = sorted[i + 1];
-      const overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-      if (overlap > 0) {
-        const gap = b.top - a.bottom;
-        if (gap > 0 && gap < gapDetectionLimit) {
-          gaps.push({ type: 'v', a: a, b: b, size: gap });
-        }
+  function distribute(axis: Axis, cross: Axis) {
+    if (axis.line || axis.ruler !== null) return;
+    let best = snapThresholdPx;
+    for (let i = lowerBound(axis.gaps, 'pos', axis.start - best); i < axis.gaps.length; i++) {
+      const gap = axis.gaps[i];
+      if (gap.pos >= axis.start + best) break;
+      if (gap.low >= cross.start + cross.size || gap.high <= cross.start) continue;
+      if (cross.gap && (gap.pos >= cross.gap.high || gap.pos + axis.size <= cross.gap.low)) continue;
+      const delta = Math.abs(gap.pos - axis.start);
+      if (delta < best) {
+        best = delta;
+        axis.gap = gap;
       }
     }
-    return gaps;
+    if (axis.gap) axis.start = axis.gap.pos;
   }
 
-  function resolveObjectSnap(
-    dragRect: SnapRect,
-    dx: number,
-    dy: number,
-    siblings: SnapRect[],
-    userGuides?: SnapUserGuide[],
-  ): { dx: number; dy: number; guides: SnapGuide[] } {
-    const activeGuides = userGuides || [];
-    let xCands: SnapCandidate[] = [];
-    let yCands: SnapCandidate[] = [];
-    for (let i = 0; i < siblings.length; i++) {
-      const s = siblings[i];
-      xCands = xCands.concat(xCandidates(s));
-      yCands = yCands.concat(yCandidates(s));
-    }
-    for (let i = 0; i < activeGuides.length; i++) {
-      const ug = activeGuides[i];
-      if (ug.axis === 'x') {
-        xCands.push({ pos: ug.position, isCenter: false, rect: null });
-      } else {
-        yCands.push({ pos: ug.position, isCenter: false, rect: null });
-      }
-    }
-    const xr = resolveSnapAxis(dx, dragXAnchors(dragRect, dx), xCands, snapThresholdPx);
-    const yr = resolveSnapAxis(dy, dragYAnchors(dragRect, dy), yCands, snapThresholdPx);
-
-    const guides: SnapGuide[] = [];
-    let snappedDx = xr.snappedOffset;
-    let snappedDy = yr.snappedOffset;
-
-    const hGaps = findHorizontalGaps(siblings);
-    let bestHGapDelta = snapThresholdPx;
-    let snappedHGapDx: number | null = null;
-    let hGapGuide: SnapGapGuide | null = null;
-
-    for (let i = 0; i < hGaps.length; i++) {
-      const hGap = hGaps[i];
-      if (dragRect.left + dx > hGap.b.right - 20) {
-        const targetLeft = hGap.b.right + hGap.size;
-        const delta = Math.abs((dragRect.left + dx) - targetLeft);
-        if (delta < bestHGapDelta) {
-          bestHGapDelta = delta;
-          snappedHGapDx = targetLeft - dragRect.left;
-          hGapGuide = {
-            type: 'gap-distribution',
-            axis: 'x',
-            gapSize: hGap.size,
-            rects: [
-              hGap.a,
-              hGap.b,
-              { left: targetLeft, right: targetLeft + dragRect.width, top: dragRect.top + dy, bottom: dragRect.bottom + dy, width: dragRect.width, height: dragRect.height },
-            ],
-          };
-        }
-      }
-      if (hGap.a.left > dragRect.right + dx - 20) {
-        const targetRight = hGap.a.left - hGap.size;
-        const delta = Math.abs((dragRect.right + dx) - targetRight);
-        if (delta < bestHGapDelta) {
-          bestHGapDelta = delta;
-          snappedHGapDx = targetRight - dragRect.right;
-          hGapGuide = {
-            type: 'gap-distribution',
-            axis: 'x',
-            gapSize: hGap.size,
-            rects: [
-              { left: targetRight - dragRect.width, right: targetRight, top: dragRect.top + dy, bottom: dragRect.bottom + dy, width: dragRect.width, height: dragRect.height },
-              hGap.a,
-              hGap.b,
-            ],
-          };
-        }
-      }
-    }
-
-    const vGaps = findVerticalGaps(siblings);
-    let bestVGapDelta = snapThresholdPx;
-    let snappedVGapDy: number | null = null;
-    let vGapGuide: SnapGapGuide | null = null;
-
-    for (let i = 0; i < vGaps.length; i++) {
-      const vGap = vGaps[i];
-      if (dragRect.top + dy > vGap.b.bottom - 20) {
-        const targetTop = vGap.b.bottom + vGap.size;
-        const delta = Math.abs((dragRect.top + dy) - targetTop);
-        if (delta < bestVGapDelta) {
-          bestVGapDelta = delta;
-          snappedVGapDy = targetTop - dragRect.top;
-          vGapGuide = {
-            type: 'gap-distribution',
-            axis: 'y',
-            gapSize: vGap.size,
-            rects: [
-              vGap.a,
-              vGap.b,
-              { left: dragRect.left + dx, right: dragRect.right + dx, top: targetTop, bottom: targetTop + dragRect.height, width: dragRect.width, height: dragRect.height },
-            ],
-          };
-        }
-      }
-      if (vGap.a.top > dragRect.bottom + dy - 20) {
-        const targetBottom = vGap.a.top - vGap.size;
-        const delta = Math.abs((dragRect.bottom + dy) - targetBottom);
-        if (delta < bestVGapDelta) {
-          bestVGapDelta = delta;
-          snappedVGapDy = targetBottom - dragRect.bottom;
-          vGapGuide = {
-            type: 'gap-distribution',
-            axis: 'y',
-            gapSize: vGap.size,
-            rects: [
-              { left: dragRect.left + dx, right: dragRect.right + dx, top: targetBottom - dragRect.height, bottom: targetBottom, width: dragRect.width, height: dragRect.height },
-              vGap.a,
-              vGap.b,
-            ],
-          };
-        }
-      }
-    }
-
-    if (xr.guidePosition !== null) {
-      if (xr.rect) {
-        for (let i = 0; i < siblings.length; i++) {
-          const s = siblings[i];
-          const cands = xCandidates(s);
-          for (let j = 0; j < cands.length; j++) {
-            if (Math.abs(cands[j].pos - xr.guidePosition) < 0.1) {
-              guides.push({
-                type: 'snap-line',
-                x1: xr.guidePosition,
-                y1: Math.min(dragRect.top + snappedDy, s.top),
-                x2: xr.guidePosition,
-                y2: Math.max(dragRect.bottom + snappedDy, s.bottom),
-              });
-            }
-          }
-        }
-      } else {
-        guides.push({ type: 'snap-line', axis: 'x', position: xr.guidePosition });
-      }
-    } else if (snappedHGapDx !== null && hGapGuide) {
-      snappedDx = snappedHGapDx;
-      const hr0 = hGapGuide.rects[0];
-      const hr1 = hGapGuide.rects[1];
-      const hr2 = hGapGuide.rects[2];
-      const midY01 = (Math.max(hr0.top, hr1.top) + Math.min(hr0.bottom, hr1.bottom)) / 2;
-      const midY12 = (Math.max(hr1.top, hr2.top) + Math.min(hr1.bottom, hr2.bottom)) / 2;
-      guides.push({ type: 'distance-indicator', x1: hr0.right, y1: midY01, x2: hr1.left, y2: midY01, text: Math.round(hGapGuide.gapSize) + 'px' });
-      guides.push({ type: 'distance-indicator', x1: hr1.right, y1: midY12, x2: hr2.left, y2: midY12, text: Math.round(hGapGuide.gapSize) + 'px' });
-    }
-
-    if (yr.guidePosition !== null) {
-      if (yr.rect) {
-        for (let i = 0; i < siblings.length; i++) {
-          const s = siblings[i];
-          const cands = yCandidates(s);
-          for (let j = 0; j < cands.length; j++) {
-            if (Math.abs(cands[j].pos - yr.guidePosition) < 0.1) {
-              guides.push({
-                type: 'snap-line',
-                x1: Math.min(dragRect.left + snappedDx, s.left),
-                y1: yr.guidePosition,
-                x2: Math.max(dragRect.right + snappedDx, s.right),
-                y2: yr.guidePosition,
-              });
-            }
-          }
-        }
-      } else {
-        guides.push({ type: 'snap-line', axis: 'y', position: yr.guidePosition });
-      }
-    } else if (snappedVGapDy !== null && vGapGuide) {
-      snappedDy = snappedVGapDy;
-      const vr0 = vGapGuide.rects[0];
-      const vr1 = vGapGuide.rects[1];
-      const vr2 = vGapGuide.rects[2];
-      const midX01 = (Math.max(vr0.left, vr1.left) + Math.min(vr0.right, vr1.right)) / 2;
-      const midX12 = (Math.max(vr1.left, vr2.left) + Math.min(vr1.right, vr2.right)) / 2;
-      guides.push({ type: 'distance-indicator', x1: midX01, y1: vr0.bottom, x2: midX01, y2: vr1.top, text: Math.round(vGapGuide.gapSize) + 'px' });
-      guides.push({ type: 'distance-indicator', x1: midX12, y1: vr1.bottom, x2: midX12, y2: vr2.top, text: Math.round(vGapGuide.gapSize) + 'px' });
-    }
-
-    if (snappedHGapDx === null && snappedVGapDy === null) {
-      for (let i = 0; i < siblings.length; i++) {
-        const s = siblings[i];
-        const dTop = Math.abs((dragRect.top + snappedDy) - s.top);
-        const dBottom = Math.abs((dragRect.bottom + snappedDy) - s.bottom);
-        if (dTop < 2 || dBottom < 2) {
-          if (dragRect.left + snappedDx > s.right) {
-            const distLeft = (dragRect.left + snappedDx) - s.right;
-            if (distLeft > 0 && distLeft < distanceIndicatorLimit) {
-              const midY = (dragRect.top + dragRect.bottom) / 2 + snappedDy;
-              guides.push({ type: 'distance-indicator', x1: s.right, y1: midY, x2: dragRect.left + snappedDx, y2: midY, text: Math.round(distLeft) + 'px' });
-            }
-          } else if (s.left > dragRect.right + snappedDx) {
-            const distRight = s.left - (dragRect.right + snappedDx);
-            if (distRight > 0 && distRight < distanceIndicatorLimit) {
-              const midY = (dragRect.top + dragRect.bottom) / 2 + snappedDy;
-              guides.push({ type: 'distance-indicator', x1: dragRect.right + snappedDx, y1: midY, x2: s.left, y2: midY, text: Math.round(distRight) + 'px' });
-            }
-          }
-        }
-
-        const dLeft = Math.abs((dragRect.left + snappedDx) - s.left);
-        const dRight = Math.abs((dragRect.right + snappedDx) - s.right);
-        if (dLeft < 2 || dRight < 2) {
-          if (dragRect.top + snappedDy > s.bottom) {
-            const distTop = (dragRect.top + snappedDy) - s.bottom;
-            if (distTop > 0 && distTop < distanceIndicatorLimit) {
-              const midX = (dragRect.left + dragRect.right) / 2 + snappedDx;
-              guides.push({ type: 'distance-indicator', x1: midX, y1: s.bottom, x2: midX, y2: dragRect.top + snappedDy, text: Math.round(distTop) + 'px' });
-            }
-          } else if (s.top > dragRect.bottom + snappedDy) {
-            const distBottom = s.top - (dragRect.bottom + snappedDy);
-            if (distBottom > 0 && distBottom < distanceIndicatorLimit) {
-              const midX = (dragRect.left + dragRect.right) / 2 + snappedDx;
-              guides.push({ type: 'distance-indicator', x1: midX, y1: dragRect.bottom + snappedDy, x2: midX, y2: s.top, text: Math.round(distBottom) + 'px' });
-            }
-          }
-        }
-      }
-    }
-
-    return { dx: snappedDx, dy: snappedDy, guides: guides };
+  function distance(guides: SnapGuide[], axis: Axis, start: number, end: number, mid: number) {
+    const text = Math.round(end - start) + 'px';
+    guides.push(axis.axis === 'x'
+      ? { type: 'distance-indicator', x1: start, y1: mid, x2: end, y2: mid, text }
+      : { type: 'distance-indicator', x1: mid, y1: start, x2: mid, y2: end, text });
   }
 
-  return { resolveObjectSnap: resolveObjectSnap };
+  function drawGuides(guides: SnapGuide[], axis: Axis, cross: Axis) {
+    const { line, ruler, gap } = axis;
+    const end = cross.start + cross.size;
+    if (line) {
+      const low = Math.min(cross.start, line.low);
+      const high = Math.max(end, line.high);
+      guides.push(axis.axis === 'x'
+        ? { type: 'snap-line', x1: line.pos, y1: low, x2: line.pos, y2: high }
+        : { type: 'snap-line', x1: low, y1: line.pos, x2: high, y2: line.pos });
+    } else if (ruler !== null) {
+      guides.push({ type: 'snap-line', axis: axis.axis, position: ruler });
+    } else if (gap) {
+      const mid = (Math.max(cross.start, gap.low) + Math.min(end, gap.high)) / 2;
+      distance(guides, axis, gap.first, gap.first + gap.size, mid);
+      distance(guides, axis, gap.second, gap.second + gap.size, mid);
+    }
+  }
+
+  function nearbyDistances(guides: SnapGuide[], axis: Axis, cross: Axis) {
+    const end = axis.start + axis.size;
+    const crossEnd = cross.start + cross.size;
+    const mid = cross.start + cross.size / 2;
+    for (let i = lowerBound(axis.ends, 'end', axis.start) - 1; i >= 0; i--) {
+      const s = axis.ends[i];
+      if (axis.start - s.end >= distanceIndicatorLimit) break;
+      if (Math.abs(cross.start - s.low) < 2 || Math.abs(crossEnd - s.high) < 2) {
+        distance(guides, axis, s.end, axis.start, mid);
+      }
+    }
+    for (let i = lowerBound(axis.starts, 'start', end); i < axis.starts.length; i++) {
+      const s = axis.starts[i];
+      if (s.start - end >= distanceIndicatorLimit) break;
+      if (s.start > end && (Math.abs(cross.start - s.low) < 2 || Math.abs(crossEnd - s.high) < 2)) {
+        distance(guides, axis, end, s.start, mid);
+      }
+    }
+  }
+
+  const noRulers: SnapUserGuide[] = [];
+
+  function prepareSnapIndex(dragRect: SnapRect, siblings: SnapRect[]) {
+    const x = prepareAxis('x', dragRect.left, dragRect.width, siblings);
+    const y = prepareAxis('y', dragRect.top, dragRect.height, siblings);
+    return function resolve(dx: number, dy: number, userGuides = noRulers) {
+      align(x, dx, userGuides);
+      align(y, dy, userGuides);
+      distribute(x, y);
+      distribute(y, x);
+      const guides: SnapGuide[] = [];
+      drawGuides(guides, x, y);
+      drawGuides(guides, y, x);
+      if (!x.gap && !y.gap) {
+        nearbyDistances(guides, x, y);
+        nearbyDistances(guides, y, x);
+      }
+      return {
+        dx: x.line || x.gap || x.ruler !== null ? x.start - x.origin : dx,
+        dy: y.line || y.gap || y.ruler !== null ? y.start - y.origin : dy,
+        guides,
+      };
+    };
+  }
+
+  function resolveObjectSnap(dragRect: SnapRect, dx: number, dy: number, siblings: SnapRect[], userGuides?: SnapUserGuide[]) {
+    return prepareSnapIndex(dragRect, siblings)(dx, dy, userGuides);
+  }
+
+  return { prepareSnapIndex, resolveObjectSnap };
 }
