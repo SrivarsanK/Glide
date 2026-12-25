@@ -3807,10 +3807,9 @@ const properties = createProperties({
   resizeDrawn: (source, size) => workspaceCanvas.setSize(source, size),
   retag(tagName) {
     const parsed = selectedElement && parseSource(selectedElement.source);
-    if (!parsed || !transport.isOpen()) return false;
+    if (!parsed || !transport.isOpen()) return;
     transport.send({ type: 'edit', file: parsed.file, line: parsed.line, column: parsed.column,
       expectedDigest: getFileDigest(parsed.file), change: { type: 'retag', tagName } });
-    return true;
   },
   openComponent: componentName => transport.send({ type: 'resolve_component', file: currentFile, componentName, openInEditor: true }),
 });

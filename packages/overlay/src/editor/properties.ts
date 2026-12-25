@@ -36,8 +36,8 @@ interface PropertiesOptions {
   move(source: string, offset: Record<string, string>): void;
   editDrawn(source: string, change: SourceChange): void;
   resizeDrawn(source: string, size: Partial<Record<Side, number>>): void;
-  /** Writes the element's tag. False when it cannot be sent. */
-  retag(tagName: string): boolean;
+  /** Asks for the element to get this tag. */
+  retag(tagName: string): void;
   openComponent(name: string): void;
 }
 
@@ -434,8 +434,9 @@ export function createProperties(options: PropertiesOptions) {
   // ── Header and sections ──
 
   onChange('selected-tag-picker', picker => {
-    // Show the tag the source has until the save re-renders it; a refused change leaves it as it was.
-    if (options.retag(picker.value)) picker.value = picker.dataset.current || picker.value;
+    options.retag(picker.value);
+    // Show the tag the source has. A save re-renders the panel; a change that was refused or never sent does not.
+    picker.value = picker.dataset.current || picker.value;
   });
   onClick('btn-jump-definition', () => {
     const { component } = byId('btn-jump-definition').dataset;

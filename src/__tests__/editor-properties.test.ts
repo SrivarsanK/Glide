@@ -34,7 +34,6 @@ function setup() {
     selected: { source: SOURCE } as { source: string; workspaceId?: string } | null,
     rect: { ...BOX } as Record<string, number> | null,
     styles: { left: '5px', top: 'auto', display: 'flex' } as Record<string, string> | null,
-    sendable: true,
   };
   let calls: unknown[][] = [];
   const record = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
@@ -49,7 +48,7 @@ function setup() {
     icons: { setIcon: (element, name) => { icons.set(element.id, name); }, hydrate: () => {} },
     toast: record('toast'), edit: record('edit'), editStyles: record('styles'), editClasses: record('classes'), move: record('move'),
     editDrawn: record('drawn'), resizeDrawn: record('resize'), openComponent: record('component'),
-    retag: tagName => { calls.push(['retag', tagName]); return editor.sendable; },
+    retag: record('retag'),
   });
   const el = (id: string) => page.getElementById(id) ?? expect.fail(`no #${id} in the editor markup`);
   return {
@@ -116,14 +115,11 @@ test('jump to definition asks for the selected component', () => {
   expect(panel.written()).toEqual([['component', 'Button']]);
 });
 
-test('picking a tag writes it, and the picker keeps the tag the source has until the save comes back', () => {
+test('picking a tag asks for it, and the picker goes back to the tag the source has', () => {
   const panel = setup();
   panel.properties.open('div');
   panel.type('selected-tag-picker', 'main');
   expect([panel.written(), panel.values('selected-tag-picker')]).toEqual([[['retag', 'main']], ['div']]);
-  panel.editor.sendable = false;
-  panel.type('selected-tag-picker', 'nav');
-  expect(panel.values('selected-tag-picker')).toEqual(['nav']);
 });
 
 test('selecting an element fills every field from its computed styles', () => {
@@ -680,17 +676,17 @@ test('the page gives each kind of write its own sender, sends a new tag with the
   expect(wiring()).toMatchObject({ edit: 'one change', editStyles: 'styles in the project format', editClasses: 'classes', move: 'position', editDrawn: 'drawn' });
   wiring().resizeDrawn(DRAWN.source, { width: 300 });
   expect(resized).toEqual([[DRAWN.source, { width: 300 }]]);
-  expect(wiring().retag('main')).toBe(true);
+  wiring().retag('main');
   wiring().openComponent('Button');
   expect(sent).toEqual([
     { type: 'edit', file: 'src/App.tsx', line: 4, column: 7, expectedDigest: 'digest of src/App.tsx', change: { type: 'retag', tagName: 'main' } },
     { type: 'resolve_component', file: 'src/App.tsx', componentName: 'Button', openInEditor: true },
   ]);
   page.open = false;
-  expect(wiring().retag('nav')).toBe(false);
+  wiring().retag('nav');
   page.open = true;
   page.selectedElement = null;
-  expect(wiring().retag('nav')).toBe(false);
+  wiring().retag('nav');
   expect(sent).toHaveLength(2);
 });
 
