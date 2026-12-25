@@ -177,6 +177,21 @@ test('an undo that names no known step, or reuses the ID of an undo of another s
   expect(f.read()).toBe(before);
 });
 
+test('an editor that missed a history update gets the list when its undo is refused, so its next undo works', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  let list: any;
+  client.on('message', data => { const message = JSON.parse(String(data)); if (message.type === 'HISTORY_UPDATE') list = message; });
+  const undo = (transactionId: string) => request(client, { type: 'undo', transactionId, entry: list.stack[list.currentIndex].id });
+  await request(client, f.edit({ type: 'text', value: 'Changed' }));
+  const before = f.read();
+  const broadcast = vi.spyOn(f.server, 'broadcast').mockImplementation(() => { throw new Error('closed'); });
+  try { expect((await request(client, f.edit({ type: 'retag', tagName: 'a' }))).success).toBe(true); }
+  finally { broadcast.mockRestore(); }
+  expect((await undo('missed')).error).toMatch(/^NOTHING_TO_UNDO: Nothing undone/);
+  expect((await undo('again')).success).toBe(true);
+  expect(f.read()).toBe(before);
+});
+
 test('retries a transaction without another write, observer notification, or history entry', async () => {
   const f = await startTestProject(), client = await f.connect();
   let calls = 0;

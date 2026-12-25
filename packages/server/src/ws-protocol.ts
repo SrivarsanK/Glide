@@ -831,6 +831,8 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
     // Only the entry IDs: the full entries hold whole files, and the update already carries them.
     sendMessage(ws, { type: 'status', action, ...result, history: { stack: state.stack.map(({ id }) => ({ id })), currentIndex: state.currentIndex } });
   } catch (err: any) {
+    // The editor may have missed an update. With the current list, its next undo names the right step.
+    sendMessage(ws, { type: 'HISTORY_UPDATE', ...ctx.history.getState() });
     sendMessage(ws, { type: 'status', action, transactionId, success: false, error: err.message });
   }
 }
