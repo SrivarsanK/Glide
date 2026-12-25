@@ -4928,14 +4928,14 @@ async function answerAgent(message) {
         for (let attempt = 0; attempt < attemptsLeft && pin && !isPinLost(pin); attempt++) {
           const asked = pin, found = await frameAsk('inspect', { source: live(asked.source) });
           pin = openPin(start.id);
-          last = { source: asked.source, found: found };
+          last = { pin: asked, found: found };
           if (pin === asked) break;
         }
         if (!pin) return null;
-        // One that is saved all the time keeps its last answer, as long as that is about its place.
-        const found = last && last.source === pin.source ? last.found : null;
+        // An answer from before a save only tells that the element is there, as long as it is about the same place.
+        const there = last && last.pin.source === pin.source ? last.found : null;
         // An answer that came in another version does not hold when the version is back.
-        return { row: row(pin, found, !found), pin: isPinLost(pin) ? null : pin };
+        return { row: row(pin, last && last.pin === pin ? there : null, !there), pin: isPinLost(pin) ? null : pin };
       };
       const settled = await Promise.all(commentStore.open(canvasComments).map(start => settle(start, 3)));
       // A reinspection waits on the frame too. Judge every row again after that wait, and do not reply from the earlier pass.
@@ -4961,7 +4961,7 @@ async function answerAgent(message) {
       const judged = pending.map(entry => {
         const item = judge(entry);
         if (!item.again) return item.row;
-        return item.again.source === entry.row.source ? entry.row : row(item.again, null, true);
+        return row(item.again, null, item.again.source !== entry.row.source || entry.row.detached);
       });
       replyAgent(message.id, { requests: judged.filter(Boolean) });
       return;

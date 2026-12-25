@@ -640,9 +640,9 @@ describe('editor', () => {
     expect(await vm.runInContext('listed()', context)).toEqual(after(1));
     vm.runInContext(`upcoming = [['one', 'two']]`, context);
     expect(await vm.runInContext('listed()', context)).toEqual(after(3));
-    // One that is saved again each time it is asked for is still on the page.
+    // One that is saved again each time it is asked for is still on the page, but every answer about it is from before a save.
     vm.runInContext(`upcoming = Array(50).fill(['two'])`, context);
-    expect(await vm.runInContext('listed()', context)).toEqual(after(5));
+    expect(await vm.runInContext('listed()', context)).toEqual([['src/App.tsx:3:10', 'button', null, false]]);
     // The save comes after the first request was answered.
     vm.runInContext(`
       canvasComments = both.map(item => ({ ...item, digest: 'two' }));
