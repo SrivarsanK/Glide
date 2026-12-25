@@ -1,0 +1,247 @@
+# AI Issue Fix — the fix half of the loop. Policy, variables, jobs: `docs/loop-policy.md`. Logic: `scripts/loop-fix.py` at `LOOP_GATE_REF`.
+name: AI Issue Fix
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue_number: {description: 'The number of an agentsmarket-audit issue to fix.', required: true, type: number}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-issue-fix-${{ github.event.issue.number || inputs.issue_number }}
+  cancel-in-progress: false
+
+env:
+  AGENTSMARKET_CLI_VERSION: ${{ vars.AGENTSMARKET_CLI_VERSION || '0.36.0' }}
+  LAZY_FIX_VERSION: '0.1.7'
+  LOOP_GATE_REF: 0d7197ae358aa810e39af77715dd2dfb854b0a38
+  PROVIDER: ${{ vars.LAZY_FIX_PROVIDER || 'minimax' }}
+  MODEL: ${{ vars.LAZY_FIX_MODEL || 'MiniMax-M3' }}
+  TEST_COMMAND: ${{ vars.LAZY_FIX_TEST_COMMAND }}
+  SETUP_COMMAND: ${{ vars.LAZY_FIX_SETUP_COMMAND || '' }}
+  TEST_GLOB: ${{ vars.LAZY_FIX_TEST_GLOB || '(^|/)tests?/|(^|/)__tests__/' }}
+  REQUIRE_TEST: ${{ vars.LAZY_FIX_REQUIRE_TEST || 'true' }}
+  WORKING_DIR: ${{ vars.LAZY_FIX_WORKING_DIR || '.' }}
+  MAX_OPEN_PRS: ${{ vars.LAZY_FIX_MAX_OPEN_PRS || '3' }}
+  REPO_CONTEXT: ${{ vars.LAZY_FIX_REPO_CONTEXT || '' }}
+
+jobs:
+  fix:
+    name: Fix the finding
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions: {contents: read, issues: read, pull-requests: read}
+    env:
+      # The throwaway identity lives here, not in a self-hosted runner's HOME.
+      XDG_CONFIG_HOME: ${{ github.workspace }}/../loop-config
+      # Not secrets, so they are here and not on the steps that read them. The token is not: it is on the steps that need it and nowhere else.
+      REPO: ${{ github.repository }}
+      ISSUE: ${{ github.event.issue.number || inputs.issue_number }}
+      EVENT: ${{ github.event_name }}
+    outputs:
+      pr_ready: ${{ steps.fix.outputs.pr_ready }}
+      branch: ${{ steps.fix.outputs.branch }}
+      reason: ${{ steps.fix.outputs.reason || steps.policy.outputs.reason }}
+      # True when the issue was not a finding this loop filed, or the ceiling stopped the run: neither is a refusal, and neither is reported on the issue.
+      skipped: ${{ steps.finding.outputs.skip == 'true' || steps.ceiling.outputs.skip == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the script
+        run: curl -fsSL "https://raw.githubusercontent.com/agents-market/github-workflows/${LOOP_GATE_REF}/scripts/loop-fix.py" -o "$RUNNER_TEMP/loop-fix.py" && python3 -m py_compile "$RUNNER_TEMP/loop-fix.py"
+      - name: Read the finding
+        id: finding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSOCIATION: ${{ github.event.issue.author_association }}
+          AUTHOR: ${{ github.event.issue.user.login }}
+        run: python3 "$RUNNER_TEMP/loop-fix.py" finding
+      - name: Read the loop policy
+        id: policy
+        env:
+          # The path picks the rung: the last matching `paths:` rule wins.
+          FINDING_PATH: ${{ steps.finding.outputs.path }}
+        run: python3 "$RUNNER_TEMP/loop-fix.py" policy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Set the runner up and install the fix pipeline
+        id: install
+        run: |
+          python3 "$RUNNER_TEMP/loop-fix.py" setup
+          python3 "$RUNNER_TEMP/loop-fix.py" install
+      - name: Check the ceiling and the existing fix
+        id: ceiling
+        if: steps.finding.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 "$RUNNER_TEMP/loop-fix.py" ceiling
+      - name: Ask the model for a patch
+        id: fix
+        if: steps.finding.outputs.skip != 'true' && steps.ceiling.outputs.skip != 'true'
+        env:
+          MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          MIN_CONFIDENCE: '0.5'
+          PIPELINE_PATH: ${{ steps.install.outputs.path }}
+        run: python3 "$RUNNER_TEMP/loop-fix.py" patch
+      - name: Hand the patch to the verify job
+        if: steps.fix.outputs.pr_ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: loop-patch-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/loop-patch
+          if-no-files-found: error
+
+  verify:
+    name: Verify the patch
+    needs: fix
+    if: needs.fix.outputs.pr_ready == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      reason: ${{ steps.gate.outputs.reason }}
+      proposal: ${{ steps.gate.outputs.proposal }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Fetch the script
+        run: curl -fsSL "https://raw.githubusercontent.com/agents-market/github-workflows/${LOOP_GATE_REF}/scripts/loop-fix.py" -o "$RUNNER_TEMP/loop-fix.py" && python3 -m py_compile "$RUNNER_TEMP/loop-fix.py"
+      - name: Set the runner up
+        run: python3 "$RUNNER_TEMP/loop-fix.py" package-manager
+      - name: Take the patch
+        uses: actions/download-artifact@v4
+        with:
+          name: loop-patch-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/loop-patch
+      - name: Run the gate
+        id: gate
+        run: python3 "$RUNNER_TEMP/loop-fix.py" verify
+      - name: Keep the gate receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: loop-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/loop-verified/loop-receipt.json
+          if-no-files-found: ignore
+      - name: Hand the verified patch to the publish job
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: loop-verified-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/loop-verified
+          if-no-files-found: error
+
+  review:
+    name: Review the fix
+    needs: verify
+    if: needs.verify.result == 'success'
+    permissions: {contents: read, actions: read, pull-requests: write, issues: write}  # the reusable review declares writes; a caller must grant them
+    uses: agents-market/github-workflows/.github/workflows/ai-review.yml@0d7197ae358aa810e39af77715dd2dfb854b0a38
+    with:
+      provider: ${{ vars.LAZY_FIX_REVIEW_PROVIDER || 'minimax' }}
+      model: ${{ vars.LAZY_FIX_REVIEW_MODEL }}
+      diff_artifact: loop-verified-${{ github.run_id }}-${{ github.run_attempt }}
+    secrets:
+      MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+
+  publish:
+    name: Open the draft pull request
+    needs: [fix, verify, review]
+    if: needs.fix.outputs.pr_ready == 'true' && needs.verify.result == 'success' && needs.review.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the script
+        run: curl -fsSL "https://raw.githubusercontent.com/agents-market/github-workflows/${LOOP_GATE_REF}/scripts/loop-fix.py" -o "$RUNNER_TEMP/loop-fix.py" && python3 -m py_compile "$RUNNER_TEMP/loop-fix.py"
+      - name: Take the verified patch
+        uses: actions/download-artifact@v4
+        with:
+          name: loop-verified-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/loop-verified
+      - name: Push the branch and open the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number || inputs.issue_number }}
+          BASE: ${{ github.event.repository.default_branch }}
+          # The review's verdict, as the review job declared it: the second gate decides here, before anything is pushed.
+          REVIEW: ${{ toJSON(needs.review.outputs) }}
+        run: python3 "$RUNNER_TEMP/loop-fix.py" publish
+      # GITHUB_TOKEN PRs do not trigger `pull_request`; this names the CI workflow to dispatch instead.
+      - name: Start the repository's CI on the branch
+        if: vars.LAZY_FIX_CI_WORKFLOW != ''
+        env: {GH_TOKEN: '${{ github.token }}', WORKFLOW: '${{ vars.LAZY_FIX_CI_WORKFLOW }}', BRANCH: '${{ needs.fix.outputs.branch }}'}
+        run: gh workflow run "$WORKFLOW" --ref "$BRANCH"
+      # The receipt the verdict patched. The verify job uploaded its copy before the review ran, so this is the one that carries the review block.
+      - name: Keep the review receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: loop-receipt-final-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/loop-verified/loop-receipt.json
+          if-no-files-found: ignore
+
+  report:
+    name: Report a refused patch
+    needs: [fix, verify]
+    # A job that needs a failed job is skipped unless the condition says otherwise; `always()` would write on the issue of a cancelled run too.
+    if: ${{ !cancelled() && needs.fix.outputs.skipped != 'true' && (needs.fix.outputs.pr_ready != 'true' || needs.verify.result == 'failure') }}
+    runs-on: ubuntu-latest
+    # The issue is written and nothing else is; the pull requests are read, because the comment names the draft that is already open. `actions: write` is for the one more attempt a refusal asks for, and `contents: read` is what the dispatch reads the default branch with.
+    permissions: {issues: write, pull-requests: read, actions: write, contents: read}
+    steps:
+      - name: Fetch the script
+        run: curl -fsSL "https://raw.githubusercontent.com/agents-market/github-workflows/${LOOP_GATE_REF}/scripts/loop-fix.py" -o "$RUNNER_TEMP/loop-fix.py" && python3 -m py_compile "$RUNNER_TEMP/loop-fix.py"
+      - name: Tell the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number || inputs.issue_number }}
+          REASON: ${{ needs.verify.outputs.reason || needs.fix.outputs.reason }}
+          PROPOSAL: ${{ needs.verify.outputs.proposal }}
+        run: python3 "$RUNNER_TEMP/loop-fix.py" explain
+
+  report-review-failure:
+    name: Report a failed review
+    needs: [fix, verify, review]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.review.result != 'success' }}
+    runs-on: ubuntu-latest
+    permissions: {issues: write, pull-requests: read, contents: write}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the script
+        run: curl -fsSL "https://raw.githubusercontent.com/agents-market/github-workflows/${LOOP_GATE_REF}/scripts/loop-fix.py" -o "$RUNNER_TEMP/loop-fix.py" && python3 -m py_compile "$RUNNER_TEMP/loop-fix.py"
+      - name: Tell the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number || inputs.issue_number }}
+          BRANCH: ${{ needs.fix.outputs.branch }}
+        run: python3 "$RUNNER_TEMP/loop-fix.py" report

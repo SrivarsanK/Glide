@@ -1,0 +1,28 @@
+version: 2
+autonomy: patch
+paths:
+  # The general rule first, the specific one last: the last match wins.
+  # Findings outside the tested code are filed as issues and not patched.
+  - when: '*'
+    autonomy: propose
+  - when: 'packages/**|src/**|scripts/**'
+    autonomy: patch
+  # A finding about a test cannot be proven by the test gate: the assertion
+  # the fix adds passes on the old code too. The loop proposes and a human
+  # decides. Last match wins, so this line stays after the code rules.
+  - when: '*.test.ts|*.spec.ts'
+    autonomy: propose
+tests:
+  command: npm test
+  setup: npm ci
+  working_directory: .
+  glob: '\.(test|spec)\.ts$'
+  require_test: true
+limits:
+  max_open_prs: 2
+  max_issues_per_run: 3
+conventions: |
+  TypeScript npm workspace; Vitest. All suites live in src/__tests__/*.test.ts
+  and resolve workspace imports straight to source through vitest.config.ts.
+  A fix follows the file it edits: same style, no new dependency, no
+  reformatting, nothing under .github/, package-lock.json or generated dist/.
