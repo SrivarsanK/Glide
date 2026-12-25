@@ -1277,8 +1277,14 @@ function applyTransactionMappings(message) {
       delete restored.gone;
       if (historyId) restored.verifiedEntry = historyId;
       // Status for a delete arrives before its history entry exists. Undo has the entry on the redo stack.
-      if (!restored.goneEntry && history && history[historyIndex + 1] && history[historyIndex + 1].id) restored.goneEntry = history[historyIndex + 1].id;
-      else if (restored.goneEntry === '') delete restored.goneEntry;
+      // The next step may not be the delete, and the status names steps by id only: the panel knows what each one deleted.
+      if (!restored.goneEntry) {
+        const later = (history || []).slice(historyIndex + 1).map(entry => entry.id);
+        const deletion = historyPanel.position().stack.find(entry => later.includes(entry.id)
+          && entry.deletedSourceIds?.includes(parsed.file + ':' + parsed.line + ':' + parsed.column));
+        if (deletion) restored.goneEntry = deletion.id;
+        else delete restored.goneEntry;
+      }
       return restored;
     }
     // The same bytes can come from deleting a different element. Only this delete's history entry counts.
