@@ -386,6 +386,8 @@ export class HistoryStore {
           throw new Error('HISTORY_CONFLICT: History changed during restoration.');
         }
         this.currentIndex = targetIndex;
+        // An undo asked for before this move can arrive after it. With a new time, it no longer names this step.
+        if (targetIndex >= 0) this.stack[targetIndex].timestamp++;
       },
     };
   }

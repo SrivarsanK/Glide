@@ -160,7 +160,8 @@ test('two tabs that undo the same step take back that step only', async () => {
   expect(replies.filter(reply => reply.success)).toHaveLength(1);
   expect(replies.find(reply => !reply.success).error).toBe('NOTHING_TO_UNDO: Nothing undone. The last change is a different one now.');
   expect(f.read()).toBe(before);
-  expect((await request(tab2, { type: 'undo', transactionId: 'undo-next', entry: step(stack[0]) })).success).toBe(true);
+  const { history } = replies.find(reply => reply.success);
+  expect((await request(tab2, { type: 'undo', transactionId: 'undo-next', entry: history.stack[history.currentIndex] })).success).toBe(true);
 });
 
 test('an undo leaves a typing step alone when another tab has added to it', async () => {
@@ -204,30 +205,36 @@ test('an undo that names no known step, or reuses the ID of an undo of another s
   expect(f.read()).toBe(before);
 });
 
-test('a refused undo or redo is refused again when it is sent again, also when it would work by then', async () => {
-  const f = await startTestProject(), tab = await f.connect(), other = await f.connect();
-  const original = f.read();
+test('an undo never takes back a step that another tab made the last one again since it was asked for', async () => {
+  const f = await startTestProject(), tab = await f.connect(), other = await f.connect(), original = f.read();
   await request(tab, f.edit({ type: 'text', value: 'Changed' }));
   const first = f.read();
   await request(tab, f.edit({ type: 'retag', tagName: 'a' }));
-  const second = f.read();
-  const { stack } = await request(tab, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
-  // The reply is lost, the other tab makes the request possible, and the editor sends it again when it reconnects.
-  const resend = async (message: object, error: RegExp, between: 'undo' | 'redo', after: string) => {
-    expect((await request(tab, message)).error).toMatch(error);
-    expect((await request(other, { type: between, transactionId: `${between} by the other tab` + JSON.stringify(message) })).success).toBe(true);
-    expect((await request(tab, message)).error).toMatch(error);
-    expect(f.read()).toBe(after);
-  };
-  const undoFirst = { type: 'undo', transactionId: 'not the last', entry: step(stack[0]) };
-  await resend({ type: 'redo', transactionId: 'at the end' }, /^NOTHING_TO_REDO/, 'undo', first);
-  await request(other, { type: 'redo', transactionId: 'back to the end' });
+  const second = f.read(), stale = /^NOTHING_TO_UNDO: Nothing undone/;
+  const steps = async () => (await request(tab, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE')).stack.map(step);
+  let id = 0;
+  // Every ID is a new one, so an answer the server remembers cannot help. It forgets them after 200 others.
+  const send = (client: typeof tab, type: 'undo' | 'redo', entry?: object) => request(client, { type, transactionId: String(id++), entry });
+
+  const [, last] = await steps();
+  expect((await send(tab, 'undo', last)).success).toBe(true);
+  expect((await send(other, 'redo')).success).toBe(true);
+  expect((await send(tab, 'undo', last)).error).toMatch(stale);
   expect(f.read()).toBe(second);
-  await resend(undoFirst, /^NOTHING_TO_UNDO: Nothing undone/, 'undo', first);
-  expect((await request(tab, { ...undoFirst, entry: step(stack[1]) })).error).toMatch(/^TRANSACTION_CONFLICT/);
-  expect((await request(tab, { ...undoFirst, transactionId: 'a new click' })).success).toBe(true);
+
+  const [before] = await steps();
+  expect((await send(tab, 'undo', before)).error).toMatch(stale);
+  expect((await send(other, 'undo')).success).toBe(true);
+  expect((await send(tab, 'undo', before)).error).toMatch(stale);
+  expect(f.read()).toBe(first);
+
+  const [current] = await steps();
+  expect((await send(tab, 'undo', current)).success).toBe(true);
   expect(f.read()).toBe(original);
-  await resend({ ...undoFirst, transactionId: 'at the start' }, /^NOTHING_TO_UNDO: Nothing to undo/, 'redo', first);
+  expect((await send(tab, 'undo', current)).error).toBe('NOTHING_TO_UNDO: Nothing to undo.');
+  expect((await send(other, 'redo')).success).toBe(true);
+  expect((await send(tab, 'undo', current)).error).toMatch(stale);
+  expect(f.read()).toBe(first);
 });
 
 test('an editor that missed a history update gets the list when its undo is refused, so its next undo works', async () => {

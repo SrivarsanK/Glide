@@ -68,7 +68,7 @@ A selection in the file ends unless the same element is still at its line; stage
 ## 4. Transactions (`packages/server/src/mutation-service.ts`)
 
 - **One at a time.** Transactions run in sequence.
-- **Idempotent.** A repeated transaction ID returns the first result, also when that was a refused undo or redo. The same ID with different content gives `TRANSACTION_CONFLICT`.
+- **Idempotent.** A repeated transaction ID returns the first successful result, and with different content gives `TRANSACTION_CONFLICT`. The server keeps the 200 most recent results. A failed request is not kept, so its ID runs again.
 - **Digest gate.** Each operation has `expectedDigest` (SHA-256 of the file). A mismatch gives `STALE_DIGEST`. The digest is the one the line number came from, never a newer one.
 - **Element gate (JSX).** An optional hash on the element gives `STALE_NODE` if the element changed.
 - **Atomic write.** Each file is written to a temp file, checked again, then renamed. A failure restores the files already written (including multi-file edits such as CSS keyframe animations).
@@ -137,6 +137,6 @@ The first message must be `hello` with the session token from the editor page. O
 | `agent-query` / `agent-query-result` | Both | Server → Client live MCP canvas queries (`get_selection`, `capture_screenshot`, `inspect_element`, `get_requests`, `resolve_request`) and Client → Server replies |
 | `agent-activity` | Server → Client | Live MCP tool-call presence broadcast shown in `#agent-badge` |
 | `agent-edit` | Server → Client | An MCP edit was saved: `changedFiles`, `selectionRemaps` and `deletedSourceIds`, sent after `HISTORY_UPDATE` and before the new `tree` so the selection and staged edits follow |
-| `undo`, `redo` (also `UNDO`, `REDO`), `JUMP_TO_HISTORY`, `GET_HISTORY` | Client → Server | History; replies with `HISTORY_UPDATE` (and `status` on undo/redo). `undo` can name its step in `entry` (`id` and `timestamp`), and is refused with `NOTHING_TO_UNDO` when that is not the last step, or typing has added to it |
+| `undo`, `redo` (also `UNDO`, `REDO`), `JUMP_TO_HISTORY`, `GET_HISTORY` | Client → Server | History; replies with `HISTORY_UPDATE` (and `status` on undo/redo). `undo` can name its step in `entry` (`id` and `timestamp`), and is refused with `NOTHING_TO_UNDO` when that is not the last step. A step gets a later `timestamp` when typing adds to it or an undo, redo or jump lands on it, so an undo from before that is refused too |
 | `git-branch-create`, `git-branch-finalize`, `git-branch-publish` | Client → Server | Git sandbox, commit, push, and PR publish; reply `git-status` |
 | `set-target-port` / `target-port` | Both | Point standalone proxy server at a different local dev server port |

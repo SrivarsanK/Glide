@@ -115,10 +115,10 @@ interface InsertionPoint {
 export type RequestId = number | string;
 
 interface HistoryStep { transactionId?: string }
-/** Names a step as it was at one time. Typing that adds to the last step keeps its id and gives it a later time. */
+/** Names a step as it was at one time. It keeps its id, but gets a later time when typing adds to it or an undo, redo or jump lands on it. */
 export type HistoryStepName = Pick<HistoryEntry, 'id' | 'timestamp'>;
 
-/** `entry` is the step to take back. When it is not the last one any more, or has more in it, nothing is undone. */
+/** `entry` is the step to take back. When it is not the last one any more, or its time has changed, nothing is undone. */
 interface UndoStep extends HistoryStep { entry?: HistoryStepName }
 
 interface NoFields {}
