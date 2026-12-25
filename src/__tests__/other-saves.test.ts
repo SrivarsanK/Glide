@@ -172,10 +172,27 @@ test('a save this editor did not hear of ends every reference to the file, and l
   expect(run(`[selected(), applied[0] === first, pick('App.tsx:3:5')]`)).toEqual([null, true, null]);
 });
 
+test('edits that still wait when another program rewrites their element leave first, with the version and element they were made on', () => {
+  const { run, outside } = setup();
+  run(`const first = getFileDigest('App.tsx'), left = []; transport.send = message => { left.push([message.line, message.hash, getFileDigest('App.tsx') === first]); };
+    _pendingEdits.push({ source: 'App.tsx:3:5:aaaa', change: { type: 'text', value: 'Mine' } }); _editTimer = 1;
+    const clearTimeout = () => {}; _styleTimers.set('k', { timer: 2, target: 'App.tsx:4:5:bbbb', flush() { const { line, hash } = parseSource(this.target); transport.send({ line, hash }); } })`);
+  outside('<h1 id="other">Other</h1>', '<p id="other">Other</p>', B);
+  expect(run('left')).toEqual([[4, 'bbbb', true], [3, 'aaaa', true]]);
+  expect(run(`getFileDigest('App.tsx') === first`)).toBe(false);
+});
+
+test('a tree that was asked for in the background brings the version of its file, and does not open it', () => {
+  const { run } = setup();
+  const answer = (name: string, extra: object) => run(`acceptTreeMessage(${JSON.stringify({ type: 'tree', file: name, requestedFile: name, relativeFile: name, digest: 'c1', tree: [], workspaceObjects: [], generation: 1, ...extra })})`);
+  expect([answer('Card.tsx', { background: true }), run(`getFileDigest('Card.tsx')`)]).toEqual([false, 'c1']);
+  expect([answer('Card.tsx', {}), answer('App.tsx', { background: true })]).toEqual([true, true]);
+});
+
 describe('a comment pin belongs to the version it was placed on', () => {
   const pinned = (run: (script: string) => unknown) => run(`var canvasComments = [{ id: 'c', source: 'App.tsx:3:5' }], draftAnchor = { source: 'App.tsx:4:5' };
     var stored = JSON.stringify(canvasComments); const localStorage = { getItem: () => stored, setItem(key, value) { stored = value; } };
-    const commentStore = { load: raw => JSON.parse(raw) }; var drawn = []; function renderComments() { drawn = canvasComments.map(isPinLost); } ${declarations('isPinLost', 'loadComments', 'openComments', 'saveComments')}
+    const commentStore = { load: raw => JSON.parse(raw) }; var drawn = []; function renderComments() { drawn = canvasComments.map(isPinLost); } ${constant('foundNotes')} ${declarations('isPinLost', 'pinDigest', 'noteVersions', 'loadComments', 'openComments', 'saveComments')}
     const pins = () => [...canvasComments, draftAnchor].map(pin => [place(pin.source), !!pin.gone])`);
   const placed = [['3:5', false], ['4:5', false]];
   const versionOf = ([message]: ServerMessage[]) => (message.type === 'source-saved' ? message.changedFiles[0].newDigest : '');
@@ -238,10 +255,55 @@ describe('a comment pin belongs to the version it was placed on', () => {
     const { run, outside } = setup();
     pinned(run);
     run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:3:5', digest: 'yesterday' }, { id: 'd', source: 'App.tsx:9:5', digest: 'yesterday', gone: true, reviveDigest: 'yesterday' }]);
-      loadComments(); openComments()`);
+      loadComments(); openComments(); renderComments()`);
+    expect(run('drawn')).toEqual([false, true]);
     outside('<nav>Menu</nav>', H1, P, B);
     expect(run('pins().slice(0, 2)')).toEqual([['4:5', false], ['9:5', true]]);
     expect(run('canvasComments[1].digest')).toBe('yesterday');
+  });
+
+  test('a deleted note that a tab found keeps its version through a save that goes unheard, and comes back with it', () => {
+    const { run, unheard, outside, receive } = setup();
+    pinned(run);
+    const placed = run(`getFileDigest('App.tsx')`);
+    outside(P, B);
+    run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:3:5', digest: '${placed}', gone: true, reviveDigest: '${placed}' }]); loadComments(); openComments()`);
+    const digest = versionOf(unheard(B));
+    receive({ type: 'tree', file: 'App.tsx', requestedFile: 'App.tsx', digest, tree: [], workspaceObjects: [], generation: 1 });
+    expect(run('[pins()[0], canvasComments[0].digest]')).toEqual([['3:5', true], placed]);
+    outside(H1, P, B);
+    expect(run('[pins()[0], canvasComments.map(isPinLost)]')).toEqual([['3:5', false], [false]]);
+  });
+
+  test('a tab that opens leaves the versions of the notes for one that has yet to hear of a save', () => {
+    const late = setup(), opening = setup(code(H1, H1, P, B));
+    [late, opening].forEach(({ run }) => pinned(run));
+    // Another tab took the note along with this save and stored it.
+    const [save] = late.unheard(H1, H1, P, B), notes = JSON.stringify([{ id: 'c', source: 'App.tsx:4:5', digest: versionOf([save]) }]);
+    opening.run(`stored = ${JSON.stringify(notes)}; loadComments(); openComments()`);
+    late.run(`stored = ${JSON.stringify(opening.run('stored'))}`);
+    late.receive(save);
+    expect(late.run('pins()[0]')).toEqual(['4:5', false]);
+    // The one that opened follows the next save.
+    opening.outside('<nav>Menu</nav>', H1, H1, P, B);
+    expect(opening.run('pins()[0]')).toEqual(['5:5', false]);
+  });
+
+  test.each(['tree', 'save'])('a note that a tab found stays on the version the tab opened with, when a save goes unheard and a %s is the first to tell', first => {
+    const { run, unheard, outside, receive } = setup();
+    pinned(run);
+    run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:3:5', digest: getFileDigest('App.tsx') }]); loadComments(); openComments()`);
+    const digest = versionOf(unheard('<nav>Menu</nav>', H1, P, B));
+    if (first === 'tree') {
+      receive({ type: 'tree', file: 'App.tsx', requestedFile: 'App.tsx', digest, tree: [], workspaceObjects: [], generation: 1 });
+      expect(run('drawn')).toEqual([true]);
+    }
+    // The heading is on line 4 there, so what these lines hold now is not what the note is about.
+    outside('<nav>Menu</nav>', '<hr />', H1, P, B);
+    outside('<hr />', '<nav>Menu</nav>', '<hr />', H1, P, B);
+    expect(run('pins()[0]')).toEqual(['3:5', false]);
+    outside(H1, P, B);
+    expect(run('[pins()[0], canvasComments.map(isPinLost)]')).toEqual([['3:5', false], [false]]);
   });
 
   test('it follows each save once, also when two saves have the same ID', () => {

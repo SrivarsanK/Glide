@@ -185,6 +185,13 @@ export class RevisionLog {
     return !!this.find(file);
   }
 
+  /** Whether the file had this content before, and has not now. Line endings do not count, since a source map can have others. */
+  isPast(file: string, content: string | null): boolean {
+    const log = this.find(file), text = (value: string) => value.replace(/\r\n?/g, '\n');
+    if (!log || content === null || text(log.content) === text(content)) return false;
+    return log.revisions.some(({ before }) => text(before) === text(content));
+  }
+
   /** Looks for an outside save of a file Glide has read. A deleted file counts as an empty one. Fails when it cannot be read. */
   async refresh(file: string): Promise<void> {
     const log = this.find(file);

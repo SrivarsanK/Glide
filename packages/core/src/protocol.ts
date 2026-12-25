@@ -137,7 +137,8 @@ export interface ClientMessages {
   arrange: StructuralEdit;
   'agent-query-result': { id: number; result?: unknown };
   'list-routes': NoFields;
-  'get-tree': { file?: string };
+  /** In the background: the editor wants the file's version, and keeps the file it has open. */
+  'get-tree': { file?: string; background?: boolean };
   /** `file` is missing until the editor has a file open. */
   'get-element-source': { requestId?: RequestId; file?: string; line: number; column: number; source?: string; includeFile?: boolean };
   'clipboard-paste': SourceTarget & InsertionPoint & { kind: 'svg' | 'html' | 'text' | 'image-url'; content?: string; url?: string; alt?: string };
@@ -286,7 +287,7 @@ export interface ServerMessages {
     success: boolean; requestId?: RequestId; count?: number;
   } & HistoryOutcome;
   'source-resolved': { requestId?: RequestId } & ({ success: false } | { success: true; source: string; stamp: string; digest?: string; hash?: string });
-  tree: { file: string | null; requestedFile?: string } & (
+  tree: { file: string | null; requestedFile?: string; background?: boolean } & (
     | { relativeFile: string; tree: ComponentTreeNode[]; workspaceObjects: WorkspaceObject[]; digest: string; generation: number;
       /** The first version read of a file that was saved a moment ago, so the page may still show the one before it. */
       justSaved?: boolean }

@@ -157,7 +157,7 @@ describe('editor', () => {
     expect(vm.runInContext('selectedSources', context)).toEqual(['src/App.tsx:3:5']);
   });
 
-  const saved = ['setFileDigest', 'applyTransactionMappings', 'trackStaleStamps', 'pendingStampRemaps', '_styleTimers', '_pendingEdits'];
+  const saved = ['setFileDigest', 'applyTransactionMappings', 'trackStaleStamps', 'pendingStampRemaps', '_styleTimers', '_pendingEdits', 'pinDigest', 'noteVersions', 'foundNotes'];
   const moved = (pairs: [number, number][]) => `{ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'd' }], selectionRemaps: [${
     pairs.map(([from, to]) => `{ oldSourceId: 'src/App.tsx:3:${from}', oldHash: '00000000', newHash: '00000000', newCoordinates: { line: 3, column: ${to} } }`).join(', ')}] }`;
 
@@ -287,7 +287,7 @@ describe('editor', () => {
       const open = nodes.filter(item => item.id === 'temp-comment-pin' && !item.removed).pop();
       open.note = 'still typing';
       canvasComments[0].source = 'src/App.tsx:3:80';
-      applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'd' }], selectionRemaps: [
+      applyTransactionMappings({ success: true, actor: 'external', rewrittenSourceIds: ['src/App.tsx:3:10'], changedFiles: [{ path: 'src/App.tsx', newDigest: 'd' }], selectionRemaps: [
         { oldSourceId: 'src/App.tsx:3:10', oldHash: '00000000', newHash: 'aaaaaaaa', newCoordinates: { line: 3, column: 12 } }
       ] });
     `, context);
@@ -298,7 +298,7 @@ describe('editor', () => {
     context.localStorage = { getItem: () => stored, setItem: (key: string, value: string) => { if (key === 'glide_canvas_comments') stored = value; } };
     vm.runInContext(`nodes.filter(item => item.handlers['#comment-post-btn']).pop().handlers['#comment-post-btn']({ stopPropagation() {} })`, context);
     expect(vm.runInContext('canvasComments[canvasComments.length - 1]', context)).toMatchObject({
-      text: 'Make it blue', source: 'src/App.tsx:3:12:aaaaaaaa', digest: 'd', tag: 'button', kind: 'request' });
+      text: 'Make it blue', source: 'src/App.tsx:3:12:aaaaaaaa', digest: 'd', tag: 'button', kind: 'request', changed: true });
     expect(JSON.parse(stored).map((item: { text: string }) => item.text)).toEqual(['Hi', 'Elsewhere', 'Make it blue']);
     delete context.localStorage;
 

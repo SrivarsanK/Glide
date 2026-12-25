@@ -108,7 +108,7 @@ const REQUESTS: { [T in RequestType]: Fields<ClientMessages[T]> } = {
   arrange: structuralEdit,
   'agent-query-result': { id: number, result: anything },
   'list-routes': {},
-  'get-tree': { file: optional(text) },
+  'get-tree': { file: optional(text), background: optional(flag) },
   'get-element-source': { requestId, file: optional(text), line: number, column: number, source: optional(text), includeFile: optional(flag) },
   'clipboard-paste': { ...target, ...insertionPoint, kind: oneOf('svg', 'html', 'text', 'image-url'), content: optional(text), url: optional(text), alt: optional(text) },
   'list-assets': { requestId },

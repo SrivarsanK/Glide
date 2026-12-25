@@ -150,6 +150,11 @@ async function handleResolveSource(ws: WebSocket, message: ClientMessage<'resolv
       return;
     }
     const assessed = ctx.assessOwner(resolved, message.tagName);
+    // The page still shows an older version, so this says nothing about the element that is at the place now.
+    if (typeof assessed === 'string' && ctx.mutations.revisions.isPast(ctx.projectPaths.resolve(resolved.file), resolved.sourcesContent)) {
+      sendMessage(ws, { type: 'source-resolved', requestId: message.requestId, success: false });
+      return;
+    }
     if (typeof assessed === 'string') {
       ctx.ownerProof.delete(stamp);
       ctx.putBounded(ctx.ownerReadonly, stamp, assessed, 500);
@@ -217,7 +222,7 @@ function handleGetTree(ws: WebSocket, message: ClientMessage<'get-tree'>, ctx: G
     try {
       tree = buildComponentTree(code, file);
     } catch (err) {
-      sendMessage(ws, { type: 'tree', file, relativeFile: ctx.projectPaths.relative(file), requestedFile, tree: null, error: formatErrorMessage(err) });
+      sendMessage(ws, { type: 'tree', file, relativeFile: ctx.projectPaths.relative(file), requestedFile, background: message.background, tree: null, error: formatErrorMessage(err) });
       return;
     }
     let workspaceObjects: WorkspaceObject[] = [];
@@ -230,6 +235,7 @@ function handleGetTree(ws: WebSocket, message: ClientMessage<'get-tree'>, ctx: G
       file,
       relativeFile: ctx.projectPaths.relative(file),
       requestedFile,
+      background: message.background,
       tree,
       workspaceObjects,
       digest,
@@ -372,12 +378,13 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
     }
     const { line, column, expectedDigest, hash } = requireEditTarget(file, message, ctx);
     const { kind, alt = '', content = '' } = message;
-    let markup = '', graphic = '', svg = '';
+    let markup = '', asset = '', uploaded: fs.BigIntStats | undefined;
     if (kind === 'svg') {
       const sanitized = sanitizeClipboardMarkup(content, 'svg');
       if (Buffer.byteLength(content, 'utf8') > SVG_INLINE_LIMIT_BYTES) {
-        svg = sanitized.svgXml!;
-        graphic = saveUploadedAssetBuffer(ctx.projectPaths.root, Buffer.from(svg, 'utf8'), 'pasted-graphic.svg', { allowSvg: true });
+        const graphic = saveUploadedAssetBuffer(ctx.projectPaths.root, Buffer.from(sanitized.svgXml!, 'utf8'), 'pasted-graphic.svg', { allowSvg: true });
+        asset = ctx.projectPaths.resolve(`public${graphic}`, false);
+        uploaded = fs.statSync(asset, { bigint: true });
         markup = `<img src=${jsxStringAttr(graphic)} alt=${jsxStringAttr(alt)} />`;
       } else {
         markup = sanitized.jsx;
@@ -412,10 +419,11 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
     });
     // The paste was refused, or an earlier try of the same request saved it with a file of its own. A failed save that could
     // not be taken back leaves the markup in the source, whatever its file is called now.
-    if (graphic && saved === false) {
-      const asset = ctx.projectPaths.resolve(`public${graphic}`, false);
-      // Another program can have put a file of its own there since.
-      if (fs.existsSync(asset) && fs.readFileSync(asset, 'utf8') === svg) fs.rmSync(asset);
+    if (uploaded && saved === false) {
+      const now = fs.statSync(asset, { bigint: true, throwIfNoEntry: false });
+      // Another program can have put a file of its own there since, also one with the same content.
+      // shortcut: it still can between this check and the removal, because Node has no call that does both. Upgrade when it gets one.
+      if (now?.ino === uploaded.ino && now.mtimeNs === uploaded.mtimeNs) fs.rmSync(asset);
     }
   } catch (error: any) {
     sendMessage(ws, {

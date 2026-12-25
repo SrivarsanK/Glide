@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { encode } from '@jridgewell/sourcemap-codec';
 import type WebSocket from 'ws';
 import type { SourceChange } from '../../packages/core/src/index.js';
 import { computeNodeHash } from '../../packages/core/src/utils.js';
@@ -650,6 +651,38 @@ describe('what a running server tells the open editors', () => {
     }
   });
 
+  test('a lookup from a page that still shows an older version says nothing about the element that is at the place now', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), { file, line, column } = target('<p>');
+    const NOW = PAGE.replace('<p>', '<i>New</i>\n    <p>');
+    expect(target('<i>', NOW)).toMatchObject({ line, column });
+    const lookUp = async (sourcesContent: string, meanwhile = () => {}, tagName = 'p') => {
+      const map = { version: 3, sources: ['App.tsx'], sourcesContent: [sourcesContent], names: [], mappings: encode([[[0, 0, line - 1, column - 1]]]) };
+      vi.spyOn(f.server as unknown as { loadOwnerModule(): Promise<string> }, 'loadOwnerModule').mockImplementation(async () => {
+        meanwhile();
+        return `x\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString('base64')}\n`;
+      });
+      return (await request(client, { type: 'resolve-source', requestId: 1, source: 'runtime', tagName, frames: ['at App (http://127.0.0.1:5173/App.tsx:1:1)'] }, 'source-resolved')).success;
+    };
+    const edit = async () => (await request(client, { type: 'edit', transactionId: randomUUID(), file, line, column, expectedDigest: contentDigest(f.read()), change: style({ color: 'red' }) })).error;
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    expect(await lookUp(PAGE.replace(/\n/g, '\r\n'), () => f.write('App.tsx', NOW))).toBe(false);
+    expect(await edit()).toBeUndefined();
+    expect(f.read()).toMatch(/<i style[^>]*>New<\/i>/);
+    // A copy that never was the file does not get newer, so the place stays read-only and the edit says why.
+    expect(await lookUp('not the file')).toBe(true);
+    expect(await edit()).toBe('UNMAPPED_SOURCE: the source map does not match the file');
+    // An old version that the file is back at is the newest one, so what a lookup finds there counts, also when it is a refusal.
+    f.write('App.tsx', PAGE);
+    expect(await lookUp(PAGE, undefined, 'b')).toBe(true);
+    expect(await edit()).toBe('UNMAPPED_SOURCE: the source tag is p');
+  });
+
+  test('a tree says whether it was asked for in the background', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    expect((await request(client, { type: 'get-tree', file: 'App.tsx', background: true }, 'tree')).background).toBe(true);
+    expect((await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).background).toBeUndefined();
+  });
+
   test('what makes a component read-only ends when another program saves a file that Glide has not read', async () => {
     const f = await startTestProject(PAGE);
     const { ownerReadonly, watcher } = f.server as unknown as { ownerReadonly: Map<string, string>; watcher: { emit(event: string, file: string): void } };
@@ -768,8 +801,14 @@ describe('what a running server tells the open editors', () => {
       expect(heard.filter(Boolean)).toEqual(['STALE_NODE: Refused']);
     };
     await paste(asset => fs.rmSync(asset));
-    await paste(asset => fs.writeFileSync(asset, '<svg>Mine</svg>'));
-    expect(fs.readdirSync(assets).map(name => fs.readFileSync(path.join(assets, name), 'utf8'))).toEqual(['<svg>Mine</svg>']);
+    let mine = '';
+    await paste(asset => {
+      fs.writeFileSync(`${asset}.new`, mine = fs.readFileSync(asset, 'utf8'));
+      fs.renameSync(`${asset}.new`, asset);
+    });
+    expect(fs.readdirSync(assets).map(name => fs.readFileSync(path.join(assets, name), 'utf8'))).toEqual([mine]);
+    await paste(() => {});
+    expect(fs.readdirSync(assets)).toHaveLength(1);
   });
 
   test('text typed into two elements is two undo steps, also when the second one now has the place that the first one had', async () => {

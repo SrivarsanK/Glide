@@ -711,7 +711,7 @@ test('after a reconnect the editor asks for every file it knows, the open one la
     ${['normalizePathSlash', 'sameSourceFile', 'knownFiles'].map(fn).join(' ')}
     (message => { ${authenticated} })({ type: 'authenticated' });`, context);
   expect(vm.runInContext('sent', context)).toEqual([
-    { type: 'get-tree', file: 'Card.tsx' }, { type: 'get-tree', file: 'App.tsx' }, { type: 'sync', requestId: 4 }, { type: 'list-routes' },
+    { type: 'get-tree', file: 'Card.tsx', background: true }, { type: 'get-tree', file: 'App.tsx' }, { type: 'sync', requestId: 4 }, { type: 'list-routes' },
   ]);
 });
 
