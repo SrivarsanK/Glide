@@ -1377,6 +1377,8 @@ function applyTransactionMappings(message, untracked = []) {
     }
     return item;
   };
+  // Before the pins are drawn, which look for their elements at the places the page still shows.
+  trackStaleStamps(remaps.filter(item => !untracked.some(file => sameSourceFile((parseSource(item.oldSourceId) || {}).file, file))));
   let commentsMoved = false;
   const settledComments = new Set();
   if (typeof canvasComments !== 'undefined') {
@@ -1408,7 +1410,6 @@ function applyTransactionMappings(message, untracked = []) {
   }
   if (commentsMoved && typeof saveComments === 'function') saveComments();
   if (!remaps.length) return;
-  trackStaleStamps(remaps.filter(item => !untracked.some(file => sameSourceFile((parseSource(item.oldSourceId) || {}).file, file))));
   selectedSources = selectedSources.map(remap);
   const remapOwners = item => (Array.isArray(item.owners) ? { ...item, owners: item.owners.map(owner => ({ ...owner, source: remap(owner.source) })) } : item);
   if (selectionSnapshots.size) {
@@ -4920,30 +4921,29 @@ async function answerAgent(message) {
         source: item.source || null, tag: !detached && found ? found.tag : item.tag || null,
         className: !detached && found ? found.className : null, detached: detached
       });
-      // Each inspect waits on the frame. A save during that wait replaces the record the loop captured.
+      const openPin = id => canvasComments.find(item => item.id === id && item.kind === 'request' && !item.done);
+      // Each inspect waits on the frame. A save during that wait replaces the pin's object, and the answer can be from before it.
       const settle = async (start, attemptsLeft) => {
-        for (let attempt = 0; attempt < attemptsLeft; attempt++) {
-          const item = canvasComments.find(entry => entry.id === start.id);
-          if (!item || item.kind !== 'request' || item.done) return null;
-          if (isPinLost(item)) return { row: row(item, null, true), source: item.source, lost: true };
-          const source = item.source;
-          const found = await frameAsk('inspect', { source: live(source) });
-          const after = canvasComments.find(entry => entry.id === start.id);
-          if (!after || after.kind !== 'request' || after.done) return null;
-          if (isPinLost(after)) return { row: row(after, null, true), source: after.source, lost: true };
-          if (after.source === source) return { row: row(after, found, !found), source: after.source, lost: false };
+        let pin = openPin(start.id), last = null;
+        for (let attempt = 0; attempt < attemptsLeft && pin && !isPinLost(pin); attempt++) {
+          const asked = pin, found = await frameAsk('inspect', { source: live(asked.source) });
+          pin = openPin(start.id);
+          last = { source: asked.source, found: found };
+          if (pin === asked) break;
         }
-        const item = canvasComments.find(entry => entry.id === start.id);
-        return item && item.kind === 'request' && !item.done ? { row: row(item, null, true), source: item.source, lost: isPinLost(item) } : null;
+        if (!pin) return null;
+        // One that is saved all the time keeps its last answer, as long as that is about its place.
+        const found = last && last.source === pin.source ? last.found : null;
+        // An answer that came in another version does not hold when the version is back.
+        return { row: row(pin, found, !found), pin: isPinLost(pin) ? null : pin };
       };
       const settled = await Promise.all(commentStore.open(canvasComments).map(start => settle(start, 3)));
       // A reinspection waits on the frame too. Judge every row again after that wait, and do not reply from the earlier pass.
       const judge = entry => {
-        if (!entry) return { row: null };
-        const current = canvasComments.find(item => item.id === entry.row.id);
-        if (!current || current.kind !== 'request' || current.done) return { row: null };
+        const current = entry && openPin(entry.row.id);
+        if (!current) return { row: null };
         if (isPinLost(current)) return { row: row(current, null, true) };
-        if (!entry.lost && current.source === entry.source) return { row: entry.row };
+        if (current === entry.pin) return { row: entry.row };
         return { again: current };
       };
       let pending = settled;
@@ -4960,7 +4960,8 @@ async function answerAgent(message) {
       }
       const judged = pending.map(entry => {
         const item = judge(entry);
-        return item.again ? row(item.again, null, true) : item.row;
+        if (!item.again) return item.row;
+        return item.again.source === entry.row.source ? entry.row : row(item.again, null, true);
       });
       replyAgent(message.id, { requests: judged.filter(Boolean) });
       return;

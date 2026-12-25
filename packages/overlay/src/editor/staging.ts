@@ -277,10 +277,13 @@ export function createStaging(options: StagingOptions) {
       staged.set(source, byKey.set(key, item));
     };
     const left: [source: string, key: string, item: StagedEdit][] = [];
+    // The file is at the version of these edits again, so their places are right. A newer edit of the same element takes its key below.
+    const isBack = ({ parsed }: StagedEdit) => changeTo(parsed.file)?.newDigest === parsed.expectedDigest;
+    before.forEach(([source, byKey]) => byKey.forEach((item, key) => { if (isBack(item)) keep(source, key.trimEnd(), item); }));
     before.forEach(([source, byKey]) => {
       const nextSource = move(source);
-      byKey.forEach((item, slot) => {
-        const key = slot.trimEnd();
+      byKey.forEach((item, key) => {
+        if (isBack(item)) return;
         const { change, parsed } = item, changed = changeTo(parsed.file);
         const current = !changed || parsed.expectedDigest === changed.oldDigest;
         if (current && !save.actor && names(save.deletedSourceIds, source)) return;

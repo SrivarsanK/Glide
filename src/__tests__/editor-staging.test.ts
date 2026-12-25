@@ -272,6 +272,7 @@ test.each([['first', ['App.tsx:2:1', 'App.tsx:4:1']], ['second', ['App.tsx:4:1',
     order.forEach(source => staging.stage(source, color(source === 'App.tsx:2:1' ? 'deleted' : 'kept')));
     heard('a1', 'a2', { 'App.tsx:2:1': 'App.tsx:3:1:ab12', 'App.tsx:4:1': 'App.tsx:5:1:ab12' });
     heard('a2', 'a3', { 'App.tsx:5:1': 'App.tsx:3:1:ab12' }, { deletedSourceIds: ['App.tsx:3:1'] });
+    staging.remap(save('agent', [['Other.tsx', 'o1', 'o2']]), source => source);
     expect(staging.count()).toBe(2);
     staging.apply();
     expect(sent()).toEqual([[3, 'a3', 'kept']]);
@@ -291,6 +292,22 @@ test.each([['first', ['App.tsx:2:1', 'App.tsx:4:1']], ['second', ['App.tsx:4:1',
     reply({ count: 2 });
     expect(staging.count()).toBe(0);
   });
+
+test('a newer value replaces the staged edit of its own element when the file is back at an older version', () => {
+  const { staging, page } = setup();
+  staging.stage('App.tsx:2:1', color('deleted'));
+  staging.stage('App.tsx:4:1', color('kept'));
+  setFileDigest('App.tsx', 'a2');
+  staging.remap(save('you', [['App.tsx', 'a1', 'a2']], ['App.tsx:4:1'], { deletedSourceIds: ['App.tsx:2:1'] }), source => source.replace(':4:', ':2:'));
+  // The other program changed the element that was kept, so nothing says where that one went.
+  setFileDigest('App.tsx', 'a1');
+  staging.remap(save('external', [['App.tsx', 'a2', 'a1']], [], { deletedSourceIds: ['App.tsx:2:1'] }), source => source);
+  staging.stage('App.tsx:2:1', color('newer'));
+  expect(staging.count()).toBe(2);
+  staging.apply();
+  const sent = page.sent.map(batch => batch.edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value]));
+  expect(sent.find(([[, version]]) => version === 'a1')).toEqual([[2, 'a1', 'newer']]);
+});
 
 test('a file that an edit also writes to: only a save by Glide moves the edit to its new version', () => {
   for (const [actor, version] of [['agent', 'v2'], ['external', 'v1']] as const) {

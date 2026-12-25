@@ -620,6 +620,42 @@ describe('editor', () => {
     `, context);
     expect(await vm.runInContext('listed()', context)).toEqual([...lost, ['src/App.tsx:5:10', 'button', null, true]]);
 
+    // A save changes the element where it is. An answer from before that is asked for again, also when the version comes back.
+    vm.runInContext(`
+      setTreelessDigest('src/App.tsx', 'one');
+      const both = canvasComments;
+      canvasComments = [both[0]];
+      // The page tells how many saves it has seen. Drawing the pins asks it too.
+      var seen = 0, saving = false, upcoming = [];
+      const saveNext = () => {
+        if (saving || !upcoming.length) return;
+        saving = true;
+        upcoming.shift().forEach(next => { seen++; saveFrom(getFileDigest('src/App.tsx'), next); });
+        saving = false;
+      };
+      frameAsk = async () => { const className = 'after ' + seen; saveNext(); return { tag: 'p', className }; };
+    `, context);
+    const after = (saves: number) => [['src/App.tsx:3:10', 'p', 'after ' + saves, false]];
+    vm.runInContext(`upcoming = [['two']]`, context);
+    expect(await vm.runInContext('listed()', context)).toEqual(after(1));
+    vm.runInContext(`upcoming = [['one', 'two']]`, context);
+    expect(await vm.runInContext('listed()', context)).toEqual(after(3));
+    // One that is saved again each time it is asked for is still on the page.
+    vm.runInContext(`upcoming = Array(50).fill(['two'])`, context);
+    expect(await vm.runInContext('listed()', context)).toEqual(after(5));
+    // The save comes after the first request was answered.
+    vm.runInContext(`
+      canvasComments = both.map(item => ({ ...item, digest: 'two' }));
+      seen = 0;
+      upcoming = [['one']];
+      frameAsk = async (query, { source }) => {
+        const className = 'after ' + seen;
+        if (source === 'src/App.tsx:5:10') { await new Promise(resolve => setTimeout(resolve)); saveNext(); }
+        return { tag: 'p', className };
+      };
+    `, context);
+    expect((await vm.runInContext('listed()', context)).map((item: string[]) => item[2])).toEqual(['after 1', 'after 1']);
+
     // The version changes while the first one is asked for, and is back before the reply. That answer was about another version.
     vm.runInContext(`
       setTreelessDigest('src/App.tsx', 'one');
@@ -636,6 +672,23 @@ describe('editor', () => {
       };
     `, context);
     expect(await vm.runInContext('listed()', context)).toEqual([['src/App.tsx:3:10', 'button', 'first', false], ['src/App.tsx:5:10', 'p', 'second', false]]);
+  });
+
+  test('a pin that a save moves is looked for where the page still has its element', async () => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'activeCommentId', 'draftAnchor',
+      'loadComments', 'saveComments', 'isPinLost', 'renderComments', ...saved]);
+    vm.runInContext(`
+      const node = () => ({ className: '', style: {}, isConnected: true, classList: { add() {} }, appendChild() {}, addEventListener() {} });
+      document.createElement = node;
+      document.getElementById = id => (id === 'comments-container' ? node() : null);
+      var asked = [];
+      frameAsk = async (query, { source }) => { asked.push(source); return { tag: 'button', className: '' }; };
+      canvasComments = [{ id: 'c_1', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 2, source: 'src/App.tsx:3:10', tag: 'button', kind: 'request' }];
+      applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', oldDigest: 'one', newDigest: 'two' }], selectionRemaps: [
+        { oldSourceId: 'src/App.tsx:3:10', oldHash: 'ab12', newHash: 'ab12', newCoordinates: { line: 4, column: 10 } }] });
+    `, context);
+    expect(vm.runInContext('canvasComments[0].source', context)).toBe('src/App.tsx:4:10:ab12');
+    expect(vm.runInContext('asked', context)).toEqual(['src/App.tsx:3:10']);
   });
 
   test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {
