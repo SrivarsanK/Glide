@@ -30,7 +30,7 @@ interface Revision {
   rewritten: Set<string>;
 }
 
-interface Element { line: number; column: number; endLine: number; hash: string }
+interface Element { line: number; column: number; endLine: number; tag: string; hash: string }
 
 interface FileLog {
   file: string;
@@ -131,7 +131,7 @@ function listElements(file: string, code: string): Element[] | null {
     }
     return spans.map(({ line, column, start, end }) => {
       const source = code.slice(start, end);
-      return { line, column, endLine: line + source.split('\n').length - 1, hash: computeNodeHash(source) };
+      return { line, column, endLine: line + source.split('\n').length - 1, tag: /^<[^\s/>]*/.exec(source)?.[0] ?? '', hash: computeNodeHash(source) };
     });
   } catch { return null; }
 }
@@ -242,12 +242,13 @@ export class RevisionLog {
       if (found && target) moves.set(keyOf(element), { line: moved.line, column, hash: target.hash, oldHash: hash });
       if (!whole && !deleted) rewritten.add(keyOf(element));
     }
-    // When elements stand in all the same places and none came from another one, each is taken for the one that was there.
+    // When elements stand in all the same places and none came from another one, each is taken for the one that was there,
+    // unless it has another tag.
     if (now.size === before.length && before.every(element => now.has(keyOf(element)) && keyOf(moves.get(keyOf(element)) ?? element) === keyOf(element))) {
       for (const element of before) {
-        const { line, column, hash } = element, key = keyOf(element);
+        const { line, column, tag, hash } = element, key = keyOf(element), there = now.get(key)!;
         if (!moves.has(key)) rewritten.add(key);
-        moves.set(key, { line, column, hash: now.get(key)!.hash, oldHash: hash });
+        if (there.tag === tag) moves.set(key, { line, column, hash: there.hash, oldHash: hash });
       }
     }
     const oldDigest = log.digest, reached = new Set([...moves.values()].map(keyOf));

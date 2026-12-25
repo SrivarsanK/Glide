@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type WebSocket from 'ws';
 import type { SourceChange } from '../../packages/core/src/index.js';
+import { computeNodeHash } from '../../packages/core/src/utils.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 import { RevisionLog, lineHunks } from '../../packages/server/src/revisions.js';
 import { closeTestProjects, request, startTestProject } from './server-fixture.js';
@@ -543,6 +544,54 @@ describe('what a running server tells the open editors', () => {
     }
   });
 
+  test('a component stays read-only when another program saves the file around it, until that program changes it', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const { ownerReadonly } = f.server as unknown as { ownerReadonly: Map<string, string> };
+    const at = (tag: string) => { const { line, column } = target(tag, f.read()); return `App.tsx:${line}:${column}`; };
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    ownerReadonly.set(at('<p>'), 'UNMAPPED_SOURCE: old');
+
+    f.write('App.tsx', `// Added\n${PAGE}`);
+    for (const code of [PAGE, f.read()]) {
+      expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>', code), expectedDigest: contentDigest(code), change: style({ color: 'red' }) })).error)
+        .toBe('UNMAPPED_SOURCE: old');
+    }
+    expect([...ownerReadonly.keys()]).toEqual([at('<p>')]);
+    f.write('App.tsx', f.read().replace('Body', 'Other'));
+    await sync(client);
+    expect(ownerReadonly.size).toBe(0);
+  });
+
+  test('an element with another tag at the same place is a new one', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const heard = listen(client);
+    f.write('App.tsx', PAGE.replace('<p>Body</p>', '<b>Body</b>'));
+    await sync(client);
+    const { line, column } = target('<p>'), id = `App.tsx:${line}:${column}`, save = heard.find(message => message.type === 'source-saved')!;
+    expect(save.selectionRemaps.map((move: Heard) => move.oldSourceId)).not.toContain(id);
+    expect([save.deletedSourceIds, save.createdSourceIds].map(ids => ids.includes(id))).toEqual([true, true]);
+  });
+
+  test('an edit reaches its own element when a lookup found another one at its place since', async () => {
+    const V1 = 'const App = () => (\n  <main>\n    <p>Mine</p>\n  </main>\n);\n', V2 = V1.replace('    <p>', '    <i>New</i>\n    <p>');
+    const { line, column, file } = target('<p>', V1), source = `App.tsx:${line}:${column}`, expectedDigest = contentDigest(V1);
+    expect(target('<i>', V2)).toMatchObject({ line, column });
+    const saves: ((f: Awaited<ReturnType<typeof startTestProject>>, client: WebSocket) => Promise<unknown>)[] = [
+      (_f, client) => request(client, { type: 'edit', transactionId: randomUUID(), file, line, column, expectedDigest, change: style({ color: 'red' }) }),
+      (_f, client) => request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'text', content: 'color', file, line, column, expectedDigest }),
+      f => callTool(f, 'update_styles', { source, expectedDigest, styles: { color: 'red' } }),
+    ];
+    for (const save of saves) {
+      const f = await startTestProject(V1), client = await f.connect();
+      await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+      f.write('App.tsx', V2);
+      (f.server as unknown as { ownerProof: Map<string, object> }).ownerProof.set(source, { digest: contentDigest(V2), hash: computeNodeHash('<i>New</i>') });
+      await save(f, client);
+      expect(f.read()).toMatch(/<i>New<\/i>\s*<p[^]*color[^]*<\/p>/);
+    }
+  });
+
   test('what makes a component read-only ends when another program saves a file that Glide has not read', async () => {
     const f = await startTestProject(PAGE);
     const { ownerReadonly, watcher } = f.server as unknown as { ownerReadonly: Map<string, string>; watcher: { emit(event: string, file: string): void } };
@@ -580,6 +629,17 @@ describe('what a running server tells the open editors', () => {
     expect(fs.existsSync(path.join(f.root, 'public'))).toBe(false);
     expect((await paste('<ul>')).error).toBeUndefined();
     expect(f.read()).toMatch(/<\/ul>\s*<img src="\/assets\//);
+
+    // Refused only once its file is written, and asked for twice.
+    const files = () => fs.readdirSync(path.join(f.root, 'public', 'assets')).length, code = f.read();
+    const into = (tag: string, transactionId = randomUUID()) =>
+      request(client, { type: 'clipboard-paste', transactionId, kind: 'svg', content, ...target(tag, code), expectedDigest: contentDigest(code) });
+    expect((await into('<img')).success).toBe(false);
+    expect(files()).toBe(1);
+    const again = randomUUID();
+    expect((await into('<main>', again)).success).toBe(true);
+    await into('<main>', again);
+    expect(files()).toBe(2);
   });
 
   test('a save is announced when its ID was already used by one that the server has forgotten', async () => {

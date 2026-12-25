@@ -20,7 +20,9 @@ import { saveUploadedAssetBuffer } from './assets.js';
 import { isTemplateFile, inspectTemplateAnimation } from './template-mutations.js';
 import { maintainRegistryFile } from './registry-file.js';
 import { buildGlideBridgeInlineScript, isDevServerUpgrade, parsePathname, proxyUpgradeToDevServer, rewriteProxiedHtml, stripProxyPrefix } from './standalone-proxy.js';
-import { assessOwnerSource, checkOwnerEditError, loadOwnerModuleFromServer, ownerKeyFor, putBounded as putBoundedEntry } from './next-owner.js';
+import {
+  assessOwnerSource, checkOwnerEditError, loadOwnerModuleFromServer, ownerKeyFor, ownerProofFor, putBounded as putBoundedEntry,
+} from './next-owner.js';
 import { createGlideRequestHandler, loopbackLiteral } from './http-routes.js';
 import { afterCommit, dispatchGlideWsMessage, type AnyEdit, type GlideWsContext, type MutationMessage } from './ws-protocol.js';
 import { parseEnvelope, parseRequest, sendMessage } from './ws-messages.js';
@@ -292,7 +294,7 @@ export class GlideServer {
         this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
       },
       ownerEditError: (file, line, column, expectedDigest) => this.ownerEditError(file, line, column, expectedDigest),
-      ownerProof: (file, line, column) => this.ownerProofFor(file, line, column) });
+      ownerProof: (file, line, column, expectedDigest) => this.ownerProofFor(file, line, column, expectedDigest) });
     if (reply === null) return send(202);
     send(200, reply);
   }
@@ -359,7 +361,8 @@ export class GlideServer {
       }))),
       deletedSourceIds: ids(gone), createdSourceIds: ids(created), rewrittenSourceIds: ids(rewritten),
     });
-    this.moveReadonly(file);
+    const unchanged = new Map([...moves].filter(([place]) => !rewritten.includes(place)));
+    this.moveReadonly(file, unchanged);
     this.announceDrift(file, content);
   }
 
@@ -779,10 +782,9 @@ export class GlideServer {
     return assessOwnerSource(this.projectPaths, resolved, tagName);
   }
 
-  private ownerProofFor(file: unknown, line: unknown, column: unknown): { digest: string; hash: string } | null {
+  private ownerProofFor(file: unknown, line: unknown, column: unknown, expectedDigest?: string): { digest: string; hash: string } | null {
     if (typeof file !== 'string' || typeof line !== 'number' || typeof column !== 'number') return null;
-    const key = this.ownerKey(file, line, column);
-    return key ? this.ownerProof.get(key) ?? null : null;
+    return ownerProofFor(this.ownerProof, this.ownerKey(file, line, column), expectedDigest);
   }
 
   private ownerEditError(file: unknown, line: unknown, column: unknown, expectedDigest?: string): string | null {
@@ -912,7 +914,7 @@ export class GlideServer {
         sendMessage(ws, { type: 'status', action: message.type, transactionId, success: false, error: reason });
         return;
       }
-      const proof = this.ownerProofFor(op.filePath, op.line, op.column);
+      const proof = this.ownerProofFor(op.filePath, op.line, op.column, op.expectedDigest);
       if (proof) { op.expectedDigest = proof.digest; op.hash = proof.hash; }
     }
     const startedAt = Date.now();

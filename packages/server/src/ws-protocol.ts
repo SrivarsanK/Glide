@@ -40,7 +40,7 @@ import { handleInspectScopes } from './edit-scopes.js';
 import type { Place } from './revisions.js';
 import type { ProjectPaths } from './project-paths.js';
 import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js';
-import { checkOwnerEditError } from './next-owner.js';
+import { checkOwnerEditError, ownerProofFor } from './next-owner.js';
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { formatRelativeProjectPath } from './mutation-log.js';
 import { listProjectAssets, saveUploadedAssetBuffer } from './assets.js';
@@ -346,8 +346,7 @@ function requireEditTarget(
   }
   const ownerError = checkOwnerEditError(ctx.projectPaths, ctx.ownerReadonly, ctx.ownerProof, file, line, column, message.expectedDigest);
   if (ownerError) throw new Error(ownerError);
-  const key = ctx.ownerKey(file, line, column);
-  const proof = key ? ctx.ownerProof.get(key) : undefined;
+  const proof = ownerProofFor(ctx.ownerProof, ctx.ownerKey(file, line, column), message.expectedDigest);
   const expectedDigest = proof?.digest ?? message.expectedDigest;
   if (!expectedDigest) {
     throw new Error('STALE_DIGEST: File version is required. Reload the source tree and try again.');
@@ -371,12 +370,12 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
     }
     const { line, column, expectedDigest, hash } = requireEditTarget(file, message, ctx);
     const { kind, alt = '', content = '' } = message;
-    let markup = '';
+    let markup = '', graphic = '';
     if (kind === 'svg') {
       const sanitized = sanitizeClipboardMarkup(content, 'svg');
       if (Buffer.byteLength(content, 'utf8') > SVG_INLINE_LIMIT_BYTES) {
-        const url = saveUploadedAssetBuffer(ctx.projectPaths.root, Buffer.from(sanitized.svgXml!, 'utf8'), 'pasted-graphic.svg', { allowSvg: true });
-        markup = `<img src=${jsxStringAttr(url)} alt=${jsxStringAttr(alt)} />`;
+        graphic = saveUploadedAssetBuffer(ctx.projectPaths.root, Buffer.from(sanitized.svgXml!, 'utf8'), 'pasted-graphic.svg', { allowSvg: true });
+        markup = `<img src=${jsxStringAttr(graphic)} alt=${jsxStringAttr(alt)} />`;
       } else {
         markup = sanitized.jsx;
       }
@@ -408,6 +407,8 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
         position: message.position,
       },
     });
+    // The paste was refused, or an earlier try of the same request saved it with a file of its own.
+    if (graphic && !fs.readFileSync(file, 'utf8').includes(graphic)) fs.rmSync(ctx.projectPaths.resolve(`public${graphic}`));
   } catch (error: any) {
     sendMessage(ws, {
       type: 'status',

@@ -360,9 +360,9 @@ test('a proved fiber position writes once, and a changed file is refused', async
   const wired = {
     ...ctx,
     ownerEditError: (file: string, line: number, column: number) => glide.ownerEditError(file, line, column),
-    ownerProof: (file: string, line: number, column: number) => glide.ownerProofFor(file, line, column),
+    ownerProof: (file: string, line: number, column: number, digest?: string) => glide.ownerProofFor(file, line, column, digest),
   };
-  const styled = await call(wired, 'update_styles', { source: 'App.tsx:3:5', styles: { color: 'red' }, expectedDigest: 'client-fresh' });
+  const styled = await call(wired, 'update_styles', { source: 'App.tsx:3:5', styles: { color: 'red' }, expectedDigest: contentDigest(code) });
   expect(styled.error, styled.text).toBe(false);
   expect(read()).toMatch(/color: "red"/);
   const again = await call(wired, 'update_styles', { source: 'App.tsx:3:5', styles: { color: 'blue' } });

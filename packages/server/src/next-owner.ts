@@ -138,6 +138,14 @@ export function assessOwnerSource(
   return { digest: contentDigest(code), hash: computeNodeHash(code.slice(range.start, range.end)) };
 }
 
+/** What a lookup found at a place, unless an edit names it in another version of the file, where another element can be there. */
+export function ownerProofFor(
+  ownerProof: Map<string, { digest: string; hash: string }>, key: string | null, expectedDigest?: string,
+): { digest: string; hash: string } | null {
+  const proof = key ? ownerProof.get(key) : undefined;
+  return proof && (!expectedDigest || expectedDigest === proof.digest) ? proof : null;
+}
+
 /** Check whether edits against an owner-resolved element are blocked by read-only state or disk drift. */
 export function checkOwnerEditError(
   projectPaths: ProjectPaths,
