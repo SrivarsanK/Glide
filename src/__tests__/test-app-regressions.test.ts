@@ -315,11 +315,13 @@ describe('editor', () => {
       source: 'src/App.tsx:3:40', tag: 'div', gone: true, kind: 'request', reviveDigest: 'd', goneDigest: 'e' });
   });
 
-  test('the reply to a save tells the editor its last step before the list arrives', () => {
+  test('the reply to a save asks for the list when it names a step the list does not have', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor', ...saved]);
-    vm.runInContext(`applyTransactionMappings({ success: true, action: 'edit', changedFiles: [{ path: 'src/App.tsx', newDigest: 'after' }], selectionRemaps: [],
-      history: { stack: [{ id: 'first', timestamp: 1 }, { id: 'saved', timestamp: 2 }], currentIndex: 1 } })`, context);
-    expect(vm.runInContext('historyPanel.last()', context)).toEqual({ id: 'saved', timestamp: 2 });
+    const reply = `applyTransactionMappings({ success: true, action: 'edit', changedFiles: [{ path: 'src/App.tsx', newDigest: 'after' }], selectionRemaps: [],
+      history: { stack: [{ id: 'first', timestamp: 1 }, { id: 'saved', timestamp: 2 }], currentIndex: 1 } })`;
+    const asked = list => vm.runInContext(`{ const sent = []; transport.send = message => sent.push(message.type); ${list}; ${reply}; sent }`, context);
+    expect(asked("historyPanel.show([{ id: 'first', timestamp: 1 }, { id: 'saved', timestamp: 2 }], 1)")).toEqual([]);
+    expect(asked("historyPanel.show([{ id: 'first', timestamp: 1 }], 0)")).toEqual(['GET_HISTORY']);
   });
 
   test('undo of a delete restores that request, and a different file does not', () => {

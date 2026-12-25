@@ -75,7 +75,7 @@ interface BufferState {
 /** Apply edits in memory before any file write. */
 export class MutationService {
   private queue: Promise<unknown> = Promise.resolve();
-  private completed = new Map<string, { signature: string; result: MutationResult }>();
+  private completed = new Map<string, { signature: string; result: MutationResult | Error }>();
   readonly projectRoot: string;
   private paths: ProjectPaths;
 
@@ -96,31 +96,49 @@ export class MutationService {
     return run;
   }
 
+  /** What this request got the first time. An editor sends it again when it lost the reply. */
+  private replay(transactionId: string, signature: string): MutationResult | undefined {
+    const previous = this.completed.get(transactionId);
+    if (!previous) return undefined;
+    if (previous.signature !== signature) throw new Error('TRANSACTION_CONFLICT: This ID belongs to another request.');
+    if (previous.result instanceof Error) throw previous.result;
+    return previous.result;
+  }
+
+  private remember(transactionId: string, signature: string, result: MutationResult | Error): void {
+    this.completed.set(transactionId, { signature, result });
+    // Results are kept only so a retried request gets the same answer; drop the oldest in a long session.
+    if (this.completed.size > 200) this.completed.delete(this.completed.keys().next().value!);
+  }
+
   /** `entry` names the step an undo takes back. */
   restoreHistory(transactionId: string, history: HistoryStore, action: 'undo' | 'redo' | number, entry?: HistoryStepName): Promise<MutationResult> {
     const run = this.queue.then(() => {
       if (!transactionId) throw new Error('INVALID_TRANSACTION: A transaction needs an ID.');
-      const signature = `history:${JSON.stringify([action, entry])}`;
-      const previous = this.completed.get(transactionId);
-      if (previous) {
-        if (previous.signature !== signature) throw new Error('TRANSACTION_CONFLICT: This ID belongs to another request.');
-        return previous.result;
-      }
+      const signature = `history:${JSON.stringify([action, entry?.id, entry?.timestamp])}`;
+      const previous = this.replay(transactionId, signature);
+      if (previous) return previous;
+      // By the time this request is sent again, another editor can have made the step possible. The answer stays the same.
+      const refused = (message: string): Error => {
+        const error = new Error(message);
+        this.remember(transactionId, signature, error);
+        return error;
+      };
       const state = history.getState();
       let target: number;
       if (action === 'undo') {
         target = state.currentIndex - 1;
         // Undo at the start of history is a plain no-op for the user, not a history error.
-        if (target < -1) throw new Error('NOTHING_TO_UNDO: Nothing to undo.');
+        if (target < -1) throw refused('NOTHING_TO_UNDO: Nothing to undo.');
         // Another editor undid it or saved since, or this is a request sent again after its reply was lost.
         const last = state.stack[state.currentIndex];
         if (entry && (last.id !== entry.id || last.timestamp !== entry.timestamp)) {
-          throw new Error('NOTHING_TO_UNDO: Nothing undone. The last change is a different one now.');
+          throw refused('NOTHING_TO_UNDO: Nothing undone. The last change is a different one now.');
         }
       } else if (action === 'redo') {
         target = state.currentIndex + 1;
         // Redo at the end of history is a plain no-op for the user, not a history error.
-        if (target >= state.stack.length) throw new Error('NOTHING_TO_REDO: Nothing to redo.');
+        if (target >= state.stack.length) throw refused('NOTHING_TO_REDO: Nothing to redo.');
       } else if (typeof action === 'number' && Number.isInteger(action)) {
         target = action;
       } else {
@@ -132,8 +150,7 @@ export class MutationService {
         const result: MutationResult = {
           transactionId, success: true, changedFiles: [], operationResults: [], selectionRemaps: [], deletedSourceIds: [], createdSourceIds: [],
         };
-        this.completed.set(transactionId, { signature, result });
-        if (this.completed.size > 200) this.completed.delete(this.completed.keys().next().value!);
+        this.remember(transactionId, signature, result);
         return result;
       }
       const operations = plan.writes.map((diff, index): MutationOperation => ({
@@ -206,11 +223,8 @@ export class MutationService {
     try {
       if (!transactionId || !operations.length) throw new Error('INVALID_TRANSACTION: A transaction needs an ID and operations.');
       const signature = restoration?.signature || contentDigest(JSON.stringify(operations));
-      const previous = this.completed.get(transactionId);
-      if (previous) {
-        if (previous.signature !== signature) throw new Error('TRANSACTION_CONFLICT: This ID belongs to another request.');
-        return previous.result;
-      }
+      const previous = this.replay(transactionId, signature);
+      if (previous) return previous;
       const ids = new Set<string>();
       const targets = operations.map(op => {
         if (!op.operationId || ids.has(op.operationId)) throw new Error('INVALID_OPERATION: Operation IDs must be unique.');
@@ -542,9 +556,7 @@ export class MutationService {
         deletedSourceIds,
         createdSourceIds,
       };
-      this.completed.set(transactionId, { signature, result });
-      // Results are kept only so a retried request gets the same answer; drop the oldest in a long session.
-      if (this.completed.size > 200) this.completed.delete(this.completed.keys().next().value!);
+      this.remember(transactionId, signature, result);
       return result;
     } catch (error) {
       let reason = error instanceof Error ? error.message : String(error);

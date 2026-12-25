@@ -185,7 +185,7 @@ test('capture_screenshot returns an image, and both live tools refuse without an
   expect((await call(broken, 'capture_screenshot')).text).toMatch(/cross-origin/);
 });
 
-test('open editors hear what an agent edit moved before they get the new tree', async () => {
+test('open editors hear of the step an agent edit made, then what it moved, before they get the new tree', async () => {
   const { root } = project();
   const file = path.join(root, 'App.tsx'), before = fs.readFileSync(file, 'utf8');
   server = new GlideServer(7996, 5173, DEFAULT_CONFIG, root);
@@ -202,8 +202,8 @@ test('open editors hear what an agent edit moved before they get the new tree', 
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'delete_element', arguments: { source: 'App.tsx:3:5' } } }) });
   expect((await reply.json()).result.isError).toBeUndefined();
   const { digest } = await tree;
-  const order = messages.map(message => message.type).filter(type => type === 'agent-edit' || type === 'tree');
-  expect(order).toEqual(['agent-edit', 'tree']);
+  const order = messages.map(message => message.type).filter(type => ['HISTORY_UPDATE', 'agent-edit', 'tree'].includes(type));
+  expect(order).toEqual(['HISTORY_UPDATE', 'agent-edit', 'tree']);
   expect(messages.find(message => message.type === 'agent-edit')).toMatchObject({
     success: true, changedFiles: [{ relativePath: 'App.tsx', oldDigest: contentDigest(before), newDigest: digest }],
     deletedSourceIds: expect.arrayContaining([expect.stringMatching(/App\.tsx:3:5$/)]),

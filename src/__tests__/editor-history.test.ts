@@ -119,21 +119,24 @@ test('a history step\'s reply moves the position in the steps already listed', (
   expect(calls).toEqual(['listed nothing new at 0']);
 });
 
-test('the last step is the one the server named most recently, with or without the list', () => {
-  const { history } = setup();
+test('an undo names the step the list shows, and a reply that names another one asks for the list', () => {
+  const { history, sent } = setup();
   // No step has this name, so the server refuses an undo of it.
   expect(history.last()).toEqual({ id: '', timestamp: 0 });
   history.show([entry('a'), entry('b')], 1);
   expect(history.last()).toEqual({ id: 'b', timestamp: NOW });
-  history.moveTo(0);
+  history.moveTo(0, { id: 'a', timestamp: NOW });
   expect(history.last()).toEqual({ id: 'a', timestamp: NOW });
-  // A save whose list has not arrived, then typing that adds to its step.
-  history.moveTo(1, { id: 'c', timestamp: NOW + 5 });
-  expect(history.last()).toEqual({ id: 'c', timestamp: NOW + 5 });
-  history.moveTo(1, { id: 'c', timestamp: NOW + 6 });
-  expect(history.last()).toEqual({ id: 'c', timestamp: NOW + 6 });
+  expect(sent).toEqual([]);
+  // Typing that added to the step, then a save, in this tab or another. No list came with either.
+  history.moveTo(0, { id: 'a', timestamp: NOW + 5 });
+  expect(history.last()).toEqual({ id: 'a', timestamp: NOW });
+  history.moveTo(2, { id: 'c', timestamp: NOW + 6 });
+  expect(history.last()).toEqual({ id: '', timestamp: 0 });
+  expect(sent).toEqual([{ type: 'GET_HISTORY' }, { type: 'GET_HISTORY' }]);
   history.moveTo(-1);
   expect(history.last()).toEqual({ id: '', timestamp: 0 });
+  expect(sent).toHaveLength(2);
 });
 
 test('Undo Last names the step it takes back, so the server can refuse when it is no longer the last one', () => {

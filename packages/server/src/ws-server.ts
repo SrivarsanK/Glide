@@ -286,9 +286,10 @@ export class GlideServer {
       entryFile: () => findProjectEntryFile(this.projectPaths.root), askEditor: (query, payload) => this.askEditor(query, payload),
       // The write is recorded as Glide's own, so the watcher stays quiet; tell open editors here instead.
       committed: (files, result) => {
+        // First, as for a save: the editor may act on the list as soon as it hears of the edit.
+        this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
         this.broadcast({ ...result, type: 'agent-edit' });
         for (const file of files) this.announceDrift(file);
-        this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
       },
       ownerEditError: (file, line, column) => this.ownerEditError(file, line, column),
       ownerProof: (file, line, column) => this.ownerProofFor(file, line, column) });

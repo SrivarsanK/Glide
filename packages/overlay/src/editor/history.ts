@@ -28,10 +28,6 @@ export function createHistory(options: HistoryOptions) {
   let stack: HistoryEntry[] = [];
   /** The current step in `stack`, or -1 before the first one. */
   let currentIndex = -1;
-  /** No step has this name, so the server refuses an undo of it and sends the list. */
-  const noStep: HistoryStepName = { id: '', timestamp: 0 };
-  /** The current step as the server named it most recently. `stack` can be behind it. */
-  let last = noStep;
   let open = false;
 
   function display(next: boolean): void {
@@ -76,7 +72,6 @@ export function createHistory(options: HistoryOptions) {
     const added = current && !stack.some(entry => entry.id === current.id) ? current : null;
     stack = nextStack;
     currentIndex = nextIndex;
-    last = current ?? noStep;
     if (!stack.length) {
       list.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-secondary);font-size:12px;line-height:1.5;">No edits yet.<br>Make a change on the canvas to start building history.</div>';
       return;
@@ -88,20 +83,25 @@ export function createHistory(options: HistoryOptions) {
     options.listed(added);
   }
 
+  /** What an undo takes back: the current step as the list shows it. No step has the empty name, so the server refuses that. */
+  function last(): HistoryStepName {
+    const { id, timestamp } = stack[currentIndex] ?? { id: '', timestamp: 0 };
+    return { id, timestamp };
+  }
+
   options.dom.toggle.addEventListener('click', () => toggle());
   options.dom.back.addEventListener('click', () => toggle());
 
   return {
-    toggle, show,
+    toggle, show, last,
     /** Another panel takes the place of this one. */
     hide: () => display(false),
-    /** A reply can name the position and its step before the list with it arrives. */
+    /** `step` is the current one by a reply. A list without it missed an update, so ask for a new one. */
     moveTo(index: number, step?: HistoryStepName): void {
       if (index !== currentIndex) show(stack, index);
-      if (step) last = step;
+      const listed = last();
+      if (step && (listed.id !== step.id || listed.timestamp !== step.timestamp)) options.send({ type: 'GET_HISTORY' });
     },
     position: () => ({ stack, currentIndex }),
-    /** What an undo takes back. */
-    last: () => ({ id: last.id, timestamp: last.timestamp }),
   };
 }
