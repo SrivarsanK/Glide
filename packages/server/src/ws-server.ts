@@ -878,13 +878,13 @@ export class GlideServer {
     return true;
   }
 
-  private async handleSourceMutation(ws: WebSocket, message: MutationMessage): Promise<void> {
+  private async handleSourceMutation(ws: WebSocket, message: MutationMessage): Promise<boolean> {
     const transactionId = (message.type === 'batch-edit' && message.batchId) || message.transactionId || '';
     let edits: AnyEdit[];
     if (message.type === 'batch-edit') {
       if (!message.edits.length) {
         sendMessage(ws, { type: 'status', action: message.type, transactionId, success: false, error: 'Empty or invalid batch-edit payload' });
-        return;
+        return false;
       }
       edits = message.edits;
     } else if (message.type === 'edit') {
@@ -912,7 +912,7 @@ export class GlideServer {
       const reason = this.ownerEditError(op.filePath, op.line, op.column, op.expectedDigest);
       if (reason) {
         sendMessage(ws, { type: 'status', action: message.type, transactionId, success: false, error: reason });
-        return;
+        return false;
       }
       const proof = this.ownerProofFor(op.filePath, op.line, op.column, op.expectedDigest);
       if (proof) { op.expectedDigest = proof.digest; op.hash = proof.hash; }
@@ -940,6 +940,7 @@ export class GlideServer {
       const themeFile = result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path));
       if (themeFile) this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
     });
+    return saved;
   }
 
   /** Observe persisted edits. Callbacks must not perform source writes. */

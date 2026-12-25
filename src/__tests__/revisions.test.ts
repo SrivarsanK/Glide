@@ -642,6 +642,28 @@ describe('what a running server tells the open editors', () => {
     expect(files()).toBe(2);
   });
 
+  test('a pasted graphic stays for Redo when its paste is undone at once, and goes when the target file is gone', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), tab = await f.connect();
+    const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
+    const paste = () => request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content, ...target('<main>'), expectedDigest: contentDigest(PAGE) });
+    const files = () => fs.readdirSync(path.join(f.root, 'public', 'assets')).length;
+    let done = () => {};
+    const undone = new Promise<void>(resolve => { done = resolve; });
+    f.server.onEdit(() => undone);
+    expect((await paste()).success).toBe(true);
+    expect((await request(tab, { type: 'undo' })).success).toBe(true);
+    done();
+    await sync(client);
+    expect(f.read()).toBe(PAGE);
+    expect(files()).toBe(1);
+
+    const { mutations } = f.server as unknown as { mutations: MutationService }, execute = mutations.execute.bind(mutations);
+    vi.spyOn(mutations, 'execute').mockImplementationOnce((...args) => { fs.rmSync(path.join(f.root, 'App.tsx')); return execute(...args); });
+    expect((await paste()).success).toBe(false);
+    await sync(client);
+    expect(files()).toBe(1);
+  });
+
   test('a save is announced when its ID was already used by one that the server has forgotten', async () => {
     const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
     const heard = listen(b), transactionId = randomUUID();

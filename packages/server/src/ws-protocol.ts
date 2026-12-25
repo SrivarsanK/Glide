@@ -77,7 +77,8 @@ export interface GlideWsContext {
   assessOwner: (resolved: ResolvedSource, tagName: unknown) => { digest: string; hash: string } | string;
   putBounded: <V>(map: Map<string, V>, key: string, value: V, limit: number) => void;
   inspectAnimationAt: (file: string, line: number, column: number) => InspectedAnimation;
-  handleSourceMutation: (ws: WebSocket, message: MutationMessage) => Promise<void>;
+  /** Returns whether this call saved something. */
+  handleSourceMutation: (ws: WebSocket, message: MutationMessage) => Promise<boolean>;
   broadcast: (msg: ServerMessage, except?: WebSocket) => void;
   pageOf: (ws: WebSocket) => string | undefined;
   isNews: (result: MutationResult) => boolean;
@@ -390,7 +391,7 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
       }
       markup = `<img src=${jsxStringAttr(url)} alt=${jsxStringAttr(alt)} />`;
     }
-    await ctx.handleSourceMutation(ws, {
+    const saved = await ctx.handleSourceMutation(ws, {
       type: 'edit',
       transactionId: message.transactionId || randomUUID(),
       operationId: 'clipboard-paste',
@@ -408,7 +409,7 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
       },
     });
     // The paste was refused, or an earlier try of the same request saved it with a file of its own.
-    if (graphic && !fs.readFileSync(file, 'utf8').includes(graphic)) fs.rmSync(ctx.projectPaths.resolve(`public${graphic}`));
+    if (graphic && !saved) fs.rmSync(ctx.projectPaths.resolve(`public${graphic}`));
   } catch (error: any) {
     sendMessage(ws, {
       type: 'status',
@@ -873,7 +874,8 @@ function handleTargetPort(ws: WebSocket, message: ClientMessage<'set-target-port
 export async function dispatchGlideWsMessage(ws: WebSocket, message: ReturnType<typeof parseRequest>, ctx: GlideWsContext): Promise<void> {
   switch (message.type) {
     case 'edit': case 'batch-edit': case 'insert': case 'reorder': case 'reparent': case 'group': case 'ungroup': case 'arrange':
-      return ctx.handleSourceMutation(ws, message);
+      await ctx.handleSourceMutation(ws, message);
+      return;
     case 'resolve-source': return handleResolveSource(ws, message, ctx);
     case 'theme': return handleThemeMessage(ws, message, ctx);
     case 'agent-query-result':
