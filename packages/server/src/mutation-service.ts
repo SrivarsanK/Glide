@@ -78,16 +78,22 @@ interface BufferState {
 
 const placeKey = ({ line, column }: Place) => `${line}:${column}`;
 
+/** The place that a source reference names. A local reference counts its columns from 0. */
+export function refPlace(ref: string | undefined) {
+  const point = parseSourceRef(ref, { allowLocal: true, minCoord: 0 });
+  return point && { ...point, column: point.column + (point.local ? 1 : 0) };
+}
+
 /** Points an edit made on an older version at the same elements in the newest one. */
-function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: BufferState, revisions: RevisionLog, actor: Actor, page?: string): MutationOperation {
+function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: BufferState, revisions: RevisionLog, actor: Actor, page?: string): MutationOperation & { change: SourceChange } {
   if (edit.expectedDigest === buffer.digest) return edit;
   const { source, parentId, siblingId, sources, variant, classTarget } = edit.change;
   if (variant || (classTarget && classTarget.kind !== 'element')) revisions.refuseOutsideSaves(buffer.file, edit.expectedDigest);
   const follow = (place: Place) => revisions.follow(buffer.file, edit.expectedDigest, actor, edit.change.type, place, page);
   const followRef = <T extends string | undefined>(ref: T): T => {
-    const point = parseSourceRef(ref, { allowLocal: true, minCoord: 0 });
+    const point = refPlace(ref);
     if (!point) return ref;
-    const { line, column, hash } = follow({ ...point, column: point.column + (point.local ? 1 : 0) });
+    const { line, column, hash } = follow(point);
     return (point.local ? `line:${line}:col:${column - 1}` : `${point.file}:${line}:${column}`) + (hash ? `:${hash}` : '') as T;
   };
   return {
@@ -412,8 +418,11 @@ export class MutationService {
             if (path.relative(this.resolveFile(match[1]), buffer.file) !== '') throw new Error('INVALID_TARGET: Structural references must belong to the same file.');
           }
           const followed = followEdit({ ...edit, change }, buffer, this.revisions, actor, page);
-          const readOnly = this.options.readOnlyReason?.(buffer.file, followed.line, followed.column);
-          if (readOnly) throw new Error(readOnly);
+          const { parentId, sources = [] } = followed.change;
+          for (const place of [followed, ...[parentId, ...sources].map(refPlace)]) {
+            const readOnly = place && this.options.readOnlyReason?.(buffer.file, place.line, place.column);
+            if (readOnly) throw new Error(readOnly);
+          }
           return followed;
         });
         if (isTemplateFile(buffer.file)) {

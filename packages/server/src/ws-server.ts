@@ -359,6 +359,7 @@ export class GlideServer {
       }))),
       deletedSourceIds: ids(gone), createdSourceIds: ids(created), rewrittenSourceIds: ids(rewritten),
     });
+    this.moveReadonly(file);
     this.announceDrift(file, content);
   }
 
@@ -378,7 +379,6 @@ export class GlideServer {
 
   /** A source file changed: bump its generation and send open editors the new elements, tree and digest. */
   private announceDrift(filePath: string, content?: string): void {
-    this.moveReadonly(filePath);
     const generation = this.bumpGeneration(filePath), justSaved = !this.mutations.revisions.knows(filePath);
     if (isGlideDebug()) {
       console.log(formatGlideLog('debug', `File drift detected on ${filePath}, bumping generation counter to ${generation}`));
@@ -478,8 +478,9 @@ export class GlideServer {
           // The log tells Glide's own saves apart, and announces the others.
           const { revisions } = this.mutations;
           // The next edit or sync tries again when the file cannot be read.
-          if (revisions.knows(filePath)) revisions.refresh(filePath).catch(() => {});
-          else this.announceDrift(filePath);
+          if (revisions.knows(filePath)) { revisions.refresh(filePath).catch(() => {}); return; }
+          this.moveReadonly(filePath);
+          this.announceDrift(filePath);
         });
         this.watcher.on('error', (err: any) => {
           console.error(formatGlideLog('error', `Watcher error: ${formatErrorMessage(err)}`));
@@ -770,6 +771,11 @@ export class GlideServer {
 
   /** The position is the selected tag, and the map's copy of the file still matches disk. */
   private assessOwner(resolved: ResolvedSource, tagName: unknown): { digest: string; hash: string } | string {
+    try {
+      // Seeing an outside save only after this would drop the verdict given here.
+      const file = this.projectPaths.resolve(resolved.file);
+      this.mutations.revisions.observe(file, fs.readFileSync(file, 'utf8'));
+    } catch { /* The assessment names what is wrong with the file. */ }
     return assessOwnerSource(this.projectPaths, resolved, tagName);
   }
 

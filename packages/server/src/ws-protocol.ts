@@ -35,7 +35,7 @@ import {
 } from '@srivarsank/core';
 import { inspectJSXProps, jsxElementRange, listWorkspaceObjects } from '@srivarsank/ast-writer';
 import type { HistoryStore } from './history-manager.js';
-import type { MutationOperation, MutationService } from './mutation-service.js';
+import { refPlace, type MutationOperation, type MutationService } from './mutation-service.js';
 import { handleInspectScopes } from './edit-scopes.js';
 import type { Place } from './revisions.js';
 import type { ProjectPaths } from './project-paths.js';
@@ -337,7 +337,7 @@ function handleElementSource(ws: WebSocket, message: ClientMessage<'get-element-
 /** The element an edit names and the version it names it in, once it is clear that the edit can be saved. */
 function requireEditTarget(
   file: string,
-  message: { line: number; column: number; expectedDigest?: string; hash?: string },
+  message: { line: number; column: number; expectedDigest?: string; hash?: string; siblingId?: string },
   ctx: GlideWsContext,
 ): { line: number; column: number; expectedDigest: string; hash: string | undefined; now: Place } {
   const { line, column } = message;
@@ -354,7 +354,10 @@ function requireEditTarget(
   }
   const hash = proof?.hash ?? message.hash;
   ctx.mutations.revisions.observe(file, fs.readFileSync(file, 'utf8'));
-  const now = ctx.mutations.revisions.follow(file, expectedDigest, 'you', 'attribute', { line, column, hash });
+  const follow = (place: Place) => ctx.mutations.revisions.follow(file, expectedDigest, 'you', 'attribute', place);
+  const now = follow({ line, column, hash }), sibling = refPlace(message.siblingId);
+  // A large pasted graphic is saved as a file before the edit, so a sibling that is gone has to refuse the paste here.
+  if (sibling) follow(sibling);
   const readOnly = ctx.ownerReadonly.get(ctx.ownerKey(file, now.line, now.column) ?? '');
   if (readOnly) throw new Error(readOnly);
   return { line, column, expectedDigest, hash, now };

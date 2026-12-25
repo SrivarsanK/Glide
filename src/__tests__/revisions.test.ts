@@ -522,6 +522,66 @@ describe('what a running server tells the open editors', () => {
     expect(f.read()).toMatch(/<Card \/><p [^>]*>Body/);
   });
 
+  test('a component stays read-only after a save by an agent, and nothing moves into it or is grouped with it', async () => {
+    const LONG = 'const App = () => (\n  <main><aside>123456789</aside><Card /><p>Body</p></main>\n);\n';
+    const f = await startTestProject(LONG), client = await f.connect();
+    const reason = 'UNMAPPED_SOURCE: a component call site stays read-only';
+    const at = (tag: string, code: string) => { const { line, column } = target(tag, code); return `App.tsx:${line}:${column}`; };
+    const edit = (tag: string, code: string, change: object) =>
+      request(client, { type: 'edit', transactionId: randomUUID(), ...target(tag, code), expectedDigest: contentDigest(code), change });
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    (f.server as unknown as { ownerReadonly: Map<string, string> }).ownerReadonly.set(at('<Card', LONG), reason);
+
+    await callTool(f, 'update_styles', { source: at('<aside', LONG), expectedDigest: contentDigest(LONG), styles: { color: 'red' } });
+    const NOW = f.read();
+    expect(target('<Card', NOW)).not.toEqual(target('<Card', LONG));
+    for (const code of [LONG, NOW]) {
+      expect((await edit('<Card', code, style({ color: 'red' }))).error).toBe(reason);
+      expect((await edit('<p', code, { type: 'reparent', parentId: at('<Card', code) })).error).toBe(reason);
+      expect((await edit('<p', code, { type: 'group', sources: [at('<p', code), at('<Card', code)] })).error).toBe(reason);
+      expect(f.read()).toBe(NOW);
+    }
+  });
+
+  test('what makes a component read-only ends when another program saves a file that Glide has not read', async () => {
+    const f = await startTestProject(PAGE);
+    const { ownerReadonly, watcher } = f.server as unknown as { ownerReadonly: Map<string, string>; watcher: { emit(event: string, file: string): void } };
+    ownerReadonly.set('App.tsx:4:5', 'UNMAPPED_SOURCE: old');
+    watcher.emit('change', path.join(f.root, 'App.tsx'));
+    expect(ownerReadonly.size).toBe(0);
+  });
+
+  test('a component stays read-only when it is looked up before Glide has seen the save of another program', async () => {
+    const LONG = 'const App = () => (\n  <main><Card /><p>Body</p></main>\n);\n', MOVED = `// Added\n${LONG}`;
+    const f = await startTestProject(LONG), client = await f.connect();
+    const glide = f.server as unknown as { ownerReadonly: Map<string, string>; assessOwner(resolved: object, tagName: string): string };
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    f.write('App.tsx', MOVED);
+    const { file, line, column } = target('<Card', MOVED);
+    const reason = glide.assessOwner({ file, line, column, sourcesContent: MOVED }, 'div');
+    glide.ownerReadonly.set(`App.tsx:${line}:${column}`, reason);
+    for (const code of [LONG, MOVED]) {
+      expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<Card', code), expectedDigest: contentDigest(code), change: style({ color: 'red' }) })).error).toBe(reason);
+    }
+    expect(f.read()).toBe(MOVED);
+  });
+
+  test('a graphic pasted next to an element leaves no file behind when that element is gone', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
+    const paste = (sibling: string) => {
+      const { line, column } = target(sibling);
+      return request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content, ...target('<main>'),
+        expectedDigest: contentDigest(PAGE), siblingId: `App.tsx:${line}:${column}`, position: 'after' });
+    };
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest: contentDigest(PAGE), change: { type: 'delete' } })).success).toBe(true);
+    expect((await paste('<p>')).error).toMatch(/^STALE_NODE/);
+    expect(fs.existsSync(path.join(f.root, 'public'))).toBe(false);
+    expect((await paste('<ul>')).error).toBeUndefined();
+    expect(f.read()).toMatch(/<\/ul>\s*<img src="\/assets\//);
+  });
+
   test('a save is announced when its ID was already used by one that the server has forgotten', async () => {
     const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
     const heard = listen(b), transactionId = randomUUID();
