@@ -327,6 +327,8 @@ test('the first edit of an element that took the place of another one leaves the
   expect(sent()).toEqual([[2, 'a2', 'back']]);
 });
 
+const REPLACED = 'Replaced a staged change that was made on an older version of App.tsx.';
+
 test('an edit whose version is back does not lose its place to one from a version in between that was missed', () => {
   const { staging, page } = setup();
   staging.stage('App.tsx:2:1', color('first'));
@@ -387,6 +389,36 @@ test('a newer value replaces an edit that was set apart when a tree shows the fi
   expect(staging.count()).toBe(1);
   staging.apply();
   expect(page.sent[0].edits.map((edit: any) => [edit.expectedDigest, edit.change.value])).toEqual([['a1', 'new']]);
+});
+
+test('a newer value for an element that a tree shows again does not replace the edit of the one that had its place', () => {
+  const { staging, page } = setup();
+  staging.stage('App.tsx:2:1', color('old'));
+  setFileDigest('App.tsx', 'a2');
+  staging.remap(save('agent', [['App.tsx', 'a1', 'a2']], ['App.tsx:4:1'], { deletedSourceIds: ['App.tsx:2:1'] }), source => source.replace(':4:1', ':2:1'));
+  staging.stage('App.tsx:2:1', color('other'));
+  // The editor did not hear of the save that brought the element back.
+  setFileDigest('App.tsx', 'a1');
+  staging.stage('App.tsx:2:1', color('new'));
+  staging.stage('App.tsx:2:1', color('newest'));
+  expect(staging.count()).toBe(2);
+  staging.apply();
+  expect(page.sent[0].edits.map((edit: any) => [edit.expectedDigest, edit.change.value])).toEqual([['a1', 'newest']]);
+  staging.settle({ type: 'status', action: 'batch-edit', success: true, count: 1, transactionId: page.sent[0].batchId } as any);
+  staging.applyRest();
+  expect(page.sent[1].edits.map((edit: any) => [edit.expectedDigest, edit.change.value])).toEqual([['a2', 'other']]);
+  expect(page.toasts).not.toContain(REPLACED);
+});
+
+test('a value that replaces one from a version whose saves were missed says so', () => {
+  const { staging, page } = setup();
+  staging.stage('App.tsx:2:1', color('old'));
+  // Only a tree told the editor of the new version, so nothing says whether this is still the same element.
+  setFileDigest('App.tsx', 'a2');
+  staging.stage('App.tsx:2:1', color('new'));
+  staging.stage('App.tsx:2:1', color('newest'));
+  expect(staging.count()).toBe(1);
+  expect(page.toasts).toEqual([REPLACED]);
 });
 
 test('a newer text replaces the one that an agent wrote over', () => {

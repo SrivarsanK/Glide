@@ -157,7 +157,16 @@ export function createStaging(options: StagingOptions) {
     staged.set(place, byKey);
     // The file can be back at the version of an edit that was set apart. Then that one is for the same element.
     const same = staged.get(apart(place, expectedDigest));
+    let replacedOld = false;
     options.scope.entries(change).forEach(entry => {
+      const old = byKey.get(entry.key);
+      if (old && old.parsed.expectedDigest !== expectedDigest) {
+        // Next to an edit that was set apart, the old one is for another element, so both stay. Otherwise it is most likely for
+        // this one, and Apply would save it after the newer value.
+        const oldPlace = apart(place, old.parsed.expectedDigest);
+        if (same?.has(entry.key)) staged.set(oldPlace, new Map(staged.get(oldPlace)).set(entry.key, old));
+        else replacedOld = true;
+      }
       same?.delete(entry.key);
       byKey.set(entry.key, {
         change: entry.change as SourceChange, // Each entry is the change it was given, cut to one property.
@@ -171,6 +180,7 @@ export function createStaging(options: StagingOptions) {
     previewState = 'after';
     preview(wasBefore ? null : target);
     updateBar();
+    if (replacedOld) toast('info', `Replaced a staged change that was made on an older version of ${parsed.file}.`);
     if (fromPage && !options.stagedMode()) toast('info', 'Edits made on the page are staged. Click Apply to save them.');
     return true;
   }
