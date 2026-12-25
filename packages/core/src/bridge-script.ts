@@ -17,7 +17,7 @@ export function glideBridge(
   trustedWindowMessage: BridgeAny,
   createFrameQueries: BridgeAny,
   createStaticFreeze: BridgeAny,
-  createBridgeSnap: BridgeAny,
+  createBridgeSnap: typeof import('./bridge-snap.js').createBridgeSnap,
   createBridgeDom: BridgeAny,
   createBridgePreview: BridgeAny,
   maxGapDetection?: number,
@@ -617,8 +617,7 @@ export function glideBridge(
   var snapPixelEnabled  = true;   // toggled by editor (postMessage)
   var gridVisible       = false;  // toggled by editor (postMessage)
   var snapDisabledForDrag = false; // true while Ctrl/Cmd is held during a drag
-  var dragStartRect: BridgeRect | null = null; // live rect captured fresh on drag start
-  var siblingRects: BridgeRect[] = [];         // fresh rects of siblings, captured on drag start
+  var resolveDragSnap: ReturnType<typeof bridgeSnap.prepareSnapIndex> | null = null;
   var userGuides: BridgeUserGuide[] = [];      // synchronized user-created ruler guides
 
   // Collect fresh sibling rects from the same parent. Called on drag start.
@@ -631,8 +630,7 @@ export function glideBridge(
     }
     var children = parent.querySelectorAll('[__GLIDE_SOURCE_ATTR__]');
     for (var i = 0; i < children.length; i++) {
-      if (children[i] === el) continue; // skip the dragged element itself
-      // Fresh getBoundingClientRect — never cached.
+      if (children[i] === el || el.contains(children[i])) continue;
       rects.push(children[i].getBoundingClientRect());
     }
     return rects;
@@ -671,11 +669,9 @@ export function glideBridge(
   }
 
   function rafDragLoop() {
-    if (!isDragging || !dragEl || !dragStartRect) { rafId = null; return; }
-    // Compute snap every frame using FRESH rect from dragStartRect (captured on pointerdown).
-    // siblingRects are also captured fresh on pointerdown — do not reuse across drags.
+    if (!isDragging || !dragEl || !resolveDragSnap) { rafId = null; return; }
     var snap = snapObjectEnabled && !snapDisabledForDrag
-      ? bridgeSnap.resolveObjectSnap(dragStartRect, currentDx, currentDy, siblingRects, userGuides)
+      ? resolveDragSnap(currentDx, currentDy, userGuides)
       : { dx: currentDx, dy: currentDy, guides: [] };
     var gridSnapped = snapGridOrPixel(snap.dx, snap.dy);
     var snappedDx = gridSnapped.dx;
@@ -763,9 +759,7 @@ export function glideBridge(
       initialLeft = styleLeft === 'auto' ? 0 : (parseInt(styleLeft) || 0);
       initialTop = styleTop === 'auto' ? 0 : (parseInt(styleTop) || 0);
 
-      var r = selectTarget.getBoundingClientRect();
-      dragStartRect = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
-      siblingRects  = collectSiblingRects(selectTarget);
+      resolveDragSnap = null;
       snapDisabledForDrag = false; // reset; Ctrl/Cmd on pointermove will set this
 
       e.preventDefault();
@@ -806,6 +800,9 @@ export function glideBridge(
       if (moveDist >= 4) {
         isDragging = true;
         dragEl = dragCandidate;
+        // Measure once at the drag threshold, so clicks never build the index.
+        var r = dragEl.getBoundingClientRect();
+        resolveDragSnap = bridgeSnap.prepareSnapIndex(r, collectSiblingRects(dragEl));
         dragOriginalStyles = captureInlineStyles(dragEl, ['transform', 'z-index', 'transition', 'transition-property']);
         var transform = window.getComputedStyle(dragEl).transform;
         dragBaseTransform = transform && transform !== 'none' ? transform : '';
@@ -813,7 +810,6 @@ export function glideBridge(
         dragEl.style.setProperty('transition-property', 'none', 'important');
         try { dragEl.setPointerCapture(dragPointerId); } catch(err) {}
 
-        var r = dragStartRect!;
         window.parent.postMessage({
           type: 'glide:element-drag-start',
           source: dragEl.getAttribute('__GLIDE_SOURCE_ATTR__'),
@@ -905,9 +901,10 @@ export function glideBridge(
     try { dragEl.releasePointerCapture(pointerId); } catch(err) {}
 
     // Apply snap to get the final snapped deltas.
-    var snapResult = dragStartRect && snapObjectEnabled && !snapDisabledForDrag
-      ? bridgeSnap.resolveObjectSnap(dragStartRect, currentDx, currentDy, siblingRects, userGuides)
+    var snapResult = resolveDragSnap && snapObjectEnabled && !snapDisabledForDrag
+      ? resolveDragSnap(currentDx, currentDy, userGuides)
       : { dx: currentDx, dy: currentDy, guides: [] };
+    resolveDragSnap = null;
     // Pixel-grid snap: separate final pass after object-snap (spec constraint #5).
     var gridSnapped = snapGridOrPixel(snapResult.dx, snapResult.dy);
     var finalDx = gridSnapped.dx;
@@ -995,6 +992,7 @@ export function glideBridge(
   }, true);
 
   document.addEventListener('pointercancel', function() {
+    resolveDragSnap = null;
     if (rafId) { nativeCancelRaf(rafId); rafId = null; }
     // The editor counts a drag as open until it hears of its end.
     if (isDragging && dragEl) window.parent.postMessage({ type: 'glide:element-drag-cancel' }, '*');

@@ -7,6 +7,94 @@ function rect(left: number, top: number, width: number, height: number) {
 }
 
 describe('createBridgeSnap', () => {
+  test.each(['x', 'y'])('sweeps the full %s gap corridor and checks the dragged row', (axis) => {
+    const box = (start: number, low: number, size = 20, height = 20) =>
+      axis === 'x' ? rect(start, low, size, height) : rect(low, start, height, size);
+    const snap = createBridgeSnap(5, 50, 1);
+    const a = box(0, 0);
+    const b = box(60, 0);
+    const drag = box(0, 0);
+    const move = (offset: number, cross: number, extra: ReturnType<typeof rect>[]) =>
+      snap.resolveObjectSnap(drag, axis === 'x' ? offset : cross, axis === 'y' ? offset : cross, [b, ...extra, a]);
+    const key = axis === 'x' ? 'dx' : 'dy';
+
+    // A box touching the row from outside, a shared container and empty boxes cannot occlude it.
+    const unrelated = [box(32, -20), box(-100, -100, 500, 300), box(33, 1, 0), box(40, 4, 5, 0)];
+    expect(move(118, 0, unrelated)[key]).toBe(120);
+    expect(move(-58, 0, unrelated)[key]).toBe(-60);
+    expect(move(118, 60, [])[key]).toBe(118);
+    // The extension must also be clear between the pair and the dragged box.
+    expect(move(118, 0, [box(90, 0, 10)])[key]).toBe(118);
+    expect(move(-58, 0, [box(-20, 0, 10)])[key]).toBe(-58);
+    // Even a one-pixel intersection blocks the entire corridor, including a box straddling A's edge.
+    expect(move(118, 0, [box(32, 19, 10)])[key]).toBe(118);
+    expect(move(118, 0, [box(12, 1, 18)])[key]).toBe(118);
+    // A shorter blocker can form its own 34px gap with B.
+    expect(move(118, 0, [box(12, 1, 14)])[key]).toBe(114);
+    expect(move(118, 0, [box(12, 1, 8)])[key]).toBe(120);
+  });
+
+  test.each(['x', 'y'])('centers a wide card on %s and limits each side separately', (axis) => {
+    const box = (start: number, size: number) =>
+      axis === 'x' ? rect(start, 0, size, 20) : rect(0, start, 20, size);
+    const snap = createBridgeSnap(6, 50, 1);
+    const move = (offset: number, right: number) => snap.resolveObjectSnap(
+      box(0, 100), axis === 'x' ? offset : 0, axis === 'y' ? offset : 0, [box(0, 20), box(right, 20)],
+    );
+    const key = axis === 'x' ? 'dx' : 'dy';
+    const result = move(58, 200);
+    expect(result[key]).toBe(60);
+    const distances = result.guides.filter(g => g.type === 'distance-indicator');
+    expect(distances.map(g => axis === 'x' ? [g.x1, g.x2, g.text] : [g.y1, g.y2, g.text]))
+      .toEqual([[20, 60, '40px'], [160, 200, '40px']]);
+    expect(move(68, 220)[key]).toBe(68); // 50px per side is at the exclusive limit.
+  });
+
+  test('prefers edges on fractional ties and merges coincident guides', () => {
+    const snap = createBridgeSnap(5);
+    const result = snap.resolveObjectSnap(rect(0, 50, 14, 10), 40.25, 0, [
+      rect(8.25, 0, 60, 10), rect(42.25, 15, 80, 10), rect(42.25, 80, 80, 10),
+    ]);
+    expect(result.dx).toBe(42.25);
+    expect(result.guides.filter(g => g.type === 'snap-line')).toEqual([
+      { type: 'snap-line', x1: 42.25, y1: 15, x2: 42.25, y2: 90 },
+    ]);
+    // Subtraction of decimal CSS coordinates can make one side look slightly nearer.
+    expect(snap.resolveObjectSnap(rect(0, 0, 14, 10), 100.1, 300, [
+      rect(60, 0, 80, 10), rect(100.2, 40, 80, 10),
+    ]).dx).toBe(100.2);
+  });
+
+  test('a serialized drag reuses the index without retaining guides or rounding offsets', () => {
+    const snap = vm.runInNewContext(`(${createBridgeSnap.toString()})(5)`) as ReturnType<typeof createBridgeSnap>;
+    const siblings = [rect(0, 0, 20, 20), rect(80.5, 0, 20, 20)];
+    const move = snap.prepareSnapIndex(rect(0, 0, 20, 20), siblings);
+    const centered = move(39, 0);
+    expect(centered.dx).toBe(40.25);
+    expect(move(40.25, 0).dx).toBe(40.25);
+    const ruler = move(39, 0, [{ axis: 'x', position: 42.5 }]);
+    expect(ruler.dx).toBe(42.5);
+    expect(ruler.guides).toContainEqual({ type: 'snap-line', axis: 'x', position: 42.5 });
+    expect(move(300, 300).guides).toEqual([]);
+    const free = snap.prepareSnapIndex(rect(927, 300, 14, 10), []);
+    expect(free(0.1, 0.1)).toEqual({ dx: 0.1, dy: 0.1, guides: [] });
+    expect(centered.guides.filter(g => g.type === 'distance-indicator')).toHaveLength(2);
+  });
+
+  test('resolves 200 moves among 1,000 siblings with a sub-millisecond median after setup', () => {
+    const siblings = Array.from({ length: 1000 }, (_, i) => rect(i % 40 * 72, Math.floor(i / 40) * 48, 48, 32));
+    const move = createBridgeSnap(5).prepareSnapIndex(rect(0, 0, 36, 24), siblings);
+    const samples: number[] = [];
+    for (let i = 0; i < 200; i++) {
+      const start = performance.now();
+      const result = move(10.25 + i * 7, 15.75 + i * 3);
+      samples.push(performance.now() - start);
+      expect(Number.isFinite(result.dx) && Number.isFinite(result.dy)).toBe(true);
+    }
+    samples.sort((a, b) => a - b);
+    expect((samples[99] + samples[100]) / 2).toBeLessThan(1);
+  });
+
   test('snaps sibling edges, center ties favor edges, and serialized script runs cleanly in VM', () => {
     const context = vm.createContext({});
     const snap = vm.runInContext(`(${createBridgeSnap.toString()})(6, 500, 120)`, context) as ReturnType<typeof createBridgeSnap>;

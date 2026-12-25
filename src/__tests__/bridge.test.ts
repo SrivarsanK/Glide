@@ -488,7 +488,7 @@ describe('Bridge Script Syntax & Integrity', () => {
     expect(messages.some(m => m.type === 'glide:element-drag-start')).toBe(false);
   });
 
-  test('a drag ends when the editor takes the release, and a cancelled drag tells the editor', () => {
+  function setupDragBridge() {
     const scriptCode = buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 5);
     const messages: any[] = [];
     const docListeners: Record<string, Function[]> = {};
@@ -532,6 +532,39 @@ describe('Bridge Script Syntax & Integrity', () => {
     const send = (data: any) => (winListeners.message || []).forEach(fn => fn({ source: parentWindow, origin: 'http://localhost:5173', data }));
     const pointer = (type: string, x: number, y: number, buttons: number, pointerId = 1) =>
       (docListeners[type] || []).forEach(fn => fn({ target: el, button: 0, buttons, pointerId, clientX: x, clientY: y, preventDefault() {}, stopPropagation() {} }));
+    return { el, sandbox, pointer, send, messages, docListeners };
+  }
+
+  test('measures siblings once per drag, never on clicks or for the dragged subtree', () => {
+    const { el, pointer, send, messages } = setupDragBridge();
+    let reads = 0;
+    let left = 42;
+    const sibling = { getBoundingClientRect() {
+      reads++;
+      return { left, right: left + 30, top: 80, bottom: 100, width: 30, height: 20 };
+    } };
+    const child = { getBoundingClientRect() { throw new Error('dragged child measured'); } };
+    el.contains = (other: unknown) => other === child || other === el;
+    el.parentNode.querySelectorAll = () => [el, child, sibling];
+
+    pointer('pointerdown', 20, 20, 1);
+    pointer('pointermove', 22, 20, 1);
+    pointer('pointerup', 22, 20, 0);
+    expect(reads).toBe(0);
+    for (const target of [42, 38]) {
+      left = target;
+      pointer('pointerdown', 20, 20, 1);
+      pointer('pointermove', 40, 20, 1);
+      pointer('pointermove', 50, 20, 1);
+      send({ type: 'glide:end-drag', pointerId: 1 });
+      expect(messages.find(m => m.type === 'glide:element-drag-end')).toMatchObject({ dx: target - 10 });
+      messages.length = 0;
+    }
+    expect(reads).toBe(2);
+  });
+
+  test('a drag ends when the editor takes the release, and a cancelled drag tells the editor', () => {
+    const { el, sandbox, pointer, send, messages, docListeners } = setupDragBridge();
 
     pointer('pointerdown', 20, 20, 1);
     pointer('pointermove', 50, 40, 1);
