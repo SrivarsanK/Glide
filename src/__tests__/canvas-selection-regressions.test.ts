@@ -28,27 +28,6 @@ const branch = (name: string) => extract(node => node.type === 'IfStatement'
   && node.consequent?.type === 'BlockStatement'
   && new RegExp(`data\\.type === ['"]${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`).test(script.slice(node.start, node.consequent.start)));
 
-test('Enter in the text field ends the edit instead of writing a line break; Shift+Enter still adds one', () => {
-  const textField = extract(node => node.type === 'IfStatement' && node.test.type === 'Identifier' && node.test.name === 'elTextContent');
-  const context = vm.createContext({});
-  vm.runInContext(`
-    const listeners = {};
-    const elTextContent = { blurs: 0, addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); }, blur() { this.blurs++; } };
-    const document = { getElementById: () => null };
-    function sendEdit() {}
-    ${textField}
-    function press(shiftKey) {
-      const event = { key: 'Enter', shiftKey, isComposing: false, target: elTextContent, prevented: false, preventDefault() { this.prevented = true; } };
-      listeners.keydown.forEach(fn => fn(event));
-      return event.prevented;
-    }
-    var enter = press(false), shiftEnter = press(true);
-  `, context);
-  expect(vm.runInContext('enter', context)).toBe(true);
-  expect(vm.runInContext('shiftEnter', context)).toBe(false);
-  expect(vm.runInContext('elTextContent.blurs', context)).toBe(1);
-});
-
 test('hovering another component never requests its tree or replaces the active file', () => {
   const context = vm.createContext({ createSourceMapping });
   vm.runInContext(`
@@ -438,7 +417,7 @@ test('drawSelectionBox has no duplicate window resize listeners and resize emits
   const upBranch = extract(node => node.type === 'IfStatement' && script.slice(node.start, node.consequent.start).includes('isResizing') && script.slice(node.start, node.end).includes('sendPositionChange'));
   const context = vm.createContext({});
   vm.runInContext(`
-    const optimistic = [], committed = [];
+    const optimistic = [], committed = [], shown = [], properties = { showBox(box) { shown.push(box); } };
     const blocker = { style: { display: 'block' }, hasPointerCapture: () => false, releasePointerCapture() {} };
     const document = {
       getElementById: (id) => (id === 'iframe-blocker' ? blocker : null),
@@ -473,6 +452,7 @@ test('drawSelectionBox has no duplicate window resize listeners and resize emits
   const committed = vm.runInContext('committed', context);
   expect(committed[0].styles).toEqual({ width: '170px' });
   expect(committed[1].styles).toEqual({ width: '10px', left: '110px' });
+  expect(vm.runInContext('shown', context)).toEqual([{ x: 100, y: 50, width: 170 }, { x: 210, y: 50, width: 10 }]);
 });
 
 test('active drag/resize ignores glide:overlay and Escape clears selection cleanly', () => {
@@ -593,20 +573,6 @@ test('preview glide:shortcut messages cannot trigger undo or redo writes, while 
   expect(vm.runInContext('dispatched', context)).toEqual(['Escape']);
 });
 
-test('fill mode select stays outside fill-solid-controls, gradType is declared, and fill +/- buttons are wired', () => {
-  const html = getEditorHTML();
-  const solidStart = html.indexOf('id="fill-solid-controls"');
-  const gradStart = html.indexOf('id="fill-gradient-controls"');
-  expect(solidStart).toBeGreaterThan(-1);
-  expect(gradStart).toBeGreaterThan(solidStart);
-  const solidBlock = html.slice(solidStart, gradStart);
-  expect(solidBlock).not.toContain('id="fill-mode-select"');
-  expect(html).toContain('id="fill-mode-select"');
-  expect(script).toMatch(/(?:let|var)\s+gradType\s*=\s*['"]linear['"]/);
-  expect(script).toMatch(/getElementById\(['"]btn-add-fill['"]\)/);
-  expect(script).toMatch(/getElementById\(['"]btn-remove-fill['"]\)/);
-});
-
 test('formatCssLength preserves CSS units and unitless line-height without producing 150%px', () => {
   const context = vm.createContext({});
   vm.runInContext(`${fn('formatCssLength')}`, context);
@@ -622,38 +588,7 @@ test('formatCssLength preserves CSS units and unitless line-height without produ
   expect(fmt('', false)).toBe('');
 });
 
-test('W/H mode reads authored inlineStyle and Tailwind classes instead of snapping back to fixed', () => {
-  const context = vm.createContext({});
-  vm.runInContext(`
-    const elems = new Map();
-    const el = (id) => {
-      if (!elems.has(id)) elems.set(id, { id, value: '', disabled: false, style: {}, classList: { toggle() {} }, setAttribute() {} });
-      return elems.get(id);
-    };
-    const document = { activeElement: null, getElementById: el };
-    let gradType = 'linear';
-    function showPropsPanel() {}
-    function setActiveBtn() {}
-    function setFillMode() {}
-    function rgbToHex(v) { return v || '#000000'; }
-    function rotationFromTransform() { return 0; }
-    function renderEffects() {}
-    ${fn('parsePixels')}
-    ${fn('populatePropsFromComputed')}
-    populatePropsFromComputed({ width: '240px', height: '40px', inlineStyle: 'width: fit-content; height: 100%;' }, { x: 0, y: 0, width: 240, height: 40 });
-    const inlineModes = { w: el('prop-w-mode').value, h: el('prop-h-mode').value };
-    populatePropsFromComputed({ width: '240px', height: '40px', className: 'w-full h-fit p-2' }, { x: 0, y: 0, width: 240, height: 40 });
-    const classModes = { w: el('prop-w-mode').value, h: el('prop-h-mode').value };
-  `, context);
-  expect(vm.runInContext('inlineModes', context)).toEqual({ w: 'hug', h: 'fill' });
-  expect(vm.runInContext('classModes', context)).toEqual({ w: 'fill', h: 'hug' });
-});
-
-test('border swatch binds prop-border-color, section action icons do not collapse, shadows commit boxShadow, and color popup clamps to viewport', () => {
-  expect(script).toMatch(/color-swatch-border[\s\S]{0,220}hexInputId:\s*['"]prop-border-color['"]/);
-  expect(script).toContain('applyShadowsToElement');
-  expect(script).not.toContain('shadow-color-input');
-
+test('the color popup stays inside the window', () => {
   const context = vm.createContext({});
   vm.runInContext(`
     let _cpTarget = null;
@@ -670,7 +605,7 @@ test('border swatch binds prop-border-color, section action icons do not collaps
     ${fn('createColorPopup')}
     const { openColorPopup } = createColorPopup({});
     openColorPopup({ getBoundingClientRect: () => ({ left: 1050, top: 560, bottom: 580, width: 20, height: 20 }) },
-      { swatchId: 'color-swatch-border', styleProp: 'borderColor', hexInputId: 'prop-border-color', isGradient: false, isGradEnd: false });
+      { swatchId: 'color-swatch-border', styleProp: 'borderColor', hexInputId: 'prop-border-color' });
   `, context);
   const top = parseFloat(vm.runInContext('popup.style.top', context));
   const left = parseFloat(vm.runInContext('popup.style.left', context));

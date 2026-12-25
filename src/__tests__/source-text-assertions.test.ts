@@ -12,25 +12,24 @@ const allowed: Record<string, number> = {
   'animation-layer.test.ts': 1,
   'assets.test.ts': 8,
   'bridge.test.ts': 10,
-  'canvas-selection-regressions.test.ts': 19,
+  'canvas-selection-regressions.test.ts': 9,
   'cli.test.ts': 1,
   'code-panel.test.ts': 7,
   'edit-scope-flow.test.ts': 6,
   'editor-navigation.test.ts': 2,
-  'effects.test.ts': 4,
   'frame-queries.test.ts': 2,
   'live-preview.test.ts': 6,
-  'overlay.test.ts': 66,
+  'overlay.test.ts': 56,
   'package-updates.test.ts': 5,
   'previews.test.ts': 3,
   'shapes.test.ts': 9,
-  'test-app-regressions.test.ts': 11,
+  'test-app-regressions.test.ts': 10,
   'window-messages.test.ts': 2,
 };
 
 // Calls that return served editor or bridge source text.
 // shortcut: text that reaches a test over HTTP (the Vite middleware's bridge response), or from a package file read through a path variable, is not traced; add its producer if tests search it.
-const producers = new Set(['getEditorHTML', 'buildBridgeScript', 'buildGlideBridgeInlineScript', 'declarations', 'listener', 'registration']);
+const producers = new Set(['getEditorHTML', 'buildBridgeScript', 'buildGlideBridgeInlineScript', 'declarations', 'listener']);
 // Running that text yields behavior, not text, so what these return is not served source.
 const runners = new Set(['run', 'runInNewContext', 'runInContext', 'runInThisContext', 'eval', 'Function', 'Script']);
 const traverse = (traverseModule as any).default ?? traverseModule;

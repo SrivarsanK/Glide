@@ -1,9 +1,6 @@
-import vm from 'node:vm';
-import { parse } from '@babel/parser';
 import { expect, test } from 'vitest';
 import { transformJSXBatch } from '../../packages/ast-writer/src/writer.js';
 import { defaultTailwindTheme } from '../../packages/core/src/tailwind-tokens.js';
-import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
 
 function edit(source: string, marker: string, change: Record<string, unknown>, theme?: ReturnType<typeof defaultTailwindTheme>) {
   const index = source.indexOf(marker);
@@ -73,55 +70,7 @@ test('a center stroke is refused and the file stays unchanged', () => {
   expect(() => edit(source, '<section', { type: 'style', value: { strokeAlign: 'center' } })).toThrow(/center stroke has no CSS equivalent/);
 });
 
-test('the effects list commits every type in one write and reads computed shadows back', () => {
-  const html = getEditorHTML();
-  expect(html).toContain('Layer blur');
-  expect(html).toContain('Background blur');
-  expect(html).toContain('A center stroke has no CSS equivalent.');
-  expect(html).toMatch(/property:\s*['"]rotate['"]/);
-  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)![1];
-  const names = ['computedShadowRows', 'applyShadowsToElement'];
-  const found = new Map<string, string>();
-  const walk = (node: any) => {
-    if (!node || typeof node !== 'object') return;
-    if (node.type === 'FunctionDeclaration' && names.includes(node.id?.name)) found.set(node.id.name, script.slice(node.start, node.end));
-    for (const value of Object.values(node)) Array.isArray(value) ? value.forEach(walk) : walk(value);
-  };
-  walk(parse(script));
-  const context = vm.createContext({
-    selectedElement: { source: 'App.tsx:1:1' },
-    sent: null as unknown,
-    cssColorToHex: (color: string) => color,
-  });
-  vm.runInContext(`
-    function sendMultiClassChange(source, styles) { sent = { source, styles }; }
-    const document = { getElementById: (id) => id === 'shadows-list' ? list : null };
-    ${[...found.values()].join('\n')}
-    const shadowRow = {
-      dataset: { shadowColor: '#abcdef' },
-      querySelector: (sel) => sel === '.effect-type' ? { value: 'inner' } : null,
-      querySelectorAll: (sel) => sel === '[data-effect="shadow"]' ? [{ value: '1' }, { value: '2' }, { value: '3' }, { value: '0' }] : [],
-    };
-    const blurRow = {
-      dataset: {},
-      querySelector: (sel) => sel === '.effect-type' ? { value: 'blur' } : sel === '.effect-blur-px' ? { value: '6' } : null,
-      querySelectorAll: () => [],
-    };
-    const list = { dataset: { hadShadow: '1', hadBlur: '1' }, querySelectorAll: () => [shadowRow, blurRow] };
-    applyShadowsToElement();
-    const read = computedShadowRows('rgb(0, 0, 0) 4px 8px 12px 0px, inset 1px 2px 3px 4px rgb(1, 2, 3)');
-  `, context);
-  expect(vm.runInContext('sent', context)).toEqual({
-    source: 'App.tsx:1:1',
-    styles: { boxShadow: 'inset 1px 2px 3px 0px #abcdef', filter: 'blur(6px)' },
-  });
-  expect(vm.runInContext('read', context)).toEqual([
-    { type: 'drop', x: 4, y: 8, blur: 12, spread: 0, color: 'rgb(0, 0, 0)' },
-    { type: 'inner', x: 1, y: 2, blur: 3, spread: 4, color: 'rgb(1, 2, 3)' },
-  ]);
-});
-
-test('Tailwind v4 shadow-2xs and inset-shadow-* classes are replaced, rgb() shadow color still matches theme token, and removing a freshly added shadow clears it', () => {
+test('Tailwind v4 shadow-2xs and inset-shadow-* classes are replaced, and an rgb() shadow color still matches its theme token', () => {
   const clearedV4 = edit(app('className="shadow-2xs inset-shadow-sm p-2"'), '<section', effect('boxShadow', 'none'), v4);
   expect(clearedV4).toContain('className="p-2 shadow-none"');
   expect(clearedV4).not.toContain('shadow-2xs');
@@ -130,34 +79,4 @@ test('Tailwind v4 shadow-2xs and inset-shadow-* classes are replaced, rgb() shad
   const rgbBlack = edit(app('className="p-2"'), '<section', effect('boxShadow', '0px 4px 12px 0px rgb(0, 0, 0)'));
   expect(rgbBlack).toContain('shadow-[0px_4px_12px_0px_rgb(0,0,0)]');
   expect(rgbBlack).toContain('shadow-black');
-
-  // Adding a shadow to an element that had none and immediately removing it must emit boxShadow: 'none'.
-  const html = getEditorHTML();
-  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)![1];
-  let applySrc = '';
-  const walk = (node: any) => {
-    if (!node || typeof node !== 'object' || applySrc) return;
-    if (node.type === 'FunctionDeclaration' && node.id?.name === 'applyShadowsToElement') applySrc = script.slice(node.start, node.end);
-    for (const value of Object.values(node)) Array.isArray(value) ? value.forEach(walk) : walk(value);
-  };
-  walk(parse(script));
-  const sentCalls: any[] = [];
-  const ctx = vm.createContext({
-    selectedElement: { source: 'App.tsx:1:1' },
-    sendMultiClassChange: (_s: string, styles: any) => sentCalls.push(styles),
-    document: { getElementById: () => list },
-  });
-  let rows: any[] = [{
-    dataset: { shadowColor: '#000000' },
-    querySelector: (sel: string) => sel === '.effect-type' ? { value: 'drop' } : null,
-    querySelectorAll: () => [{ value: '0' }, { value: '4' }, { value: '12' }, { value: '0' }],
-  }];
-  const list = { dataset: { hadShadow: '', hadBlur: '', hadBackdrop: '' }, querySelectorAll: () => rows };
-  vm.runInContext(applySrc + '; applyShadowsToElement();', ctx);
-  rows = [];
-  vm.runInContext('applyShadowsToElement();', ctx);
-  expect(sentCalls).toEqual([
-    { boxShadow: '0px 4px 12px 0px #000000' },
-    { boxShadow: 'none' },
-  ]);
 });

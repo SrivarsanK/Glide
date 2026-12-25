@@ -20,11 +20,11 @@ import { createStaging } from './staging.js';
 import { createEditorTransport } from './transport.js';
 import { createHistory } from './history.js';
 import { createLayers } from './layers.js';
+import { createProperties, RETAG_TAGS } from './properties.js';
 import { createComments } from '../comments.js';
 import { createSourceProps } from '../source-props.js';
 import { createMutationScope } from '../mutation-scope.js';
 import { createEditScope } from '../edit-scope.js';
-import { parsePixels, formatComputedLineHeight, formatCssLength } from '../css-length.js';
 import { createInteractions } from '../interactions.js';
 import { createSelectionFeedback } from '../selection-feedback.js';
 import { createWorkspaceCanvas } from '../workspace-canvas.js';
@@ -33,7 +33,6 @@ import { createPixelIcons } from '../pixel-icons.js';
 import { createUpdateUI } from '../update-ui.js';
 import { createStudioShell, computeLineDiff } from '../studio-shell.js';
 import { createOverlaySvg } from '../overlay-svg.js';
-import { createColorPopup } from '../color-popup.js';
 import { createViewportPresets } from '../viewport-presets.js';
 import { createToolDock } from '../tool-dock.js';
 
@@ -266,9 +265,6 @@ let guides = []; // Array of { axis: 'x' | 'y', position: number }
 let activeBranch = null;
 let draggingGuide = null;
 let altPressed = false;
-let isAspectLocked = false;
-let isFlippedH = false;
-let isFlippedV = false;
 
 // Clipboard state
 let glideClipboard = null; // { source: string }
@@ -288,7 +284,6 @@ let isPanning = false, panStart = {x:0,y:0};
 let lockedIds = new Set();
 let hiddenIds = new Set();
 
-let gradType = 'linear';
  let isResizing = false;
 let resizeSource = null;
 let resizePreviewVersion = 0;
@@ -648,15 +643,7 @@ function handleServerMessage(message) {
         selectedSources = [updatedWs.source];
         selectedRect = { x: updatedWs.x, y: updatedWs.y, width: updatedWs.width, height: updatedWs.height };
         selectedRects = [selectedRect];
-        const syncWsField = (id, val) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = val; };
-        syncWsField('prop-x', Math.round(updatedWs.x || 0));
-        syncWsField('prop-y', Math.round(updatedWs.y || 0));
-        syncWsField('prop-w', Math.round(updatedWs.width || 0));
-        syncWsField('prop-h', Math.round(updatedWs.height || 0));
-        syncWsField('prop-text-content', updatedWs.text || '');
-        const wsText = document.getElementById('prop-text-content');
-        const wsCharCount = document.getElementById('prop-text-char-count');
-        if (wsText && wsCharCount) wsCharCount.textContent = wsText.value.length + ' chars';
+        properties.showDrawn(updatedWs);
       } else if (sameSourceFile(message.file, (parseSource(selectedElement.source) || {}).file || message.file)) {
         clearEditorSelection();
       }
@@ -2229,28 +2216,7 @@ function selectWorkspaceObject(source, object) {
   if (iframe && iframe.contentWindow) iframe.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
   if (!object) { showNoSelection(); return; }
   showPropsPanel(object.tagName || 'div');
-  document.getElementById('props-content').classList.add('is-workspace-object');
-  const setWsProp = (id, val) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = val; };
-  setWsProp('prop-x', Math.round(object.x || 0));
-  setWsProp('prop-y', Math.round(object.y || 0));
-  setWsProp('prop-w', Math.round(object.width || 0));
-  setWsProp('prop-h', Math.round(object.height || 0));
-  const wMode = document.getElementById('prop-w-mode');
-  const hMode = document.getElementById('prop-h-mode');
-  const wIn = document.getElementById('prop-w');
-  const hIn = document.getElementById('prop-h');
-  if (wMode) wMode.value = 'fixed';
-  if (hMode) hMode.value = 'fixed';
-  if (wIn) wIn.disabled = false;
-  if (hIn) hIn.disabled = false;
-  const contentSec = document.getElementById('section-content');
-  const contentInput = document.getElementById('prop-text-content');
-  if (contentSec) {
-    contentSec.style.display = 'block';
-    if (contentInput && document.activeElement !== contentInput) contentInput.value = object.text || '';
-    const charCount = document.getElementById('prop-text-char-count');
-    if (charCount) charCount.textContent = (object.text || '').length + ' chars';
-  }
+  properties.showDrawn(object);
 }
 const workspaceCanvas = createWorkspaceCanvas({
   host: document.getElementById('workspace-objects'), layers: document.getElementById('workspace-layers'),
@@ -2457,14 +2423,7 @@ document.addEventListener('pointermove', (e) => {
       if (typeof ver === 'number' && typeof resizePreviewVersion === 'number') resizePreviewVersion = ver;
     }
 
-    const propX = document.getElementById('prop-x');
-    if (propX) propX.value = Math.round(x);
-    const propY = document.getElementById('prop-y');
-    if (propY) propY.value = Math.round(y);
-    const propW = document.getElementById('prop-w');
-    if (propW && resizesX) propW.value = resizeFinalW;
-    const propH = document.getElementById('prop-h');
-    if (propH && resizesY) propH.value = resizeFinalH;
+    properties.showBox({ x, y, ...(resizesX ? { width: resizeFinalW } : {}), ...(resizesY ? { height: resizeFinalH } : {}) });
   }
   // Update cursor coords in status bar
   const cursorPoint = framePointFromClient(e.clientX, e.clientY);
@@ -3831,32 +3790,50 @@ function targetPortAnswered(message) {
 // ═══════════════════════════════════════════════════════════════
 // PROPERTIES PANEL
 // ═══════════════════════════════════════════════════════════════
+const properties = createProperties({
+  selected: () => selectedElement,
+  select(element) { selectedElement = element; },
+  rect: () => selectedRect,
+  styles: () => selectedComputedStyles,
+  parse: parseSource,
+  home: homePreview,
+  icons: pixelIcons,
+  toast: showToast,
+  edit: sendEdit,
+  editStyles: sendStylePropsChange,
+  editClasses: sendMultiClassChange,
+  move: sendPositionChange,
+  editDrawn: mutateWorkspace,
+  resizeDrawn: (source, size) => workspaceCanvas.setSize(source, size),
+  retag(tagName) {
+    const parsed = selectedElement && parseSource(selectedElement.source);
+    if (!parsed || !transport.isOpen()) return false;
+    transport.send({ type: 'edit', file: parsed.file, line: parsed.line, column: parsed.column,
+      expectedDigest: getFileDigest(parsed.file), change: { type: 'retag', tagName } });
+    return true;
+  },
+  openComponent: componentName => transport.send({ type: 'resolve_component', file: currentFile, componentName, openInEditor: true }),
+});
+
+/** Empties the inspector: the Design tab and every panel that follows the selection. */
 function showNoSelection() {
   selectionFeedback(false, false);
   resetEditScope();
-  document.getElementById('no-selection-msg').style.display = 'flex';
-  document.getElementById('props-content').style.display = 'none';
-  document.getElementById('selected-tag').textContent = '';
-  const jumpBtn = document.getElementById('btn-jump-definition');
-  if (jumpBtn) jumpBtn.style.display = 'none';
+  properties.clear();
   artboards.highlight();
-  if (typeof codePanelActive !== 'undefined' && codePanelActive && typeof renderCodePanelEmpty === 'function') {
-    renderCodePanelEmpty('Select an element on the canvas to inspect its source code.');
-  }
-  if (typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof renderAssetsPanel === 'function') {
-    renderAssetsPanel(cachedProjectAssets);
-  }
-  const animSection = document.getElementById('section-animation');
-  if (animSection) animSection.style.display = 'none';
+  if (codePanelActive) renderCodePanelEmpty('Select an element on the canvas to inspect its source code.');
+  if (assetsPanelVisible) renderAssetsPanel(cachedProjectAssets);
+  document.getElementById('section-animation').style.display = 'none';
 }
 
+/** Opens the inspector for the selected element. A component has no styles of its own, so only this runs for one. */
 function showPropsPanel(tagName) {
   artboards.highlight();
-  selectionFeedback(!!selectedElement, !!(selectedElement && parseSource(selectedElement.source)));
+  const asked = selectedElement && parseSource(selectedElement.source) ? selectedElement.source : null;
+  selectionFeedback(!!selectedElement, !!asked);
   // A mapped template can render more than one element. Make the scope
   // of source edits visible instead of implying an instance-only edit.
-  if (selectedElement && parseSource(selectedElement.source)) {
-    const asked = selectedElement.source;
+  if (asked) {
     frameAsk('sources').then(sources => {
       // The selection may have changed while the page answered.
       if (!sources || !selectedElement || selectedElement.source !== asked) return;
@@ -3871,826 +3848,19 @@ function showPropsPanel(tagName) {
   }
   sourceProps.request();
   requestEditScopes();
-  if (typeof refreshCodePanel === 'function') refreshCodePanel();
-  if (typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof renderAssetsPanel === 'function') {
-    renderAssetsPanel(cachedProjectAssets);
-  }
-  document.getElementById('no-selection-msg').style.display = 'none';
-  document.getElementById('props-content').style.display = 'block';
-  document.getElementById('props-content').classList.remove('is-workspace-object');
-  document.getElementById('selected-tag').textContent = '<' + (tagName || '?') + '>';
-  // HTML elements can switch to another tag; components render what they decide.
-  const tagPicker = document.getElementById('selected-tag-picker');
-  const tag = String(tagName || '').toLowerCase();
-  const retaggable = !!(selectedElement && parseSource(selectedElement.source)) && RETAG_TAGS.includes(tag);
-  tagPicker.style.display = retaggable ? '' : 'none';
-  document.getElementById('selected-tag').style.display = retaggable ? 'none' : '';
-  if (retaggable) {
-    tagPicker.replaceChildren(...RETAG_TAGS.map(name => { const option = document.createElement('option'); option.value = name; option.textContent = '<' + name + '>'; return option; }));
-    tagPicker.value = tag;
-    tagPicker.dataset.current = tag;
-  }
+  refreshCodePanel();
+  if (assetsPanelVisible) renderAssetsPanel(cachedProjectAssets);
+  properties.open(tagName);
   refreshInteractions();
-  if (typeof refreshAnimationPanel === 'function') refreshAnimationPanel();
-  // Extraction writes a function component, so only JSX and TSX files offer it.
-  const jsxSource = !!(selectedElement && /\.[jt]sx?$/i.test((parseSource(selectedElement.source) || {}).file || ''));
-  document.getElementById('section-extract').style.display = retaggable && jsxSource ? 'block' : 'none';
-
-  const isComponent = tagName && /^[A-Z]/.test(tagName);
-  const jumpBtn = document.getElementById('btn-jump-definition');
-  if (jumpBtn) {
-    jumpBtn.style.display = isComponent ? 'inline-flex' : 'none';
-    if (isComponent) jumpBtn.dataset.component = tagName;
-  }
-
-  const nameMap = {
-    'div': 'Frame',
-    'section': 'Frame',
-    'span': 'Text',
-    'p': 'Text',
-    'h1': 'Heading 1',
-    'h2': 'Heading 2',
-    'h3': 'Heading 3',
-    'h4': 'Heading 4',
-    'h5': 'Heading 5',
-    'h6': 'Heading 6',
-    'img': 'Image',
-    'button': 'Button',
-    'input': 'Input',
-    'a': 'Link'
-  };
-  const friendlyName = nameMap[tagName?.toLowerCase()] || (tagName ? tagName.charAt(0).toUpperCase() + tagName.slice(1).toLowerCase() : 'Rectangle');
-  const sidebarTitle = document.getElementById('selected-element-title-sidebar');
-  if (sidebarTitle) sidebarTitle.textContent = friendlyName;
+  refreshAnimationPanel();
 }
 
 function populatePropsFromComputed(styles, rect, textContent) {
   showPropsPanel(styles.tagName);
-  const activeEl = document.activeElement;
-
-  const setVal = (id, val) => {
-    const el = document.getElementById(id);
-    if (el && activeEl !== el) el.value = val;
-  };
-
-  // Content Section
-  const contentSec = document.getElementById('section-content');
-  const contentInput = document.getElementById('prop-text-content');
-  if (contentSec) {
-    if (textContent !== undefined && textContent !== null) {
-      contentSec.style.display = 'block';
-      if (contentInput && activeEl?.id !== 'prop-text-content') {
-        contentInput.value = textContent;
-      }
-      const charCount = document.getElementById('prop-text-char-count');
-      if (charCount) charCount.textContent = textContent.length + ' chars';
-      const previewLabel = document.getElementById('prop-text-preview-label');
-      if (previewLabel) {
-        const size = parsePixels(styles.fontSize) || 12;
-        const family = styles.fontFamily ? styles.fontFamily.split(',')[0].replace(/['"]/g, '') : 'Inter';
-        previewLabel.textContent = size + 'px ' + family;
-      }
-    } else {
-      contentSec.style.display = 'none';
-    }
-  }
-
-  // Position & Size
-  if (rect) {
-    setVal('prop-x', Math.round(rect.x || 0));
-    setVal('prop-y', Math.round(rect.y || 0));
-    setVal('prop-w', Math.round(rect.width || 0));
-    setVal('prop-h', Math.round(rect.height || 0));
-  }
-
-  // Width & Height Modes (inspect authored inline style & Tailwind classes before resolved computed px)
-  const inlineStr = styles.inlineStyle || '';
-  const inlineProp = (prop) => {
-    const parts = inlineStr.split(';');
-    for (let i = 0; i < parts.length; i++) {
-      const idx = parts[i].indexOf(':');
-      if (idx > 0 && parts[i].slice(0, idx).trim().toLowerCase() === prop) {
-        return parts[i].slice(idx + 1).trim();
-      }
-    }
-    return '';
-  };
-  const classTokens = String(styles.className || '').split(/\s+/).filter(Boolean);
-  const hasClass = (tokens) => classTokens.some(t => tokens.includes(t.replace(/^!|!$/g, '')));
-
-  const widthVal = inlineProp('width') || styles.width || '';
-  const wModeSelect = document.getElementById('prop-w-mode');
-  const wInput = document.getElementById('prop-w');
-  if (widthVal === 'fit-content' || widthVal === 'auto' || widthVal.includes('fit-content') || hasClass(['w-fit', 'w-auto', 'w-max', 'w-min'])) {
-    if (wModeSelect && activeEl !== wModeSelect) wModeSelect.value = 'hug';
-    if (wInput) wInput.disabled = true;
-  } else if (widthVal === '100%' || hasClass(['w-full', 'flex-1', 'grow', 'self-stretch']) || styles.flexGrow === '1' || styles.flex === '1' || styles.alignSelf === 'stretch') {
-    if (wModeSelect && activeEl !== wModeSelect) wModeSelect.value = 'fill';
-    if (wInput) wInput.disabled = true;
-  } else {
-    if (wModeSelect && activeEl !== wModeSelect) wModeSelect.value = 'fixed';
-    if (wInput) wInput.disabled = false;
-  }
-
-  const heightVal = inlineProp('height') || styles.height || '';
-  const hModeSelect = document.getElementById('prop-h-mode');
-  const hInput = document.getElementById('prop-h');
-  if (heightVal === 'fit-content' || heightVal === 'auto' || heightVal.includes('fit-content') || hasClass(['h-fit', 'h-auto', 'h-max', 'h-min'])) {
-    if (hModeSelect && activeEl !== hModeSelect) hModeSelect.value = 'hug';
-    if (hInput) hInput.disabled = true;
-  } else if (heightVal === '100%' || hasClass(['h-full', 'flex-1', 'grow', 'self-stretch']) || styles.flexGrow === '1' || styles.flex === '1' || styles.alignSelf === 'stretch') {
-    if (hModeSelect && activeEl !== hModeSelect) hModeSelect.value = 'fill';
-    if (hInput) hInput.disabled = true;
-  } else {
-    if (hModeSelect && activeEl !== hModeSelect) hModeSelect.value = 'fixed';
-    if (hInput) hInput.disabled = false;
-  }
-
-  // Rotation
-  setVal('prop-rotation', rotationFromTransform(styles.transform || ''));
-
-  // Flex section
-  const isFlexContainer = styles.display === 'flex' || styles.display === 'inline-flex';
-  const flexSec = document.getElementById('section-flex');
-  if (flexSec) flexSec.style.display = isFlexContainer ? 'block' : 'none';
-  const autoSec = document.getElementById('section-auto-layout');
-  if (autoSec) autoSec.style.display = isFlexContainer || styles.display === 'none' ? 'none' : 'block';
-  if (isFlexContainer) {
-    setActiveBtn(['flex-row','flex-col'], styles.flexDirection === 'column' ? 'flex-col' : 'flex-row');
-    const jcMap = {'flex-start':'jc-start','center':'jc-center','flex-end':'jc-end','space-between':'jc-between','space-around':'jc-around'};
-    setActiveBtn(Object.values(jcMap), jcMap[styles.justifyContent] || '');
-    const aiMap = {'flex-start':'ai-start','center':'ai-center','flex-end':'ai-end','stretch':'ai-stretch'};
-    setActiveBtn(Object.values(aiMap), aiMap[styles.alignItems] || '');
-    setVal('prop-gap', parsePixels(styles.gap) || '');
-    setVal('prop-row-gap', parsePixels(styles.rowGap) || '');
-  }
-
-  // Spacing
-  setVal('prop-mt', parsePixels(styles.marginTop));
-  setVal('prop-mb', parsePixels(styles.marginBottom));
-  setVal('prop-ml', parsePixels(styles.marginLeft));
-  setVal('prop-mr', parsePixels(styles.marginRight));
-  setVal('prop-pt', parsePixels(styles.paddingTop));
-  setVal('prop-pb', parsePixels(styles.paddingBottom));
-  setVal('prop-pl', parsePixels(styles.paddingLeft));
-  setVal('prop-pr', parsePixels(styles.paddingRight));
-
-  // Typography
-  if (styles.fontFamily) setVal('prop-font-family', styles.fontFamily);
-  if (styles.fontSize)   setVal('prop-font-size', parsePixels(styles.fontSize));
-  if (styles.fontWeight) setVal('prop-font-weight', styles.fontWeight);
-  if (styles.lineHeight) setVal('prop-line-height', formatComputedLineHeight(styles.lineHeight));
-  if (styles.letterSpacing) setVal('prop-letter-spacing', parsePixels(styles.letterSpacing));
-
-  const taMap = {'left':'ta-left','center':'ta-center','right':'ta-right','justify':'ta-justify'};
-  setActiveBtn(Object.values(taMap), taMap[styles.textAlign] || 'ta-left');
-
-  if (styles.color) {
-    const hex = rgbToHex(styles.color);
-    const elColor = document.getElementById('prop-color');
-    if (elColor && activeEl?.id !== 'prop-color') elColor.value = hex;
-    const elColorHex = document.getElementById('prop-color-hex');
-    if (elColorHex && activeEl?.id !== 'prop-color-hex') elColorHex.value = hex;
-    const swatchText = document.getElementById('color-swatch-text');
-    if (swatchText) swatchText.style.background = hex;
-  }
-
-  // Fill / Background
-  const bgImg = styles.backgroundImage || '';
-  const bg = styles.backgroundColor;
-  if (bgImg && bgImg.includes('gradient')) {
-    setFillMode('gradient');
-    if (bgImg.includes('radial-gradient')) {
-      gradType = 'radial';
-      setActiveBtn(['grad-linear', 'grad-radial'], 'grad-radial');
-    } else {
-      gradType = 'linear';
-      setActiveBtn(['grad-linear', 'grad-radial'], 'grad-linear');
-      const angleMatch = bgImg.match(/(\d+)deg/);
-      if (angleMatch) setVal('prop-grad-angle', angleMatch[1]);
-    }
-    const colors = bgImg.match(/(#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?|oklch|oklab|lch|lab|color)\(.*?\))/g);
-    if (colors && colors.length >= 2) {
-      const startHex = rgbToHex(colors[0]);
-      const endHex = rgbToHex(colors[1]);
-
-      const elStart = document.getElementById('prop-grad-start');
-      if (elStart && activeEl?.id !== 'prop-grad-start') elStart.value = startHex;
-      const elStartHex = document.getElementById('prop-grad-start-hex');
-      if (elStartHex && activeEl?.id !== 'prop-grad-start-hex') elStartHex.value = startHex;
-      const swatchStart = document.getElementById('color-swatch-grad-start');
-      if (swatchStart) swatchStart.style.background = startHex;
-
-      const elEnd = document.getElementById('prop-grad-end');
-      if (elEnd && activeEl?.id !== 'prop-grad-end') elEnd.value = endHex;
-      const elEndHex = document.getElementById('prop-grad-end-hex');
-      if (elEndHex && activeEl?.id !== 'prop-grad-end-hex') elEndHex.value = endHex;
-      const swatchEnd = document.getElementById('color-swatch-grad-end');
-      if (swatchEnd) swatchEnd.style.background = endHex;
-    }
-    const preview = document.getElementById('grad-preview');
-    if (preview) preview.style.background = bgImg;
-  } else if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
-    const hex = rgbToHex(bg);
-    const elBg = document.getElementById('prop-bg-color');
-    if (elBg && activeEl?.id !== 'prop-bg-color') elBg.value = hex;
-    const elBgHex = document.getElementById('prop-bg-hex');
-    if (elBgHex && activeEl?.id !== 'prop-bg-hex') elBgHex.value = hex;
-    const swatchBg = document.getElementById('color-swatch-bg');
-    if (swatchBg) swatchBg.style.background = hex;
-    setFillMode('solid');
-  } else {
-    setFillMode('none');
-  }
-
-  // Border
-  if (styles.borderColor) {
-    const hex = rgbToHex(styles.borderColor);
-    const elBorderColor = document.getElementById('prop-border-color');
-    if (elBorderColor && activeEl?.id !== 'prop-border-color') elBorderColor.value = hex;
-    const swatchBorder = document.getElementById('color-swatch-border');
-    if (swatchBorder) swatchBorder.style.background = hex;
-  }
-  setVal('prop-border-width', parsePixels(styles.borderWidth) || 0);
-  if (styles.borderStyle) setVal('prop-border-style', styles.borderStyle);
-
-  // Radius
-  setVal('prop-br-tl', parsePixels(styles.borderTopLeftRadius) || 0);
-  setVal('prop-br-tr', parsePixels(styles.borderTopRightRadius) || 0);
-  setVal('prop-br-br', parsePixels(styles.borderBottomRightRadius) || 0);
-  setVal('prop-br-bl', parsePixels(styles.borderBottomLeftRadius) || 0);
-
-  // Opacity
-  const opacity = styles.opacity !== undefined ? Math.round(parseFloat(styles.opacity || 1) * 100) : 100;
-  if (activeEl?.id !== 'prop-opacity-slider') setVal('prop-opacity', opacity);
-  if (activeEl?.id !== 'prop-opacity') setVal('prop-opacity-slider', opacity);
-  // Visibility eye icon status update
-  const iconVisibility = document.getElementById('icon-visibility');
-  if (iconVisibility && typeof pixelIcons !== 'undefined' && pixelIcons && pixelIcons.setIcon) {
-    const isHidden = styles.display === 'none';
-    pixelIcons.setIcon(iconVisibility, isHidden ? 'eye-off' : 'eye');
-  }
-
-  const shapeSec = document.getElementById('section-shape');
-  if (shapeSec) {
-    const sides = styles.shapeSides || '';
-    shapeSec.style.display = sides ? 'block' : 'none';
-    if (sides) setVal('prop-sides', sides);
-    const innerRow = document.getElementById('shape-inner-row');
-    if (innerRow) innerRow.style.display = styles.shapeInner ? '' : 'none';
-    if (styles.shapeInner) setVal('prop-inner', styles.shapeInner);
-  }
-
-  renderEffects(styles || {});
-  const strokePos = document.getElementById('prop-stroke-position');
-  if (strokePos && document.activeElement !== strokePos) {
-    const outside = styles.outlineStyle && styles.outlineStyle !== 'none' && styles.outlineWidth && styles.outlineWidth !== '0px';
-    strokePos.value = outside ? 'outside' : 'inside';
-    if (strokePos.dataset) strokePos.dataset.prev = strokePos.value;
-  }
+  properties.fill(styles, rect, textContent);
 }
 
-function setActiveBtn(ids, activeId) {
-  ids.forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.classList.toggle('active', id === activeId);
-  });
-}
-
-function setFillMode(mode) {
-  const select = document.getElementById('fill-mode-select');
-  if (select) select.value = mode;
-  document.getElementById('fill-solid-controls').style.display = mode === 'solid' ? 'block' : 'none';
-  document.getElementById('fill-gradient-controls').style.display = mode === 'gradient' ? 'block' : 'none';
-}
-
-// Any CSS color the browser knows, such as the oklch() Tailwind 4 serves, as #rrggbb: paint one pixel and read it.
-let colorProbe = null;
-function rgbToHex(rgb) {
-  if (!rgb) return '#000000';
-  if (rgb.startsWith('#')) return rgb;
-  colorProbe = colorProbe || document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-  colorProbe.clearRect(0, 0, 1, 1);
-  colorProbe.fillStyle = '#000000';
-  colorProbe.fillStyle = rgb; // a color the browser cannot parse leaves the black
-  colorProbe.fillRect(0, 0, 1, 1);
-  const pixel = colorProbe.getImageData(0, 0, 1, 1).data;
-  return '#' + [pixel[0], pixel[1], pixel[2]].map(x => x.toString(16).padStart(2, '0')).join('');
-}
-
-function updateGradientFill() {
-  if (!selectedElement) return;
-  const angleEl = document.getElementById('prop-grad-angle');
-  const angle = (angleEl ? angleEl.value : '90') || '90';
-  const startEl = document.getElementById('prop-grad-start');
-  const startHexEl = document.getElementById('prop-grad-start-hex');
-  const start = (startEl ? startEl.value : (startHexEl ? startHexEl.value : '#000000')) || '#000000';
-  const endEl = document.getElementById('prop-grad-end');
-  const endHexEl = document.getElementById('prop-grad-end-hex');
-  const end = (endEl ? endEl.value : (endHexEl ? endHexEl.value : '#ffffff')) || '#ffffff';
-
-  let gradVal = '';
-  if (gradType === 'linear') {
-    gradVal = 'linear-gradient(' + angle + 'deg, ' + start + ', ' + end + ')';
-  } else {
-    gradVal = 'radial-gradient(circle, ' + start + ', ' + end + ')';
-  }
-
-  const previewEl = document.getElementById('grad-preview');
-  if (previewEl) previewEl.style.background = gradVal;
-  sendMultiClassChange(selectedElement.source, {
-    backgroundImage: gradVal,
-    backgroundColor: 'transparent'
-  });
-}
-
-// Fill mode buttons
-// Swatch click → custom colour popup (no native OS dialog = no crash)
-document.getElementById('color-swatch-text').addEventListener('click', (e) => {
-  openColorPopup(e.currentTarget, { swatchId:'color-swatch-text', styleProp:'color', hexInputId:'prop-color-hex', isGradient:false, isGradEnd:false });
-});
-document.getElementById('color-swatch-bg').addEventListener('click', (e) => {
-  openColorPopup(e.currentTarget, { swatchId:'color-swatch-bg', styleProp:'backgroundColor', hexInputId:'prop-bg-hex', isGradient:false, isGradEnd:false });
-});
-document.getElementById('color-swatch-grad-start').addEventListener('click', (e) => {
-  openColorPopup(e.currentTarget, { swatchId:'color-swatch-grad-start', styleProp:null, hexInputId:'prop-grad-start-hex', isGradient:true, isGradEnd:false });
-});
-document.getElementById('color-swatch-grad-end').addEventListener('click', (e) => {
-  openColorPopup(e.currentTarget, { swatchId:'color-swatch-grad-end', styleProp:null, hexInputId:'prop-grad-end-hex', isGradient:true, isGradEnd:true });
-});
-document.getElementById('color-swatch-border').addEventListener('click', (e) => {
-  openColorPopup(e.currentTarget, { swatchId:'color-swatch-border', styleProp:'borderColor', hexInputId:'prop-border-color', isGradient:false, isGradEnd:false, onSelect: applyBorderColor });
-});
-
-const btnAddFill = document.getElementById('btn-add-fill');
-if (btnAddFill) {
-  btnAddFill.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (!selectedElement) return;
-    const bgHexEl = document.getElementById('prop-bg-hex');
-    const val = (bgHexEl && bgHexEl.value.trim()) || '#38bdf8';
-    if (bgHexEl && !bgHexEl.value.trim()) bgHexEl.value = val;
-    const swatchBg = document.getElementById('color-swatch-bg');
-    if (swatchBg) swatchBg.style.background = val;
-    setFillMode('solid');
-    sendMultiClassChange(selectedElement.source, {
-      backgroundImage: 'none',
-      backgroundColor: val
-    });
-  });
-}
-const btnRemoveFill = document.getElementById('btn-remove-fill');
-if (btnRemoveFill) {
-  btnRemoveFill.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (!selectedElement) return;
-    setFillMode('none');
-    sendMultiClassChange(selectedElement.source, {
-      backgroundImage: 'none',
-      backgroundColor: 'transparent'
-    });
-  });
-}
-
-const fillModeSelect = document.getElementById('fill-mode-select');
-if (fillModeSelect) {
-  fillModeSelect.addEventListener('change', (e) => {
-    if (!selectedElement) return;
-    const mode = e.target.value;
-    setFillMode(mode);
-    if (mode === 'none') {
-      sendMultiClassChange(selectedElement.source, {
-        backgroundImage: 'none',
-        backgroundColor: 'transparent'
-      });
-    } else if (mode === 'solid') {
-      const bgHexEl = document.getElementById('prop-bg-hex');
-      const val = (bgHexEl ? bgHexEl.value : '#000000') || '#000000';
-      sendMultiClassChange(selectedElement.source, {
-        backgroundImage: 'none',
-        backgroundColor: val
-      });
-    } else if (mode === 'gradient') {
-      updateGradientFill();
-    }
-  });
-}
-
-// Gradient type & angle
-document.getElementById('grad-linear').addEventListener('click', () => {
-  gradType = 'linear';
-  setActiveBtn(['grad-linear','grad-radial'],'grad-linear');
-  updateGradientFill();
-});
-document.getElementById('grad-radial').addEventListener('click', () => {
-  gradType = 'radial';
-  setActiveBtn(['grad-linear','grad-radial'],'grad-radial');
-  updateGradientFill();
-});
-document.getElementById('prop-grad-angle').addEventListener('input', () => {
-  updateGradientFill();
-});
-
-// Initialize color picker bindings
-// Hex text inputs — allow direct hex typing and apply on change
-[
-  ['prop-color-hex',      'color-swatch-text',       'color',            false, false],
-  ['prop-bg-hex',         'color-swatch-bg',          'backgroundColor',  false, false],
-  ['prop-border-color',   'color-swatch-border',      'borderColor',      false, false],
-  ['prop-grad-start-hex', 'color-swatch-grad-start',  null,               true,  false],
-  ['prop-grad-end-hex',   'color-swatch-grad-end',    null,               true,  true],
-  ['prop-page-bg-hex',    'color-swatch-page',        null,               false, false],
-].forEach(([hexId, swatchId, styleProp, isGradient, isGradEnd]) => {
-  const hexEl = document.getElementById(hexId);
-  if (!hexEl) return;
-  hexEl.addEventListener('change', (e) => {
-    const hex = e.target.value.trim();
-    if (!/^#[0-9a-fA-F]{3,6}$/.test(hex)) return;
-    const swatch = document.getElementById(swatchId);
-    if (swatch) swatch.style.background = hex;
-    if (hexId === 'prop-page-bg-hex') {
-      const fw = homePreview().parentElement;
-      if (fw) fw.style.backgroundColor = hex;
-      return;
-    }
-    if (!selectedElement) return;
-    if (hexId === 'prop-border-color') { applyBorderColor(hex); return; }
-    if (isGradient) {
-      const startHex = isGradEnd ? document.getElementById('prop-grad-start-hex')?.value : hex;
-      const endHex   = isGradEnd ? hex : document.getElementById('prop-grad-end-hex')?.value;
-      const angle    = document.getElementById('prop-grad-angle')?.value || '90';
-      const type     = typeof gradType !== 'undefined' ? gradType : 'linear';
-      const gradVal  = type === 'linear'
-        ? 'linear-gradient(' + angle + 'deg, ' + startHex + ', ' + endHex + ')'
-        : 'radial-gradient(circle, ' + startHex + ', ' + endHex + ')';
-      const gp = document.getElementById('grad-preview');
-      if (gp) gp.style.background = gradVal;
-      sendStylePropsChange(selectedElement.source, { backgroundImage: gradVal, backgroundColor: 'transparent' });
-    } else {
-      sendStylePropsChange(selectedElement.source, { [styleProp]: hex });
-    }
-  });
-});
-
-['prop-x', 'prop-y'].forEach((id) => {
-  const axis = id === 'prop-x' ? 'x' : 'y';
-  const cssProp = axis === 'x' ? 'left' : 'top';
-  const el = document.getElementById(id);
-  if (el) {
-    el.addEventListener('change', (e) => {
-      if (!selectedElement || !selectedRect) return;
-      const val = parseFloat(e.target.value);
-      if (!Number.isFinite(val)) return;
-      if (selectedElement.workspaceId) {
-        const nextCoord = Math.round(val);
-        selectedRect[axis] = nextCoord;
-        mutateWorkspace(selectedElement.source, { type: 'workspace-position', x: Math.round(selectedRect.x || 0), y: Math.round(selectedRect.y || 0) });
-        return;
-      }
-      const curCoord = Math.round(selectedRect[axis] || 0);
-      const delta = Math.round(val - curCoord);
-      if (delta === 0) return;
-      const curOffset = parseFloat(selectedComputedStyles && selectedComputedStyles[cssProp]) || 0;
-      const nextOffset = Math.round(curOffset + delta) + 'px';
-      selectedRect[axis] = Math.round(val);
-      if (selectedComputedStyles) selectedComputedStyles[cssProp] = nextOffset;
-      sendPositionChange(selectedElement.source, { [cssProp]: nextOffset });
-    });
-    el.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        el.blur();
-      }
-    });
-  }
-});
-
-['prop-w', 'prop-h'].forEach((id) => {
-  const prop = id === 'prop-w' ? 'width' : 'height';
-  const el = document.getElementById(id);
-  if (el) el.addEventListener('change', (e) => {
-    if (!selectedElement) return;
-    const val = parseFloat(e.target.value);
-    if (isNaN(val)) return;
-    if (selectedElement.workspaceId) {
-      if (!Number.isFinite(val) || val < 1 || val > 10000) {
-        if (selectedRect && selectedRect[prop]) e.target.value = Math.round(selectedRect[prop]);
-        return;
-      }
-      const rounded = Math.round(val);
-      e.target.value = rounded;
-      if (isAspectLocked && selectedRect && selectedRect.width && selectedRect.height) {
-        const ratio = prop === 'width' ? (selectedRect.height / selectedRect.width) : (selectedRect.width / selectedRect.height);
-        const pairedProp = prop === 'width' ? 'height' : 'width';
-        const pairedId = prop === 'width' ? 'prop-h' : 'prop-w';
-        const pairedVal = Math.max(1, Math.min(10000, Math.round(rounded * ratio)));
-        const pairedEl = document.getElementById(pairedId);
-        if (pairedEl) pairedEl.value = pairedVal;
-        selectedRect[prop] = rounded;
-        selectedRect[pairedProp] = pairedVal;
-        workspaceCanvas.setSize(selectedElement.source, { [prop]: rounded, [pairedProp]: pairedVal });
-      } else {
-        if (selectedRect) selectedRect[prop] = rounded;
-        workspaceCanvas.setSize(selectedElement.source, { [prop]: rounded });
-      }
-      return;
-    }
-    if (isAspectLocked && selectedRect && selectedRect.width && selectedRect.height) {
-      if (prop === 'width') {
-        const ratio = selectedRect.height / selectedRect.width;
-        const newHeight = Math.round(val * ratio);
-        const hInput = document.getElementById('prop-h');
-        if (hInput) hInput.value = newHeight;
-        sendStylePropsChange(selectedElement.source, { width: val + 'px', height: newHeight + 'px' });
-      } else {
-        const ratio = selectedRect.width / selectedRect.height;
-        const newWidth = Math.round(val * ratio);
-        const wInput = document.getElementById('prop-w');
-        if (wInput) wInput.value = newWidth;
-        sendStylePropsChange(selectedElement.source, { width: newWidth + 'px', height: val + 'px' });
-      }
-    } else {
-      sendStylePropsChange(selectedElement.source, { [prop]: val + 'px' });
-    }
-  });
-});
-
-const wModeEl = document.getElementById('prop-w-mode');
-if (wModeEl) {
-  wModeEl.addEventListener('change', (e) => {
-    if (!selectedElement) return;
-    const mode = e.target.value;
-    const wInput = document.getElementById('prop-w');
-    if (mode === 'hug') {
-      if (wInput) wInput.disabled = true;
-      sendStylePropsChange(selectedElement.source, { width: 'fit-content' });
-    } else if (mode === 'fill') {
-      if (wInput) wInput.disabled = true;
-      sendStylePropsChange(selectedElement.source, { width: '100%' });
-    } else {
-      if (wInput) wInput.disabled = false;
-      const val = (wInput && wInput.value) || 100;
-      sendStylePropsChange(selectedElement.source, { width: val + 'px' });
-    }
-  });
-}
-
-const hModeEl = document.getElementById('prop-h-mode');
-if (hModeEl) {
-  hModeEl.addEventListener('change', (e) => {
-    if (!selectedElement) return;
-    const mode = e.target.value;
-    const hInput = document.getElementById('prop-h');
-    if (mode === 'hug') {
-      if (hInput) hInput.disabled = true;
-      sendStylePropsChange(selectedElement.source, { height: 'fit-content' });
-    } else if (mode === 'fill') {
-      if (hInput) hInput.disabled = true;
-      sendStylePropsChange(selectedElement.source, { height: '100%' });
-    } else {
-      if (hInput) hInput.disabled = false;
-      const val = (hInput && hInput.value) || 100;
-      sendStylePropsChange(selectedElement.source, { height: val + 'px' });
-    }
-  });
-}
-
-// Opacity sync — write inline style
-document.getElementById('prop-opacity-slider').addEventListener('input', (e) => {
-  document.getElementById('prop-opacity').value = e.target.value;
-  if (selectedElement) sendStylePropsChange(selectedElement.source, { opacity: (e.target.value / 100).toString() });
-});
-document.getElementById('prop-opacity').addEventListener('change', (e) => {
-  document.getElementById('prop-opacity-slider').value = e.target.value;
-  if (selectedElement) sendStylePropsChange(selectedElement.source, { opacity: (e.target.value / 100).toString() });
-});
-
-// Flex direction
-const autoLayout = document.getElementById('btn-auto-layout');
-if (autoLayout) autoLayout.addEventListener('click', () => sendEdit({ type: 'multi-class', value: { display: 'flex', flexDirection: 'column' } }));
-const removeAutoLayout = document.getElementById('btn-remove-auto-layout');
-if (removeAutoLayout) removeAutoLayout.addEventListener('click', () => sendEdit({ type: 'class', property: 'display', value: 'block' }));
-const flexRow = document.getElementById('flex-row');
-if (flexRow) flexRow.addEventListener('click', () => { setActiveBtn(['flex-row','flex-col'],'flex-row'); sendEdit({type:'class',property:'flexDirection',value:'row'}); });
-const flexCol = document.getElementById('flex-col');
-if (flexCol) flexCol.addEventListener('click', () => { setActiveBtn(['flex-row','flex-col'],'flex-col'); sendEdit({type:'class',property:'flexDirection',value:'column'}); });
-
-// Justify content
-const jcValues = {'jc-start':'flex-start','jc-center':'center','jc-end':'flex-end','jc-between':'space-between','jc-around':'space-around'};
-Object.entries(jcValues).forEach(([id, val]) => {
-  const el = document.getElementById(id);
-  if (el) {
-    el.addEventListener('click', () => {
-      setActiveBtn(Object.keys(jcValues), id);
-      sendEdit({type:'class',property:'justifyContent',value:val});
-    });
-  }
-});
-
-// Align items
-const aiValues = {'ai-start':'flex-start','ai-center':'center','ai-end':'flex-end','ai-stretch':'stretch'};
-Object.entries(aiValues).forEach(([id, val]) => {
-  const el = document.getElementById(id);
-  if (el) {
-    el.addEventListener('click', () => {
-      setActiveBtn(Object.keys(aiValues), id);
-      sendEdit({type:'class',property:'alignItems',value:val});
-    });
-  }
-});
-
-// Text align
-const taValues = {'ta-left':'left','ta-center':'center','ta-right':'right','ta-justify':'justify'};
-Object.entries(taValues).forEach(([id, val]) => {
-  const el = document.getElementById(id);
-  if (el) {
-    el.addEventListener('click', () => {
-      setActiveBtn(Object.keys(taValues), id);
-      sendEdit({type:'class',property:'textAlign',value:val});
-    });
-  }
-});
-
-// Text decoration
-const tdUnderline = document.getElementById('td-underline');
-if (tdUnderline) tdUnderline.addEventListener('click', (e) => { e.currentTarget.classList.toggle('active'); });
-const tdItalic = document.getElementById('td-italic');
-if (tdItalic) tdItalic.addEventListener('click', (e) => { e.currentTarget.classList.toggle('active'); });
-const tdStrike = document.getElementById('td-strike');
-if (tdStrike) tdStrike.addEventListener('click', (e) => { e.currentTarget.classList.toggle('active'); });
-
-
-// Numeric inputs — typography/spacing via class, layout (w/h) via style
-const numericClassMap = {
-  'prop-font-size': 'fontSize',
-  'prop-line-height': 'lineHeight',
-  'prop-letter-spacing': 'letterSpacing',
-  'prop-gap': 'gap',
-  'prop-row-gap': 'rowGap',
-  'prop-br-tl': 'borderTopLeftRadius',
-  'prop-br-tr': 'borderTopRightRadius',
-  'prop-br-br': 'borderBottomRightRadius',
-  'prop-br-bl': 'borderBottomLeftRadius',
-};
-Object.entries(numericClassMap).forEach(([id, prop]) => {
-  const el = document.getElementById(id);
-  if (el) el.addEventListener('change', (e) => {
-    sendEdit({ type: 'class', property: prop, value: formatCssLength(e.target.value, prop === 'lineHeight') });
-  });
-});
-
-// Text content editing
-const elTextContent = document.getElementById('prop-text-content');
-if (elTextContent) {
-  elTextContent.addEventListener('input', (e) => {
-    const text = e.target.value;
-    const charCount = document.getElementById('prop-text-char-count');
-    if (charCount) charCount.textContent = text.length + ' chars';
-    // An outside-frame object writes once, on change: it skips staging, and a write per keystroke would race the file digest.
-    if (selectedElement && selectedElement.workspaceId) return;
-    sendEdit({ type: 'text', value: text });
-  });
-  elTextContent.addEventListener('change', (e) => {
-    if (selectedElement && selectedElement.workspaceId) mutateWorkspace(selectedElement.source, { type: 'text', value: e.target.value });
-  });
-  // Enter ends the edit, as in the other fields; it must not write a line break into the source.
-  // Shift+Enter still adds one.
-  elTextContent.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.target.blur(); }
-  });
-}
-
-// Font family
-const elFontFamily = document.getElementById('prop-font-family');
-if (elFontFamily) elFontFamily.addEventListener('change', (e) => { sendEdit({type:'class',property:'fontFamily',value:e.target.value}); });
-const elFontWeight = document.getElementById('prop-font-weight');
-if (elFontWeight) elFontWeight.addEventListener('change', (e) => { sendEdit({type:'class',property:'fontWeight',value:e.target.value}); });
-
-// Margin/Padding
-const spacingMap = {
-  'prop-mt': 'marginTop', 'prop-mb': 'marginBottom', 'prop-ml': 'marginLeft', 'prop-mr': 'marginRight',
-  'prop-pt': 'paddingTop', 'prop-pb': 'paddingBottom', 'prop-pl': 'paddingLeft', 'prop-pr': 'paddingRight',
-};
-Object.entries(spacingMap).forEach(([id, prop]) => {
-  const el = document.getElementById(id);
-  if (el) el.addEventListener('change', (e) => {
-    sendEdit({ type: 'class', property: prop, value: formatCssLength(e.target.value, false) });
-  });
-});
-
-// Rotation
-const elRotation = document.getElementById('prop-rotation');
-if (elRotation) {
-  elRotation.addEventListener('change', (e) => { sendEdit({type:'class',property:'rotate',value:(e.target.value || '0')+'deg'}); });
-  elRotation.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-      if (e.shiftKey) {
-        e.preventDefault();
-        const currentVal = parseFloat(e.target.value) || 0;
-        const step = 15;
-        let newVal = 0;
-        if (e.key === 'ArrowUp') {
-          newVal = Math.ceil((currentVal + 0.1) / step) * step;
-        } else {
-          newVal = Math.floor((currentVal - 0.1) / step) * step;
-        }
-        e.target.value = newVal;
-        e.target.dispatchEvent(new Event('change'));
-      }
-    }
-  });
-}
-const elSides = document.getElementById('prop-sides');
-if (elSides) elSides.addEventListener('change', (e) => { sendEdit({ type: 'attribute', property: 'data-sides', value: String(e.target.value || '3') }); });
-const elInner = document.getElementById('prop-inner');
-if (elInner) elInner.addEventListener('change', (e) => { sendEdit({ type: 'attribute', property: 'data-inner', value: String(e.target.value || '0.4') }); });
-
-function strokePosition() {
-  const el = document.getElementById('prop-stroke-position');
-  return el ? el.value : 'inside';
-}
-
-function refuseCenterStroke() {
-  const el = document.getElementById('prop-stroke-position');
-  if (!el || el.value !== 'center') return false;
-  el.value = (el.dataset && el.dataset.prev) || 'inside';
-  showToast('info', 'A center stroke has no CSS equivalent.');
-  return true;
-}
-
-function applyOutsideStroke() {
-  if (!selectedElement) return;
-  const widthEl = document.getElementById('prop-border-width');
-  const styleEl = document.getElementById('prop-border-style');
-  const colorEl = document.getElementById('prop-border-color');
-  const width = widthEl && widthEl.value !== '' ? widthEl.value : '1';
-  const px = formatCssLength(width, false);
-  const style = styleEl && styleEl.value && styleEl.value !== 'none' ? styleEl.value : 'solid';
-  const color = colorEl && colorEl.value ? colorEl.value : '#000000';
-  sendMultiClassChange(selectedElement.source, { outline: px + ' ' + style + ' ' + color, borderWidth: '', borderStyle: '' });
-}
-
-function applyBorderColor(hex) {
-  if (!selectedElement || refuseCenterStroke()) return;
-  if (strokePosition() === 'outside') { applyOutsideStroke(); return; }
-  sendStylePropsChange(selectedElement.source, { borderColor: hex });
-}
-
-const elBorderWidth = document.getElementById('prop-border-width');
-if (elBorderWidth) elBorderWidth.addEventListener('change', () => {
-  if (!selectedElement || refuseCenterStroke()) return;
-  if (strokePosition() === 'outside') { applyOutsideStroke(); return; }
-  sendEdit({ type: 'class', property: 'borderWidth', value: formatCssLength(elBorderWidth.value, false) });
-});
-
-// Border style
-const elBorderStyle = document.getElementById('prop-border-style');
-if (elBorderStyle) elBorderStyle.addEventListener('change', () => {
-  if (!selectedElement || refuseCenterStroke()) return;
-  if (strokePosition() === 'outside') { applyOutsideStroke(); return; }
-  sendEdit({ type: 'class', property: 'borderStyle', value: elBorderStyle.value });
-});
-
-const elStrokePosition = document.getElementById('prop-stroke-position');
-if (elStrokePosition) elStrokePosition.addEventListener('change', () => {
-  if (!selectedElement || refuseCenterStroke()) return;
-  if (elStrokePosition.dataset) elStrokePosition.dataset.prev = elStrokePosition.value;
-  if (elStrokePosition.value === 'outside') { applyOutsideStroke(); return; }
-  const width = document.getElementById('prop-border-width');
-  const color = document.getElementById('prop-border-color');
-  sendMultiClassChange(selectedElement.source, {
-    outline: '',
-    borderWidth: formatCssLength(width ? width.value : '', false),
-    borderStyle: elBorderStyle ? elBorderStyle.value : 'solid',
-    borderColor: color && color.value ? color.value : '#000000'
-  });
-});
-// (border colour is handled by the custom popup + hex input above)
-
-// ─── Custom Colour Picker Popup JS ────────────────────────────────────
-// NEVER use <input type="color">.click() — that opens the OS dialog which
-// blocks Chrome's event loop and crashes the browser.
 let pendingThemeAdd = false;
-
-/** Degrees of a transform; getComputedStyle reports a rotation as matrix(cos, sin, …). */
-function rotationFromTransform(transform) {
-  const rotate = transform.match(/rotate\((-?[\d.]+)deg\)/);
-  if (rotate) return parseFloat(rotate[1]);
-  const matrix = transform.match(/matrix\(([^,]+),\s*([^,]+)/);
-  return matrix ? Math.round(Math.atan2(parseFloat(matrix[2]), parseFloat(matrix[1])) * 180 / Math.PI) : 0;
-}
-
-const colorPopup = createColorPopup({
-  getHomePreview: () => homePreview(),
-  getSelectedElement: () => selectedElement,
-  setSelectedElement: (el) => { selectedElement = el; },
-  getGradType: () => (typeof gradType !== 'undefined' ? gradType : 'linear'),
-  sendStylePropsChange: (src, props, picked) => sendStylePropsChange(src, props, picked),
-});
-const { cssColorToHex } = colorPopup;
-const openColorPopup = colorPopup.openColorPopup;
-const closeColorPopup = colorPopup.closeColorPopup;
-
 const themeAdd = document.getElementById('theme-add');
 if (themeAdd) themeAdd.addEventListener('click', () => {
   const name = document.getElementById('theme-add-name').value.trim();
@@ -4702,239 +3872,6 @@ if (themeAdd) themeAdd.addEventListener('click', () => {
   }
   pendingThemeAdd = true;
   sendThemeEdit(kind, name, value);
-});
-
-// Effects: one write when a field commits. Number fields listen to change, not input.
-function applyShadowsToElement() {
-  if (!selectedElement) return;
-  const list = document.getElementById('shadows-list');
-  if (!list) return;
-  const shadows = [];
-  const blurs = [];
-  const backs = [];
-  list.querySelectorAll('.shadow-row').forEach(row => {
-    const typeEl = row.querySelector('.effect-type');
-    const type = typeEl ? typeEl.value : 'drop';
-    if (type === 'blur' || type === 'backdrop') {
-      const input = row.querySelector('.effect-blur-px');
-      const px = input && input.value !== '' ? input.value : '0';
-      (type === 'blur' ? blurs : backs).push('blur(' + px + 'px)');
-      return;
-    }
-    const inputs = row.querySelectorAll('[data-effect="shadow"]');
-    const num = (index, fallback) => (inputs[index] && inputs[index].value !== '' ? inputs[index].value : fallback) + 'px';
-    const color = row.dataset.shadowColor || '#000000';
-    const body = num(0, '0') + ' ' + num(1, '4') + ' ' + num(2, '12') + ' ' + num(3, '0') + ' ' + color;
-    shadows.push(type === 'inner' ? 'inset ' + body : body);
-  });
-  const styles = {};
-  if (shadows.length || list.dataset.hadShadow === '1') styles.boxShadow = shadows.length ? shadows.join(', ') : 'none';
-  if (blurs.length || list.dataset.hadBlur === '1') styles.filter = blurs.length ? blurs.join(' ') : 'none';
-  if (backs.length || list.dataset.hadBackdrop === '1') styles.backdropFilter = backs.length ? backs.join(' ') : 'none';
-  list.dataset.hadShadow = shadows.length ? '1' : '';
-  list.dataset.hadBlur = blurs.length ? '1' : '';
-  list.dataset.hadBackdrop = backs.length ? '1' : '';
-  if (Object.keys(styles).length) sendMultiClassChange(selectedElement.source, styles);
-}
-
-function wireEffectRow(row) {
-  const typeSelect = row.querySelector('.effect-type');
-  const showForType = () => {
-    const blurOnly = typeSelect && (typeSelect.value === 'blur' || typeSelect.value === 'backdrop');
-    row.querySelectorAll('[data-effect="shadow"]').forEach(el => { el.style.display = blurOnly ? 'none' : ''; });
-    row.querySelectorAll('[data-effect="blur"]').forEach(el => { el.style.display = blurOnly ? '' : 'none'; });
-  };
-  showForType();
-  if (typeSelect) typeSelect.addEventListener('change', () => { showForType(); applyShadowsToElement(); });
-  row.querySelectorAll('input[type="number"]').forEach(inp => {
-    inp.addEventListener('change', applyShadowsToElement);
-  });
-  const swatch = row.querySelector('.shadow-swatch');
-  if (swatch) {
-    swatch.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      openColorPopup(ev.currentTarget, {
-        swatchEl: swatch,
-        styleProp: null,
-        hexInputId: null,
-        isGradient: false,
-        isGradEnd: false,
-        onSelect: (hex) => {
-          row.dataset.shadowColor = hex;
-          swatch.style.background = hex;
-          applyShadowsToElement();
-        }
-      });
-    });
-  }
-  const deleteBtn = row.querySelector('button');
-  if (deleteBtn) deleteBtn.addEventListener('click', () => { row.remove(); applyShadowsToElement(); });
-}
-
-function appendEffectRow(effect) {
-  const list = document.getElementById('shadows-list');
-  if (!list || typeof document.createElement !== 'function') return;
-  const type = effect.type || 'drop';
-  const row = document.createElement('div');
-  row.className = 'shadow-row';
-  row.dataset.shadowColor = effect.color || '#000000';
-  const mark = (value) => value === type ? ' selected' : '';
-  const y = effect.y != null ? effect.y : 4;
-  const blur = effect.blur != null ? effect.blur : (type === 'blur' || type === 'backdrop' ? 8 : 12);
-  row.innerHTML =
-    '<select class="props-select effect-type" title="Effect" style="font-size:10px;width:108px;flex-shrink:0;">' +
-      '<option value="drop"' + mark('drop') + '>Drop shadow</option>' +
-      '<option value="inner"' + mark('inner') + '>Inner shadow</option>' +
-      '<option value="blur"' + mark('blur') + '>Layer blur</option>' +
-      '<option value="backdrop"' + mark('backdrop') + '>Background blur</option>' +
-    '</select>' +
-    '<input data-effect="shadow" type="number" class="props-input" placeholder="X" value="' + (effect.x || 0) + '" style="width:36px;" title="X offset">' +
-    '<input data-effect="shadow" type="number" class="props-input" placeholder="Y" value="' + y + '" style="width:36px;" title="Y offset">' +
-    '<input data-effect="shadow" type="number" class="props-input" placeholder="Blur" value="' + blur + '" style="width:40px;" title="Blur">' +
-    '<input data-effect="blur" type="number" class="props-input effect-blur-px" placeholder="Blur" value="' + blur + '" style="width:52px;display:none;" title="Blur radius">' +
-    '<input data-effect="shadow" type="number" class="props-input" placeholder="Spread" value="' + (effect.spread || 0) + '" style="width:44px;" title="Spread">' +
-    '<div data-effect="shadow" class="color-swatch shadow-swatch" style="width:22px;height:22px;flex-shrink:0;background:' + (effect.color || '#000000') + ';cursor:pointer;"></div>' +
-    '<button type="button" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:14px;" title="Delete">✕</button>';
-  wireEffectRow(row);
-  list.style.display = '';
-  list.appendChild(row);
-}
-
-function computedShadowRows(value) {
-  if (!value || value === 'none') return [];
-  const layers = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i <= value.length; i++) {
-    const ch = value[i];
-    if (ch === '(') depth++;
-    else if (ch === ')') depth--;
-    else if ((ch === ',' || i === value.length) && depth === 0) {
-      const layer = value.slice(start, i).trim();
-      if (layer) layers.push(layer);
-      start = i + 1;
-    }
-  }
-  return layers.map(layer => {
-    const inset = /\binset\b/.test(layer);
-    const body = layer.replace(/\binset\b/g, ' ');
-    const lengths = body.match(/-?[\d.]+px/g) || [];
-    const color = body.replace(/-?[\d.]+px/g, ' ').replace(/\s+/g, ' ').trim();
-    return {
-      type: inset ? 'inner' : 'drop',
-      x: parseFloat(lengths[0] || '0'),
-      y: parseFloat(lengths[1] || '0'),
-      blur: parseFloat(lengths[2] || '0'),
-      spread: parseFloat(lengths[3] || '0'),
-      color: cssColorToHex(color || '#000000')
-    };
-  });
-}
-
-function renderEffects(styles) {
-  const list = document.getElementById('shadows-list');
-  if (!list || typeof document.createElement !== 'function') return;
-  if (document.activeElement && list.contains && list.contains(document.activeElement)) return;
-  const rows = computedShadowRows(styles.boxShadow);
-  const takeBlur = (value, type) => {
-    if (!value || value === 'none') return;
-    const found = value.match(/blur\((-?[\d.]+)px\)/g) || [];
-    found.forEach(part => {
-      const n = part.match(/(-?[\d.]+)px/);
-      rows.push({ type: type, blur: n ? parseFloat(n[1]) : 0 });
-    });
-  };
-  takeBlur(styles.filter, 'blur');
-  takeBlur(styles.backdropFilter, 'backdrop');
-  list.dataset.hadShadow = styles.boxShadow && styles.boxShadow !== 'none' ? '1' : '';
-  list.dataset.hadBlur = styles.filter && styles.filter !== 'none' && /blur\(/.test(styles.filter) ? '1' : '';
-  list.dataset.hadBackdrop = styles.backdropFilter && styles.backdropFilter !== 'none' && /blur\(/.test(styles.backdropFilter) ? '1' : '';
-  list.textContent = '';
-  rows.forEach(row => appendEffectRow(row));
-}
-
-const addShadowBtn = document.getElementById('btn-add-effect');
-if (addShadowBtn) {
-  addShadowBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    appendEffectRow({ type: 'drop', x: 0, y: 4, blur: 12, spread: 0, color: '#000000' });
-    applyShadowsToElement();
-  });
-}
-const removeShadowBtn = document.getElementById('btn-remove-effect');
-if (removeShadowBtn) {
-  removeShadowBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const shadowsList = document.getElementById('shadows-list');
-    if (shadowsList && shadowsList.lastElementChild) {
-      shadowsList.lastElementChild.remove();
-      applyShadowsToElement();
-    }
-  });
-}
-
-// Figma-like Align Button Click Handlers
-const alignMap = {
-  'align-left': { property: 'marginLeft', value: '0px' },
-  'align-right': { property: 'marginRight', value: '0px' },
-  'align-top': { property: 'marginTop', value: '0px' },
-  'align-bottom': { property: 'marginBottom', value: '0px' },
-  'align-horizontal-centers': { property: 'marginLeft', value: 'auto' },
-  'align-vertical-centers': { property: 'marginTop', value: 'auto' }
-};
-Object.entries(alignMap).forEach(([id, change]) => {
-  const btn = document.getElementById(id);
-  if (btn) {
-    btn.addEventListener('click', () => {
-      if (id === 'align-horizontal-centers') {
-        sendMultiClassChange(selectedElement.source, {
-          marginLeft: 'auto',
-          marginRight: 'auto'
-        });
-      } else if (id === 'align-vertical-centers') {
-        sendMultiClassChange(selectedElement.source, {
-          marginTop: 'auto',
-          marginBottom: 'auto'
-        });
-      } else {
-        sendEdit({ type: 'class', property: change.property, value: change.value });
-      }
-    });
-  }
-});
-
-// Figma-like Collapsible Sections (toggle content on clicking section headers)
-document.querySelectorAll('.props-section').forEach(section => {
-  const title = section.querySelector('.props-section-title');
-  if (title) {
-    // Add a chevron element if not present
-    if (!title.querySelector('[data-section-chevron], i[data-lucide="chevron-down"], svg.lucide-chevron-down')) {
-      const chevron = document.createElement('i');
-      chevron.setAttribute('data-lucide', 'chevron-down');
-      chevron.setAttribute('data-section-chevron', '1');
-      chevron.style.cssText = 'width: 10px; height: 10px; transition: transform 0.15s; margin-left: auto;';
-      title.style.cssText = 'display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none;';
-      title.appendChild(chevron);
-    }
-
-    // Set up toggle click handler
-    title.addEventListener('click', (e) => {
-      // Ignore clicks on embedded action controls (+ / - / mode select / buttons)
-      if (e.target && e.target.closest && e.target.closest('button, select, input, [id^="btn-"]')) return;
-      // Find all children siblings except the title, toggle their display
-      const siblings = Array.from(section.children).filter(c => c !== title);
-      const chevron = title.querySelector('[data-section-chevron], i[data-lucide="chevron-down"], svg.lucide-chevron-down');
-      const isCollapsed = siblings[0] && siblings[0].style.display === 'none';
-
-      siblings.forEach(sib => {
-        sib.style.display = isCollapsed ? '' : 'none';
-      });
-
-      if (chevron) {
-        chevron.style.transform = isCollapsed ? 'rotate(0deg)' : 'rotate(-90deg)';
-      }
-    });
-  }
 });
 
 // Helper: send style change by source
@@ -5001,7 +3938,7 @@ function paintThemePresets() {
     s.style.cssText = 'width:100%;aspect-ratio:1/1;border-radius:3px;cursor:pointer;border:1px solid rgba(255,255,255,0.2);box-sizing:border-box;';
     s.style.background = token.value;
     s.addEventListener('click', () => {
-      colorPopup.selectThemeToken(token.name, token.value);
+      properties.pickToken(token.name, token.value);
     });
     grid.appendChild(s);
   });
@@ -5161,19 +4098,6 @@ function sendPositionChange(source, styles, layoutPosition, fromPage, previewVer
     change
   }) !== false;
 }
-
-document.getElementById('btn-jump-definition')?.addEventListener('click', () => {
-  const btn = document.getElementById('btn-jump-definition');
-  const comp = btn?.dataset.component;
-  if (comp) {
-    transport.send({
-      type: 'resolve_component',
-      file: currentFile,
-      componentName: comp,
-      openInEditor: true
-    });
-  }
-});
 
 function triggerCopy() {
   if (!selectedElement || !selectedElement.source) return;
@@ -5426,18 +4350,6 @@ function triggerGroup() {
   const menu = document.getElementById('glide-context-menu');
   if (menu) menu.style.display = 'none';
 }
-
-const RETAG_TAGS = ['div', 'section', 'header', 'footer', 'nav', 'main', 'article', 'aside', 'ul', 'ol', 'li', 'a', 'button',
-  'p', 'span', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'label', 'figure', 'figcaption'];
-document.getElementById('selected-tag-picker').addEventListener('change', event => {
-  const parsed = selectedElement && parseSource(selectedElement.source);
-  if (!parsed || !transport.isOpen()) return;
-  transport.send({ type: 'edit', file: parsed.file, line: parsed.line, column: parsed.column,
-    expectedDigest: getFileDigest(parsed.file),
-    change: { type: 'retag', tagName: event.target.value } });
-  // Show the tag the source has until the save re-renders it; a refused change leaves it as it was.
-  event.target.value = event.target.dataset.current || event.target.value;
-});
 
 /** Lists the app's file routes in the Pages panel; apps without file routes keep the current page. */
 function renderRoutes(routes) {
@@ -7046,55 +5958,6 @@ window.triggerUndo = function() {
   }
 };
 
-// Visibility Toggle
-const visibilityToggle = document.getElementById('btn-visibility-toggle');
-if (visibilityToggle) {
-  visibilityToggle.addEventListener('click', () => {
-    if (!selectedElement || !selectedComputedStyles) return;
-    const isHidden = selectedComputedStyles.display === 'none';
-    const icon = document.getElementById('icon-visibility');
-    if (icon && typeof pixelIcons !== 'undefined' && pixelIcons && pixelIcons.setIcon) {
-      pixelIcons.setIcon(icon, isHidden ? 'eye' : 'eye-off');
-    }
-    // Showing removes the hiding, so the element keeps its own display (a flex frame stays flex).
-    sendStylePropsChange(selectedElement.source, { display: isHidden ? '' : 'none' });
-  });
-}
-
-// Aspect ratio Lock
-const btnLockAspect = document.getElementById('btn-lock-aspect');
-if (btnLockAspect) {
-  btnLockAspect.addEventListener('click', () => {
-    isAspectLocked = !isAspectLocked;
-    btnLockAspect.classList.toggle('active', isAspectLocked);
-    btnLockAspect.style.color = isAspectLocked ? 'var(--accent-color)' : '#b3b3b3';
-  });
-}
-
-// Flip Horizontal / Vertical
-const btnFlipH = document.getElementById('btn-flip-h');
-if (btnFlipH) {
-  btnFlipH.addEventListener('click', () => {
-    if (!selectedElement) return;
-    isFlippedH = !isFlippedH;
-    btnFlipH.classList.toggle('active', isFlippedH);
-    const rotation = document.getElementById('prop-rotation').value || 0;
-    const transformVal = 'rotate(' + rotation + 'deg) scaleX(' + (isFlippedH ? -1 : 1) + ') scaleY(' + (isFlippedV ? -1 : 1) + ')';
-    sendEdit({ type: 'class', property: 'transform', value: transformVal });
-  });
-}
-const btnFlipV = document.getElementById('btn-flip-v');
-if (btnFlipV) {
-  btnFlipV.addEventListener('click', () => {
-    if (!selectedElement) return;
-    isFlippedV = !isFlippedV;
-    btnFlipV.classList.toggle('active', isFlippedV);
-    const rotation = document.getElementById('prop-rotation').value || 0;
-    const transformVal = 'rotate(' + rotation + 'deg) scaleX(' + (isFlippedH ? -1 : 1) + ') scaleY(' + (isFlippedV ? -1 : 1) + ')';
-    sendEdit({ type: 'class', property: 'transform', value: transformVal });
-  });
-}
-
 // ═══════════════════════════════════════════════════════════════
 // PAGE-LEVEL PROPERTIES LISTENERS (FIGMA COPY)
 // ═══════════════════════════════════════════════════════════════
@@ -7138,35 +6001,6 @@ if (branchSubtitle) {
   branchSubtitle.addEventListener('click', () => {
     const btn = document.getElementById('btn-branching');
     if (btn) btn.click();
-  });
-}
-
-// Page background color swatch
-const swatchPage = document.getElementById('color-swatch-page');
-if (swatchPage) {
-  swatchPage.addEventListener('click', (e) => {
-    openColorPopup(e.currentTarget, { swatchId: 'color-swatch-page', styleProp: null, hexInputId: 'prop-page-bg-hex', isGradient: false, isGradEnd: false });
-  });
-}
-
-// Toggle page background visibility (eye icon)
-let pageBgVisible = true;
-const btnTogglePageVisibility = document.getElementById('btn-toggle-page-visibility');
-if (btnTogglePageVisibility) {
-  btnTogglePageVisibility.addEventListener('click', () => {
-    pageBgVisible = !pageBgVisible;
-    const fw = homePreview().parentElement;
-    if (fw) {
-      if (pageBgVisible) {
-        const hex = document.getElementById('prop-page-bg-hex')?.value || '#1E1E1E';
-        fw.style.backgroundColor = hex;
-        btnTogglePageVisibility.innerHTML = '<i data-lucide="eye" style="width: 14px; height: 14px;"></i>';
-      } else {
-        fw.style.backgroundColor = 'transparent';
-        btnTogglePageVisibility.innerHTML = '<i data-lucide="eye-off" style="width: 14px; height: 14px;"></i>';
-      }
-      hydrateIcons(btnTogglePageVisibility);
-    }
   });
 }
 
