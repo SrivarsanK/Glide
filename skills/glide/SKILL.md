@@ -5,7 +5,7 @@ description: >
   explain what Glide did. Use this skill whenever the project has `glideSourceStamping` in its Vite
   or Astro config, a `glide-components.json` file, or `data-gl-source` attributes; whenever the user
   mentions Glide, the visual editor, the canvas, `/__glide/`, or port 7777; and whenever the user asks
-  why a Glide edit was refused (`UNSUPPORTED_OPERATION`, `STALE_DIGEST`, `STALE_NODE`, `UNMAPPED_SOURCE`) or why an
+  why a Glide edit was refused (`UNSUPPORTED_OPERATION`, `CONFLICT`, `STALE_DIGEST`, `STALE_NODE`, `UNMAPPED_SOURCE`) or why an
   element cannot be selected or edited. Also use it before you edit JSX, Vue, Svelte, Astro or HTML
   markup in such a project, so that your edits and the user's canvas edits do not conflict.
 ---
@@ -31,7 +31,7 @@ If your tool list includes Glide's MCP tools (`get_selection`, `get_source`, `up
 - **Design freeze vs. Live Preview:** Design-mode artboards hold still once settled (entrance animations rest at their end state while loops, repeating timers, and media pause); motion, scroll parallax, and interactions run in Live Preview.
 - **Workspace UI state:** Controls span the `40px` topbar (`55`-preset Figma frame picker, zoom, Light/Dark toggle), `42px` icon rail (`Layers`, `Pages`, `Assets`, `History`, `MCP Hub`, `Code`), `Design`/`Code`/`Tokens` inspector tabs, `WATCH AST` diff drawer (`D`), and footer updater. Artboard positions, Layers lock/hide flags, Live Preview width, writeback mode, and Carbon Obsidian Dark / Daylight Ash Light theme live only in editor `localStorage`.
 
-When the user says "do my Glide requests", call `get_requests`, make each change, then call `resolve_request` with its id and a one-line note on what you did. A `detached` request's element is gone: ask the user before you guess.
+When the user says "do my Glide requests", call `get_requests`, make each change, then call `resolve_request` with its id and a one-line note on what you did. A `detached` request's element is gone, or its file changed while the editor was not connected: ask the user before you guess. A `changed` request's element was changed by another program, or another element has its place: check that the text still fits it.
 
 ## Find the element
 
@@ -94,16 +94,29 @@ moved off the page to keep for later. It never renders. Do not delete it as dead
 - Elements animated with JavaScript libraries (Framer Motion, GSAP, AOS, React Spring `animated.*`, Svelte transitions, Vue `v-motion`) are detected and kept read-only in the Animation panel.
 - Effects (shadows, blurs, rotation, strokes), inline `<svg>` shapes and pen paths, Asset board new-image inserts (JSX-only; templates update `<img>` `src`), **Tokens** tab theme edits, and system clipboard paste (JSX-only) write source markup and classes through the same atomic writer.
 
-**Expect a conflict after you write a file yourself.** Each canvas edit carries a digest of the file.
-When a file changes outside Glide, a selection in it ends unless the same element is still at its line,
-and edits already staged in it are refused with `STALE_DIGEST` and nothing is written. This is the safety
-working. Tell the user to select the element again, and to discard and redo staged edits. Edits made with
-the Glide MCP tools carry the selection and staged edits along, except on an element they delete, and
-except staged edits that were already stale.
+**Expect a conflict only on an element you change yourself.** Each canvas edit carries a digest of the
+file, and the server remembers the last 100 saves of each file. When you write a file, the user's
+selection and staged edits follow elements that only moved. A staged edit on an element whose own lines
+you changed or removed is refused (`CONFLICT` or `STALE_NODE`) and stays staged. Its transaction writes
+nothing. This is the safety working. Tell the user to select the element again, and to discard and redo that
+staged edit. **Apply Changes** can take several transactions. Each one saves completely or not at all, so
+those before a refused one stay saved.
 
-**After `STALE_DIGEST` from an MCP tool, call `get_tree`.** You also get it when your own last edit moved
-elements. Find your element's new reference in the tree before you retry. Do not read the old one again:
-another element can be on that line now.
+A change you make with the Glide MCP tools stands in the way of a staged edit in fewer cases: if you
+deleted the element, or if you both set its text. When you both set the same style or attribute, the last
+save wins and both stay in History.
+
+**With the MCP tools, pass `expectedDigest` with the references you read.** Glide then finds elements that
+the user or another program moved since, and each answer has the digest to pass with those same references
+next. Your edit is refused when:
+
+- another program changed the element, or someone else set the text that you set or delete (`CONFLICT`)
+- the element was deleted, or an earlier edit by an agent moved it, you or another one (`STALE_NODE`)
+- your version is more than 100 saves old, or Glide restarted since (`STALE_DIGEST`)
+
+Call `get_tree` after your own insert, delete or move, because the answer does not say where the other
+elements went. Call it after a refusal too, and find your element's new reference before you retry. Do not
+read the old one again: another element can be on that line now.
 
 ## What Glide can save
 
@@ -136,7 +149,7 @@ source edit that does what they wanted. The limits for each file type are in
 | `UNMAPPED_SOURCE` | The owner-stack position is not an editable tag, or the source map does not match the file | Select the element again, or edit the component's own file |
 | Selecting an element in Next.js does nothing | Glide was not pointed at the app's port, or the page is a production build | Start the app, then `npx @srivarsank/glide <port>`. Vue, Svelte and Astro still need the plugin |
 | "Could not reach dev server" on port 7777 | The `glide` command points at the wrong port | Open the **Dev Target** port popover in the topbar and enter the app's URL, or start with `npx @srivarsank/glide <port>` |
-| `STALE_DIGEST` or `STALE_NODE` | The file changed after selection | Select the element again. With the MCP tools, find it again with `get_tree` |
+| `CONFLICT`, `STALE_NODE` or `STALE_DIGEST` | The element was changed or removed after selection, or Glide restarted | Select the element again. With the MCP tools, find it again with `get_tree` |
 | `UNSUPPORTED_OPERATION`, `UNSUPPORTED_SCOPE`, `UNSUPPORTED_LAYOUT` | Dynamic binding, scope conflict, JSX-only op on template, or dragging a sticky element | Edit in source |
 | `INVALID_PROP`, `INVALID_TARGET`, `INVALID_OPERATION`, `INVALID_PATH` | Disallowed attribute/URL (e.g. `javascript:` or event handler), invalid target, or path outside project root | Fix arguments or edit in source |
 | `NO_EDITOR` or `UNAUTHORIZED` | No live editor tab open for MCP canvas queries, or missing/expired session/bearer token | Open the editor at the printed URL or restart Glide |

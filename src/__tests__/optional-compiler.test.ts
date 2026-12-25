@@ -15,6 +15,7 @@ import {
 import { setSvelteTextAt } from '../../packages/adapters/svelte/src/template.js';
 import { updateVueSFCAttribute } from '../../packages/adapters/vue/src/index.js';
 import { handleMcp } from '../../packages/server/src/mcp.js';
+import { MutationService } from '../../packages/server/src/mutation-service.js';
 import { ProjectPaths } from '../../packages/server/src/project-paths.js';
 import { maintainRegistryFile } from '../../packages/server/src/registry-file.js';
 import { findTemplateElementRange } from '../../packages/server/src/template-mutations.js';
@@ -242,9 +243,10 @@ describe('optional Vue and Svelte compiler resolution', () => {
     expect(svelteRange?.readOnlyReason).toMatch(/UNSUPPORTED_OPERATION.*Svelte 5/);
 
     // 4. MCP get_tree/get_source surface UNSUPPORTED_OPERATION for Vue < 3.5, and allow read-only get_source on Svelte 4.
+    const paths = new ProjectPaths(project);
     const ctx = {
-      paths: new ProjectPaths(project),
-      mutations: {} as never,
+      paths,
+      mutations: new MutationService(project),
       lastRead: new Map<string, string>(),
       entryFile: () => vueFile,
       askEditor: async () => null,

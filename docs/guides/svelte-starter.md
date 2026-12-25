@@ -213,5 +213,5 @@ Edit refused syntax directly in your code editor and Glide picks up the change t
 | Canvas changed, but `.svelte` file did not | Click **Apply Changes** in the bottom bar (Glide defaults to **Staged** mode). |
 | `Editing .svelte files requires Svelte 5` | Upgrade the project to `svelte@^5` (Svelte 4 is read-only). |
 | `NODE_NOT_FOUND` when clicking a component | Open the component's `.svelte` file and edit an HTML element inside it. |
-| `STALE_DIGEST` or `STALE_NODE` | The file changed on disk after selection. Click the element again and retry. |
+| `CONFLICT`, `STALE_NODE` or `STALE_DIGEST` | The element changed on disk after selection. Click the element again and retry. |
 | Warnings during `npm install` | See [Install warnings and conflicts](../INSTALL.md#install-warnings-and-conflicts). |

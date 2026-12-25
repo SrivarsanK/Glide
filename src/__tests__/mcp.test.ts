@@ -70,7 +70,7 @@ test('an edit without a version uses the one the agent last read, never the one 
     const saved = read();
     const refused = await call(ctx, 'update_styles', { source: 'App.tsx:4:5', styles: { width: '9px' } });
     // Its old position holds another element now, so reading that again would send the retry to the wrong one.
-    expect(refused.text).toMatch(/STALE_DIGEST.*get_tree/s);
+    expect(refused.text).toMatch(/STALE_NODE.*get_tree/s);
     expect(refused.text).not.toMatch(/get_source/);
     expect(read()).toBe(saved);
     fs.writeFileSync(file, before);
@@ -80,7 +80,7 @@ test('an edit without a version uses the one the agent last read, never the one 
   expect((await call(ctx, 'set_text', { source: 'App.tsx:4:5', text: 'One' })).error).toBe(false);
   expect((await call(ctx, 'set_text', { source: 'App.tsx:5:5', text: 'Two' })).error).toBe(false);
   expect((await call(ctx, 'delete_element', { source: 'App.tsx:3:5' })).error).toBe(false);
-  expect((await call(ctx, 'set_text', { source: 'App.tsx:4:5', text: 'Three' })).text).toMatch(/STALE_DIGEST/);
+  expect((await call(ctx, 'set_text', { source: 'App.tsx:4:5', text: 'Three' })).text).toMatch(/STALE_NODE/);
   expect(read()).toContain('<p>One</p>');
   expect(read()).toContain('<p>Two</p>');
   // The tree gives it the new place.
@@ -202,10 +202,10 @@ test('open editors hear what an agent edit moved before they get the new tree', 
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'delete_element', arguments: { source: 'App.tsx:3:5' } } }) });
   expect((await reply.json()).result.isError).toBeUndefined();
   const { digest } = await tree;
-  const order = messages.map(message => message.type).filter(type => type === 'agent-edit' || type === 'tree');
-  expect(order).toEqual(['agent-edit', 'tree']);
-  expect(messages.find(message => message.type === 'agent-edit')).toMatchObject({
-    success: true, changedFiles: [{ relativePath: 'App.tsx', oldDigest: contentDigest(before), newDigest: digest }],
+  const order = messages.map(message => message.type).filter(type => type === 'source-saved' || type === 'tree');
+  expect(order).toEqual(['source-saved', 'tree']);
+  expect(messages.find(message => message.type === 'source-saved')).toMatchObject({
+    actor: 'agent', success: true, changedFiles: [{ relativePath: 'App.tsx', oldDigest: contentDigest(before), newDigest: digest }],
     deletedSourceIds: expect.arrayContaining([expect.stringMatching(/App\.tsx:3:5$/)]),
   });
   editor.close();
@@ -360,9 +360,9 @@ test('a proved fiber position writes once, and a changed file is refused', async
   const wired = {
     ...ctx,
     ownerEditError: (file: string, line: number, column: number) => glide.ownerEditError(file, line, column),
-    ownerProof: (file: string, line: number, column: number) => glide.ownerProofFor(file, line, column),
+    ownerProof: (file: string, line: number, column: number, digest?: string) => glide.ownerProofFor(file, line, column, digest),
   };
-  const styled = await call(wired, 'update_styles', { source: 'App.tsx:3:5', styles: { color: 'red' }, expectedDigest: 'client-fresh' });
+  const styled = await call(wired, 'update_styles', { source: 'App.tsx:3:5', styles: { color: 'red' }, expectedDigest: contentDigest(code) });
   expect(styled.error, styled.text).toBe(false);
   expect(read()).toMatch(/color: "red"/);
   const again = await call(wired, 'update_styles', { source: 'App.tsx:3:5', styles: { color: 'blue' } });
@@ -409,7 +409,9 @@ test('an owner position that is not the element stays read-only', async () => {
   fs.writeFileSync(path.join(root, 'Other.tsx'), 'export const Other = () => <div />;\n');
   glide.putBounded(glide.ownerReadonly, 'App.tsx:3:5', 'UNMAPPED_SOURCE: old', 500);
   glide.putBounded(glide.ownerReadonly, 'Other.tsx:1:1', 'UNMAPPED_SOURCE: keep', 500);
-  glide.announceDrift(path.join(root, 'App.tsx'));
+  glide.mutations.revisions.observe(path.join(root, 'App.tsx'), broken);
+  expect(glide.ownerEditError('App.tsx', 3, 5)).toBe('UNMAPPED_SOURCE: old');
+  glide.mutations.revisions.observe(path.join(root, 'App.tsx'), svg);
   expect(glide.ownerEditError('App.tsx', 3, 5)).toBeNull();
   expect(glide.ownerEditError('Other.tsx', 1, 1)).toBe('UNMAPPED_SOURCE: keep');
 });

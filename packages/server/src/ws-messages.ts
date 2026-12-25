@@ -85,7 +85,7 @@ const change = object<SourceChange>({
   })),
 });
 
-const sourceEdit: Fields<SourceEdit> = { ...target, ...mutationScope, operationId: optional(text), sideEffectDigests: digests, change };
+const sourceEdit: Fields<SourceEdit> = { ...target, ...mutationScope, operationId: optional(text), sideEffectDigests: digests, ifUnchanged: optional(flag), change };
 
 const structuralEdit: Fields<ClientMessages['insert']> = {
   ...structuralFields, ...mutationScope, transactionId, operationId: optional(text), file: text, expectedDigest: optional(text),
@@ -129,6 +129,7 @@ const REQUESTS: { [T in RequestType]: Fields<ClientMessages[T]> } = {
   REDO: { transactionId },
   JUMP_TO_HISTORY: { transactionId, index: optional(number) },
   GET_HISTORY: {},
+  sync: { requestId },
 };
 
 /** Check the shape and size limits every message shares, before anything reads it. */

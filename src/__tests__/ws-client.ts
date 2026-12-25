@@ -1,6 +1,6 @@
 import WebSocket from 'ws';
 
-export async function connectLocal(port: number): Promise<WebSocket> {
+export async function connectLocal(port: number, editor?: string): Promise<WebSocket> {
   const origin = `http://127.0.0.1:${port}`;
   // Tests restart servers on the same port. Do not reuse a socket from the
   // previous server instance through fetch's global keep-alive pool.
@@ -14,7 +14,7 @@ export async function connectLocal(port: number): Promise<WebSocket> {
     if (JSON.parse(String(data)).type === 'authenticated') resolve();
     else reject(new Error('Session authentication failed.'));
   }));
-  ws.send(JSON.stringify({ type: 'hello', token }));
+  ws.send(JSON.stringify({ type: 'hello', token, editor }));
   await reply;
   return ws;
 }

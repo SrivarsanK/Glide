@@ -1,6 +1,6 @@
 /** The tools Glide's MCP server offers. Shared so `glide mcp` can list them while Glide is not running. */
 const source = { type: 'string', description: 'An element reference: file:line:column (from get_selection, get_tree or data-gl-source).' };
-const expectedDigest = { type: 'string', description: 'The file digest from get_source. When the file changed since, the edit is refused (STALE_DIGEST). Without it, the version last read over MCP is used, whichever agent read it, so always pass it when several agents edit.' };
+const expectedDigest = { type: 'string', description: 'The file digest from get_source. When the file changed since, Glide finds where the element is now. It refuses the edit if another program changed the element, if someone set its text through Glide and you set or delete it (CONFLICT), if the element was removed or an edit by any agent moved it (STALE_NODE), or if the version is too old (STALE_DIGEST). A style, class or attribute that someone set through Glide is replaced: the last save wins. Without it, the version last read over MCP is used, whichever agent read it, and an element that moved is refused, so always pass it when several agents edit.' };
 
 // What the attribute writer accepts: text, true for a bare attribute, or null to remove it (never false).
 const attributeValue = { anyOf: [{ type: 'string' }, { const: true }, { type: 'null' }] };
@@ -17,7 +17,7 @@ export const MCP_TOOLS = [
     annotations: { readOnlyHint: true } },
   { name: 'inspect_element', description: 'The tag, classes, box in page pixels, computed styles and child count of one element on the live page. Needs the Glide editor open.',
     inputSchema: { type: 'object', properties: { source }, required: ['source'] }, annotations: { readOnlyHint: true } },
-  { name: 'get_requests', description: 'Open requests the user pinned to elements on the Glide canvas for you: id, text, author, time, and the element\'s source reference, tag and classes. When detached is true the element is gone, and source is its last known reference. Needs the Glide editor open.',
+  { name: 'get_requests', description: 'Open requests the user pinned to elements on the Glide canvas for you: id, text, author, time, and the element\'s source reference, tag and classes. When detached is true the element is gone, or its file changed while the editor was not connected, and source is its last known reference. When changed is true another program changed the element, or put another one in its place, so check that the text still fits it. Needs the Glide editor open.',
     inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
   { name: 'resolve_request', description: 'Mark a request from get_requests done. The user sees the note on its pin.',
     inputSchema: { type: 'object', properties: { id: { type: 'string' }, note: { type: 'string', description: 'What you did, in one line.' } }, required: ['id'] },
@@ -68,13 +68,13 @@ export const MCP_GUIDE = [
   '- States are hover:, active: and focus-visible: classes; animations are transition, duration-* and ease-* classes on the normal look.',
   '- Build sections with insert_markup (static markup), then wire logic, components and handlers in the files.',
   '- Elements in {false && …} with data-gl-workspace-* attributes are drafts on the pasteboard; leave them.',
-  '- After STALE_DIGEST, the file changed since you read it, by the user or by your own last edit. Elements may have moved: find yours again with get_tree before the next edit, because its old position can hold another element.',
+  '- Pass each edit the digest you read its references with; the answer gives the digest to pass with those same references next. Glide then finds elements that the user or another program moved since. It does not do that for edits by agents, whether you or another one made them, so after you insert, delete or move an element, call get_tree again before you edit one below or inside it. After STALE_DIGEST, STALE_NODE or CONFLICT, the element was changed, moved or removed, or your read is too old: find it again with get_tree before the next edit, because its old position can hold another element.',
 ].join('\n');
 
 export const MCP_INSTRUCTIONS = 'Glide is a visual editor whose canvas is the running app and whose only record is the source code. '
   + 'Use get_selection to see what the user is pointing at, get_requests for what they pinned for you (resolve_request when done), get_source before editing, and the edit tools for style, text and '
   + 'delete changes so they keep the project conventions and join the user\'s undo history. Refused edits explain why; '
-  + 'after STALE_DIGEST, find the element again with get_tree. For anything else (logic, new components), edit the files directly '
+  + 'after STALE_DIGEST, STALE_NODE or CONFLICT, find the element again with get_tree. For anything else (logic, new components), edit the files directly '
   + 'and keep class names and attributes as plain literals so the canvas can still edit them.';
 
 export const MCP_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];

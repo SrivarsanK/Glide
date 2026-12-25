@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
 import * as path from 'path';
 import { HistoryEntry, HistoryRemap, FileDiff, parseSourceRef } from '@srivarsank/core';
+import { contentDigest } from './revisions.js';
 
 interface HistoryTransition {
   selectionRemaps: HistoryRemap[];
@@ -142,6 +143,7 @@ function invertEntry(entry: HistoryEntry, projectRoot?: string): HistoryTransiti
       newHash: remap.oldHash,
       newDigest: diff ? getBeforeDigest(diff) : remap.newDigest,
       newCoordinates: { line: parsed.line, column: parsed.column },
+      ...(remap.rewritten ? { rewritten: true } : {}),
     });
   }
   return {
@@ -200,6 +202,7 @@ function composeTransitions(first: HistoryTransition, second: HistoryTransition,
         newHash: r2.newHash,
         newDigest: r2.newDigest,
         newCoordinates: { ...r2.newCoordinates },
+        ...(r1.rewritten || r2.rewritten ? { rewritten: true } : {}),
       });
     } else {
       remaps.push({ ...r1, newCoordinates: { ...r1.newCoordinates } });
@@ -342,6 +345,11 @@ export class HistoryStore {
 
     this.currentIndex = targetIndex;
     return writes;
+  }
+
+  /** The digests of every version that Undo and Redo can bring back. */
+  public versions(): Set<string> {
+    return new Set(this.stack.flatMap(({ diffs }) => diffs.flatMap(({ before, after }) => [contentDigest(before), contentDigest(after)])));
   }
 
   public getState(): { stack: HistoryEntry[]; currentIndex: number } {

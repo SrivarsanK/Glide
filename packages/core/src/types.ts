@@ -76,6 +76,8 @@ export interface HistoryRemap {
   newHash: string;
   newDigest: string;
   newCoordinates: { line: number; column: number };
+  /** True when the save set this element's text, so that an undo gives the old text back. */
+  rewritten?: boolean;
 }
 
 export interface HistoryEntry {

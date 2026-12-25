@@ -28,17 +28,19 @@ import {
   type ComponentTreeNode,
   type GlideConfig,
   type InspectedAnimation,
+  type MutationResult,
   type ServerMessage,
   type SourceEdit,
   type WorkspaceObject,
 } from '@srivarsank/core';
 import { inspectJSXProps, jsxElementRange, listWorkspaceObjects } from '@srivarsank/ast-writer';
 import type { HistoryStore } from './history-manager.js';
-import { contentDigest, type MutationOperation, type MutationService } from './mutation-service.js';
+import { refPlace, type MutationOperation, type MutationService } from './mutation-service.js';
 import { handleInspectScopes } from './edit-scopes.js';
+import type { Place } from './revisions.js';
 import type { ProjectPaths } from './project-paths.js';
 import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js';
-import { checkOwnerEditError } from './next-owner.js';
+import { checkOwnerEditError, ownerProofFor } from './next-owner.js';
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { formatRelativeProjectPath } from './mutation-log.js';
 import { listProjectAssets, saveUploadedAssetBuffer } from './assets.js';
@@ -75,8 +77,12 @@ export interface GlideWsContext {
   assessOwner: (resolved: ResolvedSource, tagName: unknown) => { digest: string; hash: string } | string;
   putBounded: <V>(map: Map<string, V>, key: string, value: V, limit: number) => void;
   inspectAnimationAt: (file: string, line: number, column: number) => InspectedAnimation;
-  handleSourceMutation: (ws: WebSocket, message: MutationMessage) => Promise<void>;
-  broadcast: (msg: ServerMessage) => void;
+  /** Returns whether this call saved something. */
+  /** Whether it saved something new. Undefined when a failed save could not be taken back. */
+  handleSourceMutation: (ws: WebSocket, message: MutationMessage) => Promise<boolean | undefined>;
+  broadcast: (msg: ServerMessage, except?: WebSocket) => void;
+  pageOf: (ws: WebSocket) => string | undefined;
+  isNews: (result: MutationResult) => boolean;
 }
 
 function jsxStringAttr(value: string): string {
@@ -180,7 +186,7 @@ async function handleThemeMessage(ws: WebSocket, message: ClientMessage<'theme'>
   let digest = message.expectedDigest;
   if (!digest) {
     try {
-      digest = contentDigest(fs.readFileSync(absolute, 'utf8'));
+      digest = ctx.mutations.revisions.observe(absolute, fs.readFileSync(absolute, 'utf8'));
     } catch {
       sendMessage(ws, { type: 'status', action: 'theme', transactionId: message.transactionId, success: false, error: 'UNSUPPORTED_OPERATION: The theme file could not be read.' });
       return;
@@ -205,6 +211,8 @@ function handleGetTree(ws: WebSocket, message: ClientMessage<'get-tree'>, ctx: G
   try { file = ctx.projectPaths.sourceFile(requestedFile || ctx.findProjectEntryFile()!); } catch {}
   if (file) {
     const code = fs.readFileSync(file, 'utf-8');
+    const justSaved = !ctx.mutations.revisions.knows(file) && Date.now() - fs.statSync(file).mtimeMs < 2000;
+    const digest = ctx.mutations.revisions.observe(file, code);
     let tree: ComponentTreeNode[];
     try {
       tree = buildComponentTree(code, file);
@@ -224,8 +232,9 @@ function handleGetTree(ws: WebSocket, message: ClientMessage<'get-tree'>, ctx: G
       requestedFile,
       tree,
       workspaceObjects,
-      digest: contentDigest(code),
+      digest,
       generation: ctx.fileGenerations.get(normPath) || 0,
+      ...(justSaved ? { justSaved } : {}),
     });
   } else {
     sendMessage(ws, {
@@ -319,7 +328,7 @@ function handleElementSource(ws: WebSocket, message: ClientMessage<'get-element-
       span,
       totalLines,
       code: snippet,
-      digest: contentDigest(code),
+      digest: ctx.mutations.revisions.observe(file, code),
       ...(includeFile ? { fullCode, truncated } : {}),
     });
   } catch (error: any) {
@@ -327,27 +336,32 @@ function handleElementSource(ws: WebSocket, message: ClientMessage<'get-element-
   }
 }
 
+/** The element an edit names and the version it names it in, once it is clear that the edit can be saved. */
 function requireEditTarget(
   file: string,
-  message: { line: number; column: number; expectedDigest?: string; hash?: string },
+  message: { line: number; column: number; expectedDigest?: string; hash?: string; siblingId?: string },
   ctx: GlideWsContext,
-): { line: number; column: number; expectedDigest: string; hash: string | undefined } {
+): { line: number; column: number; expectedDigest: string; hash: string | undefined; now: Place } {
   const { line, column } = message;
   if (!Number.isInteger(line) || line < 1 || !Number.isInteger(column) || column < 1) {
     throw new Error('INVALID_TARGET: Source coordinates are missing.');
   }
-  const ownerError = checkOwnerEditError(ctx.projectPaths, ctx.ownerReadonly, ctx.ownerProof, file, line, column);
+  const ownerError = checkOwnerEditError(ctx.projectPaths, ctx.ownerReadonly, ctx.ownerProof, file, line, column, message.expectedDigest);
   if (ownerError) throw new Error(ownerError);
-  const key = ctx.ownerKey(file, line, column);
-  const proof = key ? ctx.ownerProof.get(key) : undefined;
+  const proof = ownerProofFor(ctx.ownerProof, ctx.ownerKey(file, line, column), message.expectedDigest);
   const expectedDigest = proof?.digest ?? message.expectedDigest;
   if (!expectedDigest) {
     throw new Error('STALE_DIGEST: File version is required. Reload the source tree and try again.');
   }
-  if (!proof && contentDigest(fs.readFileSync(file, 'utf8')) !== expectedDigest) {
-    throw new Error('STALE_DIGEST: File changed before operation. Reload the source tree and try again.');
-  }
-  return { line, column, expectedDigest, hash: proof?.hash ?? message.hash };
+  const hash = proof?.hash ?? message.hash;
+  ctx.mutations.revisions.observe(file, fs.readFileSync(file, 'utf8'));
+  const follow = (place: Place) => ctx.mutations.revisions.follow(file, expectedDigest, 'you', 'attribute', place);
+  const now = follow({ line, column, hash }), sibling = refPlace(message.siblingId);
+  // A large pasted graphic is saved as a file before the edit, so a sibling that is gone has to refuse the paste here.
+  if (sibling) follow(sibling);
+  const readOnly = ctx.ownerReadonly.get(ctx.ownerKey(file, now.line, now.column) ?? '');
+  if (readOnly) throw new Error(readOnly);
+  return { line, column, expectedDigest, hash, now };
 }
 
 async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipboard-paste'>, ctx: GlideWsContext): Promise<void> {
@@ -358,12 +372,13 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
     }
     const { line, column, expectedDigest, hash } = requireEditTarget(file, message, ctx);
     const { kind, alt = '', content = '' } = message;
-    let markup = '';
+    let markup = '', graphic = '', svg = '';
     if (kind === 'svg') {
       const sanitized = sanitizeClipboardMarkup(content, 'svg');
       if (Buffer.byteLength(content, 'utf8') > SVG_INLINE_LIMIT_BYTES) {
-        const url = saveUploadedAssetBuffer(ctx.projectPaths.root, Buffer.from(sanitized.svgXml!, 'utf8'), 'pasted-graphic.svg', { allowSvg: true });
-        markup = `<img src=${jsxStringAttr(url)} alt=${jsxStringAttr(alt)} />`;
+        svg = sanitized.svgXml!;
+        graphic = saveUploadedAssetBuffer(ctx.projectPaths.root, Buffer.from(svg, 'utf8'), 'pasted-graphic.svg', { allowSvg: true });
+        markup = `<img src=${jsxStringAttr(graphic)} alt=${jsxStringAttr(alt)} />`;
       } else {
         markup = sanitized.jsx;
       }
@@ -378,7 +393,7 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
       }
       markup = `<img src=${jsxStringAttr(url)} alt=${jsxStringAttr(alt)} />`;
     }
-    await ctx.handleSourceMutation(ws, {
+    const saved = await ctx.handleSourceMutation(ws, {
       type: 'edit',
       transactionId: message.transactionId || randomUUID(),
       operationId: 'clipboard-paste',
@@ -395,6 +410,13 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
         position: message.position,
       },
     });
+    // The paste was refused, or an earlier try of the same request saved it with a file of its own. A failed save that could
+    // not be taken back leaves the markup in the source, whatever its file is called now.
+    if (graphic && saved === false) {
+      const asset = ctx.projectPaths.resolve(`public${graphic}`, false);
+      // Another program can have put a file of its own there since.
+      if (fs.existsSync(asset) && fs.readFileSync(asset, 'utf8') === svg) fs.rmSync(asset);
+    }
   } catch (error: any) {
     sendMessage(ws, {
       type: 'status',
@@ -482,8 +504,8 @@ function handleInspectAnimation(ws: WebSocket, message: ClientMessage<'inspect-a
 async function handleApplyAnimation(ws: WebSocket, message: ClientMessage<'apply-animation'>, ctx: GlideWsContext): Promise<void> {
   try {
     const file = ctx.projectPaths.sourceFile(message.file);
-    const { line, column, expectedDigest, hash } = requireEditTarget(file, message, ctx);
-    const inspected = ctx.inspectAnimationAt(file, line, column);
+    const { line, column, expectedDigest, hash, now } = requireEditTarget(file, message, ctx);
+    const inspected = ctx.inspectAnimationAt(file, now.line, now.column);
     if (inspected.jsAnimation) {
       throw new Error(`UNSUPPORTED_OPERATION: ${inspected.jsAnimation.reason} Edit JavaScript animations in source.`);
     }
@@ -540,7 +562,8 @@ function handleInspectProps(ws: WebSocket, message: ClientMessage<'inspect-props
     const file = ctx.projectPaths.sourceFile(message.file);
     if (sourceKind(file) !== 'jsx') throw new Error('UNSUPPORTED_ADAPTER: Property editing currently requires JSX or TSX.');
     const code = fs.readFileSync(file, 'utf8');
-    if (!message.expectedDigest || contentDigest(code) !== message.expectedDigest) {
+    const digest = ctx.mutations.revisions.observe(file, code);
+    if (digest !== message.expectedDigest) {
       throw new Error('STALE_DIGEST: Reload the source tree and select the authored layer again.');
     }
     sendMessage(ws, {
@@ -549,7 +572,7 @@ function handleInspectProps(ws: WebSocket, message: ClientMessage<'inspect-props
       file: message.file,
       line: message.line,
       column: message.column,
-      digest: contentDigest(code),
+      digest,
       success: true,
       ...inspectJSXProps(code, message.line, message.column, file),
     });
@@ -813,11 +836,15 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
     return;
   }
   try {
-    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action);
+    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action, ctx.pageOf(ws));
     const state = ctx.history.getState();
+    // Only the entry IDs: the full entries hold whole files, and the update already carries them.
+    const outcome = { action, ...result, history: { stack: state.stack.map(({ id }) => ({ id })), currentIndex: state.currentIndex } };
     if (result.success) {
-      // Neither step is awaited, so this update and reply go out before the next restore's.
-      if (result.changedFiles.length > 0) void afterCommit('log', () => {
+      const isNews = ctx.isNews(result);
+      // No step is awaited, so these updates and the reply go out before the next restore's.
+      if (isNews) void afterCommit('update', () => ctx.broadcast({ type: 'source-saved', actor: 'you', ...outcome }, ws));
+      if (isNews && result.changedFiles.length > 0) void afterCommit('log', () => {
         const firstRelFile = formatRelativeProjectPath(ctx.projectPaths.root, result.changedFiles[0].path);
         console.log(formatGlideLog(action === 'redo' ? 'redo' : 'undo', firstRelFile));
       });
@@ -828,8 +855,7 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
         }
       });
     }
-    // Only the entry IDs: the full entries hold whole files, and the update already carries them.
-    sendMessage(ws, { type: 'status', action, ...result, history: { stack: state.stack.map(({ id }) => ({ id })), currentIndex: state.currentIndex } });
+    sendMessage(ws, { type: 'status', ...outcome });
   } catch (err: any) {
     sendMessage(ws, { type: 'status', action, transactionId, success: false, error: err.message });
   }
@@ -855,7 +881,8 @@ function handleTargetPort(ws: WebSocket, message: ClientMessage<'set-target-port
 export async function dispatchGlideWsMessage(ws: WebSocket, message: ReturnType<typeof parseRequest>, ctx: GlideWsContext): Promise<void> {
   switch (message.type) {
     case 'edit': case 'batch-edit': case 'insert': case 'reorder': case 'reparent': case 'group': case 'ungroup': case 'arrange':
-      return ctx.handleSourceMutation(ws, message);
+      await ctx.handleSourceMutation(ws, message);
+      return;
     case 'resolve-source': return handleResolveSource(ws, message, ctx);
     case 'theme': return handleThemeMessage(ws, message, ctx);
     case 'agent-query-result':
@@ -886,6 +913,11 @@ export async function dispatchGlideWsMessage(ws: WebSocket, message: ReturnType<
     case 'undo': case 'UNDO': case 'redo': case 'REDO': case 'JUMP_TO_HISTORY':
       return handleHistoryMessage(ws, message, ctx);
     case 'GET_HISTORY': return sendMessage(ws, { type: 'HISTORY_UPDATE', ...ctx.history.getState() });
+    case 'sync':
+      // A file that cannot be read gets no answer, because its saves are not known. The editor then waits as it does for a lost one.
+      try { await ctx.mutations.revisions.refreshAll(); }
+      catch (error) { return console.warn(formatGlideLog('warn', `Cannot look for saves: ${formatErrorMessage(error)}`)); }
+      return sendMessage(ws, { type: 'synced', requestId: message.requestId });
     default: message satisfies never;
   }
 }

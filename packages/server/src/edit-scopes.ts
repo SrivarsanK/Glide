@@ -3,7 +3,6 @@ import * as fs from 'fs';
 import { createModuleResolver, sourceKind, type ClassTarget, type ClientMessage, type CvaScope, type ScopeFile } from '@srivarsank/core';
 import { activeCvaScopes, forwardsClassName, type ActiveCvaScope } from '@srivarsank/ast-writer';
 import { createFileSymbolResolver } from './external-symbols.js';
-import { contentDigest } from './mutation-service.js';
 import type { GlideWsContext } from './ws-protocol.js';
 import { sendMessage } from './ws-messages.js';
 
@@ -40,7 +39,7 @@ export function handleInspectScopes(ws: WebSocket, message: ClientMessage<'inspe
             file: relativeFile,
             canonicalFile: canonical,
             relativeFile,
-            digest: contentDigest(code),
+            digest: ctx.mutations.revisions.observe(canonical, code),
           });
         }
       }
@@ -62,7 +61,7 @@ export function handleInspectScopes(ws: WebSocket, message: ClientMessage<'inspe
             file: requested,
             canonicalFile: canonical,
             relativeFile: ctx.projectPaths.relative(canonical),
-            digest: contentDigest(code),
+            digest: ctx.mutations.revisions.observe(canonical, code),
           });
         } else if (
           requested !== existing.file

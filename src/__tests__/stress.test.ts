@@ -204,7 +204,7 @@ describe('[Unit] HistoryStore: squash window collapses rapid edits', () => {
 // ─── 11. Server: burst 200 rapid edits without hang ─────────────────────────
 
 describe('[Stress] Concurrent edits from one base revision', () => {
-  test('200 burst requests yield one commit and 199 stale-revision rejections', async () => {
+  test('200 burst requests from one version are saved in turn until that version is too old to follow', async () => {
     const f = await startTestProject(), client = await f.connect();
     const payloads = Array.from({ length: 200 }, (_, i) => f.edit({ type: 'text', value: 'Change ' + i }));
     const responses: any[] = [];
@@ -215,9 +215,9 @@ describe('[Stress] Concurrent edits from one base revision', () => {
     }));
     payloads.forEach(payload => client.send(JSON.stringify(payload)));
     await complete;
-    expect(responses.filter(item => item.success)).toHaveLength(1);
-    expect(responses.filter(item => item.error?.includes('STALE_DIGEST'))).toHaveLength(199);
-    expect(f.read()).toContain('Change 0');
+    expect(responses.filter(item => item.success)).toHaveLength(101);
+    expect(responses.filter(item => item.error?.includes('STALE_DIGEST'))).toHaveLength(99);
+    expect(f.read()).toContain('Change 100');
   }, 30000);
 });
 

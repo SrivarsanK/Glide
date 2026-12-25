@@ -197,11 +197,15 @@ test('rejects stale undo and leaves history cursor unchanged', async () => {
   expect((await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE')).currentIndex).toBe(0);
 });
 
-test('only one concurrent writer can commit from the same base revision', async () => {
+test('two tabs that set the same style on the same version both save, the last one wins, and both stay in History', async () => {
   const f = await startTestProject(), a = await f.connect(), b = await f.connect();
-  const results = await Promise.all([request(a, f.edit({ type: 'text', value: 'One' })), request(b, f.edit({ type: 'text', value: 'Two' }))]);
-  expect(results.filter(item => item.success)).toHaveLength(1);
-  expect(results.find(item => !item.success).error).toContain('STALE_DIGEST');
+  // Both are made on the same version. Sent one after the other, because two connections have no order between them.
+  const [first, second] = ['1px', '2px'].map(value => f.edit({ type: 'style', value: { width: value } }));
+  expect((await request(a, first)).success).toBe(true);
+  expect((await request(b, second)).success).toBe(true);
+  expect(f.read()).toMatch(/2px/);
+  expect((await request(a, { type: 'undo', transactionId: 'undo-second' })).success).toBe(true);
+  expect(f.read()).toMatch(/1px/);
 });
 
 test('undo steps back one typed word at a time, not one keystroke', async () => {
@@ -367,7 +371,7 @@ test('watcher errors, failed startup, and early stop after attach do not crash o
   }
 });
 
-test('JUMP_TO_HISTORY rejects missing/invalid index without redoing, handles no-op jump, and drift clears stale self-write digest', async () => {
+test('JUMP_TO_HISTORY rejects missing/invalid index without redoing, handles no-op jump, and an outside change marks its entries stale', async () => {
   const f = await startTestProject(), client = await f.connect();
   expect((await request(client, f.edit({ type: 'text', value: 'Changed' }))).success).toBe(true);
   expect((await request(client, { type: 'undo', transactionId: 'u1' })).success).toBe(true);
@@ -384,13 +388,7 @@ test('JUMP_TO_HISTORY rejects missing/invalid index without redoing, handles no-
   expect(sameIdx.success).toBe(true);
   expect(f.read()).toBe(beforeJump);
 
-  // Drift on a file clears lastSelfWrites so an external revert back to a prior self-write is not suppressed,
-  // and broadcasts HISTORY_UPDATE marking affected entries stale until disk returns to the expected state.
-  const appPath = fs.realpathSync.native(path.join(f.root, 'App.tsx'));
-  const normKey = appPath.replace(/\\/g, '/').toLowerCase();
-  const selfWrites: Map<string, string> = (f.server as any).lastSelfWrites;
-  expect(selfWrites.has(normKey)).toBe(true);
-
+  // The affected entries are stale until disk returns to the expected state.
   const driftUpdate = new Promise<any>(resolve => {
     const handler = (raw: Buffer) => {
       const msg = JSON.parse(raw.toString('utf8'));
@@ -402,8 +400,7 @@ test('JUMP_TO_HISTORY rejects missing/invalid index without redoing, handles no-
     client.on('message', handler);
   });
   f.write('App.tsx', f.read() + '// external change\n');
-  (f.server as any).announceDrift(appPath);
-  expect(selfWrites.has(normKey)).toBe(false);
+  (f.server as unknown as { announceDrift(file: string): void }).announceDrift(fs.realpathSync.native(path.join(f.root, 'App.tsx')));
   const historyAfterDrift = await driftUpdate;
   expect(historyAfterDrift.stack[0]?.stale).toBe(true);
 });

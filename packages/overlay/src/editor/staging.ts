@@ -6,7 +6,8 @@ import { getFileDigest, sameSourceFile } from './file-versions.js';
 import type { createEditorTransport } from './transport.js';
 
 type StatusMessage = ServerMessage<'status'>;
-type ChangedFile = NonNullable<StatusMessage['changedFiles']>[number];
+/** This tab's own save, or one it heard of. */
+type Save = StatusMessage & Partial<Pick<ServerMessage<'source-saved'>, 'actor'>>;
 
 interface StagedEdit {
   change: SourceChange;
@@ -15,12 +16,14 @@ interface StagedEdit {
   /** The element that shows the edit. A shared component's edit is written somewhere else. */
   previewTarget: string;
   sideEffectDigests?: Record<string, string>;
+  /** Set when nothing says whether a newer value is for the same element. Then this one must not replace that value. */
+  ifUnchanged?: boolean;
 }
 
 interface Batch {
   batchId: string;
   edits: SourceEdit[];
-  items: { source: string; key: string; item: StagedEdit }[];
+  items: StagedEdit[];
   /** More staged edits wait for a transaction of their own. */
   continueAfter: boolean;
 }
@@ -50,18 +53,29 @@ const STRUCTURAL_TYPES = new Set([
   'workspace-position', 'retag', 'extract', 'insert-markup',
 ]);
 
-/** A file this edit writes to has changed since, so its line may hold another element now. */
-function isStale(item: StagedEdit): boolean {
-  const changed = (file: string, digest: string) => (getFileDigest(file) || digest) !== digest;
-  return changed(item.parsed.file, item.parsed.expectedDigest)
-    || Object.entries(item.sideEffectDigests ?? {}).some(([file, digest]) => changed(file, digest));
+function isOld(file: string, digest: string): boolean {
+  return (getFileDigest(file) || digest) !== digest;
+}
+
+/** The edit was not followed through a later save, so its line may hold another element now. */
+function isStale({ parsed }: StagedEdit): boolean {
+  return isOld(parsed.file, parsed.expectedDigest);
+}
+
+/** The server can refuse the edit, and would refuse every other edit of its batch with it. */
+function isAtRisk(item: StagedEdit): boolean {
+  return isStale(item) || Object.entries(item.sideEffectDigests ?? {}).some(([file, digest]) => isOld(file, digest));
 }
 
 /** Edits that wait for Apply: the buffer, the batch being saved, the previews on the artboards, and the Apply bar. */
 export function createStaging(options: StagingOptions) {
   const { transport, post, toast } = options;
-  /** By source, then by what the edit changes, so a newer value replaces the older one. */
+  /** By place, then by what the edit changes, so a newer value replaces the older one. */
   const staged = new Map<string, Map<string, StagedEdit>>();
+  /** Without the hash, which a save adds to a source and the page does not know. */
+  const placeOf = ({ file, line, column }: SourceReference) => `${file}:${line}:${column}`;
+  /** For an edit whose place another element may have now, so that both stay. */
+  const apart = (place: string, digest: string) => `${place}@${digest}`;
   let pendingBatch: Batch | null = null;
   let appliedCount = 0;
   let previewState: 'after' | 'before' = 'after';
@@ -104,7 +118,7 @@ export function createStaging(options: StagingOptions) {
     const texts = new Map<string, string>();
     staged.forEach(byKey => byKey.forEach(item => {
       const { change, previewTarget } = item;
-      if ((target && previewTarget !== target) || isStale(item)) return;
+      if (!previewTarget || (target && previewTarget !== target) || isStale(item)) return;
       if (change.type === 'text') { texts.set(previewTarget, change.value); return; }
       const { pseudoState = '', breakpoint = '' } = change;
       if (pseudoState && pseudoState !== selectedState) return;
@@ -141,19 +155,34 @@ export function createStaging(options: StagingOptions) {
     }
 
     const target = previewTarget || source;
-    const byKey = staged.get(source) ?? new Map<string, StagedEdit>();
-    staged.set(source, byKey);
-    options.scope.entries(change).forEach(entry => byKey.set(entry.key, {
-      change: entry.change as SourceChange, // Each entry is the change it was given, cut to one property.
-      parsed: { ...parsed, expectedDigest },
-      previewTarget: target,
-      ...(digests.length ? { sideEffectDigests: Object.fromEntries(digests) as Record<string, string> } : {}),
-    }));
+    const place = placeOf(parsed), byKey = staged.get(place) ?? new Map<string, StagedEdit>();
+    staged.set(place, byKey);
+    // The file can be back at the version of an edit that was set apart. Then that one is for the same element.
+    const same = staged.get(apart(place, expectedDigest));
+    let replacedOld = false;
+    options.scope.entries(change).forEach(entry => {
+      const old = byKey.get(entry.key);
+      if (old && old.parsed.expectedDigest !== expectedDigest) {
+        // Next to an edit that was set apart, the old one is likely for another element, so both stay, and the server saves it
+        // only if nobody changed its element. Otherwise it is most likely for this one, and Apply would save it after the newer value.
+        const oldPlace = apart(place, old.parsed.expectedDigest);
+        if (same?.has(entry.key)) staged.set(oldPlace, new Map(staged.get(oldPlace)).set(entry.key, { ...old, ifUnchanged: true }));
+        else replacedOld = true;
+      }
+      same?.delete(entry.key);
+      byKey.set(entry.key, {
+        change: entry.change as SourceChange, // Each entry is the change it was given, cut to one property.
+        parsed: { ...parsed, expectedDigest },
+        previewTarget: target,
+        ...(digests.length ? { sideEffectDigests: Object.fromEntries(digests) as Record<string, string> } : {}),
+      });
+    });
 
     const wasBefore = previewState === 'before';
     previewState = 'after';
     preview(wasBefore ? null : target);
     updateBar();
+    if (replacedOld) toast('info', `Replaced a staged change that was made on an older version of ${parsed.file}.`);
     if (fromPage && !options.stagedMode()) toast('info', 'Edits made on the page are staged. Click Apply to save them.');
     return true;
   }
@@ -197,19 +226,18 @@ export function createStaging(options: StagingOptions) {
       return;
     }
     if (!continuing) appliedCount = 0;
-    const all = [...staged].flatMap(([source, byKey]) => [...byKey].map(([key, item]) => ({ source, key, item })));
-    // The server refuses a stale edit, but only once its own transaction comes. By then the ones before it are saved.
-    if (all.some(({ item }) => isStale(item))) { toastStale(); return; }
+    const all = [...staged.values()].flatMap(byKey => [...byKey.values()]);
+    const safe = all.filter(item => !isAtRisk(item)), next = safe.length ? safe : all;
 
     // Structural actions (such as a staged drag-out detach) must each run in their own transaction.
     // Run non-structural edits first, then each structural edit one at a time after remapping.
-    const regular = all.filter(({ item }) => !STRUCTURAL_TYPES.has(item.change.type));
-    const items = regular.length ? regular : all.slice(0, 1);
+    const regular = next.filter(item => !STRUCTURAL_TYPES.has(item.change.type));
+    const items = regular.length ? regular : next.slice(0, 1);
     if (!items.length) return;
     pendingBatch = {
       batchId: 'batch:' + crypto.randomUUID(),
-      edits: items.map(({ item: { parsed, sideEffectDigests, change } }) =>
-        ({ ...parsed, hash: parsed.hash ?? undefined, ...(sideEffectDigests ? { sideEffectDigests } : {}), change })),
+      edits: items.map(({ parsed, sideEffectDigests, ifUnchanged, change }) =>
+        ({ ...parsed, hash: parsed.hash ?? undefined, ...(sideEffectDigests ? { sideEffectDigests } : {}), ...(ifUnchanged ? { ifUnchanged } : {}), change })),
       items,
       continueAfter: items.length < all.length,
     };
@@ -224,10 +252,10 @@ export function createStaging(options: StagingOptions) {
     pendingBatch = null;
     let more = false;
     if (message.success) {
-      items.forEach(({ source, key, item }) => {
-        const byKey = staged.get(source);
-        if (byKey?.get(key) === item) byKey.delete(key);
-        if (byKey?.size === 0) staged.delete(source);
+      // Another save can have moved them to other sources since.
+      staged.forEach((byKey, source) => {
+        byKey.forEach((item, key) => { if (items.includes(item)) byKey.delete(key); });
+        if (!byKey.size) staged.delete(source);
       });
       appliedCount += message.count ?? items.length;
       more = continueAfter && count() > 0;
@@ -259,37 +287,61 @@ export function createStaging(options: StagingOptions) {
     return true;
   }
 
-  /** Follows a save, so each staged edit keeps naming its own element in the new version of the file. */
-  function remap(changedFiles: ChangedFile[], move: (source: string) => string, isDeleted: (source: string) => boolean): void {
+  /**
+   * Follows a save, so each staged edit keeps naming its own element in the new version of the file. An edit that cannot be
+   * followed keeps the version it was made on, and Apply lets the server decide.
+   */
+  function remap(save: Save, move: (source: string) => string): void {
     if (!staged.size) return;
+    const kept = new Set(save.selectionRemaps?.map(item => item.oldSourceId));
     const changeTo = (path: string) =>
-      changedFiles.find(file => sameSourceFile(file.path, path) || sameSourceFile(file.relativePath, path));
+      save.changedFiles?.find(file => sameSourceFile(file.path, path) || sameSourceFile(file.relativePath, path));
+    const follows = (source: string) => { const at = options.parse(source); return !at || !changeTo(at.file) || kept.has(placeOf(at)); };
     const before = [...staged];
     staged.clear();
-    const keep = (source: string, key: string, item: StagedEdit) => {
-      const byKey = staged.get(source) ?? new Map<string, StagedEdit>();
-      staged.set(source, byKey.set(key, item));
+    const keep = (key: string, item: StagedEdit, place = placeOf(item.parsed)) => {
+      staged.set(place, (staged.get(place) ?? new Map<string, StagedEdit>()).set(key, item));
     };
+    const left: [source: string, key: string, item: StagedEdit][] = [];
+    // The file is at the version of these edits again, so their places are right. A newer edit of the same element takes its key below.
+    const isBack = ({ parsed }: StagedEdit) => changeTo(parsed.file)?.newDigest === parsed.expectedDigest;
+    before.forEach(([, byKey]) => byKey.forEach((item, key) => { if (isBack(item)) keep(key, item); }));
     before.forEach(([source, byKey]) => {
       const nextSource = move(source);
       byKey.forEach((item, key) => {
-        const changed = changeTo(item.parsed.file);
-        // Made before an outside change: this save's moves say nothing about its line.
-        if (changed && item.parsed.expectedDigest !== changed.oldDigest) { keep(source, key, item); return; }
-        if (isDeleted(source)) return;
-        item.parsed = {
-          ...item.parsed, ...options.parse(nextSource), expectedDigest: changed ? changed.newDigest : item.parsed.expectedDigest,
-        };
-        if (item.sideEffectDigests) {
+        if (isBack(item)) return;
+        const { change, parsed } = item, changed = changeTo(parsed.file);
+        if (source !== placeOf(parsed)) { keep(key, item, source); return; }
+        const current = !changed || parsed.expectedDigest === changed.oldDigest;
+        if (current && !save.actor && save.deletedSourceIds?.includes(source)) return;
+        // An agent or another tab wrote this text after the user did, or another program changed the element. Saving would lose that.
+        const rewritten = (save.actor === 'external' || (save.actor && change.type === 'text')) && save.rewrittenSourceIds?.includes(source);
+        // A cva definition is not part of the element, so nothing here says whether the other program changed it.
+        const elsewhere = save.actor === 'external' && (change.variant || (change.classTarget && change.classTarget.kind !== 'element'));
+        if (!current || !follows(source) || (changed && (rewritten || elsewhere))) {
+          left.push([source, key, item]);
+          return;
+        }
+        item.parsed = { ...parsed, ...options.parse(nextSource), expectedDigest: changed ? changed.newDigest : parsed.expectedDigest };
+        // The server compares another program's changes to these files with what the edit writes.
+        if (item.sideEffectDigests && save.actor !== 'external') {
           item.sideEffectDigests = Object.fromEntries(Object.entries(item.sideEffectDigests).map(([file, digest]) => {
             const sideEffect = changeTo(file);
             return [file, sideEffect?.newDigest && digest === sideEffect.oldDigest ? sideEffect.newDigest : digest];
           }));
         }
-        item.previewTarget = move(item.previewTarget);
+        item.previewTarget = follows(item.previewTarget) ? move(item.previewTarget) : '';
         // The same object: a batch on its way finds the items it applied by identity.
-        keep(nextSource, key, item);
+        keep(key, item);
       });
+    });
+    // A newer value for the element at a place replaces the edit there. Once another element has the place, or can have it
+    // because another program changed what is there, the old edit is set apart until the server has seen it.
+    left.forEach(([source, key, item]) => {
+      const at = follows(source) && options.parse(move(source));
+      const replaced = save.actor === 'external' && save.rewrittenSourceIds?.includes(source);
+      const stays = at && placeOf(at) === source && !replaced && !staged.get(source)?.has(key);
+      keep(key, item, stays ? source : apart(source, item.parsed.expectedDigest));
     });
     updateBar();
   }

@@ -1,4 +1,4 @@
-import type { ClientMessage, HistoryRemap, ServerMessage, SourceEdit } from '@srivarsank/core';
+import type { ClientMessage, ServerMessage, SourceEdit } from '@srivarsank/core';
 
 type StructuralType = 'insert' | 'reorder' | 'reparent' | 'group' | 'ungroup' | 'arrange';
 type HistoryType = 'undo' | 'UNDO' | 'redo' | 'REDO' | 'JUMP_TO_HISTORY';
@@ -9,7 +9,6 @@ export interface LocalFields { previewVersion?: number; previewVersions?: number
 
 interface Mapping {
   parse(source: unknown, currentFile?: string | null): { file: string; line: number; column: number; hash: string | null } | null;
-  remap(source: string, remaps: HistoryRemap[], currentFile?: string | null): string;
 }
 export interface TransportOptions {
   send(data: string): void;
@@ -20,11 +19,13 @@ export interface TransportOptions {
   rejected?(transactionId: string): void;
   /** Files whose digest the server no longer matches: they changed outside this editor. */
   stale?(files: string[]): void;
-  sameFile?(a: string, b: string): boolean;
   mapping: Mapping;
 }
 
-/** Self-contained browser migration boundary for every served mutation control. */
+/**
+ * Self-contained browser migration boundary for every served mutation control. A queued edit keeps the version it was
+ * made on: the server follows it through the saves before it.
+ */
 export function createMutationTransport(options: TransportOptions) {
   type Request = { id: string; message: QueuedMessage; history: boolean; previewVersions: number[] };
   let active: Request | null = null;
@@ -37,7 +38,6 @@ export function createMutationTransport(options: TransportOptions) {
   const isStructural = (message: ClientMessage): message is ClientMessage<StructuralType> => structural.includes(message.type);
   const isHistory = (message: ClientMessage): message is ClientMessage<HistoryType> => history.includes(message.type);
   const editsOf = (request: Request): SourceEdit[] => request.message.type === 'batch-edit' ? request.message.edits : [];
-  const matchFile = options.sameFile || ((a: string, b: string) => a === b);
   function collectPreviewVersions(source: LocalFields, into: number[]) {
     if (typeof source.previewVersion === 'number' && into.indexOf(source.previewVersion) === -1) {
       into.push(source.previewVersion);
@@ -151,80 +151,8 @@ export function createMutationTransport(options: TransportOptions) {
       }
       return { accepted: true, savedVersions: [], rolledBackVersions };
     }
-    const changedFiles = Array.isArray(message.changedFiles) ? message.changedFiles : [];
-    const fileChanged = (file: string) =>
-      changedFiles.length === 0
-      || changedFiles.some(cf => cf && (
-        (cf.path && matchFile(cf.path, file))
-        || (cf.relativePath && matchFile(cf.relativePath, file))
-      ));
-    const priorDigestFor = (file: string): string | undefined => {
-      for (const item of editsOf(completed)) {
-        if (matchFile(item.file, file)) return item.expectedDigest;
-        if (item.sideEffectDigests && typeof item.sideEffectDigests === 'object') {
-          for (const [seFile, seDigest] of Object.entries(item.sideEffectDigests)) {
-            if (typeof seDigest === 'string' && matchFile(seFile, file)) return seDigest;
-          }
-        }
-      }
-      return undefined;
-    };
-    const remaps = message.selectionRemaps || [];
-    const deleted = new Set(message.deletedSourceIds || []);
-    const parsedDeleted = [...deleted]
-      .map(entry => options.mapping.parse(entry))
-      .filter((entry): entry is NonNullable<ReturnType<Mapping['parse']>> => !!entry);
-    const isDeleted = (parsed: NonNullable<ReturnType<Mapping['parse']>>) =>
-      deleted.has(`${parsed.file}:${parsed.line}:${parsed.column}`)
-      || parsedDeleted.some(item => matchFile(item.file, parsed.file) && item.line === parsed.line && item.column === parsed.column);
-    let rolledBackVersions: number[] = [];
-    try {
-      for (const request of queue) for (const edit of editsOf(request)) {
-        if (changedFiles.length && edit.sideEffectDigests && typeof edit.sideEffectDigests === 'object') {
-          for (const key of Object.keys(edit.sideEffectDigests)) {
-            const changed = changedFiles.find(cf => cf && (
-              (cf.path && matchFile(cf.path, key))
-              || (cf.relativePath && matchFile(cf.relativePath, key))
-            ));
-            if (changed?.newDigest) edit.sideEffectDigests[key] = changed.newDigest;
-          }
-        }
-        const priorDigest = priorDigestFor(edit.file);
-        if (!priorDigest || edit.expectedDigest !== priorDigest || !fileChanged(edit.file)) continue;
-        const mapReference = (source: string) => {
-          const parsed = options.mapping.parse(source, edit.file);
-          if (!parsed) throw new Error('The queued target could not be remapped safely.');
-          if (isDeleted(parsed)) throw new Error('The queued target was deleted. Select another element.');
-          const id = `${parsed.file}:${parsed.line}:${parsed.column}`;
-          const remap = remaps.find(item => item.oldSourceId === id
-            && (!parsed.hash || parsed.hash === item.oldHash))
-            || remaps.find(item => {
-              const rp = options.mapping.parse(item.oldSourceId);
-              return !!rp && matchFile(rp.file, parsed.file) && rp.line === parsed.line && rp.column === parsed.column
-                && (!parsed.hash || parsed.hash === item.oldHash);
-            });
-          if (!remap) throw new Error('The queued target could not be remapped safely.');
-          return {
-            source: `${parsed.file}:${remap.newCoordinates.line}:${remap.newCoordinates.column}:${remap.newHash}`,
-            remap,
-          };
-        };
-        const source = `${edit.file}:${edit.line}:${edit.column}${edit.hash ? ':' + edit.hash : ''}`;
-        const { source: updatedSource, remap } = mapReference(source);
-        const mapped = options.mapping.parse(updatedSource)!;
-        edit.line = mapped.line; edit.column = mapped.column; edit.hash = mapped.hash ?? undefined;
-        edit.expectedDigest = remap.newDigest;
-        for (const key of ['source', 'parentId', 'siblingId'] as const) {
-          if (edit.change[key]) edit.change[key] = mapReference(edit.change[key]).source;
-        }
-        if (edit.change.sources) edit.change.sources = edit.change.sources.map(ref => mapReference(ref).source);
-      }
-    } catch (error) {
-      rolledBackVersions = cancelQueue();
-      options.error(error instanceof Error ? error.message : String(error));
-    }
     transmit();
-    return { accepted: true, savedVersions: completed.previewVersions.slice(), rolledBackVersions };
+    return { accepted: true, savedVersions: completed.previewVersions.slice(), rolledBackVersions: [] };
   }
   return { send, accept, connected() { ready = true; transmit(); }, disconnected() { ready = false; },
     pending() { return (active ? 1 : 0) + queue.length; } };

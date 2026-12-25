@@ -8,6 +8,8 @@ export interface CanvasComment {
   /** The element under the pin, when there was one. */
   source?: string;
   tag?: string;
+  /** The version of the file that `source` is a place in, so that several open tabs move the note once. Without it, the one the editor knows. */
+  digest?: string;
   /** A request is a comment for the user's agent. */
   kind?: 'request';
   /** The anchored element was deleted. `source` stays its last reference. */
@@ -20,8 +22,6 @@ export interface CanvasComment {
   goneEntry?: string;
   /** History entry whose bytes match `source`. A restoration before it detaches the anchor. */
   verifiedEntry?: string;
-  /** The latest saves this anchor followed. Every open tab hears of an agent's save, and it moves the note once. */
-  follows?: string[];
   done?: { note: string; at: number };
 }
 

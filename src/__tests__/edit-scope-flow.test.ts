@@ -651,7 +651,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     const sourceMapping = createSourceMapping(), sourceFileAliases = new Map(), fileDigests = new Map();
     let currentFile = 'C:/repo/src/About.tsx', selectedElement = null;
     const layers = { requestAnswered() {} };
-    const sourceProps = { request() {} }, fileTrees = new Map(), movedFiles = new Map(), _styleTimers = new Map(), _editTimer = null, glideClipboard = null;
+    const sourceProps = { request() {} }, otherSaves = [], pendingStampRemaps = [], _styleTimers = new Map(), _editTimer = null, glideClipboard = null;
     const warnings = [], previewPosts = [], sent = [];
     const console = { warn(...args) { warnings.push(args); } };
     const primaryPreview = () => ({ contentWindow: { postMessage(msg) { previewPosts.push(msg); } } });
@@ -659,16 +659,17 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     const mutationScope = createMutationScope(() => ({})), toasts = [];
     function showToast(kind, message) { toasts.push(message); } const artboards = { post() {}, breakpoints: () => null };
     ${functions(script, ['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource',
-      'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'dropMovedReferences', 'acceptTreeMessage', 'handleSceneUpdateMessage'])}
+      'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'leaveVersion', 'dropReferences', 'acceptTreeMessage', 'handleSceneUpdateMessage'])}
     function dispatchTree(msg) {
       const ok = acceptTreeMessage(msg);
       if (ok) currentFile = msg.file;
       return ok;
     }
     ${servedStaging()}
-    // Stages an edit on a version of a file; applyStaged() then tells what Apply says once the editor knows a newer one.
+    // Stages an edit on a version of a file; applyStaged() then tells which version Apply sends once the editor knows a newer one.
     const stageOn = (file, digest) => { setFileDigest(file, digest); staging.stage(file + ':1:1', { type: 'text', value: 'x' }); };
-    const applyStaged = () => { toasts.length = 0; staging.apply(); const said = toasts.join(); staging.discard(); return said; };
+    const crypto = { randomUUID: () => 'id' };
+    const applyStaged = () => { staging.apply(); const batch = sent.pop(); staging.rejected(batch.batchId); staging.discard(); return batch.edits[0].expectedDigest; };
     stageOn('src/Other.tsx', 'd-other-orig');
   `, guardCtx);
   expect(vm.runInContext(
@@ -676,7 +677,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     guardCtx,
   )).toBe(false);
   expect(vm.runInContext('currentFile', guardCtx)).toBe('C:/repo/src/About.tsx');
-  expect(vm.runInContext('applyStaged()', guardCtx)).toMatch(/so none were saved/);
+  expect(vm.runInContext('applyStaged()', guardCtx)).toBe('d-other-orig');
   expect(vm.runInContext('getFileDigest("src/Other.tsx")', guardCtx)).toBe('d-other-2');
   expect(vm.runInContext('sameSourceFile("src/Other.tsx", "C:/repo/src/Other.tsx")', guardCtx)).toBe(true);
 
@@ -705,7 +706,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
     guardCtx,
   )).toBe(true);
   expect(vm.runInContext('getFileDigest("src/About.tsx")', guardCtx)).toBe('d-about-2');
-  expect(vm.runInContext('applyStaged()', guardCtx)).toMatch(/so none were saved/);
+  expect(vm.runInContext('applyStaged()', guardCtx)).toBe('d-about-orig');
 
   expect(vm.runInContext(
     `acceptTreeMessage({ type: 'tree', file: 'C:/repo/src/About.tsx', requestedFile: 'src/About.tsx', tree: null, error: 'missing' })`,
@@ -950,7 +951,7 @@ test('served editor skips get-tree on .ts stale events, refreshes staged sideEff
     let selectedElement = { source: 'src/Button.tsx:3:10' };
     let selectedComputedSource = null, glideClipboard = null, pendingStampRemaps = [];
     const mutationScope = createMutationScope(() => ({ authoringRepresentation: 'tailwind' }));
-    const crypto = { randomUUID: () => 'tx-1' };
+    const crypto = { randomUUID: () => 'tx-1', getRandomValues: values => values };
     const primaryPreview = () => ({ contentWindow: { postMessage(msg) { iframePosts.push(msg); } } });
     const showToast = (kind, msg) => toasts.push(kind + ':' + msg);
     function clearOverlay() {} function showNoSelection() {} function trackStaleStamps() {} const artboards = { post() {}, breakpoints: () => null };
@@ -1086,11 +1087,12 @@ test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and
     setFileDigest('src/Button.tsx', 'btn-1');
     staging.stage('src/Button.tsx:3:10', { type: 'class', property: 'marginTop', value: '8px' });
 
-    // With selectionRemaps empty and empty path, relativePath refreshes staged expectedDigest.
+    // With an empty path, relativePath refreshes staged expectedDigest.
+    const unmoved = (line, hash, newDigest) => [{ oldSourceId: 'src/Button.tsx:' + line + ':10', oldHash: hash, newHash: hash, newDigest, newCoordinates: { line, column: 10 } }];
     applyTransactionMappings({
       success: true,
       changedFiles: [{ path: '', relativePath: 'src/Button.tsx', oldDigest: 'btn-1', newDigest: 'btn-2' }],
-      selectionRemaps: [],
+      selectionRemaps: unmoved(3, 'aaaa1111', 'btn-2'),
     });
     const first = saves();
 
@@ -1121,12 +1123,12 @@ test('applyTransactionMappings preserves merged _styleTimers sideEffectFiles and
     });
   `, ctx);
 
-  expect(vm.runInContext('[first, saves()]', ctx)).toEqual([[[3, undefined, 'btn-2']], [[5, 'bbbb2222', 'btn-3']]]);
+  expect(vm.runInContext('[first, saves()]', ctx)).toEqual([[[3, 'aaaa1111', 'btn-2']], [[5, 'bbbb2222', 'btn-3']]]);
   vm.runInContext(`
     applyTransactionMappings({
       success: true,
       changedFiles: [{ path: '', relativePath: 'src/Button.tsx', oldDigest: 'btn-3', newDigest: 'btn-4' }],
-      selectionRemaps: [],
+      selectionRemaps: unmoved(5, 'bbbb2222', 'btn-4'),
     });
   `, ctx);
   expect(vm.runInContext('saves()', ctx)).toEqual([[5, 'bbbb2222', 'btn-4']]);

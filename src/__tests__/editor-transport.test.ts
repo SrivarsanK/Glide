@@ -44,7 +44,7 @@ test('an edit waits for the server to accept the session, and other requests do 
   socket.open();
   expect(transport.send(edit('new'))).toBe(true);
   expect(transport.send({ type: 'list-routes' })).toBe(true);
-  expect(socket.sent).toEqual([{ type: 'hello', token: 'secret' }, { type: 'list-routes' }]);
+  expect(socket.sent).toEqual([{ type: 'hello', token: 'secret', editor: expect.any(String) }, { type: 'list-routes' }]);
 
   socket.receive({ type: 'authenticated' });
   expect(received).toEqual(['authenticated']);
@@ -56,7 +56,7 @@ test('an edit in flight when the connection drops is sent again, unchanged, on t
   socket.open();
   socket.receive({ type: 'authenticated' });
   transport.send(edit('new'));
-  const [, inFlight] = socket.sent;
+  const [hello, inFlight] = socket.sent;
 
   socket.drop();
   expect(transport.isOpen()).toBe(false);
@@ -66,7 +66,7 @@ test('an edit in flight when the connection drops is sent again, unchanged, on t
   const next = FakeSocket.all[1];
   next.open();
   next.receive({ type: 'authenticated' });
-  expect(next.sent).toEqual([{ type: 'hello', token: 'secret' }, inFlight]);
+  expect(next.sent).toEqual([hello, inFlight]);
 });
 
 test('after a reconnect an edit waits for the session again', () => {
@@ -78,9 +78,21 @@ test('after a reconnect an edit waits for the session again', () => {
   const next = FakeSocket.all[1];
   next.open();
   transport.send(edit('new'));
-  expect(next.sent).toEqual([{ type: 'hello', token: 'secret' }]);
+  expect(next.sent).toEqual([socket.sent[0]]);
   next.receive({ type: 'authenticated' });
   expect(next.sent[1]).toMatchObject({ type: 'batch-edit', edits: [{ change: { value: 'new' } }] });
+});
+
+test('no page can guess the name of another one, which would let it save over that page as if it were its own', () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  const names = [0, 1].map(index => {
+    connected();
+    FakeSocket.all[index].open();
+    return FakeSocket.all[index].sent[0].editor;
+  });
+  expect(new Set(names).size).toBe(2);
+  // The server gives a longer name up for one of its own, and the page would then be another one after a reconnect.
+  for (const name of names) expect(name).toMatch(/^[\da-z-]{20,64}$/);
 });
 
 test('a message that is not JSON does not stop the ones after it', () => {

@@ -1,0 +1,942 @@
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type WebSocket from 'ws';
+import type { SourceChange } from '../../packages/core/src/index.js';
+import { computeNodeHash } from '../../packages/core/src/utils.js';
+import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
+import { RevisionLog, lineHunks } from '../../packages/server/src/revisions.js';
+import { closeTestProjects, request, startTestProject } from './server-fixture.js';
+
+const roots: string[] = [];
+afterEach(async () => {
+  await closeTestProjects();
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+const PAGE = [
+  'const App = () => (',
+  '  <main>',
+  '    <h1 className="title">Head</h1>',
+  '    <p>Body</p>',
+  '    <ul>',
+  '      <li>One</li>',
+  '      <li>Two</li>',
+  '    </ul>',
+  '    <footer>Foot</footer>',
+  '  </main>',
+  ');',
+  '',
+].join('\n');
+
+interface Edit { file?: string; line: number; column: number; change: SourceChange; sideEffectDigests?: Record<string, string>; ifUnchanged?: boolean }
+interface Outcome { success: boolean; error?: string }
+interface Bench {
+  read(file?: string): string;
+  /** Another program saves the file. Glide is not told. */
+  outside(change: (code: string) => string, file?: string): void;
+  /** Reads the file through Glide, as an editor or agent does before it edits, and returns the version it got. */
+  open(file?: string): Promise<string>;
+  /** `tab` is the user in another tab. */
+  send(from: 'you' | 'tab' | 'agent', version: string, ...edits: Edit[]): Promise<Outcome>;
+  saves(): Promise<number>;
+}
+
+async function serviceBench(files: Record<string, string>): Promise<Bench> {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-revisions-')));
+  roots.push(root);
+  const at = (file = 'App.tsx') => path.join(root, file);
+  for (const [file, code] of Object.entries(files)) fs.writeFileSync(at(file), code);
+  let saves = 0;
+  const service = new MutationService(root, { onPersist: () => { saves++; } });
+  const read = (file?: string) => fs.readFileSync(at(file), 'utf8');
+  return {
+    read,
+    outside: (change, file) => fs.writeFileSync(at(file), change(read(file))),
+    open: async file => service.revisions.observe(at(file), read(file)),
+    send: (from, version, ...edits) => service.execute(randomUUID(), edits.map((edit, index) => ({
+      operationId: String(index), filePath: edit.file ?? 'App.tsx', expectedDigest: version, ...edit,
+    })), from === 'agent' ? 'agent' : 'you', from),
+    saves: async () => saves,
+  };
+}
+
+/** Calls an agent's tool on a running server, and returns what the agent gets to read. */
+async function callTool(project: Awaited<ReturnType<typeof startTestProject>>, name: string, args: object): Promise<{ isError?: boolean; text: string }> {
+  const mcp = JSON.parse(project.read('node_modules/.cache/glide/mcp.json'));
+  const reply = await fetch(mcp.url, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${mcp.token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  const { result } = await reply.json() as { result: { isError?: boolean; content: { text: string }[] } };
+  return { isError: result.isError, text: result.content[0].text };
+}
+
+async function serverBench(files: Record<string, string>): Promise<Bench> {
+  const project = await startTestProject(files['App.tsx']);
+  for (const [file, code] of Object.entries(files)) project.write(file, code);
+  const client: WebSocket = await project.connect(), tab: WebSocket = await project.connect();
+  const tool = ({ change, line, column, file = 'App.tsx' }: Edit): [string, object] => {
+    const source = `${file}:${line}:${column}`;
+    if (change.type === 'text') return ['set_text', { source, text: change.value }];
+    if (change.type === 'delete') return ['delete_element', { source }];
+    if (change.type === 'style') return ['update_styles', { source, styles: change.value }];
+    throw new Error(`No tool for ${change.type}`);
+  };
+  return {
+    read: project.read,
+    outside: (change, file = 'App.tsx') => project.write(file, change(project.read(file))),
+    open: async (file = 'App.tsx') => file.endsWith('.ts')
+      ? (await request(client, { type: 'inspect-scopes', requestId: 1, levels: [{ file: 'App.tsx', ...at(project.read(), '<a') }] }, 'edit-scopes'))
+        .files.find((item: { relativeFile: string }) => item.relativeFile === file).digest
+      : (await request(client, { type: 'get-tree', file }, 'tree')).digest,
+    send: async (from, version, ...edits) => {
+      if (from !== 'agent') {
+        return request(from === 'tab' ? tab : client, { type: 'batch-edit', batchId: randomUUID(), edits: edits.map(edit => ({ file: 'App.tsx', expectedDigest: version, ...edit })) });
+      }
+      const [name, args] = tool(edits[0]);
+      const { isError, text: error } = await callTool(project, name, { ...args, expectedDigest: version });
+      return { success: !isError, error };
+    },
+    saves: async () => (await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE')).stack.length,
+  };
+}
+
+/** Where a tag starts in this version of the file. */
+function at(code: string, tag: string): { line: number; column: number } {
+  const before = code.slice(0, code.indexOf(tag)).split('\n');
+  return { line: before.length, column: before[before.length - 1].length + 1 };
+}
+const style = (value: Record<string, string>): SourceChange => ({ type: 'style', value, authoringRepresentation: 'inline' });
+const text = (value: string): SourceChange => ({ type: 'text', value });
+const remove: SourceChange = { type: 'delete' };
+
+/** Adds a line at the top and one near the end, so the elements between move by one change and the rest by both. */
+const addLines = (code: string) => code.replace('  <main>', '  <main>\n    <nav>Menu</nav>').replace('    <footer>', '    <hr />\n    <footer>');
+
+describe.each([['the save service', serviceBench], ['a running server', serverBench]])('an edit made on an older version, through %s', (_name, bench) => {
+  const page = () => bench({ 'App.tsx': PAGE });
+
+  test('saves when nothing changed', async () => {
+    const f = await page(), version = await f.open();
+    expect(await f.send('you', version, { ...at(PAGE, '<p>'), change: text('Mine') })).toMatchObject({ success: true });
+    expect(f.read()).toBe(PAGE.replace('Body', 'Mine'));
+  });
+
+  test('follows an element that an outside save moved', async () => {
+    const f = await page(), version = await f.open();
+    f.outside(addLines);
+    const result = await f.send('you', version,
+      { ...at(PAGE, '<p>'), change: text('Mine') }, { ...at(PAGE, '<footer>'), change: text('Mine too') });
+    expect(result.error ?? '').toBe('');
+    expect(f.read()).toBe(addLines(PAGE).replace('Body', 'Mine').replace('Foot', 'Mine too'));
+  });
+
+  test('follows an element that a save through Glide moved', async () => {
+    const f = await page(), version = await f.open();
+    expect((await f.send('agent', version, { ...at(PAGE, '<h1'), change: remove })).success).toBe(true);
+    expect((await f.send('you', version, { ...at(PAGE, '<p>'), change: text('Mine') })).success).toBe(true);
+    expect(f.read()).toBe(PAGE.replace('    <h1 className="title">Head</h1>\n', '').replace('Body', 'Mine'));
+  });
+
+  test('follows through a mix of outside saves and saves of its own', async () => {
+    const f = await page(), version = await f.open();
+    f.outside(code => code.replace('  <main>', '  <main>\n    <nav>Menu</nav>'));
+    expect((await f.send('you', version, { ...at(PAGE, '<h1'), change: remove })).success).toBe(true);
+    f.outside(code => code.replace('  <main>', '  <main>\n    <hr />\n    <hr />'));
+    expect((await f.send('you', version, { ...at(PAGE, '<li>Two'), change: text('Mine') })).success).toBe(true);
+    expect(f.read()).toContain('<li>One</li>\n      <li>Mine</li>');
+  });
+
+  test('keeps both when Glide saved another property of the same element', async () => {
+    const f = await page(), version = await f.open();
+    expect((await f.send('agent', version, { ...at(PAGE, '<p>'), change: style({ color: 'red' }) })).success).toBe(true);
+    expect((await f.send('you', version, { ...at(PAGE, '<p>'), change: style({ width: '9px' }) })).success).toBe(true);
+    expect(f.read()).toMatch(/color: "red"/);
+    expect(f.read()).toMatch(/width: "9px"/);
+  });
+
+  test('lets the last save win when Glide saved the same property, and history keeps both', async () => {
+    const f = await page(), version = await f.open();
+    expect((await f.send('agent', version, { ...at(PAGE, '<p>'), change: style({ color: 'red' }) })).success).toBe(true);
+    expect((await f.send('you', version, { ...at(PAGE, '<p>'), change: style({ color: 'blue' }) })).success).toBe(true);
+    expect(f.read()).toMatch(/color: "blue"/);
+    expect(f.read()).not.toMatch(/color: "red"/);
+    expect(await f.saves()).toBe(2);
+  });
+
+  test.each([['agent', 'you'], ['you', 'agent'], ['tab', 'you'], ['agent', 'agent']] as const)('refuses to replace text that came from the %s since, or to delete it, from the %s', async (first, second) => {
+    const f = await page(), version = await f.open();
+    expect((await f.send(first, version, { ...at(PAGE, '<li>One'), change: text('New prose') })).success).toBe(true);
+    const saved = f.read();
+    for (const [tag, change] of [['<li>One', text('Old idea')], ['<li>One', remove], ['<ul>', remove]] as const) {
+      const refused = await f.send(second, version, { ...at(PAGE, tag), change });
+      expect(refused).toMatchObject({ success: false, error: expect.stringMatching(/^CONFLICT: /) });
+    }
+    expect(f.read()).toBe(saved);
+    // A style does not touch the prose, so both stay.
+    expect((await f.send(second, version, { ...at(PAGE, '<li>One'), change: style({ color: 'red' }) })).success).toBe(true);
+    expect(f.read()).toMatch(/color: "red"[^]*New prose/);
+  });
+
+  test('refuses an edit that wants its element unchanged once anyone else changed it, and follows it when it only moved', async () => {
+    const f = await page(), version = await f.open(), blue = { change: style({ color: 'blue' }), ifUnchanged: true };
+    expect((await f.send('agent', version, { ...at(PAGE, '<p>'), change: style({ color: 'red' }) })).success).toBe(true);
+    f.outside(addLines);
+    const saved = f.read();
+    expect(await f.send('you', version, { ...at(PAGE, '<p>'), ...blue })).toMatchObject({ success: false, error: expect.stringMatching(/^CONFLICT: /) });
+    expect(f.read()).toBe(saved);
+    expect((await f.send('you', version, { ...at(PAGE, '<footer>'), ...blue })).error ?? '').toBe('');
+    expect(f.read()).toMatch(/<footer[^]*color: "blue"[^]*Foot/);
+  });
+
+  test('refuses an edit that wants its element unchanged also once the same page changed it, unlike a delete', async () => {
+    const f = await page(), version = await f.open(), edit = (more: { change: SourceChange; ifUnchanged?: boolean }) => f.send('you', version, { ...at(PAGE, '<p>'), ...more });
+    expect((await edit({ change: style({ color: 'red' }) })).success).toBe(true);
+    const saved = f.read();
+    expect((await edit({ change: style({ color: 'blue' }), ifUnchanged: true })).error).toMatch(/^CONFLICT: A newer edit changed /);
+    expect(f.read()).toBe(saved);
+    expect((await edit({ change: remove })).error ?? '').toBe('');
+  });
+
+  test('replaces text of its own that was still on its way', async () => {
+    const f = await page(), version = await f.open();
+    for (const value of ['M', 'Mi', 'Mine']) expect((await f.send('you', version, { ...at(PAGE, '<p>'), change: text(value) })).success).toBe(true);
+    expect(f.read()).toBe(PAGE.replace('Body', 'Mine'));
+  });
+
+  test.each([
+    ['its text', '<li>One', 'One', 'Uno', /^CONFLICT: /],
+    ['its opening tag', '<h1', 'className="title"', 'className="big"', /^CONFLICT: /],
+    ['something inside it', '<ul>', 'Two', 'Dos', /^CONFLICT: /],
+    ['the element itself, for another one', '<p>', '<p>Body</p>', '<Card />', /^CONFLICT: /],
+    ['the element away', '<p>', '    <p>Body</p>\n', '', /^STALE_NODE: /],
+  ])('refuses when an outside save changed %s', async (_what, tag, from, to, reason) => {
+    const f = await page(), version = await f.open();
+    f.outside(code => addLines(code).replace(from, to));
+    const saved = f.read();
+    expect(await f.send('you', version, { ...at(PAGE, tag), change: style({ color: 'red' }) }))
+      .toMatchObject({ success: false, error: expect.stringMatching(reason) });
+    expect(f.read()).toBe(saved);
+  });
+
+  test('refuses an element that Glide deleted', async () => {
+    const f = await page(), version = await f.open();
+    expect((await f.send('agent', version, { ...at(PAGE, '<ul>'), change: remove })).success).toBe(true);
+    const saved = f.read();
+    expect(await f.send('you', version, { ...at(PAGE, '<li>One'), change: style({ color: 'red' }) }))
+      .toMatchObject({ success: false, error: expect.stringMatching(/^STALE_NODE: /) });
+    expect(f.read()).toBe(saved);
+  });
+
+  test('refuses a version from more than 100 saves ago, and one it never gave out', async () => {
+    const f = await page(), version = await f.open();
+    for (let i = 0; i < 101; i++) {
+      f.outside(code => `// ${i}\n${code}`);
+      const result = await f.send('you', version, { ...at(PAGE, '<p>'), change: text(`Save ${i}`) });
+      // Each round is two saves, the outside one and this one.
+      if (i < 50) expect(result.error ?? '', String(i)).toBe('');
+      else { expect(result.error).toMatch(/^STALE_DIGEST: /); break; }
+    }
+    expect((await f.send('you', contentDigest('never seen'), { ...at(PAGE, '<p>'), change: text('Mine') })).error).toMatch(/^STALE_DIGEST: /);
+  }, 15000);
+
+  test('moves a structural edit with every element it names, or refuses it whole', async () => {
+    const f = await page(), version = await f.open();
+    const ref = (tag: string) => { const { line, column } = at(PAGE, tag); return `App.tsx:${line}:${column}`; };
+    const move: Edit = { ...at(PAGE, '<p>'), change: { type: 'reparent', source: ref('<p>'), parentId: ref('<ul>'), siblingId: ref('<li>One'), position: 'after' } };
+    f.outside(addLines);
+    expect((await f.send('you', version, move)).error ?? '').toBe('');
+    expect(f.read()).toMatch(/<li>One<\/li>\s*<p>Body<\/p>\s*<li>Two<\/li>/);
+
+    const next = await f.open(), code = f.read();
+    const again = (tag: string) => { const { line, column } = at(code, tag); return `App.tsx:${line}:${column}`; };
+    f.outside(now => now.replace('Two', 'Dos'));
+    const saved = f.read();
+    // The heading is as it was, but the list it would go into is not.
+    expect(await f.send('you', next, { ...at(code, '<h1'), change: { type: 'reparent', source: again('<h1'), parentId: again('<ul>') } }))
+      .toMatchObject({ success: false, error: expect.stringMatching(/^CONFLICT: /) });
+    expect(f.read()).toBe(saved);
+  });
+
+  const variants = [
+    'import { cva } from "class-variance-authority";',
+    ...['button', 'card'].flatMap(name => [`export const ${name} = cva("rounded", {`, '  variants: { size: {', '    lg: "h-10",', '  } },', '});']),
+    '',
+  ].join('\n');
+  const styled = {
+    'App.tsx': 'import { control } from "./barrel";\nexport function App() {\n  return <a className={control({ size: "lg" })}>Go</a>;\n}\n',
+    'barrel.ts': 'export { button as control } from "./variants";\n',
+    'variants.ts': variants,
+    'package.json': '{"dependencies":{"react":"19"}}',
+  };
+  async function sharedStyle() {
+    const f = await bench(styled);
+    const version = await f.open(), sideEffectDigests = { 'barrel.ts': await f.open('barrel.ts'), 'variants.ts': await f.open('variants.ts') };
+    const height = (value: string) => f.send('you', version, {
+      ...at(styled['App.tsx'], '<a'), sideEffectDigests,
+      change: { type: 'class', property: 'height', value, classTarget: { kind: 'cva-variant', definition: 'control', group: 'size', option: 'lg' }, authoringRepresentation: 'tailwind' },
+    });
+    return { f, height };
+  }
+
+  test('changes a shared style again after its own save of the file that defines it', async () => {
+    const { f, height } = await sharedStyle();
+    for (const value of ['48px', '64px']) expect((await height(value)).error ?? '').toBe('');
+    expect(f.read('variants.ts')).toBe(variants.replace('h-10', 'h-16'));
+  });
+
+  test.each([
+    ['barrel.ts', 'names another style', (code: string) => code.replace('button', 'card')],
+    ['variants.ts', 'has the style on another line', (code: string) => `// Sizes\n${code}`],
+    ['App.tsx', 'gets the style from somewhere else', (code: string) => code.replace('{ control }', '{ other as control }')],
+  ] as const)('refuses to change a shared style when another program saved %s, which now %s', async (file, _what, change) => {
+    const { f, height } = await sharedStyle();
+    f.outside(change, file);
+    const saved = Object.keys(styled).map(name => f.read(name));
+    expect(await height('48px')).toMatchObject({ success: false, error: expect.stringMatching(`^CONFLICT: .*${file}`) });
+    expect(Object.keys(styled).map(name => f.read(name))).toEqual(saved);
+  });
+
+  test.each([
+    ['App.vue', '<template>\n  <main>\n    <p>Body</p>\n    <b>Bold</b>\n  </main>\n</template>\n'],
+    ['App.svelte', '<main>\n  <p>Body</p>\n  <b>Bold</b>\n</main>\n'],
+    ['App.astro', '---\nconst a = 1;\n---\n<main>\n  <p>Body</p>\n  <b>Bold</b>\n</main>\n'],
+    ['page.html', '<main>\n  <p>Body</p>\n  <b>Bold</b>\n</main>\n'],
+  ])('follows and refuses in %s the same way', async (file, code) => {
+    const f = await bench({ 'App.tsx': PAGE, [file]: code });
+    const version = await f.open(file);
+    f.outside(now => now.replace(/( *)<p>/, '$1<hr />\n$1<p>').replace('Bold', 'Heavy'), file);
+    expect((await f.send('you', version, { file, ...at(code, '<p>'), change: text('Mine') })).error ?? '').toBe('');
+    expect(f.read(file)).toMatch(/<hr \/>\n *<p>Mine<\/p>\n *<b>Heavy<\/b>/);
+    expect((await f.send('you', version, { file, ...at(code, '<b>'), change: text('Mine') })).error).toMatch(/^CONFLICT: /);
+  });
+});
+
+describe('the lines an outside save changed', () => {
+  test('are separate groups, each with what it took out and put in', () => {
+    expect(lineHunks('a\nb\nc\nd\ne', 'a\nB\nc\nd\nx\ne')).toMatchObject([{ start: 1, removed: 1, added: 1 }, { start: 4, removed: 0, added: 1 }]);
+    expect(lineHunks('a\nb', 'a\nb')).toEqual([]);
+  });
+
+  test('are one group when the files are too large to compare line by line', () => {
+    const lines = (prefix: string) => Array.from({ length: 3000 }, (_, i) => `${prefix}${i}`).join('\n');
+    expect(lineHunks(`top\n${lines('a')}\nend`, `top\n${lines('b')}\nend`)).toMatchObject([{ start: 1, removed: 3000, added: 3000 }]);
+  });
+
+  const file = path.resolve('List.tsx');
+  const list = (...rows: string[]) => `const List = () => (\n  <ul>\n${rows.map(row => `    <li>${row}</li>\n`).join('')}  </ul>\n);\n`;
+  const follow = (codes: string[], line: number) => {
+    const log = new RevisionLog();
+    const [first] = codes.map(code => log.observe(file, code));
+    return log.follow(file, first, 'you', 'style', { line, column: 5 }).line;
+  };
+
+  test('leave out which of two equal lines went, so neither is followed', () => {
+    const before = list('A', 'Same', 'Same', 'B');
+    expect(() => follow([before, list('A', 'Same', 'B')], 4)).toThrow('STALE_NODE');
+    expect(() => follow([before, list('A', 'Same', 'B')], 5)).toThrow('STALE_NODE');
+    expect(follow([before, list('A', 'Same', 'B')], 6)).toBe(5);
+  });
+
+  test('still place the other elements when the file did not parse for a while', () => {
+    const before = list('A', 'B', 'C'), broken = before.replace('<li>A</li>', '<li>A</l'), after = list('New', 'A2', 'B', 'C');
+    expect(follow([before, broken, after], 5)).toBe(6);
+    expect(() => follow([before, broken, after], 3)).toThrow('CONFLICT');
+  });
+});
+
+describe('what a running server tells the open editors', () => {
+  type Heard = Record<string, any>; // any: messages of every type, read by the fields each test names
+  const listen = (client: WebSocket, type = 'source-saved') => {
+    const heard: Heard[] = [];
+    client.on('message', data => { const message = JSON.parse(String(data)); if (message.type === type || message.type === 'synced') heard.push(message); });
+    return heard;
+  };
+  let syncs = 0;
+  /** The answer comes after every save made so far, so nothing has to be waited for. */
+  const sync = (client: WebSocket) => request(client, { type: 'sync', requestId: ++syncs }, 'synced');
+  const target = (tag: string, code = PAGE) => ({ file: 'App.tsx', ...at(code, tag) });
+
+  test('each save by anyone reaches the other editors once, in order, with where the elements went', async () => {
+    const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
+    const first = (await request(b, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest;
+    const own = listen(a), other = listen(b);
+    const versions = [first];
+    const saved = () => versions.push(contentDigest(f.read()));
+
+    expect((await request(a, { type: 'edit', transactionId: randomUUID(), ...target('<h1'), expectedDigest: first, change: remove })).success).toBe(true);
+    saved();
+    expect((await request(a, { type: 'undo', transactionId: randomUUID() })).success).toBe(true);
+    saved();
+    expect((await callTool(f, 'set_text', { source: 'App.tsx:4:5', text: 'Agent' })).isError).toBeFalsy();
+    saved();
+    f.write('App.tsx', f.read().replace('  <main>', '  <main>\n    <nav>Menu</nav>'));
+    saved();
+    await Promise.all([sync(a), sync(b)]);
+
+    // The editor that made a save has it in its reply.
+    expect(own.map(message => message.actor ?? message.type)).toEqual(['agent', 'external', 'synced']);
+    expect(other.map(message => message.actor ?? message.type)).toEqual(['you', 'you', 'agent', 'external', 'synced']);
+    expect(other.slice(0, 4).map(message => [message.changedFiles[0].oldDigest, message.changedFiles[0].newDigest]))
+      .toEqual(versions.slice(1).map((version, index) => [versions[index], version]));
+    // Where the paragraph was before each save, and after it.
+    const went = other.slice(0, 4).map((message, index) => message.selectionRemaps
+      .find((move: Heard) => move.oldSourceId === `App.tsx:${[4, 3, 4, 4][index]}:5`)?.newCoordinates.line);
+    expect(went).toEqual([3, 4, 4, 5]);
+    expect(other[0].deletedSourceIds).toContain('App.tsx:3:5');
+    expect(other[1]).toMatchObject({ action: 'undo', history: { stack: [{ id: expect.any(String) }], currentIndex: -1 } });
+    expect(other[2].rewrittenSourceIds).toContain('App.tsx:4:5');
+    expect(other[3].createdSourceIds).toContain('App.tsx:3:5');
+  });
+
+  test('an outside save tells which elements it changed, removed and added', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const heard = listen(client);
+    const outside = async (change: (code: string) => string) => { f.write('App.tsx', change(f.read())); await sync(client); return heard.filter(message => message.type === 'source-saved').at(-1)!; };
+    const lines = (ids: string[]) => ids.filter(id => id.startsWith('App.tsx:')).map(id => Number(id.split(':')[1])).sort((x, y) => x - y);
+    const moves = (message: Heard) => Object.fromEntries(message.selectionRemaps.filter((move: Heard) => move.oldSourceId.startsWith('App.tsx:'))
+      .map((move: Heard) => [Number(move.oldSourceId.split(':')[1]), move.newCoordinates.line]));
+
+    // Every element is still in its place: the page shows no other lines, so each stands for itself.
+    let message = await outside(code => code.replace('Two', 'Dos'));
+    expect(moves(message)).toEqual({ 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 9: 9 });
+    expect([message.rewrittenSourceIds, message.deletedSourceIds, message.createdSourceIds].map(lines)).toEqual([[2, 5, 7], [], []]);
+
+    // A new line, and a change that leaves nothing to tell the item by. The list around it still starts with the same line.
+    message = await outside(code => code.replace('    <h1', '    <nav>Menu</nav>\n    <h1').replace('<li>One</li>', '<li>Uno</li>'));
+    expect(moves(message)).toEqual({ 2: 2, 3: 4, 4: 5, 5: 6, 7: 8, 9: 10 });
+    expect([message.rewrittenSourceIds, message.deletedSourceIds, message.createdSourceIds].map(lines)).toEqual([[2, 5], [6], [3, 7]]);
+  });
+
+  test('sync reads the files itself, so a save that was not noticed yet is reported before the answer', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const heard = listen(client);
+    for (let i = 0; i < 5; i++) {
+      f.write('App.tsx', `// ${i}\n${f.read()}`);
+      expect((await sync(client)).requestId).toBe(syncs);
+    }
+    expect(heard.map(message => message.type)).toEqual(Array(5).fill(['source-saved', 'synced']).flat());
+  });
+
+  test('sync reports a file that was left empty or deleted, and waits for one that is still being written', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), file = path.join(f.root, 'App.tsx');
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const heard = listen(client);
+    const saves = async () => { await sync(client); return heard.splice(0).filter(message => message.type === 'source-saved').map(message => message.changedFiles[0].newDigest); };
+    for (const empty of [() => f.write('App.tsx', ''), () => fs.rmSync(file)]) {
+      empty();
+      expect(await saves()).toEqual([contentDigest('')]);
+      f.write('App.tsx', PAGE);
+      expect(await saves()).toEqual([contentDigest(PAGE)]);
+    }
+    f.write('App.tsx', '');
+    setTimeout(() => f.write('App.tsx', addLines(PAGE)), 40);
+    expect(await saves()).toEqual([contentDigest(addLines(PAGE))]);
+  });
+
+  test('sync does not answer that all is well when it cannot read a file', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), file = path.join(f.root, 'App.tsx');
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const heard = listen(client);
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    client.send(JSON.stringify({ type: 'sync', requestId: ++syncs }));
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('Cannot look for saves')), 5000);
+    warn.mockRestore();
+    fs.rmdirSync(file);
+    f.write('App.tsx', PAGE);
+    await sync(client);
+    expect(heard).toMatchObject([{ type: 'synced', requestId: syncs }]);
+  });
+
+  test('an undo names the elements whose text it gives back, so a text staged in another tab stays on its own version', async () => {
+    const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
+    const heard = listen(b);
+    await request(a, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest: contentDigest(PAGE), change: text('Mine') });
+    await request(a, { type: 'undo', transactionId: randomUUID() });
+    await sync(b);
+    const { line, column } = at(PAGE, '<p>');
+    const [saved, undone] = heard.filter(message => message.type === 'source-saved');
+    expect(saved.rewrittenSourceIds).toContain(`App.tsx:${line}:${column}`);
+    expect(undone.rewrittenSourceIds).toEqual(expect.arrayContaining([`App.tsx:${line}:${column}`]));
+  });
+
+  test('an undo of a style change leaves the text staged in another tab alone, and a jump over both names the text only', async () => {
+    const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
+    const heard = listen(b);
+    const send = async (client: WebSocket, code: string, change: SourceChange, tag = '<p') =>
+      (await request(client, { type: 'edit', transactionId: randomUUID(), ...target(tag, code), expectedDigest: contentDigest(code), change })).error;
+    expect(await send(a, PAGE, style({ color: 'red' }))).toBeUndefined();
+    const styled = f.read();
+    await request(a, { type: 'undo', transactionId: randomUUID() });
+    expect(await send(b, styled, text('Staged'))).toBeUndefined();
+    expect(f.read()).toContain('<p>Staged</p>');
+    // Typing is one step in History, and the style of the heading is another.
+    for (const value of ['Staged M', 'Staged Mi']) expect(await send(b, f.read(), text(value))).toBeUndefined();
+    expect(await send(b, f.read(), style({ color: 'red' }), '<h1')).toBeUndefined();
+    await sync(b);
+    heard.length = 0;
+    await request(a, { type: 'JUMP_TO_HISTORY', index: -1, transactionId: randomUUID() });
+    await request(a, { type: 'JUMP_TO_HISTORY', index: 2, transactionId: randomUUID() });
+    await sync(b);
+    const { line, column } = at(PAGE, '<p>');
+    const names = heard.filter(message => message.type === 'source-saved').map(({ rewrittenSourceIds = [] }) =>
+      [...new Set(rewrittenSourceIds.map((id: string) => id.split(':').slice(-2).join(':')))]);
+    expect(names).toEqual([[`${line}:${column}`], [`${line}:${column}`]]);
+  });
+
+  test('an edit that follows its element to a read-only place is refused there', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const reason = 'UNMAPPED_SOURCE: a component call site stays read-only';
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    f.write('App.tsx', addLines(PAGE));
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const now = target('<p>', addLines(PAGE));
+    // The owner lookup of a Next.js page leaves this.
+    (f.server as unknown as { ownerReadonly: Map<string, string> }).ownerReadonly.set(`App.tsx:${now.line}:${now.column}`, reason);
+    const edit = (tag: string) => request(client, { type: 'edit', transactionId: randomUUID(), ...target(tag), expectedDigest: contentDigest(PAGE), change: style({ color: 'red' }) });
+    expect((await edit('<p>')).error).toBe(reason);
+    expect(f.read()).toBe(addLines(PAGE));
+    expect((await edit('<footer>')).success).toBe(true);
+  });
+
+  test('what makes a component read-only goes with it through the saves of Glide, and stays off the elements around it', async () => {
+    const LONG = 'const App = () => (\n  <main><aside>123456789</aside><Card /><p>Body</p></main>\n);\n';
+    const f = await startTestProject(LONG), client = await f.connect();
+    const reason = 'UNMAPPED_SOURCE: a component call site stays read-only';
+    const send = (type: string, tag: string, code: string, more: object) =>
+      request(client, { type, transactionId: randomUUID(), ...target(tag, code), expectedDigest: contentDigest(code), ...more });
+    const edit = (tag: string, code: string, change = style({ color: 'red' })) => send('edit', tag, code, { change });
+    const undo = () => request(client, { type: 'undo', transactionId: randomUUID() });
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const card = target('<Card', LONG);
+    (f.server as unknown as { ownerReadonly: Map<string, string> }).ownerReadonly.set(`App.tsx:${card.line}:${card.column}`, reason);
+
+    expect((await edit('<aside>', LONG, text('1'))).success).toBe(true);
+    const SHORT = f.read();
+    expect(target('<p>', SHORT)).toEqual(card);
+    for (const code of [LONG, SHORT]) expect((await edit('<Card', code)).error).toBe(reason);
+    expect((await edit('<p>', LONG)).success).toBe(true);
+
+    // Now the component is back at the place where the shorter version has the paragraph.
+    await undo();
+    await undo();
+    expect(f.read()).toBe(LONG);
+    for (const code of [LONG, SHORT]) expect((await edit('<Card', code)).error).toBe(reason);
+    expect((await edit('<p>', SHORT)).success).toBe(true);
+    await undo();
+    expect((await send('clipboard-paste', '<p>', SHORT, { kind: 'text', content: 'Pasted' })).success).toBe(true);
+    await undo();
+    // A graphic of this size becomes a file, which a refused paste must not leave behind.
+    const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
+    expect((await send('clipboard-paste', '<Card', SHORT, { kind: 'svg', content })).error).toBe(reason);
+    expect(fs.existsSync(path.join(f.root, 'public'))).toBe(false);
+    const { line, column } = card;
+    const agent = await callTool(f, 'update_styles', { source: `App.tsx:${line}:${column}`, expectedDigest: contentDigest(SHORT), styles: { color: 'red' } });
+    expect(agent.text).not.toContain(reason);
+    expect(f.read()).toMatch(/<Card \/><p [^>]*>Body/);
+  });
+
+  test('a component that Redo brings back is read-only again, without a new lookup', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), reason = 'UNMAPPED_SOURCE: a component call site stays read-only';
+    const { ownerReadonly } = f.server as unknown as { ownerReadonly: Map<string, string> };
+    const step = async (message: object) => expect((await request(client, { transactionId: randomUUID(), ...message })).error ?? '').toBe('');
+    await step({ type: 'clipboard-paste', kind: 'html', content: '<p>Card</p>', ...target('<main>'), expectedDigest: contentDigest(PAGE) });
+    const pasted = f.read(), card = target('<p>Card', pasted);
+    ownerReadonly.set(`App.tsx:${card.line}:${card.column}`, reason);
+    await step({ type: 'undo' });
+    expect(ownerReadonly.size).toBe(0);
+    await step({ type: 'redo' });
+    expect(f.read()).toBe(pasted);
+    expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...card, expectedDigest: contentDigest(pasted), change: style({ color: 'red' }) })).error).toBe(reason);
+
+    // A lookup that found it editable since then counts, also for the next Redo.
+    ownerReadonly.clear();
+    await step({ type: 'undo' });
+    await step({ type: 'redo' });
+    await step({ type: 'edit', ...card, expectedDigest: contentDigest(pasted), change: style({ color: 'red' }) });
+  });
+
+  test('a component that Redo brings back is read-only again, however often other files were saved since', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), reason = 'UNMAPPED_SOURCE: a component call site stays read-only';
+    const server = f.server as unknown as { ownerReadonly: Map<string, string>; pastReadonly: Map<string, unknown>;
+      moveReadonly(file: string, moves: Map<string, { line: number; column: number }>, from: string, to: string): void };
+    const step = async (message: object) => expect((await request(client, { transactionId: randomUUID(), ...message })).error ?? '').toBe('');
+    await step({ type: 'clipboard-paste', kind: 'html', content: '<p>Card</p>', ...target('<main>'), expectedDigest: contentDigest(PAGE) });
+    const pasted = f.read(), card = target('<p>Card', pasted);
+    server.ownerReadonly.set(`App.tsx:${card.line}:${card.column}`, reason);
+    await step({ type: 'undo' });
+    f.write('Other.tsx', PAGE);
+    server.ownerReadonly.set('Other.tsx:1:1', reason);
+    for (let save = 0; save < 700; save++) server.moveReadonly(path.join(f.root, 'Other.tsx'), new Map([['1:1', { line: 1, column: 1 }]]), `v${save}`, `v${save + 1}`);
+    // Versions that nothing can bring back are dropped now and then.
+    expect(server.pastReadonly.size).toBeLessThan(600);
+    await step({ type: 'redo' });
+    expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...card, expectedDigest: contentDigest(pasted), change: style({ color: 'red' }) })).error).toBe(reason);
+  });
+
+  test('a component stays read-only after a save by an agent, and nothing moves into it or is grouped with it', async () => {
+    const LONG = 'const App = () => (\n  <main><aside>123456789</aside><Card /><p>Body</p></main>\n);\n';
+    const f = await startTestProject(LONG), client = await f.connect();
+    const reason = 'UNMAPPED_SOURCE: a component call site stays read-only';
+    const at = (tag: string, code: string) => { const { line, column } = target(tag, code); return `App.tsx:${line}:${column}`; };
+    const edit = (tag: string, code: string, change: object) =>
+      request(client, { type: 'edit', transactionId: randomUUID(), ...target(tag, code), expectedDigest: contentDigest(code), change });
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    (f.server as unknown as { ownerReadonly: Map<string, string> }).ownerReadonly.set(at('<Card', LONG), reason);
+
+    await callTool(f, 'update_styles', { source: at('<aside', LONG), expectedDigest: contentDigest(LONG), styles: { color: 'red' } });
+    const NOW = f.read();
+    expect(target('<Card', NOW)).not.toEqual(target('<Card', LONG));
+    for (const code of [LONG, NOW]) {
+      expect((await edit('<Card', code, style({ color: 'red' }))).error).toBe(reason);
+      expect((await edit('<p', code, { type: 'reparent', parentId: at('<Card', code) })).error).toBe(reason);
+      expect((await edit('<p', code, { type: 'group', sources: [at('<p', code), at('<Card', code)] })).error).toBe(reason);
+      expect(f.read()).toBe(NOW);
+    }
+  });
+
+  test('a component stays read-only when another program saves the file around it, until that program changes it', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const { ownerReadonly } = f.server as unknown as { ownerReadonly: Map<string, string> };
+    const at = (tag: string) => { const { line, column } = target(tag, f.read()); return `App.tsx:${line}:${column}`; };
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    ownerReadonly.set(at('<p>'), 'UNMAPPED_SOURCE: old');
+
+    f.write('App.tsx', `// Added\n${PAGE}`);
+    for (const code of [PAGE, f.read()]) {
+      expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>', code), expectedDigest: contentDigest(code), change: style({ color: 'red' }) })).error)
+        .toBe('UNMAPPED_SOURCE: old');
+    }
+    expect([...ownerReadonly.keys()]).toEqual([at('<p>')]);
+    f.write('App.tsx', f.read().replace('Body', 'Other'));
+    await sync(client);
+    expect(ownerReadonly.size).toBe(0);
+  });
+
+  test('an element with another tag at the same place is a new one', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const heard = listen(client);
+    f.write('App.tsx', PAGE.replace('<p>Body</p>', '<b>Body</b>'));
+    await sync(client);
+    const { line, column } = target('<p>'), id = `App.tsx:${line}:${column}`, save = heard.find(message => message.type === 'source-saved')!;
+    expect(save.selectionRemaps.map((move: Heard) => move.oldSourceId)).not.toContain(id);
+    expect([save.deletedSourceIds, save.createdSourceIds].map(ids => ids.includes(id))).toEqual([true, true]);
+  });
+
+  test('an edit reaches its own element when a lookup found another one at its place since', async () => {
+    const V1 = 'const App = () => (\n  <main>\n    <p>Mine</p>\n  </main>\n);\n', V2 = V1.replace('    <p>', '    <i>New</i>\n    <p>');
+    const { line, column, file } = target('<p>', V1), source = `App.tsx:${line}:${column}`, expectedDigest = contentDigest(V1);
+    expect(target('<i>', V2)).toMatchObject({ line, column });
+    const saves: ((f: Awaited<ReturnType<typeof startTestProject>>, client: WebSocket) => Promise<unknown>)[] = [
+      (_f, client) => request(client, { type: 'edit', transactionId: randomUUID(), file, line, column, expectedDigest, change: style({ color: 'red' }) }),
+      (_f, client) => request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'text', content: 'color', file, line, column, expectedDigest }),
+      f => callTool(f, 'update_styles', { source, expectedDigest, styles: { color: 'red' } }),
+    ];
+    for (const save of saves) {
+      const f = await startTestProject(V1), client = await f.connect();
+      await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+      f.write('App.tsx', V2);
+      (f.server as unknown as { ownerProof: Map<string, object> }).ownerProof.set(source, { digest: contentDigest(V2), hash: computeNodeHash('<i>New</i>') });
+      await save(f, client);
+      expect(f.read()).toMatch(/<i>New<\/i>\s*<p[^]*color[^]*<\/p>/);
+    }
+  });
+
+  test('what makes a component read-only ends when another program saves a file that Glide has not read', async () => {
+    const f = await startTestProject(PAGE);
+    const { ownerReadonly, watcher } = f.server as unknown as { ownerReadonly: Map<string, string>; watcher: { emit(event: string, file: string): void } };
+    ownerReadonly.set('App.tsx:4:5', 'UNMAPPED_SOURCE: old');
+    watcher.emit('change', path.join(f.root, 'App.tsx'));
+    expect(ownerReadonly.size).toBe(0);
+  });
+
+  test('a component stays read-only when it is looked up before Glide has seen the save of another program', async () => {
+    const LONG = 'const App = () => (\n  <main><Card /><p>Body</p></main>\n);\n', MOVED = `// Added\n${LONG}`;
+    const f = await startTestProject(LONG), client = await f.connect();
+    const glide = f.server as unknown as { ownerReadonly: Map<string, string>; assessOwner(resolved: object, tagName: string): string };
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    f.write('App.tsx', MOVED);
+    const { file, line, column } = target('<Card', MOVED);
+    const reason = glide.assessOwner({ file, line, column, sourcesContent: MOVED }, 'div');
+    glide.ownerReadonly.set(`App.tsx:${line}:${column}`, reason);
+    for (const code of [LONG, MOVED]) {
+      expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<Card', code), expectedDigest: contentDigest(code), change: style({ color: 'red' }) })).error).toBe(reason);
+    }
+    expect(f.read()).toBe(MOVED);
+  });
+
+  test('a graphic pasted next to an element leaves no file behind when that element is gone', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
+    const paste = (sibling: string) => {
+      const { line, column } = target(sibling);
+      return request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content, ...target('<main>'),
+        expectedDigest: contentDigest(PAGE), siblingId: `App.tsx:${line}:${column}`, position: 'after' });
+    };
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest: contentDigest(PAGE), change: { type: 'delete' } })).success).toBe(true);
+    expect((await paste('<p>')).error).toMatch(/^STALE_NODE/);
+    expect(fs.existsSync(path.join(f.root, 'public'))).toBe(false);
+    expect((await paste('<ul>')).error).toBeUndefined();
+    expect(f.read()).toMatch(/<\/ul>\s*<img src="\/assets\//);
+
+    // Refused only once its file is written, and asked for twice.
+    const files = () => fs.readdirSync(path.join(f.root, 'public', 'assets')).length, code = f.read();
+    const into = (tag: string, transactionId = randomUUID()) =>
+      request(client, { type: 'clipboard-paste', transactionId, kind: 'svg', content, ...target(tag, code), expectedDigest: contentDigest(code) });
+    expect((await into('<img')).success).toBe(false);
+    expect(files()).toBe(1);
+    const again = randomUUID();
+    expect((await into('<main>', again)).success).toBe(true);
+    await into('<main>', again);
+    expect(files()).toBe(2);
+  });
+
+  test('a pasted graphic stays for Redo when its paste is undone at once, and goes when the target file is gone', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), tab = await f.connect();
+    const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
+    const paste = () => request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content, ...target('<main>'), expectedDigest: contentDigest(PAGE) });
+    const files = () => fs.readdirSync(path.join(f.root, 'public', 'assets')).length;
+    let done = () => {};
+    const undone = new Promise<void>(resolve => { done = resolve; });
+    f.server.onEdit(() => undone);
+    expect((await paste()).success).toBe(true);
+    expect((await request(tab, { type: 'undo' })).success).toBe(true);
+    done();
+    await sync(client);
+    expect(f.read()).toBe(PAGE);
+    expect(files()).toBe(1);
+
+    const { mutations } = f.server as unknown as { mutations: MutationService }, execute = mutations.execute.bind(mutations);
+    vi.spyOn(mutations, 'execute').mockImplementationOnce((...args) => { fs.rmSync(path.join(f.root, 'App.tsx')); return execute(...args); });
+    expect((await paste()).success).toBe(false);
+    await sync(client);
+    expect(files()).toBe(1);
+  });
+
+  test('a pasted graphic stays while the page shows it, also when the save failed and could not be taken back', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
+    const { options } = (f.server as unknown as { mutations: { options: { onSaved?: () => void } } }).mutations;
+    options.onSaved = () => {
+      f.write('App.tsx', f.read() + '// Another program\n');
+      throw new Error('Disk full');
+    };
+    const result = await request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content, ...target('<main>'), expectedDigest: contentDigest(PAGE) });
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/Disk full.*RECOVERY_CONFLICT/) });
+    await sync(client);
+    const [, graphic] = /src="(.*?)"/.exec(f.read())!;
+    expect(fs.existsSync(path.join(f.root, 'public', graphic))).toBe(true);
+  });
+
+  test('a pasted graphic stays when another program renames the file before the failed save can be taken back', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
+    const { options } = (f.server as unknown as { mutations: { options: { onSaved?: () => void } } }).mutations;
+    options.onSaved = () => {
+      fs.renameSync(path.join(f.root, 'App.tsx'), path.join(f.root, 'Page.tsx'));
+      throw new Error('Disk full');
+    };
+    expect((await request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content, ...target('<main>'), expectedDigest: contentDigest(PAGE) })).success).toBe(false);
+    await sync(client);
+    const [, graphic] = /src="(.*?)"/.exec(fs.readFileSync(path.join(f.root, 'Page.tsx'), 'utf8'))!;
+    expect(fs.existsSync(path.join(f.root, 'public', graphic))).toBe(true);
+  });
+
+  test('a refused paste leaves a file alone that another program put in the place of its graphic, or that is gone', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), assets = path.join(f.root, 'public', 'assets');
+    const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
+    const { mutations } = f.server as unknown as { mutations: MutationService };
+    const paste = async (meanwhile: (asset: string) => void) => {
+      vi.spyOn(mutations, 'execute').mockImplementationOnce(async transactionId => {
+        meanwhile(path.join(assets, fs.readdirSync(assets)[0]));
+        return { transactionId, success: false, error: 'STALE_NODE: Refused', changedFiles: [], operationResults: [], selectionRemaps: [] };
+      });
+      const heard: string[] = [], listener = (data: unknown) => { heard.push(String(JSON.parse(String(data)).error ?? '')); };
+      client.on('message', listener);
+      await request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content, ...target('<main>'), expectedDigest: contentDigest(PAGE) });
+      await sync(client);
+      client.off('message', listener);
+      expect(heard.filter(Boolean)).toEqual(['STALE_NODE: Refused']);
+    };
+    await paste(asset => fs.rmSync(asset));
+    await paste(asset => fs.writeFileSync(asset, '<svg>Mine</svg>'));
+    expect(fs.readdirSync(assets).map(name => fs.readFileSync(path.join(assets, name), 'utf8'))).toEqual(['<svg>Mine</svg>']);
+  });
+
+  test('text typed into two elements is two undo steps, also when the second one now has the place that the first one had', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const version = (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest;
+    const type = async (tag: string, code: string, expectedDigest: string | undefined, value: string) =>
+      (await request(client, { type: 'edit', transactionId: randomUUID(), ...target(tag, code), expectedDigest, change: text(value) })).error ?? '';
+    const shifted = PAGE.replace('    <p>', '    <b>New</b>\n    <p>');
+    f.write('App.tsx', shifted);
+    expect(at(shifted, '<b>')).toEqual(at(PAGE, '<p>'));
+    expect(await type('<p>', PAGE, version, 'First')).toBe('');
+    expect(await type('<b>', f.read(), contentDigest(f.read()), 'Second')).toBe('');
+    await request(client, { type: 'undo' });
+    expect(f.read()).toBe(shifted.replace('Body', 'First'));
+  });
+
+  test('observers and the log hear of the element that was edited, not of the place it had before', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const seen: unknown[] = [], version = (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest;
+    f.server.onEdit((_file, line, column, change, hash) => { seen.push({ line, column, hash, sibling: (change as SourceChange).siblingId }); });
+    f.write('App.tsx', addLines(PAGE));
+    const ref = (tag: string) => { const { line, column } = at(PAGE, tag); return `App.tsx:${line}:${column}`; };
+    const move: SourceChange = { type: 'reorder', source: ref('<li>Two'), parentId: ref('<ul>'), siblingId: ref('<li>One'), position: 'before' };
+    const result = await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<li>Two'), expectedDigest: version, change: move });
+    expect(result.error ?? '').toBe('');
+    await sync(client);
+    const now = at(addLines(PAGE), '<li>Two'), sibling = at(addLines(PAGE), '<li>One');
+    expect(seen).toEqual([{ ...now, hash: computeNodeHash('<li>Two</li>'), sibling: expect.stringContaining(`:${sibling.line}:${sibling.column}`) }]);
+    expect(log.mock.calls.flat().join('\n')).toContain(`App.tsx:${now.line}`);
+    log.mockRestore();
+  });
+
+  test('a save is announced when its ID was already used by one that the server has forgotten', async () => {
+    const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
+    const heard = listen(b), transactionId = randomUUID();
+    const edit = async (value: string) => (await request(a, { type: 'edit', transactionId, ...target('<p>', f.read().replace(/<p .*?>/, '<p>')),
+      expectedDigest: contentDigest(f.read()), change: style({ color: value }) })).success;
+    expect(await edit('red')).toBe(true);
+    // Saves by agents push it out.
+    (f.server as unknown as { mutations: { completed: Map<string, unknown> } }).mutations.completed.clear();
+    expect(await edit('blue')).toBe(true);
+    await sync(b);
+    expect(heard.map(message => message.type)).toEqual(['source-saved', 'source-saved', 'synced']);
+  });
+
+  test('two open connections with one name are two tabs, so neither saves over the other one', async () => {
+    const f = await startTestProject(PAGE), a = await f.connect('one'), b = await f.connect('one');
+    const type = async (client: WebSocket, value: string) => (await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>'),
+      expectedDigest: contentDigest(PAGE), change: text(value) })).error ?? '';
+    await request(a, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    expect([await type(a, 'M'), await type(a, 'Mi')]).toEqual(['', '']);
+    expect(await type(b, 'Yours')).toMatch(/^CONFLICT: Another tab /);
+    expect(f.read()).toContain('<p>Mi</p>');
+  });
+
+  test('an undo that is sent again gets its answer again, and the other editors hear of it once', async () => {
+    const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
+    const undo = { type: 'undo', transactionId: randomUUID() };
+    const edit = async () => (await request(a, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest: contentDigest(f.read()), change: style({ color: 'red' }) })).success;
+    const heard = listen(b);
+    expect([await edit(), (await request(a, undo)).success, await edit(), (await request(a, undo)).success]).toEqual([true, true, true, true]);
+    await sync(b);
+    expect(heard.map(message => message.action ?? message.type)).toEqual(['source-saved', 'undo', 'source-saved', 'synced']);
+  });
+
+  test('a tab stays the same one when it reconnects, so typing on its way is not refused as from another tab', async () => {
+    const f = await startTestProject(PAGE), expectedDigest = contentDigest(PAGE);
+    const type = async (tab: string, value: string) => {
+      const client = await f.connect(tab);
+      const { error } = await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest, change: text(value) });
+      client.close();
+      return error ?? '';
+    };
+    await request(await f.connect(), { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    expect([await type('one', 'M'), await type('one', 'Mi')]).toEqual(['', '']);
+    expect(await type('two', 'Yours')).toMatch(/^CONFLICT: Another tab /);
+    expect(f.read()).toContain('<p>Mi</p>');
+    // The old connection can still be closing when the page is back.
+    const closing = await f.connect('one');
+    closing.close();
+    closing.pause();
+    expect(await type('one', 'Min')).toBe('');
+    closing.terminate();
+  });
+
+  test('a file read for the first time right after it was saved is marked, since the page may still show the version before', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const read = (file: string) => request(client, { type: 'get-tree', file }, 'tree');
+    f.write('New.tsx', PAGE);
+    f.write('Old.tsx', PAGE);
+    const before = new Date(Date.now() - 60_000);
+    fs.utimesSync(path.join(f.root, 'Old.tsx'), before, before);
+    expect([(await read('New.tsx')).justSaved, (await read('New.tsx')).justSaved, (await read('Old.tsx')).justSaved]).toEqual([true, undefined, undefined]);
+  });
+
+  test('pasting, a new image and an animation follow their element too', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    f.write('index.css', 'body { margin: 0; }\n');
+    const { digest } = await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    f.write('App.tsx', addLines(f.read()));
+    const answers = [
+      await request(client, { type: 'clipboard-paste', ...target('<p>'), expectedDigest: digest, kind: 'html', content: '<em>Pasted</em>' }),
+      await request(client, { type: 'insert-asset', ...target('<footer>'), expectedDigest: digest, webUrl: '/logo.png', alt: 'Logo' }),
+      await request(client, { type: 'apply-animation', transactionId: 'fade', ...target('<h1'), expectedDigest: digest, authoringRepresentation: 'inline',
+        animation: { trigger: 'enter', preset: 'fade', duration: '300ms', delay: '0ms', easing: 'ease', repeat: '1' } }),
+    ];
+    expect(answers.map(answer => answer.error ?? '')).toEqual(['', '', '']);
+    expect(f.read()).toContain('<p>Body<em>Pasted</em></p>');
+    expect(f.read()).toMatch(/<footer>Foot<img[^>]*logo\.png[^>]*><\/footer>/);
+    expect(f.read()).toMatch(/<h1[^>]*glide-anim-fade/);
+    f.write('App.tsx', f.read().replace('<p>Body', '<p>Another'));
+    expect((await request(client, { type: 'clipboard-paste', ...target('<p>'), expectedDigest: digest, kind: 'text', content: 'x' })).error).toMatch(/^CONFLICT: /);
+  });
+
+  test('an agent can go on with the lines it read, whatever is saved in between', async () => {
+    const f = await startTestProject(PAGE);
+    const read = JSON.parse((await callTool(f, 'get_tree', { file: 'App.tsx' })).text);
+    f.write('App.tsx', addLines(f.read()));
+    let version = read.digest;
+    for (const [tag, text] of [['<p>', 'One'], ['<li>Two', 'Second'], ['<footer>', 'Three']] as const) {
+      const { line, column } = at(PAGE, tag);
+      const answer = await callTool(f, 'set_text', { source: `App.tsx:${line}:${column}`, text, expectedDigest: version });
+      expect(answer.isError, answer.text).toBeFalsy();
+      version = JSON.parse(answer.text).digest;
+    }
+    expect(f.read()).toBe(addLines(PAGE).replace('Body', 'One').replace('Two', 'Second').replace('Foot', 'Three'));
+  });
+});
+
+test('no order of outside saves makes an edit land on another element', () => {
+  // A fixed seed, so a failure repeats.
+  let seed = 7;
+  const pick = (count: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 2147483648 * count); };
+  const file = path.resolve('Random.tsx');
+  const code = (rows: string[]) => `const App = () => (\n  <main>\n${rows.join('\n')}\n  </main>\n);\n`;
+  let followed = 0, refused = 0;
+  for (let round = 0; round < 300; round++) {
+    const log = new RevisionLog();
+    let next = 0;
+    // Every third row spans lines, so an element can change without its first line changing.
+    const row = () => { const id = next++; return id % 3 ? `    <p id="${id}">Row</p>` : `    <div id="${id}">\n      <b>Bold ${id % 2}</b>\n    </div>`; };
+    let rows = Array.from({ length: 8 }, row);
+    const start = code(rows), version = log.observe(file, start);
+    for (let save = 0; save < 1 + pick(3); save++) {
+      for (let change = 0; change < 1 + pick(3); change++) {
+        const i = pick(rows.length);
+        switch (pick(5)) {
+          case 0: rows.splice(i, 0, row()); break;
+          case 1: rows.splice(i, 1, ...(rows.length > 2 ? [] : [row()])); break;
+          case 2: rows[i] = rows[i].replace(/Row|Bold/, `Edited ${save}`); break;
+          case 3: rows.splice(pick(rows.length), 0, ...rows.splice(i, 1)); break;
+          default: rows = [...rows.slice(i), ...rows.slice(0, i)];
+        }
+      }
+      log.observe(file, code(rows));
+    }
+    const now = code(rows).split('\n'), then = start.split('\n');
+    then.forEach((line, index) => {
+      const id = line.match(/^ {4}<\w+ id="(\d+)">/)?.[1];
+      if (!id) return;
+      let line2: number;
+      try { line2 = log.follow(file, version, 'you', 'style', { line: index + 1, column: 5 }).line; } catch { refused++; return; }
+      followed++;
+      expect(now[line2 - 1], `round ${round}`).toContain(`id="${id}"`);
+    });
+  }
+  // The check means something only if both happen often.
+  expect(followed).toBeGreaterThan(500);
+  expect(refused).toBeGreaterThan(200);
+});

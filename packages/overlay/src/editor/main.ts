@@ -12,7 +12,7 @@ import type { ClientMessage } from '@srivarsank/core';
 import type { EditorBootConfig } from '../editor-html.js';
 import { createSourceMapping } from '../source-mapping.js';
 import {
-  getFileDigest, normalizePathSlash, ownerProofs, registerSourceAlias, sameSourceFile, setFileDigest,
+  getFileDigest, knownFiles, normalizePathSlash, ownerProofs, registerSourceAlias, sameSourceFile, setFileDigest,
 } from './file-versions.js';
 import { createArtboards } from './artboards.js';
 import { createLivePreview } from './preview.js';
@@ -59,7 +59,6 @@ const transport = createEditorTransport({
   token: __glideBoot.sessionToken,
   mapping: sourceMapping,
   digest: getFileDigest,
-  sameFile: sameSourceFile,
   currentFile: () => currentFile,
   id: () => 'edit:' + crypto.randomUUID(),
   prepareEdit: edit => {
@@ -582,7 +581,10 @@ function handleServerMessage(message) {
     if (message.tailwind === false) document.getElementById('edit-representation').value = 'inline';
     if (message.theme) renderThemePanel(message.theme);
     artboards.setBreakpoints(Array.isArray(message.breakpoints) && message.breakpoints.length ? message.breakpoints : null);
+    // Saves made while disconnected went unheard, so ask for every version again. The open file is last, so it stays open.
+    knownFiles().forEach(file => { if (!/\.(?:[cm]?ts|css)$/i.test(file) && !sameSourceFile(file, currentFile)) transport.send({ type: 'get-tree', file }); });
     transport.send({ type: 'get-tree', ...(currentFile ? { file: currentFile } : {}) });
+    if (heldPageMessages.length) transport.send({ type: 'sync', requestId: syncId });
     transport.send({ type: 'list-routes' });
     return;
   }
@@ -606,8 +608,12 @@ function handleServerMessage(message) {
     showAgentActivity(message.tool, message.source);
     return;
   }
-  if (message.type === 'agent-edit') {
-    acceptAgentEdit(message);
+  if (message.type === 'source-saved') {
+    acceptOtherSave(message);
+    return;
+  }
+  if (message.type === 'synced') {
+    if (message.requestId === syncId) releasePageMessages();
     return;
   }
   if (message.type === 'agent-query') {
@@ -687,13 +693,11 @@ function handleServerMessage(message) {
     // Ignore replayed confirmations for transactions already applied (e.g. from a double-clicked Apply retry):
     // their moves must not be followed twice.
     if (message.success && message.transactionId) {
-      if (appliedTransactions.has(message.transactionId)) {
-        releasePageMessages();
-        return;
-      }
+      if (appliedTransactions.has(message.transactionId)) return;
       appliedTransactions.add(message.transactionId);
       if (appliedTransactions.size > 200) appliedTransactions.delete(appliedTransactions.values().next().value);
     }
+    const staleApply = /^(STALE_NODE|CONFLICT):/.test(message.error || '') && staging.reportStale();
     const continueStagedApply = staging.settle(message);
     if (message.transactionId && (message.transactionId === duplicateTransaction || message.transactionId === insertTransaction)) {
       if (message.transactionId === duplicateTransaction) duplicateTransaction = null;
@@ -709,7 +713,7 @@ function handleServerMessage(message) {
       }
     }
     if (message.success) {
-      applyTransactionMappings(message);
+      acceptOwnSave(message);
       if (continueStagedApply) staging.applyRest();
       refreshSelectionPanels();
       if (typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof requestProjectAssets === 'function') {
@@ -730,13 +734,11 @@ function handleServerMessage(message) {
       workspaceCanvas.refresh();
       if (message.error && /^NOTHING_TO_(UNDO|REDO):/.test(message.error)) {
         showToast('info', message.error.replace(/^[A-Z_]+: /, ''));
-      } else if (!(message.action === 'batch-edit' && message.error && message.error.startsWith('STALE_DIGEST'))) {
+      } else if (!staleApply && !(message.action === 'batch-edit' && message.error && message.error.startsWith('STALE_DIGEST'))) {
         // An edit's stale digest is explained by the transport, which reloads the file.
         showToast('error', message.error || 'Server error');
       }
     }
-    // Page messages held behind this confirmation run now, in the order the page sent them.
-    releasePageMessages();
   } else if (message.type === 'target-port') {
     targetPortAnswered(message);
   } else if (message.type === 'git-status') {
@@ -1013,11 +1015,28 @@ function flushLiveEdits() {
   if (_editTimer) { clearTimeout(_editTimer); flushPendingEdits(); }
 }
 
-/** A version that comes without a tree. The edits still waiting were aimed at the one before. */
+/** The file has a newer version, and this editor heard of no save that led to it. Edits and pins stay with the one it knew. */
+function leaveVersion(file, known) {
+  flushLiveEdits();
+  if (typeof canvasComments === 'undefined') return;
+  const date = item => (item && item.source && !item.digest && sameSourceFile((parseSource(item.source) || {}).file, file) ? { ...item, digest: known } : item);
+  loadComments();
+  if (canvasComments.some(item => date(item) !== item)) { canvasComments = canvasComments.map(date); saveComments(); }
+  draftAnchor = date(draftAnchor);
+}
+
+/** The pin's element is gone, or its place is in another version of the file, where another element can be now. */
+function isPinLost(item) {
+  const known = item.digest && getFileDigest((parseSource(item.source) || {}).file);
+  return !!(item.gone || (known && known !== item.digest));
+}
+
+/** A version that comes without a tree. */
 function setTreelessDigest(file, digest) {
-  const known = getFileDigest(file);
-  if (known && known !== digest) flushLiveEdits();
+  const known = getFileDigest(file), left = known && known !== digest;
+  if (left) leaveVersion(file, known);
   setFileDigest(file, digest);
+  if (left && typeof renderComments === 'function') renderComments();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1038,46 +1057,42 @@ function shouldApplyTree(message) {
   if (currentFile && !message.requestedFile && message.file && !sameSourceFile(message.file, currentFile)) return false;
   return true;
 }
-// The last tree of each file, with the version it came from.
-const fileTrees = new Map();
-// Files changed outside Glide, with the tree from before. Until the page re-renders, its stamps hold the lines from before.
-const movedFiles = new Map();
-/** Ends a selection or copy in this file, unless the very same element is still at its line. */
-function dropMovedReferences(file, before) {
-  const moved = source => {
-    if (!sameSourceFile((parseSource(source) || {}).file, file)) return false;
-    const was = sourceMapping.elementAt(before, source, currentFile);
-    return !was || was !== sourceMapping.elementAt(fileTrees.get(file).tree, source, currentFile);
-  };
-  if (glideClipboard && moved(glideClipboard.source)) glideClipboard = null;
-  if (!selectedElement || selectedElement.workspaceId) return; // a drawn object is found again by its id
-  const owners = Array.from(selectionSnapshots.values()).flatMap(snapshot => snapshot.owners || []);
-  if (!selectedSources.concat(owners.map(owner => owner.source)).some(moved)) return;
+/** Nothing says where the element that this source names went. */
+function endSelection(source) {
   const frame = primaryPreview();
   if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:clear-selection' }, '*');
   clearEditorSelection();
-  showToast('info', file.split('/').pop() + ' changed outside Glide. Select the element again.');
+  showToast('info', parseSource(source).file.split('/').pop() + ' changed. Select the element again.');
+}
+/** Ends a selection or copy in this file, except for the places a save is known to have kept. */
+function dropReferences(file, kept = new Set()) {
+  const lost = source => {
+    const at = parseSource(source);
+    return !!at && sameSourceFile(at.file, file) && !kept.has(at.line + ':' + at.column);
+  };
+  if (glideClipboard && lost(glideClipboard.source)) glideClipboard = null;
+  if (!selectedElement || selectedElement.workspaceId) return; // a drawn object is found again by its id
+  const owners = Array.from(selectionSnapshots.values()).flatMap(snapshot => snapshot.owners || []);
+  const gone = selectedSources.concat(owners.map(owner => owner.source)).find(lost);
+  if (gone) endSelection(gone);
 }
 function acceptTreeMessage(message) {
-  const treeFile = normalizePathSlash(message.file || message.requestedFile);
   const known = getFileDigest(message.file) || getFileDigest(message.requestedFile);
   const firstDigest = message.digest && message.requestedFile && !getFileDigest(message.requestedFile);
   const digestChanged = message.digest && (
     (message.file && getFileDigest(message.file) !== message.digest)
     || (message.requestedFile && getFileDigest(message.requestedFile) !== message.digest)
   );
-  // A line number is only good with the version it came from. Staged edits keep theirs, so the server
-  // refuses them after an outside change, and nothing else may carry an old line into the new version.
-  if (known && digestChanged) flushLiveEdits();
-  syncFileMetadata(message);
-  const applyTree = shouldApplyTree(message);
-  const last = fileTrees.get(treeFile), earlier = movedFiles.get(treeFile);
-  fileTrees.set(treeFile, { digest: message.digest, tree: message.tree });
+  // The server announces every save before a tree that has it. This one went unheard, so nothing says where the elements went.
   if (known && digestChanged) {
-    const before = last && last.digest === known ? last.tree : null;
-    movedFiles.set(treeFile, { digest: message.digest, before: earlier && earlier.digest === known ? earlier.before : before });
-    dropMovedReferences(treeFile, before);
+    leaveVersion(message.file, known);
+    dropReferences(message.file);
+    otherSaves.push({ file: message.file, kept: new Set(), stamps: pendingStampRemaps, until: Date.now() });
   }
+  syncFileMetadata(message);
+  if (known && digestChanged && typeof renderComments === 'function') renderComments();
+  const applyTree = shouldApplyTree(message);
+  if (message.justSaved) justSaved = { file: message.file, until: Date.now() + 2000 };
   // The first selection in a file asks for its props before the file's digest arrives; ask again.
   if (firstDigest && selectedElement) {
     sourceProps.request();
@@ -1115,6 +1130,23 @@ function handleSceneUpdateMessage(message) {
 let pendingStampRemaps = [];
 // A save added or deleted elements. No line has to move for a framework to reuse the selected one's element.
 let elementsChanged = false;
+// Saves that the page may not show yet: the places they `kept`, and how to get there from the page's `stamps`. One that came
+// while renders were `waiting` for the server may be newer than those.
+let otherSaves = [];
+// A file that was saved just before this editor first heard of it. Until the page renders, its stamps can be from before that.
+let justSaved = null;
+/** Where the element with this stamp on the page is in the source now, or null when it was changed or deleted since. */
+function savedSource(stamp) {
+  for (const save of otherSaves) {
+    const at = parseSource(sourceMapping.remap(stamp, save.stamps, currentFile));
+    if (!at || !sameSourceFile(at.file, save.file) || save.kept.has(at.line + ':' + at.column)) continue;
+    if (Date.now() < save.until) return null;
+    // shortcut: a page whose own stamps stay the same never reports that it rendered the save, so after 2 s it is taken
+    // to have done so. If it reports that later after all, the choice made here ends. Upgrade when the page can name its version.
+    save.guessed = getFileDigest(save.file);
+  }
+  return sourceMapping.remap(stamp, pendingStampRemaps, currentFile);
+}
 function trackStaleStamps(remaps) {
   const fileOf = id => (parseSource(id) || {}).file;
   const at = (file, point) => file + ':' + point.line + ':' + point.column;
@@ -1140,16 +1172,20 @@ function nameSelection(lost = false) {
   const owners = Object.fromEntries(selectedSources.map(source => [source, ((selectionSnapshots.get(source) || {}).owners || []).map(owner => owner.source)]));
   if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectedElement.source, refresh: true, lost, others: selectedSources, owners }, '*');
 }
-/** The page re-rendered, so its stamps are current again. */
+/** The page re-rendered, so its stamps are current again, except for saves that came while this render waited. */
 function pageRendered() {
   const moved = pendingStampRemaps.length > 0 || elementsChanged;
+  const unsure = otherSaves.filter(save => save.waiting?.includes(releasedRender));
   pendingStampRemaps = [];
-  elementsChanged = false;
-  // A click since the outside change picked an element by its old line. After a save of Glide's own, nothing is left to check.
-  movedFiles.forEach((change, file) => { if (getFileDigest(file) === change.digest) dropMovedReferences(file, change.before); });
-  movedFiles.clear();
+  otherSaves.forEach(save => { if (!unsure.includes(save) && save.guessed && save.guessed === getFileDigest(save.file)) dropReferences(save.file); });
+  otherSaves = unsure;
+  elementsChanged = unsure.length > 0;
+  if (justSaved && Date.now() < justSaved.until) dropReferences(justSaved.file);
+  justSaved = null;
   // Pins drawn at startup were checked against an empty frame. The page is showing its elements now.
   if (typeof renderComments === 'function') renderComments();
+  // The page may not have the selection's new place yet. The render that shows those saves names it.
+  if (unsure.length) return;
   // A duplicate is selected once the page shows it, as design tools do.
   const frame = primaryPreview();
   if (selectOnRender) { if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'glide:select-element-by-id', id: selectOnRender }, '*'); }
@@ -1164,7 +1200,8 @@ function pageRendered() {
  */
 const agentWaits = new Set();
 async function renderSettled() {
-  for (let waited = 0; pendingStampRemaps.length && waited < 1500; waited += 50) await new Promise(done => setTimeout(done, 50));
+  const behind = () => pendingStampRemaps.length || otherSaves.some(save => Date.now() < save.until);
+  for (let waited = 0; behind() && waited < 1500; waited += 50) await new Promise(done => setTimeout(done, 50));
 }
 
 function requireEditDigest(file, line, column, fallbackHash) {
@@ -1187,20 +1224,55 @@ function refreshSelectionPanels() {
   refreshCodePanel();
   refreshAnimationPanel();
 }
-/** An agent saved through Glide. Follow what moved, as after a save of the editor's own. */
-function acceptAgentEdit(message) {
-  // It was made after an outside change this editor has not heard of. The tree that follows settles the selection.
-  if (message.changedFiles.some(file => (getFileDigest(file.path) || file.oldDigest) !== file.oldDigest)) return;
-  applyTransactionMappings(message);
+/** Notes which stamps on the page a save makes unusable. Returns the files whose stamps it cannot carry along. */
+function noteSave(message) {
+  // A page that did not report a render for a minute will not do so for these.
+  otherSaves = otherSaves.filter(save => Date.now() < save.until + 60000);
+  const untracked = [], waiting = heldPageMessages.slice();
+  (message.changedFiles || []).forEach(({ path, oldDigest }) => {
+    const placeOf = id => { const at = parseSource(id); return at && sameSourceFile(at.file, path) ? at.line + ':' + at.column : null; };
+    const placesOf = ids => (ids || []).map(placeOf).filter(Boolean);
+    const moves = new Map((message.selectionRemaps || []).map(({ oldSourceId, newCoordinates: to }) => [placeOf(oldSourceId), to.line + ':' + to.column]));
+    moves.delete(null);
+    const stayed = [...moves.keys()].filter(place => moves.get(place) === place);
+    const before = new Set([...moves.keys(), ...placesOf(message.deletedSourceIds)]), after = new Set([...moves.values(), ...placesOf(message.createdSourceIds)]);
+    // Elements that only trade places leave the page with the same stamps, so it never reports that it rendered them.
+    const traded = stayed.length < moves.size && before.size === after.size && [...before].every(place => after.has(place));
+    const known = (getFileDigest(path) || oldDigest) === oldDigest;
+    if (!known || traded) untracked.push(path);
+    const followed = new Set(!known ? [] : traded ? stayed : moves.keys());
+    // A waiting render can be from before this save or after it. Only what stayed in place has the same stamp in both.
+    const kept = waiting.length ? new Set(stayed.filter(place => followed.has(place))) : followed;
+    const lost = [...before].some(place => !kept.has(place));
+    otherSaves.push({ file: path, kept, stamps: waiting.length ? [] : pendingStampRemaps, until: Date.now() + (lost ? 2000 : 0), waiting });
+    // An element that Glide deleted needs no message: the user or their agent did that on purpose.
+    if (message.actor) dropReferences(path, message.actor === 'external' ? followed : new Set([...followed, ...placesOf(message.deletedSourceIds)]));
+  });
+  return untracked;
+}
+/** This tab saved. Its own saves reach it before the page can show them, so only a render that was already waiting is in doubt. */
+function acceptOwnSave(message) {
+  applyTransactionMappings(message, heldPageMessages.length ? noteSave(message) : undefined);
+}
+/** Another tab, an agent or another program saved. Follow what moved, as after a save of this tab's own. */
+function acceptOtherSave(message) {
+  // They were aimed at the version before.
+  flushLiveEdits();
+  applyTransactionMappings(message, noteSave(message));
   refreshSelectionPanels();
+  // The tree of a save by an agent or another program comes by itself.
+  if (message.actor === 'you' && message.changedFiles.some(file => sameSourceFile(file.path, currentFile))) {
+    transport.send({ type: 'get-tree', file: currentFile });
+  }
 }
 
-function applyTransactionMappings(message) {
+function applyTransactionMappings(message, untracked = []) {
   if (!message.success) return;
   const changedFiles = message.changedFiles || [];
   // Read before the write below. Undo of a delete comes back as these bytes and carries no anchor mapping.
   const priorDigests = changedFiles.map(file => ({
     path: file.path,
+    from: file.oldDigest,
     prior: getFileDigest(file.path) || file.oldDigest,
     next: file.newDigest
   }));
@@ -1213,13 +1285,15 @@ function applyTransactionMappings(message) {
   });
   const remaps = message.selectionRemaps || [];
   const deleted = new Set(message.deletedSourceIds || []);
-  if (deleted.size || (message.createdSourceIds || []).length) elementsChanged = true;
+  if (deleted.size || (message.createdSourceIds || []).length || message.actor === 'external') elementsChanged = true;
   const isDeleted = source => {
     const parsed = parseSource(source);
     return parsed && deleted.has(parsed.file + ':' + parsed.line + ':' + parsed.column);
   };
   // An element goes with the component usage that draws it, though its own line stays for the other usages.
-  const isGone = (source, item) => isDeleted(source) || ((item && item.owners) || []).some(owner => isDeleted(owner.source));
+  // Another program can rewrite a drawn object, which is found again by its id.
+  const redrawn = message.actor === 'external' && !!(selectedElement && selectedElement.workspaceId);
+  const isGone = (source, item) => !redrawn && (isDeleted(source) || ((item && item.owners) || []).some(owner => isDeleted(owner.source)));
   const stays = selectedSources.map(source => !isGone(source, selectionSnapshots.get(source)));
   selectedSources = selectedSources.filter((source, i) => stays[i]);
   selectedRects = selectedRects.filter((rect, i) => stays[i]);
@@ -1243,7 +1317,7 @@ function applyTransactionMappings(message) {
   });
 
   const remap = source => (remaps.length ? sourceMapping.remap(source, remaps, currentFile) : source);
-  staging.remap(changedFiles, remap, isDeleted);
+  staging.remap(message, remap);
 
   // A deleted element keeps its last reference. Remapping it would attach the request to whatever landed there.
   // shortcut: undo past the snapshot that revived a request detaches it instead of retargeting the source. Upgrade when a restoration should follow the element.
@@ -1254,23 +1328,37 @@ function applyTransactionMappings(message) {
   const history = landed.stack;
   const historyIndex = history ? landed.currentIndex : -1;
   const historyId = history && historyIndex >= 0 && history[historyIndex] ? history[historyIndex].id : '';
-  const movedSource = source => {
+  const savedFile = item => {
+    const parsed = parseSource(item.source);
+    return parsed && parsed.file ? priorDigests.find(entry => sameSourceFile(entry.path, parsed.file)) : undefined;
+  };
+  // A save says nothing about a pin that was placed on another version than the save started from. It can come back.
+  const versionOf = item => item.digest || (savedFile(item) || {}).prior;
+  const pinFollows = item => { const file = savedFile(item); return !file || !file.from || versionOf(item) === file.from; };
+  const isPinDeleted = item => pinFollows(item) && isDeleted(item.source);
+  // The same element with something else in it, or another element with the same tag. The server cannot tell.
+  const rewritten = message.actor === 'external' ? message.rewrittenSourceIds || [] : [];
+  const isPinChanged = item => { const { file, line, column } = parseSource(item.source) || {}; return rewritten.includes(file + ':' + line + ':' + column); };
+  const movePin = item => {
+    const file = savedFile(item);
+    if (!file) return { ...item, source: remap(item.source) };
+    return pinFollows(item) ? { ...item, source: remap(item.source), digest: file.next, ...(isPinChanged(item) ? { changed: true } : {}) } : { ...item, digest: versionOf(item) };
+  };
+  const movedSource = item => {
     if (!remaps.length) return false;
-    const next = remap(source);
     const at = value => { const parsed = parseSource(value); return parsed ? parsed.line + ':' + parsed.column : ''; };
-    return at(next) !== at(source);
+    return at(movePin(item).source) !== at(item.source);
   };
   const applyAnchor = item => {
     if (!item || !item.source) return item;
-    const parsed = parseSource(item.source);
-    const file = parsed && parsed.file ? priorDigests.find(entry => sameSourceFile(entry.path, parsed.file)) : undefined;
-    if (!item.gone && isDeleted(item.source)) {
+    const file = savedFile(item);
+    if (!item.gone && isPinDeleted(item)) {
       const next = { ...item, gone: true, goneEntry: '' };
       if (file && file.next) next.goneDigest = file.next;
-      if (file && typeof file.prior === 'string') next.reviveDigest = file.prior;
+      if (typeof versionOf(item) === 'string') next.digest = next.reviveDigest = versionOf(item);
       return next;
     }
-    if (item.gone && file && file.next && file.next === item.reviveDigest && !isDeleted(item.source)) {
+    if (item.gone && file && file.next && file.next === item.reviveDigest && !isPinDeleted(item)) {
       const restored = { ...item };
       delete restored.gone;
       if (historyId) restored.verifiedEntry = historyId;
@@ -1283,24 +1371,24 @@ function applyTransactionMappings(message) {
     if (!item.gone && item.goneEntry && historyId && item.goneEntry === historyId) return { ...item, gone: true };
     // A jump can land past that entry. Every later snapshot still contains the deletion.
     const goneAt = (!item.gone && restoring && item.goneEntry && history) ? history.findIndex(entry => entry && entry.id === item.goneEntry) : -1;
-    if (goneAt >= 0 && historyIndex >= goneAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item.source)) {
+    if (goneAt >= 0 && historyIndex >= goneAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item)) {
       return { ...item, gone: true };
     }
     const verifiedAt = (!item.gone && restoring && item.verifiedEntry && history) ? history.findIndex(entry => entry && entry.id === item.verifiedEntry) : -1;
-    if (verifiedAt >= 0 && historyIndex < verifiedAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item.source)) {
+    if (verifiedAt >= 0 && historyIndex < verifiedAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item)) {
       return { ...item, gone: true };
     }
     return item;
   };
+  // Before the pins are drawn, which look for their elements at the places the page still shows.
+  trackStaleStamps(remaps.filter(item => !untracked.some(file => sameSourceFile((parseSource(item.oldSourceId) || {}).file, file))));
   let commentsMoved = false;
-  const settledComments = new Set();
+  const revivedComments = new Set();
   if (typeof canvasComments !== 'undefined') {
     if (typeof loadComments === 'function') loadComments();
     const detached = canvasComments.map(item => {
-      const followed = !!message.transactionId && (item.follows || []).includes(message.transactionId);
-      let next = followed ? item : applyAnchor(item);
-      if (!followed && message.transactionId && item.source) next = { ...next, follows: (item.follows || []).concat(message.transactionId).slice(-20) };
-      if (followed || (item.gone && !next.gone)) settledComments.add(next);
+      const next = applyAnchor(item);
+      if (item.gone && !next.gone) revivedComments.add(next);
       return next;
     });
     if (detached.some((item, index) => item !== canvasComments[index])) { canvasComments = detached; commentsMoved = true; }
@@ -1313,20 +1401,16 @@ function applyTransactionMappings(message) {
       draftAnchor = nextDraft;
     }
   }
-  if (!remaps.length) {
-    if (commentsMoved && typeof saveComments === 'function') saveComments();
-    return;
-  }
-  trackStaleStamps(remaps);
-  if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item.source && !item.gone && !settledComments.has(item))) {
-    canvasComments = canvasComments.map(item => (item.source && !item.gone && !settledComments.has(item) ? { ...item, source: remap(item.source) } : item));
+  // Also when no element moved: each pin still notes which version its place is from.
+  if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item.source && !item.gone && !revivedComments.has(item))) {
+    canvasComments = canvasComments.map(item => (item.source && !item.gone && !revivedComments.has(item) ? movePin(item) : item));
     commentsMoved = true;
   }
   if (typeof draftAnchor !== 'undefined' && draftAnchor && draftAnchor.source && !draftAnchor.gone && !draftRevived) {
-    const nextSource = remap(draftAnchor.source);
-    if (nextSource !== draftAnchor.source) draftAnchor = { ...draftAnchor, source: nextSource };
+    draftAnchor = movePin(draftAnchor);
   }
   if (commentsMoved && typeof saveComments === 'function') saveComments();
+  if (!remaps.length) return;
   selectedSources = selectedSources.map(remap);
   const remapOwners = item => (Array.isArray(item.owners) ? { ...item, owners: item.owners.map(owner => ({ ...owner, source: remap(owner.source) })) } : item);
   if (selectionSnapshots.size) {
@@ -2813,11 +2897,10 @@ function resolveParentAtPoint(x, y) {
   if (!insideFrame(x, y)) return Promise.resolve(null);
   return frameAsk('container-at', { x, y }).then(hit => {
     // A page that has not re-rendered a save yet reports the coordinates from before it.
-    const current = id => id && pendingStampRemaps.length ? sourceMapping.remap(id, pendingStampRemaps, currentFile) : id;
-    const parentId = hit && current(hit.parentId);
+    const parentId = hit && savedSource(hit.parentId);
     const parsed = parentId && parseSource(parentId);
     return parsed ? { parentId, file: parsed.file, x: hit.x, y: hit.y,
-      siblingId: current(hit.siblingId), position: hit.position } : null;
+      siblingId: savedSource(hit.siblingId), position: hit.position } : null;
   });
 }
 
@@ -3065,8 +3148,9 @@ function acceptSelection(data) {
   if (!data.refresh) commitFocusedField();
   const isShift = data.isShift;
   // A page that has not re-rendered a save yet reports the coordinates from before it.
-  const current = id => (pendingStampRemaps.length ? sourceMapping.remap(id, pendingStampRemaps, currentFile) : id);
-  const source = current(data.source);
+  const source = savedSource(data.source);
+  // The editor already follows an element that the page only reports again.
+  if (data.source && !source) { if (!data.refresh) endSelection(data.source); return; }
   const rect = data.rect;
 
   if (source) {
@@ -3094,7 +3178,7 @@ function acceptSelection(data) {
 
   // The bridges send the tag inside computedStyles on overlay messages.
   const tagName = (data.computedStyles && data.computedStyles.tagName) || data.tagName;
-  const owners = (data.owners || []).map(owner => ({ ...owner, source: current(owner.source) }));
+  const owners = (data.owners || []).map(owner => ({ ...owner, source: savedSource(owner.source) }));
   const snapshotKey = refreshed !== -1 ? selectedSources[refreshed] : source;
   selectionSnapshots.set(snapshotKey, {
     tagName: tagName,
@@ -3112,11 +3196,12 @@ function acceptSelection(data) {
   layers.highlight();
 }
 
-// A save can reach the page before its confirmation reaches the editor. When the page reports a
-// re-render while a save is in flight, its messages wait for that confirmation and then run in order,
-// so a stamp it already moved is not remapped a second time.
-const heldPageMessages = [];
-let holdingPage = false;
+// A save can reach the page before the editor hears of it. When the page reports a re-render, its messages wait until the
+// server has reported every save up to then, and then run in order: a new stamp must not be read as an old one.
+let heldPageMessages = [];
+let syncId = 0;
+let holdTimer = null;
+let releasedRender = null;
 let resolveSeq = 0;
 let pendingResolve = null;
 function applyResolvedSource(message) {
@@ -3150,19 +3235,26 @@ let selectOnRender = null;
 let selectOnRenderTimer = null;
 function holdPageMessage(event) {
   const data = event.data || {};
-  if (!holdingPage && data.type === 'glide:dom-tree' && data.rendered && transport.pending() > 0) {
-    holdingPage = true;
-    setTimeout(releasePageMessages, 2000); // a lost confirmation must not freeze the selection
+  if (heldPageMessages.length) {
+    if (!['glide:dom-tree', 'glide:overlay', 'glide:element-selected', 'glide:element-deselected', 'glide:clear-selection',
+      'glide:resolve-source', 'glide:inline-text-edit', 'glide:text-edited'].includes(data.type)) return false;
+  } else {
+    if (releasedRender === event || data.type !== 'glide:dom-tree' || !data.rendered) return false;
+    // Without a connection only the outcome of an edit on its way is worth the wait.
+    if (!transport.send({ type: 'sync', requestId: ++syncId }) && !transport.pending()) return false;
+    holdTimer = setTimeout(releasePageMessages, 2000); // a lost answer must not freeze the selection
   }
-  if (!holdingPage || !['glide:dom-tree', 'glide:overlay', 'glide:element-selected', 'glide:element-deselected',
-    'glide:clear-selection', 'glide:resolve-source'].includes(data.type)) return false;
   heldPageMessages.push(event);
   return true;
 }
 function releasePageMessages() {
-  if (!holdingPage) return;
-  holdingPage = false;
-  heldPageMessages.splice(0).forEach(event => onPageMessage(event));
+  clearTimeout(holdTimer);
+  const held = heldPageMessages;
+  heldPageMessages = [];
+  // Another render among them starts a wait of its own, because it can show a later save.
+  releasedRender = held[0];
+  held.forEach(event => onPageMessage(event));
+  releasedRender = null;
 }
 
 window.addEventListener('message', onPageMessage);
@@ -3420,9 +3512,8 @@ function onPageMessage(event) {
   }
   if (data.type === 'glide:inline-text-edit' || data.type === 'glide:text-edited') {
     if (data.source && data.value !== undefined) {
-      const remapped = pendingStampRemaps.length
-        ? sourceMapping.remap(data.source, pendingStampRemaps, currentFile)
-        : data.source;
+      const remapped = savedSource(data.source);
+      if (!remapped) { endSelection(data.source); return; }
       const keepExisting = selectedElement && (selectedElement.source === remapped || selectedElement.source === data.source);
       const clicked = keepExisting ? null : selectedElement;
       selectedElement = keepExisting
@@ -4817,7 +4908,7 @@ async function answerAgent(message) {
   const payload = message.payload || {};
   agentWaits.add(payload);
   try { await renderSettled(); } finally { agentWaits.delete(payload); }
-  if (payload.deleted) { replyAgent(message.id, { error: 'INVALID_TARGET: That element was deleted.' }); return; }
+  if (payload.deleted) { replyAgent(message.id, { error: 'INVALID_TARGET: That element was changed or deleted.' }); return; }
   message = { ...message, payload };
   // A page that never re-rendered a save still holds the old coordinates.
   const live = id => typeof id === 'string' && pendingStampRemaps.length ? sourceMapping.unmap(id, pendingStampRemaps, currentFile) : id;
@@ -4829,32 +4920,31 @@ async function answerAgent(message) {
       const row = (item, found, detached) => ({
         id: item.id, text: item.text, author: item.author, time: new Date(item.timestamp).toISOString(),
         source: item.source || null, tag: !detached && found ? found.tag : item.tag || null,
-        className: !detached && found ? found.className : null, detached: detached
+        className: !detached && found ? found.className : null, detached: detached, changed: !!item.changed
       });
-      // Each inspect waits on the frame. A save during that wait replaces the record the loop captured.
+      const openPin = id => canvasComments.find(item => item.id === id && item.kind === 'request' && !item.done);
+      // Each inspect waits on the frame. A save during that wait replaces the pin's object, and the answer can be from before it.
       const settle = async (start, attemptsLeft) => {
-        for (let attempt = 0; attempt < attemptsLeft; attempt++) {
-          const item = canvasComments.find(entry => entry.id === start.id);
-          if (!item || item.kind !== 'request' || item.done) return null;
-          if (item.gone) return { row: row(item, null, true), source: item.source, gone: true };
-          const source = item.source;
-          const found = await frameAsk('inspect', { source: live(source) });
-          const after = canvasComments.find(entry => entry.id === start.id);
-          if (!after || after.kind !== 'request' || after.done) return null;
-          if (after.gone) return { row: row(after, null, true), source: after.source, gone: true };
-          if (after.source === source) return { row: row(after, found, !found), source: after.source, gone: false };
+        let pin = openPin(start.id), last = null;
+        for (let attempt = 0; attempt < attemptsLeft && pin && !isPinLost(pin); attempt++) {
+          const asked = pin, found = await frameAsk('inspect', { source: live(asked.source) });
+          pin = openPin(start.id);
+          last = { pin: asked, found: found };
+          if (pin === asked) break;
         }
-        const item = canvasComments.find(entry => entry.id === start.id);
-        return item && item.kind === 'request' && !item.done ? { row: row(item, null, true), source: item.source, gone: !!item.gone } : null;
+        if (!pin) return null;
+        // An answer from before a save only tells that the element is there, as long as it is about the same place.
+        const there = last && last.pin.source === pin.source ? last.found : null;
+        // An answer that came in another version does not hold when the version is back.
+        return { row: row(pin, last && last.pin === pin ? there : null, !there), pin: isPinLost(pin) ? null : pin };
       };
       const settled = await Promise.all(commentStore.open(canvasComments).map(start => settle(start, 3)));
       // A reinspection waits on the frame too. Judge every row again after that wait, and do not reply from the earlier pass.
       const judge = entry => {
-        if (!entry) return { row: null };
-        const current = canvasComments.find(item => item.id === entry.row.id);
-        if (!current || current.kind !== 'request' || current.done) return { row: null };
-        if (current.gone) return { row: row(current, null, true) };
-        if (!entry.gone && current.source === entry.source) return { row: entry.row };
+        const current = entry && openPin(entry.row.id);
+        if (!current) return { row: null };
+        if (isPinLost(current)) return { row: row(current, null, true) };
+        if (current === entry.pin) return { row: entry.row };
         return { again: current };
       };
       let pending = settled;
@@ -4871,7 +4961,8 @@ async function answerAgent(message) {
       }
       const judged = pending.map(entry => {
         const item = judge(entry);
-        return item.again ? row(item.again, null, true) : item.row;
+        if (!item.again) return item.row;
+        return row(item.again, null, item.again.source !== entry.row.source || entry.row.detached);
       });
       replyAgent(message.id, { requests: judged.filter(Boolean) });
       return;
@@ -4889,7 +4980,7 @@ async function answerAgent(message) {
       let found = null;
       for (let i = 0; i < names.length && !found; i++) found = await frameAsk('inspect', { source: live(names[i]) });
       // Reply with the saved identity, which the page will use after it re-renders.
-      if (found && found.source && pendingStampRemaps.length) found.source = sourceMapping.remap(found.source, pendingStampRemaps, currentFile);
+      if (found && found.source && !(found.source = savedSource(found.source))) found = null;
       replyAgent(message.id, found || { error: 'INVALID_TARGET: No element on the page has that source.' });
       return;
     }
@@ -4987,6 +5078,12 @@ function loadComments() {
   } catch(e) {}
 }
 
+/** Nothing says how a file changed while no editor was open, so each note counts as placed on the version this page opens with. */
+function openComments() {
+  canvasComments.forEach(item => { if (!item.gone) delete item.digest; });
+  if (canvasComments.length) saveComments();
+}
+
 function saveComments() {
   try {
     localStorage.setItem('glide_canvas_comments', JSON.stringify(canvasComments));
@@ -5026,14 +5123,15 @@ function renderComments() {
     const pin = document.createElement('div');
     pin.className = 'comment-pin' + (activeCommentId === c.id ? ' active' : '') + (c.kind === 'request' ? ' request' : '') + (c.done ? ' done' : '');
     if (c.kind === 'request' && !c.done) {
-      if (c.gone) {
+      if (isPinLost(c)) {
         pin.classList.add('detached');
-        pin.title = 'Its element is gone';
+        pin.title = c.gone ? 'Its element is gone' : 'Its file changed while the editor was not connected';
       } else {
         const stamp = pendingStampRemaps.length && c.source ? sourceMapping.unmap(c.source, pendingStampRemaps, currentFile) : c.source;
         frameAsk('inspect', { source: stamp }).then(found => {
           if (!pin.isConnected) return;
           if (!found) { pin.classList.add('detached'); pin.title = 'Its element is gone'; }
+          else if (c.changed) { pin.classList.add('detached'); pin.title = 'Another program changed its element'; }
         });
       }
     }
@@ -5097,7 +5195,7 @@ function openNewCommentComposer(x, y, anchor) {
   const container = document.getElementById('comments-container');
   if (!container) return;
   activeCommentId = null;
-  draftAnchor = anchor || null;
+  draftAnchor = anchor ? { ...anchor, digest: getFileDigest((parseSource(anchor.source) || {}).file) } : null;
   renderComments();
 
   const existingTemp = document.getElementById('temp-comment-pin');
@@ -5162,6 +5260,7 @@ function openNewCommentComposer(x, y, anchor) {
       y: y,
       author: author,
       text: text,
+      digest: draftAnchor?.digest,
       timestamp: Date.now()
     };
     const placed = draftAnchor || anchor;
@@ -5711,7 +5810,7 @@ if (blockerEl) {
       const point = framePointFromClient(e.clientX, e.clientY);
       (insideFrame(point.x, point.y) ? frameAsk('element-at', point) : Promise.resolve(null)).then(hit => {
         // Store the saved identity: the page may still show stamps from before a save.
-        const source = hit && hit.source && pendingStampRemaps.length ? sourceMapping.remap(hit.source, pendingStampRemaps, currentFile) : hit && hit.source;
+        const source = hit && savedSource(hit.source);
         openNewCommentComposer(x, y, source ? { source, tag: hit.tag } : null);
       });
     }
@@ -5729,7 +5828,7 @@ document.addEventListener('click', (e) => {
 });
 
 // Initial render of saved comments
-renderComments();
+openComments();
 
 // Reaction selector button listeners
 document.querySelectorAll('.reaction-btn').forEach(btn => {

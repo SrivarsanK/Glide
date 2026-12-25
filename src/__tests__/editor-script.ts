@@ -85,7 +85,7 @@ export const servedArtboards = (breakpoints = 'null') => `
 
 /** The editor's staging as the page wires it, with a stand-in Apply bar. The context supplies what else the wiring reads. */
 export const servedStaging = () => `
-  ${declarations('isStale', 'createStaging')}
+  ${declarations('isOld', 'isStale', 'isAtRisk', 'createStaging')}
   ${constant('STRUCTURAL_TYPES')}
   const stagingBar = {};
   const staging = ((document, studioShell) => { ${constant('staging')} return staging; })(
