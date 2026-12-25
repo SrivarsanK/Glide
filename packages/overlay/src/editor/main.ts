@@ -1380,14 +1380,12 @@ function applyTransactionMappings(message, untracked = []) {
   // Before the pins are drawn, which look for their elements at the places the page still shows.
   trackStaleStamps(remaps.filter(item => !untracked.some(file => sameSourceFile((parseSource(item.oldSourceId) || {}).file, file))));
   let commentsMoved = false;
-  const settledComments = new Set();
+  const revivedComments = new Set();
   if (typeof canvasComments !== 'undefined') {
     if (typeof loadComments === 'function') loadComments();
     const detached = canvasComments.map(item => {
-      const followed = !!message.transactionId && (item.follows || []).includes(message.transactionId);
-      let next = followed ? item : applyAnchor(item);
-      if (!followed && message.transactionId && item.source) next = { ...next, follows: (item.follows || []).concat(message.transactionId).slice(-20) };
-      if (followed || (item.gone && !next.gone)) settledComments.add(next);
+      const next = applyAnchor(item);
+      if (item.gone && !next.gone) revivedComments.add(next);
       return next;
     });
     if (detached.some((item, index) => item !== canvasComments[index])) { canvasComments = detached; commentsMoved = true; }
@@ -1401,8 +1399,8 @@ function applyTransactionMappings(message, untracked = []) {
     }
   }
   // Also when no element moved: each pin still notes which version its place is from.
-  if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item.source && !item.gone && !settledComments.has(item))) {
-    canvasComments = canvasComments.map(item => (item.source && !item.gone && !settledComments.has(item) ? movePin(item) : item));
+  if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item.source && !item.gone && !revivedComments.has(item))) {
+    canvasComments = canvasComments.map(item => (item.source && !item.gone && !revivedComments.has(item) ? movePin(item) : item));
     commentsMoved = true;
   }
   if (typeof draftAnchor !== 'undefined' && draftAnchor && draftAnchor.source && !draftAnchor.gone && !draftRevived) {

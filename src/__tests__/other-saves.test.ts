@@ -218,11 +218,28 @@ describe('a comment pin belongs to the version it was placed on', () => {
     expect(run('canvasComments[1].digest')).toBe('yesterday');
   });
 
+  test('it follows each save once, also when two saves have the same ID', () => {
+    const { run } = setup();
+    pinned(run);
+    const saved = (oldDigest: string, newDigest: string, oldHash = '') => run(`acceptOtherSave(${JSON.stringify({ type: 'source-saved', actor: 'you', action: 'undo', success: true, transactionId: 'retried',
+      changedFiles: [{ path: 'App.tsx', relativePath: 'App.tsx', oldDigest, newDigest }], deletedSourceIds: [], createdSourceIds: [], rewrittenSourceIds: [],
+      selectionRemaps: [3, 4, 5, 6].map(line => ({ oldSourceId: `App.tsx:${line}:5`, oldHash, newHash: 'ab12', newDigest, newCoordinates: { line: line + 1, column: 5 } })) })})`);
+    const first = String(run(`getFileDigest('App.tsx')`));
+    saved(first, 'u1');
+    // Another tab hears of the same save, with the notes that this one stored.
+    const stored = run('stored');
+    saved(first, 'u1');
+    expect(run('stored')).toBe(stored);
+    expect(run('pins()[0]')).toEqual(['4:5', false]);
+    saved('u1', 'u2', 'ab12');
+    expect(run('pins()[0]')).toEqual(['5:5', false]);
+  });
+
   test('a tab that missed a save takes the place from a tab that heard it', () => {
     const { run, unheard, outside } = setup();
     pinned(run);
     const digest = versionOf(unheard('<nav>Menu</nav>', H1, P, B));
-    run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:4:5', digest: '${digest}', follows: ['other'] }])`);
+    run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:4:5', digest: '${digest}' }])`);
     outside('<hr />', '<nav>Menu</nav>', H1, P, B);
     expect(run('pins()')).toEqual([['5:5', false], ['4:5', false]]);
   });

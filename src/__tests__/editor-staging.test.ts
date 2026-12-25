@@ -293,6 +293,54 @@ test.each([['first', ['App.tsx:2:1', 'App.tsx:4:1']], ['second', ['App.tsx:4:1',
     expect(staging.count()).toBe(0);
   });
 
+test('the first edit of an element that took the place of another one leaves the edit of that other one staged', () => {
+  const { staging, page, reply } = setup();
+  const heard = (from: string, to: string, moves: Record<string, string>, extra = {}, actor: Parameters<typeof save>[0] = 'agent') => {
+    setFileDigest('App.tsx', to);
+    staging.remap(save(actor, [['App.tsx', from, to]], Object.keys(moves), extra), source => moves[source.split(':').slice(0, 3).join(':')] ?? source);
+  };
+  const sent = () => page.sent.at(-1).edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value]).sort();
+  staging.stage('App.tsx:2:1', color('first'));
+  // Another program changed the element where it is, so a newer value still replaces this one.
+  heard('a1', 'a2', { 'App.tsx:2:1': 'App.tsx:2:1:ab12' }, { rewrittenSourceIds: ['App.tsx:2:1'] }, 'external');
+  staging.stage('App.tsx:2:1:ab12', color('gone'));
+  expect(staging.count()).toBe(1);
+  heard('a2', 'a3', { 'App.tsx:2:1': 'App.tsx:2:1:cd34' }, { rewrittenSourceIds: ['App.tsx:2:1'] }, 'external');
+
+  // Now the element is deleted, and the next one moves up to its line.
+  heard('a3', 'a4', { 'App.tsx:5:1': 'App.tsx:2:1:ef56' }, { deletedSourceIds: ['App.tsx:2:1'] });
+  staging.stage('App.tsx:2:1:ef56', color('other'));
+  staging.stage('App.tsx:2:1:ef56', color('newer'));
+  staging.remap(save('agent', [['Other.tsx', 'o1', 'o2']]), source => source);
+  heard('a4', 'a5', { 'App.tsx:2:1': 'App.tsx:3:1:ef56' });
+  staging.apply();
+  expect(sent()).toEqual([[3, 'a5', 'newer']]);
+  reply({ count: 1 });
+  staging.applyRest();
+  expect(sent()).toEqual([[2, 'a2', 'gone']]);
+  staging.rejected(page.sent.at(-1).batchId);
+
+  // Back at its version, the element is at that line again, and a newer value replaces its edit.
+  heard('a5', 'a2', {});
+  staging.stage('App.tsx:2:1', color('back'));
+  staging.apply();
+  expect(sent()).toEqual([[2, 'a2', 'back']]);
+});
+
+test('an edit whose version is back does not lose its place to one from a version in between that was missed', () => {
+  const { staging, page } = setup();
+  staging.stage('App.tsx:2:1', color('first'));
+  setFileDigest('App.tsx', 'a2');
+  staging.remap(save('agent', [['App.tsx', 'a1', 'a2']], ['App.tsx:5:1'], { deletedSourceIds: ['App.tsx:2:1'] }), source => source.replace(':5:1', ':2:1:ab12'));
+  staging.stage('App.tsx:2:1:ab12', color('between'));
+  // The editor did not hear of the save that led to a3.
+  setFileDigest('App.tsx', 'a1');
+  staging.remap(save('agent', [['App.tsx', 'a3', 'a1']], ['App.tsx:2:1']), source => source);
+  expect(staging.count()).toBe(2);
+  staging.apply();
+  expect(page.sent[0].edits.map((edit: any) => [edit.expectedDigest, edit.change.value])).toEqual([['a1', 'first']]);
+});
+
 test('a newer value replaces the staged edit of its own element when the file is back at an older version', () => {
   // The page names an element without a hash. A save adds one.
   for (const hash of ['', ':abc123']) {

@@ -490,12 +490,11 @@ describe('editor', () => {
         selectionRemaps: [5, 6, 7, 8].map(line => ({ oldSourceId: `src/App.tsx:${line}:3`, oldHash: 'aaaaaaaa', newHash: 'aaaaaaaa', newCoordinates: { line: line - 1, column: 3 } })) })})`,
       `historyPanel.show(${JSON.stringify([{ id: 'base' }, { id: 'one' }, { id: 'two' }].slice(0, i + 2))}, ${i + 1})`,
     ]);
-    const follows = ['one', 'two'];
     const expected = [
-      { ...loaded[0], gone: true, goneEntry: 'one', goneDigest: 'v1', reviveDigest: 'v0', digest: 'v0', follows },
-      { ...loaded[1], source: 'src/App.tsx:4:3:aaaaaaaa', gone: true, goneEntry: 'two', goneDigest: 'v2', reviveDigest: 'v1', digest: 'v1', follows },
-      { ...loaded[2], done, source: 'src/App.tsx:4:3:aaaaaaaa', digest: 'v2', follows },
-      { ...note('added', 8), source: 'src/App.tsx:6:3:aaaaaaaa', digest: 'v2', follows },
+      { ...loaded[0], gone: true, goneEntry: 'one', goneDigest: 'v1', reviveDigest: 'v0', digest: 'v0' },
+      { ...loaded[1], source: 'src/App.tsx:4:3:aaaaaaaa', gone: true, goneEntry: 'two', goneDigest: 'v2', reviveDigest: 'v1', digest: 'v1' },
+      { ...loaded[2], done, source: 'src/App.tsx:4:3:aaaaaaaa', digest: 'v2' },
+      { ...note('added', 8), source: 'src/App.tsx:6:3:aaaaaaaa', digest: 'v2' },
     ];
 
     // Tabs are separate processes: a lagging one still reads what was saved before the other one's last write.

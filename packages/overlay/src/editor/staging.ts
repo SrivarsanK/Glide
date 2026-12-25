@@ -272,19 +272,19 @@ export function createStaging(options: StagingOptions) {
     const follows = (source: string) => { const at = options.parse(source); return !at || !changeTo(at.file) || kept.has(placeOf(at)); };
     const before = [...staged];
     staged.clear();
-    const keep = (key: string, item: StagedEdit) => {
-      const place = placeOf(item.parsed), byKey = staged.get(place) ?? new Map<string, StagedEdit>();
-      staged.set(place, byKey.set(key, item));
+    const keep = (key: string, item: StagedEdit, place = placeOf(item.parsed)) => {
+      staged.set(place, (staged.get(place) ?? new Map<string, StagedEdit>()).set(key, item));
     };
-    const left: [key: string, item: StagedEdit][] = [];
+    const left: [source: string, key: string, item: StagedEdit][] = [];
     // The file is at the version of these edits again, so their places are right. A newer edit of the same element takes its key below.
     const isBack = ({ parsed }: StagedEdit) => changeTo(parsed.file)?.newDigest === parsed.expectedDigest;
-    before.forEach(([, byKey]) => byKey.forEach((item, key) => { if (isBack(item)) keep(key.trimEnd(), item); }));
+    before.forEach(([, byKey]) => byKey.forEach((item, key) => { if (isBack(item)) keep(key, item); }));
     before.forEach(([source, byKey]) => {
       const nextSource = move(source);
       byKey.forEach((item, key) => {
         if (isBack(item)) return;
         const { change, parsed } = item, changed = changeTo(parsed.file);
+        if (source !== placeOf(parsed)) { keep(key, item, source); return; }
         const current = !changed || parsed.expectedDigest === changed.oldDigest;
         if (current && !save.actor && save.deletedSourceIds?.includes(source)) return;
         // An agent or another tab wrote this text after the user did, or another program changed the element. Saving would lose that.
@@ -292,7 +292,7 @@ export function createStaging(options: StagingOptions) {
         // A cva definition is not part of the element, so nothing here says whether the other program changed it.
         const elsewhere = save.actor === 'external' && (change.variant || (change.classTarget && change.classTarget.kind !== 'element'));
         if (!current || !follows(source) || (changed && (rewritten || elsewhere))) {
-          left.push([key, item]);
+          left.push([source, key, item]);
           return;
         }
         item.parsed = { ...parsed, ...options.parse(nextSource), expectedDigest: changed ? changed.newDigest : parsed.expectedDigest };
@@ -308,11 +308,12 @@ export function createStaging(options: StagingOptions) {
         keep(key, item);
       });
     });
-    // Another element can have moved to the place of a deleted one. Its edit keeps the key, so that a newer value replaces that one.
-    // Keys are JSON, so a space at the end only sets the other edit apart.
-    left.forEach(([key, item]) => {
-      while (staged.get(placeOf(item.parsed))?.has(key)) key += ' ';
-      keep(key, item);
+    // A newer value for the element at a place replaces the edit there. Once another element has the place, the old edit
+    // goes under its version too, so that it stays until the server has seen it.
+    left.forEach(([source, key, item]) => {
+      const at = follows(source) && options.parse(move(source));
+      const stays = at && placeOf(at) === source && !staged.get(source)?.has(key);
+      keep(key, item, stays ? source : `${source}@${item.parsed.expectedDigest}`);
     });
     updateBar();
   }
