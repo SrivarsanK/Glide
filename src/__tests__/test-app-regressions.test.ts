@@ -534,11 +534,12 @@ describe('editor', () => {
     const gone = { id: 'gone', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 1, source: 'src/App.tsx:3:40', gone: true, goneEntry: '' };
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor', 'loadComments', 'saveComments',
       'historyListed', ...saved]);
-    let stored = JSON.stringify([gone, { id: 'elsewhere', x: 1, y: 1, author: 'Bo', text: 'Saved meanwhile', timestamp: 2 }]);
-    context.localStorage = { getItem: () => stored, setItem: (_key: string, value: string) => { stored = value; } };
+    const stored = JSON.stringify([gone, { id: 'elsewhere', x: 1, y: 1, author: 'Bo', text: 'Saved meanwhile', timestamp: 2 }]);
+    const writes: string[] = [];
+    context.localStorage = { getItem: () => stored, setItem: (_key: string, value: string) => writes.push(value) };
     context.renderComments = () => {};
     vm.runInContext(`canvasComments = [${JSON.stringify(gone)}]; historyPanel.show([{ id: 'delete', deletedSourceIds: ['src/App.tsx:3:40'] }], 0)`, context);
-    expect(JSON.parse(stored).map((item: { id: string }) => item.id)).toEqual(['gone', 'elsewhere']);
+    expect(writes).toEqual([]);
   });
 
   test('a request deleted while its history went unheard stays attached at the steps before the delete', () => {
