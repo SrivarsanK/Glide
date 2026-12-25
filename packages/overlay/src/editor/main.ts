@@ -6128,8 +6128,7 @@ studioShell = createStudioShell({
       showToast('error', 'Not connected to Glide server.');
       return;
     }
-    transport.send({ type: 'undo' });
-    showToast('info', 'Undoing last change...');
+    if (transport.send({ type: 'undo' })) showToast('info', 'Undoing last change...');
   },
   onOpenBranchModal: function() {
     const btn = document.getElementById('btn-branching');

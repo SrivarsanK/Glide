@@ -129,6 +129,18 @@ test('Undo Last asks the server for one step back, wherever this editor thinks t
   expect(sent).toEqual([{ type: 'undo' }]);
 });
 
+test('Undo Last says it is undoing only once the undo is sent', () => {
+  const toasts: string[] = [];
+  const click = (accepted: boolean) => run(`(${option('createStudioShell', 'onUndoLast')})()`, {
+    // A save in progress makes the transport refuse a history step, and say so itself.
+    transport: { isOpen: () => true, send: () => accepted }, showToast: (_kind: string, message: string) => toasts.push(message),
+  });
+  click(false);
+  expect(toasts).toEqual([]);
+  click(true);
+  expect(toasts).toEqual(['Undoing last change...']);
+});
+
 test('each connection asks for the steps, since the ones saved while it was down went unheard', () => {
   const sent: object[] = [];
   run(`(${declarations('handleServerMessage')})({ type: 'authenticated', success: true })`, {
