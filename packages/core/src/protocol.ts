@@ -119,7 +119,8 @@ interface HistoryStep { transactionId?: string }
 interface NoFields {}
 
 export interface ClientMessages {
-  hello: { token: string };
+  /** `editor` is a random id of the page, the same after a reconnect. It tells the user's tabs apart. */
+  hello: { token: string; editor?: string };
   /** The frames and position come from the page, so the server reads them as unknown. */
   'resolve-source': { requestId?: RequestId; source?: string; tagName?: string;
     frames?: unknown; fileName?: unknown; lineNumber?: unknown; columnNumber?: unknown };

@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type WebSocket from 'ws';
-import type { Actor, SourceChange } from '../../packages/core/src/index.js';
+import type { SourceChange } from '../../packages/core/src/index.js';
 import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
 import { RevisionLog, lineHunks } from '../../packages/server/src/revisions.js';
 import { closeTestProjects, request, startTestProject } from './server-fixture.js';
@@ -38,7 +38,8 @@ interface Bench {
   outside(change: (code: string) => string, file?: string): void;
   /** Reads the file through Glide, as an editor or agent does before it edits, and returns the version it got. */
   open(file?: string): Promise<string>;
-  send(actor: Exclude<Actor, 'external'>, version: string, ...edits: Edit[]): Promise<Outcome>;
+  /** `tab` is the user in another tab. */
+  send(from: 'you' | 'tab' | 'agent', version: string, ...edits: Edit[]): Promise<Outcome>;
   saves(): Promise<number>;
 }
 
@@ -54,9 +55,9 @@ async function serviceBench(files: Record<string, string>): Promise<Bench> {
     read,
     outside: (change, file) => fs.writeFileSync(at(file), change(read(file))),
     open: async file => service.revisions.observe(at(file), read(file)),
-    send: (actor, version, ...edits) => service.execute(randomUUID(), edits.map((edit, index) => ({
+    send: (from, version, ...edits) => service.execute(randomUUID(), edits.map((edit, index) => ({
       operationId: String(index), filePath: edit.file ?? 'App.tsx', expectedDigest: version, ...edit,
-    })), actor),
+    })), from === 'agent' ? 'agent' : 'you', from),
     saves: async () => saves,
   };
 }
@@ -75,7 +76,7 @@ async function callTool(project: Awaited<ReturnType<typeof startTestProject>>, n
 async function serverBench(files: Record<string, string>): Promise<Bench> {
   const project = await startTestProject(files['App.tsx']);
   for (const [file, code] of Object.entries(files)) project.write(file, code);
-  const client: WebSocket = await project.connect();
+  const client: WebSocket = await project.connect(), tab: WebSocket = await project.connect();
   const tool = ({ change, line, column, file = 'App.tsx' }: Edit): [string, object] => {
     const source = `${file}:${line}:${column}`;
     if (change.type === 'text') return ['set_text', { source, text: change.value }];
@@ -90,9 +91,9 @@ async function serverBench(files: Record<string, string>): Promise<Bench> {
       ? (await request(client, { type: 'inspect-scopes', requestId: 1, levels: [{ file: 'App.tsx', ...at(project.read(), '<a') }] }, 'edit-scopes'))
         .files.find((item: { relativeFile: string }) => item.relativeFile === file).digest
       : (await request(client, { type: 'get-tree', file }, 'tree')).digest,
-    send: async (actor, version, ...edits) => {
-      if (actor === 'you') {
-        return request(client, { type: 'batch-edit', batchId: randomUUID(), edits: edits.map(edit => ({ file: 'App.tsx', expectedDigest: version, ...edit })) });
+    send: async (from, version, ...edits) => {
+      if (from !== 'agent') {
+        return request(from === 'tab' ? tab : client, { type: 'batch-edit', batchId: randomUUID(), edits: edits.map(edit => ({ file: 'App.tsx', expectedDigest: version, ...edit })) });
       }
       const [name, args] = tool(edits[0]);
       const { isError, text: error } = await callTool(project, name, { ...args, expectedDigest: version });
@@ -165,7 +166,7 @@ describe.each([['the save service', serviceBench], ['a running server', serverBe
     expect(await f.saves()).toBe(2);
   });
 
-  test.each([['agent', 'you'], ['you', 'agent']] as const)('refuses to replace text that the %s wrote since, or to delete it', async (first, second) => {
+  test.each([['agent', 'you'], ['you', 'agent'], ['tab', 'you'], ['agent', 'agent']] as const)('refuses to replace text that came from the %s since, or to delete it, from the %s', async (first, second) => {
     const f = await page(), version = await f.open();
     expect((await f.send(first, version, { ...at(PAGE, '<li>One'), change: text('New prose') })).success).toBe(true);
     const saved = f.read();
@@ -239,34 +240,43 @@ describe.each([['the save service', serviceBench], ['a running server', serverBe
     expect(f.read()).toBe(saved);
   });
 
-  test('checks the other files that an edit writes to', async () => {
-    const variants = [
-      'import { cva } from "class-variance-authority";',
-      'export const button = cva("rounded", {',
-      '  variants: { size: {',
-      '    sm: "h-8",',
-      '    lg: "h-10",',
-      '  } },',
-      '});',
-      '',
-    ].join('\n');
-    const app = 'import { button } from "./variants";\nexport function App() {\n  return <a className={button({ size: "lg" })}>Go</a>;\n}\n';
-    const f = await bench({ 'App.tsx': app, 'variants.ts': variants, 'package.json': '{"dependencies":{"react":"19"}}' });
-    const version = await f.open(), other = await f.open('variants.ts');
-    const edit = (value: string): Edit => ({
-      ...at(app, '<a'), sideEffectDigests: { 'variants.ts': other },
-      change: { type: 'class', property: 'height', value, classTarget: { kind: 'cva-variant', definition: 'button', group: 'size', option: 'lg' }, authoringRepresentation: 'tailwind' },
+  const variants = [
+    'import { cva } from "class-variance-authority";',
+    ...['button', 'card'].flatMap(name => [`export const ${name} = cva("rounded", {`, '  variants: { size: {', '    lg: "h-10",', '  } },', '});']),
+    '',
+  ].join('\n');
+  const styled = {
+    'App.tsx': 'import { control } from "./barrel";\nexport function App() {\n  return <a className={control({ size: "lg" })}>Go</a>;\n}\n',
+    'barrel.ts': 'export { button as control } from "./variants";\n',
+    'variants.ts': variants,
+    'package.json': '{"dependencies":{"react":"19"}}',
+  };
+  async function sharedStyle() {
+    const f = await bench(styled);
+    const version = await f.open(), sideEffectDigests = { 'barrel.ts': await f.open('barrel.ts'), 'variants.ts': await f.open('variants.ts') };
+    const height = (value: string) => f.send('you', version, {
+      ...at(styled['App.tsx'], '<a'), sideEffectDigests,
+      change: { type: 'class', property: 'height', value, classTarget: { kind: 'cva-variant', definition: 'control', group: 'size', option: 'lg' }, authoringRepresentation: 'tailwind' },
     });
+    return { f, height };
+  }
 
-    f.outside(code => `// Sizes\n${code.replace('"h-8"', '"h-9"')}`, 'variants.ts');
-    expect((await f.send('you', version, edit('48px'))).error ?? '').toBe('');
-    expect(f.read('variants.ts')).toMatch(/^\/\/ Sizes[^]*sm: "h-9"[^]*lg: "h-12"/);
+  test('changes a shared style again after its own save of the file that defines it', async () => {
+    const { f, height } = await sharedStyle();
+    for (const value of ['48px', '64px']) expect((await height(value)).error ?? '').toBe('');
+    expect(f.read('variants.ts')).toBe(variants.replace('h-10', 'h-16'));
+  });
 
-    f.outside(code => code.replace('lg: "h-12"', 'lg: "h-12 px-6"'), 'variants.ts');
-    f.outside(code => `// Page\n${code}`);
-    const saved = [f.read(), f.read('variants.ts')];
-    expect(await f.send('you', version, edit('64px'))).toMatchObject({ success: false, error: expect.stringMatching(/^CONFLICT: .*variants\.ts/) });
-    expect([f.read(), f.read('variants.ts')]).toEqual(saved);
+  test.each([
+    ['barrel.ts', 'names another style', (code: string) => code.replace('button', 'card')],
+    ['variants.ts', 'has the style on another line', (code: string) => `// Sizes\n${code}`],
+    ['App.tsx', 'gets the style from somewhere else', (code: string) => code.replace('{ control }', '{ other as control }')],
+  ] as const)('refuses to change a shared style when another program saved %s, which now %s', async (file, _what, change) => {
+    const { f, height } = await sharedStyle();
+    f.outside(change, file);
+    const saved = Object.keys(styled).map(name => f.read(name));
+    expect(await height('48px')).toMatchObject({ success: false, error: expect.stringMatching(`^CONFLICT: .*${file}`) });
+    expect(Object.keys(styled).map(name => f.read(name))).toEqual(saved);
   });
 
   test.each([
@@ -390,6 +400,62 @@ describe('what a running server tells the open editors', () => {
       expect((await sync(client)).requestId).toBe(syncs);
     }
     expect(heard.map(message => message.type)).toEqual(Array(5).fill(['source-saved', 'synced']).flat());
+  });
+
+  test('sync reports a file that was left empty or deleted, and waits for one that is still being written', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), file = path.join(f.root, 'App.tsx');
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const heard = listen(client);
+    const saves = async () => { await sync(client); return heard.splice(0).filter(message => message.type === 'source-saved').map(message => message.changedFiles[0].newDigest); };
+    for (const empty of [() => f.write('App.tsx', ''), () => fs.rmSync(file)]) {
+      empty();
+      expect(await saves()).toEqual([contentDigest('')]);
+      f.write('App.tsx', PAGE);
+      expect(await saves()).toEqual([contentDigest(PAGE)]);
+    }
+    f.write('App.tsx', '');
+    setTimeout(() => f.write('App.tsx', addLines(PAGE)), 40);
+    expect(await saves()).toEqual([contentDigest(addLines(PAGE))]);
+  });
+
+  test('sync does not answer that all is well when it cannot read a file', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), file = path.join(f.root, 'App.tsx');
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const heard = listen(client);
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    client.send(JSON.stringify({ type: 'sync', requestId: ++syncs }));
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('Cannot look for saves')), 5000);
+    warn.mockRestore();
+    fs.rmdirSync(file);
+    f.write('App.tsx', PAGE);
+    await sync(client);
+    expect(heard).toMatchObject([{ type: 'synced', requestId: syncs }]);
+  });
+
+  test('an undo that is sent again gets its answer again, and the other editors hear of it once', async () => {
+    const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
+    const undo = { type: 'undo', transactionId: randomUUID() };
+    const edit = async () => (await request(a, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest: contentDigest(f.read()), change: style({ color: 'red' }) })).success;
+    const heard = listen(b);
+    expect([await edit(), (await request(a, undo)).success, await edit(), (await request(a, undo)).success]).toEqual([true, true, true, true]);
+    await sync(b);
+    expect(heard.map(message => message.action ?? message.type)).toEqual(['source-saved', 'undo', 'source-saved', 'synced']);
+  });
+
+  test('a tab stays the same one when it reconnects, so typing on its way is not refused as from another tab', async () => {
+    const f = await startTestProject(PAGE), expectedDigest = contentDigest(PAGE);
+    const type = async (tab: string, value: string) => {
+      const client = await f.connect(tab);
+      const { error } = await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest, change: text(value) });
+      client.close();
+      return error ?? '';
+    };
+    await request(await f.connect(), { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    expect([await type('one', 'M'), await type('one', 'Mi')]).toEqual(['', '']);
+    expect(await type('two', 'Yours')).toMatch(/^CONFLICT: Another tab /);
+    expect(f.read()).toContain('<p>Mi</p>');
   });
 
   test('a file read for the first time right after it was saved is marked, since the page may still show the version before', async () => {

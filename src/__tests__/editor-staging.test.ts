@@ -31,9 +31,9 @@ function setup() {
   return { staging, page, bar, reply, sentTypes };
 }
 
-/** A save as the server reports it: the files with their versions, and the elements that are still there. */
-const save = (actor: 'you' | 'agent' | 'external', files: [string, string, string][], kept: string[] = [], extra: Partial<ServerMessage<'source-saved'>> = {}): ServerMessage<'source-saved'> => ({
-  type: 'source-saved', actor, transactionId: 't', success: true, operationResults: [], deletedSourceIds: [],
+/** A save as the server reports it: the files with their versions, and the elements that are still there. The reply to this tab's own names no actor. */
+const save = (actor: 'you' | 'agent' | 'external' | undefined, files: [string, string, string][], kept: string[] = [], extra: Partial<ServerMessage<'source-saved'>> = {}) => ({
+  type: 'source-saved' as const, actor, transactionId: 't', success: true, operationResults: [], deletedSourceIds: [],
   changedFiles: files.map(([path, oldDigest, newDigest]) => ({ path, relativePath: '', oldDigest, newDigest, revisionId: '' })),
   selectionRemaps: kept.map(oldSourceId => ({ oldSourceId, oldHash: '', newHash: '', newDigest: '', newCoordinates: { line: 1, column: 1 } })), ...extra,
 });
@@ -115,6 +115,20 @@ test('while a batch is on its way nothing else is staged or discarded, and Apply
   expect(staging.stage('App.tsx:3:1', text('late'))).toBe(true);
 });
 
+test('an applied edit leaves the bar when another save moved its element before the reply came', () => {
+  const { staging, page, bar, reply } = setup();
+  staging.stage('App.tsx:2:1', color('red'));
+  staging.stage('App.tsx:4:1', { type: 'delete' });
+  staging.apply();
+  staging.remap(save('external', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1', 'App.tsx:4:1']), source => source.replace('2:1', '3:1').replace('4:1', '5:1'));
+  expect(reply({ count: 1 })).toBe(true);
+  expect(bar()).toBe('1 change staged, Before');
+  staging.applyRest();
+  expect(page.sent[1].edits).toMatchObject([{ line: 5, change: { type: 'delete' } }]);
+  reply({ count: 1 });
+  expect(bar()).toBe('hidden');
+});
+
 test('a batch the transport could not send stops waiting for a reply', () => {
   const { staging, page } = setup();
   staging.stage('App.tsx:2:1', color('red'));
@@ -192,7 +206,7 @@ test('a save moves staged edits with their elements, except those made on anothe
   const move = (source: string) => ({ 'App.tsx:2:1': 'App.tsx:3:1:ab12', 'Button.tsx:9:1': 'Button.tsx:8:1:cd34' })[source] ?? source;
   setFileDigest('App.tsx', 'a2');
   setFileDigest('variants.ts', 'v2');
-  staging.remap(save('you', [['App.tsx', 'a1', 'a2'], ['C:/repo/variants.ts', 'v1', 'v2']], ['App.tsx:2:1'], { deletedSourceIds: ['App.tsx:5:1'] }), move);
+  staging.remap(save(undefined, [['App.tsx', 'a1', 'a2'], ['C:/repo/variants.ts', 'v1', 'v2']], ['App.tsx:2:1'], { deletedSourceIds: ['App.tsx:5:1'] }), move);
   expect([staging.count(), page.counts.at(-1)]).toEqual([2, 2]);
 
   page.posted.length = 0;
@@ -207,7 +221,7 @@ test('a save moves staged edits with their elements, except those made on anothe
   // Card.tsx changed (c2) before this save (c3): the staged edit still belongs to c1, whatever this one moved or deleted there.
   staging.rejected(page.sent[0].batchId);
   setFileDigest('Card.tsx', 'c3');
-  staging.remap(save('you', [['Card.tsx', 'c2', 'c3']], [], { deletedSourceIds: ['Card.tsx:2:1'] }), source => source.startsWith('Card.tsx') ? 'Card.tsx:9:1' : source);
+  staging.remap(save(undefined, [['Card.tsx', 'c2', 'c3']], [], { deletedSourceIds: ['Card.tsx:2:1'] }), source => source.startsWith('Card.tsx') ? 'Card.tsx:9:1' : source);
   staging.apply();
   reply({ count: 1 });
   staging.applyRest();
@@ -215,14 +229,16 @@ test('a save moves staged edits with their elements, except those made on anothe
     .toEqual([[['App.tsx', 3, 'a2']], [['Card.tsx', 2, 'c1']]]);
 });
 
-test('a staged edit outlives saves by an agent and other programs, and keeps its version when it cannot follow one', () => {
+test('a staged edit outlives saves by an agent, another tab and other programs, and keeps its version when it cannot follow one', () => {
   const definition = { kind: 'cva-base', definition: 'button' };
-  const cases: [string, object, ServerMessage<'source-saved'>, string][] = [
+  const cases: [string, object, ReturnType<typeof save>, string][] = [
     ['moved by an agent', color('red'), save('agent', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1']), 'a2'],
     ['deleted by an agent', color('red'), save('agent', [['App.tsx', 'a1', 'a2']], [], { deletedSourceIds: ['App.tsx:2:1'] }), 'a1'],
     ['its text set by an agent, new color', color('red'), save('agent', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1'], { rewrittenSourceIds: ['App.tsx:2:1'] }), 'a2'],
     ['its text set by an agent, new text', text('Hi'), save('agent', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1'], { rewrittenSourceIds: ['App.tsx:2:1'] }), 'a1'],
-    ['its text set in another tab, new text', text('Hi'), save('you', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1'], { rewrittenSourceIds: ['App.tsx:2:1'] }), 'a2'],
+    ['moved by another tab', color('red'), save('you', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1']), 'a2'],
+    ['deleted in another tab', color('red'), save('you', [['App.tsx', 'a1', 'a2']], [], { deletedSourceIds: ['App.tsx:2:1'] }), 'a1'],
+    ['its text set in another tab, new text', text('Hi'), save('you', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1'], { rewrittenSourceIds: ['App.tsx:2:1'] }), 'a1'],
     ['moved from outside', color('red'), save('external', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1']), 'a2'],
     ['changed from outside', color('red'), save('external', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1'], { rewrittenSourceIds: ['App.tsx:2:1'] }), 'a1'],
     ['gone from outside', color('red'), save('external', [['App.tsx', 'a1', 'a2']], [], { deletedSourceIds: ['App.tsx:2:1'] }), 'a1'],

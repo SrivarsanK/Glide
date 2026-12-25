@@ -21,7 +21,7 @@ interface StagedEdit {
 interface Batch {
   batchId: string;
   edits: SourceEdit[];
-  items: { source: string; key: string; item: StagedEdit }[];
+  items: StagedEdit[];
   /** More staged edits wait for a transaction of their own. */
   continueAfter: boolean;
 }
@@ -196,18 +196,18 @@ export function createStaging(options: StagingOptions) {
       return;
     }
     if (!continuing) appliedCount = 0;
-    const all = [...staged].flatMap(([source, byKey]) => [...byKey].map(([key, item]) => ({ source, key, item })));
+    const all = [...staged.values()].flatMap(byKey => [...byKey.values()]);
     // The server can refuse a stale edit, so those go last, when the others are saved.
-    const fresh = all.filter(({ item }) => !isStale(item)), next = fresh.length ? fresh : all;
+    const fresh = all.filter(item => !isStale(item)), next = fresh.length ? fresh : all;
 
     // Structural actions (such as a staged drag-out detach) must each run in their own transaction.
     // Run non-structural edits first, then each structural edit one at a time after remapping.
-    const regular = next.filter(({ item }) => !STRUCTURAL_TYPES.has(item.change.type));
+    const regular = next.filter(item => !STRUCTURAL_TYPES.has(item.change.type));
     const items = regular.length ? regular : next.slice(0, 1);
     if (!items.length) return;
     pendingBatch = {
       batchId: 'batch:' + crypto.randomUUID(),
-      edits: items.map(({ item: { parsed, sideEffectDigests, change } }) =>
+      edits: items.map(({ parsed, sideEffectDigests, change }) =>
         ({ ...parsed, hash: parsed.hash ?? undefined, ...(sideEffectDigests ? { sideEffectDigests } : {}), change })),
       items,
       continueAfter: items.length < all.length,
@@ -223,10 +223,10 @@ export function createStaging(options: StagingOptions) {
     pendingBatch = null;
     let more = false;
     if (message.success) {
-      items.forEach(({ source, key, item }) => {
-        const byKey = staged.get(source);
-        if (byKey?.get(key) === item) byKey.delete(key);
-        if (byKey?.size === 0) staged.delete(source);
+      // Another save can have moved them to other sources since.
+      staged.forEach((byKey, source) => {
+        byKey.forEach((item, key) => { if (items.includes(item)) byKey.delete(key); });
+        if (!byKey.size) staged.delete(source);
       });
       appliedCount += message.count ?? items.length;
       more = continueAfter && count() > 0;
@@ -281,9 +281,9 @@ export function createStaging(options: StagingOptions) {
       byKey.forEach((item, key) => {
         const { change, parsed } = item, changed = changeTo(parsed.file);
         const current = !changed || parsed.expectedDigest === changed.oldDigest;
-        if (current && (!save.actor || save.actor === 'you') && names(save.deletedSourceIds, source)) return;
-        // The agent wrote this text after the user did, or another program changed the element. Saving would lose that.
-        const rewritten = (save.actor === 'external' || (save.actor === 'agent' && change.type === 'text')) && names(save.rewrittenSourceIds, source);
+        if (current && !save.actor && names(save.deletedSourceIds, source)) return;
+        // An agent or another tab wrote this text after the user did, or another program changed the element. Saving would lose that.
+        const rewritten = (save.actor === 'external' || (save.actor && change.type === 'text')) && names(save.rewrittenSourceIds, source);
         // A cva definition is not part of the element, so nothing here says whether the other program changed it.
         const elsewhere = save.actor === 'external' && (change.variant || (change.classTarget && change.classTarget.kind !== 'element'));
         if (!current || !follows(source) || (changed && (rewritten || elsewhere))) {

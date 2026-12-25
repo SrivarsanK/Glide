@@ -78,6 +78,8 @@ export interface GlideWsContext {
   inspectAnimationAt: (file: string, line: number, column: number) => InspectedAnimation;
   handleSourceMutation: (ws: WebSocket, message: MutationMessage) => Promise<void>;
   broadcast: (msg: ServerMessage, except?: WebSocket) => void;
+  pageOf: (ws: WebSocket) => string | undefined;
+  isNews: (transactionId: string) => boolean;
 }
 
 function jsxStringAttr(value: string): string {
@@ -818,14 +820,15 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
     return;
   }
   try {
-    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action);
+    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action, ctx.pageOf(ws));
     const state = ctx.history.getState();
     // Only the entry IDs: the full entries hold whole files, and the update already carries them.
     const outcome = { action, ...result, history: { stack: state.stack.map(({ id }) => ({ id })), currentIndex: state.currentIndex } };
     if (result.success) {
+      const isNews = ctx.isNews(transactionId);
       // No step is awaited, so these updates and the reply go out before the next restore's.
-      void afterCommit('update', () => ctx.broadcast({ type: 'source-saved', actor: 'you', ...outcome }, ws));
-      if (result.changedFiles.length > 0) void afterCommit('log', () => {
+      if (isNews) void afterCommit('update', () => ctx.broadcast({ type: 'source-saved', actor: 'you', ...outcome }, ws));
+      if (isNews && result.changedFiles.length > 0) void afterCommit('log', () => {
         const firstRelFile = formatRelativeProjectPath(ctx.projectPaths.root, result.changedFiles[0].path);
         console.log(formatGlideLog(action === 'redo' ? 'redo' : 'undo', firstRelFile));
       });
@@ -894,7 +897,9 @@ export async function dispatchGlideWsMessage(ws: WebSocket, message: ReturnType<
       return handleHistoryMessage(ws, message, ctx);
     case 'GET_HISTORY': return sendMessage(ws, { type: 'HISTORY_UPDATE', ...ctx.history.getState() });
     case 'sync':
-      ctx.mutations.revisions.refreshAll();
+      // A file that cannot be read gets no answer, because its saves are not known. The editor then waits as it does for a lost one.
+      try { await ctx.mutations.revisions.refreshAll(); }
+      catch (error) { return console.warn(formatGlideLog('warn', `Cannot look for saves: ${formatErrorMessage(error)}`)); }
       return sendMessage(ws, { type: 'synced', requestId: message.requestId });
     default: message satisfies never;
   }

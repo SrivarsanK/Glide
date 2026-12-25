@@ -99,13 +99,24 @@ file, and the server remembers the last 100 saves of each file. When you write a
 selection and staged edits follow elements that only moved. A staged edit on an element whose own lines
 you changed or removed is refused (`CONFLICT` or `STALE_NODE`), stays staged, and nothing is written.
 This is the safety working. Tell the user to select the element again, and to discard and redo that
-staged edit. With the Glide MCP tools it is refused only if you deleted the element, or if you both set
-its text; when you both set the same style or attribute, the last save wins and both stay in History.
+staged edit. **Apply Changes** can take several transactions. Each one saves completely or not at all, so
+those before a refused one stay saved.
+
+A change you make with the Glide MCP tools stands in the way of a staged edit in fewer cases: if you
+deleted the element, or if you both set its text. When you both set the same style or attribute, the last
+save wins and both stay in History.
 
 **With the MCP tools, pass `expectedDigest` with the references you read.** Glide then finds elements that
-moved since, and each answer has the digest to pass with those same references next. After `CONFLICT`,
-`STALE_NODE` or `STALE_DIGEST`, call `get_tree` and find your element's new reference before you retry. Do
-not read the old one again: another element can be on that line now.
+others moved since, and each answer has the digest to pass with those same references next. Your edit is
+refused when:
+
+- another program changed the element, or someone else set the text that you set or delete (`CONFLICT`)
+- the element was deleted, or your own earlier edit moved it (`STALE_NODE`)
+- your version is more than 100 saves old, or Glide restarted since (`STALE_DIGEST`)
+
+Call `get_tree` after your own insert, delete or move, because the answer does not say where the other
+elements went. Call it after a refusal too, and find your element's new reference before you retry. Do not
+read the old one again: another element can be on that line now.
 
 ## What Glide can save
 

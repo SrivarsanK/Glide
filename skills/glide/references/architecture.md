@@ -80,8 +80,9 @@ The selection and staged edits follow their elements; a selection ends when its 
   | The element only moved | Saved at its new place |
   | Another property of the element, through Glide | Both are kept |
   | The same style, class or attribute, through Glide | The last save wins; History has both |
-  | The element's text, by the agent or the user, and now the other one sets its text or deletes it | `CONFLICT` |
+  | The element's text, by an agent or in another tab, and now someone else sets its text or deletes it | `CONFLICT` |
   | Something in the element, outside Glide | `CONFLICT` |
+  | Anything outside Glide in a file that decides which `cva` definition the edit reaches (the element's file, the definition's file, re-exports between them) | `CONFLICT` |
   | The element was deleted | `STALE_NODE` |
   | More than 100 saves, or the server restarted | `STALE_DIGEST` |
 
@@ -131,7 +132,7 @@ The first message must be `hello` with the session token from the editor page. O
 
 | Message | Direction | Description |
 |:---|:---|:---|
-| `hello` `{ token }` | Client → Server | Session handshake; reply is `authenticated` (includes initial `theme`) |
+| `hello` `{ token, editor? }` | Client → Server | Session handshake; reply is `authenticated` (includes initial `theme`). `editor` is a random id of the page that stays the same after a reconnect, so the server can tell tabs apart |
 | `batch-edit` `{ batchId, edits[] }` | Client → Server | One transaction. Each edit: `{ file, line, column, hash?, expectedDigest, change }` |
 | `edit`, `insert`, `reorder`, `reparent`, `group`, `ungroup`, `arrange` | Client → Server | Single operations; handled as a transaction |
 | `status` | Server → Client | Result: `success`, `error`, `transactionId`, `action`, `changedFiles`, `selectionRemaps`, `deletedSourceIds`, `createdSourceIds`, `operationResults`, `count`, and on undo/redo/jump `history` (entry IDs and `currentIndex`) |
@@ -152,7 +153,7 @@ The first message must be `hello` with the session token from the editor page. O
 | `agent-query` / `agent-query-result` | Both | Server → Client live MCP canvas queries (`get_selection`, `capture_screenshot`, `inspect_element`, `get_requests`, `resolve_request`) and Client → Server replies |
 | `agent-activity` | Server → Client | Live MCP tool-call presence broadcast shown in `#agent-badge` |
 | `source-saved` `{ actor, ... }` | Server → Client | A save this editor did not make, by `you` (another tab, undo and redo included), the `agent` (MCP) or an `external` program: `changedFiles`, `selectionRemaps`, `deletedSourceIds`, `createdSourceIds` and `rewrittenSourceIds`, sent before the new `tree` so the selection and staged edits follow |
-| `sync` / `synced` `{ requestId }` | Both | The server reads the open files again and answers after the `source-saved` of every save made so far. The editor asks when the page has rendered, before it trusts the page's stamps |
+| `sync` / `synced` `{ requestId }` | Both | The server reads the open files again and answers after the `source-saved` of every save made so far. A file that is empty, missing or locked is read again after 100 ms; a missing one then counts as empty, and one that cannot be read leaves the request unanswered. The editor waits 2 s at most. It asks when the page has rendered, before it trusts the page's stamps |
 | `undo`, `redo` (also `UNDO`, `REDO`), `JUMP_TO_HISTORY`, `GET_HISTORY` | Client → Server | History; replies with `HISTORY_UPDATE` (and `status` on undo/redo) |
 | `git-branch-create`, `git-branch-finalize`, `git-branch-publish` | Client → Server | Git sandbox, commit, push, and PR publish; reply `git-status` |
 | `set-target-port` / `target-port` | Both | Point standalone proxy server at a different local dev server port |

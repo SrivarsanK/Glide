@@ -108,7 +108,8 @@ export { isIgnoredWatchPath };
 
 export class GlideServer {
   private sessionToken = randomBytes(32).toString('hex');
-  private authenticated = new WeakSet<WebSocket>();
+  /** The editors that gave the token, each with the id of its page. */
+  private authenticated = new WeakMap<WebSocket, string>();
   /** Agents reach Glide over MCP with this token, written to a run file only the user can read. */
   private mcpToken = randomBytes(32).toString('hex');
   private editors = new Set<WebSocket>();
@@ -468,7 +469,10 @@ export class GlideServer {
         });
         this.watcher.on('change', (filePath: string) => {
           // The log tells Glide's own saves apart, and announces the others.
-          if (!this.mutations.revisions.refresh(filePath)) this.announceDrift(filePath);
+          const { revisions } = this.mutations;
+          // The next edit or sync tries again when the file cannot be read.
+          if (revisions.knows(filePath)) revisions.refresh(filePath).catch(() => {});
+          else this.announceDrift(filePath);
         });
         this.watcher.on('error', (err: any) => {
           console.error(formatGlideLog('error', `Watcher error: ${formatErrorMessage(err)}`));
@@ -543,7 +547,7 @@ export class GlideServer {
                   ws.close(1008, 'Session handshake required.');
                   return;
                 }
-                this.authenticated.add(ws);
+                this.authenticated.set(ws, typeof message.editor === 'string' && message.editor.length <= 64 ? message.editor : randomUUID());
                 this.editors.add(ws);
                 ws.on('close', () => this.editors.delete(ws));
                 clearTimeout(timer);
@@ -733,6 +737,8 @@ export class GlideServer {
       inspectAnimationAt: (file, line, column) => this.inspectAnimationAt(file, line, column),
       handleSourceMutation: (ws, message) => this.handleSourceMutation(ws, message),
       broadcast: (msg, except) => this.broadcast(msg, except),
+      pageOf: ws => this.authenticated.get(ws),
+      isNews: transactionId => this.isNews(transactionId),
     };
   }
 
@@ -848,6 +854,14 @@ export class GlideServer {
     };
   }
 
+  /** True once for each transaction. One that is sent again gets its answer again, but the other tabs have heard of it. */
+  private isNews(transactionId: string): boolean {
+    if (this.notifiedTransactions.has(transactionId)) return false;
+    this.notifiedTransactions.add(transactionId);
+    if (this.notifiedTransactions.size > 200) this.notifiedTransactions.delete(this.notifiedTransactions.values().next().value!);
+    return true;
+  }
+
   private async handleSourceMutation(ws: WebSocket, message: MutationMessage): Promise<void> {
     const transactionId = (message.type === 'batch-edit' && message.batchId) || message.transactionId || '';
     let edits: AnyEdit[];
@@ -888,15 +902,13 @@ export class GlideServer {
       if (proof) { op.expectedDigest = proof.digest; op.hash = proof.hash; }
     }
     const startedAt = Date.now();
-    const result = await this.mutations.execute(transactionId, operations);
-    const saved = result.success && !this.notifiedTransactions.has(transactionId);
+    const result = await this.mutations.execute(transactionId, operations, 'you', this.authenticated.get(ws));
+    const saved = result.success && this.isNews(transactionId);
     // Before anything that can wait, so every tab hears of the saves in the order they were made.
     sendMessage(ws, { type: 'status', action: message.type, ...result,
       count: result.success ? result.operationResults.length : 0 });
     if (saved) {
       void afterCommit('update', () => this.broadcast({ ...result, type: 'source-saved', actor: 'you' }, ws));
-      this.notifiedTransactions.add(transactionId);
-      if (this.notifiedTransactions.size > 200) this.notifiedTransactions.delete(this.notifiedTransactions.values().next().value!);
       if (result.changedFiles.length > 0) {
         await afterCommit('log', () => {
           const { target, detail } = summarizeMutationForLog(operations, result.changedFiles, this.projectPaths.root);

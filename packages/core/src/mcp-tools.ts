@@ -1,6 +1,6 @@
 /** The tools Glide's MCP server offers. Shared so `glide mcp` can list them while Glide is not running. */
 const source = { type: 'string', description: 'An element reference: file:line:column (from get_selection, get_tree or data-gl-source).' };
-const expectedDigest = { type: 'string', description: 'The file digest from get_source. When the file changed since, Glide finds where the element is now, and refuses the edit if the element itself was changed or removed (CONFLICT, STALE_NODE) or the version is too old (STALE_DIGEST). Without it, the version last read over MCP is used, whichever agent read it, and an element that moved is refused, so always pass it when several agents edit.' };
+const expectedDigest = { type: 'string', description: 'The file digest from get_source. When the file changed since, Glide finds where the element is now. It refuses the edit if another program changed the element, if someone set its text through Glide and you set or delete it (CONFLICT), if the element was removed or your own edit moved it (STALE_NODE), or if the version is too old (STALE_DIGEST). A style, class or attribute that someone set through Glide is replaced: the last save wins. Without it, the version last read over MCP is used, whichever agent read it, and an element that moved is refused, so always pass it when several agents edit.' };
 
 // What the attribute writer accepts: text, true for a bare attribute, or null to remove it (never false).
 const attributeValue = { anyOf: [{ type: 'string' }, { const: true }, { type: 'null' }] };
@@ -68,7 +68,7 @@ export const MCP_GUIDE = [
   '- States are hover:, active: and focus-visible: classes; animations are transition, duration-* and ease-* classes on the normal look.',
   '- Build sections with insert_markup (static markup), then wire logic, components and handlers in the files.',
   '- Elements in {false && …} with data-gl-workspace-* attributes are drafts on the pasteboard; leave them.',
-  '- Pass each edit the digest you read its references with; the answer gives the digest to pass with those same references next. Glide then finds elements that moved since. After STALE_DIGEST, STALE_NODE or CONFLICT, the element was changed or removed, or your read is too old: find it again with get_tree before the next edit, because its old position can hold another element.',
+  '- Pass each edit the digest you read its references with; the answer gives the digest to pass with those same references next. Glide then finds elements that others moved since. It does not tell you where your own edit moved elements, so after you insert, delete or move one, call get_tree again before you edit an element below or inside it. After STALE_DIGEST, STALE_NODE or CONFLICT, the element was changed, moved or removed, or your read is too old: find it again with get_tree before the next edit, because its old position can hold another element.',
 ].join('\n');
 
 export const MCP_INSTRUCTIONS = 'Glide is a visual editor whose canvas is the running app and whose only record is the source code. '

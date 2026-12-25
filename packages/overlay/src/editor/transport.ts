@@ -16,6 +16,8 @@ interface EditorTransportOptions extends Omit<TransportOptions, 'send'> {
 /** The editor's connection to the Glide server. Source edits wait their turn in a queue; everything else goes straight out. */
 export function createEditorTransport(options: EditorTransportOptions) {
   let socket: WebSocket | null = null;
+  // It only tells tabs apart. crypto.randomUUID is missing on a page served over plain HTTP to another device.
+  const editor = Math.random().toString(36).slice(2);
   const queue = createMutationTransport({ ...options, send: data => socket?.send(data) });
   const isOpen = () => socket?.readyState === WebSocket.OPEN;
 
@@ -31,7 +33,7 @@ export function createEditorTransport(options: EditorTransportOptions) {
     options.connecting();
     socket = new WebSocket(options.url);
     socket.addEventListener('open', () => {
-      send({ type: 'hello', token: options.token });
+      send({ type: 'hello', token: options.token, editor });
       options.opened();
     });
     socket.addEventListener('close', () => {

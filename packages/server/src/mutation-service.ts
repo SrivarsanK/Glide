@@ -71,8 +71,6 @@ interface BufferState {
   aliases?: Set<string>;
   /** The version of `before`. */
   digest: string;
-  /** The older versions the edits were made on. */
-  behind: Set<string>;
   /** Where this save leaves the elements, and which ones get new text. */
   moves: Map<string, Move>;
   rewritten: Set<string>;
@@ -81,16 +79,17 @@ interface BufferState {
 const placeKey = ({ line, column }: Place) => `${line}:${column}`;
 
 /** Points an edit made on an older version at the same elements in the newest one. */
-function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: BufferState, revisions: RevisionLog, actor: Actor): MutationOperation {
+function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: BufferState, revisions: RevisionLog, actor: Actor, page?: string): MutationOperation {
   if (edit.expectedDigest === buffer.digest) return edit;
-  const follow = (place: Place) => revisions.follow(buffer.file, edit.expectedDigest, actor, edit.change.type, place);
+  const { source, parentId, siblingId, sources, variant, classTarget } = edit.change;
+  if (variant || (classTarget && classTarget.kind !== 'element')) revisions.refuseOutsideSaves(buffer.file, edit.expectedDigest);
+  const follow = (place: Place) => revisions.follow(buffer.file, edit.expectedDigest, actor, edit.change.type, place, page);
   const followRef = <T extends string | undefined>(ref: T): T => {
     const point = parseSourceRef(ref, { allowLocal: true, minCoord: 0 });
     if (!point) return ref;
     const { line, column, hash } = follow({ ...point, column: point.column + (point.local ? 1 : 0) });
     return (point.local ? `line:${line}:col:${column - 1}` : `${point.file}:${line}:${column}`) + (hash ? `:${hash}` : '') as T;
   };
-  const { source, parentId, siblingId, sources } = edit.change;
   return {
     ...edit, ...follow(edit),
     change: {
@@ -122,13 +121,14 @@ export class MutationService {
     this.projectRoot = this.paths.root;
   }
 
-  execute(transactionId: string, operations: MutationOperation[], actor: Actor = 'you'): Promise<MutationResult> {
-    const run = this.queue.then(() => this.apply(transactionId, operations, actor));
+  /** `page` tells the user's editor tabs apart. */
+  execute(transactionId: string, operations: MutationOperation[], actor: Actor = 'you', page?: string): Promise<MutationResult> {
+    const run = this.queue.then(() => this.apply(transactionId, operations, actor, page));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  restoreHistory(transactionId: string, history: HistoryStore, action: 'undo' | 'redo' | number): Promise<MutationResult> {
+  restoreHistory(transactionId: string, history: HistoryStore, action: 'undo' | 'redo' | number, page?: string): Promise<MutationResult> {
     const run = this.queue.then(() => {
       if (!transactionId) throw new Error('INVALID_TRANSACTION: A transaction needs an ID.');
       const signature = `history:${JSON.stringify(action)}`;
@@ -166,7 +166,7 @@ export class MutationService {
         operationId: `${transactionId}:${index}`, filePath: diff.file, expectedDigest: contentDigest(diff.before),
         line: 1, column: 1, change: { type: 'restore' },
       }));
-      return this.apply(transactionId, operations, 'you', {
+      return this.apply(transactionId, operations, 'you', page, {
         contents: plan.writes.map(diff => diff.after),
         confirm: plan.confirm,
         signature,
@@ -182,7 +182,7 @@ export class MutationService {
   private openBuffer(file: string, before = fs.readFileSync(file, 'utf8'), mode = fs.statSync(file).mode): BufferState {
     return {
       file, before, after: before, mode, digest: this.revisions.observe(file, before),
-      behind: new Set(), moves: new Map(), rewritten: new Set(),
+      moves: new Map(), rewritten: new Set(),
     };
   }
 
@@ -200,7 +200,7 @@ export class MutationService {
       for (const [key, expected] of Object.entries(op.sideEffectDigests)) {
         if (!matchesSideEffectDigestKey(absNorm, relNorm, key, caseInsensitive)) continue;
         matched++;
-        if (expected !== buffer.digest) buffer.behind.add(expected);
+        this.revisions.refuseOutsideSaves(buffer.file, expected);
       }
     }
     if (requireDigest && matched === 0) {
@@ -217,7 +217,7 @@ export class MutationService {
     return resolved;
   }
 
-  private apply(transactionId: string, operations: MutationOperation[], actor: Actor, restoration?: {
+  private apply(transactionId: string, operations: MutationOperation[], actor: Actor, page: string | undefined, restoration?: {
     contents: string[];
     confirm: () => void;
     signature: string;
@@ -259,10 +259,9 @@ export class MutationService {
           buffer = this.openBuffer(file);
           buffers.set(file, buffer);
         }
-        if (op.expectedDigest !== buffer.digest) {
-          // Only elements can be followed. Undo and theme edits replace what they saw.
-          if (restoration || themeWrite) throw new Error(`STALE_DIGEST: File changed before operation ${op.operationId}.`);
-          buffer.behind.add(op.expectedDigest);
+        // Only elements can be followed. Undo and theme edits replace what they saw.
+        if ((restoration || themeWrite) && op.expectedDigest !== buffer.digest) {
+          throw new Error(`STALE_DIGEST: File changed before operation ${op.operationId}.`);
         }
         return buffer;
       });
@@ -407,7 +406,7 @@ export class MutationService {
             // resolved filesystem identities rather than their displayed strings.
             if (path.relative(this.resolveFile(match[1]), buffer.file) !== '') throw new Error('INVALID_TARGET: Structural references must belong to the same file.');
           }
-          return followEdit({ ...edit, change }, buffer, this.revisions, actor);
+          return followEdit({ ...edit, change }, buffer, this.revisions, actor, page);
         });
         if (isTemplateFile(buffer.file)) {
           const transformed = transformTemplateBatch(buffer.file, buffer.before, edits, getTheme());
@@ -524,7 +523,6 @@ export class MutationService {
         }
       }
       for (const buffer of buffers.values()) {
-        for (const digest of buffer.behind) this.revisions.keepOutsideSaves(buffer.file, digest, buffer.after);
         if (buffer.after !== buffer.before) {
           buffer.temporary = path.join(path.dirname(buffer.file), `.glide-${randomUUID()}.tmp`);
           fs.writeFileSync(buffer.temporary, buffer.after, { encoding: 'utf8', flag: 'wx', mode: buffer.mode });
@@ -578,7 +576,7 @@ export class MutationService {
           path: buffer.file,
           relativePath: this.paths.relative(buffer.file),
           oldDigest: buffer.digest,
-          newDigest: this.revisions.commit(buffer.file, buffer.after, actor, buffer.moves, buffer.rewritten),
+          newDigest: this.revisions.commit(buffer.file, buffer.after, actor, buffer.moves, buffer.rewritten, page),
           revisionId: randomUUID(),
         })),
         operationResults: operations.map(op => ({ operationId: op.operationId, ok: true })),

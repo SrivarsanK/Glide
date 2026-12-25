@@ -15,11 +15,11 @@ const [H1, P, B] = ['<h1>Title</h1>', '<p>One</p>', '<b>Two</b>'];
 // Looked up once: each lookup searches the whole editor script.
 let editorCode: string | undefined;
 const served = () => (editorCode ??= `
-  ${['pendingStampRemaps', 'elementsChanged', 'otherSaves', 'justSaved', 'selectOnRender'].map(constant).join('\n')}
+  ${['pendingStampRemaps', 'elementsChanged', 'otherSaves', 'justSaved', 'selectOnRender', 'heldPageMessages', 'releasedRender', 'syncId', 'holdTimer'].map(constant).join('\n')}
   ${declarations('normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'isSourceMatch',
     'isSourceSelected', 'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'flushPendingEdits', 'setTreelessDigest', 'endSelection',
     'dropReferences', 'acceptTreeMessage', 'savedSource', 'trackStaleStamps', 'nameSelection', 'pageRendered', 'refreshSelectionPanels',
-    'acceptOtherSave', 'renderSettled', 'applyTransactionMappings', 'acceptSelection', 'clearEditorSelection')}
+    'noteSave', 'acceptOwnSave', 'acceptOtherSave', 'holdPageMessage', 'releasePageMessages', 'renderSettled', 'applyTransactionMappings', 'acceptSelection', 'clearEditorSelection')}
   ${stagingAlone()}
   ${servedHistory()}`);
 
@@ -42,7 +42,7 @@ function setup(initial = code(H1, P, B)) {
     let currentFile = 'App.tsx', selectedElement = null, selectedSources = [], selectedRects = [], selectedRect = null, glideClipboard = null;
     let selectedComputedStyles = null, selectedComputedSource = null, isPendingPositionUpdate = false, _pendingEdits = [], _editTimer = null;
     let clock = 0, waits = 0;
-    const setTimeout = callback => { waits++; callback(); };
+    let setTimeout = callback => { waits++; callback(); };
     const Date = { now: () => clock };
     const primaryPreview = () => ({ contentWindow: { postMessage(message) { posted.push(message.type); } } });
     const sourceProps = { request() { refreshed.push('props'); } }, layers = { requestAnswered() {}, highlight() {} };
@@ -160,6 +160,47 @@ test('a save this editor did not hear of ends every reference to the file, and l
   unheard('<nav>Menu</nav>', H1, P, B);
   outside('<nav>Menu</nav>', '<hr />', H1, P, B);
   expect(run(`[selected(), applied[0] === first, pick('App.tsx:3:5')]`)).toEqual([null, true, null]);
+});
+
+test('a comment pin made on another version than a save started from stays where it is, so it is right when that version comes back', () => {
+  const { run, unheard, outside } = setup();
+  run(`var canvasComments = [{ source: 'App.tsx:3:5' }], draftAnchor = { source: 'App.tsx:4:5' }; const pins = () => [...canvasComments, draftAnchor].map(pin => [place(pin.source), !!pin.gone])`);
+  unheard('<nav>Menu</nav>', H1, P, B);
+  // The line that is deleted held the menu, not the pinned heading.
+  outside(H1, P, B);
+  expect(run('pins()')).toEqual([['3:5', false], ['4:5', false]]);
+  unheard('<nav>Menu</nav>', H1, P, B);
+  outside('<hr />', '<nav>Menu</nav>', H1, P, B);
+  expect(run('pins()')).toEqual([['3:5', false], ['4:5', false]]);
+});
+
+test('a render that waited while another save came can be from before that save, so what the save moved cannot be clicked until the next one', () => {
+  const own = (moves: string) => `(() => {
+    const message = { type: 'status', success: true, transactionId: 't', changedFiles: [{ path: 'App.tsx', relativePath: 'App.tsx', oldDigest: getFileDigest('App.tsx'), newDigest: 'own' }],
+      createdSourceIds: ['App.tsx:4:5'], selectionRemaps: ${moves}.map(([from, line]) => ({ oldSourceId: 'App.tsx:' + from + ':5', oldHash: '', newHash: 'ab12', newDigest: 'own', newCoordinates: { line, column: 5 } })) };
+    acceptOwnSave(message);
+  })()`;
+  for (const saver of ['outside', 'this tab']) {
+    const { run, outside } = setup();
+    run(`transport.pending = () => 0; transport.send = () => true;
+      setTimeout = () => 0; var clearTimeout = () => {};
+      function onPageMessage(event) {
+        if (holdPageMessage(event)) return;
+        if (event.data.type === 'glide:dom-tree') pageRendered(); else acceptSelection(event.data);
+      }
+      const page = (type, data) => onPageMessage({ data: { type: 'glide:' + type, rect: {}, computedStyles: {}, ...data } });
+      click('App.tsx:4:5'); posted.length = 0;
+      page('dom-tree', { rendered: true });`);
+    if (saver === 'outside') outside(H1, '<nav>Menu</nav>', P, B);
+    else run(own('[[3, 3], [4, 5], [5, 6]]'));
+    // The page reports its selection again, on the line from before the save.
+    run(`page('overlay', { source: 'App.tsx:4:5', refresh: true }); releasePageMessages()`);
+    expect(run('[selected(), posted.join(), toasts.length]'), saver).toEqual(['5:5', '', 0]);
+    expect(run(`[pick('App.tsx:3:5'), pick('App.tsx:4:5'), toasts.length]`), saver).toEqual(['3:5', null, 1]);
+    // The next one came after the save.
+    run(`page('dom-tree', { rendered: true }); releasePageMessages()`);
+    expect(run(`[pick('App.tsx:4:5'), pick('App.tsx:5:5')]`), saver).toEqual(['4:5', '5:5']);
+  }
 });
 
 test('a file first read right after a save: an element picked by its old line is dropped when the page renders', () => {

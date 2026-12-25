@@ -197,11 +197,12 @@ test('rejects stale undo and leaves history cursor unchanged', async () => {
   expect((await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE')).currentIndex).toBe(0);
 });
 
-test('two tabs that set the same style at once both save, the last one wins, and both stay in History', async () => {
+test('two tabs that set the same style on the same version both save, the last one wins, and both stay in History', async () => {
   const f = await startTestProject(), a = await f.connect(), b = await f.connect();
-  const width = (value: string) => f.edit({ type: 'style', value: { width: value } });
-  const results = await Promise.all([request(a, width('1px')), request(b, width('2px'))]);
-  expect(results.map(item => item.success)).toEqual([true, true]);
+  // Both are made on the same version. Sent one after the other, because two connections have no order between them.
+  const [first, second] = ['1px', '2px'].map(value => f.edit({ type: 'style', value: { width: value } }));
+  expect((await request(a, first)).success).toBe(true);
+  expect((await request(b, second)).success).toBe(true);
   expect(f.read()).toMatch(/2px/);
   expect((await request(a, { type: 'undo', transactionId: 'undo-second' })).success).toBe(true);
   expect(f.read()).toMatch(/1px/);

@@ -20,6 +20,8 @@ export interface Move extends Place { hash: string; oldHash: string }
 
 interface Revision {
   actor: Actor;
+  /** Which editor page the user saved from. Each tab is one. */
+  page?: string;
   before: string;
   beforeDigest: string;
   /** Every element that is still there, by its `line:column` before. */
@@ -137,7 +139,7 @@ function listElements(file: string, code: string): Element[] | null {
 const keyOf = ({ line, column }: Place) => `${line}:${column}`;
 
 /** Follows an element through one save. */
-function step({ actor, moves, rewritten }: Revision, at: Place, sender: Actor, type: string): Place {
+function step({ actor, page: saver, moves, rewritten }: Revision, at: Place, sender: Actor, type: string, page?: string): Place {
   const key = keyOf(at), move = moves.get(key);
   if (rewritten.has(key) && (!move || actor === 'external')) {
     throw new Error('CONFLICT: This element changed outside Glide after you made this edit. Select it again.');
@@ -145,8 +147,10 @@ function step({ actor, moves, rewritten }: Revision, at: Place, sender: Actor, t
   if (!move || (at.hash && at.hash !== 'nohash' && at.hash !== move.oldHash)) {
     throw new Error('STALE_NODE: This element was deleted or replaced after you made this edit.');
   }
-  if (actor !== sender && ((type === 'text' && rewritten.has(key)) || (type === 'delete' && move.hash !== move.oldHash))) {
-    throw new Error(`CONFLICT: ${sender === 'you' ? 'An agent' : 'The user'} changed this element after you ${
+  // Only a page knows its own typing. An agent gets a new version with every answer, so an older one has not seen this text.
+  const own = actor === 'you' && sender === 'you' && saver === page;
+  if (!own && ((type === 'text' && rewritten.has(key)) || (type === 'delete' && move.hash !== move.oldHash))) {
+    throw new Error(`CONFLICT: ${actor === 'agent' ? 'An agent' : sender === 'you' ? 'Another tab' : 'The user'} changed this element after you ${
       sender === 'you' ? 'made this edit' : 'read it'}, and saving would lose that.`);
   }
   // Nobody tells an agent where its own edit moved things, so the line it names now may be the old one or the new one.
@@ -179,19 +183,26 @@ export class RevisionLog {
     return !!this.find(file);
   }
 
-  /** Looks for an outside save of a file Glide has read. False when it has not read it. */
-  refresh(file: string): boolean {
+  /** Looks for an outside save of a file Glide has read. A deleted file counts as an empty one. Fails when it cannot be read. */
+  async refresh(file: string): Promise<void> {
     const log = this.find(file);
-    if (!log) return false;
-    let content = '';
-    try { content = fs.readFileSync(log.file, 'utf8'); } catch { /* Locked or deleted. An edit reads it again. */ }
-    // A program that truncates before it writes leaves the file empty for a moment.
-    if (content) this.observe(log.file, content);
-    return true;
+    if (!log) return;
+    const read = () => {
+      try { return fs.readFileSync(log.file, 'utf8'); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw error; }
+    };
+    let content: string | undefined;
+    try { content = read(); } catch { /* Read again below. */ }
+    // A program that is still saving can leave the file empty, missing or locked for a moment.
+    if (!content && content !== log.content) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      content = read();
+    }
+    this.observe(log.file, content!);
   }
 
-  refreshAll(): void {
-    for (const { file } of [...this.files.values()]) this.refresh(file);
+  async refreshAll(): Promise<void> {
+    await Promise.all([...this.files.values()].map(({ file }) => this.refresh(file)));
   }
 
   /** Takes what was just read from disk and returns its version. Every version Glide gives out must come from here. */
@@ -239,7 +250,7 @@ export class RevisionLog {
       }
     }
     const oldDigest = log.digest, reached = new Set([...moves.values()].map(keyOf));
-    this.append(log, 'external', content, digest, moves, rewritten, elements);
+    this.append(log, { actor: 'external', moves, rewritten }, content, digest, elements);
     this.outside?.({
       file, content, oldDigest, newDigest: digest, moves, rewritten: [...rewritten].filter(place => moves.has(place)),
       gone: before.map(keyOf).filter(place => !moves.has(place)), created: [...now.keys()].filter(place => !reached.has(place)),
@@ -248,14 +259,14 @@ export class RevisionLog {
   }
 
   /** Records a save Glide made to the content it last observed, and returns the new version. */
-  commit(file: string, content: string, actor: Actor, moves: Map<string, Move>, rewritten: Set<string>): string {
+  commit(file: string, content: string, actor: Actor, moves: Map<string, Move>, rewritten: Set<string>, page?: string): string {
     const digest = contentDigest(content);
-    this.append(this.find(file)!, actor, content, digest, moves, rewritten, []);
+    this.append(this.find(file)!, { actor, page, moves, rewritten }, content, digest, []);
     return digest;
   }
 
-  private append(log: FileLog, actor: Actor, content: string, digest: string, moves: Map<string, Move>, rewritten: Set<string>, elements: Element[]): void {
-    log.revisions.push({ actor, before: log.content, beforeDigest: log.digest, moves, rewritten });
+  private append(log: FileLog, save: Omit<Revision, 'before' | 'beforeDigest'>, content: string, digest: string, elements: Element[]): void {
+    log.revisions.push({ ...save, before: log.content, beforeDigest: log.digest });
     if (log.revisions.length > KEPT_REVISIONS) log.revisions.shift();
     Object.assign(log, { content, digest, elements });
   }
@@ -270,36 +281,18 @@ export class RevisionLog {
   }
 
   /** Where the element that an edit of this type names in an older version is now. */
-  follow(file: string, digest: string, sender: Actor, type: string, place: Place): Place {
-    return this.since(file, digest).reduce((at, revision) => step(revision, at, sender, type), place);
+  follow(file: string, digest: string, sender: Actor, type: string, place: Place, page?: string): Place {
+    return this.since(file, digest).reduce((at, revision) => step(revision, at, sender, type, page), place);
   }
 
-  /** Refuses new content that rewrites a line another program changed after this version. */
-  keepOutsideSaves(file: string, digest: string, next: string): void {
-    const revisions = this.since(file, digest), current = this.find(file)!.content;
-    let outside: { start: number; end: number }[] = [];
-    revisions.forEach(({ actor, before }, index) => {
-      if (actor !== 'external' && !outside.length) return;
-      const hunks = lineHunks(before, revisions[index + 1]?.before ?? current);
-      outside = outside.map(range => {
-        let { start, end } = range, above = 0, within = 0;
-        for (const hunk of hunks) {
-          const hunkEnd = hunk.start + hunk.removed, by = hunk.added - hunk.removed;
-          if (hunkEnd <= range.start) above += by;
-          else if (hunk.start < range.end) { start = Math.min(start, hunk.start); end = Math.max(end, hunkEnd); within += by; }
-        }
-        return { start: start + above, end: end + above + within };
-      });
-      if (actor !== 'external') return;
-      let shift = 0;
-      for (const { start, removed, added } of hunks) {
-        outside.push({ start: start + shift, end: start + shift + added });
-        shift += added - removed;
-      }
-    });
-    if (outside.length && lineHunks(current, next).some(({ start, removed }) =>
-      outside.some(range => start < range.end && range.start < start + removed))) {
-      throw new Error(`CONFLICT: Another program changed the same lines of ${path.basename(file)} after this edit was made.`);
+  /**
+   * Refuses when another program saved the file after this version, for edits that reach something other than an element.
+   * Names, imports and exports decide which shared style that is, and a change to any of them can point the same edit at
+   * another one. Glide's own saves change none.
+   */
+  refuseOutsideSaves(file: string, digest: string): void {
+    if (this.since(file, digest).some(({ actor }) => actor === 'external')) {
+      throw new Error(`CONFLICT: Another program changed ${path.basename(file)} after this edit was made. Select the element again.`);
     }
   }
 }
