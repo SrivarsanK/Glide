@@ -1276,14 +1276,17 @@ function applyTransactionMappings(message) {
       const restored = { ...item };
       delete restored.gone;
       if (historyId) restored.verifiedEntry = historyId;
+      delete restored.goneEntry;
       // Status for a delete arrives before its history entry exists. Undo has the entry on the redo stack.
-      // The next step may not be the delete, and the status names steps by id only: the panel knows what each one deleted.
-      if (!restored.goneEntry) {
-        const later = (history || []).slice(historyIndex + 1).map(entry => entry.id);
-        const deletion = historyPanel.position().stack.find(entry => later.includes(entry.id)
-          && entry.deletedSourceIds?.includes(parsed.file + ':' + parsed.line + ':' + parsed.column));
+      if (restoring) {
+        // The status names steps by id only: the panel has what they changed.
+        const ids = (history || []).slice(historyIndex + 1).map(entry => entry.id);
+        const later = historyPanel.position().stack.filter(entry => ids.includes(entry.id));
+        const textBefore = entry => entry.diffs?.find(diff => sameSourceFile(diff.file, parsed.file))?.before;
+        // Another element can have been deleted at the same place, but not from the text the file has now.
+        const text = later.map(textBefore).find(before => before !== undefined);
+        const deletion = later.find(entry => textBefore(entry) === text && entry.deletedSourceIds?.includes(parsed.file + ':' + parsed.line + ':' + parsed.column));
         if (deletion) restored.goneEntry = deletion.id;
-        else delete restored.goneEntry;
       }
       return restored;
     }
@@ -1459,20 +1462,6 @@ function selectComponent(source, name) {
 
 /** The history list changed. `added` is a save this editor had not seen before. */
 function historyListed(added) {
-  // A delete's status is handled before this entry exists, so the anchor learns the entry id here.
-  // The newest step after a reconnect can be a later one, so only the step that deleted the element counts.
-  if (added) {
-    const stamp = item => {
-      const at = item?.goneEntry === '' && parseSource(item.source);
-      return at && added.deletedSourceIds?.includes(at.file + ':' + at.line + ':' + at.column) ? { ...item, goneEntry: added.id } : item;
-    };
-    if (canvasComments.some(item => stamp(item) !== item)) {
-      if (typeof loadComments === 'function') loadComments();
-      canvasComments = canvasComments.map(stamp);
-      saveComments();
-    }
-    draftAnchor = stamp(draftAnchor);
-  }
   if (!studioShell) return;
   const { stack, currentIndex } = historyPanel.position();
   studioShell.syncHistoryDiff(stack, currentIndex, staging.count());

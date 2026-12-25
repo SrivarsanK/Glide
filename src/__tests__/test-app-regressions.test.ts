@@ -365,8 +365,7 @@ describe('editor', () => {
         deletedSourceIds: ['src/App.tsx:3:80'], selectionRemaps: [] });
       historyPanel.show(${stack}, 2);
     `, context);
-    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:80', gone: true, goneEntry: 'delete', reviveDigest: 'at80', goneDigest: 'deleted' });
-    expect(anchor().draft.goneEntry).toBe('delete');
+    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:80', gone: true, reviveDigest: 'at80', goneDigest: 'deleted' });
 
     vm.runInContext(`
       historyPanel.show(${stack}, 1);
@@ -375,6 +374,7 @@ describe('editor', () => {
     expect(anchor().comment.gone).toBeUndefined();
     expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:80', goneEntry: 'delete', verifiedEntry: 'move' });
     expect(anchor().draft.gone).toBeUndefined();
+    expect(anchor().draft.goneEntry).toBe('delete');
 
     vm.runInContext(`applyTransactionMappings({ success: true, action: 'edit', changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }],
       deletedSourceIds: ['src/App.tsx:3:12'], selectionRemaps: [] })`, context);
@@ -446,7 +446,7 @@ describe('editor', () => {
         deletedSourceIds: ['src/App.tsx:3:40'], selectionRemaps: [] });
       historyPanel.show(${stack}, 1);
     `, context);
-    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', gone: true, goneEntry: 'delete', reviveDigest: 'alive' });
+    expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', gone: true, reviveDigest: 'alive' });
 
     vm.runInContext(`
       historyPanel.show(${stack}, 0);
@@ -486,12 +486,12 @@ describe('editor', () => {
       `applyTransactionMappings(${JSON.stringify({ success: true, transactionId: id, changedFiles: [{ path: 'src/App.tsx', oldDigest: `v${i}`, newDigest: `v${i + 1}` }],
         deletedSourceIds: ['src/App.tsx:4:3'],
         selectionRemaps: [5, 6, 7, 8].map(line => ({ oldSourceId: `src/App.tsx:${line}:3`, oldHash: 'aaaaaaaa', newHash: 'aaaaaaaa', newCoordinates: { line: line - 1, column: 3 } })) })})`,
-      `historyPanel.show(${JSON.stringify([{ id: 'base' }, ...['one', 'two'].map(step => ({ id: step, deletedSourceIds: ['src/App.tsx:4:3'] }))].slice(0, i + 2))}, ${i + 1})`,
+      `historyPanel.show(${JSON.stringify([{ id: 'base' }, { id: 'one' }, { id: 'two' }].slice(0, i + 2))}, ${i + 1})`,
     ]);
     const follows = ['one', 'two'];
     const expected = [
-      { ...loaded[0], gone: true, goneEntry: 'one', goneDigest: 'v1', reviveDigest: 'v0', follows },
-      { ...loaded[1], source: 'src/App.tsx:4:3:aaaaaaaa', gone: true, goneEntry: 'two', goneDigest: 'v2', reviveDigest: 'v1', follows },
+      { ...loaded[0], gone: true, goneEntry: '', goneDigest: 'v1', reviveDigest: 'v0', follows },
+      { ...loaded[1], source: 'src/App.tsx:4:3:aaaaaaaa', gone: true, goneEntry: '', goneDigest: 'v2', reviveDigest: 'v1', follows },
       { ...loaded[2], done, source: 'src/App.tsx:4:3:aaaaaaaa', follows },
       { ...note('added', 8), source: 'src/App.tsx:6:3:aaaaaaaa', follows },
     ];
@@ -530,21 +530,15 @@ describe('editor', () => {
     }
   });
 
-  test('steps saved while a tab was disconnected keep the notes of other tabs, and only the delete marks its note', () => {
-    const gone = { id: 'gone', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 1, source: 'src/App.tsx:3:40:aaaaaaaa', gone: true, goneEntry: '' };
-    const elsewhere = { id: 'elsewhere', x: 1, y: 1, author: 'Bo', text: 'Saved meanwhile', timestamp: 2 };
-    const listed = (step: object) => {
-      const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor', 'loadComments', 'saveComments',
-        'historyListed', ...saved]);
-      let stored = JSON.stringify([gone, elsewhere]);
-      context.localStorage = { getItem: () => stored, setItem: (_key: string, value: string) => { stored = value; } };
-      context.renderComments = () => {};
-      vm.runInContext(`canvasComments = [${JSON.stringify(gone)}]; historyPanel.show([${JSON.stringify(step)}], 0)`, context);
-      return JSON.parse(stored);
-    };
-    expect(listed({ id: 'delete', deletedSourceIds: ['src/App.tsx:3:40'] })).toEqual([{ ...gone, goneEntry: 'delete' }, elsewhere]);
-    expect(listed({ id: 'later', deletedSourceIds: ['src/App.tsx:9:1'] })).toEqual([gone, elsewhere]);
-    expect(listed({ id: 'later' })).toEqual([gone, elsewhere]);
+  test('hearing of a step leaves the notes alone, since another tab may have saved some meanwhile', () => {
+    const gone = { id: 'gone', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 1, source: 'src/App.tsx:3:40', gone: true, goneEntry: '' };
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor', 'loadComments', 'saveComments',
+      'historyListed', ...saved]);
+    let stored = JSON.stringify([gone, { id: 'elsewhere', x: 1, y: 1, author: 'Bo', text: 'Saved meanwhile', timestamp: 2 }]);
+    context.localStorage = { getItem: () => stored, setItem: (_key: string, value: string) => { stored = value; } };
+    context.renderComments = () => {};
+    vm.runInContext(`canvasComments = [${JSON.stringify(gone)}]; historyPanel.show([{ id: 'delete', deletedSourceIds: ['src/App.tsx:3:40'] }], 0)`, context);
+    expect(JSON.parse(stored).map((item: { id: string }) => item.id)).toEqual(['gone', 'elsewhere']);
   });
 
   test('a request deleted while its history went unheard stays attached at the steps before the delete', () => {
@@ -568,6 +562,32 @@ describe('editor', () => {
     jump(1, 'src/Other.tsx', 'x');
     expect(comment().gone).toBeUndefined();
     jump(3, 'src/App.tsx', 'deleted');
+    expect(comment().gone).toBe(true);
+  });
+
+  test('a restored request is tied to its own delete, not to an earlier one at the same place', () => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor', 'historyListed', ...saved]);
+    const comment = () => vm.runInContext('canvasComments[0]', context);
+    const step = (id: string, before: string, after: string, deleted: string[] = []) => ({ id, diffs: [{ file: 'src/App.tsx', before, after }], deletedSourceIds: deleted });
+    // A span is put before the button and takes its place, then goes again. Only the last step deletes the button.
+    const stack = [step('base', '', '<button>'), step('insert span', '<button>', '<span><button>'),
+      step('delete span', '<span><button>', '<button>', ['src/App.tsx:3:40']), step('delete button', '<button>', '', ['src/App.tsx:3:40'])];
+    const jump = (index: number, changedFiles: object[]) => vm.runInContext(`applyTransactionMappings(${JSON.stringify({ success: true, action: index,
+      history: { stack: stack.map(({ id }) => ({ id })), currentIndex: index }, changedFiles, selectionRemaps: [] })})`, context);
+    vm.runInContext(`
+      canvasComments = [{ id: 'c_8', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 8, source: 'src/App.tsx:3:40', tag: 'button', kind: 'request' }];
+      fileDigests.set('src/App.tsx', 'alive');
+      applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }], deletedSourceIds: ['src/App.tsx:3:40'], selectionRemaps: [] });
+    `, context);
+    // Reconnected after another tab took the delete back: the step it is on deleted something else at that place.
+    vm.runInContext(`historyPanel.show(${JSON.stringify(stack)}, 2)`, context);
+
+    jump(0, [{ path: 'src/App.tsx', newDigest: 'alive' }]);
+    expect(comment().gone).toBeUndefined();
+    expect(comment().goneEntry).toBe('delete button');
+    jump(2, []);
+    expect(comment().gone).toBeUndefined();
+    jump(3, [{ path: 'src/App.tsx', newDigest: 'deleted' }]);
     expect(comment().gone).toBe(true);
   });
 
