@@ -330,10 +330,8 @@ describe('overlay controllers', () => {
       }),
       () => {
         const ctrl = createColorPopup({
-          getHomePreview: () => null,
           getSelectedElement: () => ({ source: 'App.tsx:2:1' }),
           setSelectedElement: () => {},
-          getGradType: () => 'linear',
           sendStylePropsChange: (src, props, picked) => sent.push({ src, props, picked }),
         });
 

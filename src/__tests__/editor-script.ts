@@ -129,25 +129,14 @@ export const servedHistory = () => `
   }))(() => ({ style: {}, classList: { toggle() {} }, setAttribute() {}, append() {}, replaceChildren() {}, addEventListener() {} })),
   typeof historyListed === 'function' ? historyListed : () => {});`;
 
-function listenerCall(type: string, marker: string) {
-  const { script, nodes } = editorScript();
-  const calls = nodes.filter(node => (node.type === 'CallExpression' || node.type === 'OptionalCallExpression')
-    && node.callee.property?.name === 'addEventListener' && node.arguments[0]?.value === type
-    && script.slice(node.arguments[1].start, node.arguments[1].end).includes(marker));
-  expect(calls, `${type} listener that mentions ${marker}`).toHaveLength(1);
-  return { script, call: calls[0] };
-}
-
 /** The callback the editor passes to addEventListener(type, callback) whose body mentions marker. */
 export function listener(type: string, marker: string): string {
-  const { script, call } = listenerCall(type, marker);
-  return script.slice(call.arguments[1].start, call.arguments[1].end);
-}
-
-/** The whole target.addEventListener(type, callback) call, so running it also finds the target. */
-export function registration(type: string, marker: string): string {
-  const { script, call } = listenerCall(type, marker);
-  return script.slice(call.start, call.end);
+  const { script, nodes } = editorScript();
+  const source = (node: { start: number; end: number }) => script.slice(node.start, node.end);
+  const calls = nodes.filter(node => (node.type === 'CallExpression' || node.type === 'OptionalCallExpression')
+    && node.callee.property?.name === 'addEventListener' && node.arguments[0]?.value === type && source(node.arguments[1]).includes(marker));
+  expect(calls, `${type} listener that mentions ${marker}`).toHaveLength(1);
+  return source(calls[0].arguments[1]);
 }
 
 /** Evaluate editor source with only the given globals in scope; returns its last expression. */

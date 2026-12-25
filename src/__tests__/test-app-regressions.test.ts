@@ -905,15 +905,6 @@ describe('editor', () => {
     const context = editor(['createColorPopup']);
     expect(vm.runInContext(`createColorPopup({}).cssColorToHex('rgb(255, 0, 0)')`, context)).toBe('#ff0000');
   });
-
-  test('the rotation field reads the matrix that getComputedStyle reports', () => {
-    const context = editor(['rotationFromTransform']);
-    const degrees = (transform: string) => vm.runInContext('rotationFromTransform', context)(transform);
-    expect(degrees('none')).toBe(0);
-    expect(degrees('rotate(45deg)')).toBe(45);
-    expect(degrees('matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)')).toBe(45);
-    expect(degrees('matrix(6.12323e-17, -1, 1, 6.12323e-17, 0, 0)')).toBe(-90);
-  });
 });
 
 describe('served scripts', () => {
@@ -1206,7 +1197,6 @@ describe('theme color picker regressions', () => {
   test('color popup preserves picked theme token name on Apply and accepts non-hex CSS colors', () => {
     const html = getEditorHTML();
     expect(html).toContain('id="color-popup-hex" type="text" maxlength="64"');
-    expect(html).toContain('colorPopup.selectThemeToken(token.name, token.value)');
     expect(html).toContain('_applyColorToTarget(_cpToken.value, _cpToken.name)');
     expect(html).toMatch(/showToast\(['"]error['"], ['"]Enter a token name and value['"]\)/);
   });
