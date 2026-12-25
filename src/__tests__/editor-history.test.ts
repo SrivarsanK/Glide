@@ -119,14 +119,16 @@ test('a history step\'s reply moves the position in the steps already listed', (
   expect(calls).toEqual(['listed nothing new at 0']);
 });
 
-test('Undo Last asks the server for one step back, wherever this editor thinks the project is', () => {
+test('Undo Last names the step it takes back, so the server can refuse when it is no longer the last one', () => {
   const sent: object[] = [];
-  run(`${declarations('triggerUndo')}; (${option('createStudioShell', 'onUndoLast')})()`, {
+  const click = (stack: object[], currentIndex: number) => run(`${declarations('triggerUndo')}; (${option('createStudioShell', 'onUndoLast')})()`, {
     transport: { isOpen: () => true, send: (message: object) => sent.push(message) }, showToast() {},
-    // Two steps behind the server: a jump to the step before this one would take back three.
-    historyPanel: { position: () => ({ stack: [entry('a'), entry('b')], currentIndex: 1 }) },
+    historyPanel: { position: () => ({ stack, currentIndex }) },
   });
-  expect(sent).toEqual([{ type: 'undo' }]);
+  click([entry('a'), entry('b'), entry('c')], 1);
+  // No step to name: the server says that there is nothing to undo.
+  click([entry('a')], -1);
+  expect(sent).toEqual([{ type: 'undo', entry: 'b' }, { type: 'undo' }]);
 });
 
 test('every way to undo or redo says so only once the step is sent', () => {
@@ -137,7 +139,7 @@ test('every way to undo or redo says so only once the step is sent', () => {
     run(`${declarations('triggerUndo')}; ${action}`, {
       // A save in progress makes the transport refuse a history step, and say so itself.
       transport: { isOpen: () => true, send: () => accepted }, showToast: (_kind: string, message: string) => toasts.push(message),
-      window: {}, document: { querySelector: () => null },
+      window: {}, document: { querySelector: () => null }, historyPanel: { position: () => ({ stack: [], currentIndex: -1 }) },
     });
     return toasts;
   };

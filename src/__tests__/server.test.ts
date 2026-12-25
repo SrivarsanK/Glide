@@ -138,6 +138,28 @@ test('two undos sent at once each announce the history position they restored', 
   expect(received).toEqual([0, ['first', 0], -1, ['second', -1]]);
 });
 
+test('a save is listed before its reply, so an undo asked for right after it can name it', async () => {
+  const f = await startTestProject(), client = await f.connect(), received: string[] = [];
+  client.on('message', data => received.push(JSON.parse(String(data)).type));
+  await request(client, f.edit({ type: 'text', value: 'Changed' }));
+  await request(client, { type: 'list-routes' }, 'routes');
+  expect(received.filter(type => type === 'status' || type === 'HISTORY_UPDATE')).toEqual(['HISTORY_UPDATE', 'status']);
+});
+
+test('two tabs that undo the same step take back that step only', async () => {
+  const f = await startTestProject(), tab1 = await f.connect(), tab2 = await f.connect();
+  await request(tab1, f.edit({ type: 'text', value: 'Changed' }));
+  const before = f.read();
+  await request(tab1, f.edit({ type: 'retag', tagName: 'a' }));
+  const { stack } = await request(tab1, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+  // Neither tab has heard of the other's undo when it asks.
+  const replies = await Promise.all([tab1, tab2].map((tab, i) => request(tab, { type: 'undo', transactionId: `undo-${i}`, entry: stack[1].id })));
+  expect(replies.filter(reply => reply.success)).toHaveLength(1);
+  expect(replies.find(reply => !reply.success).error).toBe('NOTHING_TO_UNDO: Nothing undone. The last change is a different one now.');
+  expect(f.read()).toBe(before);
+  expect((await request(tab2, { type: 'undo', transactionId: 'undo-next', entry: stack[0].id })).success).toBe(true);
+});
+
 test('retries a transaction without another write, observer notification, or history entry', async () => {
   const f = await startTestProject(), client = await f.connect();
   let calls = 0;

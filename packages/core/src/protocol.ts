@@ -115,6 +115,8 @@ interface InsertionPoint {
 export type RequestId = number | string;
 
 interface HistoryStep { transactionId?: string }
+/** `entry` is the id of the step to take back. When another step is the last one by then, nothing is undone. */
+interface UndoStep extends HistoryStep { entry?: string }
 
 interface NoFields {}
 
@@ -153,8 +155,8 @@ export interface ClientMessages {
   'git-branch-publish': NoFields;
   /** A bad port still gets a `target-port` reply, because the editor holds the page load until one comes. */
   'set-target-port': { port?: unknown };
-  undo: HistoryStep;
-  UNDO: HistoryStep;
+  undo: UndoStep;
+  UNDO: UndoStep;
   redo: HistoryStep;
   REDO: HistoryStep;
   JUMP_TO_HISTORY: HistoryStep & { index?: number };

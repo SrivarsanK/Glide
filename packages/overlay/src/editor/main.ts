@@ -1277,7 +1277,7 @@ function applyTransactionMappings(message) {
       delete restored.gone;
       if (historyId) restored.verifiedEntry = historyId;
       delete restored.goneEntry;
-      // Status for a delete arrives before its history entry exists. Undo has the entry on the redo stack.
+      // An undo or a jump leaves the step that deleted it on the redo stack.
       if (restoring) {
         // The status names steps by id only: the panel has what they changed.
         const ids = (history || []).slice(historyIndex + 1).map(entry => entry.id);
@@ -5947,8 +5947,9 @@ function showSaveFlash() {
 }
 
 function triggerUndo() {
+  const { stack, currentIndex } = historyPanel.position();
   // The transport refuses it while a save is running, and says so itself.
-  if (transport.isOpen() && transport.send({ type: 'undo' })) showToast('info', 'Undoing last change...');
+  if (transport.isOpen() && transport.send({ type: 'undo', entry: stack[currentIndex]?.id })) showToast('info', 'Undoing last change...');
 }
 window.triggerUndo = triggerUndo;
 

@@ -813,7 +813,7 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
     return;
   }
   try {
-    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action);
+    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action, 'entry' in message ? message.entry : undefined);
     const state = ctx.history.getState();
     if (result.success) {
       // Neither step is awaited, so this update and reply go out before the next restore's.

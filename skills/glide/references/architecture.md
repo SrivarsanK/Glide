@@ -137,6 +137,6 @@ The first message must be `hello` with the session token from the editor page. O
 | `agent-query` / `agent-query-result` | Both | Server → Client live MCP canvas queries (`get_selection`, `capture_screenshot`, `inspect_element`, `get_requests`, `resolve_request`) and Client → Server replies |
 | `agent-activity` | Server → Client | Live MCP tool-call presence broadcast shown in `#agent-badge` |
 | `agent-edit` | Server → Client | An MCP edit was saved: `changedFiles`, `selectionRemaps` and `deletedSourceIds`, sent before the new `tree` so the selection and staged edits follow |
-| `undo`, `redo` (also `UNDO`, `REDO`), `JUMP_TO_HISTORY`, `GET_HISTORY` | Client → Server | History; replies with `HISTORY_UPDATE` (and `status` on undo/redo) |
+| `undo`, `redo` (also `UNDO`, `REDO`), `JUMP_TO_HISTORY`, `GET_HISTORY` | Client → Server | History; replies with `HISTORY_UPDATE` (and `status` on undo/redo). `undo` can name its step in `entry`, and is refused with `NOTHING_TO_UNDO` when another step is the last one |
 | `git-branch-create`, `git-branch-finalize`, `git-branch-publish` | Client → Server | Git sandbox, commit, push, and PR publish; reply `git-status` |
 | `set-target-port` / `target-port` | Both | Point standalone proxy server at a different local dev server port |
