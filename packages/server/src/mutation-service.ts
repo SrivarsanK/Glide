@@ -38,6 +38,7 @@ export interface MutationOperation extends MutationScope {
   column: number;
   hash?: string;
   sideEffectDigests?: Record<string, string>;
+  ifUnchanged?: boolean;
   change: SourceChange | ThemeChange;
 }
 
@@ -89,7 +90,9 @@ function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: 
   if (edit.expectedDigest === buffer.digest) return edit;
   const { source, parentId, siblingId, sources, variant, classTarget } = edit.change;
   if (variant || (classTarget && classTarget.kind !== 'element')) revisions.refuseOutsideSaves(buffer.file, edit.expectedDigest);
-  const follow = (place: Place) => revisions.follow(buffer.file, edit.expectedDigest, actor, edit.change.type, place, page);
+  // A delete already asks for an element that nobody else changed.
+  const type = edit.ifUnchanged ? 'delete' : edit.change.type;
+  const follow = (place: Place) => revisions.follow(buffer.file, edit.expectedDigest, actor, type, place, page);
   const followRef = <T extends string | undefined>(ref: T): T => {
     const point = refPlace(ref);
     if (!point) return ref;
@@ -108,7 +111,7 @@ function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: 
 /** Apply edits in memory before any file write. */
 export class MutationService {
   private queue: Promise<unknown> = Promise.resolve();
-  private completed = new Map<string, { signature: string; result: MutationResult }>();
+  private completed = new Map<string, { signature: string; result: MutationResult; applied?: MutationOperation[] }>();
   readonly projectRoot: string;
   readonly revisions: RevisionLog;
   private paths: ProjectPaths;
@@ -129,6 +132,11 @@ export class MutationService {
     this.revisions = new RevisionLog(options.onOutsideSave);
     this.paths = new ProjectPaths(projectRoot);
     this.projectRoot = this.paths.root;
+  }
+
+  /** What a transaction saved, with each operation on the element it was applied to. An outside save can have moved that one. */
+  applied(transactionId: string): MutationOperation[] {
+    return this.completed.get(transactionId)?.applied ?? [];
   }
 
   /** `page` tells the user's editor tabs apart. */
@@ -281,6 +289,7 @@ export class MutationService {
       }));
       const deletedSourceIds: string[] = [...(restoration?.deletedSourceIds ?? [])];
       const createdSourceIds: string[] = [...(restoration?.createdSourceIds ?? [])];
+      const applied = [...operations];
       const rewrittenSourceIds: string[] = [];
       const variableWrites: { file: string; variable: string; channels: boolean; hasAlphaSlot?: boolean; dark: boolean; value: string }[] = [];
       const externalSnapshots = new Map<string, { content: string; mode: number }>();
@@ -423,6 +432,7 @@ export class MutationService {
             const readOnly = place && this.options.readOnlyReason?.(buffer.file, place.line, place.column);
             if (readOnly) throw new Error(readOnly);
           }
+          applied[operations.indexOf(edit)] = followed;
           return followed;
         });
         if (isTemplateFile(buffer.file)) {
@@ -604,7 +614,7 @@ export class MutationService {
         createdSourceIds,
         rewrittenSourceIds,
       };
-      this.completed.set(transactionId, { signature, result });
+      this.completed.set(transactionId, { signature, result, applied });
       // Results are kept only so a retried request gets the same answer; drop the oldest in a long session.
       if (this.completed.size > 200) this.completed.delete(this.completed.keys().next().value!);
       return result;

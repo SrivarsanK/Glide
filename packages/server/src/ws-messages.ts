@@ -85,7 +85,7 @@ const change = object<SourceChange>({
   })),
 });
 
-const sourceEdit: Fields<SourceEdit> = { ...target, ...mutationScope, operationId: optional(text), sideEffectDigests: digests, change };
+const sourceEdit: Fields<SourceEdit> = { ...target, ...mutationScope, operationId: optional(text), sideEffectDigests: digests, ifUnchanged: optional(flag), change };
 
 const structuralEdit: Fields<ClientMessages['insert']> = {
   ...structuralFields, ...mutationScope, transactionId, operationId: optional(text), file: text, expectedDigest: optional(text),

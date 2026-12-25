@@ -406,7 +406,9 @@ test('a newer value for an element that a tree shows again does not replace the 
   expect(page.sent[0].edits.map((edit: any) => [edit.expectedDigest, edit.change.value])).toEqual([['a1', 'newest']]);
   staging.settle({ type: 'status', action: 'batch-edit', success: true, count: 1, transactionId: page.sent[0].batchId } as any);
   staging.applyRest();
-  expect(page.sent[1].edits.map((edit: any) => [edit.expectedDigest, edit.change.value])).toEqual([['a2', 'other']]);
+  // Nothing says whether it is for another element, so it may only be saved where nobody changed its own.
+  expect(page.sent.map(batch => batch.edits.map((edit: any) => [edit.expectedDigest, edit.change.value, edit.ifUnchanged])))
+    .toEqual([[['a1', 'newest', undefined]], [['a2', 'other', true]]]);
   expect(page.toasts).not.toContain(REPLACED);
 });
 

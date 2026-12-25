@@ -408,8 +408,10 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
         position: message.position,
       },
     });
-    // The paste was refused, or an earlier try of the same request saved it with a file of its own.
-    if (graphic && !saved) fs.rmSync(ctx.projectPaths.resolve(`public${graphic}`));
+    // The paste was refused, or an earlier try of the same request saved it with a file of its own. A failed save that could
+    // not be taken back leaves the markup in the source.
+    const used = () => fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(graphic);
+    if (graphic && !saved && !used()) fs.rmSync(ctx.projectPaths.resolve(`public${graphic}`));
   } catch (error: any) {
     sendMessage(ws, {
       type: 'status',

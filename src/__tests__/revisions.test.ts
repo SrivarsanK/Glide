@@ -31,7 +31,7 @@ const PAGE = [
   '',
 ].join('\n');
 
-interface Edit { file?: string; line: number; column: number; change: SourceChange; sideEffectDigests?: Record<string, string> }
+interface Edit { file?: string; line: number; column: number; change: SourceChange; sideEffectDigests?: Record<string, string>; ifUnchanged?: boolean }
 interface Outcome { success: boolean; error?: string }
 interface Bench {
   read(file?: string): string;
@@ -179,6 +179,17 @@ describe.each([['the save service', serviceBench], ['a running server', serverBe
     // A style does not touch the prose, so both stay.
     expect((await f.send(second, version, { ...at(PAGE, '<li>One'), change: style({ color: 'red' }) })).success).toBe(true);
     expect(f.read()).toMatch(/color: "red"[^]*New prose/);
+  });
+
+  test('refuses an edit that wants its element unchanged once anyone else changed it, and follows it when it only moved', async () => {
+    const f = await page(), version = await f.open(), blue = { change: style({ color: 'blue' }), ifUnchanged: true };
+    expect((await f.send('agent', version, { ...at(PAGE, '<p>'), change: style({ color: 'red' }) })).success).toBe(true);
+    f.outside(addLines);
+    const saved = f.read();
+    expect(await f.send('you', version, { ...at(PAGE, '<p>'), ...blue })).toMatchObject({ success: false, error: expect.stringMatching(/^CONFLICT: /) });
+    expect(f.read()).toBe(saved);
+    expect((await f.send('you', version, { ...at(PAGE, '<footer>'), ...blue })).error ?? '').toBe('');
+    expect(f.read()).toMatch(/<footer[^]*color: "blue"[^]*Foot/);
   });
 
   test('replaces text of its own that was still on its way', async () => {
@@ -662,6 +673,37 @@ describe('what a running server tells the open editors', () => {
     expect((await paste()).success).toBe(false);
     await sync(client);
     expect(files()).toBe(1);
+  });
+
+  test('a pasted graphic stays while the page shows it, also when the save failed and could not be taken back', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
+    const { options } = (f.server as unknown as { mutations: { options: { onSaved?: () => void } } }).mutations;
+    options.onSaved = () => {
+      f.write('App.tsx', f.read() + '// Another program\n');
+      throw new Error('Disk full');
+    };
+    const result = await request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content, ...target('<main>'), expectedDigest: contentDigest(PAGE) });
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/Disk full.*RECOVERY_CONFLICT/) });
+    await sync(client);
+    const [, graphic] = /src="(.*?)"/.exec(f.read())!;
+    expect(fs.existsSync(path.join(f.root, 'public', graphic))).toBe(true);
+  });
+
+  test('observers and the log hear of the element that was edited, not of the place it had before', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const seen: unknown[] = [], version = (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest;
+    f.server.onEdit((_file, line, column, change, hash) => { seen.push({ line, column, hash, sibling: (change as SourceChange).siblingId }); });
+    f.write('App.tsx', addLines(PAGE));
+    const ref = (tag: string) => { const { line, column } = at(PAGE, tag); return `App.tsx:${line}:${column}`; };
+    const move: SourceChange = { type: 'reorder', source: ref('<li>Two'), parentId: ref('<ul>'), siblingId: ref('<li>One'), position: 'before' };
+    const result = await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<li>Two'), expectedDigest: version, change: move });
+    expect(result.error ?? '').toBe('');
+    await sync(client);
+    const now = at(addLines(PAGE), '<li>Two'), sibling = at(addLines(PAGE), '<li>One');
+    expect(seen).toEqual([{ ...now, hash: computeNodeHash('<li>Two</li>'), sibling: expect.stringContaining(`:${sibling.line}:${sibling.column}`) }]);
+    expect(log.mock.calls.flat().join('\n')).toContain(`App.tsx:${now.line}`);
+    log.mockRestore();
   });
 
   test('a save is announced when its ID was already used by one that the server has forgotten', async () => {

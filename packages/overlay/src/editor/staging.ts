@@ -16,6 +16,8 @@ interface StagedEdit {
   /** The element that shows the edit. A shared component's edit is written somewhere else. */
   previewTarget: string;
   sideEffectDigests?: Record<string, string>;
+  /** Set when nothing says whether a newer value is for the same element. Then this one must not replace that value. */
+  ifUnchanged?: boolean;
 }
 
 interface Batch {
@@ -161,10 +163,10 @@ export function createStaging(options: StagingOptions) {
     options.scope.entries(change).forEach(entry => {
       const old = byKey.get(entry.key);
       if (old && old.parsed.expectedDigest !== expectedDigest) {
-        // Next to an edit that was set apart, the old one is for another element, so both stay. Otherwise it is most likely for
-        // this one, and Apply would save it after the newer value.
+        // Next to an edit that was set apart, the old one is likely for another element, so both stay, and the server saves it
+        // only if nobody changed its element. Otherwise it is most likely for this one, and Apply would save it after the newer value.
         const oldPlace = apart(place, old.parsed.expectedDigest);
-        if (same?.has(entry.key)) staged.set(oldPlace, new Map(staged.get(oldPlace)).set(entry.key, old));
+        if (same?.has(entry.key)) staged.set(oldPlace, new Map(staged.get(oldPlace)).set(entry.key, { ...old, ifUnchanged: true }));
         else replacedOld = true;
       }
       same?.delete(entry.key);
@@ -234,8 +236,8 @@ export function createStaging(options: StagingOptions) {
     if (!items.length) return;
     pendingBatch = {
       batchId: 'batch:' + crypto.randomUUID(),
-      edits: items.map(({ parsed, sideEffectDigests, change }) =>
-        ({ ...parsed, hash: parsed.hash ?? undefined, ...(sideEffectDigests ? { sideEffectDigests } : {}), change })),
+      edits: items.map(({ parsed, sideEffectDigests, ifUnchanged, change }) =>
+        ({ ...parsed, hash: parsed.hash ?? undefined, ...(sideEffectDigests ? { sideEffectDigests } : {}), ...(ifUnchanged ? { ifUnchanged } : {}), change })),
       items,
       continueAfter: items.length < all.length,
     };

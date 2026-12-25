@@ -898,7 +898,7 @@ export class GlideServer {
         hash: parsed?.hash, change: { ...message, source: target, parentId: message.newParentId || message.parentId, sources: message.selectedIds } }];
     }
     const operations = edits.map((edit, index): MutationOperation => {
-      const { file, line, column, hash, sideEffectDigests, change } = edit;
+      const { file, line, column, hash, sideEffectDigests, ifUnchanged, change } = edit;
       const changeScope: MutationScope = isThemeChange(change) ? {} : change;
       const scope: MutationScope = {
         breakpoint: edit.breakpoint ?? changeScope.breakpoint,
@@ -906,7 +906,7 @@ export class GlideServer {
         authoringRepresentation: edit.authoringRepresentation ?? changeScope.authoringRepresentation,
       };
       return { operationId: edit.operationId || `${transactionId}:${index}`, filePath: file, expectedDigest: edit.expectedDigest ?? '',
-        line, column, hash, sideEffectDigests, ...scope, change: { ...change, ...scope } };
+        line, column, hash, sideEffectDigests, ifUnchanged, ...scope, change: { ...change, ...scope } };
     });
     for (const op of operations) {
       const reason = this.ownerEditError(op.filePath, op.line, op.column, op.expectedDigest);
@@ -924,14 +924,15 @@ export class GlideServer {
     sendMessage(ws, { type: 'status', action: message.type, ...result,
       count: result.success ? result.operationResults.length : 0 });
     if (saved) {
+      const applied = this.mutations.applied(transactionId);
       void afterCommit('update', () => this.broadcast({ ...result, type: 'source-saved', actor: 'you' }, ws));
       if (result.changedFiles.length > 0) {
         await afterCommit('log', () => {
-          const { target, detail } = summarizeMutationForLog(operations, result.changedFiles, this.projectPaths.root);
+          const { target, detail } = summarizeMutationForLog(applied, result.changedFiles, this.projectPaths.root);
           console.log(formatGlideLog('edit', target, { detail, durationMs: Date.now() - startedAt }));
         });
       }
-      for (const op of operations) for (const callback of this.editCallbacks) {
+      for (const op of applied) for (const callback of this.editCallbacks) {
         await afterCommit('observer', () => callback(op.filePath, op.line, op.column, op.change as EditChange, op.hash));
       }
     }

@@ -85,6 +85,8 @@ interface SourceTarget {
 export interface SourceEdit extends SourceTarget, MutationScope {
   operationId?: string;
   sideEffectDigests?: Record<string, string>;
+  /** Refuse the edit when anyone else changed the element since, also in a way that could be kept. */
+  ifUnchanged?: boolean;
   change: SourceChange;
 }
 
