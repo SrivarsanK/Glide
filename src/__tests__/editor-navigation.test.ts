@@ -2,6 +2,7 @@ import vm from 'node:vm';
 import { parse } from '@babel/parser';
 import { expect, test, vi } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
+import { declarations } from './editor-script.js';
 
 const script = getEditorHTML().match(/<script>\s*([\s\S]*?)<\/script>/)![1];
 const ast = parse(script);
@@ -68,7 +69,7 @@ function harness({ zoomMenuOpen = false } = {}) {
     selectedElement: null, selectedSources: [],
     spaceHeld: false, isDragging: false, canvasContainer: (() => { const classes = new Set<string>(); return { style: { cursor: 'default' }, classes, classList: { add: (name: string) => classes.add(name), remove: (name: string) => classes.delete(name) } }; })(),
   });
-  return { calls, context, leftSidebar, rightSidebar, btnLeft, btnRight, handle: vm.runInContext('(' + mainHandler + ')', context) };
+  return { calls, context, leftSidebar, rightSidebar, btnLeft, btnRight, handle: vm.runInContext(declarations('triggerUndo') + '; (' + mainHandler + ')', context) };
 }
 
 function event(key: string, extra: Record<string, unknown> = {}) {

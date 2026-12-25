@@ -2126,18 +2126,12 @@ document.addEventListener('keydown', (e) => {
   // Ctrl+Z = undo, Ctrl+Shift+Z / Ctrl+Y = redo
   if (ctrl && (key === 'z' || key === 'Z') && !e.shiftKey) {
     e.preventDefault();
-    if (transport.isOpen()) {
-      transport.send({ type: 'undo' });
-      showToast('info', 'Undoing last change...');
-    }
+    triggerUndo();
     return;
   }
   if (ctrl && (((key === 'z' || key === 'Z') && e.shiftKey) || key === 'y' || key === 'Y')) {
     e.preventDefault();
-    if (transport.isOpen()) {
-      transport.send({ type: 'redo' });
-      showToast('info', 'Redoing last change...');
-    }
+    if (transport.isOpen() && transport.send({ type: 'redo' })) showToast('info', 'Redoing last change...');
     return;
   }
 
@@ -5952,12 +5946,11 @@ function showSaveFlash() {
   el.addEventListener('animationend', () => el.remove());
 }
 
-window.triggerUndo = function() {
-  if (transport.isOpen()) {
-    transport.send({ type: 'undo' });
-    showToast('info', 'Undoing last change...');
-  }
-};
+function triggerUndo() {
+  // The transport refuses it while a save is running, and says so itself.
+  if (transport.isOpen() && transport.send({ type: 'undo' })) showToast('info', 'Undoing last change...');
+}
+window.triggerUndo = triggerUndo;
 
 // ═══════════════════════════════════════════════════════════════
 // PAGE-LEVEL PROPERTIES LISTENERS (FIGMA COPY)
@@ -6117,7 +6110,7 @@ studioShell = createStudioShell({
       showToast('error', 'Not connected to Glide server.');
       return;
     }
-    if (transport.send({ type: 'undo' })) showToast('info', 'Undoing last change...');
+    triggerUndo();
   },
   onOpenBranchModal: function() {
     const btn = document.getElementById('btn-branching');
