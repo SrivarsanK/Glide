@@ -434,6 +434,18 @@ describe('what a running server tells the open editors', () => {
     expect(heard).toMatchObject([{ type: 'synced', requestId: syncs }]);
   });
 
+  test('an undo names the elements whose text it gives back, so a text staged in another tab stays on its own version', async () => {
+    const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
+    const heard = listen(b);
+    await request(a, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest: contentDigest(PAGE), change: text('Mine') });
+    await request(a, { type: 'undo', transactionId: randomUUID() });
+    await sync(b);
+    const { line, column } = at(PAGE, '<p>');
+    const [saved, undone] = heard.filter(message => message.type === 'source-saved');
+    expect(saved.rewrittenSourceIds).toContain(`App.tsx:${line}:${column}`);
+    expect(undone.rewrittenSourceIds).toEqual(expect.arrayContaining([`App.tsx:${line}:${column}`]));
+  });
+
   test('an undo that is sent again gets its answer again, and the other editors hear of it once', async () => {
     const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
     const undo = { type: 'undo', transactionId: randomUUID() };

@@ -197,6 +197,16 @@ describe('a comment pin belongs to the version it was placed on', () => {
     expect(run('pins()')).toEqual(placed);
   });
 
+  test('a missed save followed by one in which no element moved leaves it on its own version', () => {
+    const { run } = setup();
+    pinned(run);
+    const saved = (oldDigest: string, newDigest: string, ids: object) => run(`acceptOtherSave(${JSON.stringify({ type: 'source-saved', actor: 'external', success: true, transactionId: newDigest,
+      changedFiles: [{ path: 'App.tsx', relativePath: 'App.tsx', oldDigest, newDigest }], selectionRemaps: [], deletedSourceIds: [], createdSourceIds: [], rewrittenSourceIds: [], ...ids })})`);
+    saved('missed', 'filled', { createdSourceIds: ['App.tsx:3:5', 'App.tsx:4:5'] });
+    saved('filled', 'emptied', { deletedSourceIds: ['App.tsx:3:5', 'App.tsx:4:5'] });
+    expect(run('pins()')).toEqual(placed);
+  });
+
   test('a page that is opened again takes the notes as placed on the version it finds, except for deleted ones', () => {
     const { run, outside } = setup();
     pinned(run);

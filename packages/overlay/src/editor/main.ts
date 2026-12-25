@@ -1390,11 +1390,7 @@ function applyTransactionMappings(message, untracked = []) {
       draftAnchor = nextDraft;
     }
   }
-  if (!remaps.length) {
-    if (commentsMoved && typeof saveComments === 'function') saveComments();
-    return;
-  }
-  trackStaleStamps(remaps.filter(item => !untracked.some(file => sameSourceFile((parseSource(item.oldSourceId) || {}).file, file))));
+  // Also when no element moved: each pin still notes which version its place is from.
   if (typeof canvasComments !== 'undefined' && canvasComments.some(item => item.source && !item.gone && !settledComments.has(item))) {
     canvasComments = canvasComments.map(item => (item.source && !item.gone && !settledComments.has(item) ? movePin(item) : item));
     commentsMoved = true;
@@ -1403,6 +1399,8 @@ function applyTransactionMappings(message, untracked = []) {
     draftAnchor = movePin(draftAnchor);
   }
   if (commentsMoved && typeof saveComments === 'function') saveComments();
+  if (!remaps.length) return;
+  trackStaleStamps(remaps.filter(item => !untracked.some(file => sameSourceFile((parseSource(item.oldSourceId) || {}).file, file))));
   selectedSources = selectedSources.map(remap);
   const remapOwners = item => (Array.isArray(item.owners) ? { ...item, owners: item.owners.map(owner => ({ ...owner, source: remap(owner.source) })) } : item);
   if (selectionSnapshots.size) {
@@ -5186,7 +5184,7 @@ function openNewCommentComposer(x, y, anchor) {
   const container = document.getElementById('comments-container');
   if (!container) return;
   activeCommentId = null;
-  draftAnchor = anchor || null;
+  draftAnchor = anchor ? { ...anchor, digest: getFileDigest((parseSource(anchor.source) || {}).file) } : null;
   renderComments();
 
   const existingTemp = document.getElementById('temp-comment-pin');

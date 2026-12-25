@@ -568,7 +568,9 @@ export class MutationService {
         if (!buffer) continue;
         buffer.moves.set(placeKey(place), { ...remap.newCoordinates, hash: remap.newHash, oldHash: remap.oldHash });
         // History does not say which element got its old text back, so every element it changed counts.
-        if (remap.newHash !== remap.oldHash) buffer.rewritten.add(placeKey(place));
+        if (remap.newHash === remap.oldHash) continue;
+        buffer.rewritten.add(placeKey(place));
+        rewrittenSourceIds.push(remap.oldSourceId);
       }
       const result: MutationResult = {
         transactionId, success: true,

@@ -304,6 +304,7 @@ describe('editor', () => {
 
     vm.runInContext(`
       openNewCommentComposer(4, 5, { source: 'src/App.tsx:3:40', tag: 'div' });
+      var openedOn = draftAnchor.digest;
       applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'e' }],
         deletedSourceIds: ['src/App.tsx:3:40'], selectionRemaps: [
           { oldSourceId: 'src/App.tsx:3:70', oldHash: '00000000', newHash: 'bbbbbbbb', newCoordinates: { line: 3, column: 40 } }
@@ -313,6 +314,7 @@ describe('editor', () => {
     `, context);
     expect(vm.runInContext('canvasComments[canvasComments.length - 1]', context)).toMatchObject({
       source: 'src/App.tsx:3:40', digest: 'd', tag: 'div', gone: true, kind: 'request', reviveDigest: 'd', goneDigest: 'e' });
+    expect(vm.runInContext('openedOn', context)).toBe('d');
   });
 
   test('undo of a delete restores that request, and a different file does not', () => {
