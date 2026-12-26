@@ -385,6 +385,7 @@ export class HistoryStore {
         if (JSON.stringify(this.getState()) !== fingerprint) {
           throw new Error('HISTORY_CONFLICT: History changed during restoration.');
         }
+        if (targetIndex === this.currentIndex) return;
         this.currentIndex = targetIndex;
         // An undo asked for before this move can arrive after it. With a new time, it no longer names this step.
         if (targetIndex >= 0) this.stack[targetIndex].timestamp++;

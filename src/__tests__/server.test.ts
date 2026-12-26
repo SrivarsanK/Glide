@@ -229,12 +229,33 @@ test('an undo never takes back a step that another tab made the last one again s
   expect(f.read()).toBe(first);
 
   const [current] = await steps();
+  // A click on the step the project is at moves nothing, so the undo still names it.
+  expect((await request(other, { type: 'JUMP_TO_HISTORY', transactionId: String(id++), index: 0 })).success).toBe(true);
   expect((await send(tab, 'undo', current)).success).toBe(true);
   expect(f.read()).toBe(original);
   expect((await send(tab, 'undo', current)).error).toBe('NOTHING_TO_UNDO: Nothing to undo.');
   expect((await send(other, 'redo')).success).toBe(true);
   expect((await send(tab, 'undo', current)).error).toMatch(stale);
   expect(f.read()).toBe(first);
+});
+
+test('each save is answered with its own step, in the order of the saves, while a slow observer runs', async () => {
+  const f = await startTestProject(), tab = await f.connect(), other = await f.connect(), seen: string[] = [];
+  tab.on('message', data => {
+    const message = JSON.parse(String(data));
+    if (message.type === 'HISTORY_UPDATE') seen.push('update ' + message.currentIndex);
+    if (message.type === 'status') seen.push('reply ' + message.history.currentIndex);
+  });
+  let finish = () => {}, calls = 0;
+  const slow = new Promise<void>(resolve => { finish = resolve; });
+  f.server.onEdit(() => calls++ ? undefined : slow);
+  const first = request(tab, f.edit({ type: 'text', value: 'Changed' }));
+  await vi.waitFor(() => expect(calls).toBe(1));
+  const second = await request(other, f.edit({ type: 'retag', tagName: 'a' }));
+  finish();
+  expect((await first).history).toEqual({ stack: second.history.stack.slice(0, 1), currentIndex: 0 });
+  await request(tab, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+  expect(seen.slice(0, 3)).toEqual(['update 0', 'reply 0', 'update 1']);
 });
 
 test('an editor that missed a history update gets the list when its undo is refused, so its next undo works', async () => {

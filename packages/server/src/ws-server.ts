@@ -894,6 +894,11 @@ export class GlideServer {
     }
     const startedAt = Date.now();
     const result = await this.mutations.execute(transactionId, operations);
+    // The update goes before the reply, as for an undo: the editor may act on the list as soon as it has the reply.
+    // Both go before anything is awaited: another save could land meanwhile, and this reply would name its step.
+    if (result.success) void afterCommit('update', () => this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() }));
+    sendMessage(ws, { type: 'status', action: message.type, ...result,
+      ...(result.success ? { count: result.operationResults.length, history: this.history.getPosition() } : { count: 0 }) });
     if (result.success && !this.notifiedTransactions.has(transactionId)) {
       this.notifiedTransactions.add(transactionId);
       if (this.notifiedTransactions.size > 200) this.notifiedTransactions.delete(this.notifiedTransactions.values().next().value!);
@@ -907,10 +912,6 @@ export class GlideServer {
         await afterCommit('observer', () => callback(op.filePath, op.line, op.column, op.change as EditChange, op.hash));
       }
     }
-    // Before the reply, as for an undo: the editor may act on the list as soon as it has the reply.
-    if (result.success) void afterCommit('update', () => this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() }));
-    sendMessage(ws, { type: 'status', action: message.type, ...result,
-      ...(result.success ? { count: result.operationResults.length, history: this.history.getPosition() } : { count: 0 }) });
     if (result.success) await afterCommit('theme', () => {
       const themeFile = result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path));
       if (themeFile) this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
