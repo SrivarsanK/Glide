@@ -1313,38 +1313,62 @@ describe('what a running server tells the open editors', () => {
     }
   });
 
-  test('pastedGraphic re-checks disk at save time and cleans up newly written files when commit fails', async () => {
-    const f = await startTestProject(PAGE), client = await f.connect();
-    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+  test('a pasted graphic goes by the file as it is when it is saved', async () => {
+    const f = await startTestProject(PAGE);
     const svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M4 4 '.repeat(1000)}" /></svg>`;
     const first = pastedGraphic(f.root, svg);
     first.save();
     const assetPath = path.join(f.root, 'public', first.url);
     expect(fs.existsSync(assetPath)).toBe(true);
 
-    // Queue-wait delete: pre-checked graphic sees existing file, then file vanishes before save().
+    // The file goes between the check and the save.
     const second = pastedGraphic(f.root, svg);
     fs.rmSync(assetPath);
-    const cleanup = second.save();
+    const takeBack = second.save();
     expect(fs.existsSync(assetPath)).toBe(true);
-    expect(typeof cleanup).toBe('function');
+    expect(typeof takeBack).toBe('function');
 
-    // Queue-wait tamper: pre-checked graphic sees matching file, then another program overwrites it before save().
+    // Another program writes over it between the check and the save.
     const third = pastedGraphic(f.root, svg);
     fs.writeFileSync(assetPath, '<svg>tampered</svg>');
     expect(() => third.save()).toThrow(/^CONFLICT:/);
     fs.rmSync(assetPath);
+  });
 
-    // Commit failure after beforeSave: rename throws -> newly created SVG is removed (no orphan).
-    const mutations = (f.server as unknown as { mutations: { options: { rename?: typeof fs.renameSync } } }).mutations;
-    mutations.options.rename = () => { throw new Error('EIO: simulated rename failure'); };
-    const { line, column } = at(PAGE, '<p>');
-    const failed = await request(client, {
-      type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content: svg,
-      file: 'App.tsx', line, column, expectedDigest: contentDigest(PAGE),
+  test('a failed save takes back only the graphic that it wrote', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const { options } = (f.server as unknown as { mutations: { options: { rename?: typeof fs.renameSync; onPersist?: () => void } } }).mutations;
+    const { rename, onPersist } = options, assets = path.join(f.root, 'public', 'assets');
+    const saved = () => (fs.existsSync(assets) ? fs.readdirSync(assets).length : 0);
+    const paste = (size: number) => request(client, {
+      type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', file: 'App.tsx', ...at(f.read(), '<p>'), expectedDigest: contentDigest(f.read()),
+      content: `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M4 4 '.repeat(size)}" /></svg>`,
     });
-    expect(failed.success).toBe(false);
-    expect(fs.existsSync(assetPath)).toBe(false);
+    options.rename = () => { throw new Error('EIO: the disk failed'); };
+    expect([(await paste(1000)).success, saved()]).toEqual([false, 0]);
+
+    options.rename = rename;
+    expect([(await paste(1000)).success, saved()]).toEqual([true, 1]);
+    options.rename = () => { throw new Error('EIO: the disk failed'); };
+    expect([(await paste(1000)).success, saved()]).toEqual([false, 1]);
+
+    // Another program changes the page before it can be put back, so the page keeps the new image.
+    options.rename = rename;
+    options.onPersist = () => { f.write('App.tsx', `${f.read()}// mine\n`); throw new Error('EIO: the disk failed'); };
+    const failed = await paste(1001);
+    options.onPersist = onPersist;
+    expect([failed.success, failed.error.includes('RECOVERY_CONFLICT'), saved()]).toEqual([false, true, 2]);
+    expect(f.read().match(/pasted-graphic-/g)).toHaveLength(2);
+  });
+
+  test('a pasted graphic does not reuse a file that has another name too', async () => {
+    const f = await startTestProject(PAGE), svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M4 4 '.repeat(1000)}" /></svg>`;
+    const first = pastedGraphic(f.root, svg);
+    first.save();
+    expect(pastedGraphic(f.root, svg).url).toBe(first.url);
+    fs.linkSync(path.join(f.root, 'public', first.url), path.join(f.root, 'other.svg'));
+    expect(pastedGraphic(f.root, svg).url).not.toBe(first.url);
   });
 });
 

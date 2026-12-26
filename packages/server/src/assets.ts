@@ -600,8 +600,8 @@ function readUniqueRegularFile(file: string): Buffer | 'missing' | 'conflict' {
 
 /**
  * Where a pasted SVG goes under `public/assets/`. The name comes from its content, with a number when another file has that
- * name, so the same graphic gets the same URL again. `save` writes it atomically without overwriting other files, and returns
- * a cleanup callback if it created a new file so a failed transaction leaves no orphan asset behind.
+ * name, so the same graphic gets the same URL again. `save` writes it, and never over another file. When it wrote one, it returns
+ * how to remove that again, for a page that could not be saved.
  */
 export function pastedGraphic(projectRoot: string, svg: string): { url: string; save: () => (() => void) | void } {
   const bytes = Buffer.from(svg, 'utf8'), paths = new ProjectPaths(projectRoot);

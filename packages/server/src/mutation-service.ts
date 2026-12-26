@@ -145,7 +145,7 @@ export class MutationService {
     return this.completed.get(transactionId)?.applied ?? [];
   }
 
-  /** `page` tells the user's editor tabs apart. `beforeSave` runs after every check, right before the files are written. */
+  /** `page` tells the user's editor tabs apart. `beforeSave` runs after every check, right before the files are written, and can return how to undo it when they are not. */
   execute(transactionId: string, operations: MutationOperation[], actor: Actor = 'you', page?: string, beforeSave?: () => (() => void) | void): Promise<MutationResult> {
     const run = this.queue.then(() => this.apply(transactionId, operations, actor, page, undefined, beforeSave));
     this.queue = run.catch(() => undefined);
@@ -274,7 +274,7 @@ export class MutationService {
     });
     const buffers = new Map<string, BufferState>();
     const written: BufferState[] = [];
-    let rollbackBeforeSave: (() => void) | void;
+    let rollbackBeforeSave: (() => void) | void = undefined;
     const rename = retryBusy(this.options.rename ?? fs.renameSync);
     try {
       if (!transactionId || !operations.length) throw new Error('INVALID_TRANSACTION: A transaction needs an ID and operations.');
@@ -693,6 +693,7 @@ export class MutationService {
           }
         }
       }
+      // A file that could not be put back can still name what was saved with it.
       if (!rollbackFailed) rollbackBeforeSave?.();
       return failure(reason);
     } finally {

@@ -172,11 +172,9 @@ export function checkOwnerEditError(
     // An older version can have another element at this place. The save looks at where that one is now.
     if (refused && (!expectedDigest || sameContent(expectedDigest, diskDigest))) return refused;
     if (!proof) return null;
-    // A proof belongs to the version it verified; edits naming another version or following a save go through the revision log.
-    if (expectedDigest && expectedDigest !== proof.digest) return null;
     if (!sameContent(diskDigest, proof.digest)) {
-      if (expectedDigest) return null;
-      return 'STALE_DIGEST: File changed before operation. Select the element again.';
+      // An edit that names its version is followed through the saves since then.
+      return expectedDigest ? null : 'STALE_DIGEST: File changed before operation. Select the element again.';
     }
     const range = jsxElementRange(code, line, column, resolvedFile);
     if (!range || computeNodeHash(code.slice(range.start, range.end)) !== proof.hash) return 'STALE_NODE: Reference is stale. Select the element again.';
