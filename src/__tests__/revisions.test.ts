@@ -580,7 +580,8 @@ describe('what a running server tells the open editors', () => {
     const proof = glide.assessOwner({ ...list, sourcesContent: saved }, 'ul');
     expect(proof.digest).toBe(back);
     glide.ownerProof.set(`App.tsx:${list.line}:${list.column}`, proof);
-    await send('edit', { ...list, expectedDigest: back, change: style({ color: 'blue' }) });
+    // The editor names no version for an element that it looked up: the server knows the one it was found in.
+    await send('edit', { ...list, change: style({ color: 'blue' }) });
     const undone = await send('JUMP_TO_HISTORY', { index: -1 });
     expect(sameContent(undone, first) && undone !== first).toBe(true);
   });

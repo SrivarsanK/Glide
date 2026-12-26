@@ -310,11 +310,15 @@ export class MutationService {
         ...remap,
         newCoordinates: { ...remap.newCoordinates },
       }));
-      const remapBuffers = new Map<HistoryRemap, BufferState>();
-      const resolveBuffer = (filePath: string): BufferState | undefined => {
-        const direct = buffers.get(path.resolve(this.projectRoot, filePath));
-        if (direct) return direct;
-        try { return buffers.get(this.paths.sourceFile(filePath)); } catch { return undefined; }
+      // A change can name its file by another spelling than its buffer: a lower-case drive letter, or a link inside the project.
+      const spellings = new Map<string, BufferState | undefined>();
+      const bufferNamed = (file: string): BufferState | undefined => {
+        if (!spellings.has(file)) {
+          let buffer: BufferState | undefined;
+          try { buffer = buffers.get(this.paths.sourceFile(file)); } catch { /* A step in the history can name a link that is gone. */ }
+          spellings.set(file, buffer);
+        }
+        return spellings.get(file);
       };
       const deletedSourceIds: string[] = [...(restoration?.deletedSourceIds ?? [])];
       const createdSourceIds: string[] = [...(restoration?.createdSourceIds ?? [])];
@@ -358,6 +362,7 @@ export class MutationService {
         remaps: Array<{ oldLine: number; oldColumn: number; oldHash: string; newHash: string; newCoordinates: { line: number; column: number } }>,
         removed: Array<{ line: number; column: number }> = [],
       ) => {
+        const newDigest = contentDigest(buffer.after);
         const canonical = buffer.file.replace(/\\/g, '/');
         const aliases = new Set([canonical, ...(buffer.aliases ?? [])]);
         for (const { oldLine, oldColumn, oldHash, newHash, newCoordinates } of remaps) {
@@ -366,17 +371,13 @@ export class MutationService {
         for (const file of aliases) {
           rewrittenSourceIds.push(...[...buffer.rewritten].map(place => `${file}:${place}`));
           deletedSourceIds.push(...removed.map(node => `${file}:${node.line}:${node.column}`));
-          for (const remap of remaps) {
-            const entry: HistoryRemap = {
-              oldSourceId: `${file}:${remap.oldLine}:${remap.oldColumn}`,
-              oldHash: remap.oldHash, newHash: remap.newHash,
-              newDigest: buffer.digest,
-              newCoordinates: remap.newCoordinates,
-              ...(buffer.rewritten.has(`${remap.oldLine}:${remap.oldColumn}`) ? { rewritten: true } : {}),
-            };
-            selectionRemaps.push(entry);
-            remapBuffers.set(entry, buffer);
-          }
+          selectionRemaps.push(...remaps.map(remap => ({
+            oldSourceId: `${file}:${remap.oldLine}:${remap.oldColumn}`,
+            oldHash: remap.oldHash, newHash: remap.newHash,
+            newDigest,
+            newCoordinates: remap.newCoordinates,
+            ...(buffer.rewritten.has(`${remap.oldLine}:${remap.oldColumn}`) ? { rewritten: true } : {}),
+          })));
         }
       };
       const recordFileResult = (
@@ -612,7 +613,7 @@ export class MutationService {
       }
       for (const remap of restoration?.selectionRemaps ?? []) {
         const place = parseSourceRef(remap.oldSourceId, { allowHash: false });
-        const buffer = place && resolveBuffer(place.file);
+        const buffer = place && bufferNamed(place.file);
         if (!buffer) continue;
         buffer.moves.set(placeKey(place), { ...remap.newCoordinates, hash: remap.newHash, oldHash: remap.oldHash });
         if (!remap.rewritten || remap.newHash === remap.oldHash) continue;
@@ -625,11 +626,8 @@ export class MutationService {
         buffer.version = this.revisions.commit(buffer.file, buffer.after, { actor, page, moves, rewritten, added, back });
       }
       for (const remap of selectionRemaps) {
-        let buffer = remapBuffers.get(remap);
-        if (!buffer) {
-          const place = parseSourceRef(remap.oldSourceId, { allowHash: false });
-          buffer = place ? resolveBuffer(place.file) : undefined;
-        }
+        const place = parseSourceRef(remap.oldSourceId, { allowHash: false });
+        const buffer = place && bufferNamed(place.file);
         // A file that the edit did not change stays at its version.
         if (buffer) remap.newDigest = buffer.version ?? buffer.digest;
       }

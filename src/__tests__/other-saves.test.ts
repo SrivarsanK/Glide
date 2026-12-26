@@ -197,6 +197,16 @@ describe('a comment pin belongs to the version it was placed on', () => {
   const placed = [['3:5', false], ['4:5', false]];
   const versionOf = ([message]: ServerMessage[]) => (message.type === 'source-saved' ? message.changedFiles[0].newDigest : '');
 
+  test('the Apply bar warns as soon as the file of a staged edit turns out to have another version', () => {
+    const { run } = setup();
+    pinned(run);
+    const label = () => run(`stagingBar['staging-count'].textContent`);
+    run(`staging.stage('App.tsx:4:5', { type: 'text', value: 'Hi' })`);
+    expect(label()).toBe('1 change staged');
+    run(`setTreelessDigest('App.tsx', 'unheard')`);
+    expect(label()).toBe('1 change staged. Apply may save none');
+  });
+
   test('saves that started from other versions leave it alone, so it is right when its own version comes back', () => {
     const { run, unheard, outside } = setup();
     pinned(run);
