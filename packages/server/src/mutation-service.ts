@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { transformJSXTransaction, v3ColorVariable, writeV3Animation, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
-import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseSourceRef, parseTSX, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type Actor, type ExternalSymbolResolver, type HistoryRemap, type HistoryStepName, type ModuleResolver, type MutationResult, type MutationScope, type SourceChange, type TailwindTheme, type ThemeTokenWrite } from '@srivarsank/core';
+import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseSourceRef, parseTSX, sameContent, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type Actor, type ExternalSymbolResolver, type FileDiff, type HistoryRemap, type HistoryStepName, type ModuleResolver, type MutationResult, type MutationScope, type SourceChange, type TailwindTheme, type ThemeTokenWrite } from '@srivarsank/core';
 import { createFileSymbolResolver } from './external-symbols.js';
 import type { HistoryStore } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
@@ -75,9 +75,11 @@ interface BufferState {
   /** Where this save leaves the elements, and which ones get new text. */
   moves: Map<string, Move>;
   rewritten: Set<string>;
-  edited: Set<string>;
-  lost?: boolean;
   added: string[];
+  /** For Undo and Redo, the version that the save brings back. */
+  back?: string;
+  /** The version of `after`, once it is saved. */
+  version?: string;
 }
 
 const placeKey = ({ line, column }: Place) => `${line}:${column}`;
@@ -122,12 +124,12 @@ export class MutationService {
 
   constructor(projectRoot: string, private readonly options: {
     rename?: typeof fs.renameSync;
-    onPersist?: (diffs: { file: string; before: string; after: string; aliases?: string[] }[], operations: MutationOperation[], meta: { selectionRemaps: HistoryRemap[]; deletedSourceIds: string[]; createdSourceIds: string[] }) => void;
+    onPersist?: (diffs: FileDiff[], operations: MutationOperation[], meta: { selectionRemaps: HistoryRemap[]; deletedSourceIds: string[]; createdSourceIds: string[] }) => void;
     onRestore?: (diffs: { file: string; before: string; after: string }[]) => void;
     /** Tailwind theme for class edits; defaults to the project's own theme. */
     theme?: () => TailwindTheme;
     /** Called for every file that a save wrote, with where its elements went. */
-    onSaved?: (file: string, moves: ReadonlyMap<string, Move>, before: string, after: string) => void;
+    onSaved?: (file: string, moves: ReadonlyMap<string, Move>, from: string, to: string) => void;
     /** Why the element at this place cannot be edited, if it is known to be read-only. */
     readOnlyReason?: (file: string, line: number, column: number) => string | undefined;
     /** Called as soon as Glide reads a file that another program saved. */
@@ -208,7 +210,7 @@ export class MutationService {
         line: 1, column: 1, change: { type: 'restore' },
       }));
       return this.apply(transactionId, operations, 'you', page, {
-        contents: plan.writes.map(diff => diff.after),
+        writes: plan.writes,
         confirm: plan.confirm,
         signature,
         selectionRemaps: plan.selectionRemaps,
@@ -223,7 +225,7 @@ export class MutationService {
   private openBuffer(file: string, before = fs.readFileSync(file, 'utf8'), mode = fs.statSync(file).mode): BufferState {
     return {
       file, before, after: before, mode, digest: this.revisions.observe(file, before),
-      moves: new Map(), rewritten: new Set(), edited: new Set(), added: [],
+      moves: new Map(), rewritten: new Set(), added: [],
     };
   }
 
@@ -259,7 +261,7 @@ export class MutationService {
   }
 
   private apply(transactionId: string, operations: MutationOperation[], actor: Actor, page: string | undefined, restoration?: {
-    contents: string[];
+    writes: FileDiff[];
     confirm: () => void;
     signature: string;
     selectionRemaps?: HistoryRemap[];
@@ -298,7 +300,7 @@ export class MutationService {
           buffers.set(file, buffer);
         }
         // Only elements can be followed. Undo and theme edits replace what they saw.
-        if ((restoration || themeWrite) && op.expectedDigest !== buffer.digest) {
+        if ((restoration || themeWrite) && !sameContent(op.expectedDigest, buffer.digest)) {
           throw new Error(`STALE_DIGEST: File changed before operation ${op.operationId}.`);
         }
         return buffer;
@@ -377,7 +379,6 @@ export class MutationService {
           remaps: Array<{ oldLine: number; oldColumn: number; oldHash: string; newHash: string; newCoordinates: { line: number; column: number } }>;
         },
       ) => {
-        buffer.lost ||= transformed.removed.length > 0;
         createdSourceIds.push(...transformed.created.map(node => `${edits[0].filePath.replace(/\\/g, '/')}:${node.line}:${node.column}`));
         const canonical = buffer.file.replace(/\\/g, '/');
         for (const edit of edits) {
@@ -385,7 +386,6 @@ export class MutationService {
           if (alias && alias !== canonical) {
             (buffer.aliases ??= new Set()).add(alias);
           }
-          buffer.edited.add(placeKey(edit));
           if (edit.change.type === 'text') buffer.rewritten.add(placeKey(edit));
         }
         recordRemaps(buffer, transformed.remaps, transformed.removed);
@@ -403,7 +403,9 @@ export class MutationService {
       const primaryBuffers = [...buffers.values()];
       for (const buffer of primaryBuffers) {
         if (restoration) {
-          buffer.after = restoration.contents[targets.indexOf(buffer)];
+          const { after, versions, added = [] } = restoration.writes[targets.indexOf(buffer)];
+          // From another version with the same content, it does not bring back the same elements.
+          Object.assign(buffer, { after, added, back: versions?.[0] === buffer.digest ? versions[1] : undefined });
           if (!isTemplateFile(buffer.file) && sourceKind(buffer.file) !== 'css') {
             parseTSX(buffer.after, { filePath: buffer.file, ...(isThemeConfig(buffer.file) ? { jsx: false } : {}) });
           }
@@ -598,15 +600,34 @@ export class MutationService {
         buffer.temporary = undefined;
         written.push(buffer);
       }
+      for (const remap of restoration?.selectionRemaps ?? []) {
+        const place = parseSourceRef(remap.oldSourceId, { allowHash: false });
+        const buffer = place && buffers.get(path.resolve(this.projectRoot, place.file));
+        if (!buffer) continue;
+        buffer.moves.set(placeKey(place), { ...remap.newCoordinates, hash: remap.newHash, oldHash: remap.oldHash });
+        if (!remap.rewritten || remap.newHash === remap.oldHash) continue;
+        buffer.rewritten.add(placeKey(place));
+        rewrittenSourceIds.push(remap.oldSourceId);
+      }
+      restoration?.confirm();
+      for (const buffer of written) {
+        const { moves, rewritten, added, back } = buffer;
+        buffer.version = this.revisions.commit(buffer.file, buffer.after, { actor, page, moves, rewritten, added, back });
+      }
+      for (const remap of selectionRemaps) {
+        const place = parseSourceRef(remap.oldSourceId, { allowHash: false });
+        remap.newDigest = (place && buffers.get(path.resolve(this.projectRoot, place.file))?.version) ?? remap.newDigest;
+      }
       if (restoration) {
-        restoration.confirm();
         if (written.length) this.options.onRestore?.(written.map(({ file, before, after }) => ({ file, before, after })));
       } else if (written.length) {
         this.options.onPersist?.(
-          written.map(({ file, before, after, aliases }) => ({
+          written.map(({ file, before, after, digest, version, added, aliases }) => ({
             file,
             before,
             after,
+            versions: [digest, version!],
+            ...(added.length ? { added } : {}),
             ...(aliases?.size ? { aliases: [...aliases] } : {}),
           })),
           applied,
@@ -617,26 +638,14 @@ export class MutationService {
           },
         );
       }
-      for (const remap of restoration?.selectionRemaps ?? []) {
-        const place = parseSourceRef(remap.oldSourceId, { allowHash: false });
-        const buffer = place && buffers.get(path.resolve(this.projectRoot, place.file));
-        if (!buffer) continue;
-        buffer.moves.set(placeKey(place), { ...remap.newCoordinates, hash: remap.newHash, oldHash: remap.oldHash });
-        if (!remap.rewritten || remap.newHash === remap.oldHash) continue;
-        buffer.rewritten.add(placeKey(place));
-        rewrittenSourceIds.push(remap.oldSourceId);
-      }
-      for (const { file, moves, before, after } of written) this.options.onSaved?.(file, moves, before, after);
+      for (const { file, moves, digest, version } of written) this.options.onSaved?.(file, moves, digest, version!);
       const result: MutationResult = {
         transactionId, success: true,
         changedFiles: written.map(buffer => ({
           path: buffer.file,
           relativePath: this.paths.relative(buffer.file),
           oldDigest: buffer.digest,
-          newDigest: this.revisions.commit(buffer.file, buffer.after, {
-            actor, page, moves: buffer.moves, rewritten: buffer.rewritten, edited: buffer.edited, added: buffer.added, restored: !!restoration,
-            lost: buffer.lost || !!restoration?.deletedSourceIds?.length,
-          }),
+          newDigest: buffer.version!,
           revisionId: randomUUID(),
         })),
         operationResults: operations.map(op => ({ operationId: op.operationId, ok: true })),
@@ -644,8 +653,6 @@ export class MutationService {
         deletedSourceIds,
         createdSourceIds,
         rewrittenSourceIds,
-        replacedSourceIds: written.flatMap(({ file }) => [file.replace(/\\/g, '/'), this.paths.relative(file)]
-          .flatMap(name => this.revisions.replacedNow(file).map(place => `${name}:${place}`))),
       };
       this.remember(transactionId, { signature, result, applied });
       return result;

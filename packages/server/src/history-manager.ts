@@ -1,7 +1,6 @@
 import * as crypto from 'crypto';
 import * as path from 'path';
 import { HistoryEntry, HistoryRemap, HistoryStepName, FileDiff, parseSourceRef } from '@srivarsank/core';
-import { contentDigest } from './revisions.js';
 
 interface HistoryTransition {
   selectionRemaps: HistoryRemap[];
@@ -120,6 +119,11 @@ function entryTransition(entry: Pick<HistoryEntry, 'selectionRemaps' | 'deletedS
     deletedSourceIds: [...(entry.deletedSourceIds ?? [])],
     createdSourceIds: [...(entry.createdSourceIds ?? [])],
   };
+}
+
+/** The versions that two changes lead from and to, unless something else happened between them. */
+function joinVersions(first: FileDiff['versions'], second: FileDiff['versions']): FileDiff['versions'] {
+  return first && second && first[1] === second[0] ? [first[0], second[1]] : undefined;
 }
 
 function invertEntry(entry: HistoryEntry, projectRoot?: string): HistoryTransition {
@@ -281,6 +285,7 @@ export class HistoryStore {
           const existing = last.diffs.find(d => d.file === newDiff.file);
           if (existing) {
             existing.after = newDiff.after;
+            existing.versions = joinVersions(existing.versions, newDiff.versions);
             if (newDiff.aliases?.length) {
               existing.aliases = [...new Set([...(existing.aliases ?? []), ...newDiff.aliases])];
             }
@@ -348,9 +353,9 @@ export class HistoryStore {
     return writes;
   }
 
-  /** The digests of every version that Undo and Redo can bring back. */
+  /** Every version that Undo and Redo can bring back. */
   public versions(): Set<string> {
-    return new Set(this.stack.flatMap(({ diffs }) => diffs.flatMap(({ before, after }) => [contentDigest(before), contentDigest(after)])));
+    return new Set(this.stack.flatMap(({ diffs }) => diffs.flatMap(({ versions }) => versions ?? [])));
   }
 
   /** The steps by name, for a reply. The full entries hold whole files, and HISTORY_UPDATE already carries them. */
@@ -379,7 +384,13 @@ export class HistoryStore {
         if (previous && previous.after !== before) {
           throw new Error('HISTORY_CONFLICT: The snapshots contain an external change.');
         }
-        writes.set(diff.file, { file: diff.file, before: previous?.before ?? before, after });
+        const versions: FileDiff['versions'] = diff.versions && (direction === 1 ? diff.versions : [diff.versions[1], diff.versions[0]]);
+        writes.set(diff.file, {
+          file: diff.file, before: previous?.before ?? before, after,
+          // An Undo can name them too: a repeated request is for the version it brings back, and only saves after that one count.
+          added: [...(previous?.added ?? []), ...(diff.added ?? [])],
+          versions: previous ? joinVersions(previous.versions, versions) : versions,
+        });
       }
       const step = direction === 1 ? entryTransition(entry) : invertEntry(entry, this.projectRoot);
       transition = composeTransitions(transition, step, this.projectRoot);

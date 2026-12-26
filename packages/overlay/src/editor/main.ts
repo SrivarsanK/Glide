@@ -4,6 +4,7 @@ import {
   trustedArtboard,
   artboardMessageAction,
   createFrameQueries,
+  sameContent,
   exportMarkup,
   drawExport,
   createCodeHighlighter,
@@ -1031,7 +1032,7 @@ function leaveVersion(file, known) {
 /** The pin's element is gone, or its place is in another version of the file, where another element can be now. */
 function isPinLost(item) {
   const placed = pinDigest(item), known = placed && getFileDigest((parseSource(item.source) || {}).file);
-  return !!(item.gone || (known && known !== placed));
+  return !!(item.gone || (known && !sameContent(known, placed)));
 }
 
 /** A version that comes without a tree. */
@@ -1338,7 +1339,7 @@ function applyTransactionMappings(message, untracked = []) {
   };
   // A save says nothing about a pin that was placed on another version than the save started from. It can come back.
   const versionOf = item => pinDigest(item) || (savedFile(item) || {}).prior;
-  const pinFollows = item => { const file = savedFile(item); return !file || !file.from || versionOf(item) === file.from; };
+  const pinFollows = item => { const file = savedFile(item); return !file || !file.from || sameContent(versionOf(item) || '', file.from); };
   const isPinDeleted = item => pinFollows(item) && isDeleted(item.source);
   // The same element with something else in it, or another element with the same tag. The server cannot tell.
   const rewritten = message.actor === 'external' ? message.rewrittenSourceIds || [] : [];
@@ -1362,7 +1363,7 @@ function applyTransactionMappings(message, untracked = []) {
       if (typeof versionOf(item) === 'string') next.digest = next.reviveDigest = versionOf(item);
       return next;
     }
-    if (item.gone && file && file.next && file.next === item.reviveDigest && !isPinDeleted(item)) {
+    if (item.gone && file && file.next && sameContent(file.next, item.reviveDigest || '') && !isPinDeleted(item)) {
       const restored = { ...item };
       delete restored.gone;
       if (historyId) restored.verifiedEntry = historyId;
@@ -1384,11 +1385,11 @@ function applyTransactionMappings(message, untracked = []) {
     if (!item.gone && item.goneEntry && historyId && item.goneEntry === historyId) return { ...item, gone: true };
     // A jump can land past that entry. Every later snapshot still contains the deletion.
     const goneAt = (!item.gone && restoring && item.goneEntry && history) ? history.findIndex(entry => entry && entry.id === item.goneEntry) : -1;
-    if (goneAt >= 0 && historyIndex >= goneAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item)) {
+    if (goneAt >= 0 && historyIndex >= goneAt && file && file.next && !sameContent(file.next, item.reviveDigest || '') && !movedSource(item)) {
       return { ...item, gone: true };
     }
     const verifiedAt = (!item.gone && restoring && item.verifiedEntry && history) ? history.findIndex(entry => entry && entry.id === item.verifiedEntry) : -1;
-    if (verifiedAt >= 0 && historyIndex < verifiedAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item)) {
+    if (verifiedAt >= 0 && historyIndex < verifiedAt && file && file.next && !sameContent(file.next, item.reviveDigest || '') && !movedSource(item)) {
       return { ...item, gone: true };
     }
     return item;

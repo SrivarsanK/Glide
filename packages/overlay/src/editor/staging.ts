@@ -16,10 +16,7 @@ interface StagedEdit {
   /** The element that shows the edit. A shared component's edit is written somewhere else. */
   previewTarget: string;
   sideEffectDigests?: Record<string, string>;
-  /**
-   * Set when another element may have the place: a newer value can be for that one, or the element was replaced by an equal one.
-   * Then the edit keeps its version, and the server saves it only on an element that nobody changed.
-   */
+  /** Set when nothing says whether a newer value is for the same element. Then this one must not replace that value. */
   ifUnchanged?: boolean;
 }
 
@@ -308,18 +305,14 @@ export function createStaging(options: StagingOptions) {
     const left: [source: string, key: string, item: StagedEdit][] = [];
     // The file is at the version of these edits again, so their places are right. A newer edit of the same element takes its key below.
     const isBack = ({ parsed }: StagedEdit) => changeTo(parsed.file)?.newDigest === parsed.expectedDigest;
-    before.forEach(([, byKey]) => byKey.forEach((item, key) => {
-      if (!isBack(item)) return;
-      if (save.replacedSourceIds?.includes(placeOf(item.parsed))) item.ifUnchanged = true;
-      keep(key, item);
-    }));
+    before.forEach(([, byKey]) => byKey.forEach((item, key) => { if (isBack(item)) keep(key, item); }));
     before.forEach(([source, byKey]) => {
       const nextSource = move(source);
       byKey.forEach((item, key) => {
         if (isBack(item)) return;
         const { change, parsed } = item, changed = changeTo(parsed.file);
         if (source !== placeOf(parsed)) { keep(key, item, source); return; }
-        const current = !changed || (parsed.expectedDigest === changed.oldDigest && !item.ifUnchanged);
+        const current = !changed || parsed.expectedDigest === changed.oldDigest;
         if (current && !save.actor && save.deletedSourceIds?.includes(source)) return;
         // An agent or another tab wrote this text after the user did, or another program changed the element. Saving would lose that.
         const rewritten = (save.actor === 'external' || (save.actor && change.type === 'text')) && save.rewrittenSourceIds?.includes(source);

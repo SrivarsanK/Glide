@@ -21,6 +21,7 @@ export {
   type ThemeTokenWrite,
 } from './theme-writer.js';
 export { ensureViewTransition, findMainStylesheet, checkTransitionName, transitionNameUses, nameSetters, transitionNameOf, clearNullTransitionName, assertTransitionResult } from './view-transition.js';
+export { sameContent } from './version-name.js';
 export { computeNodeHash, decodeHtmlAttributeEntities, escapeTemplateClass, findAstroFrontmatterEnd, stampHTMLTemplate, formattingWhitespace } from './utils.js';
 export { loadVueCompilerSfc, loadSvelteCompiler, clearOptionalCompilerCache, OptionalCompilerError, isOptionalCompilerError, type OptionalCompilerOptions, type VueCompilerSfcModule, type VueSfcParseResult, type SvelteCompilerModule } from './optional-compiler.js';
 export { parseJsonc } from './jsonc.js';

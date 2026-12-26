@@ -603,8 +603,8 @@ export function pastedGraphic(projectRoot: string, svg: string): { url: string; 
       save: () => {
         if (exists) return;
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        try { fs.writeFileSync(file, bytes, { flag: 'wx' }); } catch (error: any) {
-          if (error?.code !== 'EEXIST') throw error;
+        try { fs.writeFileSync(file, bytes, { flag: 'wx' }); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
           // Another paste of the same graphic can have saved it in the meantime.
           if (!bytes.equals(fs.readFileSync(file))) throw new Error('CONFLICT: Another program just saved a file with the name of this graphic. Paste it again.');
         }

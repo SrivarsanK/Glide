@@ -4,13 +4,13 @@ import type { Duplex } from 'stream';
 import { Server as TlsServer } from 'node:tls';
 import * as fs from 'fs';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { buildComponentTree, parseSourceRef, GlideConfig, DEFAULT_CONFIG, loadTailwindTheme, isIgnoredWatchPath, themeConfigFile, themePanel, sanitizeClipboardMarkup, projectStylesheets, animationTokens, extractAnimationClasses, readPlainCssAnimation, readV4Animation, formatErrorMessage, formatGlideLog, isGlideDebug, sourceKind, type InspectedAnimation } from '@srivarsank/core';
+import { buildComponentTree, parseSourceRef, sameContent, GlideConfig, DEFAULT_CONFIG, loadTailwindTheme, isIgnoredWatchPath, themeConfigFile, themePanel, sanitizeClipboardMarkup, projectStylesheets, animationTokens, extractAnimationClasses, readPlainCssAnimation, readV4Animation, formatErrorMessage, formatGlideLog, isGlideDebug, sourceKind, type InspectedAnimation } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import { parseJSXElements, inspectJSXAnimation, listWorkspaceObjects, readV3Animation } from '@srivarsank/ast-writer';
 import { HistoryStore } from './history-manager.js';
 import { MutationService, isThemeChange, type MutationOperation } from './mutation-service.js';
-import { contentDigest, type OutsideSave, type Place } from './revisions.js';
+import type { OutsideSave, Place } from './revisions.js';
 import { summarizeMutationForLog } from './mutation-log.js';
 import { handleMcp } from './mcp.js';
 import { ProjectPaths } from './project-paths.js';
@@ -175,7 +175,7 @@ export class GlideServer {
         for (const diff of diffs) this.bumpGeneration(diff.file);
       },
       onOutsideSave: save => this.announceOutsideSave(save),
-      onSaved: (file, moves, before, after) => this.moveReadonly(file, moves, contentDigest(before), contentDigest(after)),
+      onSaved: (file, moves, from, to) => this.moveReadonly(file, moves, from, to),
       readOnlyReason: (file, line, column) => this.ownerReadonly.get(this.ownerKey(file, line, column) ?? ''),
     });
     this.port = port;
@@ -353,7 +353,7 @@ export class GlideServer {
   }
 
   /** Another program saved a file: tell every editor where its elements went, then send the file's new tree. */
-  private announceOutsideSave({ file, content, oldDigest, newDigest, moves, rewritten, gone, created, replaced }: OutsideSave): void {
+  private announceOutsideSave({ file, content, oldDigest, newDigest, moves, rewritten, gone, created }: OutsideSave): void {
     const relativePath = this.projectPaths.relative(file), names = [file.replace(/\\/g, '/'), relativePath];
     const ids = (places: string[]) => names.flatMap(name => places.map(place => `${name}:${place}`));
     this.broadcast({
@@ -362,7 +362,7 @@ export class GlideServer {
       selectionRemaps: names.flatMap(name => [...moves].map(([place, { line, column, hash, oldHash }]) => ({
         oldSourceId: `${name}:${place}`, oldHash, newHash: hash, newDigest, newCoordinates: { line, column },
       }))),
-      deletedSourceIds: ids(gone), createdSourceIds: ids(created), rewrittenSourceIds: ids(rewritten), replacedSourceIds: ids(replaced),
+      deletedSourceIds: ids(gone), createdSourceIds: ids(created), rewrittenSourceIds: ids(rewritten),
     });
     const unchanged = new Map([...moves].filter(([place]) => !rewritten.includes(place)));
     this.moveReadonly(file, unchanged, oldDigest, newDigest);
@@ -787,12 +787,14 @@ export class GlideServer {
 
   /** The position is the selected tag, and the map's copy of the file still matches disk. */
   private assessOwner(resolved: ResolvedSource, tagName: unknown): { digest: string; hash: string } | string | null {
+    let digest: string | undefined;
     try {
       // Seeing an outside save only after this would drop the verdict given here.
       const file = this.projectPaths.resolve(resolved.file);
-      this.mutations.revisions.observe(file, fs.readFileSync(file, 'utf8'));
+      digest = this.mutations.revisions.observe(file, fs.readFileSync(file, 'utf8'));
     } catch { /* The assessment names what is wrong with the file. */ }
-    return assessOwnerSource(this.projectPaths, resolved, tagName);
+    const assessed = assessOwnerSource(this.projectPaths, resolved, tagName);
+    return assessed && typeof assessed === 'object' && digest && sameContent(digest, assessed.digest) ? { ...assessed, digest } : assessed;
   }
 
   private ownerProofFor(file: unknown, line: unknown, column: unknown, expectedDigest?: string): { digest: string; hash: string } | null {

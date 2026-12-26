@@ -68,6 +68,10 @@ export interface FileDiff {
   before: string;
   after: string;
   aliases?: string[];
+  /** The names of the versions before and after the save. */
+  versions?: [before: string, after: string];
+  /** What an agent added in the save, to know the same request when it comes again. */
+  added?: string[];
 }
 
 export interface HistoryRemap {

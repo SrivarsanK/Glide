@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from 'vitest';
-import type { ServerMessage } from '../../packages/core/src/index.js';
+import type { ServerMessage, SourceEdit } from '../../packages/core/src/index.js';
 import { registerSourceAlias, setFileDigest } from '../../packages/overlay/src/editor/file-versions.js';
 import { createStaging } from '../../packages/overlay/src/editor/staging.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
@@ -268,7 +268,7 @@ test.each([['first', ['App.tsx:2:1', 'App.tsx:4:1']], ['second', ['App.tsx:4:1',
       setFileDigest('App.tsx', to);
       staging.remap(save('you', [['App.tsx', from, to]], Object.keys(moves), extra), source => moves[source.split(':').slice(0, 3).join(':')] ?? source);
     };
-    const sent = () => page.sent.at(-1).edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value]);
+    const sent = () => page.sent.at(-1).edits.map((edit: SourceEdit) => [edit.line, edit.expectedDigest, edit.change.value]);
     order.forEach(source => staging.stage(source, color(source === 'App.tsx:2:1' ? 'deleted' : 'kept')));
     heard('a1', 'a2', { 'App.tsx:2:1': 'App.tsx:3:1:ab12', 'App.tsx:4:1': 'App.tsx:5:1:ab12' });
     heard('a2', 'a3', { 'App.tsx:5:1': 'App.tsx:3:1:ab12' }, { deletedSourceIds: ['App.tsx:3:1'] });
@@ -299,7 +299,7 @@ test('the first edit of an element that took the place of another one leaves the
     setFileDigest('App.tsx', to);
     staging.remap(save(actor, [['App.tsx', from, to]], Object.keys(moves), extra), source => moves[source.split(':').slice(0, 3).join(':')] ?? source);
   };
-  const sent = () => page.sent.at(-1).edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value]).sort();
+  const sent = () => page.sent.at(-1).edits.map((edit: SourceEdit) => [edit.line, edit.expectedDigest, edit.change.value]).sort();
   staging.stage('App.tsx:2:1', color('first'));
   // Another program changed what stands there, so nothing says that it is still the same element.
   heard('a1', 'a2', { 'App.tsx:2:1': 'App.tsx:2:1:ab12' }, { rewrittenSourceIds: ['App.tsx:2:1'] }, 'external');
@@ -340,7 +340,7 @@ test('an edit whose version is back does not lose its place to one from a versio
   staging.remap(save('agent', [['App.tsx', 'a3', 'a1']], ['App.tsx:2:1']), source => source);
   expect(staging.count()).toBe(2);
   staging.apply();
-  expect(page.sent[0].edits.map((edit: any) => [edit.expectedDigest, edit.change.value])).toEqual([['a1', 'first']]);
+  expect(page.sent[0].edits.map((edit: SourceEdit) => [edit.expectedDigest, edit.change.value])).toEqual([['a1', 'first']]);
 });
 
 test('an edit whose version is back goes along with the next save, so a newer value replaces it', () => {
@@ -355,24 +355,27 @@ test('an edit whose version is back goes along with the next save, so a newer va
   staging.stage('App.tsx:5:1', color('new'));
   expect(staging.count()).toBe(1);
   staging.apply();
-  expect(page.sent[0].edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value])).toEqual([[5, 'a3', 'new']]);
+  expect(page.sent[0].edits.map((edit: SourceEdit) => [edit.line, edit.expectedDigest, edit.change.value])).toEqual([[5, 'a3', 'new']]);
 });
 
-test('an edit of an element that was replaced keeps its version when the file is back at it, and one of the new element goes along', () => {
-  const { staging, page } = setup();
-  staging.stage('App.tsx:2:1', color('old'));
-  staging.stage('App.tsx:3:1', color('same'));
-  setFileDigest('App.tsx', 'a2');
-  staging.remap(save('external', [['App.tsx', 'a1', 'a2']], ['App.tsx:3:1'], { deletedSourceIds: ['App.tsx:2:1'] }), source => source.replace(':3:1', ':2:1'));
-  setFileDigest('App.tsx', 'a1');
-  staging.remap(save('external', [['App.tsx', 'a2', 'a1']], ['App.tsx:2:1'], { replacedSourceIds: ['App.tsx:2:1'] }), source => source.replace(':2:1', ':3:1'));
-  staging.stage('App.tsx:2:1', { type: 'class', property: 'width', value: '1px' });
-  setFileDigest('App.tsx', 'a3');
-  staging.remap(save('external', [['App.tsx', 'a1', 'a3']], ['App.tsx:2:1', 'App.tsx:3:1']), source => source.replace(/:(\d):1/, (_, line) => `:${+line + 3}:1`));
-  staging.apply();
-  const sent = () => page.sent.at(-1).edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value]).sort();
-  expect(sent()).toEqual([[5, 'a3', '1px'], [6, 'a3', 'same']]);
-  expect(staging.count()).toBe(3);
+test('an edit of an element that was replaced stays on its version, also when the page learns from a tree that the file is back', () => {
+  for (const heard of [true, false]) {
+    setFileDigest('App.tsx', 'a1');
+    const { staging, page, reply } = setup();
+    staging.stage('App.tsx:2:1', color('old'));
+    if (heard) {
+      staging.remap(save('external', [['App.tsx', 'a1', 'a2']], [], { deletedSourceIds: ['App.tsx:2:1'] }), source => source);
+      staging.remap(save('external', [['App.tsx', 'a2', 'a1~x']], []), source => source);
+    }
+    setFileDigest('App.tsx', 'a1~x');
+    staging.stage('App.tsx:2:1', { type: 'class', property: 'width', value: '1px' });
+    setFileDigest('App.tsx', 'a3');
+    staging.remap(save('external', [['App.tsx', 'a1~x', 'a3']], ['App.tsx:2:1']), source => source.replace(':2:1', ':5:1'));
+    staging.apply();
+    reply({ count: 1 });
+    staging.apply();
+    expect(page.sent.map(batch => batch.edits.map((edit: SourceEdit) => [edit.line, edit.expectedDigest]))).toEqual([[[5, 'a3']], [[2, 'a1']]]);
+  }
 });
 
 test('a newer value replaces the staged edit of its own element when the file is back at an older version', () => {
@@ -390,7 +393,7 @@ test('a newer value replaces the staged edit of its own element when the file is
     staging.stage('App.tsx:2:1' + hash, color('newer'));
     expect(staging.count()).toBe(2);
     staging.apply();
-    const sent = page.sent.map(batch => batch.edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value]));
+    const sent = page.sent.map(batch => batch.edits.map((edit: SourceEdit) => [edit.line, edit.expectedDigest, edit.change.value]));
     expect(sent.find(([[, version]]) => version === 'a1')).toEqual([[2, 'a1', 'newer']]);
   }
 });
@@ -405,7 +408,7 @@ test('a newer value replaces an edit that was set apart when a tree shows the fi
   staging.stage('App.tsx:2:1', color('new'));
   expect(staging.count()).toBe(1);
   staging.apply();
-  expect(page.sent[0].edits.map((edit: any) => [edit.expectedDigest, edit.change.value])).toEqual([['a1', 'new']]);
+  expect(page.sent[0].edits.map((edit: SourceEdit) => [edit.expectedDigest, edit.change.value])).toEqual([['a1', 'new']]);
 });
 
 test('a newer value for an element that a tree shows again does not replace the edit of the one that had its place', () => {
@@ -420,11 +423,11 @@ test('a newer value for an element that a tree shows again does not replace the 
   staging.stage('App.tsx:2:1', color('newest'));
   expect(staging.count()).toBe(2);
   staging.apply();
-  expect(page.sent[0].edits.map((edit: any) => [edit.expectedDigest, edit.change.value])).toEqual([['a1', 'newest']]);
-  staging.settle({ type: 'status', action: 'batch-edit', success: true, count: 1, transactionId: page.sent[0].batchId } as any);
+  expect(page.sent[0].edits.map((edit: SourceEdit) => [edit.expectedDigest, edit.change.value])).toEqual([['a1', 'newest']]);
+  staging.settle({ type: 'status', action: 'batch-edit', success: true, count: 1, transactionId: page.sent[0].batchId } as ServerMessage<'status'>);
   staging.applyRest();
   // Nothing says whether it is for another element, so it may only be saved where nobody changed its own.
-  expect(page.sent.map(batch => batch.edits.map((edit: any) => [edit.expectedDigest, edit.change.value, edit.ifUnchanged])))
+  expect(page.sent.map(batch => batch.edits.map((edit: SourceEdit) => [edit.expectedDigest, edit.change.value, edit.ifUnchanged])))
     .toEqual([[['a1', 'newest', undefined]], [['a2', 'other', true]]]);
   expect(page.toasts).not.toContain(REPLACED);
 });
@@ -447,7 +450,7 @@ test('a newer text replaces the one that an agent wrote over', () => {
   staging.remap(save('agent', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1'], { rewrittenSourceIds: ['App.tsx:2:1'] }), source => source);
   staging.stage('App.tsx:2:1', text('new'));
   staging.apply();
-  expect(page.sent[0].edits.map((edit: any) => [edit.expectedDigest, edit.change.value])).toEqual([['a2', 'new']]);
+  expect(page.sent[0].edits.map((edit: SourceEdit) => [edit.expectedDigest, edit.change.value])).toEqual([['a2', 'new']]);
   expect(staging.count()).toBe(1);
 });
 

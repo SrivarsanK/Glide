@@ -192,7 +192,7 @@ test('a tree that was asked for in the background brings the version of its file
 describe('a comment pin belongs to the version it was placed on', () => {
   const pinned = (run: (script: string) => unknown) => run(`var canvasComments = [{ id: 'c', source: 'App.tsx:3:5' }], draftAnchor = { source: 'App.tsx:4:5' };
     var stored = JSON.stringify(canvasComments); const localStorage = { getItem: () => stored, setItem(key, value) { stored = value; } };
-    const commentStore = { load: raw => JSON.parse(raw) }; var drawn = []; function renderComments() { drawn = canvasComments.map(isPinLost); } ${constant('foundNotes')} ${declarations('isPinLost', 'pinDigest', 'noteVersions', 'loadComments', 'openComments', 'saveComments')}
+    const commentStore = { load: raw => JSON.parse(raw) }; var drawn = []; function renderComments() { drawn = canvasComments.map(isPinLost); } ${constant('foundNotes')} ${declarations('sameContent', 'isPinLost', 'pinDigest', 'noteVersions', 'loadComments', 'openComments', 'saveComments')}
     const pins = () => [...canvasComments, draftAnchor].map(pin => [place(pin.source), !!pin.gone])`);
   const placed = [['3:5', false], ['4:5', false]];
   const versionOf = ([message]: ServerMessage[]) => (message.type === 'source-saved' ? message.changedFiles[0].newDigest : '');
@@ -211,6 +211,16 @@ describe('a comment pin belongs to the version it was placed on', () => {
     outside(H1, P, B);
     expect(run('pins()')).toEqual(placed);
     // From here on it goes along again.
+    outside('<nav>Menu</nav>', H1, P, B);
+    expect(run('pins()')).toEqual([['4:5', false], ['5:5', false]]);
+  });
+
+  test('it stays with the lines it was placed on when another program takes them out and puts them back', () => {
+    const { run, receive, unheard, outside, file } = setup();
+    pinned(run);
+    unheard(B);
+    receive({ type: 'tree', file: file.replace(/\\/g, '/'), requestedFile: 'App.tsx', relativeFile: 'App.tsx', digest: versionOf(unheard(H1, P, B)), tree: [], workspaceObjects: [], generation: 1 });
+    expect(run(`[getFileDigest('App.tsx') !== draftAnchor.digest, pins(), [...canvasComments, draftAnchor].map(isPinLost)]`)).toEqual([true, placed, [false, false]]);
     outside('<nav>Menu</nav>', H1, P, B);
     expect(run('pins()')).toEqual([['4:5', false], ['5:5', false]]);
   });

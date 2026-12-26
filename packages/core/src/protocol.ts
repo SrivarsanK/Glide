@@ -193,8 +193,6 @@ export interface MutationResult {
   createdSourceIds?: string[];
   /** Elements whose text the transaction set, or that another program changed. */
   rewrittenSourceIds?: string[];
-  /** Elements of the new version that are not known to be the ones that stood there when the file was at it before. */
-  replacedSourceIds?: string[];
 }
 
 export interface JSXElementRecord {

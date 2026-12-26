@@ -7,6 +7,7 @@ import { encode } from '@jridgewell/sourcemap-codec';
 import type WebSocket from 'ws';
 import type { SourceChange } from '../../packages/core/src/index.js';
 import { computeNodeHash } from '../../packages/core/src/utils.js';
+import { sameContent } from '../../packages/core/src/version-name.js';
 import { MutationService, contentDigest, type MutationOperation } from '../../packages/server/src/mutation-service.js';
 import { pastedGraphic } from '../../packages/server/src/assets.js';
 import { RevisionLog, lineHunks } from '../../packages/server/src/revisions.js';
@@ -323,17 +324,18 @@ describe.each([['the save service', serviceBench], ['a running server', serverBe
     expect((await f.send('you', version, { file, ...at(code, '<p>'), change: style({ color: 'red' }) })).error).toMatch(/^STALE_NODE: /);
   });
 
-  test('takes more edits of the element that a tab just edited, but not of the replaced one around it', async () => {
-    const f = await bench({ 'App.tsx': PAGE }), version = await f.open();
+  test('takes what a tab types into an element that is back, but nothing that was meant for the one before it', async () => {
+    const f = await bench({ 'App.tsx': PAGE }), first = await f.open();
     f.outside(now => now.replace(/ *<ul>[^]*<\/ul>\n/, ''));
     await f.open();
     f.outside(() => PAGE);
-    const edit = (tag: string, more = {}) => f.send('you', version, { ...at(PAGE, tag), change: style({ color: 'red' }), ...more });
-    expect((await edit('<li>')).error ?? '').toBe('');
-    expect((await edit('<li>')).error ?? '').toBe('');
-    // One that waited for Apply can be from before the list was replaced.
-    expect((await edit('<li>', { ifUnchanged: true })).error).toMatch(/^CONFLICT: /);
-    expect((await edit('<ul>')).error).toMatch(/^STALE_NODE: /);
+    const back = await f.open();
+    const edit = (version: string, tag: string) => f.send('you', version, { ...at(PAGE, tag), change: style({ color: 'red' }) });
+    expect((await edit(back, '<li>')).error ?? '').toBe('');
+    expect((await edit(back, '<li>')).error ?? '').toBe('');
+    expect((await edit(first, '<li>')).error).toMatch(/^STALE_NODE: /);
+    expect((await edit(first, '<ul>')).error).toMatch(/^STALE_NODE: /);
+    expect((await edit(first, '<p>')).error ?? '').toBe('');
   });
 
   test('refuses an edit of an element without a closing tag when an equal one took its place', async () => {
@@ -378,6 +380,8 @@ describe('the lines an outside save changed', () => {
     expect(() => follow([before, list('A', 'C'), before, after], 4)).toThrow('STALE_NODE');
     expect(() => follow([before, list('A', 'C'), before, after, before, after], 4)).toThrow('STALE_NODE');
     expect(follow([before, list('A', 'C'), before, after], 5)).toBe(6);
+    const log = new RevisionLog(), names = [before, list('A', 'C'), before, `// Note\n${before}`, before].map(code => log.observe(file, code));
+    expect([names[2] === names[0], names[4] === names[2]]).toEqual([false, true]);
     // The version it names is the newest one again, here for the second time.
     expect(follow([before, list('A', 'C'), before, list('A', 'C'), before], 4)).toBe(4);
   });
@@ -385,12 +389,9 @@ describe('the lines an outside save changed', () => {
   test('do not lead to an element that was replaced longer ago than the saves Glide keeps', () => {
     const before = list('A', 'B', 'C'), others = (count: number) => Array.from({ length: count }, (_, index) => list('A', 'B', 'C', `${index}`));
     // Both the first time and the delete are forgotten. The file is one save further on than the second time.
-    expect(() => follow([before, list('A', 'C'), before, ...others(99)], 4)).toThrow('STALE_NODE');
-    expect(follow([before, list('A', 'C'), before, ...others(99)], 5)).toBe(5);
-    // The version is forgotten when the file comes back to it. Then all count as replaced, if an element was lost meanwhile.
-    expect(() => follow([before, list('A', 'C'), ...others(101), before, list('New', 'A', 'B', 'C')], 3)).toThrow('STALE_NODE');
-    const ids = Array.from({ length: 101 }, (_, index) => before.replace('<ul>', `<ul id="${index}">`));
-    expect(follow([before, ...ids, before, list('New', 'A', 'B', 'C')], 3)).toBe(4);
+    expect(() => follow([before, list('A', 'C'), before, ...others(99)], 4)).toThrow('STALE_DIGEST');
+    // The first time is forgotten when the file comes back to it, so nothing says which elements were gone meanwhile.
+    expect(() => follow([before, list('A', 'C'), ...others(101), before, list('New', 'A', 'B', 'C')], 4)).toThrow('STALE_DIGEST');
     // Changed back and forth, with nothing deleted.
     const other = list('A', 'B', 'C').replace('  <ul>', '  <ul id="x">');
     expect(follow([...Array.from({ length: 99 }, (_, index) => index % 2 ? other : before), list('New', 'A', 'B', 'C')], 4)).toBe(5);
@@ -398,16 +399,19 @@ describe('the lines an outside save changed', () => {
 
   test('do lead to an element that Undo brought back, but not to an equal one that was put in its place', () => {
     const before = list('A', 'B', 'C'), without = list('A', 'C'), after = list('New', 'A', 'B', 'C');
-    const moves = (...lines: [number, number][]) => new Map(lines.map(([from, line]) => [`${from}:5`, { line, column: 5, hash: 'same', oldHash: 'same' }]));
+    const moves = (...lines: [number, number, string][]) => new Map(lines.map(([from, line, text]) => {
+      const hash = computeNodeHash(`<li>${text}</li>`);
+      return [`${from}:5`, { line, column: 5, hash, oldHash: hash }];
+    }));
     const deleted = () => {
       const log = new RevisionLog(), first = log.observe(file, before);
-      log.commit(file, without, { actor: 'you', moves: moves([3, 3], [5, 4]), rewritten: new Set(), lost: true });
-      return { log, follow: (line: number) => log.follow(file, first, 'you', 'style', { line, column: 5 }).line };
+      log.commit(file, without, { actor: 'you', moves: moves([3, 3, 'A'], [5, 4, 'C']), rewritten: new Set() });
+      return { log, first, follow: (line: number) => log.follow(file, first, 'you', 'style', { line, column: 5 }).line };
     };
     const undone = deleted();
     // A comment that comes and goes while it is deleted has nothing to do with it.
     for (const code of [`// Note\n${without}`, without]) undone.log.observe(file, code);
-    undone.log.commit(file, before, { actor: 'you', moves: moves([3, 3], [4, 5]), rewritten: new Set(), restored: true });
+    undone.log.commit(file, before, { actor: 'you', moves: moves([3, 3, 'A'], [4, 5, 'C']), rewritten: new Set(), back: undone.first });
     for (const code of [list('A', 'B'), before, after]) undone.log.observe(file, code);
     expect(undone.follow(4)).toBe(5);
     expect(() => undone.follow(5)).toThrow('STALE_NODE');
@@ -419,36 +423,39 @@ describe('the lines an outside save changed', () => {
 
     // An insertion with Glide makes a new element too.
     const inserted = deleted();
-    inserted.log.commit(file, before, { actor: 'you', moves: moves([3, 3], [4, 5]), rewritten: new Set() });
+    inserted.log.commit(file, before, { actor: 'you', moves: moves([3, 3, 'A'], [4, 5, 'C']), rewritten: new Set() });
     inserted.log.observe(file, after);
     expect(() => inserted.follow(4)).toThrow('STALE_NODE');
     expect(inserted.follow(5)).toBe(6);
   });
 
-  test('take the rest of what a tab types into an element that is back, but nothing for its neighbour', () => {
-    const before = list('A', 'B'), log = new RevisionLog(), version = log.observe(file, before);
-    for (const code of [list(), before]) log.observe(file, code);
-    const moves = new Map([3, 4].map(line => [`${line}:5`, { line, column: 5, hash: line === 3 ? 'typed' : 'same', oldHash: line === 3 ? 'empty' : 'same' }]));
-    log.commit(file, list('Typed', 'B'), { actor: 'you', page: 'one', moves, rewritten: new Set(['3:5']), edited: new Set(['3:5']) });
-    const type = (page: string, line: number) => log.follow(file, version, 'you', 'text', { line, column: 5 }, page).line;
-    expect(type('one', 3)).toBe(3);
-    expect(() => type('one', 4)).toThrow('STALE_NODE');
-    expect(() => type('two', 3)).toThrow('STALE_NODE');
-  });
-
-  test('go through more saves than Glide keeps when Glide only set values', () => {
-    const value = (color: string) => list('A', 'B').replace('<li>A', `<li style="${color}">A`), first = value('red');
-    const same = (...lines: number[]) => new Map(lines.map(line => [`${line}:5`, { line, column: 5, hash: 'same', oldHash: 'same' }]));
-    const back = (lost: boolean) => {
-      const log = new RevisionLog(), version = log.observe(file, first);
-      const set = (color: string, gone = false) => log.commit(file, value(color), { actor: 'you', moves: gone ? same(3) : same(3, 4), rewritten: new Set(), lost: gone });
-      for (let index = 0; index < 120; index++) set(`${index}`, lost && index === 0);
-      set('red');
-      set('blue');
-      return () => log.follow(file, version, 'you', 'style', { line: 4, column: 5 }).line;
+  test('do not mix up equal elements when the text is the same as before a move or a delete', () => {
+    const hash = computeNodeHash('<li>Same</li>');
+    const start = (code: string) => {
+      const log = new RevisionLog(), first = log.observe(file, code);
+      const save = (next: string, moves: [number, number][]) => log.commit(file, next, {
+        actor: 'you', rewritten: new Set(),
+        // The list around them stays in its place, so that only the rows decide.
+        moves: new Map([['2:3', { line: 2, column: 3, hash: '', oldHash: '' }], ...moves.map(([from, line]) => [`${from}:5`, { line, column: 5, hash, oldHash: hash }] as const)]),
+      });
+      return { log, first, save, follow: (line: number) => log.follow(file, first, 'you', 'style', { line, column: 5 }).line };
     };
-    expect(back(false)()).toBe(4);
-    expect(back(true)).toThrow('STALE_NODE');
+    const rows = list('Same', 'Other', 'Same'), moved = start(rows);
+    moved.save(list('Other', 'Same', 'Same'), [[3, 5], [4, 3], [5, 4]]);
+    expect(moved.save(rows, [[3, 4], [4, 3], [5, 5]])).not.toBe(moved.first);
+    moved.log.observe(file, list('New', 'Same', 'Other', 'Same'));
+    expect(moved.follow(3)).toBe(6);
+
+    // Moved back to where they were, they are the same ones.
+    const back = start(rows);
+    back.save(list('Other', 'Same', 'Same'), [[3, 5], [4, 3], [5, 4]]);
+    expect(back.save(rows, [[3, 4], [4, 5], [5, 3]])).toBe(back.first);
+
+    const row = list('Same'), deleted = start(row);
+    deleted.save(list('Same', 'Same'), [[3, 3]]);
+    expect(deleted.save(row, [[4, 3]])).not.toBe(deleted.first);
+    deleted.log.observe(file, list('New', 'Same'));
+    expect(() => deleted.follow(3)).toThrow('STALE_NODE');
   });
 
   test('still place the other elements when the file did not parse for a while', () => {
@@ -502,22 +509,54 @@ describe('what a running server tells the open editors', () => {
     expect(other[3].createdSourceIds).toContain('App.tsx:3:5');
   });
 
-  test('a save that brings an older version back tells which elements are not the ones that were there before', async () => {
-    const f = await startTestProject(PAGE), client = await f.connect(), other = await f.connect(), first = contentDigest(PAGE);
-    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
-    const heard = listen(other), body = target('<p>'), place = `App.tsx:${body.line}:${body.column}`;
-    const replaced = async () => { await sync(other); return heard.filter(message => message.type === 'source-saved').at(-1)!.replacedSourceIds; };
-    f.write('App.tsx', PAGE.replace('    <p>Body</p>\n', ''));
-    expect(await replaced()).toEqual([]);
-    f.write('App.tsx', PAGE);
-    const back = await replaced();
-    expect(back).toContain(place);
-    expect(back).not.toContain(`App.tsx:${target('<li>').line}:${target('<li>').column}`);
-    // Glide's own save can be the one that brings the version back.
-    const saved = await request(client, { type: 'edit', transactionId: randomUUID(), ...body, expectedDigest: first, change: style({ color: 'red' }) });
-    expect(saved).toMatchObject({ success: true, replacedSourceIds: [] });
-    expect((await request(client, { type: 'undo', transactionId: randomUUID() })).replacedSourceIds).toContain(place);
-    expect(await replaced()).toContain(place);
+  test('a version that comes back has the same name only when every element in it is the same one', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), first = contentDigest(PAGE), body = target('<p>');
+    const version = async () => (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest;
+    const send = async (type: string, more = {}) => {
+      const saved = await request(client, { type, transactionId: randomUUID(), ...more });
+      expect(saved.error ?? '').toBe('');
+      expect(saved.changedFiles[0].newDigest).toBe(await version());
+      for (const remap of saved.selectionRemaps) expect(remap.newDigest).toBe(await version());
+      return saved.changedFiles[0].newDigest;
+    };
+    expect(await version()).toBe(first);
+    const deleted = await send('edit', { ...body, expectedDigest: first, change: { type: 'delete' } });
+    expect(await send('undo')).toBe(first);
+    expect(await send('redo')).toBe(deleted);
+    // What another program adds and takes out again changes nothing about that, also when it is an equal element.
+    for (const code of [`// Note\n${f.read()}`, f.read(), PAGE, f.read()]) {
+      f.write('App.tsx', code);
+      expect(await version()).not.toBe(first);
+    }
+    expect(await send('undo')).toBe(first);
+    // Values typed in one go are one step, and a jump takes several steps at once.
+    for (const value of ['Typ', 'Typed']) await send('edit', { ...body, expectedDigest: await version(), change: text(value) });
+    const typed = await version();
+    await send('edit', { ...target('<ul>'), expectedDigest: typed, change: style({ color: 'red' }) });
+    expect(await send('undo')).toBe(typed);
+    expect(await send('undo')).toBe(first);
+    expect(await send('redo')).toBe(typed);
+    expect(await send('undo')).toBe(first);
+    expect(await send('JUMP_TO_HISTORY', { index: 1 })).not.toBe(first);
+    expect(await send('JUMP_TO_HISTORY', { index: -1 })).toBe(first);
+    // Another program that puts the lines back makes new elements, and Undo from there does not bring the old ones back.
+    await send('edit', { ...target('<ul>'), expectedDigest: first, change: style({ color: 'green' }) });
+    const saved = f.read(), before = await version();
+    f.write('App.tsx', saved.replace('    <p>Body</p>\n', ''));
+    await version();
+    f.write('App.tsx', saved);
+    const back = await version();
+    expect(sameContent(back, before) && back !== before).toBe(true);
+    const other = await send('undo');
+    expect(sameContent(other, first) && other !== first).toBe(true);
+    expect(await send('redo')).toBe(back);
+    const list = target('<ul', saved), glide = f.server as unknown as { assessOwner(resolved: object, tagName: string): { digest: string; hash: string }; ownerProof: Map<string, object> };
+    const proof = glide.assessOwner({ ...list, sourcesContent: saved }, 'ul');
+    expect(proof.digest).toBe(back);
+    glide.ownerProof.set(`App.tsx:${list.line}:${list.column}`, proof);
+    await send('edit', { ...list, expectedDigest: back, change: style({ color: 'blue' }) });
+    const undone = await send('JUMP_TO_HISTORY', { index: -1 });
+    expect(sameContent(undone, first) && undone !== first).toBe(true);
   });
 
   test('an outside save tells which elements it changed, removed and added', async () => {
@@ -555,7 +594,7 @@ describe('what a running server tells the open editors', () => {
     const f = await startTestProject(PAGE), client = await f.connect(), file = path.join(f.root, 'App.tsx');
     await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
     const heard = listen(client);
-    const saves = async () => { await sync(client); return heard.splice(0).filter(message => message.type === 'source-saved').map(message => message.changedFiles[0].newDigest); };
+    const saves = async () => { await sync(client); return heard.splice(0).filter(message => message.type === 'source-saved').map(message => message.changedFiles[0].newDigest.split('~')[0]); };
     for (const empty of [() => f.write('App.tsx', ''), () => fs.rmSync(file)]) {
       empty();
       expect(await saves()).toEqual([contentDigest('')]);
@@ -762,6 +801,17 @@ describe('what a running server tells the open editors', () => {
         .toBe('UNMAPPED_SOURCE: old');
     }
     expect([...ownerReadonly.keys()]).toEqual([at('<p>')]);
+    // Also in a version that came back with another element in it, so that it has a name of its own.
+    for (const code of [f.read().replace('<footer>', '<b>').replace('</footer>', '</b>'), f.read()]) {
+      f.write('App.tsx', code);
+      await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    }
+    const { digest } = await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    expect(digest).toContain('~');
+    const { line, column } = target('<p>', f.read()), { ownerEditError } = f.server as unknown as { ownerEditError(...place: unknown[]): string | null };
+    expect(ownerEditError.call(f.server, 'App.tsx', line, column, digest)).toBe('UNMAPPED_SOURCE: old');
+    expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>', f.read()), expectedDigest: digest, change: style({ color: 'red' }) })).error)
+      .toBe('UNMAPPED_SOURCE: old');
     f.write('App.tsx', f.read().replace('Body', 'Other'));
     await sync(client);
     expect(ownerReadonly.size).toBe(0);
@@ -1055,6 +1105,44 @@ describe('what a running server tells the open editors', () => {
     expect((await insert('<li>New</li>')).isError).toBeFalsy();
     for (const type of ['undo', 'redo'] as const) expect((await request(client, { type, transactionId: randomUUID() })).success).toBe(true);
     expect((await insert('<li>New</li>')).text).toMatch(/STALE_DIGEST: .*already/);
+    expect(f.read().match(/<li>New/g)).toHaveLength(1);
+  });
+
+  test('an insertion that was undone can be made again after another Undo, and one that was redone is never made twice', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), expectedDigest = contentDigest(PAGE);
+    const insert = (version = expectedDigest) => callTool(f, 'insert_markup', { source: `App.tsx:${target('<ul>').line}:${target('<ul>').column}`, markup: '<li>New</li>', expectedDigest: version });
+    const send = async (type: string, more = {}) => expect((await request(client, { type, transactionId: randomUUID(), ...more })).error ?? '').toBe('');
+    const color = () => send('edit', { ...target('<p>'), expectedDigest: contentDigest(f.read()), change: style({ color: 'red' }) });
+    expect((await insert()).isError).toBeFalsy();
+    await send('undo');
+    await color();
+    expect((await insert()).isError).toBeFalsy();
+    await send('undo');
+    await send('undo');
+    expect(f.read()).toBe(PAGE);
+    await color();
+    await send('undo');
+    expect((await insert()).isError).toBeFalsy();
+    const inserted = contentDigest(f.read());
+    await color();
+    await send('JUMP_TO_HISTORY', { index: -1 });
+    await send('JUMP_TO_HISTORY', { index: 1 });
+    expect((await insert()).text).toMatch(/STALE_DIGEST: .*already/);
+    await send('JUMP_TO_HISTORY', { index: -1 });
+    // The agent asks for another one after the first, which was undone while it read the file.
+    expect((await insert(inserted)).isError).toBeFalsy();
+    await send('undo');
+    await send('JUMP_TO_HISTORY', { index: -1 });
+    expect((await insert()).isError).toBeFalsy();
+    await send('undo');
+    await send('redo');
+    const { revisions } = (f.server as unknown as { mutations: MutationService }).mutations, saved = f.read();
+    for (let count = 1; count <= 102; count++) {
+      const code = `${saved}// ${count}\n`;
+      if (count > 97) f.write('App.tsx', code);
+      revisions.observe(path.join(f.root, 'App.tsx'), code);
+      if (count > 97) expect((await insert()).text).toMatch(/STALE_DIGEST: /);
+    }
     expect(f.read().match(/<li>New/g)).toHaveLength(1);
   });
 

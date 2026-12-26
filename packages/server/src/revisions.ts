@@ -1,8 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as t from '@babel/types';
-import { computeNodeHash, parseTSX, sourceKind, type Actor } from '@srivarsank/core';
+import { computeNodeHash, parseTSX, sameContent, sourceKind, type Actor } from '@srivarsank/core';
 import { isTemplateFile, listTemplateSpans } from './template-mutations.js';
 
 /** How many saves of one file an edit can be behind and still be followed. */
@@ -28,17 +28,14 @@ interface Revision {
   moves: Map<string, Move>;
   /** Elements whose text the save set, or that another program changed. */
   rewritten: Set<string>;
-  /** Elements that the edits of the save were made on. */
-  edited?: Set<string>;
-  /** Whether an element is not there any more. */
-  lost?: boolean;
-  /** An undo or redo. What it brings back is the same element as before. */
-  restored?: boolean;
   /** What an agent added, to know the same request when it comes again. */
   added?: string[];
 }
 
-type Save = Omit<Revision, 'before' | 'beforeDigest'>;
+type Save = Omit<Revision, 'before' | 'beforeDigest'> & {
+  /** The version that Undo or Redo brings back, with the same elements in it. */
+  back?: string;
+};
 
 interface Element { line: number; column: number; endLine: number; tag: string; hash: string }
 
@@ -49,17 +46,11 @@ interface FileLog {
   revisions: Revision[];
   /** The elements known to be in `content`, for when it does not parse. */
   elements: Element[];
-  /** How many saves there were, and which was the last one that lost an element. */
-  saves: number;
-  lastLoss: number;
   /**
-   * The versions whose saves are no longer in `revisions`, each with the number of the save that ended it.
-   * shortcut: one entry for each save past the first 100, about 10 MB after 100,000, and equal elements that Glide made trade
-   * places that long ago count as unmoved. Upgrade when versions get a number of their own.
+   * The digest of every content the file had.
+   * shortcut: grows with each save, about 10 MB after 100,000. Upgrade when versions get a number of their own.
    */
-  forgotten: Map<string, number>;
-  /** By version, the places where an equal element stands now, since the one before it was gone when the file came back to it. */
-  replaced: Map<string, Set<string>>;
+  known: Set<string>;
 }
 
 /** A save made outside Glide. */
@@ -75,8 +66,6 @@ export interface OutsideSave {
   gone: string[];
   /** Elements that were not there before, by `line:column` after the save. */
   created: string[];
-  /** What `replacedNow` gives after the save. */
-  replaced: string[];
 }
 
 export interface LineHunk {
@@ -238,9 +227,9 @@ export class RevisionLog {
   observe(file: string, content: string): string {
     const log = this.find(file);
     if (log?.content === content) return log.digest;
-    const digest = contentDigest(content);
     if (!log) {
-      this.files.set(this.key(file), { file, content, digest, revisions: [], elements: [], saves: 0, lastLoss: 0, forgotten: new Map(), replaced: new Map() });
+      const digest = contentDigest(content);
+      this.files.set(this.key(file), { file, content, digest, revisions: [], elements: [], known: new Set([digest]) });
       return digest;
     }
 
@@ -280,82 +269,71 @@ export class RevisionLog {
       }
     }
     const oldDigest = log.digest, reached = new Set([...moves.values()].map(keyOf));
-    this.append(log, { actor: 'external', moves, rewritten, lost: moves.size < before.length }, content, digest, elements);
+    const newDigest = this.append(log, { actor: 'external', moves, rewritten }, content, elements);
     this.outside?.({
-      file, content, oldDigest, newDigest: digest, moves, rewritten: [...rewritten].filter(place => moves.has(place)),
+      file, content, oldDigest, newDigest, moves, rewritten: [...rewritten].filter(place => moves.has(place)),
       gone: before.map(keyOf).filter(place => !moves.has(place)), created: [...now.keys()].filter(place => !reached.has(place)),
-      replaced: this.replacedNow(file),
     });
-    return digest;
+    return newDigest;
   }
 
   /** Records a save Glide made to the content it last observed, and returns the new version. */
   commit(file: string, content: string, save: Save): string {
-    const digest = contentDigest(content);
-    this.append(this.find(file)!, save, content, digest, []);
+    return this.append(this.find(file)!, save, content, []);
+  }
+
+  private append(log: FileLog, { back, ...save }: Save, content: string, elements: Element[]): string {
+    const digest = back ?? this.nameVersion(log, save.moves, content);
+    log.revisions.push({ ...save, before: log.content, beforeDigest: log.digest });
+    if (log.revisions.length > KEPT_REVISIONS) log.revisions.shift();
+    Object.assign(log, { content, digest, elements });
     return digest;
   }
 
-  private append(log: FileLog, save: Save, content: string, digest: string, elements: Element[]): void {
-    log.saves++;
-    if (save.lost) log.lastLoss = log.saves;
-    this.noteReplaced(log, save, content, digest);
-    log.revisions.push({ ...save, before: log.content, beforeDigest: log.digest });
-    if (log.revisions.length > KEPT_REVISIONS) log.forgotten.set(log.revisions.shift()!.beforeDigest, log.saves - KEPT_REVISIONS);
-    Object.assign(log, { content, digest, elements });
+  /**
+   * The digest of the content. When the file had that content before, and not every element is known to be the one from then,
+   * the name gets a mark. The saves after it then tell an edit made on the older version from one made on this version.
+   */
+  private nameVersion(log: FileLog, moves: Map<string, Move>, content: string): string {
+    const digest = contentDigest(content);
+    if (!log.known.has(digest)) {
+      log.known.add(digest);
+      return digest;
+    }
+    const from = log.revisions.map(({ beforeDigest }) => sameContent(beforeDigest, digest)).lastIndexOf(true);
+    const saves = [...log.revisions.slice(from).map(revision => revision.moves), moves];
+    const same = from >= 0 && listElements(log.file, content, true)?.every(element => {
+      const end = saves.reduce<Place | undefined>((at, save) => at && save.get(keyOf(at)), element);
+      return end && keyOf(end) === keyOf(element);
+    });
+    return same ? log.revisions[from].beforeDigest : `${digest}~${randomUUID().slice(0, 8)}`;
   }
 
   /**
-   * When a save brings the file back to an older version, the digest does not tell an element that was gone meanwhile from
-   * the equal one that is there now. Only Undo brings back what Glide deleted. For a forgotten version nothing says which
-   * elements were gone, so all of them count when any was. A place stays in the list when Undo brings the first element back,
-   * since an edit of this version can also be of the one that stood there in between.
+   * The saves that lead from a version to the newest one. When a version came back in between, what happened until then is left
+   * out. When the whole file has the same content again, there are none: the edit does exactly what its author saw.
    */
-  private noteReplaced(log: FileLog, save: Save, content: string, digest: string): void {
-    const last = log.revisions.map(({ beforeDigest }) => beforeDigest).lastIndexOf(digest);
-    if (last < 0 && !(log.lastLoss >= (log.forgotten.get(digest) ?? Infinity))) return;
-    const saves = [...log.revisions.slice(last), save], replaced = log.replaced.get(digest) ?? new Set<string>();
-    for (const place of (listElements(log.file, content, true) ?? []).map(keyOf)) {
-      let at = place;
-      const gone = saves.find(({ moves }) => { const move = moves.get(at); if (move) at = keyOf(move); return !move; });
-      if (last < 0 || (gone ? !save.restored || gone.actor === 'external' : at !== place)) replaced.add(place);
-    }
-    log.replaced.set(digest, replaced);
-  }
-
-  /** The saves since a version. The same content can come back, and then the last time is the one that counts. */
   private since(file: string, digest: string): Revision[] {
-    const log = this.find(file);
-    if (log?.digest === digest) return [];
-    const from = log ? log.revisions.map(revision => revision.beforeDigest).lastIndexOf(digest) : -1;
-    if (from < 0) throw new Error('STALE_DIGEST: The file changed, and Glide does not have the version this edit was made on.');
-    return log!.revisions.slice(from);
+    const log = this.find(file), saves: Revision[] = [];
+    if (log && sameContent(log.digest, digest)) return saves;
+    const names = log?.revisions.map(({ beforeDigest }) => beforeDigest) ?? [];
+    for (let at = digest; at !== log?.digest;) {
+      const last = names.lastIndexOf(at);
+      if (last < 0) throw new Error('STALE_DIGEST: The file changed, and Glide does not have the version this edit was made on.');
+      saves.push(log!.revisions[last]);
+      at = names[last + 1] ?? log!.digest;
+    }
+    return saves;
   }
 
   /** Where the element that an edit of this type names in an older version is now. */
   follow(file: string, digest: string, sender: Actor, type: string, place: Place, page?: string): Place {
-    const saves = this.since(file, digest), key = keyOf(place), first = saves[0];
-    // Fast typing sends several edits on one version. The first was saved when the file was at it, so the rest go to the same element.
-    const typing = first?.edited?.has(key) && isOwn(first, sender, page);
-    if (saves.length && !typing && this.find(file)!.replaced.get(digest)?.has(key)) {
-      throw new Error('STALE_NODE: This element was deleted, and an equal one is in its place. Select it again.');
-    }
-    return saves.reduce((at, revision) => step(revision, at, sender, type, page), place);
+    return this.since(file, digest).reduce((at, revision) => step(revision, at, sender, type, page), place);
   }
 
-  /** The places where an equal element stands since the file came back to the version it is at. */
-  replacedNow(file: string): string[] {
-    const log = this.find(file)!;
-    return [...log.replaced.get(log.digest) ?? []];
-  }
-
-  /**
-   * Refuses what an agent added already on this version. Its call has no ID, so nothing else tells a second try after a lost
-   * answer. An Undo or Redo since this version can have brought back what was added before the file came back to it.
-   */
+  /** Refuses what an agent added already on this version. Its call has no ID, so nothing else tells a second try after a lost answer. */
   refuseRepeat(file: string, digest: string, added: string): void {
-    const saves = this.since(file, digest), all = saves.some(save => save.restored) ? this.find(file)!.revisions : saves;
-    if (all.some(save => save.added?.includes(added))) {
+    if (this.since(file, digest).some(save => save.added?.includes(added))) {
       throw new Error('STALE_DIGEST: This was added already, to the same version of the file. Read the file, and add it again only if it is missing or you want another one.');
     }
   }
