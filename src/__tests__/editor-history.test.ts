@@ -172,7 +172,7 @@ test('every way to undo or redo says so only once the step is sent', () => {
 
 test('each connection asks for the steps, since the ones saved while it was down went unheard', () => {
   const sent: object[] = [];
-  run(`(${declarations('handleServerMessage')})({ type: 'authenticated', success: true })`, {
+  run(`(${declarations('handleServerMessage')})({ type: 'authenticated', success: true })`, { canvasComments: [], pinFile: () => undefined,
     transport: { send: (message: object) => sent.push(message) }, currentFile: 'src/App.tsx',
     sourceProps: { accept() {} }, acceptEditScopes() {}, artboards: { setBreakpoints() {} }, knownFiles: () => [], heldPageMessages: [],
   });

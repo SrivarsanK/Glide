@@ -687,7 +687,7 @@ test('a new version of a file without a tree is taken from a reply, after the li
   run(`
     const sourceFileAliases = new Map(), fileDigests = new Map([['App.tsx', 'a1']]), _styleTimers = new Map(), sent = [];
     let _editTimer = null;
-    ${['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'syncFileMetadata', 'flushLiveEdits', 'leaveVersion', 'setTreelessDigest'].map(fn).join(' ')}
+    ${['normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'syncFileMetadata', 'flushLiveEdits', 'leaveVersion', 'enterVersion', 'setTreelessDigest'].map(fn).join(' ')}
     const scopeReply = { ${setDigest} };
     const outsideTs = message => { ${fileDigest} };`);
   // The version of a file with a tree moves with the tree, which also settles what holds the old lines.
@@ -699,7 +699,7 @@ test('a new version of a file without a tree is taken from a reply, after the li
   expect(run(`[sent, getFileDigest('variants.ts')]`)).toEqual([['v2', 'v3'], 'v4']);
 });
 
-test('after a reconnect the editor asks for every file it knows, the open one last, and again for an answer the page waits on', () => {
+test('when it connects, the editor asks for every file it knows or has a note in, the open one last, and again for an answer the page waits on', () => {
   const authenticated = extract(node => node.type === 'IfStatement' && /message\.type === ['"]authenticated['"]/.test(script.slice(node.start, node.consequent.start))
     && script.slice(node.start, node.end).includes('list-routes'));
   const context = vm.createContext({});
@@ -708,10 +708,12 @@ test('after a reconnect the editor asks for every file it knows, the open one la
     const fileDigests = new Map(['C:/repo/App.tsx', 'App.tsx', 'Card.tsx', 'variants.ts', 'index.css'].map(file => [file, 'v1']));
     const transport = { send(message) { sent.push(message); } }, artboards = { setBreakpoints() {} };
     let currentFile = 'App.tsx', heldPageMessages = [{}], syncId = 4;
-    ${['normalizePathSlash', 'sameSourceFile', 'knownFiles'].map(fn).join(' ')}
+    const parseSource = source => (source ? { file: source.split(':')[0] } : null);
+    const canvasComments = ['App.tsx:1:1', 'Card.tsx:1:1', 'Nav.tsx:1:1', 'Nav.tsx:2:1', undefined].map(source => ({ source }));
+    ${['normalizePathSlash', 'sameSourceFile', 'getFileDigest', 'knownFiles', 'pinFile'].map(fn).join(' ')}
     (message => { ${authenticated} })({ type: 'authenticated' });`, context);
   expect(vm.runInContext('sent', context)).toEqual([
-    { type: 'get-tree', file: 'Card.tsx', background: true }, { type: 'get-tree', file: 'App.tsx' }, { type: 'sync', requestId: 4 }, { type: 'list-routes' },
+    { type: 'get-tree', file: 'Card.tsx', background: true }, { type: 'get-tree', file: 'Nav.tsx', background: true }, { type: 'get-tree', file: 'App.tsx' }, { type: 'sync', requestId: 4 }, { type: 'list-routes' },
     { type: 'GET_HISTORY' },
   ]);
 });

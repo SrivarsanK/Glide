@@ -120,6 +120,7 @@ test('an applied edit leaves the bar when another save moved its element before 
   staging.stage('App.tsx:2:1', color('red'));
   staging.stage('App.tsx:4:1', { type: 'delete' });
   staging.apply();
+  setFileDigest('App.tsx', 'a2');
   staging.remap(save('external', [['App.tsx', 'a1', 'a2']], ['App.tsx:2:1', 'App.tsx:4:1']), source => source.replace('2:1', '3:1').replace('4:1', '5:1'));
   expect(reply({ count: 1 })).toBe(true);
   expect(bar()).toBe('1 change staged, Before');
@@ -195,6 +196,21 @@ test('an edit the page reported says that it waits for Apply only in Instant mod
   page.stagedMode = false;
   staging.stage('App.tsx:2:1', color('blue'), null, true);
   expect(page.toasts).toEqual(['Edits made on the page are staged. Click Apply to save them.']);
+});
+
+test('the bar says before Apply how many edits it may save, when the file of some has another version', () => {
+  const { staging, bar } = setup();
+  staging.stage('App.tsx:2:1', color('red'));
+  staging.stage('Card.tsx:2:1', color('red'));
+  staging.stage('Card.tsx:3:1', color('red'), null, false, ['variants.ts']);
+  expect(bar()).toBe('3 changes staged, Before');
+  setFileDigest('App.tsx', 'a2');
+  staging.refresh();
+  expect(bar()).toBe('3 changes staged. Apply may save only 2, Before');
+  setFileDigest('variants.ts', 'v2');
+  setFileDigest('Card.tsx', 'c2');
+  staging.refresh();
+  expect(bar()).toBe('3 changes staged. Apply may save none, Before');
 });
 
 test('a save moves staged edits with their elements, except those made on another version of the file', () => {

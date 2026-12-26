@@ -17,7 +17,7 @@ let editorCode: string | undefined;
 const served = () => (editorCode ??= `
   ${['pendingStampRemaps', 'elementsChanged', 'otherSaves', 'justSaved', 'selectOnRender', 'heldPageMessages', 'releasedRender', 'syncId', 'holdTimer'].map(constant).join('\n')}
   ${declarations('normalizePathSlash', 'registerSourceAlias', 'sameSourceFile', 'setFileDigest', 'getFileDigest', 'parseSource', 'isSourceMatch',
-    'isSourceSelected', 'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'flushPendingEdits', 'leaveVersion', 'setTreelessDigest', 'endSelection',
+    'isSourceSelected', 'syncFileMetadata', 'shouldApplyTree', 'flushLiveEdits', 'flushPendingEdits', 'leaveVersion', 'enterVersion', 'setTreelessDigest', 'endSelection',
     'dropReferences', 'acceptTreeMessage', 'savedSource', 'trackStaleStamps', 'nameSelection', 'pageRendered', 'refreshSelectionPanels',
     'noteSave', 'acceptOwnSave', 'acceptOtherSave', 'holdPageMessage', 'releasePageMessages', 'renderSettled', 'applyTransactionMappings', 'acceptSelection', 'clearEditorSelection')}
   ${stagingAlone()}
@@ -192,7 +192,7 @@ test('a tree that was asked for in the background brings the version of its file
 describe('a comment pin belongs to the version it was placed on', () => {
   const pinned = (run: (script: string) => unknown) => run(`var canvasComments = [{ id: 'c', source: 'App.tsx:3:5' }], draftAnchor = { source: 'App.tsx:4:5' };
     var stored = JSON.stringify(canvasComments); const localStorage = { getItem: () => stored, setItem(key, value) { stored = value; } };
-    const commentStore = { load: raw => JSON.parse(raw) }; var drawn = []; function renderComments() { drawn = canvasComments.map(isPinLost); } ${constant('foundNotes')} ${declarations('sameContent', 'isPinLost', 'isPinChanged', 'pinDigest', 'noteVersions', 'loadComments', 'openComments', 'saveComments')}
+    const commentStore = { load: raw => JSON.parse(raw) }; var drawn = []; function renderComments() { drawn = canvasComments.map(isPinLost); } ${constant('foundNotes')} ${declarations('sameContent', 'isPinLost', 'isFoundPin', 'isPinChanged', 'pinDigest', 'pinFile', 'datePins', 'noteVersions', 'loadComments', 'openComments', 'saveComments')}
     const pins = () => [...canvasComments, draftAnchor].map(pin => [place(pin.source), !!pin.gone])`);
   const placed = [['3:5', false], ['4:5', false]];
   const versionOf = ([message]: ServerMessage[]) => (message.type === 'source-saved' ? message.changedFiles[0].newDigest : '');
@@ -285,6 +285,53 @@ describe('a comment pin belongs to the version it was placed on', () => {
     outside('<nav>Menu</nav>', H1, P, B);
     expect(run('pins().slice(0, 2)')).toEqual([['4:5', false], ['9:5', true]]);
     expect(run('canvasComments[1].digest')).toBe('yesterday');
+  });
+
+  test('a page that is opened again marks the notes whose file has another version than the one they were saved with', () => {
+    const { run, outside, receive } = setup();
+    pinned(run);
+    run(`stored = JSON.stringify([['same', 'App.tsx', getFileDigest('App.tsx')], ['other', 'App.tsx', 'yesterday'], ['old', 'App.tsx', undefined], ['later', 'Card.tsx', 'c1'], ['never', 'Gone.tsx', 'g1'], ['older', 'Card.tsx', undefined]]
+      .map(([id, file, digest]) => ({ id, source: file + ':3:5', digest }))); loadComments(); openComments()`);
+    const marks = () => run('canvasComments.map(isPinChanged)');
+    expect([marks(), run('canvasComments.map(isPinLost)')]).toEqual([[false, true, true, true, true, true], Array(6).fill(false)]);
+    // The version of the other file comes later, and is the one the note was saved with.
+    run('drawn = []');
+    receive({ type: 'tree', file: 'Card.tsx', requestedFile: 'Card.tsx', background: true, digest: 'c1', tree: [], workspaceObjects: [], generation: 1 });
+    expect([marks(), run('drawn.length')]).toEqual([[false, true, true, false, true, true], 6]);
+    // The marks stay when the notes get the version of the next save.
+    outside('<nav>Menu</nav>', H1, P, B);
+    expect([marks(), run('canvasComments.slice(0, 3).map(item => place(item.source))')]).toEqual([[false, true, true, false, true, true], ['4:5', '4:5', '4:5']]);
+  });
+
+  test('a page that is opened again keeps the mark when a save goes unheard after that', () => {
+    const { run, unheard, receive } = setup();
+    pinned(run);
+    run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:3:5', digest: 'yesterday' }]); loadComments(); openComments()`);
+    const first = run(`getFileDigest('App.tsx')`), tree = (digest: unknown) =>
+      receive({ type: 'tree', file: 'App.tsx', requestedFile: 'App.tsx', digest: digest as string, tree: [], workspaceObjects: [], generation: 1 });
+    tree(versionOf(unheard(B)));
+    tree(first);
+    expect(run('[canvasComments[0].digest, isPinLost(canvasComments[0]), isPinChanged(canvasComments[0])]')).toEqual([first, false, true]);
+  });
+
+  test('a page that is opened again keeps the mark through a delete and its undo', () => {
+    const { run } = setup();
+    pinned(run);
+    run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:3:5', digest: 'yesterday' }, { id: 'd', source: 'App.tsx:3:5', digest: getFileDigest('App.tsx') }]); loadComments(); openComments()`);
+    const first = run(`getFileDigest('App.tsx')`), saved = (oldDigest: unknown, newDigest: unknown, deletedSourceIds: string[]) => run(`acceptOtherSave(${JSON.stringify({ type: 'source-saved', actor: 'agent', success: true,
+      transactionId: newDigest, changedFiles: [{ path: 'App.tsx', relativePath: 'App.tsx', oldDigest, newDigest }], selectionRemaps: [], deletedSourceIds, createdSourceIds: [], rewrittenSourceIds: [] })})`);
+    saved(first, 'deleted', ['App.tsx:3:5']);
+    expect(run('canvasComments.map(item => !!item.gone)')).toEqual([true, true]);
+    saved('deleted', first, []);
+    expect(run('canvasComments.map(item => [!!item.gone, isPinChanged(item)])')).toEqual([[false, true], [false, false]]);
+  });
+
+  test('a note in a file whose version is not known yet gets the first one that comes', () => {
+    const { run, receive } = setup();
+    pinned(run);
+    run(`stored = JSON.stringify([{ id: 'c', source: 'Card.tsx:3:5' }]); loadComments(); draftAnchor = { source: 'Card.tsx:4:5' }`);
+    receive({ type: 'tree', file: 'Card.tsx', requestedFile: 'Card.tsx', background: true, digest: 'c1', tree: [], workspaceObjects: [], generation: 1 });
+    expect(run('[canvasComments[0].digest, JSON.parse(stored)[0].digest, draftAnchor.digest, isPinChanged(canvasComments[0])]')).toEqual(['c1', 'c1', 'c1', false]);
   });
 
   test('a deleted note that a tab found keeps its version through a save that goes unheard, and comes back with it', () => {

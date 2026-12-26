@@ -72,7 +72,7 @@ function editor(names: string[]) {
     const document = { getElementById: () => null, querySelectorAll: () => [], addEventListener() {} };
     function showToast(kind, message) { toasts.push(message); }
     let glideClipboard = null;
-    const staging = { remap() {} }, layers = { highlight() {}, follow() {} }, studioShell = null;
+    const staging = { remap() {}, refresh() {} }, layers = { highlight() {}, follow() {} }, studioShell = null;
     function applyOptimisticStyle() {}
     function populatePropsFromComputed() {} function commitFocusedField() {}
     function clearOverlay() {} function saveComments() {}
@@ -157,7 +157,7 @@ describe('editor', () => {
     expect(vm.runInContext('selectedSources', context)).toEqual(['src/App.tsx:3:5']);
   });
 
-  const saved = ['setFileDigest', 'applyTransactionMappings', 'trackStaleStamps', 'pendingStampRemaps', '_styleTimers', '_pendingEdits', 'pinDigest', 'noteVersions', 'foundNotes', 'sameContent'];
+  const saved = ['setFileDigest', 'applyTransactionMappings', 'trackStaleStamps', 'pendingStampRemaps', '_styleTimers', '_pendingEdits', 'pinDigest', 'noteVersions', 'foundNotes', 'isFoundPin', 'isPinChanged', 'pinFile', 'datePins', 'enterVersion', 'sameContent'];
   const moved = (pairs: [number, number][]) => `{ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'd' }], selectionRemaps: [${
     pairs.map(([from, to]) => `{ oldSourceId: 'src/App.tsx:3:${from}', oldHash: '00000000', newHash: '00000000', newCoordinates: { line: 3, column: ${to} } }`).join(', ')}] }`;
 
@@ -243,7 +243,7 @@ describe('editor', () => {
 
   test('an open note survives a save, and the posted request uses the element where it landed', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'activeCommentId',
-      'draftAnchor', 'loadComments', 'saveComments', 'isPinLost', 'isPinChanged', 'renderComments', 'openNewCommentComposer', 'escapeHtml', ...saved]);
+      'draftAnchor', 'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'openNewCommentComposer', 'escapeHtml', ...saved]);
     vm.runInContext(`
       var nodes = [], focused = null;
       var writing = { selectionStart: 4, selectionEnd: 4, focus() { focused = this; }, setSelectionRange(start, end) { this.range = [start, end]; } };
@@ -314,6 +314,10 @@ describe('editor', () => {
     `, context);
     expect(vm.runInContext('canvasComments[canvasComments.length - 1]', context)).toMatchObject({
       source: 'src/App.tsx:3:40', digest: 'd', tag: 'div', gone: true, kind: 'request', reviveDigest: 'd', goneDigest: 'e' });
+
+    // Only a file whose version is not known yet is asked for.
+    const askedFor = (source: string) => vm.runInContext(`sent.length = 0; openNewCommentComposer(1, 2, { source: '${source}', tag: 'div' }); [...sent]`, context);
+    expect([askedFor('src/App.tsx:3:40'), askedFor('src/Card.tsx:3:40')]).toEqual([[], [{ type: 'get-tree', file: 'src/Card.tsx', background: true }]]);
     expect(vm.runInContext('openedOn', context)).toBe('d');
   });
 
@@ -654,7 +658,7 @@ describe('editor', () => {
 
   test('a request whose place is from another version of the file is detached, for the agent and on the canvas', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'activeCommentId', 'draftAnchor', 'otherSaves', 'setTreelessDigest',
-      'leaveVersion', 'loadComments', 'saveComments', 'isPinLost', 'isPinChanged', 'renderComments', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+      'leaveVersion', 'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`
       function flushLiveEdits() {}
       const node = () => ({ className: '', style: {}, isConnected: true, classList: { add(name) { this.names = (this.names || []).concat(name); } }, appendChild() {}, addEventListener() {} });
@@ -782,7 +786,7 @@ describe('editor', () => {
 
   test('a pin that a save moves is looked for where the page still has its element', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'activeCommentId', 'draftAnchor',
-      'loadComments', 'saveComments', 'isPinLost', 'isPinChanged', 'renderComments', ...saved]);
+      'loadComments', 'saveComments', 'isPinLost', 'renderComments', ...saved]);
     vm.runInContext(`
       const node = () => ({ className: '', style: {}, isConnected: true, classList: { add() {} }, appendChild() {}, addEventListener() {} });
       document.createElement = node;
@@ -799,13 +803,13 @@ describe('editor', () => {
 
   test('the agent and the user can both see that another program changed what a request is pinned to', async () => {
     const context = editor(['activeCommentId', 'normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
-      'loadComments', 'saveComments', 'isPinLost', 'isPinChanged', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+      'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`
       const node = () => ({ style: {}, isConnected: true, marks: [], classList: { add(name) { this.marks.push(name); }, marks: [] }, appendChild(child) { drawn.push(child); }, addEventListener() {} });
       var drawn = [];
       document.createElement = node;
       document.getElementById = id => (id === 'comments-container' ? node() : null);
-      var frameAsk = async () => ({ tag: 'button', className: 'other' });
+      var frameAsk = async () => ({ tag: 'em', className: 'other' });
       const pin = id => ({ id, x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 2, source: 'src/App.tsx:3:' + id, tag: 'button', kind: 'request' });
       canvasComments = [pin('10'), pin('40')];
       const same = column => ({ oldSourceId: 'src/App.tsx:3:' + column, oldHash: 'ab12', newHash: 'cd34', newCoordinates: { line: 3, column } });
@@ -815,14 +819,14 @@ describe('editor', () => {
     `, context);
     await vm.runInContext(`answerAgent({ id: 1, query: 'requests', payload: {} })`, context);
     expect(vm.runInContext('sent.at(-1).result.requests', context)).toMatchObject([
-      { id: '10', className: 'other', detached: false, changed: true }, { id: '40', className: 'other', detached: false, changed: false }]);
+      { id: '10', tag: 'button', className: null, detached: false, changed: true }, { id: '40', tag: 'em', className: 'other', detached: false, changed: false }]);
     expect(vm.runInContext(`drawn.filter(item => (item.className || '').startsWith('comment-pin')).slice(-2).map(item => [item.title || '', item.classList.marks])`, context))
-      .toEqual([['Another program changed its element', ['detached']], ['', []]]);
+      .toEqual([['Its element may be another one now', ['detached']], ['', []]]);
   });
 
   test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
-      'loadComments', 'saveComments', 'isPinLost', 'isPinChanged', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+      'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`
       var lookups = [], asked = [];
       document.getElementById = id => { lookups.push(id); return null; };

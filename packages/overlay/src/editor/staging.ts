@@ -94,7 +94,9 @@ export function createStaging(options: StagingOptions) {
     // Edits made on the page are staged in Instant mode too, so the bar shows whenever any wait.
     bar.style.display = total ? 'inline-flex' : 'none';
     if (!total) return;
-    label.textContent = `${total} change${total > 1 ? 's' : ''} staged`;
+    let safe = 0;
+    staged.forEach(byKey => byKey.forEach(item => { if (!isAtRisk(item)) safe++; }));
+    label.textContent = `${total} change${total > 1 ? 's' : ''} staged${safe < total ? `. Apply may save ${safe ? `only ${safe}` : 'none'}` : ''}`;
     previewLabel.textContent = previewState === 'after' ? 'Before' : 'After';
   }
 
@@ -347,7 +349,7 @@ export function createStaging(options: StagingOptions) {
   }
 
   return {
-    stage, count, replay, reconcile, togglePreview, discard, apply: () => send(false), applyRest,
+    stage, count, refresh: updateBar, replay, reconcile, togglePreview, discard, apply: () => send(false), applyRest,
     settle, rejected, reportStale, remap,
   };
 }

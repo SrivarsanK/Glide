@@ -133,7 +133,7 @@ Choose **Comment** (the speech bubble immediately left of the smiley on the bott
 
 Type “Change this heading to Spring collection.” Check **For the agent** and confirm the tag beside it matches the heading, then click **Post Note**. If the checkbox is missing, cancel and click directly on the element.
 
-> Call `get_requests` and find my heading request. Stop if it is detached or ambiguous. Read the target with `get_source`. If the text is a literal, use `set_text` to change it to “Spring collection”. Check the result with `capture_screenshot`. If the text is cut off, capture its parent section or omit `source` for the visible part of the page. Only call `resolve_request` with the original ID and a short note once you can see that the heading fits.
+> Call `get_requests` and find my heading request. Stop if it is detached, changed or ambiguous. Read the target with `get_source`. If the text is a literal, use `set_text` to change it to “Spring collection”. Check the result with `capture_screenshot`. If the text is cut off, capture its parent section or omit `source` for the visible part of the page. Only call `resolve_request` with the original ID and a short note once you can see that the heading fits.
 
 Open the green check mark on the pin to read the agent’s note. Call `get_requests` again to confirm the original request has left the open list.
 

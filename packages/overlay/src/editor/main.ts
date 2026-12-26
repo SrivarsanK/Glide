@@ -584,6 +584,7 @@ function handleServerMessage(message) {
     artboards.setBreakpoints(Array.isArray(message.breakpoints) && message.breakpoints.length ? message.breakpoints : null);
     // Saves made while disconnected went unheard, so ask for every version again.
     knownFiles().forEach(file => { if (!/\.(?:[cm]?ts|css)$/i.test(file) && !sameSourceFile(file, currentFile)) transport.send({ type: 'get-tree', file, background: true }); });
+    new Set(canvasComments.map(pinFile).filter(file => file && !getFileDigest(file))).forEach(file => { transport.send({ type: 'get-tree', file, background: true }); });
     transport.send({ type: 'get-tree', ...(currentFile ? { file: currentFile } : {}) });
     if (heldPageMessages.length) transport.send({ type: 'sync', requestId: syncId });
     transport.send({ type: 'list-routes' });
@@ -1022,31 +1023,53 @@ function flushLiveEdits() {
 function leaveVersion(file, known) {
   flushLiveEdits();
   if (typeof canvasComments === 'undefined') return;
-  const date = item => (item && item.source && !pinDigest(item) && sameSourceFile((parseSource(item.source) || {}).file, file) ? { ...item, digest: known } : item);
+  datePins(file, known, item => !pinDigest(item));
+  noteVersions(item => sameSourceFile(pinFile(item), file));
+}
+
+/** This version of the file is known now. */
+function enterVersion(file, known, digest) {
+  if (typeof canvasComments === 'undefined') return;
+  if (!known) datePins(file, digest, item => !item.digest);
+  renderComments();
+  staging.refresh();
+}
+
+/** The notes on this file that `undated` picks belong to this version. */
+function datePins(file, digest, undated) {
+  const date = item => (pinFile(item) && undated(item) && sameSourceFile(pinFile(item), file) ? { ...item, digest, ...(isPinChanged(item) ? { changed: true } : {}) } : item);
   loadComments();
   if (canvasComments.some(item => date(item) !== item)) { canvasComments = canvasComments.map(date); saveComments(); }
-  noteVersions(item => sameSourceFile((parseSource(item.source) || {}).file, file));
   draftAnchor = date(draftAnchor);
+}
+
+function pinFile(item) {
+  return item && item.source ? (parseSource(item.source) || {}).file : undefined;
 }
 
 /** The pin's element is gone, or its place is in another version of the file, where another element can be now. */
 function isPinLost(item) {
-  const placed = pinDigest(item), known = placed && getFileDigest((parseSource(item.source) || {}).file);
+  const placed = pinDigest(item), known = placed && getFileDigest(pinFile(item));
   return !!(item.gone || (known && !sameContent(known, placed)));
 }
 
-/** Another program changed the pin's element, or put another one in its place: the same text is another version then. */
+/**
+ * The pin's element may be another one now. Another program changed or replaced it: the same text is another version then. Or the
+ * file is not known to be at the version the note was saved with, and nobody was here to hear what changed.
+ */
 function isPinChanged(item) {
-  const placed = pinDigest(item), known = placed && getFileDigest((parseSource(item.source) || {}).file);
-  return !!(item.changed || (known && known !== placed && sameContent(known, placed)));
+  const known = getFileDigest(pinFile(item));
+  if (item.changed || !pinFile(item)) return !!item.changed;
+  if (isFoundPin(item)) return !known || known !== item.digest;
+  return !!(known && item.digest && known !== item.digest && sameContent(known, item.digest));
 }
 
 /** A version that comes without a tree. */
 function setTreelessDigest(file, digest) {
-  const known = getFileDigest(file), left = known && known !== digest;
-  if (left) leaveVersion(file, known);
+  const known = getFileDigest(file);
+  if (known && known !== digest) leaveVersion(file, known);
   setFileDigest(file, digest);
-  if (left && typeof renderComments === 'function') renderComments();
+  if (known !== digest) enterVersion(file, known, digest);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1101,7 +1124,7 @@ function acceptTreeMessage(message) {
     otherSaves.push({ file: message.file, kept: new Set(), stamps: pendingStampRemaps, until: Date.now() });
   }
   syncFileMetadata(message);
-  if (known && digestChanged && typeof renderComments === 'function') renderComments();
+  if (digestChanged) enterVersion(message.file, known, message.digest);
   const applyTree = shouldApplyTree(message);
   if (message.justSaved) justSaved = { file: message.file, until: Date.now() + 2000 };
   // The first selection in a file asks for its props before the file's digest arrives; ask again.
@@ -1351,13 +1374,14 @@ function applyTransactionMappings(message, untracked = []) {
   const isPinDeleted = item => pinFollows(item) && isDeleted(item.source);
   // The same element with something else in it, or another element with the same tag. The server cannot tell.
   const rewritten = message.actor === 'external' ? message.rewrittenSourceIds || [] : [];
+  // This page or the note is from another version than the save, so nothing says that the element is still the same one.
+  const isUnsure = item => { const from = (savedFile(item) || {}).from; return !!from && (isFoundPin(item) ? item.digest : versionOf(item)) !== from; };
   const isRewritten = item => { const { file, line, column } = parseSource(item.source) || {}; return rewritten.includes(file + ':' + line + ':' + column); };
   const movePin = item => {
     const file = savedFile(item);
     if (!file) return { ...item, source: remap(item.source) };
     if (!pinFollows(item)) return { ...item, digest: versionOf(item) };
-    const changed = isRewritten(item) || (file.from && versionOf(item) !== file.from);
-    return { ...item, source: remap(item.source), digest: file.next, ...(changed ? { changed: true } : {}) };
+    return { ...item, source: remap(item.source), digest: file.next, ...(isRewritten(item) || isUnsure(item) ? { changed: true } : {}) };
   };
   const movedSource = item => {
     if (!remaps.length) return false;
@@ -1368,7 +1392,7 @@ function applyTransactionMappings(message, untracked = []) {
     if (!item || !item.source) return item;
     const parsed = parseSource(item.source), file = savedFile(item);
     if (!item.gone && isPinDeleted(item)) {
-      const next = { ...item, gone: true, goneEntry: '' };
+      const next = { ...item, gone: true, goneEntry: '', ...(isUnsure(item) ? { changed: true } : {}) };
       if (file && file.next) next.goneDigest = file.next;
       if (typeof versionOf(item) === 'string') next.digest = next.reviveDigest = versionOf(item);
       return next;
@@ -4927,11 +4951,14 @@ async function answerAgent(message) {
   if (payload.sources && payload.sources.forEach) payload.sources.forEach(item => { if (typeof item === 'string' && names.indexOf(item) < 0) names.push(item); });
   try {
     if (message.query === 'requests') {
-      const row = (item, found, detached) => ({
-        id: item.id, text: item.text, author: item.author, time: new Date(item.timestamp).toISOString(),
-        source: item.source || null, tag: !detached && found ? found.tag : item.tag || null,
-        className: !detached && found ? found.className : null, detached: detached, changed: isPinChanged(item)
-      });
+      const row = (item, found, detached) => {
+        // What the page has at that place can be another element than the user meant.
+        const changed = isPinChanged(item), shown = detached || changed ? null : found;
+        return {
+          id: item.id, text: item.text, author: item.author, time: new Date(item.timestamp).toISOString(),
+          source: item.source || null, tag: shown ? shown.tag : item.tag || null, className: shown ? shown.className : null, detached, changed
+        };
+      };
       const openPin = id => canvasComments.find(item => item.id === id && item.kind === 'request' && !item.done);
       // Each inspect waits on the frame. A save during that wait replaces the pin's object, and the answer can be from before it.
       const settle = async (start, attemptsLeft) => {
@@ -4946,7 +4973,8 @@ async function answerAgent(message) {
         // An answer from before a save only tells that the element is there, as long as it is about the same place.
         const there = last && last.pin.source === pin.source ? last.found : null;
         // An answer that came in another version does not hold when the version is back.
-        return { row: row(pin, last && last.pin === pin ? there : null, !there), pin: isPinLost(pin) ? null : pin };
+        const found = last && last.pin === pin ? there : null;
+        return { row: row(pin, found, !there), found, pin: isPinLost(pin) ? null : pin };
       };
       const settled = await Promise.all(commentStore.open(canvasComments).map(start => settle(start, 3)));
       // A reinspection waits on the frame too. Judge every row again after that wait, and do not reply from the earlier pass.
@@ -4954,7 +4982,7 @@ async function answerAgent(message) {
         const current = entry && openPin(entry.row.id);
         if (!current) return { row: null };
         if (isPinLost(current)) return { row: row(current, null, true) };
-        if (current === entry.pin) return { row: { ...entry.row, changed: isPinChanged(current) } };
+        if (current === entry.pin) return { row: row(current, entry.found, entry.row.detached) };
         return { again: current };
       };
       let pending = settled;
@@ -5095,12 +5123,16 @@ function openComments() {
   renderComments();
 }
 
+function isFoundPin(item) {
+  return foundNotes.has(item.id) && foundNotes.get(item.id) === item.digest;
+}
+
 /**
  * The version a note was placed on. Nothing says how a file changed while no editor was open, so a note this page found counts
  * as placed on the version the page knows. The saved one stays as it is: another tab can still have to hear of that save.
  */
 function pinDigest(item) {
-  return foundNotes.has(item.id) && foundNotes.get(item.id) === item.digest ? undefined : item.digest;
+  return isFoundPin(item) ? undefined : item.digest;
 }
 
 /** The file of these notes has another version now. Each has got the one it is on. */
@@ -5155,7 +5187,7 @@ function renderComments() {
         frameAsk('inspect', { source: stamp }).then(found => {
           if (!pin.isConnected) return;
           if (!found) { pin.classList.add('detached'); pin.title = 'Its element is gone'; }
-          else if (isPinChanged(c)) { pin.classList.add('detached'); pin.title = 'Another program changed its element'; }
+          else if (isPinChanged(c)) { pin.classList.add('detached'); pin.title = 'Its element may be another one now'; }
         });
       }
     }
@@ -5219,7 +5251,8 @@ function openNewCommentComposer(x, y, anchor) {
   const container = document.getElementById('comments-container');
   if (!container) return;
   activeCommentId = null;
-  draftAnchor = anchor ? { ...anchor, digest: getFileDigest((parseSource(anchor.source) || {}).file) } : null;
+  draftAnchor = anchor ? { ...anchor, digest: getFileDigest(pinFile(anchor)) } : null;
+  if (pinFile(anchor) && !draftAnchor.digest) transport.send({ type: 'get-tree', file: pinFile(anchor), background: true });
   renderComments();
 
   const existingTemp = document.getElementById('temp-comment-pin');
