@@ -1,6 +1,6 @@
 import * as crypto from 'crypto';
 import * as path from 'path';
-import { HistoryEntry, HistoryRemap, FileDiff, parseSourceRef } from '@srivarsank/core';
+import { HistoryEntry, HistoryRemap, HistoryStepName, FileDiff, parseSourceRef } from '@srivarsank/core';
 
 interface HistoryTransition {
   selectionRemaps: HistoryRemap[];
@@ -272,7 +272,8 @@ export class HistoryStore {
       });
       if (last.squashKey === entry.squashKey && now - last.timestamp < windowMs && contiguous) {
         last.description = entry.description;
-        last.timestamp = now;
+        // An undo names a step by its ID and time, so the time has to change with every save in it.
+        last.timestamp = Math.max(now, last.timestamp + 1);
         for (const newDiff of entry.diffs) {
           const existing = last.diffs.find(d => d.file === newDiff.file);
           if (existing) {
@@ -344,6 +345,11 @@ export class HistoryStore {
     return writes;
   }
 
+  /** The steps by name, for a reply. The full entries hold whole files, and HISTORY_UPDATE already carries them. */
+  public getPosition(): { stack: HistoryStepName[]; currentIndex: number } {
+    return { stack: this.stack.map(({ id, timestamp }) => ({ id, timestamp })), currentIndex: this.currentIndex };
+  }
+
   public getState(): { stack: HistoryEntry[]; currentIndex: number } {
     return structuredClone({ stack: this.stack, currentIndex: this.currentIndex });
   }
@@ -379,7 +385,10 @@ export class HistoryStore {
         if (JSON.stringify(this.getState()) !== fingerprint) {
           throw new Error('HISTORY_CONFLICT: History changed during restoration.');
         }
+        if (targetIndex === this.currentIndex) return;
         this.currentIndex = targetIndex;
+        // An undo asked for before this move can arrive after it. With a new time, it no longer names this step.
+        if (targetIndex >= 0) this.stack[targetIndex].timestamp++;
       },
     };
   }

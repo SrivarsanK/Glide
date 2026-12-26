@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { createHistory } from '../../packages/overlay/src/editor/history.js';
+import { declarations, listener, option, run } from './editor-script.js';
 import { FakeElement, fakeDocument } from './fake-dom.js';
 
 const NOW = 1_700_000_000_000;
@@ -116,4 +117,64 @@ test('a history step\'s reply moves the position in the steps already listed', (
   history.moveTo(0);
   // The second one was already there.
   expect(calls).toEqual(['listed nothing new at 0']);
+});
+
+test('an undo names the step the list shows, and a reply that names another one asks for the list', () => {
+  const { history, sent } = setup();
+  // No step has this name, so the server refuses an undo of it.
+  expect(history.last()).toEqual({ id: '', timestamp: 0 });
+  history.show([entry('a'), entry('b')], 1);
+  expect(history.last()).toEqual({ id: 'b', timestamp: NOW });
+  history.moveTo(0, { id: 'a', timestamp: NOW });
+  expect(history.last()).toEqual({ id: 'a', timestamp: NOW });
+  expect(sent).toEqual([]);
+  // Typing that added to the step, then a save, in this tab or another. No list came with either.
+  history.moveTo(0, { id: 'a', timestamp: NOW + 5 });
+  expect(history.last()).toEqual({ id: 'a', timestamp: NOW });
+  history.moveTo(2, { id: 'c', timestamp: NOW + 6 });
+  expect(history.last()).toEqual({ id: '', timestamp: 0 });
+  expect(sent).toEqual([{ type: 'GET_HISTORY' }, { type: 'GET_HISTORY' }]);
+  history.moveTo(-1);
+  expect(history.last()).toEqual({ id: '', timestamp: 0 });
+  expect(sent).toHaveLength(2);
+});
+
+test('Undo Last names the step it takes back, so the server can refuse when it is no longer the last one', () => {
+  const sent: object[] = [];
+  run(`${declarations('triggerUndo')}; (${option('createStudioShell', 'onUndoLast')})()`, {
+    transport: { isOpen: () => true, send: (message: object) => sent.push(message) }, showToast() {},
+    historyPanel: { last: () => ({ id: 'b', timestamp: 2 }) },
+  });
+  expect(sent).toEqual([{ type: 'undo', entry: { id: 'b', timestamp: 2 } }]);
+});
+
+test('every way to undo or redo says so only once the step is sent', () => {
+  const keys = `(${listener('keydown', 'Redoing last change')})`;
+  const press = (key: string) => `${keys}({ key: '${key}', code: '', ctrlKey: true, target: { closest: () => null }, preventDefault() {} })`;
+  const says = (action: string, accepted: boolean) => {
+    const toasts: string[] = [];
+    run(`${declarations('triggerUndo')}; ${action}`, {
+      // A save in progress makes the transport refuse a history step, and say so itself.
+      transport: { isOpen: () => true, send: () => accepted }, showToast: (_kind: string, message: string) => toasts.push(message),
+      window: {}, document: { querySelector: () => null }, historyPanel: { last: () => ({ id: 'b', timestamp: 2 }) },
+    });
+    return toasts;
+  };
+  for (const [action, message] of [
+    [`(${option('createStudioShell', 'onUndoLast')})()`, 'Undoing last change...'],
+    [press('z'), 'Undoing last change...'],
+    [press('y'), 'Redoing last change...'],
+  ]) {
+    expect(says(action, false)).toEqual([]);
+    expect(says(action, true)).toEqual([message]);
+  }
+});
+
+test('each connection asks for the steps, since the ones saved while it was down went unheard', () => {
+  const sent: object[] = [];
+  run(`(${declarations('handleServerMessage')})({ type: 'authenticated', success: true })`, {
+    transport: { send: (message: object) => sent.push(message) }, currentFile: 'src/App.tsx',
+    sourceProps: { accept() {} }, acceptEditScopes() {}, artboards: { setBreakpoints() {} },
+  });
+  expect(sent).toContainEqual({ type: 'GET_HISTORY' });
 });

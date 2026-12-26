@@ -115,6 +115,11 @@ interface InsertionPoint {
 export type RequestId = number | string;
 
 interface HistoryStep { transactionId?: string }
+/** Names a step as it was at one time. It keeps its id, but gets a later time when typing adds to it or an undo, redo or jump moves to it. */
+export type HistoryStepName = Pick<HistoryEntry, 'id' | 'timestamp'>;
+
+/** `entry` is the step to take back. When it is not the last one any more, or its time has changed, nothing is undone. */
+interface UndoStep extends HistoryStep { entry?: HistoryStepName }
 
 interface NoFields {}
 
@@ -153,8 +158,8 @@ export interface ClientMessages {
   'git-branch-publish': NoFields;
   /** A bad port still gets a `target-port` reply, because the editor holds the page load until one comes. */
   'set-target-port': { port?: unknown };
-  undo: HistoryStep;
-  UNDO: HistoryStep;
+  undo: UndoStep;
+  UNDO: UndoStep;
   redo: HistoryStep;
   REDO: HistoryStep;
   JUMP_TO_HISTORY: HistoryStep & { index?: number };
@@ -266,8 +271,11 @@ export interface ServerMessages {
   /** The outcome of an edit or a history step, or the refusal of any message. */
   status: Partial<MutationResult> & {
     success: boolean; action?: string | number; requestId?: RequestId; count?: number;
-    /** Where a history step landed. The editor cannot count on the matching HISTORY_UPDATE having arrived. */
-    history?: { stack: Pick<HistoryEntry, 'id'>[]; currentIndex: number };
+    /**
+     * Where a save or a history step landed. The editor cannot count on the matching HISTORY_UPDATE having arrived.
+     * A request sent again gets its first result, but the position the history is at now.
+     */
+    history?: { stack: HistoryStepName[]; currentIndex: number };
   };
   'source-resolved': { requestId?: RequestId } & ({ success: false } | { success: true; source: string; stamp: string; digest?: string; hash?: string });
   tree: { file: string | null; requestedFile?: string } & (

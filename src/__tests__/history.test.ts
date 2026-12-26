@@ -1,5 +1,5 @@
 import * as crypto from 'node:crypto';
-import { describe, expect, test, beforeEach } from 'vitest';
+import { describe, expect, test, beforeEach, vi } from 'vitest';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
 
 const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
@@ -79,6 +79,20 @@ describe('HistoryStore Undo/Redo System', () => {
 
     const redo2 = store.redo();
     expect(redo2![0].after).toBe('V3');
+  });
+
+  test('a typing step keeps its ID and gets a later time with every save in it, even within one millisecond', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      const store = new HistoryStore();
+      const type = (before: string, after: string) => store.push({ description: 'Type', diffs: [{ file: 'App.tsx', before, after }], squashKey: 'text:App.tsx:1:1:1' });
+      type('', 'H');
+      const [first] = store.getState().stack;
+      type('H', 'He');
+      type('He', 'Hel');
+      expect(store.getState().stack).toMatchObject([{ id: first.id, timestamp: first.timestamp + 2 }]);
+      expect(store.getPosition()).toEqual({ stack: [{ id: first.id, timestamp: first.timestamp + 2 }], currentIndex: 0 });
+    } finally { clock.mockRestore(); }
   });
 
   test('typing squash preserves intervening external edits instead of overwriting them', () => {

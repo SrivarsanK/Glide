@@ -44,6 +44,7 @@ const object = <T extends object>(fields: Fields<T>): Parser<T> => (value, at) =
 
 const requestId = optional((value, at) => typeof value === 'number' ? value : text(value, at));
 const transactionId = optional(text);
+const stepName = optional(object({ id: text, timestamp: number }));
 // The page reports whatever a component's displayName holds, so one that is not text counts as no name.
 const componentName: Parser<string | undefined> = value => typeof value === 'string' ? value : undefined;
 const digests = optional(record(text));
@@ -123,8 +124,8 @@ const REQUESTS: { [T in RequestType]: Fields<ClientMessages[T]> } = {
   'git-branch-finalize': { commitMessage: text },
   'git-branch-publish': {},
   'set-target-port': { port: anything },
-  undo: { transactionId },
-  UNDO: { transactionId },
+  undo: { transactionId, entry: stepName },
+  UNDO: { transactionId, entry: stepName },
   redo: { transactionId },
   REDO: { transactionId },
   JUMP_TO_HISTORY: { transactionId, index: optional(number) },

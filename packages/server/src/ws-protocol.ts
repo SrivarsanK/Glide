@@ -813,7 +813,7 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
     return;
   }
   try {
-    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action);
+    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action, 'entry' in message ? message.entry : undefined);
     const state = ctx.history.getState();
     if (result.success) {
       // Neither step is awaited, so this update and reply go out before the next restore's.
@@ -828,9 +828,10 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
         }
       });
     }
-    // Only the entry IDs: the full entries hold whole files, and the update already carries them.
-    sendMessage(ws, { type: 'status', action, ...result, history: { stack: state.stack.map(({ id }) => ({ id })), currentIndex: state.currentIndex } });
+    sendMessage(ws, { type: 'status', action, ...result, history: ctx.history.getPosition() });
   } catch (err: any) {
+    // The editor may have missed an update. With the current list, its next undo names the right step.
+    sendMessage(ws, { type: 'HISTORY_UPDATE', ...ctx.history.getState() });
     sendMessage(ws, { type: 'status', action, transactionId, success: false, error: err.message });
   }
 }
