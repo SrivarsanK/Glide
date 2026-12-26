@@ -8,6 +8,7 @@ import type WebSocket from 'ws';
 import type { SourceChange } from '../../packages/core/src/index.js';
 import { computeNodeHash } from '../../packages/core/src/utils.js';
 import { MutationService, contentDigest, type MutationOperation } from '../../packages/server/src/mutation-service.js';
+import { pastedGraphic } from '../../packages/server/src/assets.js';
 import { RevisionLog, lineHunks } from '../../packages/server/src/revisions.js';
 import { closeTestProjects, request, startTestProject } from './server-fixture.js';
 
@@ -314,6 +315,36 @@ describe.each([['the save service', serviceBench], ['a running server', serverBe
     expect(f.read(file)).toMatch(/<hr \/>\n *<p>Mine<\/p>\n *<b>Heavy<\/b>/);
     expect((await f.send('you', version, { file, ...at(code, '<b>'), change: text('Mine') })).error).toMatch(/^CONFLICT: /);
   });
+
+  test('refuses an edit of an element without a closing tag when another program saved, since a change in it does not show', async () => {
+    const file = 'page.html', code = '<main>\n  <p>\n    Body\n  <b>Bold</b>\n</main>\n', f = await bench({ 'App.tsx': PAGE, [file]: code });
+    const version = await f.open(file);
+    f.outside(now => now.replace('Body', 'Other'), file);
+    expect((await f.send('you', version, { file, ...at(code, '<p>'), change: style({ color: 'red' }) })).error).toMatch(/^STALE_NODE: /);
+  });
+
+  test('takes more edits of the element that a tab just edited, but not of the replaced one around it', async () => {
+    const f = await bench({ 'App.tsx': PAGE }), version = await f.open();
+    f.outside(now => now.replace(/ *<ul>[^]*<\/ul>\n/, ''));
+    await f.open();
+    f.outside(() => PAGE);
+    const edit = (tag: string, more = {}) => f.send('you', version, { ...at(PAGE, tag), change: style({ color: 'red' }), ...more });
+    expect((await edit('<li>')).error ?? '').toBe('');
+    expect((await edit('<li>')).error ?? '').toBe('');
+    // One that waited for Apply can be from before the list was replaced.
+    expect((await edit('<li>', { ifUnchanged: true })).error).toMatch(/^CONFLICT: /);
+    expect((await edit('<ul>')).error).toMatch(/^STALE_NODE: /);
+  });
+
+  test('refuses an edit of an element without a closing tag when an equal one took its place', async () => {
+    const file = 'page.html', code = '<main>\n  <p>Body\n  <b>Bold</b>\n</main>\n', f = await bench({ 'App.tsx': PAGE, [file]: code });
+    const version = await f.open(file);
+    f.outside(now => now.replace('  <p>Body\n', ''), file);
+    await f.open(file);
+    f.outside(() => code, file);
+    expect((await f.send('you', version, { file, ...at(code, '<b>'), change: text('Mine') })).error ?? '').toBe('');
+    expect((await f.send('you', version, { file, ...at(code, '<p>'), change: style({ color: 'red' }) })).error).toMatch(/^STALE_NODE: /);
+  });
 });
 
 describe('the lines an outside save changed', () => {
@@ -398,7 +429,7 @@ describe('the lines an outside save changed', () => {
     const before = list('A', 'B'), log = new RevisionLog(), version = log.observe(file, before);
     for (const code of [list(), before]) log.observe(file, code);
     const moves = new Map([3, 4].map(line => [`${line}:5`, { line, column: 5, hash: line === 3 ? 'typed' : 'same', oldHash: line === 3 ? 'empty' : 'same' }]));
-    log.commit(file, list('Typed', 'B'), { actor: 'you', page: 'one', moves, rewritten: new Set(['3:5']) });
+    log.commit(file, list('Typed', 'B'), { actor: 'you', page: 'one', moves, rewritten: new Set(['3:5']), edited: new Set(['3:5']) });
     const type = (page: string, line: number) => log.follow(file, version, 'you', 'text', { line, column: 5 }, page).line;
     expect(type('one', 3)).toBe(3);
     expect(() => type('one', 4)).toThrow('STALE_NODE');
@@ -469,6 +500,24 @@ describe('what a running server tells the open editors', () => {
     expect(other[1]).toMatchObject({ action: 'undo', history: { stack: [{ id: expect.any(String) }], currentIndex: -1 } });
     expect(other[2].rewrittenSourceIds).toContain('App.tsx:4:5');
     expect(other[3].createdSourceIds).toContain('App.tsx:3:5');
+  });
+
+  test('a save that brings an older version back tells which elements are not the ones that were there before', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), other = await f.connect(), first = contentDigest(PAGE);
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const heard = listen(other), body = target('<p>'), place = `App.tsx:${body.line}:${body.column}`;
+    const replaced = async () => { await sync(other); return heard.filter(message => message.type === 'source-saved').at(-1)!.replacedSourceIds; };
+    f.write('App.tsx', PAGE.replace('    <p>Body</p>\n', ''));
+    expect(await replaced()).toEqual([]);
+    f.write('App.tsx', PAGE);
+    const back = await replaced();
+    expect(back).toContain(place);
+    expect(back).not.toContain(`App.tsx:${target('<li>').line}:${target('<li>').column}`);
+    // Glide's own save can be the one that brings the version back.
+    const saved = await request(client, { type: 'edit', transactionId: randomUUID(), ...body, expectedDigest: first, change: style({ color: 'red' }) });
+    expect(saved).toMatchObject({ success: true, replacedSourceIds: [] });
+    expect((await request(client, { type: 'undo', transactionId: randomUUID() })).replacedSourceIds).toContain(place);
+    expect(await replaced()).toContain(place);
   });
 
   test('an outside save tells which elements it changed, removed and added', async () => {
@@ -904,6 +953,11 @@ describe('what a running server tells the open editors', () => {
 
     // The ID belongs to another request, and its graphic is a new one.
     expect((await paste(graphic('M1 1'), 'again')).error).toMatch(/^TRANSACTION_CONFLICT/);
+    // Two pastes that were both checked before the first one was saved.
+    const twins = [0, 1].map(() => pastedGraphic(f.root, graphic('M2 2')));
+    for (const twin of twins) twin.save();
+    expect(twins[0].url).toBe(twins[1].url);
+    fs.rmSync(path.join(f.root, 'public', twins[0].url));
     // The URL does not depend on which other graphics are there.
     const another = await paste(graphic('M1 1'), 'another');
     const third = path.join(assets, fs.readdirSync(assets).find(file => ![name, second].includes(file))!);
@@ -999,6 +1053,9 @@ describe('what a running server tells the open editors', () => {
     for (let step = 0; step < 4; step++) expect((await request(client, { type: 'undo', transactionId: randomUUID() })).success).toBe(true);
     expect(f.read()).toBe(PAGE);
     expect((await insert('<li>New</li>')).isError).toBeFalsy();
+    for (const type of ['undo', 'redo'] as const) expect((await request(client, { type, transactionId: randomUUID() })).success).toBe(true);
+    expect((await insert('<li>New</li>')).text).toMatch(/STALE_DIGEST: .*already/);
+    expect(f.read().match(/<li>New/g)).toHaveLength(1);
   });
 
   test('a request that is sent again when its answer is forgotten is refused, so nothing is saved twice', async () => {

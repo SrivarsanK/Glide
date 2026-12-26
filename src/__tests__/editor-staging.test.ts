@@ -358,6 +358,23 @@ test('an edit whose version is back goes along with the next save, so a newer va
   expect(page.sent[0].edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value])).toEqual([[5, 'a3', 'new']]);
 });
 
+test('an edit of an element that was replaced keeps its version when the file is back at it, and one of the new element goes along', () => {
+  const { staging, page } = setup();
+  staging.stage('App.tsx:2:1', color('old'));
+  staging.stage('App.tsx:3:1', color('same'));
+  setFileDigest('App.tsx', 'a2');
+  staging.remap(save('external', [['App.tsx', 'a1', 'a2']], ['App.tsx:3:1'], { deletedSourceIds: ['App.tsx:2:1'] }), source => source.replace(':3:1', ':2:1'));
+  setFileDigest('App.tsx', 'a1');
+  staging.remap(save('external', [['App.tsx', 'a2', 'a1']], ['App.tsx:2:1'], { replacedSourceIds: ['App.tsx:2:1'] }), source => source.replace(':2:1', ':3:1'));
+  staging.stage('App.tsx:2:1', { type: 'class', property: 'width', value: '1px' });
+  setFileDigest('App.tsx', 'a3');
+  staging.remap(save('external', [['App.tsx', 'a1', 'a3']], ['App.tsx:2:1', 'App.tsx:3:1']), source => source.replace(/:(\d):1/, (_, line) => `:${+line + 3}:1`));
+  staging.apply();
+  const sent = () => page.sent.at(-1).edits.map((edit: any) => [edit.line, edit.expectedDigest, edit.change.value]).sort();
+  expect(sent()).toEqual([[5, 'a3', '1px'], [6, 'a3', 'same']]);
+  expect(staging.count()).toBe(3);
+});
+
 test('a newer value replaces the staged edit of its own element when the file is back at an older version', () => {
   // The page names an element without a hash. A save adds one.
   for (const hash of ['', ':abc123']) {

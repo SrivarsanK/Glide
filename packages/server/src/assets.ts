@@ -604,7 +604,9 @@ export function pastedGraphic(projectRoot: string, svg: string): { url: string; 
         if (exists) return;
         fs.mkdirSync(path.dirname(file), { recursive: true });
         try { fs.writeFileSync(file, bytes, { flag: 'wx' }); } catch (error: any) {
-          throw error?.code === 'EEXIST' ? new Error('CONFLICT: Another program just saved a file with the name of this graphic. Paste it again.') : error;
+          if (error?.code !== 'EEXIST') throw error;
+          // Another paste of the same graphic can have saved it in the meantime.
+          if (!bytes.equals(fs.readFileSync(file))) throw new Error('CONFLICT: Another program just saved a file with the name of this graphic. Paste it again.');
         }
       },
     };

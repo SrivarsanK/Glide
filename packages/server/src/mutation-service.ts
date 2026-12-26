@@ -75,6 +75,7 @@ interface BufferState {
   /** Where this save leaves the elements, and which ones get new text. */
   moves: Map<string, Move>;
   rewritten: Set<string>;
+  edited: Set<string>;
   lost?: boolean;
   added: string[];
 }
@@ -222,7 +223,7 @@ export class MutationService {
   private openBuffer(file: string, before = fs.readFileSync(file, 'utf8'), mode = fs.statSync(file).mode): BufferState {
     return {
       file, before, after: before, mode, digest: this.revisions.observe(file, before),
-      moves: new Map(), rewritten: new Set(), added: [],
+      moves: new Map(), rewritten: new Set(), edited: new Set(), added: [],
     };
   }
 
@@ -384,6 +385,7 @@ export class MutationService {
           if (alias && alias !== canonical) {
             (buffer.aliases ??= new Set()).add(alias);
           }
+          buffer.edited.add(placeKey(edit));
           if (edit.change.type === 'text') buffer.rewritten.add(placeKey(edit));
         }
         recordRemaps(buffer, transformed.remaps, transformed.removed);
@@ -632,7 +634,7 @@ export class MutationService {
           relativePath: this.paths.relative(buffer.file),
           oldDigest: buffer.digest,
           newDigest: this.revisions.commit(buffer.file, buffer.after, {
-            actor, page, moves: buffer.moves, rewritten: buffer.rewritten, added: buffer.added, restored: !!restoration,
+            actor, page, moves: buffer.moves, rewritten: buffer.rewritten, edited: buffer.edited, added: buffer.added, restored: !!restoration,
             lost: buffer.lost || !!restoration?.deletedSourceIds?.length,
           }),
           revisionId: randomUUID(),
@@ -642,6 +644,8 @@ export class MutationService {
         deletedSourceIds,
         createdSourceIds,
         rewrittenSourceIds,
+        replacedSourceIds: written.flatMap(({ file }) => [file.replace(/\\/g, '/'), this.paths.relative(file)]
+          .flatMap(name => this.revisions.replacedNow(file).map(place => `${name}:${place}`))),
       };
       this.remember(transactionId, { signature, result, applied });
       return result;

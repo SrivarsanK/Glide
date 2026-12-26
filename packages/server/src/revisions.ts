@@ -28,6 +28,8 @@ interface Revision {
   moves: Map<string, Move>;
   /** Elements whose text the save set, or that another program changed. */
   rewritten: Set<string>;
+  /** Elements that the edits of the save were made on. */
+  edited?: Set<string>;
   /** Whether an element is not there any more. */
   lost?: boolean;
   /** An undo or redo. What it brings back is the same element as before. */
@@ -73,6 +75,8 @@ export interface OutsideSave {
   gone: string[];
   /** Elements that were not there before, by `line:column` after the save. */
   created: string[];
+  /** What `replacedNow` gives after the save. */
+  replaced: string[];
 }
 
 export interface LineHunk {
@@ -138,11 +142,11 @@ export function lineHunks(before: string, after: string): LineHunk[] {
   return hunks;
 }
 
-/** Every element with the lines it spans, or null when the file does not parse. */
-function listElements(file: string, code: string): Element[] | null {
+/** Every element that has a known end, with the lines it spans, or null when the file does not parse. */
+function listElements(file: string, code: string, unclosed = false): Element[] | null {
   try {
     const spans: { line: number; column: number; start: number; end: number }[] = [];
-    if (isTemplateFile(file)) spans.push(...listTemplateSpans(file, code));
+    if (isTemplateFile(file)) spans.push(...listTemplateSpans(file, code).filter(span => unclosed || span.whole !== false));
     else if (sourceKind(file) === 'jsx') {
       t.traverseFast(parseTSX(code, { filePath: file }), node => {
         if (t.isJSXElement(node)) spans.push({ line: node.loc!.start.line, column: node.loc!.start.column + 1, start: node.start!, end: node.end! });
@@ -280,6 +284,7 @@ export class RevisionLog {
     this.outside?.({
       file, content, oldDigest, newDigest: digest, moves, rewritten: [...rewritten].filter(place => moves.has(place)),
       gone: before.map(keyOf).filter(place => !moves.has(place)), created: [...now.keys()].filter(place => !reached.has(place)),
+      replaced: this.replacedNow(file),
     });
     return digest;
   }
@@ -303,13 +308,14 @@ export class RevisionLog {
   /**
    * When a save brings the file back to an older version, the digest does not tell an element that was gone meanwhile from
    * the equal one that is there now. Only Undo brings back what Glide deleted. For a forgotten version nothing says which
-   * elements were gone, so all of them count when any was.
+   * elements were gone, so all of them count when any was. A place stays in the list when Undo brings the first element back,
+   * since an edit of this version can also be of the one that stood there in between.
    */
   private noteReplaced(log: FileLog, save: Save, content: string, digest: string): void {
     const last = log.revisions.map(({ beforeDigest }) => beforeDigest).lastIndexOf(digest);
     if (last < 0 && !(log.lastLoss >= (log.forgotten.get(digest) ?? Infinity))) return;
     const saves = [...log.revisions.slice(last), save], replaced = log.replaced.get(digest) ?? new Set<string>();
-    for (const place of (listElements(log.file, content) ?? []).map(keyOf)) {
+    for (const place of (listElements(log.file, content, true) ?? []).map(keyOf)) {
       let at = place;
       const gone = saves.find(({ moves }) => { const move = moves.get(at); if (move) at = keyOf(move); return !move; });
       if (last < 0 || (gone ? !save.restored || gone.actor === 'external' : at !== place)) replaced.add(place);
@@ -328,18 +334,28 @@ export class RevisionLog {
 
   /** Where the element that an edit of this type names in an older version is now. */
   follow(file: string, digest: string, sender: Actor, type: string, place: Place, page?: string): Place {
-    const saves = this.since(file, digest), key = keyOf(place), first = saves[0]?.moves.get(key);
+    const saves = this.since(file, digest), key = keyOf(place), first = saves[0];
     // Fast typing sends several edits on one version. The first was saved when the file was at it, so the rest go to the same element.
-    const typing = first && first.hash !== first.oldHash && isOwn(saves[0], sender, page);
+    const typing = first?.edited?.has(key) && isOwn(first, sender, page);
     if (saves.length && !typing && this.find(file)!.replaced.get(digest)?.has(key)) {
       throw new Error('STALE_NODE: This element was deleted, and an equal one is in its place. Select it again.');
     }
     return saves.reduce((at, revision) => step(revision, at, sender, type, page), place);
   }
 
-  /** Refuses what an agent added already on this version. Its call has no ID, so nothing else tells a second try after a lost answer. */
+  /** The places where an equal element stands since the file came back to the version it is at. */
+  replacedNow(file: string): string[] {
+    const log = this.find(file)!;
+    return [...log.replaced.get(log.digest) ?? []];
+  }
+
+  /**
+   * Refuses what an agent added already on this version. Its call has no ID, so nothing else tells a second try after a lost
+   * answer. An Undo or Redo since this version can have brought back what was added before the file came back to it.
+   */
   refuseRepeat(file: string, digest: string, added: string): void {
-    if (this.since(file, digest).some(save => save.added?.includes(added))) {
+    const saves = this.since(file, digest), all = saves.some(save => save.restored) ? this.find(file)!.revisions : saves;
+    if (all.some(save => save.added?.includes(added))) {
       throw new Error('STALE_DIGEST: This was added already, to the same version of the file. Read the file, and add it again only if it is missing or you want another one.');
     }
   }

@@ -353,7 +353,7 @@ export class GlideServer {
   }
 
   /** Another program saved a file: tell every editor where its elements went, then send the file's new tree. */
-  private announceOutsideSave({ file, content, oldDigest, newDigest, moves, rewritten, gone, created }: OutsideSave): void {
+  private announceOutsideSave({ file, content, oldDigest, newDigest, moves, rewritten, gone, created, replaced }: OutsideSave): void {
     const relativePath = this.projectPaths.relative(file), names = [file.replace(/\\/g, '/'), relativePath];
     const ids = (places: string[]) => names.flatMap(name => places.map(place => `${name}:${place}`));
     this.broadcast({
@@ -362,7 +362,7 @@ export class GlideServer {
       selectionRemaps: names.flatMap(name => [...moves].map(([place, { line, column, hash, oldHash }]) => ({
         oldSourceId: `${name}:${place}`, oldHash, newHash: hash, newDigest, newCoordinates: { line, column },
       }))),
-      deletedSourceIds: ids(gone), createdSourceIds: ids(created), rewrittenSourceIds: ids(rewritten),
+      deletedSourceIds: ids(gone), createdSourceIds: ids(created), rewrittenSourceIds: ids(rewritten), replacedSourceIds: ids(replaced),
     });
     const unchanged = new Map([...moves].filter(([place]) => !rewritten.includes(place)));
     this.moveReadonly(file, unchanged, oldDigest, newDigest);
