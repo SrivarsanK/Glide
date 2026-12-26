@@ -874,16 +874,11 @@ function syncWritebackModeUI() {
 
 function setWritebackMode(mode) {
   if (mode === 'live') {
-    const count = staging.count();
     stagingModeActive = false;
     try { localStorage.setItem('glide_writeback_mode', 'live'); } catch(e) {}
     syncWritebackModeUI();
-    if (count > 0) {
-      staging.apply();
-      showToast('success', '⚡ Instant Mode active: applied ' + count + ' staged edit' + (count > 1 ? 's' : '') + ' directly to disk.');
-    } else {
-      showToast('info', '⚡ Instant Mode active: edits write directly to source code on disk immediately.');
-    }
+    showToast('info', '⚡ Instant Mode active: edits write directly to source code on disk immediately.');
+    if (staging.count()) staging.apply();
   } else {
     stagingModeActive = true;
     try { localStorage.setItem('glide_writeback_mode', 'staged'); } catch(e) {}
@@ -1023,21 +1018,21 @@ function flushLiveEdits() {
 function leaveVersion(file, known) {
   flushLiveEdits();
   if (typeof canvasComments === 'undefined') return;
-  datePins(file, known, item => !pinDigest(item));
+  datePins(file, known);
   noteVersions(item => sameSourceFile(pinFile(item), file));
 }
 
 /** This version of the file is known now. */
 function enterVersion(file, known, digest) {
   if (typeof canvasComments === 'undefined') return;
-  if (!known) datePins(file, digest, item => !item.digest);
+  if (!known) datePins(file, digest);
   renderComments();
   staging.refresh();
 }
 
-/** The notes on this file that `undated` picks belong to this version. */
-function datePins(file, digest, undated) {
-  const date = item => (pinFile(item) && undated(item) && sameSourceFile(pinFile(item), file) ? { ...item, digest, ...(isPinChanged(item) ? { changed: true } : {}) } : item);
+/** The notes on this file without a version belong to this one. A saved version stays: other tabs read it too. */
+function datePins(file, digest) {
+  const date = item => (pinFile(item) && !item.digest && sameSourceFile(pinFile(item), file) ? { ...item, digest, ...(isPinChanged(item) ? { changed: true } : {}) } : item);
   loadComments();
   if (canvasComments.some(item => date(item) !== item)) { canvasComments = canvasComments.map(date); saveComments(); }
   draftAnchor = date(draftAnchor);

@@ -87,6 +87,14 @@ export function createStaging(options: StagingOptions) {
     return total;
   }
 
+  /** What to add when the server may refuse some of the edits. */
+  function warning(): string {
+    const total = count();
+    let safe = 0;
+    staged.forEach(byKey => byKey.forEach(item => { if (!isAtRisk(item)) safe++; }));
+    return safe < total ? `. Apply may save ${safe ? `only ${safe}` : 'none'}` : '';
+  }
+
   function updateBar(): void {
     const { bar, count: label, previewLabel } = options.dom;
     const total = count();
@@ -94,9 +102,7 @@ export function createStaging(options: StagingOptions) {
     // Edits made on the page are staged in Instant mode too, so the bar shows whenever any wait.
     bar.style.display = total ? 'inline-flex' : 'none';
     if (!total) return;
-    let safe = 0;
-    staged.forEach(byKey => byKey.forEach(item => { if (!isAtRisk(item)) safe++; }));
-    label.textContent = `${total} change${total > 1 ? 's' : ''} staged${safe < total ? `. Apply may save ${safe ? `only ${safe}` : 'none'}` : ''}`;
+    label.textContent = `${total} change${total > 1 ? 's' : ''} staged${warning()}`;
     previewLabel.textContent = previewState === 'after' ? 'Before' : 'After';
   }
 
@@ -244,7 +250,7 @@ export function createStaging(options: StagingOptions) {
       continueAfter: items.length < all.length,
     };
     transport.send({ type: 'batch-edit', batchId: pendingBatch.batchId, edits: pendingBatch.edits });
-    if (!continuing) toast('info', 'Waiting for source persistence');
+    if (!continuing) toast('info', `Waiting for source persistence${warning()}`);
   }
 
   /** Takes the server's reply to a batch. When it returns true, follow the save's moves with `remap`, then `applyRest`. */

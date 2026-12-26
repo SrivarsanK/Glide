@@ -4,6 +4,7 @@ import { registerSourceAlias, setFileDigest } from '../../packages/overlay/src/e
 import { createStaging } from '../../packages/overlay/src/editor/staging.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
+import { declarations, run } from './editor-script.js';
 
 const text = (value: string) => ({ type: 'text', value });
 const color = (value: string) => ({ type: 'class', property: 'color', value });
@@ -198,8 +199,8 @@ test('an edit the page reported says that it waits for Apply only in Instant mod
   expect(page.toasts).toEqual(['Edits made on the page are staged. Click Apply to save them.']);
 });
 
-test('the bar says before Apply how many edits it may save, when the file of some has another version', () => {
-  const { staging, bar } = setup();
+test('the bar and Apply say how many edits may be saved, when the file of some has another version', () => {
+  const { staging, bar, page } = setup();
   staging.stage('App.tsx:2:1', color('red'));
   staging.stage('Card.tsx:2:1', color('red'));
   staging.stage('Card.tsx:3:1', color('red'), null, false, ['variants.ts']);
@@ -207,6 +208,9 @@ test('the bar says before Apply how many edits it may save, when the file of som
   setFileDigest('App.tsx', 'a2');
   staging.refresh();
   expect(bar()).toBe('3 changes staged. Apply may save only 2, Before');
+  staging.apply();
+  expect(page.toasts).toEqual(['Waiting for source persistence. Apply may save only 2']);
+  staging.rejected(page.sent.at(-1).batchId);
   setFileDigest('variants.ts', 'v2');
   setFileDigest('Card.tsx', 'c2');
   staging.refresh();
@@ -515,4 +519,21 @@ test('previews follow the state being edited, and a frame that loads gets them o
   staging.replay(frame);
   staging.reconcile();
   expect(page.posted).toEqual([]);
+});
+
+test('switching to Instant mode saves the staged edits, and leaves it to the reply to say how many were saved', () => {
+  const { staging, page } = setup();
+  const instant = () => run(`${declarations('setWritebackMode')}; let stagingModeActive = true; setWritebackMode('live')`, {
+    staging, syncWritebackModeUI() {}, localStorage: { setItem() {} }, showToast: (_kind: string, message: string) => { page.toasts.push(message); },
+  });
+  instant();
+  expect([page.toasts.length, page.sent.length]).toEqual([1, 0]);
+  staging.stage('App.tsx:2:1', color('red'));
+  staging.stage('Card.tsx:2:1', color('red'));
+  setFileDigest('App.tsx', 'a2');
+  page.toasts.length = 0;
+  instant();
+  expect(page.toasts).toEqual([expect.stringContaining('Instant Mode active'), 'Waiting for source persistence. Apply may save only 1']);
+  expect(page.toasts.join()).not.toMatch(/applied/i);
+  expect(page.sent.at(-1).edits.map((edit: any) => edit.file)).toEqual(['Card.tsx']);
 });

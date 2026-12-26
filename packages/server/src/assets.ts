@@ -616,7 +616,12 @@ export function pastedGraphic(projectRoot: string, svg: string): { url: string; 
         fs.mkdirSync(path.dirname(file), { recursive: true });
         try {
           fs.writeFileSync(file, bytes, { flag: 'wx' });
-          return () => { try { fs.rmSync(file, { force: true }); } catch {} };
+          const { ino } = fs.lstatSync(file, { bigint: true });
+          return () => {
+            // Another program can have changed or replaced it while the page was being written. Then it is not this one anymore.
+            const now = readUniqueRegularFile(file);
+            try { if (typeof now !== 'string' && bytes.equals(now) && fs.lstatSync(file, { bigint: true }).ino === ino) fs.rmSync(file); } catch { /* It stays. */ }
+          };
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
           // Another paste of the same graphic can have saved it in the meantime.

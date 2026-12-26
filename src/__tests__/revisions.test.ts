@@ -1354,6 +1354,16 @@ describe('what a running server tells the open editors', () => {
     options.rename = () => { throw new Error('EIO: the disk failed'); };
     expect([(await paste(1000)).success, saved()]).toEqual([false, 1]);
 
+    // Another program has the graphic now: it wrote over it, or put a file with the same bytes in its place.
+    const names = () => fs.readdirSync(assets).map(name => path.join(assets, name)), [kept] = names();
+    const fresh = () => names().find(file => file !== kept)!;
+    options.rename = () => { fs.writeFileSync(fresh(), '<svg>mine</svg>'); throw new Error('EIO: the disk failed'); };
+    expect([(await paste(1002)).success, fs.readFileSync(fresh(), 'utf8')]).toEqual([false, '<svg>mine</svg>']);
+    fs.rmSync(fresh());
+    options.rename = () => { fs.copyFileSync(fresh(), path.join(f.root, 'copy.svg')); fs.renameSync(path.join(f.root, 'copy.svg'), fresh()); throw new Error('EIO: the disk failed'); };
+    expect([(await paste(1002)).success, saved()]).toEqual([false, 2]);
+    fs.rmSync(fresh());
+
     // Another program changes the page before it can be put back, so the page keeps the new image.
     options.rename = rename;
     options.onPersist = () => { f.write('App.tsx', `${f.read()}// mine\n`); throw new Error('EIO: the disk failed'); };

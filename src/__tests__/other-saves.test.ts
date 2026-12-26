@@ -292,6 +292,7 @@ describe('a comment pin belongs to the version it was placed on', () => {
     run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:3:5', digest: 'yesterday' }, { id: 'd', source: 'App.tsx:9:5', digest: 'yesterday', gone: true, reviveDigest: 'yesterday' }]);
       loadComments(); openComments()`);
     expect(run('drawn')).toEqual([false, true]);
+    expect(run('canvasComments.map(isPinChanged)')).toEqual([true, false]);
     outside('<nav>Menu</nav>', H1, P, B);
     expect(run('pins().slice(0, 2)')).toEqual([['4:5', false], ['9:5', true]]);
     expect(run('canvasComments[1].digest')).toBe('yesterday');
@@ -313,15 +314,21 @@ describe('a comment pin belongs to the version it was placed on', () => {
     expect([marks(), run('canvasComments.slice(0, 3).map(item => place(item.source))')]).toEqual([[false, true, true, false, true, true], ['4:5', '4:5', '4:5']]);
   });
 
-  test('a page that is opened again keeps the mark when a save goes unheard after that', () => {
+  test('a page that is opened again leaves the version of a note as it was when a save goes unheard after that', () => {
     const { run, unheard, receive } = setup();
     pinned(run);
     run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:3:5', digest: 'yesterday' }]); loadComments(); openComments()`);
     const first = run(`getFileDigest('App.tsx')`), tree = (digest: unknown) =>
       receive({ type: 'tree', file: 'App.tsx', requestedFile: 'App.tsx', digest: digest as string, tree: [], workspaceObjects: [], generation: 1 });
+    const pin = () => run('[JSON.parse(stored)[0].digest, isPinLost(canvasComments[0]), isPinChanged(canvasComments[0])]');
+    expect(pin()).toEqual(['yesterday', false, true]);
+    // Another tab reads the same notes. This one only guessed that the element is still in its place.
     tree(versionOf(unheard(B)));
+    expect(pin()).toEqual(['yesterday', true, false]);
     tree(first);
-    expect(run('[canvasComments[0].digest, isPinLost(canvasComments[0]), isPinChanged(canvasComments[0])]')).toEqual([first, false, true]);
+    expect(pin()).toEqual(['yesterday', true, false]);
+    tree('yesterday');
+    expect(pin()).toEqual(['yesterday', false, false]);
   });
 
   test('a page that is opened again keeps the mark through a delete and its undo', () => {
