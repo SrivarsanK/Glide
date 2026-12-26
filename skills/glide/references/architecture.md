@@ -119,7 +119,7 @@ The first message must be `hello` with the session token from the editor page. O
 | `hello` `{ token }` | Client → Server | Session handshake; reply is `authenticated` (includes initial `theme`) |
 | `batch-edit` `{ batchId, edits[] }` | Client → Server | One transaction. Each edit: `{ file, line, column, hash?, expectedDigest, change }` |
 | `edit`, `insert`, `reorder`, `reparent`, `group`, `ungroup`, `arrange` | Client → Server | Single operations; handled as a transaction |
-| `status` | Server → Client | Result: `success`, `error`, `transactionId`, `action`, `changedFiles`, `selectionRemaps`, `deletedSourceIds`, `createdSourceIds`, `operationResults`, `count`, and on a save or undo/redo/jump `history` (each entry's `id` and `timestamp`, and `currentIndex`) |
+| `status` | Server → Client | Result: `success`, `error`, `transactionId`, `action`, `changedFiles`, `selectionRemaps`, `deletedSourceIds`, `createdSourceIds`, `operationResults`, `count`, and on a save or undo/redo/jump `history` (each entry's `id` and `timestamp`, and `currentIndex`). A request sent again gets its first result with the current `history` |
 | `get-tree` `{ file }` | Client → Server | Reply `tree` with the layer tree, `digest` and `generation` |
 | `scene_update` `{ file, relativeFile, elements, generation }` | Server → Client | A JSX-capable source file (`.tsx`, `.jsx`, `.js`, `.mjs`, `.cjs`) changed outside the editor |
 | `file-digest` `{ file, relativeFile, digest, generation }` | Server → Client | A non-JSX TypeScript file (`.ts`, `.mts`, `.cts`) changed outside the editor |

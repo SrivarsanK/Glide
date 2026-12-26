@@ -258,6 +258,22 @@ test('each save is answered with its own step, in the order of the saves, while 
   expect(seen.slice(0, 3)).toEqual(['update 0', 'reply 0', 'update 1']);
 });
 
+test('open editors get a saved theme token while an observer still runs', async () => {
+  const f = await startTestProject();
+  fs.mkdirSync(path.join(f.root, 'node_modules/tailwindcss'), { recursive: true });
+  f.write('node_modules/tailwindcss/package.json', '{ "name": "tailwindcss", "version": "4.1.0" }');
+  f.write('node_modules/tailwindcss/theme.css', '@theme default {}');
+  f.write('app.css', '@import "tailwindcss";\n@theme { --color-brand: #000000; }\n');
+  const client = await f.connect();
+  let themes = '';
+  client.on('message', data => { if (JSON.parse(String(data)).type === 'theme') themes += data; });
+  f.server.onEdit(() => new Promise<void>(() => {}));
+  const reply = await request(client, f.edit({ type: 'theme', kind: 'color', name: 'brand', value: '#445566' }, '@import', 'app.css'));
+  expect(reply.success, reply.error).toBe(true);
+  await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+  expect(themes).toContain('#445566');
+});
+
 test('an editor that missed a history update gets the list when its undo is refused, so its next undo works', async () => {
   const f = await startTestProject(), client = await f.connect();
   let list: any;

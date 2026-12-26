@@ -271,7 +271,10 @@ export interface ServerMessages {
   /** The outcome of an edit or a history step, or the refusal of any message. */
   status: Partial<MutationResult> & {
     success: boolean; action?: string | number; requestId?: RequestId; count?: number;
-    /** Where a save or a history step landed. The editor cannot count on the matching HISTORY_UPDATE having arrived. */
+    /**
+     * Where a save or a history step landed. The editor cannot count on the matching HISTORY_UPDATE having arrived.
+     * A request sent again gets its first result, but the position the history is at now.
+     */
     history?: { stack: HistoryStepName[]; currentIndex: number };
   };
   'source-resolved': { requestId?: RequestId } & ({ success: false } | { success: true; source: string; stamp: string; digest?: string; hash?: string });
