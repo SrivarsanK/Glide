@@ -48,18 +48,16 @@ export function parseMcpArgs(args: string[], cwd = process.cwd()): {
   const positionals: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === '--project') {
-      const next = args[i + 1];
-      if (!next || next.startsWith('-')) return { project: path.resolve(cwd), subcommand: undefined, agent, json, error: 'Missing path after --project.' };
-      projectArg = next;
-      i++;
+    if (arg === '--project' || arg.startsWith('--project=')) {
+      const value = (arg === '--project' ? args[++i] : arg.slice('--project='.length))?.trim();
+      if (!value || value.startsWith('-')) return { project: path.resolve(cwd), subcommand: undefined, agent, json, error: 'Missing path after --project.' };
+      projectArg = value;
       continue;
     }
-    if (arg === '--agent') {
-      const next = args[i + 1];
-      if (!next || next.startsWith('-')) return { project: path.resolve(cwd), subcommand: undefined, agent, json, error: 'Missing agent name after --agent.' };
-      agent = next;
-      i++;
+    if (arg === '--agent' || arg.startsWith('--agent=')) {
+      const value = (arg === '--agent' ? args[++i] : arg.slice('--agent='.length))?.trim();
+      if (!value || value.startsWith('-')) return { project: path.resolve(cwd), subcommand: undefined, agent, json, error: 'Missing agent name after --agent.' };
+      agent = value;
       continue;
     }
     if (arg === '--json') { json = true; continue; }
