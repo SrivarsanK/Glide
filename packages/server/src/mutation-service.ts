@@ -146,7 +146,7 @@ export class MutationService {
   }
 
   /** `page` tells the user's editor tabs apart. `beforeSave` runs after every check, right before the files are written. */
-  execute(transactionId: string, operations: MutationOperation[], actor: Actor = 'you', page?: string, beforeSave?: () => void): Promise<MutationResult> {
+  execute(transactionId: string, operations: MutationOperation[], actor: Actor = 'you', page?: string, beforeSave?: () => (() => void) | void): Promise<MutationResult> {
     const run = this.queue.then(() => this.apply(transactionId, operations, actor, page, undefined, beforeSave));
     this.queue = run.catch(() => undefined);
     return run;
@@ -267,13 +267,14 @@ export class MutationService {
     selectionRemaps?: HistoryRemap[];
     deletedSourceIds?: string[];
     createdSourceIds?: string[];
-  }, beforeSave?: () => void): MutationResult {
+  }, beforeSave?: () => (() => void) | void): MutationResult {
     const failure = (error: string): MutationResult => ({
       transactionId, success: false, error, changedFiles: [], selectionRemaps: [],
       operationResults: operations.map(op => ({ operationId: op.operationId, ok: false, error })),
     });
     const buffers = new Map<string, BufferState>();
     const written: BufferState[] = [];
+    let rollbackBeforeSave: (() => void) | void;
     const rename = retryBusy(this.options.rename ?? fs.renameSync);
     try {
       if (!transactionId || !operations.length) throw new Error('INVALID_TRANSACTION: A transaction needs an ID and operations.');
@@ -601,7 +602,7 @@ export class MutationService {
         }
       };
       for (const buffer of buffers.values()) check(buffer);
-      beforeSave?.();
+      rollbackBeforeSave = beforeSave?.();
       for (const buffer of buffers.values()) {
         if (!buffer.temporary) continue;
         check(buffer);
@@ -672,6 +673,7 @@ export class MutationService {
       return result;
     } catch (error) {
       let reason = error instanceof Error ? error.message : String(error);
+      let rollbackFailed = false;
       for (const buffer of written.reverse()) {
         let recovery: string | undefined;
         try {
@@ -683,6 +685,7 @@ export class MutationService {
           retryBusy(this.options.rename ?? fs.renameSync)(recovery, buffer.file);
           recovery = undefined;
         } catch (rollbackError) {
+          rollbackFailed = true;
           reason += ` ${String(rollbackError)}`;
         } finally {
           if (recovery) {
@@ -690,6 +693,7 @@ export class MutationService {
           }
         }
       }
+      if (!rollbackFailed) rollbackBeforeSave?.();
       return failure(reason);
     } finally {
       for (const buffer of buffers.values()) {

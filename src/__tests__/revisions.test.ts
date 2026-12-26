@@ -1312,6 +1312,40 @@ describe('what a running server tells the open editors', () => {
       expect(f.read()).toMatch(/<i[^]*color[^]*>New<\/i>/);
     }
   });
+
+  test('pastedGraphic re-checks disk at save time and cleans up newly written files when commit fails', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M4 4 '.repeat(1000)}" /></svg>`;
+    const first = pastedGraphic(f.root, svg);
+    first.save();
+    const assetPath = path.join(f.root, 'public', first.url);
+    expect(fs.existsSync(assetPath)).toBe(true);
+
+    // Queue-wait delete: pre-checked graphic sees existing file, then file vanishes before save().
+    const second = pastedGraphic(f.root, svg);
+    fs.rmSync(assetPath);
+    const cleanup = second.save();
+    expect(fs.existsSync(assetPath)).toBe(true);
+    expect(typeof cleanup).toBe('function');
+
+    // Queue-wait tamper: pre-checked graphic sees matching file, then another program overwrites it before save().
+    const third = pastedGraphic(f.root, svg);
+    fs.writeFileSync(assetPath, '<svg>tampered</svg>');
+    expect(() => third.save()).toThrow(/^CONFLICT:/);
+    fs.rmSync(assetPath);
+
+    // Commit failure after beforeSave: rename throws -> newly created SVG is removed (no orphan).
+    const mutations = (f.server as unknown as { mutations: { options: { rename?: typeof fs.renameSync } } }).mutations;
+    mutations.options.rename = () => { throw new Error('EIO: simulated rename failure'); };
+    const { line, column } = at(PAGE, '<p>');
+    const failed = await request(client, {
+      type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content: svg,
+      file: 'App.tsx', line, column, expectedDigest: contentDigest(PAGE),
+    });
+    expect(failed.success).toBe(false);
+    expect(fs.existsSync(assetPath)).toBe(false);
+  });
 });
 
 test('no order of outside saves makes an edit land on another element', () => {

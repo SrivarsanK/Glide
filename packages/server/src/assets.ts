@@ -587,26 +587,43 @@ function validateAssetUpload(bytes: Uint8Array, fileName: string, allowSvg: bool
   return name;
 }
 
+function readUniqueRegularFile(file: string): Buffer | 'missing' | 'conflict' {
+  let stat: fs.Stats;
+  try { stat = fs.lstatSync(file); } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'conflict';
+  }
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) return 'conflict';
+  try { return fs.readFileSync(file); } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'conflict';
+  }
+}
+
 /**
  * Where a pasted SVG goes under `public/assets/`. The name comes from its content, with a number when another file has that
- * name, so the same graphic gets the same URL again. `save` writes it, and never over another file.
+ * name, so the same graphic gets the same URL again. `save` writes it atomically without overwriting other files, and returns
+ * a cleanup callback if it created a new file so a failed transaction leaves no orphan asset behind.
  */
-export function pastedGraphic(projectRoot: string, svg: string): { url: string; save: () => void } {
+export function pastedGraphic(projectRoot: string, svg: string): { url: string; save: () => (() => void) | void } {
   const bytes = Buffer.from(svg, 'utf8'), paths = new ProjectPaths(projectRoot);
   const { stem, ext } = validateAssetUpload(bytes, `pasted-graphic-${contentDigest(svg).slice(0, 16)}.svg`, true);
   for (let number = 1; ; number++) {
     const name = `${stem}${number > 1 ? `-${number}` : ''}${ext}`, file = paths.resolve(`public/assets/${name}`, false);
-    const exists = fs.existsSync(file);
-    if (exists && !bytes.equals(fs.readFileSync(file))) continue;
+    const existing = readUniqueRegularFile(file);
+    if (existing === 'conflict' || (existing !== 'missing' && !bytes.equals(existing))) continue;
     return {
       url: `/assets/${name}`,
       save: () => {
-        if (exists) return;
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        try { fs.writeFileSync(file, bytes, { flag: 'wx' }); } catch (error) {
+        try {
+          fs.writeFileSync(file, bytes, { flag: 'wx' });
+          return () => { try { fs.rmSync(file, { force: true }); } catch {} };
+        } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
           // Another paste of the same graphic can have saved it in the meantime.
-          if (!bytes.equals(fs.readFileSync(file))) throw new Error('CONFLICT: Another program just saved a file with the name of this graphic. Paste it again.');
+          const current = readUniqueRegularFile(file);
+          if (current === 'missing' || current === 'conflict' || !bytes.equals(current)) {
+            throw new Error('CONFLICT: Another program just saved a file with the name of this graphic. Paste it again.');
+          }
         }
       },
     };

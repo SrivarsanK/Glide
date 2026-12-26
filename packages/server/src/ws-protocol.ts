@@ -77,9 +77,8 @@ export interface GlideWsContext {
   assessOwner: (resolved: ResolvedSource, tagName: unknown) => { digest: string; hash: string } | string | null;
   putBounded: <V>(map: Map<string, V>, key: string, value: V, limit: number) => void;
   inspectAnimationAt: (file: string, line: number, column: number) => InspectedAnimation;
-  /** Returns whether this call saved something. */
-  /** Whether it saved something new. Undefined when a failed save could not be taken back. */
-  handleSourceMutation: (ws: WebSocket, message: MutationMessage, beforeSave?: () => void) => Promise<void>;
+  /** Execute a source mutation transaction and broadcast results to open tabs. */
+  handleSourceMutation: (ws: WebSocket, message: MutationMessage, beforeSave?: () => (() => void) | void) => Promise<void>;
   broadcast: (msg: ServerMessage, except?: WebSocket) => void;
   pageOf: (ws: WebSocket) => string | undefined;
   isNews: (result: MutationResult) => boolean;
