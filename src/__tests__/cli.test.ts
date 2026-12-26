@@ -58,6 +58,33 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
     expect(parseMcpArgs(['mcp', 'install', '--agent'], base).error).toMatch(/Missing agent/);
   });
 
+  test('parseMcpArgs accepts --project=<dir> and --agent=<name>, trims values and keeps the last flag', () => {
+    const base = tempProject();
+    const sub = path.resolve(base, 'sub');
+    const installCursor = { project: sub, subcommand: 'install', agent: 'cursor', json: false };
+    expect(parseMcpArgs(['mcp', '--project=sub', 'install', '--agent=cursor'], base)).toEqual(installCursor);
+    expect(parseMcpArgs(['mcp', 'install', '--agent=cursor', '--project=sub'], base)).toEqual(installCursor);
+    expect(parseMcpArgs(['mcp', 'install', '--project', ' sub ', '--agent= cursor '], base)).toEqual(installCursor);
+    expect(parseMcpArgs(['mcp', '--project=a=b', 'status', '--json'], base))
+      .toEqual({ project: path.resolve(base, 'a=b'), subcommand: 'status', agent: 'claude', json: true });
+    expect(parseMcpArgs(['mcp', 'install', '--agent=vscode', '--agent', 'cursor', '--project', 'other', '--project=sub'], base))
+      .toEqual(installCursor);
+  });
+
+  test.each([
+    ['--project', 'Missing path after --project.'],
+    ['--agent', 'Missing agent name after --agent.'],
+  ])('parseMcpArgs rejects missing, blank and flag-like %s values', (flag, error) => {
+    const base = tempProject();
+    const other = flag === '--project' ? '--agent' : '--project';
+    for (const given of [[flag], [flag, ''], [flag, '   '], [flag, other], [flag, '-x'], [`${flag}=`], [`${flag}=   `], [`${flag}=${other}`]]) {
+      expect(parseMcpArgs(['mcp', 'install', ...given], base), given.join(' '))
+        .toEqual({ project: path.resolve(base), subcommand: undefined, agent: 'claude', json: false, error });
+    }
+    expect(parseMcpArgs(['mcp', 'status', '--json', `${flag}=`], base))
+      .toEqual({ project: path.resolve(base), subcommand: undefined, agent: 'claude', json: true, error });
+  });
+
   test('forwardMcp falls back to offline mode on stale HTTPS ECONNREFUSED and only reports TLS on cert errors', async () => {
     const project = tempProject();
     const runFile = path.join(project, 'node_modules', '.cache', 'glide', 'mcp.json');
