@@ -1035,6 +1035,12 @@ function isPinLost(item) {
   return !!(item.gone || (known && !sameContent(known, placed)));
 }
 
+/** Another program changed the pin's element, or put another one in its place: the same text is another version then. */
+function isPinChanged(item) {
+  const placed = pinDigest(item), known = placed && getFileDigest((parseSource(item.source) || {}).file);
+  return !!(item.changed || (known && known !== placed && sameContent(known, placed)));
+}
+
 /** A version that comes without a tree. */
 function setTreelessDigest(file, digest) {
   const known = getFileDigest(file), left = known && known !== digest;
@@ -1338,18 +1344,20 @@ function applyTransactionMappings(message, untracked = []) {
     return parsed && parsed.file ? priorDigests.find(entry => sameSourceFile(entry.path, parsed.file)) : undefined;
   };
   // A save says nothing about a pin that was placed on another version than the save started from. It can come back.
-  // Unlike an edit, a pin writes nothing. It belongs to the text it was placed on, so it is back when that text is, even if
-  // another program took the lines out and put them back.
+  // Unlike an edit, a pin writes nothing. It belongs to the text it was placed on, so it is back when that text is, with a
+  // mark if another program took the lines out and put them back.
   const versionOf = item => pinDigest(item) || (savedFile(item) || {}).prior;
   const pinFollows = item => { const file = savedFile(item); return !file || !file.from || sameContent(versionOf(item) || '', file.from); };
   const isPinDeleted = item => pinFollows(item) && isDeleted(item.source);
   // The same element with something else in it, or another element with the same tag. The server cannot tell.
   const rewritten = message.actor === 'external' ? message.rewrittenSourceIds || [] : [];
-  const isPinChanged = item => { const { file, line, column } = parseSource(item.source) || {}; return rewritten.includes(file + ':' + line + ':' + column); };
+  const isRewritten = item => { const { file, line, column } = parseSource(item.source) || {}; return rewritten.includes(file + ':' + line + ':' + column); };
   const movePin = item => {
     const file = savedFile(item);
     if (!file) return { ...item, source: remap(item.source) };
-    return pinFollows(item) ? { ...item, source: remap(item.source), digest: file.next, ...(isPinChanged(item) ? { changed: true } : {}) } : { ...item, digest: versionOf(item) };
+    if (!pinFollows(item)) return { ...item, digest: versionOf(item) };
+    const changed = isRewritten(item) || (file.from && versionOf(item) !== file.from);
+    return { ...item, source: remap(item.source), digest: file.next, ...(changed ? { changed: true } : {}) };
   };
   const movedSource = item => {
     if (!remaps.length) return false;
@@ -4922,7 +4930,7 @@ async function answerAgent(message) {
       const row = (item, found, detached) => ({
         id: item.id, text: item.text, author: item.author, time: new Date(item.timestamp).toISOString(),
         source: item.source || null, tag: !detached && found ? found.tag : item.tag || null,
-        className: !detached && found ? found.className : null, detached: detached, changed: !!item.changed
+        className: !detached && found ? found.className : null, detached: detached, changed: isPinChanged(item)
       });
       const openPin = id => canvasComments.find(item => item.id === id && item.kind === 'request' && !item.done);
       // Each inspect waits on the frame. A save during that wait replaces the pin's object, and the answer can be from before it.
@@ -4946,7 +4954,7 @@ async function answerAgent(message) {
         const current = entry && openPin(entry.row.id);
         if (!current) return { row: null };
         if (isPinLost(current)) return { row: row(current, null, true) };
-        if (current === entry.pin) return { row: entry.row };
+        if (current === entry.pin) return { row: { ...entry.row, changed: isPinChanged(current) } };
         return { again: current };
       };
       let pending = settled;
@@ -5147,7 +5155,7 @@ function renderComments() {
         frameAsk('inspect', { source: stamp }).then(found => {
           if (!pin.isConnected) return;
           if (!found) { pin.classList.add('detached'); pin.title = 'Its element is gone'; }
-          else if (c.changed) { pin.classList.add('detached'); pin.title = 'Another program changed its element'; }
+          else if (isPinChanged(c)) { pin.classList.add('detached'); pin.title = 'Another program changed its element'; }
         });
       }
     }

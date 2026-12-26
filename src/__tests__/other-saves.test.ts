@@ -192,7 +192,7 @@ test('a tree that was asked for in the background brings the version of its file
 describe('a comment pin belongs to the version it was placed on', () => {
   const pinned = (run: (script: string) => unknown) => run(`var canvasComments = [{ id: 'c', source: 'App.tsx:3:5' }], draftAnchor = { source: 'App.tsx:4:5' };
     var stored = JSON.stringify(canvasComments); const localStorage = { getItem: () => stored, setItem(key, value) { stored = value; } };
-    const commentStore = { load: raw => JSON.parse(raw) }; var drawn = []; function renderComments() { drawn = canvasComments.map(isPinLost); } ${constant('foundNotes')} ${declarations('sameContent', 'isPinLost', 'pinDigest', 'noteVersions', 'loadComments', 'openComments', 'saveComments')}
+    const commentStore = { load: raw => JSON.parse(raw) }; var drawn = []; function renderComments() { drawn = canvasComments.map(isPinLost); } ${constant('foundNotes')} ${declarations('sameContent', 'isPinLost', 'isPinChanged', 'pinDigest', 'noteVersions', 'loadComments', 'openComments', 'saveComments')}
     const pins = () => [...canvasComments, draftAnchor].map(pin => [place(pin.source), !!pin.gone])`);
   const placed = [['3:5', false], ['4:5', false]];
   const versionOf = ([message]: ServerMessage[]) => (message.type === 'source-saved' ? message.changedFiles[0].newDigest : '');
@@ -221,8 +221,23 @@ describe('a comment pin belongs to the version it was placed on', () => {
     unheard(B);
     receive({ type: 'tree', file: file.replace(/\\/g, '/'), requestedFile: 'App.tsx', relativeFile: 'App.tsx', digest: versionOf(unheard(H1, P, B)), tree: [], workspaceObjects: [], generation: 1 });
     expect(run(`[getFileDigest('App.tsx') !== draftAnchor.digest, pins(), [...canvasComments, draftAnchor].map(isPinLost)]`)).toEqual([true, placed, [false, false]]);
+    // The elements in these lines can be other ones, so it has the mark for that.
+    const marks = () => run('[...canvasComments, draftAnchor].map(isPinChanged)');
+    expect(marks()).toEqual([true, true]);
     outside('<nav>Menu</nav>', H1, P, B);
-    expect(run('pins()')).toEqual([['4:5', false], ['5:5', false]]);
+    expect([run('pins()'), marks()]).toEqual([[['4:5', false], ['5:5', false]], [true, true]]);
+  });
+
+  test('it is marked when it comes back to an element that another program put in the place of its own, and no other pin is', () => {
+    const { run, outside } = setup();
+    pinned(run);
+    const marks = () => run('[...canvasComments, draftAnchor].map(isPinChanged)');
+    outside(P, B);
+    expect(run('pins()')).toEqual([['3:5', true], ['3:5', false]]);
+    outside(H1, P, B);
+    expect([run('pins()'), marks()]).toEqual([placed, [true, false]]);
+    outside('<nav>Menu</nav>', H1, P, B);
+    expect([run('pins()'), marks()]).toEqual([[['4:5', false], ['5:5', false]], [true, false]]);
   });
 
   test('it is marked once another program changed what stands there, and not when its element only moved', () => {

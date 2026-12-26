@@ -243,7 +243,7 @@ describe('editor', () => {
 
   test('an open note survives a save, and the posted request uses the element where it landed', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'activeCommentId',
-      'draftAnchor', 'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'openNewCommentComposer', 'escapeHtml', ...saved]);
+      'draftAnchor', 'loadComments', 'saveComments', 'isPinLost', 'isPinChanged', 'renderComments', 'openNewCommentComposer', 'escapeHtml', ...saved]);
     vm.runInContext(`
       var nodes = [], focused = null;
       var writing = { selectionStart: 4, selectionEnd: 4, focus() { focused = this; }, setSelectionRange(start, end) { this.range = [start, end]; } };
@@ -654,7 +654,7 @@ describe('editor', () => {
 
   test('a request whose place is from another version of the file is detached, for the agent and on the canvas', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'activeCommentId', 'draftAnchor', 'otherSaves', 'setTreelessDigest',
-      'leaveVersion', 'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+      'leaveVersion', 'loadComments', 'saveComments', 'isPinLost', 'isPinChanged', 'renderComments', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`
       function flushLiveEdits() {}
       const node = () => ({ className: '', style: {}, isConnected: true, classList: { add(name) { this.names = (this.names || []).concat(name); } }, appendChild() {}, addEventListener() {} });
@@ -684,6 +684,20 @@ describe('editor', () => {
     vm.runInContext(`setTreelessDigest('src/App.tsx', 'four')`, context);
     expect(await vm.runInContext('shown()', context)).toEqual([true]);
 
+    // Another text says nothing about the element. The same text again does: its elements can be other ones.
+    vm.runInContext(`const marked = async () => { const rows = await listed(); return [rows[0][3], sent.at(-1).result.requests[0].changed]; }`, context);
+    expect(await vm.runInContext('marked()', context)).toEqual([true, false]);
+    vm.runInContext('canvasComments = [{ ...canvasComments[0], changed: true }]', context);
+    expect(await vm.runInContext('marked()', context)).toEqual([true, true]);
+    vm.runInContext('canvasComments = [{ ...canvasComments[0], changed: false }]', context);
+    vm.runInContext(`setTreelessDigest('src/App.tsx', 'one~x')`, context);
+    expect([await vm.runInContext('shown()', context), await vm.runInContext('marked()', context)]).toEqual([[true], [false, true]]);
+    vm.runInContext(`setTreelessDigest('src/App.tsx', 'one')`, context);
+    expect([await vm.runInContext('shown()', context), await vm.runInContext('marked()', context)]).toEqual([[false], [false, false]]);
+    // Here it comes back while the page is asked.
+    vm.runInContext(`during = () => { during = () => {}; setTreelessDigest('src/App.tsx', 'one~x'); }`, context);
+    expect(await vm.runInContext('marked()', context)).toEqual([false, true]);
+
     // The place stays the same while the page is asked, but the version does not.
     vm.runInContext(`setTreelessDigest('src/App.tsx', 'one'); during = () => { during = () => {}; saveFrom('two', 'three'); }`, context);
     expect(await vm.runInContext('listed()', context)).toEqual(lost);
@@ -698,6 +712,19 @@ describe('editor', () => {
       };
     `, context);
     expect(await vm.runInContext('listed()', context)).toEqual([...lost, ['src/App.tsx:5:10', 'button', null, true]]);
+    // The same, but the text comes back with other elements in it. Drawing the pins asks the page too: that is over before the agent asks.
+    vm.runInContext(`frameAsk = async () => ({ tag: 'div', className: 'imposter' })`, context);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    vm.runInContext(`
+      setTreelessDigest('src/App.tsx', 'one');
+      let replaced = false;
+      frameAsk = async (query, { source }) => {
+        if (source === 'src/App.tsx:5:10' && !replaced) { replaced = true; await new Promise(resolve => setTimeout(resolve)); setTreelessDigest('src/App.tsx', 'one~x'); }
+        return { tag: 'div', className: 'imposter' };
+      };
+    `, context);
+    await vm.runInContext('listed()', context);
+    expect(vm.runInContext('sent.at(-1).result.requests.map(item => [item.detached, item.changed])', context)).toEqual([[false, true], [false, true]]);
 
     // A save changes the element where it is. An answer from before that is asked for again, also when the version comes back.
     vm.runInContext(`
@@ -755,7 +782,7 @@ describe('editor', () => {
 
   test('a pin that a save moves is looked for where the page still has its element', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'activeCommentId', 'draftAnchor',
-      'loadComments', 'saveComments', 'isPinLost', 'renderComments', ...saved]);
+      'loadComments', 'saveComments', 'isPinLost', 'isPinChanged', 'renderComments', ...saved]);
     vm.runInContext(`
       const node = () => ({ className: '', style: {}, isConnected: true, classList: { add() {} }, appendChild() {}, addEventListener() {} });
       document.createElement = node;
@@ -772,7 +799,7 @@ describe('editor', () => {
 
   test('the agent and the user can both see that another program changed what a request is pinned to', async () => {
     const context = editor(['activeCommentId', 'normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
-      'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+      'loadComments', 'saveComments', 'isPinLost', 'isPinChanged', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`
       const node = () => ({ style: {}, isConnected: true, marks: [], classList: { add(name) { this.marks.push(name); }, marks: [] }, appendChild(child) { drawn.push(child); }, addEventListener() {} });
       var drawn = [];
@@ -795,7 +822,7 @@ describe('editor', () => {
 
   test('a listed request follows a save that lands while the page is asked, and a deleted one stays detached', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'draftAnchor',
-      'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+      'loadComments', 'saveComments', 'isPinLost', 'isPinChanged', 'renderComments', 'pageRendered', 'elementsChanged', 'nameSelection', 'otherSaves', 'justSaved', 'selectOnRender', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
     vm.runInContext(`
       var lookups = [], asked = [];
       document.getElementById = id => { lookups.push(id); return null; };
