@@ -1283,6 +1283,35 @@ describe('what a running server tells the open editors', () => {
     expect(saved.selectionRemaps.some((item: Heard) => item.oldSourceId.startsWith(`${alias}:`))).toBe(true);
     expect(saved.selectionRemaps.every((item: Heard) => item.newDigest === version)).toBe(true);
   });
+
+  test('an older owner proof does not block a fresh edit or a followed edit once the file moves on', async () => {
+    const V1 = 'const App = () => (\n  <main>\n    <p>Mine</p>\n  </main>\n);\n';
+    const V2 = V1.replace('    <p>', '    <i>New</i>\n    <p>');
+    const { line, column, file } = target('<p>', V1), source = `App.tsx:${line}:${column}`;
+    const d1 = contentDigest(V1), d2 = contentDigest(V2);
+
+    // Case 1: followed edit on V1 after V1's ownerProof is recorded and file advances to V2.
+    {
+      const f = await startTestProject(V1), client = await f.connect();
+      await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+      (f.server as unknown as { ownerProof: Map<string, object> }).ownerProof.set(source, { digest: d1, hash: computeNodeHash('<p>Mine</p>') });
+      f.write('App.tsx', V2);
+      const reply = await request(client, { type: 'edit', transactionId: randomUUID(), file, line, column, expectedDigest: d1, change: style({ color: 'red' }) });
+      expect(reply.error).toBeUndefined();
+      expect(f.read()).toMatch(/<i>New<\/i>\s*<p[^]*color[^]*<\/p>/);
+    }
+
+    // Case 2: fresh MCP edit on V2 at the same coordinates is not blocked by V1's stale ownerProof.
+    {
+      const f = await startTestProject(V1), client = await f.connect();
+      await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+      (f.server as unknown as { ownerProof: Map<string, object> }).ownerProof.set(source, { digest: d1, hash: computeNodeHash('<p>Mine</p>') });
+      f.write('App.tsx', V2);
+      const res = await callTool(f, 'update_styles', { source, expectedDigest: d2, styles: { color: 'blue' } });
+      expect(res.isError, res.text).toBeFalsy();
+      expect(f.read()).toMatch(/<i[^]*color[^]*>New<\/i>/);
+    }
+  });
 });
 
 test('no order of outside saves makes an edit land on another element', () => {

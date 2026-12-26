@@ -168,10 +168,16 @@ export function checkOwnerEditError(
   try {
     const resolvedFile = projectPaths.resolve(file);
     const code = fs.readFileSync(resolvedFile, 'utf8');
+    const diskDigest = contentDigest(code);
     // An older version can have another element at this place. The save looks at where that one is now.
-    if (refused && (!expectedDigest || sameContent(expectedDigest, contentDigest(code)))) return refused;
+    if (refused && (!expectedDigest || sameContent(expectedDigest, diskDigest))) return refused;
     if (!proof) return null;
-    if (!sameContent(contentDigest(code), proof.digest)) return 'STALE_DIGEST: File changed before operation. Select the element again.';
+    // A proof belongs to the version it verified; edits naming another version or following a save go through the revision log.
+    if (expectedDigest && expectedDigest !== proof.digest) return null;
+    if (!sameContent(diskDigest, proof.digest)) {
+      if (expectedDigest) return null;
+      return 'STALE_DIGEST: File changed before operation. Select the element again.';
+    }
     const range = jsxElementRange(code, line, column, resolvedFile);
     if (!range || computeNodeHash(code.slice(range.start, range.end)) !== proof.hash) return 'STALE_NODE: Reference is stale. Select the element again.';
   } catch { return 'STALE_DIGEST: File changed before operation. Select the element again.'; }
