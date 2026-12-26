@@ -139,6 +139,15 @@ export function listener(type: string, marker: string): string {
   return source(calls[0].arguments[1]);
 }
 
+/** The source of an option the editor passes to a function of its own, such as a callback for the studio shell. */
+export function option(callee: string, name: string): string {
+  const { script, nodes } = editorScript();
+  const found = nodes.filter(node => node.type === 'CallExpression' && node.callee.name === callee)
+    .flatMap(node => node.arguments[0].properties.filter((property: any) => property.key?.name === name));
+  expect(found, `option ${name} of ${callee}`).toHaveLength(1);
+  return script.slice(found[0].value.start, found[0].value.end);
+}
+
 /** Evaluate editor source with only the given globals in scope; returns its last expression. */
 export function run(source: string, globals: Record<string, unknown>) {
   return vm.runInNewContext(source, globals);

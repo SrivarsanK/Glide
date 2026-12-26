@@ -712,6 +712,7 @@ test('after a reconnect the editor asks for every file it knows, the open one la
     (message => { ${authenticated} })({ type: 'authenticated' });`, context);
   expect(vm.runInContext('sent', context)).toEqual([
     { type: 'get-tree', file: 'Card.tsx', background: true }, { type: 'get-tree', file: 'App.tsx' }, { type: 'sync', requestId: 4 }, { type: 'list-routes' },
+    { type: 'GET_HISTORY' },
   ]);
 });
 

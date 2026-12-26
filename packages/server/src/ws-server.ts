@@ -291,9 +291,10 @@ export class GlideServer {
     const reply = await handleMcp(body, { paths: this.projectPaths, mutations: this.mutations, lastRead: this.agentReads,
       entryFile: () => findProjectEntryFile(this.projectPaths.root), askEditor: (query, payload) => this.askEditor(query, payload),
       committed: (files, result) => {
+        // First, as for a save: the editor may act on the list as soon as it hears of the edit.
+        void afterCommit('update', () => this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() }));
         this.broadcast({ ...result, type: 'source-saved', actor: 'agent' });
         for (const file of files) this.announceDrift(file);
-        this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
       },
       ownerEditError: (file, line, column, expectedDigest) => this.ownerEditError(file, line, column, expectedDigest),
       ownerProof: (file, line, column, expectedDigest) => this.ownerProofFor(file, line, column, expectedDigest) });
@@ -932,12 +933,19 @@ export class GlideServer {
     const startedAt = Date.now();
     const result = await this.mutations.execute(transactionId, operations, 'you', this.authenticated.get(ws));
     const saved = result.success && this.isNews(result);
-    // Before anything that can wait, so every tab hears of the saves in the order they were made.
+    // The update goes before the reply, as for an undo: the editor may act on the list as soon as it has the reply.
+    // Nothing is awaited until all of it is sent: another save could land meanwhile, and this reply would name its step.
+    // Every tab also hears of the saves in the order they were made that way.
+    if (result.success) void afterCommit('update', () => this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() }));
     sendMessage(ws, { type: 'status', action: message.type, ...result,
-      count: result.success ? result.operationResults.length : 0 });
+      ...(result.success ? { count: result.operationResults.length, history: this.history.getPosition() } : { count: 0 }) });
+    if (saved) void afterCommit('update', () => this.broadcast({ ...result, type: 'source-saved', actor: 'you' }, ws));
+    if (result.success) void afterCommit('theme', () => {
+      const themeFile = result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path));
+      if (themeFile) this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
+    });
     if (saved) {
       const applied = this.mutations.applied(transactionId);
-      void afterCommit('update', () => this.broadcast({ ...result, type: 'source-saved', actor: 'you' }, ws));
       if (result.changedFiles.length > 0) {
         await afterCommit('log', () => {
           const { target, detail } = summarizeMutationForLog(applied, result.changedFiles, this.projectPaths.root);
@@ -948,11 +956,6 @@ export class GlideServer {
         await afterCommit('observer', () => callback(op.filePath, op.line, op.column, op.change as EditChange, op.hash));
       }
     }
-    if (result.success) await afterCommit('update', () => {
-      this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
-      const themeFile = result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path));
-      if (themeFile) this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
-    });
     return result.leftInPlace ? undefined : saved;
   }
 

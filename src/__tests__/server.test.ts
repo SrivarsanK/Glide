@@ -85,6 +85,9 @@ test('a saved edit gets one reply when the update after it fails', async () => {
   expect(replies).toMatchObject([{ action: 'edit', success: true }]);
 });
 
+/** What an editor sends to name a step of the list. */
+const step = ({ id, timestamp }: { id: string; timestamp: number }) => ({ id, timestamp });
+
 test('a saved undo, redo, or history jump gets one reply, and it says saved, when a step after it fails', async () => {
   const f = await startTestProject(), client = await f.connect(), before = f.read();
   await request(client, f.edit({ type: 'text', value: 'Changed' }));
@@ -102,7 +105,7 @@ test('a saved undo, redo, or history jump gets one reply, and it says saved, whe
     const answered = [...received];
     // The reply names the restored position itself, because the update may not have arrived.
     const now = await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
-    expect(history).toEqual({ stack: now.stack.map(({ id }: { id: string }) => ({ id })), currentIndex: now.currentIndex });
+    expect(history).toEqual({ stack: now.stack.map(step), currentIndex: now.currentIndex });
     return answered;
   };
   const fail = () => { throw new Error('closed'); };
@@ -136,6 +139,154 @@ test('two undos sent at once each announce the history position they restored', 
   ]);
   await request(client, { type: 'list-routes' }, 'routes');
   expect(received).toEqual([0, ['first', 0], -1, ['second', -1]]);
+});
+
+test('a save is listed before its reply, so an undo asked for right after it can name it', async () => {
+  const f = await startTestProject(), client = await f.connect(), received: string[] = [];
+  client.on('message', data => received.push(JSON.parse(String(data)).type));
+  await request(client, f.edit({ type: 'text', value: 'Changed' }));
+  await request(client, { type: 'list-routes' }, 'routes');
+  expect(received.filter(type => type === 'status' || type === 'HISTORY_UPDATE')).toEqual(['HISTORY_UPDATE', 'status']);
+});
+
+test('two tabs that undo the same step take back that step only', async () => {
+  const f = await startTestProject(), tab1 = await f.connect(), tab2 = await f.connect();
+  await request(tab1, f.edit({ type: 'text', value: 'Changed' }));
+  const before = f.read();
+  await request(tab1, f.edit({ type: 'retag', tagName: 'a' }));
+  const { stack } = await request(tab1, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+  // Neither tab has heard of the other's undo when it asks.
+  const replies = await Promise.all([tab1, tab2].map((tab, i) => request(tab, { type: 'undo', transactionId: `undo-${i}`, entry: step(stack[1]) })));
+  expect(replies.filter(reply => reply.success)).toHaveLength(1);
+  expect(replies.find(reply => !reply.success).error).toBe('NOTHING_TO_UNDO: Nothing undone. The last change is a different one now.');
+  expect(f.read()).toBe(before);
+  const { history } = replies.find(reply => reply.success);
+  expect((await request(tab2, { type: 'undo', transactionId: 'undo-next', entry: history.stack[history.currentIndex] })).success).toBe(true);
+});
+
+test('an undo leaves a typing step alone when another tab has added to it', async () => {
+  const f = await startTestProject(), tab1 = await f.connect(), tab2 = await f.connect();
+  await request(tab1, f.edit({ type: 'text', value: 'Hel' }));
+  const seen = await request(tab1, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+  await request(tab2, f.edit({ type: 'text', value: 'Hello' }));
+  const typed = f.read(), now = await request(tab2, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+  expect(now.stack.map((item: any) => item.id)).toEqual(seen.stack.map((item: any) => item.id));
+  expect((await request(tab1, { type: 'undo', transactionId: 'early', entry: step(seen.stack[0]) })).error).toMatch(/^NOTHING_TO_UNDO: Nothing undone/);
+  expect(f.read()).toBe(typed);
+  expect((await request(tab1, { type: 'undo', transactionId: 'current', entry: step(now.stack[0]) })).success).toBe(true);
+});
+
+test('the reply to a save names its step, so an undo can name it when the history update is lost', async () => {
+  const f = await startTestProject(), client = await f.connect(), before = f.read();
+  const broadcast = vi.spyOn(f.server, 'broadcast').mockImplementation(() => { throw new Error('closed'); });
+  try {
+    const { history } = await request(client, f.edit({ type: 'text', value: 'Changed' }));
+    expect((await request(client, { type: 'undo', transactionId: 'named', entry: history.stack[history.currentIndex] })).success).toBe(true);
+  } finally { broadcast.mockRestore(); }
+  expect(f.read()).toBe(before);
+});
+
+test('an undo that names no known step, or reuses the ID of an undo of another step, changes nothing', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  await request(client, f.edit({ type: 'text', value: 'Changed' }));
+  const before = f.read();
+  await request(client, f.edit({ type: 'retag', tagName: 'a' }));
+  const { stack } = await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+  const after = f.read();
+  expect((await request(client, { type: 'undo', transactionId: 'empty', entry: { id: '', timestamp: 0 } })).error).toMatch(/^NOTHING_TO_UNDO: Nothing undone/);
+  expect(f.read()).toBe(after);
+  const undo = { type: 'undo', transactionId: 'same', entry: step(stack[1]) };
+  const first = await request(client, undo);
+  expect(first.success).toBe(true);
+  expect(await request(client, undo)).toEqual(first);
+  // The same step, with its fields in another order.
+  expect(await request(client, { ...undo, entry: { timestamp: stack[1].timestamp, id: stack[1].id } })).toEqual(first);
+  expect((await request(client, { ...undo, entry: step(stack[0]) })).error).toMatch(/^TRANSACTION_CONFLICT/);
+  expect(f.read()).toBe(before);
+});
+
+test('an undo never takes back a step that another tab made the last one again since it was asked for', async () => {
+  const f = await startTestProject(), tab = await f.connect(), other = await f.connect(), original = f.read();
+  await request(tab, f.edit({ type: 'text', value: 'Changed' }));
+  const first = f.read();
+  await request(tab, f.edit({ type: 'retag', tagName: 'a' }));
+  const second = f.read(), stale = /^NOTHING_TO_UNDO: Nothing undone/;
+  const steps = async () => (await request(tab, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE')).stack.map(step);
+  let id = 0;
+  // Every ID is a new one, so an answer the server remembers cannot help. It forgets them after 200 others.
+  const send = (client: typeof tab, type: 'undo' | 'redo', entry?: object) => request(client, { type, transactionId: String(id++), entry });
+
+  const [, last] = await steps();
+  expect((await send(tab, 'undo', last)).success).toBe(true);
+  expect((await send(other, 'redo')).success).toBe(true);
+  expect((await send(tab, 'undo', last)).error).toMatch(stale);
+  expect(f.read()).toBe(second);
+
+  const [before] = await steps();
+  expect((await send(tab, 'undo', before)).error).toMatch(stale);
+  expect((await send(other, 'undo')).success).toBe(true);
+  expect((await send(tab, 'undo', before)).error).toMatch(stale);
+  expect(f.read()).toBe(first);
+
+  const [current] = await steps();
+  // A click on the step the project is at moves nothing, so the undo still names it.
+  expect((await request(other, { type: 'JUMP_TO_HISTORY', transactionId: String(id++), index: 0 })).success).toBe(true);
+  expect((await send(tab, 'undo', current)).success).toBe(true);
+  expect(f.read()).toBe(original);
+  expect((await send(tab, 'undo', current)).error).toBe('NOTHING_TO_UNDO: Nothing to undo.');
+  expect((await send(other, 'redo')).success).toBe(true);
+  expect((await send(tab, 'undo', current)).error).toMatch(stale);
+  expect(f.read()).toBe(first);
+});
+
+test('each save is answered with its own step, in the order of the saves, while a slow observer runs', async () => {
+  const f = await startTestProject(), tab = await f.connect(), other = await f.connect(), seen: string[] = [];
+  tab.on('message', data => {
+    const message = JSON.parse(String(data));
+    if (message.type === 'HISTORY_UPDATE') seen.push('update ' + message.currentIndex);
+    if (message.type === 'status') seen.push('reply ' + message.history.currentIndex);
+  });
+  let finish = () => {}, calls = 0;
+  const slow = new Promise<void>(resolve => { finish = resolve; });
+  f.server.onEdit(() => calls++ ? undefined : slow);
+  const first = request(tab, f.edit({ type: 'text', value: 'Changed' }));
+  await vi.waitFor(() => expect(calls).toBe(1));
+  const second = await request(other, f.edit({ type: 'retag', tagName: 'a' }));
+  finish();
+  expect((await first).history).toEqual({ stack: second.history.stack.slice(0, 1), currentIndex: 0 });
+  await request(tab, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+  expect(seen.slice(0, 3)).toEqual(['update 0', 'reply 0', 'update 1']);
+});
+
+test('open editors get a saved theme token while an observer still runs', async () => {
+  const f = await startTestProject();
+  fs.mkdirSync(path.join(f.root, 'node_modules/tailwindcss'), { recursive: true });
+  f.write('node_modules/tailwindcss/package.json', '{ "name": "tailwindcss", "version": "4.1.0" }');
+  f.write('node_modules/tailwindcss/theme.css', '@theme default {}');
+  f.write('app.css', '@import "tailwindcss";\n@theme { --color-brand: #000000; }\n');
+  const client = await f.connect();
+  let themes = '';
+  client.on('message', data => { if (JSON.parse(String(data)).type === 'theme') themes += data; });
+  f.server.onEdit(() => new Promise<void>(() => {}));
+  const reply = await request(client, f.edit({ type: 'theme', kind: 'color', name: 'brand', value: '#445566' }, '@import', 'app.css'));
+  expect(reply.success, reply.error).toBe(true);
+  await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+  expect(themes).toContain('#445566');
+});
+
+test('an editor that missed a history update gets the list when its undo is refused, so its next undo works', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  let list: any;
+  client.on('message', data => { const message = JSON.parse(String(data)); if (message.type === 'HISTORY_UPDATE') list = message; });
+  const undo = (transactionId: string) => request(client, { type: 'undo', transactionId, entry: step(list.stack[list.currentIndex]) });
+  await request(client, f.edit({ type: 'text', value: 'Changed' }));
+  const before = f.read();
+  const broadcast = vi.spyOn(f.server, 'broadcast').mockImplementation(() => { throw new Error('closed'); });
+  try { expect((await request(client, f.edit({ type: 'retag', tagName: 'a' }))).success).toBe(true); }
+  finally { broadcast.mockRestore(); }
+  expect((await undo('missed')).error).toMatch(/^NOTHING_TO_UNDO: Nothing undone/);
+  expect((await undo('again')).success).toBe(true);
+  expect(f.read()).toBe(before);
 });
 
 test('retries a transaction without another write, observer notification, or history entry', async () => {

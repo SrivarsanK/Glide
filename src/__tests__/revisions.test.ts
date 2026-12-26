@@ -468,6 +468,25 @@ describe('what a running server tells the open editors', () => {
     expect(undone.rewrittenSourceIds).toEqual(expect.arrayContaining([`App.tsx:${line}:${column}`]));
   });
 
+  test('every tab has the history list of a save, an undo and a redo before it hears of what they changed', async () => {
+    const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
+    const [mine, theirs] = [a, b].map(client => {
+      const heard: unknown[] = [];
+      client.on('message', data => {
+        const { type, currentIndex, history } = JSON.parse(String(data));
+        if (['HISTORY_UPDATE', 'status', 'source-saved'].includes(type)) heard.push([type, currentIndex ?? history?.currentIndex]);
+      });
+      return heard;
+    });
+    await request(a, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest: contentDigest(PAGE), change: text('Mine') });
+    await request(a, { type: 'undo', transactionId: randomUUID() });
+    await request(a, { type: 'redo', transactionId: randomUUID() });
+    await sync(b);
+    expect(mine).toEqual([0, -1, 0].flatMap(index => [['HISTORY_UPDATE', index], ['status', index]]));
+    // A save names no step to the other tabs. The newest in the list is the one.
+    expect(theirs).toEqual([['HISTORY_UPDATE', 0], ['source-saved', undefined], ...[-1, 0].flatMap(index => [['HISTORY_UPDATE', index], ['source-saved', index]])]);
+  });
+
   test('an undo of a style change leaves the text staged in another tab alone, and a jump over both names the text only', async () => {
     const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
     const heard = listen(b);

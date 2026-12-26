@@ -844,20 +844,18 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
     return;
   }
   try {
-    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action, ctx.pageOf(ws));
-    const state = ctx.history.getState();
-    // Only the entry IDs: the full entries hold whole files, and the update already carries them.
-    const outcome = { action, ...result, history: { stack: state.stack.map(({ id }) => ({ id })), currentIndex: state.currentIndex } };
+    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action, 'entry' in message ? message.entry : undefined, ctx.pageOf(ws));
+    const outcome = { action, ...result, history: ctx.history.getPosition() };
     if (result.success) {
       const isNews = ctx.isNews(result);
-      // No step is awaited, so these updates and the reply go out before the next restore's.
+      // No step is awaited, so these updates and the reply go out before the next restore's. The list is first, as for a save.
+      void afterCommit('update', () => ctx.broadcast({ type: 'HISTORY_UPDATE', ...ctx.history.getState() }));
       if (isNews) void afterCommit('update', () => ctx.broadcast({ type: 'source-saved', actor: 'you', ...outcome }, ws));
       if (isNews && result.changedFiles.length > 0) void afterCommit('log', () => {
         const firstRelFile = formatRelativeProjectPath(ctx.projectPaths.root, result.changedFiles[0].path);
         console.log(formatGlideLog(action === 'redo' ? 'redo' : 'undo', firstRelFile));
       });
-      void afterCommit('update', () => {
-        ctx.broadcast({ type: 'HISTORY_UPDATE', ...state });
+      void afterCommit('theme', () => {
         if (result.changedFiles.some(file => file.path.endsWith('.css') || /tailwind\.config\./i.test(file.path))) {
           ctx.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(ctx.projectPaths.root)) });
         }
@@ -865,6 +863,8 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
     }
     sendMessage(ws, { type: 'status', ...outcome });
   } catch (err: any) {
+    // The editor may have missed an update. With the current list, its next undo names the right step.
+    sendMessage(ws, { type: 'HISTORY_UPDATE', ...ctx.history.getState() });
     sendMessage(ws, { type: 'status', action, transactionId, success: false, error: err.message });
   }
 }

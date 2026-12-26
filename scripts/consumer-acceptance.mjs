@@ -106,9 +106,11 @@ try {
     return route.continue();
   });
   // Vite's HMR client connects to the editor port; the proxy must hand it to Vite.
+  const hmrSockets = new Set();
   const hmrConnected = new Promise(resolve => page.on('websocket', socket => {
     if (!socket.url().includes('token=')) return;
-    socket.on('framereceived', ({ payload }) => { if (String(payload).includes('"type":"connected"')) resolve(true); });
+    socket.on('framereceived', ({ payload }) => { if (String(payload).includes('"type":"connected"')) { hmrSockets.add(socket); resolve(true); } });
+    socket.on('close', () => hmrSockets.delete(socket));
   }));
   await page.goto(origin);
   await page.locator('#mode-btn-live').click();
@@ -153,6 +155,7 @@ try {
   }
   console.log('PASS: polished shell at 1280/1600, shortcut help, zoom presets, fit selection');
   const breakpointBefore = await page.locator('#edit-breakpoint').inputValue();
+  const socketsPerPage = hmrSockets.size;
   await page.locator('#btn-breakpoints').click();
   assert.equal(await page.locator('#edit-breakpoint').inputValue(), breakpointBefore, 'The breakpoint toggle must not move the breakpoint select');
   const mirrorCount = await page.locator('#breakpoint-mirrors iframe').count();
@@ -163,12 +166,26 @@ try {
     await mirrors.nth(i).getByRole('button', { name: 'Consumer button' }).waitFor();
     assert.equal(await page.locator('#breakpoint-mirrors iframe').nth(i).evaluate(el => getComputedStyle(el).pointerEvents), 'auto', 'a mirror is an artboard: it takes clicks');
   }
+  // Vite sends a reload only to the pages connected at that moment. One still reconnecting from the last save misses it and
+  // keeps the old source, so a width is set with every page connected, and is done when every page has reloaded for it.
+  const setWidth = async (value, saved) => {
+    const everyPageConnected = async (since = []) => {
+      const deadline = Date.now() + 10000;
+      while (hmrSockets.size !== socketsPerPage * (1 + mirrorCount) || since.some(socket => hmrSockets.has(socket))) {
+        assert.ok(Date.now() < deadline, `Every page reconnects around the ${value}px save`);
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    };
+    await everyPageConnected();
+    const before = [...hmrSockets];
+    await page.locator('#prop-w').fill(value);
+    await page.locator('#prop-w').press('Enter');
+    await waitForSource(project, saved);
+    await everyPageConnected(before);
+  };
   await page.locator('#edit-representation').selectOption('inline');
-  const width = page.locator('#prop-w');
-  await width.fill('240');
-  await width.press('Enter');
+  await setWidth('240', code => code.includes('240'));
   await page.waitForFunction(() => document.querySelector('#prop-w')?.value === '240');
-  await waitForSource(project, code => code.includes('240'));
   const waitForWidth = async (locator, expected, message) => {
     const deadline = Date.now() + 10000;
     let shown = '';
@@ -211,15 +228,11 @@ try {
   assert.ok(Math.abs(mirrorOutline.x - inMirror.x) < 3 && Math.abs(mirrorOutline.y - inMirror.y) < 3 && Math.abs(mirrorOutline.width - inMirror.width) < 3,
     `the selection outline sits on the element in the mirror: ${JSON.stringify(mirrorOutline)} vs ${JSON.stringify(inMirror)}`);
   // An edit made on the mirror is written once, and the page shows it.
-  await page.locator('#prop-w').fill('250');
-  await page.locator('#prop-w').press('Enter');
-  await waitForSource(project, code => code.includes('250'));
+  await setWidth('250', code => code.includes('250'));
   assert.equal((fs.readFileSync(path.join(project, 'App.tsx'), 'utf8').match(/250/g) || []).length, 1, 'an edit on a mirror is one write');
   await waitForWidth(frame.getByRole('button', { name: 'Consumer button' }), '250px', 'An edit on a mirror shows on the main page after hot reload');
   // The later checks start from the 240px width.
-  await page.locator('#prop-w').fill('240');
-  await page.locator('#prop-w').press('Enter');
-  await waitForSource(project, code => code.includes('240') && !code.includes('250'));
+  await setWidth('240', code => code.includes('240') && !code.includes('250'));
   await waitForWidth(frame.getByRole('button', { name: 'Consumer button' }), '240px', 'Main page reflects 240px before reclaiming stage');
   // Clicking the page gives the stage back; opening Live Preview leaves artboards frozen and mirrors interactive for Select.
   await frame.getByRole('button', { name: 'Consumer button' }).click();
