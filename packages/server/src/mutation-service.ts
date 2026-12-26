@@ -624,7 +624,7 @@ export class MutationService {
       if (this.completed.size > 200) this.completed.delete(this.completed.keys().next().value!);
       return result;
     } catch (error) {
-      let reason = error instanceof Error ? error.message : String(error), leftInPlace = false;
+      let reason = error instanceof Error ? error.message : String(error);
       for (const buffer of written.reverse()) {
         let recovery: string | undefined;
         try {
@@ -637,14 +637,13 @@ export class MutationService {
           recovery = undefined;
         } catch (rollbackError) {
           reason += ` ${String(rollbackError)}`;
-          leftInPlace = true;
         } finally {
           if (recovery) {
             try { fs.rmSync(recovery, { force: true }); } catch {}
           }
         }
       }
-      return { ...failure(reason), ...(leftInPlace ? { leftInPlace } : {}) };
+      return failure(reason);
     } finally {
       for (const buffer of buffers.values()) {
         if (buffer.temporary) {

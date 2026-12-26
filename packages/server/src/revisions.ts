@@ -185,13 +185,6 @@ export class RevisionLog {
     return !!this.find(file);
   }
 
-  /** Whether the file had this content before, and has not now. Line endings do not count, since a source map can have others. */
-  isPast(file: string, content: string | null): boolean {
-    const log = this.find(file), text = (value: string) => value.replace(/\r\n?/g, '\n');
-    if (!log || content === null || text(log.content) === text(content)) return false;
-    return log.revisions.some(({ before }) => text(before) === text(content));
-  }
-
   /** Looks for an outside save of a file Glide has read. A deleted file counts as an empty one. Fails when it cannot be read. */
   async refresh(file: string): Promise<void> {
     const log = this.find(file);
@@ -292,7 +285,23 @@ export class RevisionLog {
 
   /** Where the element that an edit of this type names in an older version is now. */
   follow(file: string, digest: string, sender: Actor, type: string, place: Place, page?: string): Place {
-    return this.since(file, digest).reduce((at, revision) => step(revision, at, sender, type, page), place);
+    const saves = this.since(file, digest);
+    if (saves.length) this.refuseEqual(file, digest, place);
+    return saves.reduce((at, revision) => step(revision, at, sender, type, page), place);
+  }
+
+  /**
+   * Refuses when another program deleted the element and put an equal one back, so that the file was at this version twice.
+   * The digest does not say which of the two the edit was made on.
+   */
+  private refuseEqual(file: string, digest: string, place: Place): void {
+    const { revisions } = this.find(file)!, versions = revisions.map(({ beforeDigest }) => beforeDigest);
+    let at: Place | undefined;
+    for (const { actor, beforeDigest, moves } of revisions.slice(versions.indexOf(digest), versions.lastIndexOf(digest))) {
+      if (beforeDigest === digest) at = place;
+      at = at && moves.get(keyOf(at));
+      if (!at && actor === 'external') throw new Error('STALE_NODE: Another program deleted this element and put an equal one back. Select it again.');
+    }
   }
 
   /**

@@ -193,8 +193,6 @@ export interface MutationResult {
   createdSourceIds?: string[];
   /** Elements whose text the transaction set, or that another program changed. */
   rewrittenSourceIds?: string[];
-  /** The save failed, and what it wrote could not all be taken back. */
-  leftInPlace?: boolean;
 }
 
 export interface JSXElementRecord {

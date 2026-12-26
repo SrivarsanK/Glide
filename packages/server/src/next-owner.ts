@@ -115,22 +115,25 @@ export function ownerKeyFor(projectPaths: ProjectPaths, file: string, line: numb
   } catch { return null; }
 }
 
-/** Verify the resolved owner position matches disk and names the selected HTML tag, or return a refusal reason. */
+/**
+ * Verify the resolved owner position names the selected HTML tag, or return a refusal reason. Null when the source map is not of
+ * the file as it is now: the page can still show an older version, and then this says nothing about what is at the place now.
+ */
 export function assessOwnerSource(
   projectPaths: ProjectPaths,
   resolved: ResolvedSource,
   tagName: unknown,
-): { digest: string; hash: string } | string {
-  if (typeof resolved.sourcesContent !== 'string') return 'UNMAPPED_SOURCE: the source map has no copy of the file';
+): { digest: string; hash: string } | string | null {
+  if (typeof resolved.sourcesContent !== 'string') return null;
   let code: string;
   let resolvedFile: string;
   try {
     resolvedFile = projectPaths.resolve(resolved.file);
     code = fs.readFileSync(resolvedFile, 'utf8');
   }
-  catch { return 'UNMAPPED_SOURCE: the source map does not match the file'; }
+  catch { return null; }
   const text = (value: string) => value.replace(/\r\n?/g, '\n');
-  if (text(resolved.sourcesContent) !== text(code)) return 'UNMAPPED_SOURCE: the source map does not match the file';
+  if (text(resolved.sourcesContent) !== text(code)) return null;
   const range = jsxElementRange(code, resolved.line, resolved.column, resolvedFile);
   if (!range) return 'UNMAPPED_SOURCE: no element starts at that position';
   if (!range.name || !/^[a-z]/.test(range.name)) return 'UNMAPPED_SOURCE: a component call site stays read-only';

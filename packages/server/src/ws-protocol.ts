@@ -37,7 +37,7 @@ import { inspectJSXProps, jsxElementRange, listWorkspaceObjects } from '@srivars
 import type { HistoryStore } from './history-manager.js';
 import { refPlace, type MutationOperation, type MutationService } from './mutation-service.js';
 import { handleInspectScopes } from './edit-scopes.js';
-import type { Place } from './revisions.js';
+import { contentDigest, type Place } from './revisions.js';
 import type { ProjectPaths } from './project-paths.js';
 import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js';
 import { checkOwnerEditError, ownerProofFor } from './next-owner.js';
@@ -74,12 +74,12 @@ export interface GlideWsContext {
   findProjectEntryFile: () => string | null;
   loadOwnerModule: (url: string) => Promise<string | null>;
   ownerKey: (file: string, line: number, column: number) => string | null;
-  assessOwner: (resolved: ResolvedSource, tagName: unknown) => { digest: string; hash: string } | string;
+  assessOwner: (resolved: ResolvedSource, tagName: unknown) => { digest: string; hash: string } | string | null;
   putBounded: <V>(map: Map<string, V>, key: string, value: V, limit: number) => void;
   inspectAnimationAt: (file: string, line: number, column: number) => InspectedAnimation;
   /** Returns whether this call saved something. */
   /** Whether it saved something new. Undefined when a failed save could not be taken back. */
-  handleSourceMutation: (ws: WebSocket, message: MutationMessage) => Promise<boolean | undefined>;
+  handleSourceMutation: (ws: WebSocket, message: MutationMessage) => Promise<void>;
   broadcast: (msg: ServerMessage, except?: WebSocket) => void;
   pageOf: (ws: WebSocket) => string | undefined;
   isNews: (result: MutationResult) => boolean;
@@ -145,13 +145,8 @@ async function handleResolveSource(ws: WebSocket, message: ClientMessage<'resolv
       return;
     }
     const stamp = ctx.ownerKey(resolved.file, resolved.line, resolved.column);
-    if (!stamp) {
-      sendMessage(ws, { type: 'source-resolved', requestId: message.requestId, success: false });
-      return;
-    }
-    const assessed = ctx.assessOwner(resolved, message.tagName);
-    // The page still shows an older version, so this says nothing about the element that is at the place now.
-    if (typeof assessed === 'string' && ctx.mutations.revisions.isPast(ctx.projectPaths.resolve(resolved.file), resolved.sourcesContent)) {
+    const assessed = stamp && ctx.assessOwner(resolved, message.tagName);
+    if (!assessed) {
       sendMessage(ws, { type: 'source-resolved', requestId: message.requestId, success: false });
       return;
     }
@@ -378,13 +373,14 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
     }
     const { line, column, expectedDigest, hash } = requireEditTarget(file, message, ctx);
     const { kind, alt = '', content = '' } = message;
-    let markup = '', asset = '', uploaded: fs.BigIntStats | undefined;
+    let markup = '';
     if (kind === 'svg') {
       const sanitized = sanitizeClipboardMarkup(content, 'svg');
       if (Buffer.byteLength(content, 'utf8') > SVG_INLINE_LIMIT_BYTES) {
-        const graphic = saveUploadedAssetBuffer(ctx.projectPaths.root, Buffer.from(sanitized.svgXml!, 'utf8'), 'pasted-graphic.svg', { allowSvg: true });
-        asset = ctx.projectPaths.resolve(`public${graphic}`, false);
-        uploaded = fs.statSync(asset, { bigint: true });
+        // The name comes from the content, so a second try after a refused or repeated paste finds the file of the first one.
+        const name = `pasted-graphic-${contentDigest(sanitized.svgXml!).slice(0, 16)}.svg`;
+        const graphic = fs.existsSync(ctx.projectPaths.resolve(`public/assets/${name}`, false)) ? `/assets/${name}`
+          : saveUploadedAssetBuffer(ctx.projectPaths.root, Buffer.from(sanitized.svgXml!, 'utf8'), name, { allowSvg: true });
         markup = `<img src=${jsxStringAttr(graphic)} alt=${jsxStringAttr(alt)} />`;
       } else {
         markup = sanitized.jsx;
@@ -400,7 +396,7 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
       }
       markup = `<img src=${jsxStringAttr(url)} alt=${jsxStringAttr(alt)} />`;
     }
-    const saved = await ctx.handleSourceMutation(ws, {
+    await ctx.handleSourceMutation(ws, {
       type: 'edit',
       transactionId: message.transactionId || randomUUID(),
       operationId: 'clipboard-paste',
@@ -417,14 +413,6 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
         position: message.position,
       },
     });
-    // The paste was refused, or an earlier try of the same request saved it with a file of its own. A failed save that could
-    // not be taken back leaves the markup in the source, whatever its file is called now.
-    if (uploaded && saved === false) {
-      const now = fs.statSync(asset, { bigint: true, throwIfNoEntry: false });
-      // Another program can have put a file of its own there since, also one with the same content.
-      // shortcut: it still can between this check and the removal, because Node has no call that does both. Upgrade when it gets one.
-      if (now?.ino === uploaded.ino && now.mtimeNs === uploaded.mtimeNs) fs.rmSync(asset);
-    }
   } catch (error: any) {
     sendMessage(ws, {
       type: 'status',

@@ -395,8 +395,8 @@ test('an owner position that is not the element stays read-only', async () => {
     glide.assessOwner({ file: 'App.tsx', line: 3, column, sourcesContent }, tag);
   expect(at(6, 'h1')).toBe('UNMAPPED_SOURCE: no element starts at that position');
   expect(at(5, 'div')).toBe('UNMAPPED_SOURCE: the source tag is h1');
-  expect(at(5, 'h1', 'not the file')).toBe('UNMAPPED_SOURCE: the source map does not match the file');
-  expect(glide.assessOwner({ file: 'App.tsx', line: 3, column: 5, sourcesContent: null }, 'h1')).toBe('UNMAPPED_SOURCE: the source map has no copy of the file');
+  expect(at(5, 'h1', 'not the file')).toBeNull();
+  expect(glide.assessOwner({ file: 'App.tsx', line: 3, column: 5, sourcesContent: null }, 'h1')).toBeNull();
 
   const crlf = code.replace(/\n/g, '\r\n');
   fs.writeFileSync(path.join(root, 'App.tsx'), crlf);

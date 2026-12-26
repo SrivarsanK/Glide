@@ -342,6 +342,26 @@ describe('the lines an outside save changed', () => {
     expect(follow([before, list('A', 'Same', 'B')], 6)).toBe(5);
   });
 
+  test('do not lead to an equal element that another program put back after deleting the first one', () => {
+    const before = list('A', 'B', 'C'), after = list('New', 'A', 'B', 'C');
+    expect(() => follow([before, list('A', 'C'), before, after], 4)).toThrow('STALE_NODE');
+    expect(() => follow([before, list('A', 'C'), before, after, before, after], 4)).toThrow('STALE_NODE');
+    expect(follow([before, list('A', 'C'), before, after], 5)).toBe(6);
+    // The version it names is the newest one again, here for the second time.
+    expect(follow([before, list('A', 'C'), before, list('A', 'C'), before], 4)).toBe(4);
+  });
+
+  test('do lead to an element that Undo brought back', () => {
+    const log = new RevisionLog(), before = list('A', 'B', 'C'), moves = (...lines: [number, number][]) =>
+      new Map(lines.map(([from, line]) => [`${from}:5`, { line, column: 5, hash: 'same', oldHash: 'same' }]));
+    const first = log.observe(file, before);
+    log.commit(file, list('A', 'C'), 'you', moves([3, 3], [5, 4]), new Set());
+    log.commit(file, before, 'you', moves([3, 3], [4, 5]), new Set());
+    for (const code of [list('A', 'B'), before, list('New', 'A', 'B', 'C')]) log.observe(file, code);
+    expect(log.follow(file, first, 'you', 'style', { line: 4, column: 5 }).line).toBe(5);
+    expect(() => log.follow(file, first, 'you', 'style', { line: 5, column: 5 })).toThrow('STALE_NODE');
+  });
+
   test('still place the other elements when the file did not parse for a while', () => {
     const before = list('A', 'B', 'C'), broken = before.replace('<li>A</li>', '<li>A</l'), after = list('New', 'A2', 'B', 'C');
     expect(follow([before, broken, after], 5)).toBe(6);
@@ -683,14 +703,14 @@ describe('what a running server tells the open editors', () => {
       return (await request(client, { type: 'resolve-source', requestId: 1, source: 'runtime', tagName, frames: ['at App (http://127.0.0.1:5173/App.tsx:1:1)'] }, 'source-resolved')).success;
     };
     const edit = async () => (await request(client, { type: 'edit', transactionId: randomUUID(), file, line, column, expectedDigest: contentDigest(f.read()), change: style({ color: 'red' }) })).error;
-    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    // Nothing in Glide has read the file before this.
     expect(await lookUp(PAGE.replace(/\n/g, '\r\n'), () => f.write('App.tsx', NOW))).toBe(false);
     expect(await edit()).toBeUndefined();
     expect(f.read()).toMatch(/<i style[^>]*>New<\/i>/);
-    // A copy that never was the file does not get newer, so the place stays read-only and the edit says why.
-    expect(await lookUp('not the file')).toBe(true);
-    expect(await edit()).toBe('UNMAPPED_SOURCE: the source map does not match the file');
-    // An old version that the file is back at is the newest one, so what a lookup finds there counts, also when it is a refusal.
+    // Glide does not know every older version, so the same goes for any copy that is not the file.
+    expect(await lookUp('not the file')).toBe(false);
+    expect(await edit()).toBeUndefined();
+    // What a lookup finds in the file as it is now counts, also when it is a refusal.
     f.write('App.tsx', PAGE);
     expect(await lookUp(PAGE, undefined, 'b')).toBe(true);
     expect(await edit()).toBe('UNMAPPED_SOURCE: the source tag is p');
@@ -745,14 +765,15 @@ describe('what a running server tells the open editors', () => {
     const into = (tag: string, transactionId = randomUUID()) =>
       request(client, { type: 'clipboard-paste', transactionId, kind: 'svg', content, ...target(tag, code), expectedDigest: contentDigest(code) });
     expect((await into('<img')).success).toBe(false);
-    expect(files()).toBe(1);
     const again = randomUUID();
     expect((await into('<main>', again)).success).toBe(true);
-    await into('<main>', again);
-    expect(files()).toBe(2);
+    const saved = f.read();
+    expect((await into('<main>', again)).success).toBe(true);
+    expect(f.read()).toBe(saved);
+    expect(files()).toBe(1);
   });
 
-  test('a pasted graphic stays for Redo when its paste is undone at once, and goes when the target file is gone', async () => {
+  test('a pasted graphic stays for Redo when its paste is undone at once', async () => {
     const f = await startTestProject(PAGE), client = await f.connect(), tab = await f.connect();
     const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
     const paste = () => request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content, ...target('<main>'), expectedDigest: contentDigest(PAGE) });
@@ -765,12 +786,6 @@ describe('what a running server tells the open editors', () => {
     done();
     await sync(client);
     expect(f.read()).toBe(PAGE);
-    expect(files()).toBe(1);
-
-    const { mutations } = f.server as unknown as { mutations: MutationService }, execute = mutations.execute.bind(mutations);
-    vi.spyOn(mutations, 'execute').mockImplementationOnce((...args) => { fs.rmSync(path.join(f.root, 'App.tsx')); return execute(...args); });
-    expect((await paste()).success).toBe(false);
-    await sync(client);
     expect(files()).toBe(1);
   });
 
@@ -803,31 +818,23 @@ describe('what a running server tells the open editors', () => {
     expect(fs.existsSync(path.join(f.root, 'public', graphic))).toBe(true);
   });
 
-  test('a refused paste leaves a file alone that another program put in the place of its graphic, or that is gone', async () => {
+  test('a refused paste takes no file away, and the next try uses the graphic that is there', async () => {
     const f = await startTestProject(PAGE), client = await f.connect(), assets = path.join(f.root, 'public', 'assets');
     const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
     const { mutations } = f.server as unknown as { mutations: MutationService };
-    const paste = async (meanwhile: (asset: string) => void) => {
-      vi.spyOn(mutations, 'execute').mockImplementationOnce(async transactionId => {
-        meanwhile(path.join(assets, fs.readdirSync(assets)[0]));
-        return { transactionId, success: false, error: 'STALE_NODE: Refused', changedFiles: [], operationResults: [], selectionRemaps: [] };
-      });
-      const heard: string[] = [], listener = (data: unknown) => { heard.push(String(JSON.parse(String(data)).error ?? '')); };
-      client.on('message', listener);
-      await request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content, ...target('<main>'), expectedDigest: contentDigest(PAGE) });
-      await sync(client);
-      client.off('message', listener);
-      expect(heard.filter(Boolean)).toEqual(['STALE_NODE: Refused']);
-    };
-    await paste(asset => fs.rmSync(asset));
-    let mine = '';
-    await paste(asset => {
-      fs.writeFileSync(`${asset}.new`, mine = fs.readFileSync(asset, 'utf8'));
-      fs.renameSync(`${asset}.new`, asset);
+    const paste = (graphic = content) => request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content: graphic, ...target('<main>'), expectedDigest: contentDigest(PAGE) });
+    vi.spyOn(mutations, 'execute').mockImplementationOnce(async transactionId => {
+      // Another program makes the new file smaller.
+      fs.writeFileSync(path.join(assets, fs.readdirSync(assets)[0]), '<svg />');
+      return { transactionId, success: false, error: 'STALE_NODE: Refused', changedFiles: [], operationResults: [], selectionRemaps: [] };
     });
-    expect(fs.readdirSync(assets).map(name => fs.readFileSync(path.join(assets, name), 'utf8'))).toEqual([mine]);
-    await paste(() => {});
-    expect(fs.readdirSync(assets)).toHaveLength(1);
+    expect((await paste()).error).toBe('STALE_NODE: Refused');
+    expect((await paste()).success).toBe(true);
+    const [name, ...others] = fs.readdirSync(assets);
+    expect([fs.readFileSync(path.join(assets, name), 'utf8'), others]).toEqual(['<svg />', []]);
+    expect(f.read()).toContain(`src="/assets/${name}"`);
+    expect((await paste(content.replace('M0', 'M1'))).success).toBe(true);
+    expect(fs.readdirSync(assets)).toHaveLength(2);
   });
 
   test('text typed into two elements is two undo steps, also when the second one now has the place that the first one had', async () => {

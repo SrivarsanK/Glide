@@ -5081,6 +5081,7 @@ function loadComments() {
 const foundNotes = new Map();
 function openComments() {
   canvasComments.forEach(item => { if (!item.gone) foundNotes.set(item.id, item.digest); });
+  renderComments();
 }
 
 /**

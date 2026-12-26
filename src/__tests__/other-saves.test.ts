@@ -255,7 +255,7 @@ describe('a comment pin belongs to the version it was placed on', () => {
     const { run, outside } = setup();
     pinned(run);
     run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:3:5', digest: 'yesterday' }, { id: 'd', source: 'App.tsx:9:5', digest: 'yesterday', gone: true, reviveDigest: 'yesterday' }]);
-      loadComments(); openComments(); renderComments()`);
+      loadComments(); openComments()`);
     expect(run('drawn')).toEqual([false, true]);
     outside('<nav>Menu</nav>', H1, P, B);
     expect(run('pins().slice(0, 2)')).toEqual([['4:5', false], ['9:5', true]]);

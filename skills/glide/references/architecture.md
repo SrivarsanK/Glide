@@ -77,14 +77,14 @@ The selection and staged edits follow their elements; a selection ends when its 
 
   | What was saved since `expectedDigest` | Result |
   |:---|:---|
-  | The element only moved | Saved at its new place |
-  | Another property of the element, through Glide | Both are kept |
-  | The same style, class or attribute, through Glide | The last save wins; History has both |
+  | The element only moved | Saved at its new place. An agent's edit gets `STALE_NODE` when a save by an agent moved it: read the element again after an agent moves, inserts or deletes one |
+  | Another property of the element, through Glide | Both are kept, or `CONFLICT` for a staged edit with `ifUnchanged` |
+  | The same style, class or attribute, through Glide | The last save wins and History has both, or `CONFLICT` for a staged edit with `ifUnchanged` |
   | The element's text, by an agent or in another tab, and now someone else sets its text or deletes it | `CONFLICT` |
   | Something in the element, outside Glide | `CONFLICT` |
   | Anything outside Glide in a file that decides which `cva` definition the edit reaches (the element's file, the definition's file, re-exports between them) | `CONFLICT` |
-  | The element was deleted | `STALE_NODE` |
-  | More than 100 saves, or the server restarted | `STALE_DIGEST` |
+  | The element was deleted, also when another program put an equal one back | `STALE_NODE` |
+  | More than 100 saves, or the server restarted, and the file is not at `expectedDigest` now | `STALE_DIGEST` |
 
 - **Element gate (JSX).** An optional hash on the element gives `STALE_NODE` if the element changed.
 - **Atomic write.** Each file is written to a temp file, checked again, then renamed. A failure restores the files already written (including multi-file edits such as CSS keyframe animations).
@@ -152,7 +152,7 @@ The first message must be `hello` with the session token from the editor page. O
 | `open_component` / `open_component_status` | Both | Open a file in the code editor |
 | `agent-query` / `agent-query-result` | Both | Server → Client live MCP canvas queries (`get_selection`, `capture_screenshot`, `inspect_element`, `get_requests`, `resolve_request`) and Client → Server replies |
 | `agent-activity` | Server → Client | Live MCP tool-call presence broadcast shown in `#agent-badge` |
-| `source-saved` `{ actor, ... }` | Server → Client | A save this editor did not make, by `you` (another tab, undo and redo included), the `agent` (MCP) or an `external` program: `changedFiles`, `selectionRemaps`, `deletedSourceIds`, `createdSourceIds` and `rewrittenSourceIds`, sent after `HISTORY_UPDATE` and before the new `tree` so the selection and staged edits follow |
+| `source-saved` `{ actor, ... }` | Server → Client | A save this editor did not make, by `you` (another tab, undo and redo included), the `agent` (MCP) or an `external` program: `changedFiles`, `selectionRemaps`, `deletedSourceIds`, `createdSourceIds` and `rewrittenSourceIds`, sent before the new `tree` so the selection and staged edits follow. For a save by Glide it comes after `HISTORY_UPDATE`; for an `external` one, any `HISTORY_UPDATE` comes later |
 | `sync` / `synced` `{ requestId }` | Both | The server reads the open files again and answers after the `source-saved` of every save made so far. A file that is empty, missing or locked is read again after 100 ms; a missing one then counts as empty, and one that cannot be read leaves the request unanswered. The editor waits 2 s at most. It asks when the page has rendered, before it trusts the page's stamps |
 | `undo`, `redo` (also `UNDO`, `REDO`), `JUMP_TO_HISTORY`, `GET_HISTORY` | Client → Server | History; replies with `HISTORY_UPDATE` (and `status` on undo/redo). `undo` can name its step in `entry` (`id` and `timestamp`), and is refused with `NOTHING_TO_UNDO` when that is not the last step. A step gets a later `timestamp` when typing adds to it or an undo, redo or jump moves to it, so an undo from before that is refused too |
 | `git-branch-create`, `git-branch-finalize`, `git-branch-publish` | Client → Server | Git sandbox, commit, push, and PR publish; reply `git-status` |

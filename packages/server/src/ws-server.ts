@@ -786,7 +786,7 @@ export class GlideServer {
   }
 
   /** The position is the selected tag, and the map's copy of the file still matches disk. */
-  private assessOwner(resolved: ResolvedSource, tagName: unknown): { digest: string; hash: string } | string {
+  private assessOwner(resolved: ResolvedSource, tagName: unknown): { digest: string; hash: string } | string | null {
     try {
       // Seeing an outside save only after this would drop the verdict given here.
       const file = this.projectPaths.resolve(resolved.file);
@@ -891,13 +891,13 @@ export class GlideServer {
     return true;
   }
 
-  private async handleSourceMutation(ws: WebSocket, message: MutationMessage): Promise<boolean | undefined> {
+  private async handleSourceMutation(ws: WebSocket, message: MutationMessage): Promise<void> {
     const transactionId = (message.type === 'batch-edit' && message.batchId) || message.transactionId || '';
     let edits: AnyEdit[];
     if (message.type === 'batch-edit') {
       if (!message.edits.length) {
         sendMessage(ws, { type: 'status', action: message.type, transactionId, success: false, error: 'Empty or invalid batch-edit payload' });
-        return false;
+        return;
       }
       edits = message.edits;
     } else if (message.type === 'edit') {
@@ -925,7 +925,7 @@ export class GlideServer {
       const reason = this.ownerEditError(op.filePath, op.line, op.column, op.expectedDigest);
       if (reason) {
         sendMessage(ws, { type: 'status', action: message.type, transactionId, success: false, error: reason });
-        return false;
+        return;
       }
       const proof = this.ownerProofFor(op.filePath, op.line, op.column, op.expectedDigest);
       if (proof) { op.expectedDigest = proof.digest; op.hash = proof.hash; }
@@ -956,7 +956,6 @@ export class GlideServer {
         await afterCommit('observer', () => callback(op.filePath, op.line, op.column, op.change as EditChange, op.hash));
       }
     }
-    return result.leftInPlace ? undefined : saved;
   }
 
   /** Observe persisted edits. Callbacks must not perform source writes. */
