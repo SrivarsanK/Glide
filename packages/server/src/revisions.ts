@@ -88,8 +88,10 @@ export interface LineHunk {
 }
 
 /** The groups of lines that differ between two texts, from top to bottom. */
-export function lineHunks(before: string, after: string): LineHunk[] {
-  const a = before.split('\n'), b = after.split('\n');
+export const lineHunks = (before: string, after: string) => listHunks(before.split('\n'), after.split('\n'));
+
+/** The same for two texts that are cut into other pieces than lines. */
+export function listHunks(a: string[], b: string[]): LineHunk[] {
   let top = 0, aEnd = a.length, bEnd = b.length;
   while (top < aEnd && top < bEnd && a[top] === b[top]) top++;
   while (aEnd > top && bEnd > top && a[aEnd - 1] === b[bEnd - 1]) { aEnd--; bEnd--; }
@@ -153,7 +155,7 @@ function followLine(hunks: LineHunk[], { line, column }: Place): Place | undefin
 }
 
 /** Every element that has a known end, with the lines it spans, or null when the file does not parse. */
-function listElements(file: string, code: string, unclosed = false): Element[] | null {
+export function listElements(file: string, code: string, unclosed = false): Element[] | null {
   try {
     const spans: { line: number; column: number; start: number; end: number }[] = [];
     if (isTemplateFile(file)) spans.push(...listTemplateSpans(file, code).filter(span => unclosed || span.whole !== false));
@@ -196,6 +198,47 @@ function containersOf(file: string, code: string, place: Place, beside = 0): (Pl
 
 /** Whether the tab that sends an edit made this save too. */
 const isOwn = (save: Revision, sender: Actor, page?: string) => save.actor === 'you' && sender === 'you' && save.page === page;
+
+/** What a change did to the elements, as far as the two texts tell. `known` are the elements of an older text that does not parse. */
+export function compareVersions(file: string, older: string, newer: string, known: Element[] = []) {
+  const hunks = lineHunks(older, newer);
+  const moves = new Map<string, Move>(), rewritten = new Set<string>(), elements: Element[] = [];
+  const before = listElements(file, older) ?? known, after = listElements(file, newer);
+  const now = new Map(after?.map(element => [keyOf(element), element]));
+  for (const element of before) {
+    const { line, column, endLine, hash } = element;
+    let shift = 0, whole = true, found = true, deleted = false;
+    for (const hunk of hunks) {
+      const { above, firstLineRemoved, apart } = besideHunk(hunk, line, endLine);
+      if (above) shift += hunk.added - hunk.removed;
+      if (apart) continue;
+      whole = false;
+      // A change below its first line leaves the element where it is, with something else in it.
+      if (above || firstLineRemoved || hunk.last < line) found = false;
+      if (!hunk.added && hunk.first < line && endLine <= hunk.last + hunk.removed) deleted = true;
+    }
+    const moved = { ...element, line: line + shift, endLine: endLine + shift };
+    // New content that does not parse can still hold the whole element.
+    const target = after ? now.get(keyOf(moved)) : whole ? moved : undefined;
+    if (whole && target) elements.push(moved);
+    if (found && target) moves.set(keyOf(element), { line: moved.line, column, hash: target.hash, oldHash: hash });
+    if (!whole && !deleted) rewritten.add(keyOf(element));
+  }
+  // When elements stand in all the same places and none came from another one, each is taken for the one that was there,
+  // unless it has another tag.
+  if (now.size === before.length && before.every(element => now.has(keyOf(element)) && keyOf(moves.get(keyOf(element)) ?? element) === keyOf(element))) {
+    for (const element of before) {
+      const { line, column, tag, hash } = element, key = keyOf(element), there = now.get(key)!;
+      if (!moves.has(key)) rewritten.add(key);
+      if (there.tag === tag) moves.set(key, { line, column, hash: there.hash, oldHash: hash });
+    }
+  }
+  const reached = new Set([...moves.values()].map(keyOf));
+  return {
+    elements, moves, rewritten,
+    gone: before.map(keyOf).filter(place => !moves.has(place)), created: [...now.keys()].filter(place => !reached.has(place)),
+  };
+}
 
 /** Follows an element through one save. */
 function step(save: Revision, at: Place, sender: Actor, type: string, page?: string): Place {
@@ -325,44 +368,9 @@ export class RevisionLog {
     this.files.set(key, log);
     if (log.content === content) return log.digest;
 
-    const hunks = lineHunks(log.content, content);
-    const moves = new Map<string, Move>(), rewritten = new Set<string>(), elements: Element[] = [];
-    const before = listElements(file, log.content) ?? log.elements, after = listElements(file, content);
-    const now = new Map(after?.map(element => [keyOf(element), element]));
-    for (const element of before) {
-      const { line, column, endLine, hash } = element;
-      let shift = 0, whole = true, found = true, deleted = false;
-      for (const hunk of hunks) {
-        const { above, firstLineRemoved, apart } = besideHunk(hunk, line, endLine);
-        if (above) shift += hunk.added - hunk.removed;
-        if (apart) continue;
-        whole = false;
-        // A change below its first line leaves the element where it is, with something else in it.
-        if (above || firstLineRemoved || hunk.last < line) found = false;
-        if (!hunk.added && hunk.first < line && endLine <= hunk.last + hunk.removed) deleted = true;
-      }
-      const moved = { ...element, line: line + shift, endLine: endLine + shift };
-      // New content that does not parse can still hold the whole element.
-      const target = after ? now.get(keyOf(moved)) : whole ? moved : undefined;
-      if (whole && target) elements.push(moved);
-      if (found && target) moves.set(keyOf(element), { line: moved.line, column, hash: target.hash, oldHash: hash });
-      if (!whole && !deleted) rewritten.add(keyOf(element));
-    }
-    // When elements stand in all the same places and none came from another one, each is taken for the one that was there,
-    // unless it has another tag.
-    if (now.size === before.length && before.every(element => now.has(keyOf(element)) && keyOf(moves.get(keyOf(element)) ?? element) === keyOf(element))) {
-      for (const element of before) {
-        const { line, column, tag, hash } = element, key = keyOf(element), there = now.get(key)!;
-        if (!moves.has(key)) rewritten.add(key);
-        if (there.tag === tag) moves.set(key, { line, column, hash: there.hash, oldHash: hash });
-      }
-    }
-    const oldDigest = log.digest, reached = new Set([...moves.values()].map(keyOf));
+    const { elements, moves, rewritten, gone, created } = compareVersions(file, log.content, content, log.elements), oldDigest = log.digest;
     const newDigest = this.append(log, { actor: 'external', moves, rewritten }, content, elements);
-    this.outside?.({
-      file, content, oldDigest, newDigest, moves, rewritten: [...rewritten].filter(place => moves.has(place)),
-      gone: before.map(keyOf).filter(place => !moves.has(place)), created: [...now.keys()].filter(place => !reached.has(place)),
-    });
+    this.outside?.({ file, content, oldDigest, newDigest, moves, rewritten: [...rewritten].filter(place => moves.has(place)), gone, created });
     return newDigest;
   }
 
@@ -417,6 +425,11 @@ export class RevisionLog {
       at = names[last + 1] ?? log!.digest;
     }
     return saves;
+  }
+
+  /** Who saved the file after it held this text. Empty when Glide does not know that text any more. */
+  saversSince(file: string, content: string): Set<Actor> {
+    try { return new Set(this.since(file, contentDigest(content)).map(({ actor }) => actor)); } catch { return new Set(); }
   }
 
   /** Where the element that an edit of this type names in an older version is now. */

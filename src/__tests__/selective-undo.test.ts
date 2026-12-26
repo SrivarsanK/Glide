@@ -1,0 +1,529 @@
+import { afterEach, describe, expect, test } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { defaultTailwindTheme, type SourceChange } from '../../packages/core/src/index.js';
+import { setSameProperty } from '../../packages/ast-writer/src/index.js';
+import { HistoryStore } from '../../packages/server/src/history-manager.js';
+import { MutationService } from '../../packages/server/src/mutation-service.js';
+import { mergeChange } from '../../packages/server/src/merge.js';
+
+const roots: string[] = [];
+afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
+
+const PAGE = [
+  'const App = () => (',
+  '  <main>',
+  '    <h1>Head</h1>',
+  '    <p>Body</p>',
+  '    <footer>Foot</footer>',
+  '  </main>',
+  ');',
+  '',
+].join('\n');
+
+function bench(files: Record<string, string> = { 'App.tsx': PAGE }, tailwind = false) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-undo-')));
+  roots.push(root);
+  for (const [file, code] of Object.entries(files)) fs.writeFileSync(path.join(root, file), code);
+  const history = new HistoryStore(root);
+  const service = new MutationService(root, {
+    ...(tailwind ? { theme: () => ({ ...defaultTailwindTheme(), version: 4 as const }) } : {}),
+    onPersist: (diffs, _operations, meta) => history.push({ description: 'Edit', diffs, ...meta }),
+    onOutsideSave: ({ file }) => history.noteOutsideSave(path.basename(file)),
+  });
+  const read = (file = 'App.tsx') => fs.readFileSync(path.join(root, file), 'utf8');
+  return {
+    history, service, read,
+    outside: (change: (code: string) => string, file = 'App.tsx') => fs.writeFileSync(path.join(root, file), change(read(file))),
+    /** Edits the first element of this tag on the newest version. */
+    async edit(actor: 'you' | 'agent', tag: string, change: SourceChange, file = 'App.tsx') {
+      const code = read(file), line = code.split('\n').findIndex(text => text.includes(`<${tag}`)) + 1;
+      const result = await service.execute(randomUUID(), [{
+        operationId: 'edit', filePath: file, expectedDigest: service.revisions.observe(path.join(root, file), code),
+        line, column: code.split('\n')[line - 1].indexOf(`<${tag}`) + 1, change, authoringRepresentation: tailwind ? 'tailwind' : 'inline',
+      }], actor);
+      expect(result.success, result.error).toBe(true);
+      return result;
+    },
+    /** A change named by its ID alone is that one as it is now. */
+    step: (action: 'undo' | 'redo' | number | { undo: string } | { redo: string }) => {
+      const now = (id: string) => ({ id, timestamp: history.getState().stack.find(entry => entry.id === id)?.timestamp ?? 0 });
+      return service.restoreHistory(randomUUID(), history, typeof action !== 'object' ? action : 'undo' in action ? { undo: now(action.undo) } : { redo: now(action.redo) });
+    },
+    /** Which changes by Glide count, oldest first. */
+    active: () => history.getState().stack.filter(entry => entry.actor !== 'external').map(entry => !entry.undone),
+    rows: () => history.getState().stack.map(entry => entry.description),
+    /** Glide reads the file, as it does for every edit and after the watcher saw it change. */
+    look: (file = 'App.tsx') => { service.revisions.observe(path.join(root, file), read(file)); },
+  };
+}
+
+const text = (value: string): SourceChange => ({ type: 'text', value });
+
+describe('undo takes back your own change', () => {
+  test('and leaves what an agent and another program saved after it', async () => {
+    const page = bench();
+    await page.edit('you', 'h1', text('Mine'));
+    await page.edit('agent', 'p', text('From the agent'));
+    page.outside(code => code.replace('  <main>', '  <main>\n    <nav />'));
+    const all = page.read();
+
+    expect((await page.step('undo')).success).toBe(true);
+    expect(page.read()).toBe(all.replace('Mine', 'Head'));
+    expect(page.active()).toEqual([false, true]);
+    await expect(page.step('undo')).rejects.toThrow('NOTHING_TO_UNDO');
+
+    expect((await page.step('redo')).success).toBe(true);
+    expect(page.read()).toBe(all);
+    await expect(page.step('redo')).rejects.toThrow('NOTHING_TO_REDO');
+  });
+
+  test('and puts back what is there now on redo, not what was there when you made it', async () => {
+    const page = bench();
+    await page.edit('you', 'h1', text('Mine'));
+    await page.step('undo');
+    await page.edit('agent', 'p', text('From the agent'));
+    await page.step('redo');
+    expect(page.read()).toBe(PAGE.replace('Head', 'Mine').replace('Body', 'From the agent'));
+    await page.step('undo');
+    expect(page.read()).toBe(PAGE.replace('Body', 'From the agent'));
+  });
+
+  test('in every file it reached, or in none', async () => {
+    const page = bench({ 'A.tsx': PAGE, 'B.tsx': PAGE });
+    const result = await page.service.execute('both', ['A.tsx', 'B.tsx'].map((file, index) => ({
+      operationId: String(index), filePath: file, expectedDigest: page.service.revisions.observe(path.join(page.service.projectRoot, file), PAGE),
+      line: 3, column: 5, change: text('Mine'),
+    })), 'you');
+    expect(result.success, result.error).toBe(true);
+    page.outside(code => code.replace('Mine', 'Theirs'), 'B.tsx');
+    await expect(page.step('undo')).rejects.toThrow('UNDO_CONFLICT');
+    expect(page.read('A.tsx')).toContain('Mine');
+    page.outside(code => code.replace('Theirs', 'Mine'), 'B.tsx');
+    expect((await page.step('undo')).success).toBe(true);
+    expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([PAGE, PAGE]);
+  });
+
+  test.each([
+    ['an agent', async (page: ReturnType<typeof bench>) => { await page.edit('agent', 'h1', text('Theirs')); }],
+    ['another program', async (page: ReturnType<typeof bench>) => { page.outside(code => code.replace('Mine', 'Theirs')); }],
+  ])('unless %s changed the same place, and says who', async (who, change) => {
+    const page = bench();
+    await page.edit('you', 'h1', text('Mine'));
+    await change(page);
+    const before = page.read();
+    await expect(page.step('undo')).rejects.toThrow(new RegExp(`^UNDO_CONFLICT: .*App\\.tsx.* ${who}`, 'i'));
+    expect(page.read()).toBe(before);
+    expect(page.active()[0]).toBe(true);
+  });
+
+  test('and reports where the elements went, so that a selection can follow', async () => {
+    const page = bench();
+    const footerLine = () => page.read().split('\n').findIndex(line => line.includes('<footer')) + 1;
+    await page.edit('you', 'p', { type: 'delete' });
+    await page.edit('agent', 'h1', text('From the agent'));
+    const before = footerLine(), { selectionRemaps } = await page.step('undo');
+    expect(footerLine()).toBeGreaterThan(before);
+    expect(selectionRemaps.find(({ oldSourceId }) => oldSourceId.endsWith(`App.tsx:${before}:5`))?.newCoordinates).toEqual({ line: footerLine(), column: 5 });
+    expect(page.read()).toBe(PAGE.replace('Head', 'From the agent'));
+  });
+});
+
+describe('the change of an agent', () => {
+  test('does not push yours out, however many an agent makes', async () => {
+    const page = bench();
+    page.history.setLimit(2);
+    await page.edit('you', 'h1', text('Mine'));
+    for (const value of ['One', 'Two', 'Three']) await page.edit('agent', 'p', text(value));
+    expect(page.history.getState().stack.map(({ actor }) => actor)).toEqual(['you', 'agent', 'agent']);
+    await page.step('undo');
+    expect(page.read()).toBe(PAGE.replace('Body', 'Three'));
+  });
+
+  test('stays a change of its own when you go on typing where an agent did', () => {
+    const { history } = bench();
+    const type = (actor: 'you' | 'agent', before: string, after: string) =>
+      history.push({ actor, description: 'Text', diffs: [{ file: 'App.tsx', before, after }], squashKey: 'text:App.tsx:3:5' });
+    type('agent', 'a', 'ab');
+    type('you', 'ab', 'abc');
+    type('you', 'abc', 'abcd');
+    expect(history.getState().stack.map(({ actor, diffs }) => [actor, diffs[0].before, diffs[0].after])).toEqual([['agent', 'a', 'ab'], ['you', 'ab', 'abcd']]);
+  });
+
+  test('is only undone when you name it, and that leaves what you can redo', async () => {
+    const page = bench();
+    await page.edit('you', 'h1', text('Mine'));
+    await page.edit('agent', 'p', text('From the agent'));
+    await page.step('undo');
+    const agent = page.history.getState().stack[1].id;
+    expect((await page.step({ undo: agent })).success).toBe(true);
+    expect(page.read()).toBe(PAGE);
+    // The last thing you undid comes back first.
+    await page.step('redo');
+    expect(page.read()).toBe(PAGE.replace('Body', 'From the agent'));
+    await page.step('redo');
+    expect(page.read()).toBe(PAGE.replace('Head', 'Mine').replace('Body', 'From the agent'));
+    expect(page.active()).toEqual([true, true]);
+  });
+
+  test('does not end your redo; a new change of yours does', async () => {
+    const page = bench();
+    await page.edit('you', 'h1', text('Mine'));
+    await page.step('undo');
+    await page.edit('agent', 'p', text('From the agent'));
+    expect((await page.step('redo')).success).toBe(true);
+    await page.step('undo');
+    await page.edit('you', 'footer', text('New'));
+    await expect(page.step('redo')).rejects.toThrow('NOTHING_TO_REDO');
+    expect(page.active()).toEqual([true, true]);
+  });
+
+  test('that you undid can be put back by name', async () => {
+    const page = bench();
+    await page.edit('agent', 'p', text('From the agent'));
+    const { id } = page.history.getState().stack[0];
+    await page.step({ undo: id });
+    expect(page.read()).toBe(PAGE);
+    await page.step({ redo: id });
+    expect(page.read()).toBe(PAGE.replace('Body', 'From the agent'));
+    await expect(page.step({ undo: 'no such change' })).rejects.toThrow('NOTHING_TO_UNDO: Nothing undone');
+  });
+});
+
+describe('a jump in the history', () => {
+  test('takes back everything after a change and puts back everything up to it', async () => {
+    const page = bench();
+    await page.edit('you', 'h1', text('One'));
+    await page.edit('agent', 'p', text('Two'));
+    await page.edit('you', 'footer', text('Three'));
+    const all = page.read();
+    await page.step(0);
+    expect(page.read()).toBe(PAGE.replace('Head', 'One'));
+    expect(page.history.getState().currentIndex).toBe(0);
+    await page.step(-1);
+    expect(page.read()).toBe(PAGE);
+    await page.step(2);
+    expect(page.read()).toBe(all);
+  });
+
+  test('keeps what another program saved in between, or does nothing at all', async () => {
+    const page = bench();
+    await page.edit('you', 'h1', text('One'));
+    await page.edit('you', 'p', text('Two'));
+    page.outside(code => code.replace('Foot', 'Theirs'));
+    await page.step(-1);
+    expect(page.read()).toBe(PAGE.replace('Foot', 'Theirs'));
+    await page.step(1);
+    page.outside(code => code.replace('One', 'Theirs too'));
+    const before = page.read();
+    await expect(page.step(-1)).rejects.toThrow('UNDO_CONFLICT');
+    expect(page.read()).toBe(before);
+    expect(page.active()).toEqual([true, true]);
+  });
+});
+
+describe('a save by another program', () => {
+  const FOOT = (code: string) => code.replace('Foot', 'Theirs');
+
+  test('is listed between the changes it came between, and undo and redo pass over it', async () => {
+    const page = bench();
+    await page.edit('you', 'h1', text('One'));
+    page.outside(FOOT);
+    await page.edit('you', 'p', text('Two'));
+    expect(page.rows()).toEqual(['Edit', 'Edited outside Glide: App.tsx', 'Edit']);
+    expect(page.history.getState().currentIndex).toBe(2);
+
+    for (const [active, current] of [[[true, false], 0], [[false, false], -1]] as const) {
+      expect((await page.step('undo')).success).toBe(true);
+      expect([page.active(), page.history.getState().currentIndex]).toEqual([active, current]);
+    }
+    expect(page.read()).toBe(FOOT(PAGE));
+    await expect(page.step('undo')).rejects.toThrow('NOTHING_TO_UNDO');
+    const { id } = page.history.getState().stack[1];
+    await expect(page.step({ undo: id })).rejects.toThrow('NOTHING_TO_UNDO');
+    await expect(page.step({ redo: id })).rejects.toThrow('NOTHING_TO_REDO');
+    // Its row stands for the point where it came: the change before it is back, the one after it is not.
+    await page.step(1);
+    expect(page.read()).toBe(FOOT(PAGE).replace('Head', 'One'));
+    expect(page.rows()).toHaveLength(3);
+  });
+
+  test('that nobody noticed is listed by the undo that finds it, and does not get in its way', async () => {
+    const page = bench();
+    await page.edit('you', 'h1', text('One'));
+    page.outside(FOOT);
+    expect((await page.step('undo')).success).toBe(true);
+    expect(page.read()).toBe(FOOT(PAGE));
+    expect(page.rows()).toEqual(['Edit', 'Edited outside Glide: App.tsx']);
+    // It is not a new change of the user, so redo still works.
+    expect((await page.step('redo')).success).toBe(true);
+    expect(page.read()).toBe(FOOT(PAGE).replace('Head', 'One'));
+  });
+
+  test('shares a row with the ones right before it, newest file first', async () => {
+    const page = bench({ 'App.tsx': PAGE, 'Card.tsx': PAGE, 'Menu.tsx': PAGE });
+    const save = (file: string) => { page.outside(code => code + '\n', file); page.look(file); };
+    for (const file of ['App.tsx', 'Card.tsx', 'Menu.tsx']) page.look(file);
+    save('App.tsx');
+    save('App.tsx');
+    const [{ id }] = page.history.getState().stack;
+    expect(page.rows()).toEqual(['Edited outside Glide: App.tsx']);
+    save('Card.tsx');
+    save('App.tsx');
+    expect(page.rows()).toEqual(['Edited outside Glide: App.tsx, Card.tsx']);
+    save('Menu.tsx');
+    expect(page.rows()).toEqual(['Edited outside Glide: Menu.tsx, App.tsx and 1 more']);
+    expect(page.history.getState().stack[0].id).toBe(id);
+    await page.edit('agent', 'h1', text('One'));
+    save('Card.tsx');
+    expect(page.rows().slice(1)).toEqual(['Edit', 'Edited outside Glide: Card.tsx']);
+  });
+
+  test('does not split typing that goes on, when it was in another file', () => {
+    const history = new HistoryStore();
+    const type = (before: string, after: string) => history.push({ description: 'Type', diffs: [{ file: 'App.tsx', before, after }], squashKey: 'text' });
+    type('', 'O');
+    history.noteOutsideSave('Card.tsx');
+    type('O', 'On');
+    expect(history.getState().stack.map(({ diffs }) => diffs[0]?.after)).toEqual(['On', undefined]);
+  });
+
+  test('does not push a change of yours out of the list, however often it comes', () => {
+    const history = new HistoryStore();
+    history.setLimit(2);
+    history.push({ description: 'Mine', diffs: [] });
+    for (let i = 0; i < 4; i++) {
+      history.push({ description: `Agent ${i}`, diffs: [], actor: 'agent' });
+      history.noteOutsideSave(`${i}.tsx`);
+    }
+    expect(history.getState().stack.map(entry => entry.description))
+      .toEqual(['Mine', 'Agent 2', 'Edited outside Glide: 2.tsx', 'Agent 3', 'Edited outside Glide: 3.tsx']);
+  });
+});
+
+test('undoing everything and redoing it all changes nothing, whoever else saved', async () => {
+  // Figma's rule for undo in a shared file: undo a lot, look around, redo to the present, and the document is the same.
+  let seed = 7;
+  const random = (limit: number) => { seed = (seed * 48271) % 2147483647; return seed % limit; };
+  const tags = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'nav', 'section', 'aside', 'header', 'footer'];
+  for (let round = 0; round < 3; round++) {
+    const page = bench({ 'App.tsx': ['const App = () => (', '  <main>', ...tags.map(tag => `    <${tag}>start</${tag}>`), '  </main>', ');', ''].join('\n') });
+    // Each works on elements of their own, so that no undo can meet a conflict.
+    const latest = new Map<string, string>(), mine = tags.slice(0, 4), agents = tags.slice(4, 8), others = tags.slice(8);
+    let count = 0;
+    for (let edit = 0; edit < 14; edit++) {
+      const who = random(4), value = `v${edit}`;
+      if (who < 2) { const tag = mine[random(4)]; await page.edit('you', tag, text(value)); count++; }
+      else if (who === 2) { const tag = agents[random(4)]; await page.edit('agent', tag, text(value)); latest.set(tag, value); }
+      else {
+        const tag = others[random(4)];
+        page.outside(code => code.replace(new RegExp(`<${tag}>.*</${tag}>`), `<${tag}>${value}</${tag}>${random(2) ? `\n    <hr id="${value}" />` : ''}`));
+        latest.set(tag, value);
+      }
+      // Some undos and redos on the way.
+      if (count && !random(4)) { await page.step('undo'); await page.step('redo'); }
+    }
+    const end = page.read();
+    for (let undone = 0; undone < count; undone++) await page.step('undo');
+    await expect(page.step('undo')).rejects.toThrow('NOTHING_TO_UNDO');
+    for (const tag of mine) expect(page.read()).toContain(`<${tag}>start</${tag}>`);
+    for (const [tag, value] of latest) expect(page.read()).toContain(`<${tag}>${value}</${tag}>`);
+    for (let redone = 0; redone < count; redone++) await page.step('redo');
+    await expect(page.step('redo')).rejects.toThrow('NOTHING_TO_REDO');
+    expect(page.read()).toBe(end);
+  }
+}, 15_000);
+
+test('a long undo reaches the first change, because undoing adds none', async () => {
+  const page = bench();
+  for (let index = 0; index < 60; index++) await page.edit('you', 'h1', text(`v${index}`));
+  for (let index = 0; index < 60; index++) await page.step('undo');
+  expect(page.read()).toBe(PAGE);
+  expect(page.history.getState().stack).toHaveLength(60);
+});
+
+test('the saves for a commit follow each other through an undo out of order, and break at an outside save', async () => {
+  const page = bench();
+  await page.edit('you', 'h1', text('Mine'));
+  await page.edit('agent', 'p', text('From the agent'));
+  await page.step('undo');
+  expect(page.history.savedDiffs()).toEqual([{ file: expect.stringContaining('App.tsx'), before: PAGE, after: page.read() }]);
+  page.outside(code => code.replace('Foot', 'Theirs'));
+  await page.edit('you', 'h1', text('Again'));
+  const [first, second] = page.history.savedDiffs();
+  expect(first.after).not.toBe(second.before);
+});
+
+const style = (value: Record<string, string>): SourceChange => ({ type: 'style', value });
+
+const CARD = '<h1 CLASS="p-2 text-sm">Title</h1>';
+const ELEMENT_FILES = {
+  'Page.tsx': `export const Page = () => (\n  <main>\n    ${CARD.replace('CLASS', 'className')}\n  </main>\n);\n`,
+  'Page.vue': `<template>\n  <main>\n    ${CARD.replace('CLASS', 'class')}\n  </main>\n</template>\n`,
+  'Page.svelte': `<main>\n  ${CARD.replace('CLASS', 'class')}\n</main>\n`,
+  'Page.astro': `---\n---\n<main>\n  ${CARD.replace('CLASS', 'class')}\n</main>\n`,
+  'page.html': `<main>\n  ${CARD.replace('CLASS', 'class')}\n</main>\n`,
+};
+
+describe('two changes to one element', () => {
+  test.each(Object.entries(ELEMENT_FILES))('are undone one by one when they set different properties: %s', async (file, code) => {
+    const page = bench({ [file]: code }, true);
+    await page.edit('you', 'h1', style({ padding: '16px' }), file);
+    await page.edit('agent', 'h1', style({ fontSize: '20px' }), file);
+    await page.edit('agent', 'h1', text('From the agent'), file);
+    const all = page.read(file);
+    expect(all).not.toContain('p-2');
+    await page.step('undo');
+    const undone = page.read(file);
+    expect(undone).toContain('p-2');
+    expect(undone).toContain('From the agent');
+    expect(undone).not.toContain('text-sm');
+    await page.step('redo');
+    expect(page.read(file)).toBe(all);
+    // The other way round, one by one.
+    const [, size, words] = page.history.getState().stack;
+    await page.step({ undo: words.id });
+    await page.step({ undo: size.id });
+    await page.step('undo');
+    expect(page.read(file)).toBe(code);
+  });
+
+  test.each(Object.entries(ELEMENT_FILES))('are refused when they set the same property: %s', async (file, code) => {
+    const page = bench({ [file]: code }, true);
+    await page.edit('you', 'h1', style({ padding: '16px' }), file);
+    await page.edit('agent', 'h1', style({ padding: '32px' }), file);
+    const before = page.read(file);
+    await expect(page.step('undo')).rejects.toThrow(/UNDO_CONFLICT.*an agent/);
+    expect(page.read(file)).toBe(before);
+  });
+
+  test.each(Object.entries(ELEMENT_FILES))('are undone one by one in inline styles, down to an element without any: %s', async (file, code) => {
+    const page = bench({ [file]: code });
+    await page.edit('you', 'h1', style({ color: 'red' }), file);
+    await page.edit('agent', 'h1', style({ padding: '4px' }), file);
+    await page.edit('agent', 'h1', { type: 'attribute', property: 'id', value: 'title' }, file);
+    await page.step('undo');
+    expect(page.read(file)).not.toContain('red');
+    expect(page.read(file)).toMatch(/padding: "?4px/);
+    expect(page.read(file)).toContain('id="title"');
+    const [, padding, id] = page.history.getState().stack;
+    await page.step({ undo: padding.id });
+    await page.step({ undo: id.id });
+    expect(page.read(file)).toBe(code);
+  });
+});
+
+test('an undo that would leave a file Glide cannot read is refused', async () => {
+  const page = bench({ 'App.tsx': 'export const App = () => (\n  <main>\n    <h1>Head</h1>\n  </main>\n);\n' });
+  const [plain, wrapped] = ['    <h1>Head</h1>\n', '    <div>\n    <h1>Head</h1>\n    </div>\n'].map(rows => page.read().replace('    <h1>Head</h1>\n', rows));
+  page.history.push({ description: 'Group', diffs: [{ file: 'App.tsx', before: plain, after: wrapped }] });
+  // Another program split the group in two, so its first and last line do not belong together any more.
+  page.outside(() => wrapped.replace('    </div>', '    </div><div id="b">\n    </div>'));
+  const now = page.read();
+  await expect(page.step('undo')).rejects.toThrow('UNDO_CONFLICT');
+  expect(page.read()).toBe(now);
+});
+
+test.each(Object.entries(ELEMENT_FILES).flatMap(([file, code]) => [true, false].map(tailwind => [file, tailwind ? 'classes' : 'inline styles', code] as const)))(
+  'undoing all of yours leaves what the agent alone would have written: %s, %s', async (file, format, code) => {
+    let seed = 11;
+    const random = (limit: number) => { seed = (seed * 48271) % 2147483647; return seed % limit; };
+    const changes: Record<'you' | 'agent', ((n: number) => SourceChange)[]> = {
+      you: [n => style({ padding: `${n * 4}px` }), n => style({ color: `#0000${n}0` }), n => ({ type: 'attribute', property: 'id', value: `id${n}` })],
+      agent: [n => style({ fontSize: `${n + 10}px` }), n => style({ marginTop: `${n * 4}px` }), n => ({ type: 'attribute', property: 'title', value: `t${n}` }), n => text(`Text ${n}`)],
+    };
+    /** The words of the element in any order, because an undo and a redo may put a class back somewhere else. */
+    const words = (page: ReturnType<typeof bench>) => /<h1[\s\S]*<\/h1>/.exec(page.read(file))![0].match(/[^\s;,"'{}<>]+/g)!.sort();
+    for (let round = 0; round < 1; round++) {
+      const page = bench({ [file]: code }, format === 'classes'), alone = bench({ [file]: code }, format === 'classes');
+      let mine = 0;
+      for (let n = 1; n < 10; n++) {
+        const who = random(2) ? 'you' : 'agent', change = changes[who][random(changes[who].length)](n);
+        await page.edit(who, 'h1', change, file);
+        if (who === 'agent') await alone.edit(who, 'h1', change, file);
+        else mine++;
+      }
+      const end = page.read(file);
+      for (let n = 0; n < mine; n++) await page.step('undo');
+      expect(words(page)).toEqual(words(alone));
+      for (let n = 0; n < mine; n++) await page.step('redo');
+      expect(page.read(file)).toBe(end);
+    }
+  }, 20_000);
+
+describe('mergeChange', () => {
+  const merge = (base: string, ours: string, theirs: string, file = 'list.css') => mergeChange(file, base, ours, theirs, defaultTailwindTheme);
+  const list = 'a\nb\nc\nd\ne\n';
+  test.each([
+    ['nothing else changed', list, 'a\nB\nc\nd\ne\n', list, 'a\nB\nc\nd\ne\n'],
+    ['a line above and one below changed', list, 'a\nb\nC\nd\ne\n', 'A\nx\nb\nc\nd\n', 'A\nx\nb\nC\nd\n'],
+    ['a line goes back in between two others that changed', list, 'a\nb\nnew\nc\nd\ne\n', 'A\nb\nc\nD\ne\n', 'A\nb\nnew\nc\nD\ne\n'],
+    ['a line is taken out next to a new one', list, 'a\nb\nd\ne\n', 'a\nb\nc\nnew\nd\ne\n', 'a\nb\nnew\nd\ne\n'],
+    ['the same change was already made', list, 'a\nB\nc\nd\ne\n', 'a\nB\nc\nd\ne\n', 'a\nB\nc\nd\ne\n'],
+  ])('%s', (_name, base, ours, theirs, merged) => { expect(merge(base, ours, theirs)).toBe(merged); });
+
+  test.each([
+    ['the same line changed', list, 'a\nB\nc\nd\ne\n', 'a\nx\nc\nd\ne\n'],
+    ['both put a line in the same place', list, 'a\nb\nours\nc\nd\ne\n', 'a\nb\ntheirs\nc\nd\ne\n'],
+    ['a line was added inside the lines that go', list, 'a\ne\n', 'a\nb\nc\nnew\nd\ne\n'],
+    ['one of two equal lines goes and the other changed', 'a\nb\nb\nc\n', 'a\nb\nc\n', 'a\nb\nB\nc\n'],
+  ])('is refused when %s', (_name, base, ours, theirs) => { expect(merge(base, ours, theirs)).toBeNull(); });
+
+  /** One element in a component, which is all on one line. */
+  const jsx = (tag: string) => `const A = () => ${tag};\n`;
+  test.each([
+    ['its tag and its text', '<b id="x">new</b>', '<b>new</b>', '<b id="x">other</b>', '<b>other</b>'],
+    ['two attributes', '<a href="/new" id="x">t</a>', '<a href="/old" id="x">t</a>', '<a href="/new" id="y" title="t">t</a>', '<a href="/old" id="y" title="t">t</a>'],
+    ['an attribute goes back to its place', '<a id="x">t</a>', '<a href="/" id="x">t</a>', '<a id="x" title="t">t</a>', '<a href="/" id="x" title="t">t</a>'],
+    ['the other wrote the tag on more lines', '<b id="new">t</b>', '<b id="old">t</b>', '<b\n  id="new"\n  title="t">t</b>', '<b\n  id="old"\n  title="t">t</b>'],
+    ['two classes', '<b className="p-4 text-sm">t</b>', '<b className="p-2 text-sm">t</b>', '<b className="p-4 text-xl font-bold">t</b>', '<b className="p-2 text-xl font-bold">t</b>'],
+    ['a size and a color of the text', '<b className="text-xl">t</b>', '<b className="text-sm">t</b>', '<b className="text-xl text-red-500">t</b>', '<b className="text-sm text-red-500">t</b>'],
+    ['one class at two widths', '<b className="p-4">t</b>', '<b className="p-2">t</b>', '<b className="p-4 md:p-8">t</b>', '<b className="p-2 md:p-8">t</b>'],
+    ['the first class goes', '<b className="p-4 a">t</b>', '<b className="a">t</b>', '<b className="p-4 a b">t</b>', '<b className="a b">t</b>'],
+    ['all classes were ours', '<b className="p-4">t</b>', '<b>t</b>', '<b className="p-4 a">t</b>', '<b className="a">t</b>'],
+    ['two inline styles', '<b style={{ color: "red", top: 1 }}>t</b>', '<b style={{ top: 1 }}>t</b>', '<b style={{ color: "red", top: 2 }}>t</b>', '<b style={{ top: 2 }}>t</b>'],
+    ['a style with a comma and a brace in its value', '<b style={{ font: "a, }", top: 1 }}>t</b>', '<b style={{ font: "b, }", top: 1 }}>t</b>', '<b style={{ font: "a, }", top: 2 }}>t</b>', '<b style={{ font: "b, }", top: 2 }}>t</b>'],
+    ['a handler with an arrow in it', '<b onClick={() => a > 1} id="x">t</b>', '<b onClick={() => a > 1} id="y">t</b>', '<b onClick={() => a > 1} id="x" title="t">t</b>', '<b onClick={() => a > 1} id="y" title="t">t</b>'],
+    ['a class that both replaced in the same way', '<b className="p-4">t</b>', '<b className="p-2 a">t</b>', '<b className="p-2 b">t</b>', '<b className="p-2 a b">t</b>'],
+    ['classes in the strings of an expression', '<b className={cn("p-4 a", on && \'b\')}>t</b>', '<b className={cn("a", on && \'b\')}>t</b>',
+      '<b className={cn("p-4 a italic", on && \'c\')}>t</b>', '<b className={cn("a italic", on && \'c\')}>t</b>'],
+  ])('one element, %s', (_name, base, ours, theirs, merged) => {
+    expect(merge(jsx(base), jsx(ours), jsx(theirs), 'A.tsx')).toBe(jsx(merged));
+  });
+
+  test.each([
+    ['the same text', '<b>new</b>', '<b>old</b>', '<b>other</b>'],
+    ['the same attribute', '<b id="new">t</b>', '<b id="old">t</b>', '<b id="other">t</b>'],
+    ['an attribute that the other removed', '<b id="new">t</b>', '<b id="old">t</b>', '<b>t</b>'],
+    ['another tag', '<b id="new">t</b>', '<b id="old">t</b>', '<i id="new">t</i>'],
+    ['the class that ours replaced', '<b className="p-4">t</b>', '<b className="p-2">t</b>', '<b className="p-8">t</b>'],
+    ['the class that ours added', '<b className="a p-4">t</b>', '<b className="a">t</b>', '<b className="a p-8">t</b>'],
+    ['the class that ours replaced and the other removed', '<b className="a p-4">t</b>', '<b className="a p-2">t</b>', '<b className="a">t</b>'],
+    ['two colors, at the two ends of the list', '<b className="a b">t</b>', '<b className="text-red-500 a b">t</b>', '<b className="a b text-blue-500">t</b>'],
+    ['two classes Glide has no name for', '<b className="a">t</b>', '<b className="grid-cols-2 a">t</b>', '<b className="a grid-cols-4">t</b>'],
+    ['the same inline style', '<b style={{ top: 1 }}>t</b>', '<b style={{ top: 2 }}>t</b>', '<b style={{ top: 3 }}>t</b>'],
+    ['the tag, and an attribute is there twice', '<b id="1" id="2">t</b>', '<b id="3" id="2">t</b>', '<b id="1" id="2" title="x">t</b>'],
+    ['a style object with a comment, which could swallow a style', '<b style={{ top: 1 // big\n, left: 1 }}>t</b>',
+      '<b style={{ top: 1 // big\n, left: 1, right: 2 }}>t</b>', '<b style={{ top: 3 // big\n }}>t</b>'],
+    ['the same class in an expression', '<b className={cn("p-4", on)}>t</b>', '<b className={cn("p-2", on)}>t</b>', '<b className={cn("p-8", on)}>t</b>'],
+    ['a string in an expression that ours added', '<b className={cn("a", on)}>t</b>', '<b className={cn(on)}>t</b>', '<b className={cn("a b", on)}>t</b>'],
+    ['an expression, and not only its classes', '<b className={cn("p-4", on)}>t</b>', '<b className={cn("p-2", on)}>t</b>', '<b className={cn("p-4", off)}>t</b>'],
+  ])('one element is refused when both changed %s', (_name, base, ours, theirs) => {
+    expect(merge(jsx(base), jsx(ours), jsx(theirs), 'A.tsx')).toBeNull();
+  });
+});
+
+test('two classes compete when they set the same property, or a part of it, at the same width and in the same state', () => {
+  const theme = { ...defaultTailwindTheme(), version: 4 as const };
+  const compete = (pair: string) => { const [a, b] = pair.split(' '); return [setSameProperty(a, b, theme), setSameProperty(b, a, theme)]; };
+  for (const pair of ['p-2 p-8', 'px-4 p-2', 'pt-4 py-2', '-mx-1 m-2', 'size-4 w-4', 'gap-x-2 gap-4', 'inset-0 top-0', 'inset-x-0 left-2',
+    'rounded-t-lg rounded', 'border-t border', 'md:hover:p-2 hover:md:p-4', 'grid-cols-2 grid-cols-4']) {
+    expect(compete(pair), pair).toEqual([true, true]);
+  }
+  for (const pair of ['pt-4 pb-2', 'px-4 py-2', 'gap-x-2 gap-y-4', 'inset-x-0 top-0', 'w-4 h-4', 'w-4 min-w-4', 'text-sm text-red-500', 'font-bold font-sans',
+    'border-2 border-red-500', 'flex flex-col', 'md:p-2 p-4', 'hover:p-2 focus:p-2']) {
+    expect(compete(pair), pair).toEqual([false, false]);
+  }
+});

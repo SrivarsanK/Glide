@@ -707,9 +707,10 @@ export function createStudioShell(opts: {
     }
   }
 
-  function syncHistoryDiff(stack: Array<{ file?: string; description?: string; diffs?: Array<{ file: string; before: string; after: string }> }>, currentIndex: number, stagedCount: number): void {
+  function syncHistoryDiff(stack: Array<{ file?: string; description?: string; actor?: string; diffs?: Array<{ file: string; before: string; after: string }> }>, currentIndex: number, stagedCount: number): void {
     const histDot = getEl('rail-history-dot');
     const hasStack = Array.isArray(stack) && stack.length > 0 && currentIndex >= 0;
+    const dirtyCount = Array.isArray(stack) ? stack.filter(({ actor }) => actor !== 'external').length : 0;
     if (histDot) histDot.hidden = !hasStack;
 
     if (hasStack) {
@@ -722,7 +723,7 @@ export function createStudioShell(opts: {
           after: firstDiff.after,
           stagedCount: stagedCount,
           description: entry.description || 'AST edit',
-          dirtyCount: stack.length,
+          dirtyCount,
         });
         return;
       }
@@ -730,7 +731,7 @@ export function createStudioShell(opts: {
     renderDiffState({
       file: state.currentFile,
       stagedCount: stagedCount,
-      dirtyCount: Array.isArray(stack) ? stack.length : 0,
+      dirtyCount,
     });
   }
 

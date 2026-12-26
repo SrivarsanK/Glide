@@ -400,7 +400,9 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 <td valign="top">
 
 - Instant writes or Staged batches with Before/After preview
-- Full-session undo/redo with visual history panel
+- Undo and redo take back your own changes and keep what an agent or another program saved since
+- Saves by other programs are listed in History as `Edited outside Glide`
+- History panel that undoes or redoes any single change, or goes back to an earlier point
 - Code-to-canvas HMR sync without page reload
 - Branch mode for editing, committing, pushing and opening GitHub PRs
 - Live `MCP Agent Hub` activity drawer in the left icon rail
@@ -450,7 +452,7 @@ With an element selected, `[` and `]` arrange it; with nothing selected, they to
 <p>
   <img src=".github/assets/brand/bubbles/mcp-ready.svg" height="20" alt="MCP Ready">
   &nbsp;
-  Bundled coding-agent skills, live component index, and an 18-tool stdio MCP server sharing one atomic undo stack.
+  Bundled coding-agent skills, live component index, and an 18-tool stdio MCP server whose edits show up in History, where you can undo each one.
 </p>
 
 <p align="center">

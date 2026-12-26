@@ -65,7 +65,8 @@ function setup(initial = code(H1, P, B)) {
     run, receive, deliver, file,
     /** Another program saves the file, and the editor hears of it. */
     outside: (...lines: string[]) => { mutations.revisions.observe(file, code(...lines)); return deliver(); },
-    unheard: (...lines: string[]) => { mutations.revisions.observe(file, code(...lines)); return messages.splice(0); },
+    /** It does not hear of this one. Gives the message about the save. */
+    unheard: (...lines: string[]) => { mutations.revisions.observe(file, code(...lines)); return messages.splice(0).filter(({ type }) => type === 'source-saved'); },
   };
 }
 

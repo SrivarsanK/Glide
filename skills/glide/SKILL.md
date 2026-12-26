@@ -24,7 +24,7 @@ that Glide and the user can keep working with, and (3) explain Glide's behavior 
 
 ## Use Glide's tools when you have them
 
-If your tool list includes Glide's MCP tools (`get_selection`, `get_source`, `update_styles`, …), prefer them: `get_selection` shows what the user selected, and edit tools keep edits in the project's style format and undo history. For anything the tools do not cover, edit source files directly.
+If your tool list includes Glide's MCP tools (`get_selection`, `get_source`, `update_styles`, …), prefer them: `get_selection` shows what the user selected, and edit tools keep edits in the project's style format and list them in the user's History. For anything the tools do not cover, edit source files directly.
 
 - **Setup & discovery:** Run `npx @srivarsank/glide setup` (or `setup --with-ai`) to wire Vite/Astro configs and `.gitignore` automatically; configure MCP via `npx @srivarsank/glide mcp install --agent claude` (or `cursor`, `vscode`, `all`), inspect setup and live reachability with `npx @srivarsank/glide mcp status` (`--json`), or run `npx -y @srivarsank/glide mcp` over stdio. Call `get_guide` once for conventions, and `inspect_element` for an element's tag, classes, box, computed styles, and child count.
 - **Visual edits & screenshots:** Build new JSX sections with `insert_markup` (`insert_markup`, `duplicate_element`, and `extract_component` are JSX-only). After any visual edit, call `capture_screenshot` on the element (on `current.source` when the answer has it) and inspect the image before describing it.
@@ -112,6 +112,12 @@ A change you make with the Glide MCP tools stands in the way of a staged edit in
 deleted the element, or if you both set its text. When you both set the same style or attribute, the last
 save wins and both stay in History.
 
+**Undo.** The user's `Ctrl Z` takes back their own last change and leaves yours. They can undo a single
+change of yours in the History panel. Saves you make to a file directly show up there as
+`Edited outside Glide`, without a way to undo them. When a later save set the same text, attribute,
+class or style, or rewrote or moved the element, nothing is undone (`UNDO_CONFLICT`), and the message
+says whether an agent or another program saved it.
+
 **With the MCP tools, pass `expectedDigest` with the references you read.** Glide then finds elements that
 the user or another program moved since, and each answer has the digest to pass with those same references
 next. When the element you edited is at another place now, the answer also has `current`, with its new
@@ -164,6 +170,7 @@ source edit that does what they wanted. The limits for each file type are in
 | Selecting an element in Next.js does nothing | Glide was not pointed at the app's port, or the page is a production build | Start the app, then `npx @srivarsank/glide <port>`. Vue, Svelte and Astro still need the plugin |
 | "Could not reach dev server" on port 7777 | The `glide` command points at the wrong port | Open the **Dev Target** port popover in the topbar and enter the app's URL, or start with `npx @srivarsank/glide <port>` |
 | `CONFLICT`, `STALE_NODE` or `STALE_DIGEST` | The element was changed or removed after selection, or Glide restarted | Select the element again. With the MCP tools, find it again with `get_tree` |
+| `UNDO_CONFLICT` | A later save changed the same thing as the change to undo or redo | Undo the later change in the History panel first, or edit the value by hand |
 | `UNSUPPORTED_OPERATION`, `UNSUPPORTED_SCOPE`, `UNSUPPORTED_LAYOUT` | Dynamic binding, scope conflict, JSX-only op on template, or dragging a sticky element | Edit in source |
 | `INVALID_PROP`, `INVALID_TARGET`, `INVALID_OPERATION`, `INVALID_PATH` | Disallowed attribute/URL (e.g. `javascript:` or event handler), invalid target, or path outside project root | Fix arguments or edit in source |
 | `NO_EDITOR` or `UNAUTHORIZED` | No live editor tab open for MCP canvas queries, or missing/expired session/bearer token | Open the editor at the printed URL or restart Glide |

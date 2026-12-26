@@ -43,10 +43,11 @@ describe('Mutation transactions', () => {
     if (mode === 'external') fs.writeFileSync(path.join(f.root, 'B.tsx'), '// External edit.\n' + after);
     const expectedB = f.read('B.tsx');
     const restored = await service.restoreHistory('undo', store, 'undo');
-    expect(restored.success).toBe(mode === 'success');
-    expect(store.getState().currentIndex).toBe(mode === 'success' ? -1 : 0);
-    expect(f.read('A.tsx')).toBe(mode === 'success' ? f.source : after);
-    expect(f.read('B.tsx')).toBe(mode === 'success' ? f.source : expectedB);
+    const undone = mode !== 'write-failure';
+    expect(restored.success).toBe(undone);
+    expect(store.getState().currentIndex).toBe(undone ? -1 : 0);
+    expect(f.read('A.tsx')).toBe(undone ? f.source : after);
+    expect(f.read('B.tsx')).toBe(undone ? expectedB.replace(after, f.source) : expectedB);
   });
 
   test('resolves same-line targets before a style insertion changes coordinates', async () => {
@@ -294,7 +295,7 @@ describe('Mutation transactions', () => {
     expect(f.read('A.tsx')).toBe(modern);
   });
 
-  test('verifies sideEffectDigests on side-effect CSS writes and prunes drifted history cleanly', async () => {
+  test('verifies sideEffectDigests on side-effect CSS writes', async () => {
     const f = fixture();
     const cssPath = path.join(f.root, 'src', 'app.css');
     fs.mkdirSync(path.dirname(cssPath), { recursive: true });
@@ -330,30 +331,6 @@ describe('Mutation transactions', () => {
     }]);
     expect(validSideEffect.success, validSideEffect.error).toBe(true);
     expect(fs.readFileSync(cssPath, 'utf8')).toContain('@view-transition');
-
-    // HistoryStore drift marking + clearing on revert + pruneStale preserving clean B.tsx edits
-    const store = new HistoryStore();
-    store.push({ description: 'Edit A1', diffs: [{ file: 'A.tsx', before: 'A0', after: 'A1' }] });
-    store.push({ description: 'Edit B1', diffs: [{ file: 'B.tsx', before: 'B0', after: 'B1' }] });
-    store.push({ description: 'Edit A2 (redo)', diffs: [{ file: 'A.tsx', before: 'A1', after: 'A2' }] });
-    store.undo(); // cursor at index 1 (Edit B1 applied, Edit A2 in redo tail)
-
-    expect(store.markFileDrifted('A.tsx', 'A1-external')).toBe(true);
-    const driftedState = store.getState();
-    expect(driftedState.stack[0].stale).toBe(true);
-    expect(driftedState.stack[1].stale).toBeUndefined();
-    expect(driftedState.stack[2].stale).toBe(true);
-
-    // Reverting A.tsx to expected 'A1' clears drift markers.
-    expect(store.markFileDrifted('A.tsx', 'A1')).toBe(true);
-    expect(store.getState().stack.every(e => !e.stale)).toBe(true);
-
-    // Drifting again and pruning removes stale undo prefix & redo tail while preserving B1!
-    expect(store.markFileDrifted('A.tsx', 'A1-external')).toBe(true);
-    expect(store.pruneStale()).toBe(2);
-    const pruned = store.getState();
-    expect(pruned.stack.map(e => e.description)).toEqual(['Edit B1']);
-    expect(pruned.currentIndex).toBe(0);
   });
 
   test('sourceKind classifies every supported extension and matches ProjectPaths writable boundary', () => {

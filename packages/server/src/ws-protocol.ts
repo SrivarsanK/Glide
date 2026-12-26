@@ -756,9 +756,7 @@ async function handleGitBranchMessage(ws: WebSocket, message: ClientMessage<'git
     }
     console.log(formatGlideLog('git', `commit "${commitMessage}"`, { detail: ctx.projectPaths.root }));
     try {
-      const state = ctx.history.getState();
-      finalizeEditorChanges(ctx.projectPaths.root,
-        state.stack.slice(0, state.currentIndex + 1).flatMap(entry => entry.diffs), commitMessage);
+      finalizeEditorChanges(ctx.projectPaths.root, ctx.history.savedDiffs(), commitMessage);
       ctx.history.clear();
       ctx.broadcast({ type: 'HISTORY_UPDATE', ...ctx.history.getState() });
       let branch: string | undefined;
@@ -828,7 +826,11 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
     return;
   }
   try {
-    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action, 'entry' in message ? message.entry : undefined, ctx.pageOf(ws));
+    const entry = message.type === 'JUMP_TO_HISTORY' ? undefined : message.entry;
+    // In one order, so that the same request sent again is the same.
+    const name = entry && { id: entry.id, timestamp: entry.timestamp };
+    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history,
+      !name ? action : action === 'redo' ? { redo: name } : { undo: name }, ctx.pageOf(ws));
     const outcome = { action, ...result, history: ctx.history.getPosition() };
     if (result.success) {
       const isNews = ctx.isNews(result);

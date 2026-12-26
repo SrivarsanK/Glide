@@ -615,6 +615,35 @@ document.body.append(
     await waitForFile(page, 'src/button-variants.ts', code => code === variantInitial, 'single undo restores button-variants.ts');
     console.log('PASS: Staged batch commits Button.tsx + button-variants.ts atomically and reverts in one Undo');
 
+    // 7. Undo takes back only the user's class when another program has written to the same tag since.
+    const buttonFile = path.join(cvaProject, 'src/Button.tsx');
+    await page.locator('#mode-btn-live').click();
+    await clickFrameButton('Split Button');
+    await page.locator('#edit-scope').selectOption('0');
+    await setInputChange('#prop-mt', '16');
+    await waitForFile(page, 'src/Button.tsx', code => code.includes("'mt-4'"), 'first own class');
+    await setInputChange('#prop-pt', '16');
+    await waitForFile(page, 'src/Button.tsx', code => code.includes("'mt-4 pt-4'"), 'second own class');
+    fs.writeFileSync(buttonFile, readCva('src/Button.tsx').replace('mt-4 pt-4', 'mt-4 pt-4 font-bold'));
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press('Control+z');
+    await waitForFile(page, 'src/Button.tsx', code => code.includes("'mt-4 font-bold'"), 'undo keeps the class of the other program');
+    await page.locator('#btn-toggle-history').click();
+    const rows = page.locator('#history-list .history-row'), outsideRow = rows.last();
+    // The save by the other program is listed after the user's change, and nothing in its row can undo it.
+    await outsideRow.getByText('Edited outside Glide: src/Button.tsx').waitFor();
+    assert.equal(await outsideRow.getByRole('button').count(), 0);
+    const ownStep = rows.nth(await rows.count() - 2);
+    await ownStep.getByRole('button', { name: /^Redo/ }).click();
+    await waitForFile(page, 'src/Button.tsx', code => /'mt-4 (pt-4 font-bold|font-bold pt-4)'/.test(code), 'redo from the History panel');
+    await ownStep.getByRole('button', { name: /^Undo/ }).waitFor();
+    const changedOutside = readCva('src/Button.tsx').replace('pt-4', 'pt-8');
+    fs.writeFileSync(buttonFile, changedOutside);
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(() => /UNDO_CONFLICT.*Button\.tsx.*another program/.test(document.getElementById('toast-container')?.textContent), undefined, { timeout: 5000 });
+    assert.equal(readCva('src/Button.tsx'), changedOutside);
+    console.log('PASS: Undo and the History panel take back only the user\'s class and refuse one that another program replaced');
+
     assert.deepEqual(pageErrors, [], 'no browser errors in cross-file cva hosted check');
   } finally {
     await cvaBrowser?.close();

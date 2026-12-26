@@ -2,9 +2,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { transformJSXTransaction, v3ColorVariable, writeV3Animation, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
-import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseSourceRef, parseTSX, sameContent, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type Actor, type ExternalSymbolResolver, type FileDiff, type HistoryRemap, type HistoryStepName, type ModuleResolver, type MutationResult, type MutationScope, type SourceChange, type TailwindTheme, type ThemeTokenWrite } from '@srivarsank/core';
+import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseSourceRef, parseTSX, sameContent, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type Actor, type ExternalSymbolResolver, type FileDiff, type HistoryRemap, type ModuleResolver, type MutationResult, type MutationScope, type SourceChange, type TailwindTheme, type ThemeTokenWrite } from '@srivarsank/core';
 import { createFileSymbolResolver } from './external-symbols.js';
-import type { HistoryStore, RestoreStep } from './history-manager.js';
+import type { HistoryAction, HistoryStore, RestoreOrigin, RestoreStep } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
 import { RevisionLog, contentDigest, markDigest, type Move, type OutsideSave, type Place } from './revisions.js';
 import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
@@ -142,12 +142,12 @@ export class MutationService {
 
   constructor(projectRoot: string, private readonly options: {
     rename?: typeof fs.renameSync;
-    onPersist?: (diffs: FileDiff[], operations: MutationOperation[], meta: { selectionRemaps: HistoryRemap[]; deletedSourceIds: string[]; createdSourceIds: string[] }) => void;
+    onPersist?: (diffs: FileDiff[], operations: MutationOperation[], meta: { selectionRemaps: HistoryRemap[]; deletedSourceIds: string[]; createdSourceIds: string[]; actor: Actor }) => void;
     onRestore?: (diffs: { file: string; before: string; after: string }[]) => void;
     /** Tailwind theme for class edits; defaults to the project's own theme. */
     theme?: () => TailwindTheme;
     /** Called for every file that a save wrote, with where its elements went. A jump through History is one save for each of its steps. */
-    onSaved?: (file: string, moves: ReadonlyMap<string, Place>, from: string, to: string) => void;
+    onSaved?: (file: string, moves: ReadonlyMap<string, Place>, from: string, to: string, origin?: RestoreOrigin) => void;
     /** Why the element at this place cannot be edited, if it is known to be read-only. */
     readOnlyReason?: (file: string, line: number, column: number) => string | undefined;
     /** Called as soon as Glide reads a file that another program saved. */
@@ -160,6 +160,8 @@ export class MutationService {
     this.revisions = new RevisionLog(options.onOutsideSave, file => this.paths.contains(file), options.onUnseenSave, options.needsVersion);
     this.projectRoot = this.paths.root;
   }
+
+  private readonly theme = (): TailwindTheme => this.options.theme?.() ?? loadTailwindTheme(this.projectRoot);
 
   /** What a transaction saved, with each operation on the element it was applied to. An outside save can have moved that one. */
   applied(transactionId: string): MutationOperation[] {
@@ -191,34 +193,21 @@ export class MutationService {
     if (this.forgotten.size > 100_000) this.forgotten.delete(this.forgotten.keys().next().value!);
   }
 
-  /** `entry` names the step an undo takes back. */
-  restoreHistory(transactionId: string, history: HistoryStore, action: 'undo' | 'redo' | number, entry?: HistoryStepName, page?: string): Promise<MutationResult> {
+  restoreHistory(transactionId: string, history: HistoryStore, action: HistoryAction, page?: string): Promise<MutationResult> {
     const run = this.queue.then(() => {
       if (!transactionId) throw new Error('INVALID_TRANSACTION: A transaction needs an ID.');
-      const signature = `history:${JSON.stringify([action, entry?.id, entry?.timestamp])}`;
+      const signature = `history:${JSON.stringify(action)}`;
       const previous = this.answered(transactionId, signature);
       if (previous) return previous;
-      const state = history.getState();
-      let target: number;
-      if (action === 'undo') {
-        target = state.currentIndex - 1;
-        // Undo at the start of history is a plain no-op for the user, not a history error.
-        if (target < -1) throw new Error('NOTHING_TO_UNDO: Nothing to undo.');
-        // Another editor undid it or saved since, or this is a request sent again after its reply was lost.
-        const last = state.stack[state.currentIndex];
-        if (entry && (last.id !== entry.id || last.timestamp !== entry.timestamp)) {
-          throw new Error('NOTHING_TO_UNDO: Nothing undone. The last change is a different one now.');
-        }
-      } else if (action === 'redo') {
-        target = state.currentIndex + 1;
-        // Redo at the end of history is a plain no-op for the user, not a history error.
-        if (target >= state.stack.length) throw new Error('NOTHING_TO_REDO: Nothing to redo.');
-      } else if (typeof action === 'number' && Number.isInteger(action)) {
-        target = action;
-      } else {
-        throw new Error('INVALID_HISTORY: Expected undo, redo, or an integer history index.');
-      }
-      const plan = history.prepareRestore(target);
+      const plan = history.prepareRestore(action, {
+        read: name => {
+          const file = this.paths.sourceFile(name), content = fs.readFileSync(file, 'utf8');
+          this.revisions.observe(file, content);
+          return content;
+        },
+        savers: (name, content) => this.revisions.saversSince(this.paths.sourceFile(name), content),
+        theme: this.theme,
+      });
       if (!plan.writes.length) {
         plan.confirm();
         const result: MutationResult = {
@@ -425,7 +414,7 @@ export class MutationService {
       let moduleResolver: ModuleResolver | null = null;
       const getModuleResolver = () => (moduleResolver ??= createModuleResolver(this.projectRoot, this.paths));
       let cachedTheme: TailwindTheme | undefined;
-      const getTheme = () => (cachedTheme ??= this.options.theme?.() ?? loadTailwindTheme(this.projectRoot));
+      const getTheme = () => (cachedTheme ??= this.theme());
       const jsxBatches: Array<{
         buffer: BufferState;
         edits: MutationOperation[];
@@ -686,6 +675,7 @@ export class MutationService {
             selectionRemaps,
             deletedSourceIds,
             createdSourceIds,
+            actor,
           },
         );
       }
@@ -701,7 +691,7 @@ export class MutationService {
             if (place && bufferNamed(place.file)?.file === file) stepMoves.set(placeKey(place), newCoordinates);
           }
           step.rename(from, to);
-          this.options.onSaved?.(file, stepMoves, from, to);
+          this.options.onSaved?.(file, stepMoves, from, to, step.origin);
           from = to;
         }
       }

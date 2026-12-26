@@ -1345,6 +1345,16 @@ export function getEditorBaseStyles(config: GlideConfig): string {
           .history-row.current:hover {
             background: rgba(13, 153, 255, 0.15) !important;
           }
+          .history-step {
+            border: 1px solid var(--border-color);
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            font-size: 10px;
+            padding: 1px 6px;
+            cursor: pointer;
+          }
+          .history-step:hover { color: var(--text-primary); border-color: var(--text-secondary); }
 
           /* Sleek Custom Scrollbars */
           ::-webkit-scrollbar {

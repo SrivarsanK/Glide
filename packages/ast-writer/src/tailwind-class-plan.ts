@@ -529,6 +529,33 @@ const ALSO_SETS: Record<string, RegExp> = {
   outline: /^outline-offset-/,
 };
 
+/** Every property that `matchesProperty` knows. */
+const PROPERTIES = [
+  ...Object.keys({ ...SPACING_PREFIXES, ...COLOR_PREFIXES, ...OTHER_PREFIXES, ...TYPOGRAPHY_PREFIXES }),
+  'display', 'position', 'left', 'top', 'right', 'bottom', 'flexDirection', 'justifyContent', 'alignItems', 'textAlign', 'borderStyle',
+  'boxShadow', 'filter', 'backdropFilter', 'rotate', 'outline', 'animation', 'viewTransitionName',
+  'transitionProperty', 'transitionDuration', 'transitionTimingFunction',
+];
+
+/** `inset-*` sets the offsets of its axis, or all four. */
+const INSET: Record<string, RegExp> = { top: /^inset-(?!x-)/, bottom: /^inset-(?!x-)/, left: /^inset-(?!y-)/, right: /^inset-(?!y-)/ };
+
+/**
+ * Whether two classes set the same property, or one a part of the other's, at the same width and in the same state.
+ * When Glide does not know one of them, the same first word counts as the same property.
+ */
+export function setSameProperty(a: string, b: string, theme: TailwindTheme): boolean {
+  const [one, other] = [a, b].map(c => {
+    const scope = splitClassVariants(c), name = scope.pop()!.replace(/^!?-?/, '');
+    return { c, name, scope: scope.sort().join(':'), sets: PROPERTIES.filter(property => matchesProperty(c, property, theme)) };
+  });
+  const reaches = (from: typeof one, to: typeof one) => from.sets.some(property => (ALSO_SETS[property] ?? INSET[property])?.test(to.name)
+    || overlappingProperties(property).some(part => to.sets.includes(part)));
+  if (one.scope !== other.scope) return false;
+  if (reaches(one, other) || reaches(other, one)) return true;
+  return !(one.sets.length && other.sets.length) && one.name.split('-')[0] === other.name.split('-')[0];
+}
+
 /** Whether editing `property` wholly overrides a more specific class `c` in the same scope. */
 function subsumesProperty(c: string, property: string): boolean {
   const unsigned = splitClassVariants(c).pop()!.replace(/^!|!$/g, '').replace(/^-/, '');
