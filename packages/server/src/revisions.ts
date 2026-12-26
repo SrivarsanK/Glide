@@ -311,11 +311,10 @@ export class RevisionLog {
 
   /**
    * The saves that lead from a version to the newest one. When a version came back in between, what happened until then is left
-   * out. When the whole file has the same content again, there are none: the edit does exactly what its author saw.
+   * out. A file with the same text again has another name when its elements can be other ones, so it does not count as back.
    */
   private since(file: string, digest: string): Revision[] {
     const log = this.find(file), saves: Revision[] = [];
-    if (log && sameContent(log.digest, digest)) return saves;
     const names = log?.revisions.map(({ beforeDigest }) => beforeDigest) ?? [];
     for (let at = digest; at !== log?.digest;) {
       const last = names.lastIndexOf(at);

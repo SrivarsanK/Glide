@@ -19,7 +19,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 function project(code = 'const App = () => (\n  <main>\n    <h1 className="text-lg">Hi</h1>\n  </main>\n);\n') {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-mcp-'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-mcp-')));
   roots.push(root);
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ dependencies: { react: '19' } }));
   fs.writeFileSync(path.join(root, 'App.tsx'), code);

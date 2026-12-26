@@ -382,8 +382,9 @@ describe('the lines an outside save changed', () => {
     expect(follow([before, list('A', 'C'), before, after], 5)).toBe(6);
     const log = new RevisionLog(), names = [before, list('A', 'C'), before, `// Note\n${before}`, before].map(code => log.observe(file, code));
     expect([names[2] === names[0], names[4] === names[2]]).toEqual([false, true]);
-    // The version it names is the newest one again, here for the second time.
-    expect(follow([before, list('A', 'C'), before, list('A', 'C'), before], 4)).toBe(4);
+    // Also while the file has the same text again.
+    expect(() => follow([before, list('A', 'C'), before], 4)).toThrow('STALE_NODE');
+    expect(follow([before, list('A', 'C'), before], 5)).toBe(5);
   });
 
   test('do not lead to an element that was replaced longer ago than the saves Glide keeps', () => {
@@ -507,6 +508,31 @@ describe('what a running server tells the open editors', () => {
     expect(other[1]).toMatchObject({ action: 'undo', history: { stack: [{ id: expect.any(String) }], currentIndex: -1 } });
     expect(other[2].rewrittenSourceIds).toContain('App.tsx:4:5');
     expect(other[3].createdSourceIds).toContain('App.tsx:3:5');
+  });
+
+  test('an edit of an element that was replaced is refused, also while the file has the same text again', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const version = async () => (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest;
+    const first = await version(), send = (tag: string, expectedDigest: string) =>
+      request(client, { type: 'edit', transactionId: randomUUID(), ...target(tag), expectedDigest, change: style({ color: 'red' }) });
+    for (const code of [PAGE.replace('    <p>Body</p>\n', ''), PAGE]) { f.write('App.tsx', code); await version(); }
+    expect((await send('<p>', first)).error).toContain('STALE_NODE');
+    expect(f.read()).toBe(PAGE);
+    expect((await send('<p>', await version())).success).toBe(true);
+    expect((await send('<footer>', first)).success).toBe(true);
+  });
+
+  test('an edit that changes nothing answers with the version the file is at', async () => {
+    const [first, without] = ['<p>One</p>\n<p>Two</p>\n', '<p>Two</p>\n'], f = await startTestProject();
+    const { mutations } = f.server as unknown as { mutations: MutationService }, file = path.join(f.root, 'page.html');
+    const names = [first, without, first].map(code => { f.write('page.html', code); return mutations.revisions.observe(file, code); });
+    const expectedDigest = names[2];
+    expect(expectedDigest).not.toBe(names[0]);
+    const result = await mutations.execute('same', [{ operationId: 'one', filePath: 'page.html', expectedDigest, line: 2, column: 1, change: { type: 'retag', tagName: 'p' } }]);
+    expect(result.error).toBeUndefined();
+    expect(f.read('page.html')).toBe(first);
+    expect(result.selectionRemaps.map(remap => remap.newDigest)).toEqual(result.selectionRemaps.map(() => expectedDigest));
+    expect(result.selectionRemaps.length).toBeGreaterThan(0);
   });
 
   test('a version that comes back has the same name only when every element in it is the same one', async () => {

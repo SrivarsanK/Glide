@@ -10,7 +10,8 @@ import { connectLocal } from './ws-client.js';
 const cleanups: (() => Promise<void>)[] = [];
 export async function closeTestProjects() { for (const cleanup of cleanups.splice(0)) await cleanup(); }
 export async function startTestProject(source = 'const App = () => <main><button>A</button><button>B</button></main>;') {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-server-'));
+  // The server uses the real path. On Windows the one of the temporary folder can be a short name.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-server-')));
   const write = (file: string, code: string) => fs.writeFileSync(path.join(root, file), code);
   const read = (file = 'App.tsx') => fs.readFileSync(path.join(root, file), 'utf8');
   write('App.tsx', source);

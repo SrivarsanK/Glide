@@ -1338,6 +1338,8 @@ function applyTransactionMappings(message, untracked = []) {
     return parsed && parsed.file ? priorDigests.find(entry => sameSourceFile(entry.path, parsed.file)) : undefined;
   };
   // A save says nothing about a pin that was placed on another version than the save started from. It can come back.
+  // Unlike an edit, a pin writes nothing. It belongs to the text it was placed on, so it is back when that text is, even if
+  // another program took the lines out and put them back.
   const versionOf = item => pinDigest(item) || (savedFile(item) || {}).prior;
   const pinFollows = item => { const file = savedFile(item); return !file || !file.from || sameContent(versionOf(item) || '', file.from); };
   const isPinDeleted = item => pinFollows(item) && isDeleted(item.source);

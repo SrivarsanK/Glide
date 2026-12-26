@@ -616,7 +616,9 @@ export class MutationService {
       }
       for (const remap of selectionRemaps) {
         const place = parseSourceRef(remap.oldSourceId, { allowHash: false });
-        remap.newDigest = (place && buffers.get(path.resolve(this.projectRoot, place.file))?.version) ?? remap.newDigest;
+        const buffer = place && buffers.get(path.resolve(this.projectRoot, place.file));
+        // A file that the edit did not change stays at its version.
+        if (buffer) remap.newDigest = buffer.version ?? buffer.digest;
       }
       if (restoration) {
         if (written.length) this.options.onRestore?.(written.map(({ file, before, after }) => ({ file, before, after })));
