@@ -7,7 +7,7 @@ import { encode } from '@jridgewell/sourcemap-codec';
 import type WebSocket from 'ws';
 import type { SourceChange } from '../../packages/core/src/index.js';
 import { computeNodeHash } from '../../packages/core/src/utils.js';
-import { MutationService, contentDigest } from '../../packages/server/src/mutation-service.js';
+import { MutationService, contentDigest, type MutationOperation } from '../../packages/server/src/mutation-service.js';
 import { RevisionLog, lineHunks } from '../../packages/server/src/revisions.js';
 import { closeTestProjects, request, startTestProject } from './server-fixture.js';
 
@@ -351,15 +351,38 @@ describe('the lines an outside save changed', () => {
     expect(follow([before, list('A', 'C'), before, list('A', 'C'), before], 4)).toBe(4);
   });
 
-  test('do lead to an element that Undo brought back', () => {
-    const log = new RevisionLog(), before = list('A', 'B', 'C'), moves = (...lines: [number, number][]) =>
-      new Map(lines.map(([from, line]) => [`${from}:5`, { line, column: 5, hash: 'same', oldHash: 'same' }]));
-    const first = log.observe(file, before);
-    log.commit(file, list('A', 'C'), 'you', moves([3, 3], [5, 4]), new Set());
-    log.commit(file, before, 'you', moves([3, 3], [4, 5]), new Set());
-    for (const code of [list('A', 'B'), before, list('New', 'A', 'B', 'C')]) log.observe(file, code);
-    expect(log.follow(file, first, 'you', 'style', { line: 4, column: 5 }).line).toBe(5);
-    expect(() => log.follow(file, first, 'you', 'style', { line: 5, column: 5 })).toThrow('STALE_NODE');
+  test('do not lead to an element that was replaced longer ago than the saves Glide keeps', () => {
+    const before = list('A', 'B', 'C'), others = (count: number) => Array.from({ length: count }, (_, index) => list('A', 'B', 'C', `${index}`));
+    // Both the first time and the delete are forgotten. The file is one save further on than the second time.
+    expect(() => follow([before, list('A', 'C'), before, ...others(99)], 4)).toThrow('STALE_NODE');
+    expect(follow([before, list('A', 'C'), before, ...others(99)], 5)).toBe(5);
+    // All of it is forgotten when the file comes back, so nothing says what happened to any element.
+    expect(() => follow([before, ...others(101), before, list('New', 'A', 'B', 'C')], 3)).toThrow('STALE_NODE');
+    // Changed back and forth, with nothing deleted.
+    const other = list('A', 'B', 'C').replace('  <ul>', '  <ul id="x">');
+    expect(follow([...Array.from({ length: 99 }, (_, index) => index % 2 ? other : before), list('New', 'A', 'B', 'C')], 4)).toBe(5);
+  });
+
+  test('do lead to an element that Undo brought back, but not to one that another program did', () => {
+    const before = list('A', 'B', 'C'), without = list('A', 'C'), after = list('New', 'A', 'B', 'C');
+    const moves = (...lines: [number, number][]) => new Map(lines.map(([from, line]) => [`${from}:5`, { line, column: 5, hash: 'same', oldHash: 'same' }]));
+    const deleted = () => {
+      const log = new RevisionLog(), first = log.observe(file, before);
+      log.commit(file, without, 'you', moves([3, 3], [5, 4]), new Set());
+      return { log, follow: (line: number) => log.follow(file, first, 'you', 'style', { line, column: 5 }).line };
+    };
+    const undone = deleted();
+    // A comment that comes and goes while it is deleted has nothing to do with it.
+    for (const code of [`// Note\n${without}`, without]) undone.log.observe(file, code);
+    undone.log.commit(file, before, 'you', moves([3, 3], [4, 5]), new Set());
+    for (const code of [list('A', 'B'), before, after]) undone.log.observe(file, code);
+    expect(undone.follow(4)).toBe(5);
+    expect(() => undone.follow(5)).toThrow('STALE_NODE');
+
+    const retyped = deleted();
+    for (const code of [before, after]) retyped.log.observe(file, code);
+    expect(() => retyped.follow(4)).toThrow('STALE_NODE');
+    expect(retyped.follow(5)).toBe(6);
   });
 
   test('still place the other elements when the file did not parse for a while', () => {
@@ -818,23 +841,30 @@ describe('what a running server tells the open editors', () => {
     expect(fs.existsSync(path.join(f.root, 'public', graphic))).toBe(true);
   });
 
-  test('a refused paste takes no file away, and the next try uses the graphic that is there', async () => {
+  test('a refused paste takes no file away, and the next try uses its graphic unless another program changed it', async () => {
     const f = await startTestProject(PAGE), client = await f.connect(), assets = path.join(f.root, 'public', 'assets');
     const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
     const { mutations } = f.server as unknown as { mutations: MutationService };
-    const paste = (graphic = content) => request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content: graphic, ...target('<main>'), expectedDigest: contentDigest(PAGE) });
-    vi.spyOn(mutations, 'execute').mockImplementationOnce(async transactionId => {
-      // Another program makes the new file smaller.
-      fs.writeFileSync(path.join(assets, fs.readdirSync(assets)[0]), '<svg />');
-      return { transactionId, success: false, error: 'STALE_NODE: Refused', changedFiles: [], operationResults: [], selectionRemaps: [] };
-    });
+    const paste = (svg = content) => request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content: svg, ...target('<main>'), expectedDigest: contentDigest(PAGE) });
+    vi.spyOn(mutations, 'execute').mockImplementationOnce(async transactionId =>
+      ({ transactionId, success: false, error: 'STALE_NODE: Refused', changedFiles: [], operationResults: [], selectionRemaps: [] }));
     expect((await paste()).error).toBe('STALE_NODE: Refused');
+    const [name] = fs.readdirSync(assets), graphic = fs.readFileSync(path.join(assets, name), 'utf8');
     expect((await paste()).success).toBe(true);
-    const [name, ...others] = fs.readdirSync(assets);
-    expect([fs.readFileSync(path.join(assets, name), 'utf8'), others]).toEqual(['<svg />', []]);
+    expect(fs.readdirSync(assets)).toEqual([name]);
     expect(f.read()).toContain(`src="/assets/${name}"`);
-    expect((await paste(content.replace('M0', 'M1'))).success).toBe(true);
-    expect(fs.readdirSync(assets)).toHaveLength(2);
+
+    fs.writeFileSync(path.join(assets, name), '<svg />');
+    expect((await paste()).success).toBe(true);
+    const [other, ...more] = fs.readdirSync(assets).filter(file => file !== name);
+    expect(more).toEqual([]);
+    expect([name, other].map(file => fs.readFileSync(path.join(assets, file), 'utf8'))).toEqual(['<svg />', graphic]);
+    expect(f.read()).toContain(`src="/assets/${other}"`);
+
+    // Each graphic finds its own file again.
+    const second = content.replace('M0 0', 'M1 1');
+    expect([(await paste(second)).success, (await paste(second)).success]).toEqual([true, true]);
+    expect(fs.readdirSync(assets)).toHaveLength(3);
   });
 
   test('text typed into two elements is two undo steps, also when the second one now has the place that the first one had', async () => {
@@ -898,6 +928,24 @@ describe('what a running server tells the open editors', () => {
     expect([await edit(), (await request(a, undo)).success, await edit(), (await request(a, undo)).success]).toEqual([true, true, true, true]);
     await sync(b);
     expect(heard.map(message => message.action ?? message.type)).toEqual(['source-saved', 'undo', 'source-saved', 'synced']);
+  });
+
+  test('a request that is sent again when its answer is forgotten is refused, so nothing is saved twice', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), { mutations } = f.server as unknown as { mutations: MutationService };
+    f.write('Other.tsx', PAGE);
+    const send = (transactionId: string, name: string, tag: string, change: MutationOperation['change'], expectedDigest = contentDigest(f.read(name))) =>
+      mutations.execute(transactionId, [{ operationId: 'one', filePath: name, expectedDigest, ...at(PAGE, tag), change }]);
+    const insert = () => send('insert', 'App.tsx', '<main>', { type: 'insert-markup', markup: '<i>New</i>', placement: 'inside' }, contentDigest(PAGE));
+    const undo = () => request(client, { type: 'undo', transactionId: 'undo' });
+    await send('first', 'Other.tsx', '<p>', { type: 'text', value: 'First' });
+    expect((await undo()).success).toBe(true);
+    expect([(await insert()).success, (await insert()).success]).toEqual([true, true]);
+    const saved = f.read();
+    for (let index = 0; index < 200; index++) expect((await send(`${index}`, 'Other.tsx', '<p>', { type: 'text', value: `${index}` })).success).toBe(true);
+    const other = f.read('Other.tsx');
+    expect((await insert()).error).toMatch(/^STALE_DIGEST: This was saved before/);
+    expect((await undo()).error).toMatch(/^STALE_DIGEST: This was saved before/);
+    expect([f.read(), f.read('Other.tsx')]).toEqual([saved, other]);
   });
 
   test('a tab stays the same one when it reconnects, so typing on its way is not refused as from another tab', async () => {

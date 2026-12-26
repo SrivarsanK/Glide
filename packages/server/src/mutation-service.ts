@@ -111,6 +111,8 @@ function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: 
 export class MutationService {
   private queue: Promise<unknown> = Promise.resolve();
   private completed = new Map<string, { signature: string; result: MutationResult; applied?: MutationOperation[] }>();
+  /** The IDs that were in `completed` before. shortcut: one for each request, about 10 MB after 100,000. Upgrade when a session gets that long. */
+  private forgotten = new Set<string>();
   readonly projectRoot: string;
   readonly revisions: RevisionLog;
   private paths: ProjectPaths;
@@ -145,16 +147,30 @@ export class MutationService {
     return run;
   }
 
+  /** The answer to a request that is sent again. It was saved already, so without its answer it is refused. */
+  private answered(transactionId: string, signature: string): MutationResult | undefined {
+    const previous = this.completed.get(transactionId);
+    if (previous && previous.signature !== signature) throw new Error('TRANSACTION_CONFLICT: This ID belongs to another request.');
+    if (this.forgotten.has(transactionId)) throw new Error('STALE_DIGEST: This was saved before. Look at the file as it is now, and try again only if it is missing.');
+    return previous?.result;
+  }
+
+  /** Results are kept only so a retried request gets the same answer. In a long session the oldest leaves its ID. */
+  private remember(transactionId: string, answer: { signature: string; result: MutationResult; applied?: MutationOperation[] }): void {
+    this.completed.set(transactionId, answer);
+    if (this.completed.size <= 200) return;
+    const oldest = this.completed.keys().next().value!;
+    this.completed.delete(oldest);
+    this.forgotten.add(oldest);
+  }
+
   /** `entry` names the step an undo takes back. */
   restoreHistory(transactionId: string, history: HistoryStore, action: 'undo' | 'redo' | number, entry?: HistoryStepName, page?: string): Promise<MutationResult> {
     const run = this.queue.then(() => {
       if (!transactionId) throw new Error('INVALID_TRANSACTION: A transaction needs an ID.');
       const signature = `history:${JSON.stringify([action, entry?.id, entry?.timestamp])}`;
-      const previous = this.completed.get(transactionId);
-      if (previous) {
-        if (previous.signature !== signature) throw new Error('TRANSACTION_CONFLICT: This ID belongs to another request.');
-        return previous.result;
-      }
+      const previous = this.answered(transactionId, signature);
+      if (previous) return previous;
       const state = history.getState();
       let target: number;
       if (action === 'undo') {
@@ -181,8 +197,7 @@ export class MutationService {
         const result: MutationResult = {
           transactionId, success: true, changedFiles: [], operationResults: [], selectionRemaps: [], deletedSourceIds: [], createdSourceIds: [],
         };
-        this.completed.set(transactionId, { signature, result });
-        if (this.completed.size > 200) this.completed.delete(this.completed.keys().next().value!);
+        this.remember(transactionId, { signature, result });
         return result;
       }
       const operations = plan.writes.map((diff, index): MutationOperation => ({
@@ -258,11 +273,8 @@ export class MutationService {
     try {
       if (!transactionId || !operations.length) throw new Error('INVALID_TRANSACTION: A transaction needs an ID and operations.');
       const signature = restoration?.signature || contentDigest(JSON.stringify(operations));
-      const previous = this.completed.get(transactionId);
-      if (previous) {
-        if (previous.signature !== signature) throw new Error('TRANSACTION_CONFLICT: This ID belongs to another request.');
-        return previous.result;
-      }
+      const previous = this.answered(transactionId, signature);
+      if (previous) return previous;
       const ids = new Set<string>();
       const targets = operations.map(op => {
         if (!op.operationId || ids.has(op.operationId)) throw new Error('INVALID_OPERATION: Operation IDs must be unique.');
@@ -619,9 +631,7 @@ export class MutationService {
         createdSourceIds,
         rewrittenSourceIds,
       };
-      this.completed.set(transactionId, { signature, result, applied });
-      // Results are kept only so a retried request gets the same answer; drop the oldest in a long session.
-      if (this.completed.size > 200) this.completed.delete(this.completed.keys().next().value!);
+      this.remember(transactionId, { signature, result, applied });
       return result;
     } catch (error) {
       let reason = error instanceof Error ? error.message : String(error);

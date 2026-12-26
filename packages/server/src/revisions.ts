@@ -39,6 +39,13 @@ interface FileLog {
   revisions: Revision[];
   /** The elements known to be in `content`, for when it does not parse. */
   elements: Element[];
+  /**
+   * The versions whose saves are no longer in `revisions`.
+   * shortcut: one digest for each save past the first 100, about 10 MB after 100,000. Upgrade when a session gets that long.
+   */
+  forgotten: Set<string>;
+  /** By version, the places of elements that were gone for a while before another program brought the file back to it. */
+  replaced: Map<string, Set<string>>;
 }
 
 /** A save made outside Glide. */
@@ -213,7 +220,7 @@ export class RevisionLog {
     if (log?.content === content) return log.digest;
     const digest = contentDigest(content);
     if (!log) {
-      this.files.set(this.key(file), { file, content, digest, revisions: [], elements: [] });
+      this.files.set(this.key(file), { file, content, digest, revisions: [], elements: [], forgotten: new Set(), replaced: new Map() });
       return digest;
     }
 
@@ -252,6 +259,17 @@ export class RevisionLog {
         if (there.tag === tag) moves.set(key, { line, column, hash: there.hash, oldHash: hash });
       }
     }
+    // The file is back at an older version. The digest does not tell an element that was gone meanwhile from the equal one
+    // that is there now. After a version is forgotten, nothing says which of them were.
+    const last = log.revisions.map(({ beforeDigest }) => beforeDigest).lastIndexOf(digest);
+    if (last >= 0 || log.forgotten.has(digest)) {
+      const since = [...log.revisions.slice(last), { moves }], replaced = log.replaced.get(digest) ?? new Set<string>();
+      for (const place of now.keys()) {
+        const end = since.reduce<string | undefined>((at, save) => { const move = at && save.moves.get(at); return move ? keyOf(move) : undefined; }, place);
+        if (last < 0 || end !== place) replaced.add(place);
+      }
+      log.replaced.set(digest, replaced);
+    }
     const oldDigest = log.digest, reached = new Set([...moves.values()].map(keyOf));
     this.append(log, { actor: 'external', moves, rewritten }, content, digest, elements);
     this.outside?.({
@@ -270,7 +288,7 @@ export class RevisionLog {
 
   private append(log: FileLog, save: Omit<Revision, 'before' | 'beforeDigest'>, content: string, digest: string, elements: Element[]): void {
     log.revisions.push({ ...save, before: log.content, beforeDigest: log.digest });
-    if (log.revisions.length > KEPT_REVISIONS) log.revisions.shift();
+    if (log.revisions.length > KEPT_REVISIONS) log.forgotten.add(log.revisions.shift()!.beforeDigest);
     Object.assign(log, { content, digest, elements });
   }
 
@@ -286,22 +304,10 @@ export class RevisionLog {
   /** Where the element that an edit of this type names in an older version is now. */
   follow(file: string, digest: string, sender: Actor, type: string, place: Place, page?: string): Place {
     const saves = this.since(file, digest);
-    if (saves.length) this.refuseEqual(file, digest, place);
-    return saves.reduce((at, revision) => step(revision, at, sender, type, page), place);
-  }
-
-  /**
-   * Refuses when another program deleted the element and put an equal one back, so that the file was at this version twice.
-   * The digest does not say which of the two the edit was made on.
-   */
-  private refuseEqual(file: string, digest: string, place: Place): void {
-    const { revisions } = this.find(file)!, versions = revisions.map(({ beforeDigest }) => beforeDigest);
-    let at: Place | undefined;
-    for (const { actor, beforeDigest, moves } of revisions.slice(versions.indexOf(digest), versions.lastIndexOf(digest))) {
-      if (beforeDigest === digest) at = place;
-      at = at && moves.get(keyOf(at));
-      if (!at && actor === 'external') throw new Error('STALE_NODE: Another program deleted this element and put an equal one back. Select it again.');
+    if (saves.length && this.find(file)!.replaced.get(digest)?.has(keyOf(place))) {
+      throw new Error('STALE_NODE: Another program deleted this element and put an equal one back. Select it again.');
     }
+    return saves.reduce((at, revision) => step(revision, at, sender, type, page), place);
   }
 
   /**

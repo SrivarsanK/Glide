@@ -378,9 +378,10 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
       const sanitized = sanitizeClipboardMarkup(content, 'svg');
       if (Buffer.byteLength(content, 'utf8') > SVG_INLINE_LIMIT_BYTES) {
         // The name comes from the content, so a second try after a refused or repeated paste finds the file of the first one.
-        const name = `pasted-graphic-${contentDigest(sanitized.svgXml!).slice(0, 16)}.svg`;
-        const graphic = fs.existsSync(ctx.projectPaths.resolve(`public/assets/${name}`, false)) ? `/assets/${name}`
-          : saveUploadedAssetBuffer(ctx.projectPaths.root, Buffer.from(sanitized.svgXml!, 'utf8'), name, { allowSvg: true });
+        const svg = Buffer.from(sanitized.svgXml!, 'utf8'), name = `pasted-graphic-${contentDigest(sanitized.svgXml!).slice(0, 16)}.svg`;
+        const there = ctx.projectPaths.resolve(`public/assets/${name}`, false);
+        const graphic = fs.existsSync(there) && svg.equals(fs.readFileSync(there)) ? `/assets/${name}`
+          : saveUploadedAssetBuffer(ctx.projectPaths.root, svg, name, { allowSvg: true });
         markup = `<img src=${jsxStringAttr(graphic)} alt=${jsxStringAttr(alt)} />`;
       } else {
         markup = sanitized.jsx;
