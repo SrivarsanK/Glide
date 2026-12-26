@@ -1252,6 +1252,37 @@ describe('what a running server tells the open editors', () => {
     }
     expect(f.read()).toBe(addLines(PAGE).replace('Body', 'One').replace('Two', 'Second').replace('Foot', 'Three'));
   });
+
+  test('every alias in selectionRemaps keeps the marked version when a file returns to earlier text', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    f.write('App.tsx', PAGE.replace('    <p>Body</p>\n', ''));
+    await sync(client);
+    const replaced = PAGE.replace('<p>Body</p>', '<p>Other</p>');
+    f.write('App.tsx', replaced);
+    await sync(client);
+    // Use a non-canonical path spelling that path.resolve() does not normalize to buffer.file:
+    // lowercase drive letter on Windows, or a same-project alias path.
+    const full = path.join(f.root, 'App.tsx');
+    let alias = process.platform === 'win32'
+      ? full.replace(/^[A-Z]:/, drive => drive.toLowerCase()).replace(/\\/g, '/')
+      : './App.tsx';
+    if (process.platform !== 'win32') {
+      const link = path.join(f.root, 'AppLink.tsx');
+      fs.symlinkSync(full, link);
+      alias = link;
+    }
+    const { line, column } = at(replaced, '<p>');
+    const saved = await request(client, {
+      type: 'edit', transactionId: randomUUID(), file: alias, line, column,
+      expectedDigest: contentDigest(replaced), change: text('Body'),
+    });
+    expect(saved.error).toBeUndefined();
+    const version = saved.changedFiles[0].newDigest as string;
+    expect(version).toMatch(/^[^~]+~[0-9a-f]{8}$/);
+    expect(saved.selectionRemaps.some((item: Heard) => item.oldSourceId.startsWith(`${alias}:`))).toBe(true);
+    expect(saved.selectionRemaps.every((item: Heard) => item.newDigest === version)).toBe(true);
+  });
 });
 
 test('no order of outside saves makes an edit land on another element', () => {
