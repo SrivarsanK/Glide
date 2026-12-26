@@ -761,7 +761,7 @@ export class GlideServer {
       assessOwner: (resolved, tagName) => this.assessOwner(resolved, tagName),
       putBounded: (map, key, value, limit) => this.putBounded(map, key, value, limit),
       inspectAnimationAt: (file, line, column) => this.inspectAnimationAt(file, line, column),
-      handleSourceMutation: (ws, message) => this.handleSourceMutation(ws, message),
+      handleSourceMutation: (ws, message, beforeSave) => this.handleSourceMutation(ws, message, beforeSave),
       broadcast: (msg, except) => this.broadcast(msg, except),
       pageOf: ws => this.authenticated.get(ws),
       isNews: result => this.isNews(result),
@@ -891,7 +891,7 @@ export class GlideServer {
     return true;
   }
 
-  private async handleSourceMutation(ws: WebSocket, message: MutationMessage): Promise<void> {
+  private async handleSourceMutation(ws: WebSocket, message: MutationMessage, beforeSave?: () => void): Promise<void> {
     const transactionId = (message.type === 'batch-edit' && message.batchId) || message.transactionId || '';
     let edits: AnyEdit[];
     if (message.type === 'batch-edit') {
@@ -931,7 +931,7 @@ export class GlideServer {
       if (proof) { op.expectedDigest = proof.digest; op.hash = proof.hash; }
     }
     const startedAt = Date.now();
-    const result = await this.mutations.execute(transactionId, operations, 'you', this.authenticated.get(ws));
+    const result = await this.mutations.execute(transactionId, operations, 'you', this.authenticated.get(ws), beforeSave);
     const saved = result.success && this.isNews(result);
     // The update goes before the reply, as for an undo: the editor may act on the list as soon as it has the reply.
     // Nothing is awaited until all of it is sent: another save could land meanwhile, and this reply would name its step.

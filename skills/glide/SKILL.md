@@ -113,6 +113,8 @@ next. Your edit is refused when:
 - another program changed the element, or someone else set the text that you set or delete (`CONFLICT`)
 - the element was deleted, or an earlier edit by an agent moved it, you or another one (`STALE_NODE`)
 - your version is more than 100 saves old, or Glide restarted since (`STALE_DIGEST`)
+- you already sent the same insert or duplicate with this version (`STALE_DIGEST`). When a call gives no answer,
+  read the file first: the edit may be in it
 
 Call `get_tree` after your own insert, delete or move, because the answer does not say where the other
 elements went. Call it after a refusal too, and find your element's new reference before you retry. Do not

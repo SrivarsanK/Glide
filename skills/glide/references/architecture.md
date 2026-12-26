@@ -71,7 +71,7 @@ The selection and staged edits follow their elements; a selection ends when its 
 ## 4. Transactions (`packages/server/src/mutation-service.ts`)
 
 - **One at a time.** Transactions run in sequence.
-- **Idempotent.** A repeated transaction ID returns the first successful result, and with different content gives `TRANSACTION_CONFLICT`. The server keeps the 200 most recent results. After that the ID gives `STALE_DIGEST`, so a late retry is not saved twice. A failed request is not kept, so its ID runs again.
+- **Idempotent.** A repeated transaction ID returns the first successful result, and with different content gives `TRANSACTION_CONFLICT`. The server keeps the 200 most recent results. After that the ID gives `STALE_DIGEST`, so a late retry is not saved twice. A failed request is not kept, so its ID runs again. All of this ends when the server restarts, so read the file before sending a request from an earlier session again. MCP calls have no ID: an `insert_markup` or `duplicate_element` that is sent again with the same `expectedDigest` gives `STALE_DIGEST` instead.
 - **Digest gate.** Each operation has `expectedDigest` (SHA-256 of the file). The digest is the one the line number came from, never a newer one. When the file changed since, the revision log moves the operation to the newest version, or refuses it. If one operation or side-effect file is refused, the whole transaction is.
 - **Revision log** (`packages/server/src/revisions.ts`). The last 100 saves of each file, in memory only. A save by Glide records where each element went; an outside save is compared line by line.
 
@@ -83,7 +83,7 @@ The selection and staged edits follow their elements; a selection ends when its 
   | The element's text, by an agent or in another tab, and now someone else sets its text or deletes it | `CONFLICT` |
   | Something in the element, outside Glide | `CONFLICT` |
   | Anything outside Glide in a file that decides which `cva` definition the edit reaches (the element's file, the definition's file, re-exports between them) | `CONFLICT` |
-  | The element was deleted, also when another program put an equal one back | `STALE_NODE`, unless the whole file is at `expectedDigest` again |
+  | The element was deleted, also when an equal one was put in its place. What Undo brings back is the same element | `STALE_NODE`, unless the whole file is at `expectedDigest` again |
   | The file is not at `expectedDigest`, and that version is not in the log any more: the file was last at it more than 100 saves ago, or before the server restarted | `STALE_DIGEST` |
 
 - **Element gate (JSX).** An optional hash on the element gives `STALE_NODE` if the element changed.

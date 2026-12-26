@@ -3,6 +3,7 @@ import * as path from 'path';
 import { randomBytes } from 'node:crypto';
 import { isIgnoredWatchPath, type AssetCategory, type ProjectAsset } from '@srivarsank/core';
 import { ProjectPaths } from './project-paths.js';
+import { contentDigest } from './revisions.js';
 
 const ALLOWED_ASSET_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp',
@@ -577,18 +578,47 @@ export function saveUploadedAsset(
   return `/assets/${encodeURIComponent(fileName)}`;
 }
 
-/** Save uploaded bytes (e.g. a pasted image or sanitized large SVG) under `public/assets/` without overwriting existing files. */
+function validateAssetUpload(bytes: Uint8Array, fileName: string, allowSvg: boolean): { ext: string; stem: string } {
+  const name = validateAssetName(fileName, allowSvg);
+  const limit = name.ext === '.svg' ? MAX_SVG_ASSET_BYTES : MAX_ASSET_BYTES;
+  if (!bytes.byteLength || bytes.byteLength > limit) {
+    throw new Error(`INVALID_ASSET: Asset size must be between 1 byte and ${Math.round(limit / 1024)} KB.`);
+  }
+  return name;
+}
+
+/**
+ * Where a pasted SVG goes under `public/assets/`. The name comes from its content, with a number when another file has that
+ * name, so the same graphic gets the same URL again. `save` writes it, and never over another file.
+ */
+export function pastedGraphic(projectRoot: string, svg: string): { url: string; save: () => void } {
+  const bytes = Buffer.from(svg, 'utf8'), paths = new ProjectPaths(projectRoot);
+  const { stem, ext } = validateAssetUpload(bytes, `pasted-graphic-${contentDigest(svg).slice(0, 16)}.svg`, true);
+  for (let number = 1; ; number++) {
+    const name = `${stem}${number > 1 ? `-${number}` : ''}${ext}`, file = paths.resolve(`public/assets/${name}`, false);
+    const exists = fs.existsSync(file);
+    if (exists && !bytes.equals(fs.readFileSync(file))) continue;
+    return {
+      url: `/assets/${name}`,
+      save: () => {
+        if (exists) return;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        try { fs.writeFileSync(file, bytes, { flag: 'wx' }); } catch (error: any) {
+          throw error?.code === 'EEXIST' ? new Error('CONFLICT: Another program just saved a file with the name of this graphic. Paste it again.') : error;
+        }
+      },
+    };
+  }
+}
+
+/** Save uploaded bytes (e.g. a pasted image) under `public/assets/` without overwriting existing files. */
 export function saveUploadedAssetBuffer(
   projectRoot: string,
   bytes: Uint8Array,
   fileName: string,
   options?: { allowSvg?: boolean }
 ): string {
-  const { ext, stem } = validateAssetName(fileName, options?.allowSvg === true);
-  const limit = ext === '.svg' ? MAX_SVG_ASSET_BYTES : MAX_ASSET_BYTES;
-  if (!bytes.byteLength || bytes.byteLength > limit) {
-    throw new Error(`INVALID_ASSET: Asset size must be between 1 byte and ${Math.round(limit / 1024)} KB.`);
-  }
+  const { ext, stem } = validateAssetUpload(bytes, fileName, options?.allowSvg === true);
   const paths = new ProjectPaths(projectRoot);
   const assetsDir = paths.resolve('public/assets', false);
   if (!fs.existsSync(assetsDir)) {

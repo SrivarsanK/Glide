@@ -75,12 +75,14 @@ interface BufferState {
   /** Where this save leaves the elements, and which ones get new text. */
   moves: Map<string, Move>;
   rewritten: Set<string>;
+  lost?: boolean;
+  added: string[];
 }
 
 const placeKey = ({ line, column }: Place) => `${line}:${column}`;
 
 /** The place that a source reference names. A local reference counts its columns from 0. */
-export function refPlace(ref: string | undefined) {
+function refPlace(ref: string | undefined) {
   const point = parseSourceRef(ref, { allowLocal: true, minCoord: 0 });
   return point && { ...point, column: point.column + (point.local ? 1 : 0) };
 }
@@ -140,9 +142,9 @@ export class MutationService {
     return this.completed.get(transactionId)?.applied ?? [];
   }
 
-  /** `page` tells the user's editor tabs apart. */
-  execute(transactionId: string, operations: MutationOperation[], actor: Actor = 'you', page?: string): Promise<MutationResult> {
-    const run = this.queue.then(() => this.apply(transactionId, operations, actor, page));
+  /** `page` tells the user's editor tabs apart. `beforeSave` runs after every check, right before the files are written. */
+  execute(transactionId: string, operations: MutationOperation[], actor: Actor = 'you', page?: string, beforeSave?: () => void): Promise<MutationResult> {
+    const run = this.queue.then(() => this.apply(transactionId, operations, actor, page, undefined, beforeSave));
     this.queue = run.catch(() => undefined);
     return run;
   }
@@ -220,7 +222,7 @@ export class MutationService {
   private openBuffer(file: string, before = fs.readFileSync(file, 'utf8'), mode = fs.statSync(file).mode): BufferState {
     return {
       file, before, after: before, mode, digest: this.revisions.observe(file, before),
-      moves: new Map(), rewritten: new Set(),
+      moves: new Map(), rewritten: new Set(), added: [],
     };
   }
 
@@ -262,7 +264,7 @@ export class MutationService {
     selectionRemaps?: HistoryRemap[];
     deletedSourceIds?: string[];
     createdSourceIds?: string[];
-  }): MutationResult {
+  }, beforeSave?: () => void): MutationResult {
     const failure = (error: string): MutationResult => ({
       transactionId, success: false, error, changedFiles: [], selectionRemaps: [],
       operationResults: operations.map(op => ({ operationId: op.operationId, ok: false, error })),
@@ -374,6 +376,7 @@ export class MutationService {
           remaps: Array<{ oldLine: number; oldColumn: number; oldHash: string; newHash: string; newCoordinates: { line: number; column: number } }>;
         },
       ) => {
+        buffer.lost ||= transformed.removed.length > 0;
         createdSourceIds.push(...transformed.created.map(node => `${edits[0].filePath.replace(/\\/g, '/')}:${node.line}:${node.column}`));
         const canonical = buffer.file.replace(/\\/g, '/');
         for (const edit of edits) {
@@ -442,6 +445,11 @@ export class MutationService {
             // Windows paths may differ only in drive-letter/case spelling. Compare
             // resolved filesystem identities rather than their displayed strings.
             if (path.relative(this.resolveFile(match[1]), buffer.file) !== '') throw new Error('INVALID_TARGET: Structural references must belong to the same file.');
+          }
+          if (actor === 'agent' && (change.type === 'insert-markup' || change.type === 'duplicate')) {
+            const added = JSON.stringify([edit.expectedDigest, edit.line, edit.column, change]);
+            this.revisions.refuseRepeat(buffer.file, edit.expectedDigest, added);
+            buffer.added.push(added);
           }
           const followed = followEdit({ ...edit, change }, buffer, this.revisions, actor, page);
           const { parentId, sources = [] } = followed.change;
@@ -580,6 +588,7 @@ export class MutationService {
         }
       };
       for (const buffer of buffers.values()) check(buffer);
+      beforeSave?.();
       for (const buffer of buffers.values()) {
         if (!buffer.temporary) continue;
         check(buffer);
@@ -622,7 +631,10 @@ export class MutationService {
           path: buffer.file,
           relativePath: this.paths.relative(buffer.file),
           oldDigest: buffer.digest,
-          newDigest: this.revisions.commit(buffer.file, buffer.after, actor, buffer.moves, buffer.rewritten, page),
+          newDigest: this.revisions.commit(buffer.file, buffer.after, {
+            actor, page, moves: buffer.moves, rewritten: buffer.rewritten, added: buffer.added, restored: !!restoration,
+            lost: buffer.lost || !!restoration?.deletedSourceIds?.length,
+          }),
           revisionId: randomUUID(),
         })),
         operationResults: operations.map(op => ({ operationId: op.operationId, ok: true })),

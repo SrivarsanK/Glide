@@ -356,25 +356,27 @@ describe('the lines an outside save changed', () => {
     // Both the first time and the delete are forgotten. The file is one save further on than the second time.
     expect(() => follow([before, list('A', 'C'), before, ...others(99)], 4)).toThrow('STALE_NODE');
     expect(follow([before, list('A', 'C'), before, ...others(99)], 5)).toBe(5);
-    // All of it is forgotten when the file comes back, so nothing says what happened to any element.
-    expect(() => follow([before, ...others(101), before, list('New', 'A', 'B', 'C')], 3)).toThrow('STALE_NODE');
+    // The version is forgotten when the file comes back to it. Then all count as replaced, if an element was lost meanwhile.
+    expect(() => follow([before, list('A', 'C'), ...others(101), before, list('New', 'A', 'B', 'C')], 3)).toThrow('STALE_NODE');
+    const ids = Array.from({ length: 101 }, (_, index) => before.replace('<ul>', `<ul id="${index}">`));
+    expect(follow([before, ...ids, before, list('New', 'A', 'B', 'C')], 3)).toBe(4);
     // Changed back and forth, with nothing deleted.
     const other = list('A', 'B', 'C').replace('  <ul>', '  <ul id="x">');
     expect(follow([...Array.from({ length: 99 }, (_, index) => index % 2 ? other : before), list('New', 'A', 'B', 'C')], 4)).toBe(5);
   });
 
-  test('do lead to an element that Undo brought back, but not to one that another program did', () => {
+  test('do lead to an element that Undo brought back, but not to an equal one that was put in its place', () => {
     const before = list('A', 'B', 'C'), without = list('A', 'C'), after = list('New', 'A', 'B', 'C');
     const moves = (...lines: [number, number][]) => new Map(lines.map(([from, line]) => [`${from}:5`, { line, column: 5, hash: 'same', oldHash: 'same' }]));
     const deleted = () => {
       const log = new RevisionLog(), first = log.observe(file, before);
-      log.commit(file, without, 'you', moves([3, 3], [5, 4]), new Set());
+      log.commit(file, without, { actor: 'you', moves: moves([3, 3], [5, 4]), rewritten: new Set(), lost: true });
       return { log, follow: (line: number) => log.follow(file, first, 'you', 'style', { line, column: 5 }).line };
     };
     const undone = deleted();
     // A comment that comes and goes while it is deleted has nothing to do with it.
     for (const code of [`// Note\n${without}`, without]) undone.log.observe(file, code);
-    undone.log.commit(file, before, 'you', moves([3, 3], [4, 5]), new Set());
+    undone.log.commit(file, before, { actor: 'you', moves: moves([3, 3], [4, 5]), rewritten: new Set(), restored: true });
     for (const code of [list('A', 'B'), before, after]) undone.log.observe(file, code);
     expect(undone.follow(4)).toBe(5);
     expect(() => undone.follow(5)).toThrow('STALE_NODE');
@@ -383,6 +385,39 @@ describe('the lines an outside save changed', () => {
     for (const code of [before, after]) retyped.log.observe(file, code);
     expect(() => retyped.follow(4)).toThrow('STALE_NODE');
     expect(retyped.follow(5)).toBe(6);
+
+    // An insertion with Glide makes a new element too.
+    const inserted = deleted();
+    inserted.log.commit(file, before, { actor: 'you', moves: moves([3, 3], [4, 5]), rewritten: new Set() });
+    inserted.log.observe(file, after);
+    expect(() => inserted.follow(4)).toThrow('STALE_NODE');
+    expect(inserted.follow(5)).toBe(6);
+  });
+
+  test('take the rest of what a tab types into an element that is back, but nothing for its neighbour', () => {
+    const before = list('A', 'B'), log = new RevisionLog(), version = log.observe(file, before);
+    for (const code of [list(), before]) log.observe(file, code);
+    const moves = new Map([3, 4].map(line => [`${line}:5`, { line, column: 5, hash: line === 3 ? 'typed' : 'same', oldHash: line === 3 ? 'empty' : 'same' }]));
+    log.commit(file, list('Typed', 'B'), { actor: 'you', page: 'one', moves, rewritten: new Set(['3:5']) });
+    const type = (page: string, line: number) => log.follow(file, version, 'you', 'text', { line, column: 5 }, page).line;
+    expect(type('one', 3)).toBe(3);
+    expect(() => type('one', 4)).toThrow('STALE_NODE');
+    expect(() => type('two', 3)).toThrow('STALE_NODE');
+  });
+
+  test('go through more saves than Glide keeps when Glide only set values', () => {
+    const value = (color: string) => list('A', 'B').replace('<li>A', `<li style="${color}">A`), first = value('red');
+    const same = (...lines: number[]) => new Map(lines.map(line => [`${line}:5`, { line, column: 5, hash: 'same', oldHash: 'same' }]));
+    const back = (lost: boolean) => {
+      const log = new RevisionLog(), version = log.observe(file, first);
+      const set = (color: string, gone = false) => log.commit(file, value(color), { actor: 'you', moves: gone ? same(3) : same(3, 4), rewritten: new Set(), lost: gone });
+      for (let index = 0; index < 120; index++) set(`${index}`, lost && index === 0);
+      set('red');
+      set('blue');
+      return () => log.follow(file, version, 'you', 'style', { line: 4, column: 5 }).line;
+    };
+    expect(back(false)()).toBe(4);
+    expect(back(true)).toThrow('STALE_NODE');
   });
 
   test('still place the other elements when the file did not parse for a while', () => {
@@ -783,7 +818,7 @@ describe('what a running server tells the open editors', () => {
     expect((await paste('<ul>')).error).toBeUndefined();
     expect(f.read()).toMatch(/<\/ul>\s*<img src="\/assets\//);
 
-    // Refused only once its file is written, and asked for twice.
+    // Refused when the edit is made, and asked for twice.
     const files = () => fs.readdirSync(path.join(f.root, 'public', 'assets')).length, code = f.read();
     const into = (tag: string, transactionId = randomUUID()) =>
       request(client, { type: 'clipboard-paste', transactionId, kind: 'svg', content, ...target(tag, code), expectedDigest: contentDigest(code) });
@@ -841,30 +876,45 @@ describe('what a running server tells the open editors', () => {
     expect(fs.existsSync(path.join(f.root, 'public', graphic))).toBe(true);
   });
 
-  test('a refused paste takes no file away, and the next try uses its graphic unless another program changed it', async () => {
+  test('a refused paste leaves no graphic behind, and a repeated one finds the graphic of the first', async () => {
     const f = await startTestProject(PAGE), client = await f.connect(), assets = path.join(f.root, 'public', 'assets');
-    const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
+    const graphic = (start: string) => `<svg xmlns="http://www.w3.org/2000/svg"><path d="${`${start} `.repeat(1000)}" /></svg>`;
     const { mutations } = f.server as unknown as { mutations: MutationService };
-    const paste = (svg = content) => request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content: svg, ...target('<main>'), expectedDigest: contentDigest(PAGE) });
-    vi.spyOn(mutations, 'execute').mockImplementationOnce(async transactionId =>
-      ({ transactionId, success: false, error: 'STALE_NODE: Refused', changedFiles: [], operationResults: [], selectionRemaps: [] }));
-    expect((await paste()).error).toBe('STALE_NODE: Refused');
-    const [name] = fs.readdirSync(assets), graphic = fs.readFileSync(path.join(assets, name), 'utf8');
-    expect((await paste()).success).toBe(true);
+    const paste = (content: string, transactionId: string = randomUUID(), more = {}) => request(client, { type: 'clipboard-paste', transactionId, kind: 'svg', content,
+      ...target('<main>'), expectedDigest: contentDigest(PAGE), ...more });
+    // The item is not in there, which only shows when the edit is made.
+    const { line, column } = target('<li>');
+    expect((await paste(graphic('M0 0'), 'refused', { siblingId: `App.tsx:${line}:${column}`, position: 'after' })).success).toBe(false);
+    expect(fs.existsSync(assets)).toBe(false);
+
+    expect((await paste(graphic('M0 0'))).success).toBe(true);
+    const [name] = fs.readdirSync(assets), saved = fs.readFileSync(path.join(assets, name), 'utf8');
+    expect((await paste(graphic('M0 0'))).success).toBe(true);
     expect(fs.readdirSync(assets)).toEqual([name]);
-    expect(f.read()).toContain(`src="/assets/${name}"`);
 
+    // Another program changed it, so the next paste gets another name, and the same one when it is sent again.
     fs.writeFileSync(path.join(assets, name), '<svg />');
-    expect((await paste()).success).toBe(true);
-    const [other, ...more] = fs.readdirSync(assets).filter(file => file !== name);
-    expect(more).toEqual([]);
-    expect([name, other].map(file => fs.readFileSync(path.join(assets, file), 'utf8'))).toEqual(['<svg />', graphic]);
-    expect(f.read()).toContain(`src="/assets/${other}"`);
+    const answers = [await paste(graphic('M0 0'), 'again'), await paste(graphic('M0 0'), 'again')];
+    expect(answers.map(answer => answer.error)).toEqual([undefined, undefined]);
+    expect(answers[1].changedFiles).toEqual(answers[0].changedFiles);
+    const second = name.replace('.svg', '-2.svg');
+    expect(fs.readdirSync(assets).sort()).toEqual([second, name].sort());
+    expect([name, second].map(file => fs.readFileSync(path.join(assets, file), 'utf8'))).toEqual(['<svg />', saved]);
+    expect(f.read()).toContain(`src="/assets/${second}"`);
 
-    // Each graphic finds its own file again.
-    const second = content.replace('M0 0', 'M1 1');
-    expect([(await paste(second)).success, (await paste(second)).success]).toEqual([true, true]);
-    expect(fs.readdirSync(assets)).toHaveLength(3);
+    // The ID belongs to another request, and its graphic is a new one.
+    expect((await paste(graphic('M1 1'), 'again')).error).toMatch(/^TRANSACTION_CONFLICT/);
+    // The URL does not depend on which other graphics are there.
+    const another = await paste(graphic('M1 1'), 'another');
+    const third = path.join(assets, fs.readdirSync(assets).find(file => ![name, second].includes(file))!);
+    for (const file of [name, second]) fs.rmSync(path.join(assets, file));
+    expect((await paste(graphic('M1 1'), 'another')).changedFiles).toEqual(another.changedFiles);
+    // Another program takes the name just before the save.
+    fs.rmSync(third);
+    const execute = mutations.execute.bind(mutations), code = f.read();
+    vi.spyOn(mutations, 'execute').mockImplementationOnce((...args) => { fs.writeFileSync(third, 'theirs'); return execute(...args); });
+    expect((await paste(graphic('M1 1'))).error).toMatch(/^CONFLICT/);
+    expect([f.read(), fs.readFileSync(third, 'utf8')]).toEqual([code, 'theirs']);
   });
 
   test('text typed into two elements is two undo steps, also when the second one now has the place that the first one had', async () => {
@@ -928,6 +978,27 @@ describe('what a running server tells the open editors', () => {
     expect([await edit(), (await request(a, undo)).success, await edit(), (await request(a, undo)).success]).toEqual([true, true, true, true]);
     await sync(b);
     expect(heard.map(message => message.action ?? message.type)).toEqual(['source-saved', 'undo', 'source-saved', 'synced']);
+  });
+
+  test('an agent that sends an insertion again adds nothing, unless it read the file again or the first one was undone', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), expectedDigest = contentDigest(PAGE);
+    const source = (tag: string, code = PAGE) => { const { line, column } = at(code, tag); return `App.tsx:${line}:${column}`; };
+    const insert = (markup: string, version = expectedDigest) => callTool(f, 'insert_markup', { source: source('<ul>'), markup, expectedDigest: version });
+    const duplicate = () => callTool(f, 'duplicate_element', { source: source('<p>'), expectedDigest });
+    for (const add of [() => insert('<li>New</li>'), duplicate]) {
+      expect((await add()).isError).toBeFalsy();
+      const saved = f.read();
+      expect((await add()).text).toMatch(/STALE_DIGEST: .*already/);
+      expect(f.read()).toBe(saved);
+    }
+    expect((await insert('<li>Other</li>')).isError).toBeFalsy();
+    const { digest } = JSON.parse((await callTool(f, 'get_tree', { file: 'App.tsx' })).text);
+    const now = source('<ul>', f.read());
+    expect((await callTool(f, 'insert_markup', { source: now, markup: '<li>New</li>', expectedDigest: digest })).isError).toBeFalsy();
+    expect(f.read().match(/<li>New/g)).toHaveLength(2);
+    for (let step = 0; step < 4; step++) expect((await request(client, { type: 'undo', transactionId: randomUUID() })).success).toBe(true);
+    expect(f.read()).toBe(PAGE);
+    expect((await insert('<li>New</li>')).isError).toBeFalsy();
   });
 
   test('a request that is sent again when its answer is forgotten is refused, so nothing is saved twice', async () => {

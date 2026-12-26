@@ -35,15 +35,15 @@ import {
 } from '@srivarsank/core';
 import { inspectJSXProps, jsxElementRange, listWorkspaceObjects } from '@srivarsank/ast-writer';
 import type { HistoryStore } from './history-manager.js';
-import { refPlace, type MutationOperation, type MutationService } from './mutation-service.js';
+import { type MutationOperation, type MutationService } from './mutation-service.js';
 import { handleInspectScopes } from './edit-scopes.js';
-import { contentDigest, type Place } from './revisions.js';
+import type { Place } from './revisions.js';
 import type { ProjectPaths } from './project-paths.js';
 import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js';
 import { checkOwnerEditError, ownerProofFor } from './next-owner.js';
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { formatRelativeProjectPath } from './mutation-log.js';
-import { listProjectAssets, saveUploadedAssetBuffer } from './assets.js';
+import { listProjectAssets, pastedGraphic } from './assets.js';
 import { findTemplateElementRange, isTemplateFile } from './template-mutations.js';
 import { sendMessage, type parseRequest } from './ws-messages.js';
 
@@ -79,7 +79,7 @@ export interface GlideWsContext {
   inspectAnimationAt: (file: string, line: number, column: number) => InspectedAnimation;
   /** Returns whether this call saved something. */
   /** Whether it saved something new. Undefined when a failed save could not be taken back. */
-  handleSourceMutation: (ws: WebSocket, message: MutationMessage) => Promise<void>;
+  handleSourceMutation: (ws: WebSocket, message: MutationMessage, beforeSave?: () => void) => Promise<void>;
   broadcast: (msg: ServerMessage, except?: WebSocket) => void;
   pageOf: (ws: WebSocket) => string | undefined;
   isNews: (result: MutationResult) => boolean;
@@ -337,10 +337,10 @@ function handleElementSource(ws: WebSocket, message: ClientMessage<'get-element-
   }
 }
 
-/** The element an edit names and the version it names it in, once it is clear that the edit can be saved. */
+/** The element an edit names, the version it names it in, and where it is now. */
 function requireEditTarget(
   file: string,
-  message: { line: number; column: number; expectedDigest?: string; hash?: string; siblingId?: string },
+  message: { line: number; column: number; expectedDigest?: string; hash?: string },
   ctx: GlideWsContext,
 ): { line: number; column: number; expectedDigest: string; hash: string | undefined; now: Place } {
   const { line, column } = message;
@@ -356,12 +356,7 @@ function requireEditTarget(
   }
   const hash = proof?.hash ?? message.hash;
   ctx.mutations.revisions.observe(file, fs.readFileSync(file, 'utf8'));
-  const follow = (place: Place) => ctx.mutations.revisions.follow(file, expectedDigest, 'you', 'attribute', place);
-  const now = follow({ line, column, hash }), sibling = refPlace(message.siblingId);
-  // A large pasted graphic is saved as a file before the edit, so a sibling that is gone has to refuse the paste here.
-  if (sibling) follow(sibling);
-  const readOnly = ctx.ownerReadonly.get(ctx.ownerKey(file, now.line, now.column) ?? '');
-  if (readOnly) throw new Error(readOnly);
+  const now = ctx.mutations.revisions.follow(file, expectedDigest, 'you', 'attribute', { line, column, hash });
   return { line, column, expectedDigest, hash, now };
 }
 
@@ -373,16 +368,12 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
     }
     const { line, column, expectedDigest, hash } = requireEditTarget(file, message, ctx);
     const { kind, alt = '', content = '' } = message;
-    let markup = '';
+    let markup = '', graphic: ReturnType<typeof pastedGraphic> | undefined;
     if (kind === 'svg') {
       const sanitized = sanitizeClipboardMarkup(content, 'svg');
       if (Buffer.byteLength(content, 'utf8') > SVG_INLINE_LIMIT_BYTES) {
-        // The name comes from the content, so a second try after a refused or repeated paste finds the file of the first one.
-        const svg = Buffer.from(sanitized.svgXml!, 'utf8'), name = `pasted-graphic-${contentDigest(sanitized.svgXml!).slice(0, 16)}.svg`;
-        const there = ctx.projectPaths.resolve(`public/assets/${name}`, false);
-        const graphic = fs.existsSync(there) && svg.equals(fs.readFileSync(there)) ? `/assets/${name}`
-          : saveUploadedAssetBuffer(ctx.projectPaths.root, svg, name, { allowSvg: true });
-        markup = `<img src=${jsxStringAttr(graphic)} alt=${jsxStringAttr(alt)} />`;
+        graphic = pastedGraphic(ctx.projectPaths.root, sanitized.svgXml!);
+        markup = `<img src=${jsxStringAttr(graphic.url)} alt=${jsxStringAttr(alt)} />`;
       } else {
         markup = sanitized.jsx;
       }
@@ -413,7 +404,7 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
         siblingId: message.siblingId,
         position: message.position,
       },
-    });
+    }, graphic?.save);
   } catch (error: any) {
     sendMessage(ws, {
       type: 'status',
