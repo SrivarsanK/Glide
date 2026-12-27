@@ -1028,7 +1028,7 @@ function leaveVersion(file, known) {
 function enterVersion(file, known, digest) {
   if (typeof canvasComments === 'undefined') return;
   if (!known) datePins(file, digest);
-  if (canvasComments.some(isReplaced)) { keepMarks(); saveComments(); }
+  keepMarks();
   renderComments();
   staging.refresh();
 }
@@ -1071,8 +1071,11 @@ function isReplaced(item) {
 /** The server names versions anew when it starts again, and this one can have the note's name then. So the note keeps the mark. */
 function keepMarks() {
   const keep = item => (item && !item.changed && isReplaced(item) ? { ...item, changed: true } : item);
-  canvasComments = canvasComments.map(keep);
   draftAnchor = keep(draftAnchor);
+  const kept = canvasComments.map(keep);
+  if (kept.every((item, index) => item === canvasComments[index])) return;
+  canvasComments = kept;
+  saveComments();
 }
 
 /** A version that comes without a tree. */
@@ -1469,7 +1472,7 @@ function applyTransactionMappings(message, untracked = []) {
   if (typeof draftAnchor !== 'undefined' && draftAnchor && draftAnchor.source && !draftAnchor.gone && !draftRevived) {
     draftAnchor = movePin(draftAnchor);
   }
-  if (commentsMoved) keepMarks();
+  if (typeof canvasComments !== 'undefined') keepMarks();
   if (commentsMoved && typeof saveComments === 'function') saveComments();
   if (!remaps.length) return;
   selectedSources = selectedSources.map(remap);

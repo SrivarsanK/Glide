@@ -78,7 +78,7 @@ export interface GlideWsContext {
   putBounded: <V>(map: Map<string, V>, key: string, value: V, limit: number) => void;
   inspectAnimationAt: (file: string, line: number, column: number) => InspectedAnimation;
   /** Execute a source mutation transaction and broadcast results to open tabs. */
-  handleSourceMutation: (ws: WebSocket, message: MutationMessage, beforeSave?: () => (() => void) | void) => Promise<void>;
+  handleSourceMutation: (ws: WebSocket, message: MutationMessage, beforeSave?: () => void) => Promise<void>;
   broadcast: (msg: ServerMessage, except?: WebSocket) => void;
   pageOf: (ws: WebSocket) => string | undefined;
   isNews: (result: MutationResult) => boolean;

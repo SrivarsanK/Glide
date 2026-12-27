@@ -893,7 +893,7 @@ export class GlideServer {
     return true;
   }
 
-  private async handleSourceMutation(ws: WebSocket, message: MutationMessage, beforeSave?: () => (() => void) | void): Promise<void> {
+  private async handleSourceMutation(ws: WebSocket, message: MutationMessage, beforeSave?: () => void): Promise<void> {
     const transactionId = (message.type === 'batch-edit' && message.batchId) || message.transactionId || '';
     let edits: AnyEdit[];
     if (message.type === 'batch-edit') {

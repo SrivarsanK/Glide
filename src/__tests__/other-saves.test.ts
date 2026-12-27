@@ -251,11 +251,22 @@ describe('a comment pin belongs to the version it was placed on', () => {
     pinned(reopened.run);
     reopened.run(`stored = ${JSON.stringify(run('stored'))}; loadComments(); openComments()`);
     expect(reopened.run('canvasComments.map(isPinChanged)')).toEqual([true]);
-    // A note that is still being written gets it too.
-    reopened.run(`draftAnchor = { source: 'App.tsx:3:5', digest: getFileDigest('App.tsx') }`);
+    // A note that is still being written gets it too, also when it is the only one.
+    const draft = () => reopened.run('[isPinLost(draftAnchor), draftAnchor.changed]');
+    reopened.run(`stored = '[]'; loadComments(); draftAnchor = { source: 'App.tsx:3:5', digest: getFileDigest('App.tsx') }`);
     reopened.outside(P, B);
     reopened.outside(H1, P, B);
-    expect(reopened.run('[isPinLost(draftAnchor), draftAnchor.changed]')).toEqual([false, true]);
+    expect(draft()).toEqual([false, true]);
+    // Here the editor only hears of the version, with the tree.
+    const hear = (mark: string) => reopened.receive({
+      type: 'tree', file: 'App.tsx', requestedFile: 'App.tsx', digest: `${(reopened.run(`getFileDigest('App.tsx')`) as string).split('~')[0]}~${mark}`, tree: [], workspaceObjects: [], generation: 1,
+    });
+    reopened.run(`draftAnchor = { source: 'App.tsx:3:5', digest: getFileDigest('App.tsx') }`);
+    hear('00000000');
+    expect(draft()).toEqual([false, true]);
+    reopened.run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:3:5', digest: getFileDigest('App.tsx') }]); loadComments()`);
+    hear('11111111');
+    expect(reopened.run('JSON.parse(stored)[0].changed')).toBe(true);
     outside('<nav>Menu</nav>', H1, P, B);
     expect([run('pins()'), marks()]).toEqual([[['4:5', false], ['5:5', false]], [true, false]]);
   });

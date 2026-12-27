@@ -1046,20 +1046,6 @@ describe('what a running server tells the open editors', () => {
     expect(fs.existsSync(path.join(f.root, 'public', graphic))).toBe(true);
   });
 
-  test('a pasted graphic stays when another program renames the file before the failed save can be taken back', async () => {
-    const f = await startTestProject(PAGE), client = await f.connect();
-    const content = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M0 0 '.repeat(1000)}" /></svg>`;
-    const { options } = (f.server as unknown as { mutations: { options: { onSaved?: () => void } } }).mutations;
-    options.onSaved = () => {
-      fs.renameSync(path.join(f.root, 'App.tsx'), path.join(f.root, 'Page.tsx'));
-      throw new Error('Disk full');
-    };
-    expect((await request(client, { type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', content, ...target('<main>'), expectedDigest: contentDigest(PAGE) })).success).toBe(false);
-    await sync(client);
-    const [, graphic] = /src="(.*?)"/.exec(fs.readFileSync(path.join(f.root, 'Page.tsx'), 'utf8'))!;
-    expect(fs.existsSync(path.join(f.root, 'public', graphic))).toBe(true);
-  });
-
   test('a refused paste leaves no graphic behind, and a repeated one finds the graphic of the first', async () => {
     const f = await startTestProject(PAGE), client = await f.connect(), assets = path.join(f.root, 'public', 'assets');
     const graphic = (start: string) => `<svg xmlns="http://www.w3.org/2000/svg"><path d="${`${start} `.repeat(1000)}" /></svg>`;
@@ -1383,9 +1369,8 @@ describe('what a running server tells the open editors', () => {
     // The file goes between the check and the save.
     const second = pastedGraphic(f.root, svg);
     fs.rmSync(assetPath);
-    const takeBack = second.save();
+    second.save();
     expect(fs.existsSync(assetPath)).toBe(true);
-    expect(typeof takeBack).toBe('function');
 
     // Another program writes over it between the check and the save.
     const third = pastedGraphic(f.root, svg);
@@ -1394,44 +1379,30 @@ describe('what a running server tells the open editors', () => {
     fs.rmSync(assetPath);
   });
 
-  test('a failed save takes back only the graphic that it wrote', async () => {
+  test('a failed save leaves its graphic for the next try, whatever another program did with it', async () => {
     const f = await startTestProject(PAGE), client = await f.connect();
     await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
-    const { options } = (f.server as unknown as { mutations: { options: { rename?: typeof fs.renameSync; onPersist?: () => void } } }).mutations;
-    const { rename, onPersist } = options, assets = path.join(f.root, 'public', 'assets');
-    const saved = () => (fs.existsSync(assets) ? fs.readdirSync(assets).length : 0);
-    const paste = (size: number) => request(client, {
-      type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', file: 'App.tsx', ...at(f.read(), '<p>'), expectedDigest: contentDigest(f.read()),
-      content: `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M4 4 '.repeat(size)}" /></svg>`,
-    });
-    options.rename = () => { throw new Error('EIO: the disk failed'); };
-    expect([(await paste(1000)).success, saved()]).toEqual([false, 0]);
+    const { options } = (f.server as unknown as { mutations: { options: { rename?: typeof fs.renameSync } } }).mutations;
+    const { rename } = options, assets = path.join(f.root, 'public', 'assets');
+    const saved = () => fs.readdirSync(assets).map(name => fs.readFileSync(path.join(assets, name), 'utf8'));
+    const paste = async (size: number, beforeItFails?: () => void) => {
+      if (beforeItFails) options.rename = () => { beforeItFails(); throw new Error('EIO: the disk failed'); };
+      const result = await request(client, {
+        type: 'clipboard-paste', transactionId: randomUUID(), kind: 'svg', file: 'App.tsx', ...at(f.read(), '<p>'), expectedDigest: contentDigest(f.read()),
+        content: `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M4 4 '.repeat(size)}" /></svg>`,
+      });
+      options.rename = rename;
+      return result.success;
+    };
+    expect([await paste(1000, () => {}), saved().length, f.read()]).toEqual([false, 1, PAGE]);
+    expect([await paste(1000), saved().length]).toEqual([true, 1]);
 
-    options.rename = rename;
-    expect([(await paste(1000)).success, saved()]).toEqual([true, 1]);
-    options.rename = () => { throw new Error('EIO: the disk failed'); };
-    expect([(await paste(1000)).success, saved()]).toEqual([false, 1]);
-
-    // Another program has the graphic now: it wrote over it, or put a file with the same bytes in its place.
-    const names = () => fs.readdirSync(assets).map(name => path.join(assets, name)), [kept] = names();
-    const fresh = () => names().find(file => file !== kept)!;
-    options.rename = () => { fs.writeFileSync(fresh(), '<svg>mine</svg>'); throw new Error('EIO: the disk failed'); };
-    expect([(await paste(1002)).success, fs.readFileSync(fresh(), 'utf8')]).toEqual([false, '<svg>mine</svg>']);
-    fs.rmSync(fresh());
-    options.rename = () => { fs.copyFileSync(fresh(), path.join(f.root, 'copy.svg')); fs.renameSync(path.join(f.root, 'copy.svg'), fresh()); throw new Error('EIO: the disk failed'); };
-    expect([(await paste(1002)).success, saved()]).toEqual([false, 2]);
-    fs.rmSync(fresh());
-
-    // Another program changes the page before it can be put back, so the page keeps the new image.
-    options.rename = rename;
-    options.onPersist = () => { f.write('App.tsx', `${f.read()}// mine\n`); throw new Error('EIO: the disk failed'); };
-    const failed = await paste(1001);
-    options.onPersist = onPersist;
-    expect([failed.success, failed.error.includes('RECOVERY_CONFLICT'), saved()]).toEqual([false, true, 2]);
-    expect(f.read().match(/pasted-graphic-/g)).toHaveLength(2);
+    const known = fs.readdirSync(assets), added = () => path.join(assets, fs.readdirSync(assets).find(name => !known.includes(name))!);
+    expect([await paste(1002, () => fs.writeFileSync(added(), 'mine')), saved().includes('mine')]).toEqual([false, true]);
+    expect([await paste(1002), saved().includes('mine'), saved().length]).toEqual([true, true, 3]);
   });
 
-  test('a pasted graphic that is only partly written is removed again', async () => {
+  test('a pasted graphic is there in full or not at all', async () => {
     const f = await startTestProject(PAGE), svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M4 4 '.repeat(1000)}" /></svg>`;
     const names = () => fs.readdirSync(path.join(f.root, 'public', 'assets'));
     const write = vi.spyOn(nodeFs, 'writeFileSync').mockImplementationOnce((file, data) => {
@@ -1450,28 +1421,22 @@ describe('what a running server tells the open editors', () => {
     expect(names()).toEqual([expect.stringMatching(/^pasted-graphic-[0-9a-f]{16}\.svg$/)]);
   });
 
-  test('a file that takes the place of a pasted graphic while that is removed is not deleted', async () => {
+  test('a pasted graphic is saved on a disk without hard links too, and not over the file of another program', async () => {
     const f = await startTestProject(PAGE), svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M4 4 '.repeat(1000)}" /></svg>`;
-    const assets = path.join(f.root, 'public', 'assets'), files = () => fs.readdirSync(assets).map(name => fs.readFileSync(path.join(assets, name), 'utf8')).sort();
-    const { rmSync, writeFileSync, renameSync } = nodeFs;
-    for (const later of [[], ['later']]) {
-      const graphic = pastedGraphic(f.root, svg), remove = graphic.save()!, file = path.join(f.root, 'public', graphic.url);
-      const rename = vi.spyOn(nodeFs, 'renameSync').mockImplementationOnce((from, to) => {
-        rmSync(from);
-        writeFileSync(from, 'first');
-        renameSync(from, to);
-        later.forEach(text => writeFileSync(from, text));
-      });
+    const first = pastedGraphic(f.root, svg), file = path.join(f.root, 'public', first.url), files = () => fs.readdirSync(path.dirname(file)).map(name => fs.readFileSync(path.join(path.dirname(file), name), 'utf8'));
+    const link = vi.spyOn(nodeFs, 'linkSync').mockImplementation(() => { throw new Error('EPERM: operation not permitted, link'); });
+    syncBuiltinESMExports();
+    try {
+      first.save();
+      expect(files()).toEqual([svg]);
+      fs.rmSync(file);
+      link.mockImplementation(() => { fs.writeFileSync(file, 'mine'); throw new Error('EPERM: operation not permitted, link'); });
+      expect(() => first.save()).toThrow(/^CONFLICT:/);
+      expect(files()).toEqual(['mine']);
+    } finally {
+      link.mockRestore();
       syncBuiltinESMExports();
-      try { remove(); } finally {
-        rename.mockRestore();
-        syncBuiltinESMExports();
-      }
-      expect([files(), fs.readFileSync(file, 'utf8')]).toEqual([['first', ...later], later[0] ?? 'first']);
-      fs.rmSync(assets, { recursive: true });
     }
-    pastedGraphic(f.root, svg).save()!();
-    expect(files()).toEqual([]);
   });
 
   test('a pasted graphic is not written through a link that took the place of its folder', async () => {

@@ -145,8 +145,8 @@ export class MutationService {
     return this.completed.get(transactionId)?.applied ?? [];
   }
 
-  /** `page` tells the user's editor tabs apart. `beforeSave` runs after every check, right before the files are written, and can return how to undo it when they are not. */
-  execute(transactionId: string, operations: MutationOperation[], actor: Actor = 'you', page?: string, beforeSave?: () => (() => void) | void): Promise<MutationResult> {
+  /** `page` tells the user's editor tabs apart. `beforeSave` runs after every check, right before the files are written. */
+  execute(transactionId: string, operations: MutationOperation[], actor: Actor = 'you', page?: string, beforeSave?: () => void): Promise<MutationResult> {
     const run = this.queue.then(() => this.apply(transactionId, operations, actor, page, undefined, beforeSave));
     this.queue = run.catch(() => undefined);
     return run;
@@ -267,14 +267,13 @@ export class MutationService {
     selectionRemaps?: HistoryRemap[];
     deletedSourceIds?: string[];
     createdSourceIds?: string[];
-  }, beforeSave?: () => (() => void) | void): MutationResult {
+  }, beforeSave?: () => void): MutationResult {
     const failure = (error: string): MutationResult => ({
       transactionId, success: false, error, changedFiles: [], selectionRemaps: [],
       operationResults: operations.map(op => ({ operationId: op.operationId, ok: false, error })),
     });
     const buffers = new Map<string, BufferState>();
     const written: BufferState[] = [];
-    let rollbackBeforeSave: (() => void) | void = undefined;
     const rename = retryBusy(this.options.rename ?? fs.renameSync);
     try {
       if (!transactionId || !operations.length) throw new Error('INVALID_TRANSACTION: A transaction needs an ID and operations.');
@@ -603,7 +602,7 @@ export class MutationService {
         }
       };
       for (const buffer of buffers.values()) check(buffer);
-      rollbackBeforeSave = beforeSave?.();
+      beforeSave?.();
       for (const buffer of buffers.values()) {
         if (!buffer.temporary) {
           // The text can be the same with other elements in it. Then only the version changes.
@@ -675,7 +674,6 @@ export class MutationService {
       return result;
     } catch (error) {
       let reason = error instanceof Error ? error.message : String(error);
-      let rollbackFailed = false;
       for (const buffer of written.reverse()) {
         if (buffer.after === buffer.before) continue;
         let recovery: string | undefined;
@@ -688,7 +686,6 @@ export class MutationService {
           retryBusy(this.options.rename ?? fs.renameSync)(recovery, buffer.file);
           recovery = undefined;
         } catch (rollbackError) {
-          rollbackFailed = true;
           reason += ` ${String(rollbackError)}`;
         } finally {
           if (recovery) {
@@ -696,8 +693,6 @@ export class MutationService {
           }
         }
       }
-      // A file that could not be put back can still name what was saved with it.
-      if (!rollbackFailed) rollbackBeforeSave?.();
       return failure(reason);
     } finally {
       for (const buffer of buffers.values()) {

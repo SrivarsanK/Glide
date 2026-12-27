@@ -600,10 +600,10 @@ function readUniqueRegularFile(file: string): Buffer | 'missing' | 'conflict' {
 
 /**
  * Where a pasted SVG goes under `public/assets/`. The name comes from its content, with a number when another file has that
- * name, so the same graphic gets the same URL again. `save` writes it, and never over another file. When it wrote one, it returns
- * how to remove that again, for a page that could not be saved.
+ * name, so the same graphic gets the same URL again. `save` writes it, and never over another file. It stays when the page cannot
+ * be saved after that, as it does after Undo, and the next paste of it uses it again.
  */
-export function pastedGraphic(projectRoot: string, svg: string): { url: string; save: () => (() => void) | void } {
+export function pastedGraphic(projectRoot: string, svg: string): { url: string; save: () => void } {
   const bytes = Buffer.from(svg, 'utf8'), paths = new ProjectPaths(projectRoot);
   const { stem, ext } = validateAssetUpload(bytes, `pasted-graphic-${contentDigest(svg).slice(0, 16)}.svg`, true);
   for (let number = 1; ; number++) {
@@ -616,40 +616,22 @@ export function pastedGraphic(projectRoot: string, svg: string): { url: string; 
         // A link can have taken the place of a folder since.
         if (paths.resolve(`public/assets/${name}`, false) !== file) throw new Error('CONFLICT: The folder for pasted graphics was replaced. Paste it again.');
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        let handle: number;
-        try { handle = fs.openSync(file, 'wx'); } catch (error) {
+        // Only a complete file gets the name. Nothing removes it again: by then it can be the one of another program.
+        const part = path.join(path.dirname(file), `.glide-${randomUUID()}.tmp`);
+        try {
+          fs.writeFileSync(part, bytes, { flag: 'wx' });
+          // Some disks have no hard links.
+          try { fs.linkSync(part, file); } catch { fs.copyFileSync(part, file, fs.constants.COPYFILE_EXCL); }
+        } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
           // Another paste of the same graphic can have saved it in the meantime.
           const current = readUniqueRegularFile(file);
           if (current === 'missing' || current === 'conflict' || !bytes.equals(current)) {
             throw new Error('CONFLICT: Another program just saved a file with the name of this graphic. Paste it again.');
           }
-          return;
+        } finally {
+          try { fs.rmSync(part, { force: true }); } catch {}
         }
-        const { ino } = fs.fstatSync(handle, { bigint: true });
-        // Another program can have changed or replaced it by then. Then it is not this one anymore.
-        const remove = (written: (now: Buffer) => boolean) => {
-          const isMine = (at: string) => {
-            const now = readUniqueRegularFile(at);
-            return typeof now !== 'string' && written(now) && fs.lstatSync(at, { bigint: true }).ino === ino;
-          };
-          const aside = path.join(path.dirname(file), `.glide-${randomUUID()}.tmp`);
-          try {
-            if (!isMine(file)) return;
-            // It can also be replaced right after that. Under a name that nobody else knows it cannot.
-            fs.renameSync(file, aside);
-            // A link never takes the place of a file. When there is one again, both stay.
-            if (!isMine(aside)) fs.linkSync(aside, file);
-            fs.rmSync(aside);
-          } catch { /* It stays. */ }
-        };
-        try {
-          try { fs.writeFileSync(handle, bytes); } finally { fs.closeSync(handle); }
-        } catch (error) {
-          remove(part => bytes.subarray(0, part.length).equals(part));
-          throw error;
-        }
-        return () => remove(all => bytes.equals(all));
       },
     };
   }
