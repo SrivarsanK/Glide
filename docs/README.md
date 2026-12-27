@@ -40,6 +40,7 @@ New to Glide? Start in this order:
 | [Svelte 5 and SvelteKit starter](guides/svelte-starter.md) | Set up Glide on Svelte 5 or SvelteKit, see automatic route discovery, make a first edit, and review Svelte limits |
 | [Astro starter](guides/astro-starter.md) | Wire Glide into `astro.config.mjs`, make a first edit on a `.astro` page, and learn which Astro syntax is static vs. read-only |
 | [Plain HTML + Vite starter](guides/html-starter.md) | Edit plain `index.html` pages visually with no UI framework |
+| [CSS animations and Live Preview](guides/animations.md) | See what each animation looks like, add your first one in five steps, copy ready-made ideas, fix one that is not moving, and check the exact Tailwind v4, Tailwind v3, and plain CSS output |
 | [Glide edit showcase](SHOWCASE.md) | Real before-and-after code diffs across JSX, `cn()`, Tailwind v4, and Vue |
 | [Workspace tour](../README.md#workspace-tour) | Visual tour of the topbar, left rail, Layers, Design/Code/Tokens tabs, `WATCH AST` diff drawer, and keyboard shortcuts ([annotated 17-callout map](../.github/assets/docs/editor-guide.png)) |
 | [Glossary](../GLOSSARY.md) | Plain definitions of Glide terms (stamps, transactions, artboards, Live Preview, MCP) |
