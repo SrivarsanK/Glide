@@ -100,7 +100,7 @@ export function createWorkspaceCanvas(options: {
   function getSelected(): WorkspaceObject | null {
     return allObjects().find(item => isSelected(item.file, item.id)) || null;
   }
-  function setSize(source: string, dims: { width?: number; height?: number }): boolean {
+  function setSize(source: string, dims: { width?: number; height?: number }, digest?: string): boolean {
     if (!source || !dims) return false;
     const value: Record<string, string> = {};
     for (const property of ['width', 'height'] as const) {
@@ -110,8 +110,7 @@ export function createWorkspaceCanvas(options: {
       value[property] = Math.round(n) + 'px';
     }
     if (!Object.keys(value).length) return false;
-    const object = getSelected();
-    options.mutate(object?.source ?? source, { type: 'style', value, authoringRepresentation: 'inline' }, object?.digest);
+    options.mutate(source, { type: 'style', value, authoringRepresentation: 'inline' }, digest);
     return true;
   }
   function render() {
@@ -319,6 +318,7 @@ export function createWorkspaceCanvas(options: {
     update(file: string, objects: WorkspaceObject[], digest?: string) { files.set(file, objects.map(object => ({ ...object, digest }))); render(); },
     clearSelection() { selected = null; syncSelectionClasses(); },
     getSelected,
+    find: (test: (object: WorkspaceObject) => boolean) => allObjects().find(test),
     setSize,
     refresh: render,
   };

@@ -3940,6 +3940,11 @@ function targetPortAnswered(message) {
 // ═══════════════════════════════════════════════════════════════
 // PROPERTIES PANEL
 // ═══════════════════════════════════════════════════════════════
+/** The drawn object that the panel shows, as its list has it. The canvas selects the next one before a field here writes its value. */
+const shownObject = () => {
+  const at = selectedElement && selectedElement.workspaceId && parseSource(selectedElement.source);
+  return at && workspaceCanvas.find(object => object.id === selectedElement.workspaceId && sameSourceFile(object.file, at.file));
+};
 const properties = createProperties({
   selected: () => selectedElement,
   select(element) { selectedElement = element; },
@@ -3953,8 +3958,8 @@ const properties = createProperties({
   editStyles: sendStylePropsChange,
   editClasses: sendMultiClassChange,
   move: sendPositionChange,
-  editDrawn: (source, change) => { const object = workspaceCanvas.getSelected(); if (object) mutateWorkspace(object.source, change, object.digest); },
-  resizeDrawn: (source, size) => workspaceCanvas.setSize(source, size),
+  editDrawn: (source, change) => { const object = shownObject(); if (object) mutateWorkspace(object.source, change, object.digest); },
+  resizeDrawn: (source, size) => { const object = shownObject(); if (object) workspaceCanvas.setSize(object.source, size, object.digest); },
   retag(tagName) {
     const parsed = selectedElement && parseSource(selectedElement.source);
     if (!parsed || !transport.isOpen()) return;

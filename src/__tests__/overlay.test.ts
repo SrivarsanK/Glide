@@ -357,11 +357,13 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
     ], 'o1');
     const rowLabelled = (label: string) => layers.children.find((c: any) => c.getAttribute && c.getAttribute('aria-label') === label);
     rowLabelled('Select Other card').dispatch('click', { target: {} });
-    canvas.update('App.tsx', [appObject]);
+    canvas.update('App.tsx', [appObject], 'v3');
     expect(canvas.getSelected()?.source).toBe('Other.tsx:4:3');
-    // The panel can know the place in a newer version already, where another object is at the one from the list.
-    expect(canvas.setSize('Other.tsx:9:3', { height: 90 })).toBe(true);
-    expect(mutated.at(-1)).toMatchObject({ source: 'Other.tsx:4:3', change: { value: { height: '90px' } }, digest: 'o1' });
+    // Another object than the selected one can get a size: the one that the panel still shows.
+    const shown = canvas.find(object => object.file === 'App.tsx')!;
+    expect(shown).toMatchObject({ source: 'App.tsx:10:5', digest: 'v3' });
+    expect(canvas.setSize(shown.source, { height: 90 }, shown.digest)).toBe(true);
+    expect(mutated.at(-1)).toMatchObject({ source: 'App.tsx:10:5', change: { value: { height: '90px' } }, digest: 'v3' });
     expect(rowLabelled('Select Other card').className).toContain(' active');
     expect(rowLabelled('Select Floating card').className).not.toContain(' active');
   } finally {

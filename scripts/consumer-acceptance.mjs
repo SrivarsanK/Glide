@@ -576,12 +576,23 @@ try {
   await textInput.press('Tab');
   await waitForSource(project, code => /Canvas draft/.test(code));
   await outside.filter({ hasText: 'Canvas draft' }).waitFor();
-  // The editor hears of a newer version before the list of drawn objects does. The edit goes with the version of the list.
-  await page.locator('#workspace-layers [data-workspace-layer]').first().click();
+  await page.evaluate(() => setTool('text'));
+  await page.mouse.click(zoomedFrame.x - 70, zoomedFrame.y + 130);
+  const second = outside.filter({ hasText: 'New text' });
+  await second.waitFor();
+  // The editor hears of a newer version before the list of drawn objects does. The edit goes with the version of the list, and the
+  // press on another object, which ends the field, does not make it an edit of that one.
+  await page.getByLabel('Select Canvas draft', { exact: true }).click();
   await page.evaluate(() => setFileDigest(currentFile, 'newer'));
   await page.locator('#prop-text-content').fill('Canvas note');
-  await page.locator('#prop-text-content').press('Tab');
-  await waitForSource(project, code => /Canvas note/.test(code));
+  await second.click();
+  await waitForSource(project, code => /Canvas note/.test(code) && /New text/.test(code));
+  await outside.filter({ hasText: 'Canvas note' }).waitFor();
+  const secondRow = page.getByLabel('Select New text', { exact: true });
+  await secondRow.hover();
+  await secondRow.getByRole('button', { name: 'Delete', exact: true }).click();
+  await waitForSource(project, code => !/New text/.test(code));
+  await second.waitFor({ state: 'detached' });
   await outside.filter({ hasText: 'Canvas note' }).waitFor();
   // Each write reloads the preview a few hundred ms later, or folds into a reload already under way,
   // so wait until the preview stops navigating before measuring the drop target.
