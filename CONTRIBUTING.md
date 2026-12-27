@@ -107,7 +107,7 @@ React editing goes through the AST writer. `packages/overlay/src/editor-html.ts`
 | `npm run test:freeze` | Check that Design mode holds a settled page still, with entrance content visible, in Chromium |
 | `npm run knip` | Check for unused files, exports, and dependencies (run after a build in CI and `verify:release`) |
 | `npm run docs:check` | Check maintained docs and Doc version lines (`npm run docs:check -- --strict` exits 1 when behind, missing, or unreadable) |
-| `npm run verify:release` | Build, then run `knip`, typecheck, `npm test`, `test:artifact`, all three Chromium acceptance checks (`consumer`, `hosted`, `freeze`), and `docs:check -- --strict` |
+| `npm run verify:release` | Build, then run `knip`, typecheck, `npm test`, `test:artifact`, all four Chromium acceptance checks (`consumer`, `hosted`, `freeze`, `parity`), and `docs:check -- --strict` |
 
 Before the browser checks, install Chromium with `npx playwright install chromium` (Linux CI adds `--with-deps`). The consumer check needs access to npm to install the packed tarball's dependencies.
 
