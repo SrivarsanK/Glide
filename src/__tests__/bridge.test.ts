@@ -563,6 +563,21 @@ describe('Bridge Script Syntax & Integrity', () => {
     expect(reads).toBe(2);
   });
 
+  test('a drag snaps to an equal gap that overflows the parent', () => {
+    const { el, pointer, send, messages } = setupDragBridge();
+    const box = (left: number, right: number) => ({
+      getBoundingClientRect: () => ({ left, right, top: 10, bottom: 50, width: right - left, height: 40 }),
+    });
+    el.contains = (other: unknown) => other === el;
+    el.parentNode = { ...box(200, 270), tagName: 'DIV', querySelectorAll: () => [box(200, 220), box(260, 280), el] };
+
+    pointer('pointerdown', 20, 20, 1);
+    pointer('pointermove', 328, 20, 1);
+    send({ type: 'glide:end-drag', pointerId: 1 });
+    // 40px after the card that ends at 280, from a box that starts at 10.
+    expect(messages.find(m => m.type === 'glide:element-drag-end')).toMatchObject({ dx: 310 });
+  });
+
   test('a drag ends when the editor takes the release, and a cancelled drag tells the editor', () => {
     const { el, sandbox, pointer, send, messages, docListeners } = setupDragBridge();
 

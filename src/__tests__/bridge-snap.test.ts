@@ -34,6 +34,21 @@ describe('createBridgeSnap', () => {
     expect(move(118, 0, [box(12, 1, 8)])[key]).toBe(120);
   });
 
+  test.each(['x', 'y'])('a parent its children overflow still aligns on %s but never blocks a gap', (axis) => {
+    const box = (start: number, size = 20) =>
+      axis === 'x' ? rect(start, 0, size, 20) : rect(0, start, 20, size);
+    const snap = createBridgeSnap(5);
+    const move = (offset: number, row: ReturnType<typeof rect> & { isParent?: boolean }) => snap.resolveObjectSnap(
+      box(0), axis === 'x' ? offset : 0, axis === 'y' ? offset : 0, [row, box(0), box(60)],
+    )[axis === 'x' ? 'dx' : 'dy'];
+    // The cards overflow the end of the first row and the start of the second.
+    for (const row of [box(0, 70), box(44, 30)]) {
+      expect(move(118, { ...row, isParent: true })).toBe(120);
+      expect(move(118, row)).toBe(118); // Any other element there is in the way.
+    }
+    expect(move(43, { ...box(44, 30), isParent: true })).toBe(44);
+  });
+
   test.each(['x', 'y'])('centers a wide card on %s and limits each side separately', (axis) => {
     const box = (start: number, size: number) =>
       axis === 'x' ? rect(start, 0, size, 20) : rect(0, start, 20, size);
