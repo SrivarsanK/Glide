@@ -137,7 +137,8 @@ export function createMutationTransport(options: TransportOptions) {
     if (message.type !== 'status' || !active || message.transactionId !== active.id) return undefined;
     const completed = active;
     active = null;
-    if (!message.success) {
+    // What was saved before, without an answer that arrived, is no conflict: the edits after it can still go out.
+    if (!message.success && !message.error?.startsWith('ALREADY_SAVED')) {
       const files = [...new Set<string>(editsOf(completed).flatMap(edit => [
         edit.file,
         ...(edit.sideEffectDigests && typeof edit.sideEffectDigests === 'object' ? Object.keys(edit.sideEffectDigests) : []),

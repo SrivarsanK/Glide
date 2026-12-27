@@ -575,6 +575,9 @@ export class GlideServer {
                 }
                 // Only the page that got a ticket can show it. Without a known one, this is a new page.
                 const shown = String(message.ticket), page = this.tickets.get(shown) ?? randomUUID(), ticket = randomUUID();
+                // A page has one connection at a time. This one ends the one before, and every ticket but the one it showed.
+                for (const editor of this.editors) if (this.authenticated.get(editor) === page) editor.terminate();
+                for (const [other, owner] of this.tickets) if (owner === page && other !== shown) this.tickets.delete(other);
                 this.putBounded(this.tickets, ticket, page, 1000);
                 this.authenticated.set(ws, page);
                 this.editors.add(ws);

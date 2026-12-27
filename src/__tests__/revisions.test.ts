@@ -1220,8 +1220,8 @@ describe('what a running server tells the open editors', () => {
     const saved = f.read();
     for (let index = 0; index < 200; index++) expect((await send(`${index}`, 'Other.tsx', '<p>', { type: 'text', value: `${index}` })).success).toBe(true);
     const other = f.read('Other.tsx');
-    expect((await insert()).error).toMatch(/^STALE_DIGEST: This was saved before/);
-    expect((await undo()).error).toMatch(/^STALE_DIGEST: This was saved before/);
+    expect((await insert()).error).toMatch(/^ALREADY_SAVED: This was saved before/);
+    expect((await undo()).error).toMatch(/^ALREADY_SAVED: This was saved before/);
     expect([f.read(), f.read('Other.tsx')]).toEqual([saved, other]);
   // 200 saves take a while on a busy computer.
   }, 20_000);
@@ -1257,6 +1257,25 @@ describe('what a running server tells the open editors', () => {
     // The server answered, but nothing says that the answer arrived. The page still has its old ticket.
     (await f.connect(first.ticket, { autoPong: false })).terminate();
     expect(await type(await f.connect(first.ticket), 'Mi')).toBe('');
+  });
+
+  test('a ticket that two connections show leaves the tab with the newest one only', async () => {
+    const f = await startTestProject(PAGE), expectedDigest = contentDigest(PAGE);
+    const type = async (client: WebSocket, value: string) =>
+      (await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest, change: text(value) })).error ?? '';
+    const first = await f.connect();
+    await request(first, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    expect(await type(first, 'M')).toBe('');
+    // Neither says that it has its new ticket.
+    const older = await f.connect(first.ticket, { autoPong: false });
+    const newer = await f.connect(first.ticket, { autoPong: false });
+    await vi.waitFor(() => expect(older.readyState).toBe(older.CLOSED));
+    expect(await type(newer, 'Mi')).toBe('');
+    // The one that was replaced comes back as another tab.
+    expect(await type(await f.connect(older.ticket), 'Yours')).toMatch(/^CONFLICT: Another tab /);
+    // A page that shows its new ticket has it, so the one before ends then too.
+    expect(await type(await f.connect(newer.ticket, { autoPong: false }), 'Min')).toBe('');
+    expect(await type(await f.connect(first.ticket), 'Yours')).toMatch(/^CONFLICT: Another tab /);
   });
 
   test('a connection cannot go on as a closed one by giving the name that one gave', async () => {
@@ -1340,13 +1359,16 @@ describe('what a running server tells the open editors', () => {
   });
 
   test('an edit of an agent without a version is refused when its element moves while the edit waits', async () => {
-    const f = await startTestProject(PAGE), { mutations } = f.server as unknown as { mutations: MutationService };
+    const f = await startTestProject(PAGE), { mutations, ownerProof } = f.server as unknown as { mutations: MutationService; ownerProof: Map<string, object> };
     const call = (name: string, args: object) => callTool(f, name, args);
     const source = (tag: string) => { const { line, column } = at(PAGE, tag); return `App.tsx:${line}:${column}`; };
     await call('get_tree', { file: 'App.tsx' });
     const execute = mutations.execute.bind(mutations), moved = `// Moved\n${PAGE}`;
-    for (const args of [{ source: source('<p>'), text: 'Mine' }, { source: source('<main'), sibling: source('<p>'), markup: '<i />' }]) {
+    const text = { source: source('<p>'), text: 'Mine' };
+    // The last one has the version that a lookup on a Next.js page found there, which the agent did not name either.
+    for (const [args, hash] of [[text], [{ source: source('<main'), sibling: source('<p>'), markup: '<i />' }], [text, computeNodeHash('<p>Body</p>')]] as [object, string?][]) {
       f.write('App.tsx', PAGE);
+      if (hash) ownerProof.set(source('<p>'), { digest: contentDigest(PAGE), hash });
       vi.spyOn(mutations, 'execute').mockImplementationOnce((...rest) => { f.write('App.tsx', moved); return execute(...rest); });
       const answer = await call('text' in args ? 'set_text' : 'insert_markup', args);
       expect([answer.isError, answer.text]).toEqual([true, expect.stringMatching(/^STALE_NODE: The file changed after you read it\./)]);

@@ -11,7 +11,7 @@ function fixture() {
   const transport = createMutationTransport({ send: value => sent.push(JSON.parse(value)), digest: () => 'before',
     currentFile: () => 'App.tsx', id: () => `tx-${++id}`, error: value => errors.push(value),
     rejected: value => rejected.push(value), mapping: createSourceMapping() });
-  const edit = (column = 5) => transport.send(JSON.stringify({ type: 'edit', file: 'App.tsx', line: 1, column, change: { type: 'text', value: 'New' } }));
+  const edit = (column = 5, previewVersion?: number) => transport.send(JSON.stringify({ type: 'edit', file: 'App.tsx', line: 1, column, previewVersion, change: { type: 'text', value: 'New' } }));
   transport.connected();
   return { transport, sent, errors, rejected, edit };
 }
@@ -33,6 +33,13 @@ test('does not commit queued changes after a rejected revision', () => {
   expect(f.transport.pending()).toBe(0);
   expect(f.errors[0]).toContain('cancelled');
   expect(f.rejected).toEqual(['tx-2']);
+});
+test('an edit that was saved before its answer was lost keeps its preview, and the edits after it still go out', () => {
+  const f = fixture(); f.edit(5, 7); f.edit();
+  expect(f.transport.accept({ type: 'status', transactionId: 'tx-1', success: false, error: 'ALREADY_SAVED: This was saved before.' }))
+    .toEqual({ accepted: true, savedVersions: [7], rolledBackVersions: [] });
+  expect(f.sent.map(message => message.batchId)).toEqual(['tx-1', 'tx-2']);
+  expect([f.errors, f.rejected]).toEqual([[], []]);
 });
 test('names the files of a stale-digest rejection so the editor can reload them', () => {
   const stale: string[][] = [];

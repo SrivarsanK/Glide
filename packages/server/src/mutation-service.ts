@@ -162,7 +162,7 @@ export class MutationService {
   private answered(transactionId: string, signature: string): MutationResult | undefined {
     const previous = this.completed.get(transactionId);
     if (previous && previous.signature !== signature) throw new Error('TRANSACTION_CONFLICT: This ID belongs to another request.');
-    if (this.forgotten.has(transactionId)) throw new Error('STALE_DIGEST: This was saved before. Look at the file as it is now, and try again only if it is missing.');
+    if (this.forgotten.has(transactionId)) throw new Error('ALREADY_SAVED: This was saved before. Look at the file as it is now, and try again only if it is missing.');
     return previous?.result;
   }
 
