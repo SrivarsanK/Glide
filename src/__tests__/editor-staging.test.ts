@@ -116,6 +116,22 @@ test('while a batch is on its way nothing else is staged or discarded, and Apply
   expect(staging.stage('App.tsx:3:1', text('late'))).toBe(true);
 });
 
+test('a batch that was saved before its answer was lost leaves the bar, and the rest still goes out', () => {
+  const { staging, page, bar, reply } = setup();
+  staging.stage('App.tsx:2:1', color('red'));
+  staging.stage('App.tsx:4:1', { type: 'delete' });
+  staging.apply();
+  // After the reconnect only a tree tells of the new version, and nothing says where the elements went.
+  setFileDigest('App.tsx', 'a2');
+  expect(reply({ success: false, error: 'ALREADY_SAVED: This was saved before.' })).toBe(true);
+  expect(staging.count()).toBe(1);
+  staging.applyRest();
+  // The server follows it from its own version.
+  expect(page.sent[1].edits).toMatchObject([{ line: 4, expectedDigest: 'a1', change: { type: 'delete' } }]);
+  reply();
+  expect([bar(), page.toasts.at(-1)]).toEqual(['hidden', 'Applied 2 source changes']);
+});
+
 test('an applied edit leaves the bar when another save moved its element before the reply came', () => {
   const { staging, page, bar, reply } = setup();
   staging.stage('App.tsx:2:1', color('red'));

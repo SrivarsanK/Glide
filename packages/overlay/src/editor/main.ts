@@ -716,9 +716,9 @@ function handleServerMessage(message) {
         }
       }
     }
+    if (message.success) acceptOwnSave(message);
+    if (continueStagedApply) staging.applyRest();
     if (message.success) {
-      acceptOwnSave(message);
-      if (continueStagedApply) staging.applyRest();
       refreshSelectionPanels();
       if (typeof assetsPanelVisible !== 'undefined' && assetsPanelVisible && typeof requestProjectAssets === 'function') {
         requestProjectAssets();
@@ -736,7 +736,7 @@ function handleServerMessage(message) {
     } else {
       console.error('[Glide] Server error:', message.error);
       workspaceCanvas.refresh();
-      if (message.error && /^NOTHING_TO_(UNDO|REDO):/.test(message.error)) {
+      if (message.error && /^(NOTHING_TO_(UNDO|REDO)|ALREADY_SAVED):/.test(message.error)) {
         showToast('info', message.error.replace(/^[A-Z_]+: /, ''));
       } else if (!staleApply && !(message.action === 'batch-edit' && message.error && message.error.startsWith('STALE_DIGEST'))) {
         // An edit's stale digest is explained by the transport, which reloads the file.

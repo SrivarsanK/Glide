@@ -259,7 +259,8 @@ export function createStaging(options: StagingOptions) {
     const { items, continueAfter } = pendingBatch;
     pendingBatch = null;
     let more = false;
-    if (message.success) {
+    // What was saved before its answer was lost is in the file too. The server follows the rest from their own version.
+    if (message.success || message.error?.startsWith('ALREADY_SAVED')) {
       // Another save can have moved them to other sources since.
       staged.forEach((byKey, source) => {
         byKey.forEach((item, key) => { if (items.includes(item)) byKey.delete(key); });

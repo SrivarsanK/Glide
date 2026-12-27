@@ -91,6 +91,28 @@ describe('Editor page', () => {
     expect(sent.at(-1)).toEqual({ type: 'get-tree', file: 'src/components/Button.tsx' });
     expect(toasts).toEqual([['error', 'No export named Button'], ['success', 'Resolved <Button> in Button.tsx:3']]);
   });
+
+  test('a staged Apply goes on when its batch was saved before the answer was lost', () => {
+    const calls: string[] = [];
+    const editor: Record<string, unknown> = {
+      transport: { accept: () => ({ accepted: true, savedVersions: [], rolledBackVersions: [] }) },
+      staging: { reportStale: () => false, settle: (message: { error?: string }) => !/^CONFLICT/.test(message.error ?? ''), applyRest: () => calls.push('rest') },
+      sourceProps: { accept() {} }, acceptEditScopes() {},
+      workspaceCanvas: { refresh() {} }, console: { error() {} }, duplicateTransaction: null, insertTransaction: null,
+      appliedTransactions: new Set(), currentFile: null, livePreview: { scheduleReload() {} }, refreshSelectionPanels() {}, showSaveFlash() {},
+      acceptOwnSave: () => calls.push('moves'),
+      showToast: (kind: string, message: string) => calls.push(`${kind}: ${message}`),
+    };
+    const receive = run(`(${declarations('handleServerMessage')})`, editor);
+    receive({ type: 'status', action: 'batch-edit', transactionId: 'one', success: false, error: 'ALREADY_SAVED: This was saved before.' });
+    expect(calls.sort()).toEqual(['info: This was saved before.', 'rest']);
+    receive({ type: 'status', action: 'batch-edit', transactionId: 'two', success: false, error: 'CONFLICT: Changed.' });
+    expect(calls).toEqual(['info: This was saved before.', 'rest', 'error: CONFLICT: Changed.']);
+    // After a save with an answer, the rest first follows its moves.
+    calls.length = 0;
+    receive({ type: 'status', action: 'batch-edit', transactionId: 'three', success: true });
+    expect(calls).toEqual(['moves', 'rest']);
+  });
 });
 
 test('the editor stylesheet has no rule left open around later rules', () => {
