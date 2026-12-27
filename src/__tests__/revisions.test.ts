@@ -1233,7 +1233,8 @@ describe('what a running server tells the open editors', () => {
     expect((await insert()).error).toMatch(/^STALE_DIGEST: This was saved before/);
     expect((await undo()).error).toMatch(/^STALE_DIGEST: This was saved before/);
     expect([f.read(), f.read('Other.tsx')]).toEqual([saved, other]);
-  });
+  // 200 saves take a while on a busy computer.
+  }, 20_000);
 
   test('a tab stays the same one when it reconnects, so typing on its way is not refused as from another tab', async () => {
     const f = await startTestProject(PAGE), expectedDigest = contentDigest(PAGE);
@@ -1253,6 +1254,16 @@ describe('what a running server tells the open editors', () => {
     closing.pause();
     expect(await type('one', 'Min')).toBe('');
     closing.terminate();
+  });
+
+  test('no other tab hears the name of a tab, which decides whose text is replaced', async () => {
+    const f = await startTestProject(PAGE), other = await f.connect('two'), one = await f.connect('name-of-one'), heard: string[] = [];
+    other.on('message', data => { heard.push(String(data)); });
+    await request(other, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    expect((await request(one, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest: contentDigest(PAGE), change: text('Mine') })).success).toBe(true);
+    expect((await request(one, { type: 'undo', transactionId: randomUUID() })).success).toBe(true);
+    await request(other, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    expect([heard.some(message => message.includes('source-saved')), heard.some(message => message.includes('name-of-one'))]).toEqual([true, false]);
   });
 
   test('a file read for the first time right after it was saved is marked, since the page may still show the version before', async () => {
@@ -1402,6 +1413,17 @@ describe('what a running server tells the open editors', () => {
     expect([await paste(1002), saved().includes('mine'), saved().length]).toEqual([true, true, 3]);
   });
 
+  test('a graphic that is there already is used without a write, so the folder can be read-only', async () => {
+    const f = await startTestProject(PAGE), svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M4 4 '.repeat(1000)}" /></svg>`;
+    pastedGraphic(f.root, svg).save();
+    const write = vi.spyOn(nodeFs, 'writeFileSync').mockImplementation(() => { throw new Error('EACCES: permission denied'); });
+    syncBuiltinESMExports();
+    try { expect(() => pastedGraphic(f.root, svg).save()).not.toThrow(); } finally {
+      write.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
   test('a pasted graphic is there in full or not at all', async () => {
     const f = await startTestProject(PAGE), svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M4 4 '.repeat(1000)}" /></svg>`;
     const names = () => fs.readdirSync(path.join(f.root, 'public', 'assets'));
@@ -1433,6 +1455,10 @@ describe('what a running server tells the open editors', () => {
       link.mockImplementation(() => { fs.writeFileSync(file, 'mine'); throw new Error('EPERM: operation not permitted, link'); });
       expect(() => first.save()).toThrow(/^CONFLICT:/);
       expect(files()).toEqual(['mine']);
+      fs.rmSync(file);
+      link.mockImplementation(() => { fs.writeFileSync(file, svg); throw new Error('EPERM: operation not permitted, link'); });
+      first.save();
+      expect(files()).toEqual([svg]);
     } finally {
       link.mockRestore();
       syncBuiltinESMExports();

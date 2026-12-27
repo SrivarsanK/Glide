@@ -1028,7 +1028,7 @@ function leaveVersion(file, known) {
 function enterVersion(file, known, digest) {
   if (typeof canvasComments === 'undefined') return;
   if (!known) datePins(file, digest);
-  keepMarks();
+  if (keepMarks()) saveComments();
   renderComments();
   staging.refresh();
 }
@@ -1068,14 +1068,14 @@ function isReplaced(item) {
   return !!(known && item.digest && known !== item.digest && sameContent(known, item.digest));
 }
 
-/** The server names versions anew when it starts again, and this one can have the note's name then. So the note keeps the mark. */
+/** The server names versions anew when it starts again, and this one can have the note's name then. So the note keeps the mark. Says whether a saved one has to be stored. */
 function keepMarks() {
   const keep = item => (item && !item.changed && isReplaced(item) ? { ...item, changed: true } : item);
   draftAnchor = keep(draftAnchor);
   const kept = canvasComments.map(keep);
-  if (kept.every((item, index) => item === canvasComments[index])) return;
+  const isNew = kept.some((item, index) => item !== canvasComments[index]);
   canvasComments = kept;
-  saveComments();
+  return isNew;
 }
 
 /** A version that comes without a tree. */
@@ -1472,7 +1472,7 @@ function applyTransactionMappings(message, untracked = []) {
   if (typeof draftAnchor !== 'undefined' && draftAnchor && draftAnchor.source && !draftAnchor.gone && !draftRevived) {
     draftAnchor = movePin(draftAnchor);
   }
-  if (typeof canvasComments !== 'undefined') keepMarks();
+  if (typeof canvasComments !== 'undefined' && keepMarks()) commentsMoved = true;
   if (commentsMoved && typeof saveComments === 'function') saveComments();
   if (!remaps.length) return;
   selectedSources = selectedSources.map(remap);

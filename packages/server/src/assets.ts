@@ -615,20 +615,23 @@ export function pastedGraphic(projectRoot: string, svg: string): { url: string; 
       save: () => {
         // A link can have taken the place of a folder since.
         if (paths.resolve(`public/assets/${name}`, false) !== file) throw new Error('CONFLICT: The folder for pasted graphics was replaced. Paste it again.');
+        // Another paste of the same graphic can have saved it, also in the meantime.
+        const isSaved = () => {
+          const current = readUniqueRegularFile(file);
+          return typeof current !== 'string' && bytes.equals(current);
+        };
+        if (isSaved()) return;
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        // Only a complete file gets the name. Nothing removes it again: by then it can be the one of another program.
+        // Nothing removes the file again: by then it can be the one of another program.
         const part = path.join(path.dirname(file), `.glide-${randomUUID()}.tmp`);
         try {
           fs.writeFileSync(part, bytes, { flag: 'wx' });
-          // Some disks have no hard links.
+          // The link publishes a complete file. shortcut: a disk without hard links, such as exFAT, gets a copy. Readers can meet a part
+          // of it there, and a crash can leave one, until Node can rename without replacing.
           try { fs.linkSync(part, file); } catch { fs.copyFileSync(part, file, fs.constants.COPYFILE_EXCL); }
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-          // Another paste of the same graphic can have saved it in the meantime.
-          const current = readUniqueRegularFile(file);
-          if (current === 'missing' || current === 'conflict' || !bytes.equals(current)) {
-            throw new Error('CONFLICT: Another program just saved a file with the name of this graphic. Paste it again.');
-          }
+          if (!isSaved()) throw new Error('CONFLICT: Another program just saved a file with the name of this graphic. Paste it again.');
         } finally {
           try { fs.rmSync(part, { force: true }); } catch {}
         }

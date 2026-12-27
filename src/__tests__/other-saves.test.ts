@@ -251,6 +251,12 @@ describe('a comment pin belongs to the version it was placed on', () => {
     pinned(reopened.run);
     reopened.run(`stored = ${JSON.stringify(run('stored'))}; loadComments(); openComments()`);
     expect(reopened.run('canvasComments.map(isPinChanged)')).toEqual([true]);
+    // One write to the storage does for the new place and the mark.
+    reopened.run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:3:5' }]); loadComments();
+      var writes = 0; const { setItem } = localStorage; localStorage.setItem = (key, value) => { writes++; setItem(key, value); }`);
+    reopened.outside(P, B);
+    reopened.outside(H1, P, B);
+    expect([reopened.run('JSON.parse(stored)[0].changed'), reopened.run('writes')]).toEqual([true, 2]);
     // A note that is still being written gets it too, also when it is the only one.
     const draft = () => reopened.run('[isPinLost(draftAnchor), draftAnchor.changed]');
     reopened.run(`stored = '[]'; loadComments(); draftAnchor = { source: 'App.tsx:3:5', digest: getFileDigest('App.tsx') }`);
