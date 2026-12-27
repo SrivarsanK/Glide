@@ -11,7 +11,7 @@ This document covers Glide's two write modes and how drag and resize results are
 | Staged (default) | Edits are previewed and held in the editor until the user clicks **Apply Changes** |
 | Instant | Inspector edits are previewed and written to source automatically (0 ms for multi-class / layer-tree text edits, 80 ms debounce for `sendEdit`, 150 ms debounce for `sendStylePropsChange`). Page-originated gestures (canvas drag, inline text edit, off-viewport detach) are still staged as a security guard against forged iframe messages. |
 
-The user selects the mode in the editor (`localStorage` key `glide_writeback_mode`: `'staged'` or `'live'`). Switching from **Staged** to **Instant** automatically applies all currently staged edits.
+The user selects the mode in the editor (`localStorage` key `glide_writeback_mode`: `'staged'` or `'live'`). Switching from **Staged** to **Instant** applies the staged edits. When the bar warns that some may be refused, the editor stays in Staged mode until the user applies or discards them.
 
 ### Staged Mode Workflow
 1. **Preview**: an edit is applied to the page in the iframe. No file is written.

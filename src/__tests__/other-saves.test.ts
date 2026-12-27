@@ -309,9 +309,21 @@ describe('a comment pin belongs to the version it was placed on', () => {
     run('drawn = []');
     receive({ type: 'tree', file: 'Card.tsx', requestedFile: 'Card.tsx', background: true, digest: 'c1', tree: [], workspaceObjects: [], generation: 1 });
     expect([marks(), run('drawn.length')]).toEqual([[false, true, true, false, true, true], 6]);
-    // The marks stay when the notes get the version of the next save.
+    // An older Glide saved no version with a note. Then nobody can tell, also when the file was never changed.
+    run(`stored = JSON.stringify([{ id: 'undated', source: 'Card.tsx:3:5' }, { id: 'unread', source: 'Late.tsx:3:5' }]); loadComments(); openComments()`);
+    receive({ type: 'tree', file: 'Late.tsx', requestedFile: 'Late.tsx', background: true, digest: 'l1', tree: [], workspaceObjects: [], generation: 1 });
+    expect([marks(), run('JSON.parse(stored).map(item => [item.digest, item.changed])')]).toEqual([[true, true], [[undefined, undefined], ['l1', true]]]);
+  });
+
+  test('a page that is opened again keeps the marks when the notes get the version of the next save', () => {
+    const { run, outside } = setup();
+    pinned(run);
+    run(`stored = JSON.stringify([['same', getFileDigest('App.tsx')], ['other', 'yesterday'], ['old', undefined]]
+      .map(([id, digest]) => ({ id, source: 'App.tsx:3:5', digest }))); loadComments(); openComments()`);
+    const marks = () => run('canvasComments.map(isPinChanged)');
+    expect(marks()).toEqual([false, true, true]);
     outside('<nav>Menu</nav>', H1, P, B);
-    expect([marks(), run('canvasComments.slice(0, 3).map(item => place(item.source))')]).toEqual([[false, true, true, false, true, true], ['4:5', '4:5', '4:5']]);
+    expect([marks(), run('canvasComments.map(item => place(item.source))')]).toEqual([[false, true, true], ['4:5', '4:5', '4:5']]);
   });
 
   test('a page that is opened again leaves the version of a note as it was when a save goes unheard after that', () => {

@@ -521,19 +521,23 @@ test('previews follow the state being edited, and a frame that loads gets them o
   expect(page.posted).toEqual([]);
 });
 
-test('switching to Instant mode saves the staged edits, and leaves it to the reply to say how many were saved', () => {
-  const { staging, page } = setup();
-  const instant = () => run(`${declarations('setWritebackMode')}; let stagingModeActive = true; setWritebackMode('live')`, {
+test('switching to Instant mode saves the staged edits, unless some may be refused', () => {
+  const { staging, page, reply } = setup();
+  const instant = () => run(`${declarations('setWritebackMode')}; let stagingModeActive = true; setWritebackMode('live'); stagingModeActive ? 'staged' : 'instant'`, {
     staging, syncWritebackModeUI() {}, localStorage: { setItem() {} }, showToast: (_kind: string, message: string) => { page.toasts.push(message); },
   });
-  instant();
-  expect([page.toasts.length, page.sent.length]).toEqual([1, 0]);
+  expect([instant(), page.sent.length]).toEqual(['instant', 0]);
+  staging.stage('Card.tsx:2:1', color('red'));
+  page.toasts.length = 0;
+  expect([instant(), page.sent.length]).toEqual(['instant', 1]);
+  // The reply says how many were saved. Until then none are.
+  expect(page.toasts).toEqual([expect.stringContaining('Instant Mode active'), 'Waiting for source persistence']);
+  expect(page.toasts.join()).not.toMatch(/applied/i);
+  reply();
   staging.stage('App.tsx:2:1', color('red'));
   staging.stage('Card.tsx:2:1', color('red'));
   setFileDigest('App.tsx', 'a2');
   page.toasts.length = 0;
-  instant();
-  expect(page.toasts).toEqual([expect.stringContaining('Instant Mode active'), 'Waiting for source persistence. Apply may save only 1']);
-  expect(page.toasts.join()).not.toMatch(/applied/i);
-  expect(page.sent.at(-1).edits.map((edit: any) => edit.file)).toEqual(['Card.tsx']);
+  expect([instant(), page.sent.length, staging.count()]).toEqual(['staged', 1, 2]);
+  expect(page.toasts).toEqual(['Some staged changes may be refused. Apply or discard them before switching to Instant.']);
 });

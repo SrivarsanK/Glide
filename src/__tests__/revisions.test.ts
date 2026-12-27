@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import * as fs from 'node:fs';
+import nodeFs, * as fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -1371,6 +1372,25 @@ describe('what a running server tells the open editors', () => {
     options.onPersist = onPersist;
     expect([failed.success, failed.error.includes('RECOVERY_CONFLICT'), saved()]).toEqual([false, true, 2]);
     expect(f.read().match(/pasted-graphic-/g)).toHaveLength(2);
+  });
+
+  test('a pasted graphic that is only partly written is removed again', async () => {
+    const f = await startTestProject(PAGE), svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M4 4 '.repeat(1000)}" /></svg>`;
+    const names = () => fs.readdirSync(path.join(f.root, 'public', 'assets'));
+    const write = vi.spyOn(nodeFs, 'writeFileSync').mockImplementationOnce((file, data) => {
+      nodeFs.appendFileSync(file, (data as Buffer).subarray(0, 100));
+      throw new Error('ENOSPC: no space left on device');
+    });
+    syncBuiltinESMExports();
+    try {
+      expect(() => pastedGraphic(f.root, svg).save()).toThrow('ENOSPC');
+      expect(names()).toEqual([]);
+    } finally {
+      write.mockRestore();
+      syncBuiltinESMExports();
+    }
+    pastedGraphic(f.root, svg).save();
+    expect(names()).toEqual([expect.stringMatching(/^pasted-graphic-[0-9a-f]{16}\.svg$/)]);
   });
 
   test('a pasted graphic does not reuse a file that has another name too', async () => {

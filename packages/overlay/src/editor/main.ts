@@ -874,6 +874,8 @@ function syncWritebackModeUI() {
 
 function setWritebackMode(mode) {
   if (mode === 'live') {
+    // Saving only a part is for the user to decide. The bar says how many.
+    if (staging.mayRefuse()) { showToast('info', 'Some staged changes may be refused. Apply or discard them before switching to Instant.'); return; }
     stagingModeActive = false;
     try { localStorage.setItem('glide_writeback_mode', 'live'); } catch(e) {}
     syncWritebackModeUI();

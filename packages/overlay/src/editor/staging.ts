@@ -355,7 +355,7 @@ export function createStaging(options: StagingOptions) {
   }
 
   return {
-    stage, count, refresh: updateBar, replay, reconcile, togglePreview, discard, apply: () => send(false), applyRest,
+    stage, count, mayRefuse: () => !!warning(), refresh: updateBar, replay, reconcile, togglePreview, discard, apply: () => send(false), applyRest,
     settle, rejected, reportStale, remap,
   };
 }
