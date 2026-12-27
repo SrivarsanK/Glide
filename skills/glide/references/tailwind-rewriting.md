@@ -40,8 +40,8 @@ Glide's surgical rewriter:
 | Border Radius | `rounded-` (and `rounded-tl-*`, `tr-`, `br-`, `bl-`) | `rounded-md` | `rounded-[12px]` (emits arbitrary values) |
 | Inside Stroke (Border) | `border-` (color, width, style) | `border-gray-200` | `border-indigo-500` |
 | Outside Stroke (Outline) | `outline-` | `outline-1` | `outline-[2px_solid_#38bdf8]` or `outline-[none]` |
-| Drop / Inner Shadow | `shadow-` (also replaces Tailwind v4 `inset-shadow-*`) | `shadow-sm` | `shadow-[0_4px_12px_rgba(0,0,0,0.15)]` or `shadow-[inset_...]` |
-| Layer Blur (`filter`) | `blur-` | `blur-none` | `blur-md` or `blur-[8px]` |
+| Drop / Inner Shadow | `shadow-` (also replaces Tailwind v4 `inset-shadow-*`) | `shadow-sm` | `shadow-[0_4px_12px_rgba(0,0,0,0.15)] shadow-black/15` or `shadow-[inset_...]` |
+| Layer Blur (`filter`) | `blur-` | `blur-none` | `blur-md` or `blur-[9px]` |
 | Backdrop Blur (`backdropFilter`) | `backdrop-blur-` | `backdrop-blur-none` | `backdrop-blur-md` |
 | Rotation | `rotate-` | `rotate-0` | `rotate-6` or `rotate-[15deg]` |
 | Opacity | `opacity-` | `opacity-75` | `opacity-[1]` (emits arbitrary values) |
