@@ -92,6 +92,10 @@ function refPlace(ref: string | undefined) {
   return point && { ...point, column: point.column + (point.local ? 1 : 0) };
 }
 
+/** Whether an edit works on the place its element has among others, or puts something there, and does not name that place. */
+const usesPlace = ({ type, placement, parentId }: SourceChange) =>
+  type === 'duplicate' || type === 'arrange' || placement === 'after' || (type === 'attach' && !parentId);
+
 /** Points an edit made on an older version at the same elements in the newest one. */
 function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: BufferState, revisions: RevisionLog, actor: Actor, page?: string): MutationOperation & { change: SourceChange } {
   if (edit.expectedDigest === buffer.digest) return edit;
@@ -110,7 +114,7 @@ function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: 
     return (point.local ? `line:${line}:col:${column - 1}` : `${point.file}:${line}:${column}`) + (hash ? `:${hash}` : '') as T;
   };
   const now = follow(edit);
-  if (edit.change.type === 'duplicate' || edit.change.placement === 'after') revisions.refuseOtherParent(buffer.file, edit.expectedDigest, actor, edit, page);
+  if (usesPlace(edit.change)) revisions.refuseOtherParent(buffer.file, edit.expectedDigest, actor, edit, page);
   return {
     ...edit, ...now, expectedDigest: buffer.digest,
     change: {

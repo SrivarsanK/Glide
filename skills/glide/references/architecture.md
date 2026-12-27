@@ -84,6 +84,7 @@ The selection and staged edits follow their elements; a selection ends when its 
   | Something in the element, outside Glide, also when that save put another element in its place | `CONFLICT` |
   | Anything outside Glide in a file that decides which `cva` definition the edit reaches (the element's file, the definition's file, re-exports between them) | `CONFLICT` |
   | The element was deleted, also when a later save put an equal one in its place | `STALE_NODE`, unless Undo, Redo or a jump in History brought the same element back |
+  | Another container or fragment around the element, by anyone but the same editor page, for a duplicate, Arrange, something placed after it, or restoring a detached object | `STALE_NODE`. A fragment counts as another one when its first line changed |
   | The file is not at `expectedDigest`, and that version is not in the log any more: the file was last at it more than 100 saves ago, or before the server restarted | `STALE_DIGEST` |
 
   After any of these an agent finds the element again with `get_tree`, reads it with `get_source`, and checks that the edit still fits.

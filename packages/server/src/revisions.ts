@@ -129,6 +129,21 @@ export function lineHunks(before: string, after: string): LineHunk[] {
   return hunks;
 }
 
+/** Where a change is from these lines of the older text. They are the same lines in the newer one only when it is `apart`. */
+function besideHunk({ first, last, removed }: LineHunk, line: number, endLine: number) {
+  // The lines are still whole if the change fits above them or below them. If both fit, equal lines took their place,
+  // and if the first one can be one of the removed ones, the lines that are left can be their equal neighbour.
+  const above = first + removed < line, below = last >= endLine;
+  const firstLineRemoved = removed > 0 && first < line && line <= last + removed;
+  return { above, firstLineRemoved, apart: above !== below && !firstLineRemoved };
+}
+
+/** Where a place in the older text is now, or undefined when the change can have touched its line. */
+function followLine(hunks: LineHunk[], { line, column }: Place): Place | undefined {
+  const beside = hunks.map(hunk => ({ ...besideHunk(hunk, line, line), shift: hunk.added - hunk.removed }));
+  return beside.every(({ apart }) => apart) ? { line: beside.reduce((at, { above, shift }) => at + (above ? shift : 0), line), column } : undefined;
+}
+
 /** Every element that has a known end, with the lines it spans, or null when the file does not parse. */
 function listElements(file: string, code: string, unclosed = false): Element[] | null {
   try {
@@ -148,20 +163,16 @@ function listElements(file: string, code: string, unclosed = false): Element[] |
 
 const keyOf = ({ line, column }: Place) => `${line}:${column}`;
 
-/**
- * What the element at `place` is directly in: the element around it, under the name that `follow` gives its place, and how many
- * fragments are between the two. No save follows a fragment, because it has no place of its own.
- */
-function slotOf(file: string, code: string, place: Place, follow: (key: string) => string | undefined): string | undefined {
+/** What the element at `place` is in, from the outside in: the nearest element around it, and the fragments between the two. */
+function containersOf(file: string, code: string, place: Place): (Place & { fragment: boolean })[] | undefined {
   const nodes: (t.JSXElement | t.JSXFragment)[] = [];
-  const key = ({ loc }: t.Node) => `${loc!.start.line}:${loc!.start.column + 1}`;
   try {
     t.traverseFast(parseTSX(code, { filePath: file }), node => { if (t.isJSXElement(node) || t.isJSXFragment(node)) nodes.push(node); });
   } catch { return undefined; }
-  const inner = nodes.find(node => t.isJSXElement(node) && key(node) === keyOf(place));
+  const at = (node: t.Node) => ({ line: node.loc!.start.line, column: node.loc!.start.column + 1, fragment: t.isJSXFragment(node) });
+  const inner = nodes.find(node => t.isJSXElement(node) && keyOf(at(node)) === keyOf(place));
   const around = nodes.filter(({ start, end }) => inner && start! < inner.start! && inner.end! <= end!);
-  const element = around.map(node => t.isJSXElement(node)).lastIndexOf(true);
-  return `${element < 0 ? 'none' : follow(key(around[element])) ?? 'gone'} ${around.length - 1 - element}`;
+  return around.slice(Math.max(around.map(node => t.isJSXElement(node)).lastIndexOf(true), 0)).map(at);
 }
 
 /** Whether the tab that sends an edit made this save too. */
@@ -198,6 +209,8 @@ function step(save: Revision, at: Place, sender: Actor, type: string, page?: str
  */
 export class RevisionLog {
   private files = new Map<string, FileLog>();
+  /** The files that could not be read the last time all of them were looked at. */
+  private unreadable = new Set<string>();
 
   /**
    * `outside` hears of every save another program made, as soon as Glide reads the file. `inProject` tells whether a path still
@@ -243,8 +256,12 @@ export class RevisionLog {
     this.observe(log.file, content!);
   }
 
+  /** Looks for outside saves of every file. Fails for one that cannot be read, but only once until it can be read again. */
   async refreshAll(): Promise<void> {
-    await Promise.all([...this.files.values()].map(({ file }) => this.refresh(file)));
+    const known = this.unreadable, failed = new Map<string, unknown>();
+    await Promise.all([...this.files.values()].map(({ file }) => this.refresh(file).catch(error => { failed.set(file, error); })));
+    this.unreadable = new Set(failed.keys());
+    for (const [file, error] of failed) if (!known.has(file)) throw error;
   }
 
   /** Takes what was just read from disk and returns its version. Every version Glide gives out must come from here. */
@@ -265,12 +282,9 @@ export class RevisionLog {
       const { line, column, endLine, hash } = element;
       let shift = 0, whole = true, found = true, deleted = false;
       for (const hunk of hunks) {
-        // The element is still whole if the change fits above it or below it. If both fit, an equal element took its place,
-        // and if its first line can be one of the removed ones, the element that is left can be its equal neighbour.
-        const above = hunk.first + hunk.removed < line, below = hunk.last >= endLine;
-        const firstLineRemoved = hunk.removed > 0 && hunk.first < line && line <= hunk.last + hunk.removed;
+        const { above, firstLineRemoved, apart } = besideHunk(hunk, line, endLine);
         if (above) shift += hunk.added - hunk.removed;
-        if (above !== below && !firstLineRemoved) continue;
+        if (apart) continue;
         whole = false;
         // A change below its first line leaves the element where it is, with something else in it.
         if (above || firstLineRemoved || hunk.last < line) found = false;
@@ -355,17 +369,19 @@ export class RevisionLog {
   }
 
   /**
-   * Refuses to add something next to an element that someone else put into another one since this version. It would go into that
-   * one, and nobody chose it. Follow the element first: this expects it to be there still.
+   * Refuses an edit that depends on what its element is in, when someone else changed that since this version: nobody chose the
+   * new place. No save follows a fragment, so its first line has to be a line that stayed. Follow the element first: this
+   * expects it to be there still.
    */
   refuseOtherParent(file: string, digest: string, sender: Actor, place: Place, page?: string): void {
     const saves = this.since(file, digest);
     saves.reduce((at, save, index) => {
       const now = save.moves.get(keyOf(at))!;
       if (isOwn(save, sender, page)) return now;
-      const before = slotOf(file, save.before, at, key => save.moves.has(key) ? keyOf(save.moves.get(key)!) : undefined);
-      if (before !== slotOf(file, saves[index + 1]?.before ?? this.find(file)!.content, now, key => key)) {
-        throw new Error(`STALE_NODE: This element was put into another one after you ${sender === 'you' ? 'made this edit. Select it again' : 'read it. Read the file again'}.`);
+      const newer = saves[index + 1]?.before ?? this.find(file)!.content, hunks = lineHunks(save.before, newer);
+      const expected = containersOf(file, save.before, at)?.map(one => (one.fragment ? followLine(hunks, one) : save.moves.get(keyOf(one))));
+      if (expected?.map(one => (one ? keyOf(one) : 'gone')).join() !== containersOf(file, newer, now)?.map(keyOf).join()) {
+        throw new Error(`STALE_NODE: What this element is in changed after you ${sender === 'you' ? 'made this edit. Select it again' : 'read it. Read the file again'}.`);
       }
       return now;
     }, place);

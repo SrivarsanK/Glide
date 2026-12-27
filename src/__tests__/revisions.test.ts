@@ -660,20 +660,32 @@ describe('what a running server tells the open editors', () => {
     expect(await saves()).toEqual([contentDigest(addLines(PAGE))]);
   });
 
-  test('sync does not answer that all is well when it cannot read a file', async () => {
+  test('sync does not answer that all is well when it cannot read a file, but holds up the other files only once', async () => {
     const f = await startTestProject(PAGE), client = await f.connect(), file = path.join(f.root, 'App.tsx');
-    await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    f.write('Card.tsx', PAGE);
+    for (const name of ['App.tsx', 'Card.tsx']) await request(client, { type: 'get-tree', file: name }, 'tree');
     const heard = listen(client);
     fs.rmSync(file);
     fs.mkdirSync(file);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     client.send(JSON.stringify({ type: 'sync', requestId: ++syncs }));
     await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('Cannot look for saves: App.tsx is not a file')), 5000);
-    warn.mockRestore();
+    expect(heard).toEqual([]);
+    // It is still like that at the next one, so waiting for it again would only hold up the other files.
+    f.write('Card.tsx', PAGE.replace('Body', 'Changed'));
+    await sync(client);
+    expect(heard.splice(0)).toMatchObject([{ type: 'source-saved', changedFiles: [{ relativePath: 'Card.tsx' }] }, { type: 'synced', requestId: syncs }]);
+    expect(warn).toHaveBeenCalledTimes(1);
     fs.rmdirSync(file);
     f.write('App.tsx', PAGE);
     await sync(client);
     expect(heard).toMatchObject([{ type: 'synced', requestId: syncs }]);
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    client.send(JSON.stringify({ type: 'sync', requestId: ++syncs }));
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2), 5000);
+    expect(heard).toHaveLength(1);
+    warn.mockRestore();
   });
 
   test('an undo names the elements whose text it gives back, so a text staged in another tab stays on its own version', async () => {
@@ -833,7 +845,7 @@ describe('what a running server tells the open editors', () => {
       const send = (from: WebSocket, code: string, more: object) => request(from, { transactionId: randomUUID(), ...target('<p>', code), expectedDigest: contentDigest(code), ...more });
       await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
       f.write('App.tsx', WRAPPED);
-      expect((await send(client, PAGE, add)).error).toBe('STALE_NODE: This element was put into another one after you made this edit. Select it again.');
+      expect((await send(client, PAGE, add)).error).toBe('STALE_NODE: What this element is in changed after you made this edit. Select it again.');
       expect(f.read()).toBe(WRAPPED);
       // Its own color does not depend on where it is, and the card is where a newer edit was meant for.
       expect((await send(client, PAGE, { type: 'edit', change: style({ color: 'red' }) })).error).toBeUndefined();
@@ -844,7 +856,7 @@ describe('what a running server tells the open editors', () => {
       const version = (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest, on = { expectedDigest: version };
       const refs = ['<h1', '<p>'].map(tag => at(PAGE, tag)).map(({ line, column }) => `App.tsx:${line}:${column}`);
       expect((await send(client, PAGE, { ...on, type: 'edit', change: { type: 'group', sources: refs } })).error).toBeUndefined();
-      expect((await send(other, PAGE, { ...on, ...add })).error).toMatch(/^STALE_NODE: This element was put into another one/);
+      expect((await send(other, PAGE, { ...on, ...add })).error).toMatch(/^STALE_NODE: What this element is in changed/);
       expect((await send(client, PAGE, { ...on, ...add })).error).toBeUndefined();
     }
   });
@@ -857,7 +869,7 @@ describe('what a running server tells the open editors', () => {
       for (const save of saves) { bench.outside(save); await bench.open(); }
       return { error: (await bench.send('agent', version, duplicate)).error, copies: bench.read().match(/<p>Body<\/p>/g)!.length };
     };
-    const moved = { error: 'STALE_NODE: This element was put into another one after you read it. Read the file again.', copies: 1 };
+    const moved = { error: 'STALE_NODE: What this element is in changed after you read it. Read the file again.', copies: 1 };
     expect([await after(wrap), await after(wrap, addLines), await after(addLines, wrap)]).toEqual([moved, moved, moved]);
     const main = (code: string) => code.replace('<main>', '<main id="page">'), lower = (code: string) => `// Page\n${code}`, done = { error: undefined, copies: 2 };
     expect([await after(addLines), await after(main), await after(addLines, main), await after(lower)]).toEqual([done, done, done, done]);
@@ -870,7 +882,7 @@ describe('what a running server tells the open editors', () => {
       bench.outside(() => after);
       return (await bench.send('you', version, { ...at(before, '<p>'), change: { type: 'duplicate' } })).error;
     };
-    const inMain = lines('<main>', p, '</main>'), inFragment = lines('<main>', '<>', p, '</>', '</main>'), other = expect.stringMatching(/^STALE_NODE: This element was put into another one/);
+    const inMain = lines('<main>', p, '</main>'), inFragment = lines('<main>', '<>', p, '</>', '</main>'), other = expect.stringMatching(/^STALE_NODE: What this element is in changed/);
     expect(await duplicated(inMain, lines(p))).toEqual(other);
     expect(await duplicated(lines(p), inMain)).toEqual(other);
     expect(await duplicated(inMain, inFragment)).toEqual(other);
@@ -879,7 +891,44 @@ describe('what a running server tells the open editors', () => {
     // Another element took the place of the container, in the same one as before.
     const inCard = lines('<main>', '<Card>', p, '</Card>', '</main>');
     expect(await duplicated(inCard, inCard.replaceAll('Card', 'List'))).toEqual(other);
+    // Without its container it is the outermost element.
+    const root = (...inside: string[]) => ['const App = () => (', ...inside, ');', ''].join('\n');
+    expect(await duplicated(root('<main>', p, '</main>'), root(p))).toEqual(other);
+    // Only what it is directly in counts.
+    expect(await duplicated(inCard, inCard.replaceAll('main', 'section'))).toBeUndefined();
     for (const code of [lines(p), inMain, inFragment]) expect(await duplicated(code, code.replace(p, `<i>New</i>\n${p}`))).toBeUndefined();
+  });
+
+  test('a duplicate is refused when its element is in another fragment of the same container now, or in one that cannot be followed', async () => {
+    const page = (...inside: string[]) => ['const App = () => (', '<main>', ...inside, '</main>', ');', ''].join('\n'), p = '<p>\nBody\n</p>', b = '<b>Other</b>';
+    const duplicated = async (before: string, after: string) => {
+      const bench = await serviceBench({ 'App.tsx': before }), version = await bench.open();
+      bench.outside(() => after);
+      return (await bench.send('you', version, { ...at(before, '<p>'), change: { type: 'duplicate' } })).error;
+    };
+    const other = expect.stringMatching(/^STALE_NODE: What this element is in changed/);
+    const first = (x: string, y: string) => page(`{${x} && <>`, p, '</>}', `{${y} && <>`, b, '</>}');
+    const second = (x: string, y: string) => page(`{${x} && <>`, '</>}', `{${y} && <>`, p, b, '</>}');
+    expect(await duplicated(first('one', 'two'), second('one', 'two'))).toEqual(other);
+    expect(await duplicated(first('one', 'one'), second('one', 'one'))).toEqual(other);
+    expect(await duplicated(first('one', 'two'), first('three', 'two'))).toEqual(other);
+    const code = first('one', 'two');
+    for (const after of [`// Page\n${code}`, code.replace(b, '<b>More</b>'), code.replace(p, `<i>New</i>\n${p}`), code.replace(p, `${p}\n<i>New</i>`)]) {
+      expect(await duplicated(code, after)).toBeUndefined();
+    }
+  });
+
+  test('arrange and restore are refused when someone else changed what the element is in', async () => {
+    const page = (p: string) => `const App = () => (\n  <main>\n    <i>One</i>\n    ${p}\n    <b>Two</b>\n  </main>\n);\n`;
+    for (const [code, change] of [[page('<p>Body</p>'), { type: 'arrange', action: 'back' }], [page('{false && <p data-gl-workspace-id="w" data-gl-workspace-x="0" data-gl-workspace-y="0">Body</p>}'), { type: 'attach' }]] as [string, SourceChange][]) {
+      const after = async (save: (code: string) => string) => {
+        const bench = await serviceBench({ 'App.tsx': code }), version = await bench.open();
+        bench.outside(save);
+        return (await bench.send('you', version, { ...at(code, '<p'), change })).error;
+      };
+      expect(await after(text => text.replace('    <i>', '    <Card>\n    <i>').replace('</b>', '</b>\n    </Card>'))).toMatch(/^STALE_NODE: What this element is in changed/);
+      expect(await after(text => text.replace('<b>Two</b>', '<b>Two</b>\n    <u>Three</u>'))).toBeUndefined();
+    }
   });
 
   test('a paste goes next to its element also when that is in a component, on the current version and on an older one', async () => {

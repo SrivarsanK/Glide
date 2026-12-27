@@ -901,7 +901,8 @@ export async function dispatchGlideWsMessage(ws: WebSocket, message: ReturnType<
       return handleHistoryMessage(ws, message, ctx);
     case 'GET_HISTORY': return sendMessage(ws, { type: 'HISTORY_UPDATE', ...ctx.history.getState() });
     case 'sync':
-      // A file that cannot be read gets no answer, because its saves are not known. The editor then waits as it does for a lost one.
+      // A file that cannot be read gets no answer, because its saves are not known. The editor then waits as it does for a lost one,
+      // but not again for the same file: that would hold up every render until it can be read.
       try { await ctx.mutations.revisions.refreshAll(); }
       catch (error) { return console.warn(formatGlideLog('warn', `Cannot look for saves: ${formatErrorMessage(error)}`)); }
       return sendMessage(ws, { type: 'synced', requestId: message.requestId });

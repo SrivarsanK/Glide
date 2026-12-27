@@ -117,6 +117,7 @@ element again. Your edit is refused when:
 
 - another program changed the element, or someone else set the text that you set or delete (`CONFLICT`)
 - the element was deleted, or an earlier edit by an agent moved it, you or another one (`STALE_NODE`)
+- you duplicate the element or put something after it, and it is in another container or fragment now (`STALE_NODE`)
 - your version is more than 100 saves old, or Glide restarted since (`STALE_DIGEST`)
 - you already sent the same insert or duplicate with this version (`STALE_DIGEST`). Do not rely on this when a call
   gives no answer. Read the file first: the edit may be in it, or the user undid it. After an undo the file can be at
