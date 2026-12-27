@@ -652,13 +652,19 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
         </a>
       </td>
       <td align="center" valign="top" width="140">
+        <a href="https://github.com/kaaviyavarshini">
+          <img src="https://avatars.githubusercontent.com/u/224845132?v=4&amp;s=96" width="64" height="64" alt="@kaaviyavarshini"><br>
+          <sub><b>@kaaviyavarshini</b></sub>
+        </a>
+      </td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="140">
         <a href="https://github.com/kumarayush08740-rgb">
           <img src="https://avatars.githubusercontent.com/u/338123823?v=4&amp;s=96" width="64" height="64" alt="@kumarayush08740-rgb"><br>
           <sub><b>@kumarayush08740-rgb</b></sub>
         </a>
       </td>
-    </tr>
-    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/mikeejazmines">
           <img src="https://avatars.githubusercontent.com/u/12680278?v=4&amp;s=96" width="64" height="64" alt="@mikeejazmines"><br>
@@ -689,14 +695,14 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
           <sub><b>@Javeriaf19</b></sub>
         </a>
       </td>
+    </tr>
+    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/jay23606">
           <img src="https://avatars.githubusercontent.com/u/4602056?v=4&amp;s=96" width="64" height="64" alt="@jay23606"><br>
           <sub><b>@jay23606</b></sub>
         </a>
       </td>
-    </tr>
-    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/kapilrc">
           <img src="https://avatars.githubusercontent.com/u/9781393?v=4&amp;s=96" width="64" height="64" alt="@kapilrc"><br>
@@ -727,14 +733,14 @@ Huge thank you to everyone who has contributed code, docs, agent skills, securit
           <sub><b>@Yuren0312</b></sub>
         </a>
       </td>
+    </tr>
+    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/Yuzu482">
           <img src="https://avatars.githubusercontent.com/u/45513324?v=4&amp;s=96" width="64" height="64" alt="@Yuzu482"><br>
           <sub><b>@Yuzu482</b></sub>
         </a>
       </td>
-    </tr>
-    <tr>
       <td align="center" valign="top" width="140">
         <a href="https://github.com/A3GlS">
           <img src="https://avatars.githubusercontent.com/u/140848878?v=4&amp;s=96" width="64" height="64" alt="@A3GlS"><br>

@@ -33,6 +33,7 @@ New to Glide? Start in this order:
 | Guide | What you will do |
 | --- | --- |
 | [Installation and setup guide](INSTALL.md) | One-command automatic setup (`npx @srivarsank/glide setup`), manual Vite/Astro configs, Next.js setup, install warning fixes, `glide.config.json`, and troubleshooting |
+| [Remote access guide](guides/remote-access.md) | `remoteAccess` for Docker and devcontainers, WSL2, LAN devices and local HTTPS: `bindAddress`, `allowedHosts`, `allowedOrigins`, the loopback isolation trade-off, and `403` troubleshooting |
 | [React + Vite + Tailwind v4 starter](guides/react-vite-starter.md) | Set up Glide on React + Vite, edit static and `cn()` classes, update a Tailwind v4 color token, and check the code diff |
 | [Tailwind CSS v3 + Vite starter](guides/tailwind-v3-starter.md) | Set up Glide with Tailwind v3 and PostCSS, apply a custom swatch, and edit a token in `tailwind.config.ts` |
 | [Next.js + Tailwind v4 starter](guides/nextjs-tailwind-v4.md) | Attach Glide to `next dev` with zero config edits (`npx @srivarsank/glide 3000`), make a first edit, and understand Next.js boundaries |
@@ -40,6 +41,7 @@ New to Glide? Start in this order:
 | [Svelte 5 and SvelteKit starter](guides/svelte-starter.md) | Set up Glide on Svelte 5 or SvelteKit, see automatic route discovery, make a first edit, and review Svelte limits |
 | [Astro starter](guides/astro-starter.md) | Wire Glide into `astro.config.mjs`, make a first edit on a `.astro` page, and learn which Astro syntax is static vs. read-only |
 | [Plain HTML + Vite starter](guides/html-starter.md) | Edit plain `index.html` pages visually with no UI framework |
+| [CSS animations and Live Preview](guides/animations.md) | See what each animation looks like, add your first one in five steps, copy ready-made ideas, fix one that is not moving, and check the exact Tailwind v4, Tailwind v3, and plain CSS output |
 | [Glide edit showcase](SHOWCASE.md) | Real before-and-after code diffs across JSX, `cn()`, Tailwind v4, and Vue |
 | [Workspace tour](../README.md#workspace-tour) | Visual tour of the topbar, left rail, Layers, Design/Code/Tokens tabs, `WATCH AST` diff drawer, and keyboard shortcuts ([annotated 17-callout map](../.github/assets/docs/editor-guide.png)) |
 | [Glossary](../GLOSSARY.md) | Plain definitions of Glide terms (stamps, transactions, artboards, Live Preview, MCP) |
