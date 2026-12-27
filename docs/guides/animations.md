@@ -228,7 +228,7 @@ Still stuck? It may be one of these:
 | `Add a stylesheet before adding an animation.` | Add a CSS file to your project and import it. |
 | `UNSUPPORTED_OPERATION` with Tailwind v3 | Make `tailwind.config.*` a plain object, with no spreads (`...`) or computed keys. |
 | `UNSUPPORTED_OPERATION` on an element with a computed class | Glide edits written-out class names only. Edit `className={value}`, or a `{...props}` placed after `className`, in your code. |
-| `STALE_DIGEST` or `STALE_NODE` | The file changed. Click the element again, then retry. |
+| `STALE_DIGEST`, `STALE_NODE` or `CONFLICT` | The element or its file changed since you selected it. Click the element again, then retry. |
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
