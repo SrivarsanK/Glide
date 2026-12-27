@@ -78,7 +78,7 @@ Never output all changes in one block and leave sequencing to the user.
 
 ### 1. Never assume — always verify against the actual codebase
 - Before writing or modifying any function, open and read the actual file first. Do not recall or guess its contents from earlier in the conversation if it's been more than a few turns — re-read it.
-- Before claiming a library function, method, or API exists (Babel, recast, tree-sitter, @vue/compiler-sfc, svelte-eslint-parser, etc.), state which package and version you're assuming, and flag if you haven't confirmed it against that package's actual docs/types in this session.
+- Before claiming a library function, method, or API exists (Babel, recast, @vue/compiler-sfc, svelte/compiler, etc.), state which package and version you're assuming, and flag if you haven't confirmed it against that package's actual docs/types in this session.
 - If you did not read a file or doc in this conversation, say "I haven't verified this against the source" rather than presenting it as fact.
 - Never invent a node type, AST/CST field name, or parser method name. If unsure whether e.g. a JSXOpeningElement has an `attributes` array vs `attrs`, say so explicitly and ask to check the actual parser's type definitions.
 
@@ -123,7 +123,7 @@ Never output all changes in one block and leave sequencing to the user.
 - **Brand Personality**: Editorial, confident, playful yet precise (Figma-like monochrome frame + bold pastel blocks).
 - **Design Principles**:
   1. *Source Code Integrity First*: AST transformations must be clean, minimal, and preserve developer formatting.
-  2. *Predictable Precision*: Snapping, resizing, and dragging must behave exactly as predicted, using Kd-Trees and smart guides.
+  2. *Predictable Precision*: Snapping, resizing, and dragging must behave exactly as predicted, using sorted snap lines and smart guides.
   3. *Clean Chrome, Rich Canvas*: The editor interface is a clear, high-contrast frame so the user's application stands out.
   4. *Unified Component Tree*: Locally resolve custom component definitions in parsed ASTs to render nested sub-components under their instantiation node, preventing duplicate floating root nodes in the layers panel.
 - **Anti-references**: SaaS cliches (heavy shadows, gradient card borders, low-contrast gray text on tinted white surfaces).
