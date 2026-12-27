@@ -15,6 +15,9 @@ export function contentDigest(content: string): string {
   return createHash('sha256').update(content).digest('hex');
 }
 
+/** Another name for a version with this digest, for when other elements can be in it than in one that had the name before. */
+const markDigest = (digest: string) => `${digest}~${randomUUID().slice(0, 8)}`;
+
 /** Where an element starts, both counted from one. */
 export interface Place { line: number; column: number; hash?: string }
 
@@ -49,8 +52,11 @@ interface FileLog {
   revisions: Revision[];
   /** The elements known to be in `content`, for when it does not parse. */
   elements: Element[];
-  /** The digests of the first contents the file had. When this is full, every other content counts as one that came back. */
-  known: Set<string>;
+  /**
+   * The digests of the first contents the file had. When this is full, or missing because the file left the log before, every
+   * other content counts as one that came back.
+   */
+  known?: Set<string>;
 }
 
 /** A save made outside Glide. */
@@ -170,16 +176,22 @@ const keyOf = ({ line, column }: Place) => `${line}:${column}`;
  * With `beside`, also the element that is so many places after it.
  */
 function containersOf(file: string, code: string, place: Place, beside = 0): (Place & { fragment: boolean })[] | undefined {
-  const nodes: (t.JSXElement | t.JSXFragment)[] = [];
+  const nodes: (Place & { start: number; end: number; fragment: boolean; children?: t.Node[] })[] = [];
   try {
-    t.traverseFast(parseTSX(code, { filePath: file }), node => { if (t.isJSXElement(node) || t.isJSXFragment(node)) nodes.push(node); });
+    if (isTemplateFile(file)) nodes.push(...listTemplateSpans(file, code).map(span => ({ ...span, fragment: false })));
+    else {
+      t.traverseFast(parseTSX(code, { filePath: file }), node => {
+        if (!t.isJSXElement(node) && !t.isJSXFragment(node)) return;
+        const { loc, children } = node;
+        nodes.push({ line: loc!.start.line, column: loc!.start.column + 1, start: node.start!, end: node.end!, fragment: t.isJSXFragment(node), children });
+      });
+    }
   } catch { return undefined; }
-  const at = (node: t.Node) => ({ line: node.loc!.start.line, column: node.loc!.start.column + 1, fragment: t.isJSXFragment(node) });
-  const inner = nodes.find(node => t.isJSXElement(node) && keyOf(at(node)) === keyOf(place));
-  const around = nodes.filter(({ start, end }) => inner && start! < inner.start! && inner.end! <= end!);
-  const siblings = around.at(-1)?.children.filter(child => t.isJSXElement(child)) ?? [];
-  const next = beside ? siblings[siblings.findIndex(child => child === inner) + beside] : undefined;
-  return [...around.slice(Math.max(around.map(node => t.isJSXElement(node)).lastIndexOf(true), 0)), ...(next ? [next] : [])].map(at);
+  const inner = nodes.find(node => keyOf(node) === keyOf(place));
+  const around = nodes.filter(({ start, end }) => inner && start < inner.start && inner.end <= end);
+  const siblings = around.at(-1)?.children?.filter(child => t.isJSXElement(child)) ?? [];
+  const next = beside ? siblings[siblings.findIndex(child => child.start === inner?.start) + beside] : undefined;
+  return [...around.slice(Math.max(around.map(node => !node.fragment).lastIndexOf(true), 0)), ...nodes.filter(({ start }) => start === next?.start)];
 }
 
 /** Whether the tab that sends an edit made this save too. */
@@ -216,6 +228,8 @@ function step(save: Revision, at: Place, sender: Actor, type: string, page?: str
  */
 export class RevisionLog {
   private files = new Map<string, FileLog>();
+  /** What the newest version of each file that left the log is called. One that comes back never gets the name of an older version. */
+  private left = new Map<string, string>();
   /** The files that could not be read the last time all of them were looked at. */
   private unreadable = new Set<string>();
 
@@ -277,9 +291,14 @@ export class RevisionLog {
     // The file that was read last is the last one in the map.
     this.files.delete(key);
     if (!log) {
-      const digest = contentDigest(content);
-      this.files.set(key, { file, content, digest, revisions: [], elements: [], known: new Set([digest]) });
-      if (this.files.size > KEPT_FILES) this.files.delete(this.files.keys().next().value!);
+      const plain = contentDigest(content), left = this.left.get(key);
+      const digest = !left ? plain : sameContent(left, plain) ? left : markDigest(plain);
+      this.files.set(key, { file, content, digest, revisions: [], elements: [], known: left ? undefined : new Set([digest]) });
+      if (this.files.size > KEPT_FILES) {
+        const [oldest, { digest: newest }] = this.files.entries().next().value!;
+        this.left.set(oldest, newest);
+        this.files.delete(oldest);
+      }
       return digest;
     }
     this.files.set(key, log);
@@ -329,7 +348,7 @@ export class RevisionLog {
   /** Records a save Glide made to the content it last observed, and returns the new version. */
   commit(file: string, content: string, save: Save): string {
     const log = this.find(file);
-    return log ? this.append(log, save, content, []) : contentDigest(content);
+    return log ? this.append(log, save, content, []) : this.observe(file, content);
   }
 
   private append(log: FileLog, { back, ...save }: Save, content: string, elements: Element[]): string {
@@ -346,7 +365,7 @@ export class RevisionLog {
    */
   private nameVersion(log: FileLog, moves: Map<string, Move>, content: string): string {
     const digest = contentDigest(content);
-    if (!log.known.has(digest) && log.known.size < KEPT_DIGESTS) {
+    if (log.known && !log.known.has(digest) && log.known.size < KEPT_DIGESTS) {
       log.known.add(digest);
       return digest;
     }
@@ -356,7 +375,7 @@ export class RevisionLog {
       const end = saves.reduce<Place | undefined>((at, save) => at && save.get(keyOf(at)), element);
       return end && keyOf(end) === keyOf(element);
     });
-    return same ? log.revisions[from].beforeDigest : `${digest}~${randomUUID().slice(0, 8)}`;
+    return same ? log.revisions[from].beforeDigest : markDigest(digest);
   }
 
   /**

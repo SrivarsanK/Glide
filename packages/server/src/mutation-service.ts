@@ -484,6 +484,8 @@ export class MutationService {
           }
           const followed = followEdit({ ...edit, change }, buffer, this.revisions, actor, page);
           const { parentId, sources = [] } = followed.change;
+          // Read-only means that a lookup could not tell what the page shows there. What an element is in comes from the file, so a
+          // component with that mark still takes something next to an element written inside it.
           for (const place of [followed, ...[parentId, ...sources].map(refPlace)]) {
             const readOnly = place && this.options.readOnlyReason?.(buffer.file, place.line, place.column);
             if (readOnly) throw new Error(readOnly);

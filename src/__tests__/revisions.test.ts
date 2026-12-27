@@ -669,8 +669,33 @@ describe('what a running server tells the open editors', () => {
     expect([0, 1, 2, 200].map(index => log.knows(name(index)))).toEqual([true, false, true, true]);
     // A save that was under way still gets its version, and the next one who reads the file gets the same.
     const saved = log.commit(name(1), 'new', { actor: 'you', moves: new Map(), rewritten: new Set() });
-    expect([saved, log.observe(name(1), 'new')]).toEqual([contentDigest('new'), contentDigest('new')]);
+    expect(saved).toMatch(contentDigest('new'));
+    expect(log.observe(name(1), 'new')).toBe(saved);
     expect(() => log.follow(name(1), first, 'you', 'style', { line: 1, column: 1 })).toThrow('STALE_DIGEST');
+  });
+
+  test('a file that left the log keeps the name of its newest version, and never gets an older one again', () => {
+    const log = new RevisionLog(), file = path.join(os.tmpdir(), 'left.tsx'), at = target('<p>'), without = PAGE.replace('    <p>Body</p>\n', '');
+    const read = (...versions: string[]) => versions.map(code => log.observe(file, code)).at(-1)!;
+    const forget = () => { for (let index = 0; index < 200; index++) log.observe(path.join(os.tmpdir(), `other-${index}.tsx`), PAGE); };
+    const follow = (version: string) => () => log.follow(file, version, 'you', 'style', at);
+    const first = read(PAGE), between = read(without), again = read(PAGE);
+    expect(follow(first)).toThrow('STALE_NODE');
+    forget();
+    expect(log.knows(file)).toBe(false);
+    // The paragraph is not the one of the first version, also when the file is read for the first time in a while.
+    expect(read(PAGE)).toBe(again);
+    expect(follow(first)).toThrow('STALE_DIGEST');
+    read(addLines(PAGE));
+    expect(follow(first)).toThrow('STALE_DIGEST');
+    const { line, column } = target('<p>', addLines(PAGE));
+    expect(follow(again)()).toMatchObject({ line, column });
+    // Neither is it when the file changed while nobody looked.
+    forget();
+    const versions = [first, between, again, read(without), read(PAGE)];
+    expect(new Set(versions).size).toBe(5);
+    expect(versions.map(version => version.slice(0, 64))).toEqual([PAGE, without, PAGE, without, PAGE].map(contentDigest));
+    for (const version of [first, between, again]) expect(follow(version)).toThrow('STALE_DIGEST');
   });
 
   test('sync does not answer that all is well when it cannot read a file, but holds up the other files only once', async () => {
@@ -995,6 +1020,23 @@ describe('what a running server tells the open editors', () => {
     expect(await arranged('<p>', 'backward', nextToB)).toBeUndefined();
     expect(await arranged('<p>', 'front', nextToB)).toBeUndefined();
     expect(await arranged('<p>', 'back', nextToP)).toBeUndefined();
+  });
+
+  test.each([
+    ['App.vue', '<template>\n', '</template>\n'], ['App.svelte', '', ''], ['App.astro', '---\nconst a = 1;\n---\n', ''], ['page.html', '', ''],
+  ])('what goes next to a sibling in %s is refused when someone else put that sibling into another element', async (file, before, after) => {
+    const code = `${before}<main>\n  <p>Body</p>\n  <div>\n    <b>Bold</b>\n  </div>\n</main>\n${after}`;
+    const ref = (tag: string) => { const { line, column } = target(tag, code); return `${file}:${line}:${column}`; };
+    const sent = async (tag: string, change: object) => {
+      const bench = await serviceBench({ [file]: code }), version = await bench.open(file);
+      expect((await bench.send('other', version, { ...target(tag, code), file, change: change as SourceChange })).error).toBeUndefined();
+      const changed = bench.read(file), add = { type: 'insert', elementType: 'frame', siblingId: ref('<p>'), position: 'after' } as SourceChange;
+      const { error } = await bench.send('you', version, { ...target('<main>', code), file, change: add });
+      return { error, same: bench.read(file) === changed };
+    };
+    const moved = await sent('<p>', { type: 'reparent', parentId: ref('<div>') });
+    expect(moved).toEqual({ error: expect.stringMatching(/^STALE_NODE: What this element is in changed/), same: true });
+    expect(await sent('<b>', { type: 'reparent', parentId: ref('<main>'), siblingId: ref('<p>'), position: 'before' })).toEqual({ error: undefined, same: false });
   });
 
   test('a paste goes next to its element also when that is in a component, on the current version and on an older one', async () => {
