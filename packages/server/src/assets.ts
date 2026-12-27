@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { isIgnoredWatchPath, type AssetCategory, type ProjectAsset } from '@srivarsank/core';
 import { ProjectPaths } from './project-paths.js';
 import { contentDigest } from './revisions.js';
@@ -613,6 +613,8 @@ export function pastedGraphic(projectRoot: string, svg: string): { url: string; 
     return {
       url: `/assets/${name}`,
       save: () => {
+        // A link can have taken the place of a folder since.
+        if (paths.resolve(`public/assets/${name}`, false) !== file) throw new Error('CONFLICT: The folder for pasted graphics was replaced. Paste it again.');
         fs.mkdirSync(path.dirname(file), { recursive: true });
         let handle: number;
         try { handle = fs.openSync(file, 'wx'); } catch (error) {
@@ -627,8 +629,19 @@ export function pastedGraphic(projectRoot: string, svg: string): { url: string; 
         const { ino } = fs.fstatSync(handle, { bigint: true });
         // Another program can have changed or replaced it by then. Then it is not this one anymore.
         const remove = (written: (now: Buffer) => boolean) => {
-          const now = readUniqueRegularFile(file);
-          try { if (typeof now !== 'string' && written(now) && fs.lstatSync(file, { bigint: true }).ino === ino) fs.rmSync(file); } catch { /* It stays. */ }
+          const isMine = (at: string) => {
+            const now = readUniqueRegularFile(at);
+            return typeof now !== 'string' && written(now) && fs.lstatSync(at, { bigint: true }).ino === ino;
+          };
+          const aside = path.join(path.dirname(file), `.glide-${randomUUID()}.tmp`);
+          try {
+            if (!isMine(file)) return;
+            // It can also be replaced right after that. Under a name that nobody else knows it cannot.
+            fs.renameSync(file, aside);
+            // A link never takes the place of a file. When there is one again, both stay.
+            if (!isMine(aside)) fs.linkSync(aside, file);
+            fs.rmSync(aside);
+          } catch { /* It stays. */ }
         };
         try {
           try { fs.writeFileSync(handle, bytes); } finally { fs.closeSync(handle); }

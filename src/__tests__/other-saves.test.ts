@@ -192,7 +192,7 @@ test('a tree that was asked for in the background brings the version of its file
 describe('a comment pin belongs to the version it was placed on', () => {
   const pinned = (run: (script: string) => unknown) => run(`var canvasComments = [{ id: 'c', source: 'App.tsx:3:5' }], draftAnchor = { source: 'App.tsx:4:5' };
     var stored = JSON.stringify(canvasComments); const localStorage = { getItem: () => stored, setItem(key, value) { stored = value; } };
-    const commentStore = { load: raw => JSON.parse(raw) }; var drawn = []; function renderComments() { drawn = canvasComments.map(isPinLost); } ${constant('foundNotes')} ${declarations('sameContent', 'isPinLost', 'isFoundPin', 'isPinChanged', 'pinDigest', 'pinFile', 'datePins', 'noteVersions', 'loadComments', 'openComments', 'saveComments')}
+    const commentStore = { load: raw => JSON.parse(raw) }; var drawn = []; function renderComments() { drawn = canvasComments.map(isPinLost); } ${constant('foundNotes')} ${declarations('sameContent', 'isPinLost', 'isFoundPin', 'isPinChanged', 'isReplaced', 'keepMarks', 'pinDigest', 'pinFile', 'datePins', 'noteVersions', 'loadComments', 'openComments', 'saveComments')}
     const pins = () => [...canvasComments, draftAnchor].map(pin => [place(pin.source), !!pin.gone])`);
   const placed = [['3:5', false], ['4:5', false]];
   const versionOf = ([message]: ServerMessage[]) => (message.type === 'source-saved' ? message.changedFiles[0].newDigest : '');
@@ -246,6 +246,16 @@ describe('a comment pin belongs to the version it was placed on', () => {
     expect(run('pins()')).toEqual([['3:5', true], ['3:5', false]]);
     outside(H1, P, B);
     expect([run('pins()'), marks()]).toEqual([placed, [true, false]]);
+    // The server names versions anew when it starts again, so the note itself has to say it.
+    const reopened = setup();
+    pinned(reopened.run);
+    reopened.run(`stored = ${JSON.stringify(run('stored'))}; loadComments(); openComments()`);
+    expect(reopened.run('canvasComments.map(isPinChanged)')).toEqual([true]);
+    // A note that is still being written gets it too.
+    reopened.run(`draftAnchor = { source: 'App.tsx:3:5', digest: getFileDigest('App.tsx') }`);
+    reopened.outside(P, B);
+    reopened.outside(H1, P, B);
+    expect(reopened.run('[isPinLost(draftAnchor), draftAnchor.changed]')).toEqual([false, true]);
     outside('<nav>Menu</nav>', H1, P, B);
     expect([run('pins()'), marks()]).toEqual([[['4:5', false], ['5:5', false]], [true, false]]);
   });

@@ -757,6 +757,63 @@ describe('what a running server tells the open editors', () => {
     expect(f.read()).toMatch(/<Card \/><p [^>]*>Body/);
   });
 
+  test('a jump to the same text with other elements in it brings back the version and what was known about it', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), reason = 'UNMAPPED_SOURCE: a component call site stays read-only';
+    const tree = async () => (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest as string, first = await tree();
+    const { line, column } = target('<p>'), p = { file: 'App.tsx', line, column };
+    const edit = (expectedDigest: string, change: SourceChange) => request(client, { type: 'edit', transactionId: randomUUID(), ...p, expectedDigest, change });
+    const jump = (index: number) => request(client, { type: 'JUMP_TO_HISTORY', transactionId: randomUUID(), index });
+    const { ownerReadonly } = f.server as unknown as { ownerReadonly: Map<string, string> };
+    // The paragraph is deleted, and an equal one is put in its place. That one is read-only.
+    expect((await edit(first, { type: 'duplicate' })).error).toBeUndefined();
+    expect((await edit(await tree(), { type: 'delete' })).error).toBeUndefined();
+    const copy = await tree();
+    expect([f.read(), copy.startsWith(`${first}~`)]).toEqual([PAGE, true]);
+    ownerReadonly.set(`App.tsx:${line}:${column}`, reason);
+
+    const back = await jump(-1);
+    expect([back.success, back.changedFiles.map((file: Heard) => [file.oldDigest, file.newDigest]), await tree()]).toEqual([true, [[copy, first]], first]);
+    expect(back.selectionRemaps.every((move: Heard) => move.newDigest === first)).toBe(true);
+    expect((await edit(copy, style({ color: 'red' }))).error).toMatch(/^STALE_NODE/);
+    expect([(await jump(1)).success, await tree(), f.read()]).toEqual([true, copy, PAGE]);
+    expect((await edit(copy, style({ color: 'red' }))).error).toBe(reason);
+    expect([(await jump(-1)).success, (await edit(first, style({ color: 'red' }))).error]).toEqual([true, undefined]);
+  });
+
+  test('a jump that fails does not write a file of which only the version would change', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), p = target('<p>');
+    f.write('Card.tsx', PAGE);
+    const tree = async (file: string) => (await request(client, { type: 'get-tree', file }, 'tree')).digest as string;
+    const edit = async (file: string, change: SourceChange) => request(client, { type: 'edit', transactionId: randomUUID(), ...p, file, expectedDigest: await tree(file), change });
+    const jump = (index: number) => request(client, { type: 'JUMP_TO_HISTORY', transactionId: randomUUID(), index });
+    const first = await tree('App.tsx');
+    for (const [file, change] of [['App.tsx', { type: 'duplicate' }], ['App.tsx', { type: 'delete' }], ['Card.tsx', style({ color: 'red' })]] as [string, SourceChange][]) {
+      expect((await edit(file, change)).error).toBeUndefined();
+    }
+    expect([(await jump(-1)).error, await tree('App.tsx')]).toEqual([undefined, first]);
+
+    const { options } = (f.server as unknown as { mutations: { options: { rename?: typeof fs.renameSync } } }).mutations, saved: string[] = [];
+    options.rename = (_from, to) => { saved.push(path.basename(String(to))); throw new Error('The disk is full.'); };
+    expect([(await jump(2)).error, saved]).toEqual(['The disk is full.', ['Card.tsx']]);
+    options.rename = undefined;
+    expect([f.read(), f.read('Card.tsx'), await tree('App.tsx'), (await jump(2)).error]).toEqual([PAGE, PAGE, first, undefined]);
+  });
+
+  test('a paste goes next to its element also when that is in a component, on the current version and on an older one', async () => {
+    const IN = 'const App = () => (\n  <main>\n    <Card>\n      <p>Body</p>\n    </Card>\n  </main>\n);\n', at = target('<Card', IN);
+    for (const save of [() => {}, (f: { write(name: string, code: string): void }) => f.write('App.tsx', IN.replace('Body</p>', 'Body</p>\n      <i>New</i>'))]) {
+      const f = await startTestProject(IN), client = await f.connect();
+      await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+      save(f);
+      await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+      (f.server as unknown as { ownerReadonly: Map<string, string> }).ownerReadonly.set(`App.tsx:${at.line}:${at.column}`, 'UNMAPPED_SOURCE: a component call site stays read-only');
+      const pasted = await request(client, {
+        type: 'clipboard-paste', transactionId: randomUUID(), kind: 'html', content: '<b>New</b>', placement: 'after', ...target('<p>', IN), expectedDigest: contentDigest(IN),
+      });
+      expect([pasted.error, /<p>Body<\/p>\s*<b>New<\/b>/.test(f.read())]).toEqual([undefined, true]);
+    }
+  });
+
   test('a component that Redo brings back is read-only again, without a new lookup', async () => {
     const f = await startTestProject(PAGE), client = await f.connect(), reason = 'UNMAPPED_SOURCE: a component call site stays read-only';
     const { ownerReadonly } = f.server as unknown as { ownerReadonly: Map<string, string> };
@@ -1391,6 +1448,48 @@ describe('what a running server tells the open editors', () => {
     }
     pastedGraphic(f.root, svg).save();
     expect(names()).toEqual([expect.stringMatching(/^pasted-graphic-[0-9a-f]{16}\.svg$/)]);
+  });
+
+  test('a file that takes the place of a pasted graphic while that is removed is not deleted', async () => {
+    const f = await startTestProject(PAGE), svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M4 4 '.repeat(1000)}" /></svg>`;
+    const assets = path.join(f.root, 'public', 'assets'), files = () => fs.readdirSync(assets).map(name => fs.readFileSync(path.join(assets, name), 'utf8')).sort();
+    const { rmSync, writeFileSync, renameSync } = nodeFs;
+    for (const later of [[], ['later']]) {
+      const graphic = pastedGraphic(f.root, svg), remove = graphic.save()!, file = path.join(f.root, 'public', graphic.url);
+      const rename = vi.spyOn(nodeFs, 'renameSync').mockImplementationOnce((from, to) => {
+        rmSync(from);
+        writeFileSync(from, 'first');
+        renameSync(from, to);
+        later.forEach(text => writeFileSync(from, text));
+      });
+      syncBuiltinESMExports();
+      try { remove(); } finally {
+        rename.mockRestore();
+        syncBuiltinESMExports();
+      }
+      expect([files(), fs.readFileSync(file, 'utf8')]).toEqual([['first', ...later], later[0] ?? 'first']);
+      fs.rmSync(assets, { recursive: true });
+    }
+    pastedGraphic(f.root, svg).save()!();
+    expect(files()).toEqual([]);
+  });
+
+  test('a pasted graphic is not written through a link that took the place of its folder', async () => {
+    const f = await startTestProject(PAGE), svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${'M4 4 '.repeat(1000)}" /></svg>`;
+    const assets = path.join(f.root, 'public', 'assets'), outside = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-outside-'));
+    fs.mkdirSync(path.dirname(assets), { recursive: true });
+    try {
+      for (const [other, error] of [[path.join(f.root, 'src', 'other'), 'The folder for pasted graphics'], [outside, 'INVALID_PATH']]) {
+        fs.mkdirSync(other, { recursive: true });
+        const graphic = pastedGraphic(f.root, svg);
+        fs.symlinkSync(other, assets, 'junction');
+        expect(() => graphic.save()).toThrow(error);
+        expect(fs.readdirSync(other)).toEqual([]);
+        fs.unlinkSync(assets);
+      }
+    } finally {
+      fs.rmSync(outside, { recursive: true });
+    }
   });
 
   test('a pasted graphic does not reuse a file that has another name too', async () => {

@@ -157,7 +157,7 @@ describe('editor', () => {
     expect(vm.runInContext('selectedSources', context)).toEqual(['src/App.tsx:3:5']);
   });
 
-  const saved = ['setFileDigest', 'applyTransactionMappings', 'trackStaleStamps', 'pendingStampRemaps', '_styleTimers', '_pendingEdits', 'pinDigest', 'noteVersions', 'foundNotes', 'isFoundPin', 'isPinChanged', 'pinFile', 'datePins', 'enterVersion', 'sameContent'];
+  const saved = ['setFileDigest', 'applyTransactionMappings', 'trackStaleStamps', 'pendingStampRemaps', '_styleTimers', '_pendingEdits', 'pinDigest', 'noteVersions', 'foundNotes', 'isFoundPin', 'isPinChanged', 'isReplaced', 'keepMarks', 'pinFile', 'datePins', 'enterVersion', 'sameContent'];
   const moved = (pairs: [number, number][]) => `{ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'd' }], selectionRemaps: [${
     pairs.map(([from, to]) => `{ oldSourceId: 'src/App.tsx:3:${from}', oldHash: '00000000', newHash: '00000000', newCoordinates: { line: 3, column: ${to} } }`).join(', ')}] }`;
 
@@ -696,14 +696,17 @@ describe('editor', () => {
     vm.runInContext('canvasComments = [{ ...canvasComments[0], changed: false }]', context);
     vm.runInContext(`setTreelessDigest('src/App.tsx', 'one~x')`, context);
     expect([await vm.runInContext('shown()', context), await vm.runInContext('marked()', context)]).toEqual([[true], [false, true]]);
+    // Nothing takes the mark away again: after a restart the server can call that version "one" too.
     vm.runInContext(`setTreelessDigest('src/App.tsx', 'one')`, context);
-    expect([await vm.runInContext('shown()', context), await vm.runInContext('marked()', context)]).toEqual([[false], [false, false]]);
+    expect([await vm.runInContext('shown()', context), await vm.runInContext('marked()', context)]).toEqual([[true], [false, true]]);
+    const unmark = 'canvasComments = canvasComments.map(item => ({ ...item, changed: false }));';
+    vm.runInContext(unmark, context);
     // Here it comes back while the page is asked.
     vm.runInContext(`during = () => { during = () => {}; setTreelessDigest('src/App.tsx', 'one~x'); }`, context);
     expect(await vm.runInContext('marked()', context)).toEqual([false, true]);
 
     // The place stays the same while the page is asked, but the version does not.
-    vm.runInContext(`setTreelessDigest('src/App.tsx', 'one'); during = () => { during = () => {}; saveFrom('two', 'three'); }`, context);
+    vm.runInContext(`setTreelessDigest('src/App.tsx', 'one'); ${unmark} during = () => { during = () => {}; saveFrom('two', 'three'); }`, context);
     expect(await vm.runInContext('listed()', context)).toEqual(lost);
 
     // The first request is answered before the version changes, and the second one after it.
@@ -730,9 +733,30 @@ describe('editor', () => {
     await vm.runInContext('listed()', context);
     expect(vm.runInContext('sent.at(-1).result.requests.map(item => [item.detached, item.changed])', context)).toEqual([[false, true], [false, true]]);
 
+    // A page that just opened does not know the version of the file. It comes after the first request is answered, and is the one of both notes.
+    vm.runInContext(`
+      ${unmark}
+      canvasComments = canvasComments.map(item => ({ ...item, digest: 'one' }));
+      canvasComments.forEach(item => foundNotes.set(item.id, 'one'));
+      fileDigests.clear();
+      renderComments();
+    `, context);
+    expect(await vm.runInContext('shown()', context)).toEqual([true, true]);
+    vm.runInContext(`
+      let known = false;
+      frameAsk = async (query, { source }) => {
+        if (source === 'src/App.tsx:5:10' && !known) { known = true; await new Promise(resolve => setTimeout(resolve)); setTreelessDigest('src/App.tsx', 'one'); }
+        return { tag: 'div', className: 'imposter' };
+      };
+    `, context);
+    await vm.runInContext('listed()', context);
+    expect(vm.runInContext('sent.at(-1).result.requests.map(item => [item.detached, item.changed])', context)).toEqual([[false, false], [false, false]]);
+    vm.runInContext('foundNotes.clear()', context);
+
     // A save changes the element where it is. An answer from before that is asked for again, also when the version comes back.
     vm.runInContext(`
       setTreelessDigest('src/App.tsx', 'one');
+      ${unmark}
       const both = canvasComments;
       canvasComments = [both[0]];
       // The page tells how many saves it has seen. Drawing the pins asks it too.

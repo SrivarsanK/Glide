@@ -605,7 +605,11 @@ export class MutationService {
       for (const buffer of buffers.values()) check(buffer);
       rollbackBeforeSave = beforeSave?.();
       for (const buffer of buffers.values()) {
-        if (!buffer.temporary) continue;
+        if (!buffer.temporary) {
+          // The text can be the same with other elements in it. Then only the version changes.
+          if (buffer.back && buffer.back !== buffer.digest) written.push(buffer);
+          continue;
+        }
         check(buffer);
         rename(buffer.temporary, buffer.file);
         buffer.temporary = undefined;
@@ -673,6 +677,7 @@ export class MutationService {
       let reason = error instanceof Error ? error.message : String(error);
       let rollbackFailed = false;
       for (const buffer of written.reverse()) {
+        if (buffer.after === buffer.before) continue;
         let recovery: string | undefined;
         try {
           if (fs.readFileSync(buffer.file, 'utf8') !== buffer.after) {
