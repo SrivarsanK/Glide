@@ -31,6 +31,8 @@ export function request(client: WebSocket, payload: any, responseType = 'status'
     const listener = (data: any) => {
       const message = JSON.parse(String(data));
       if (message.type !== responseType) return;
+      // A tree that nobody asked for can come in between.
+      if (payload.type === 'get-tree' && message.requestedFile !== payload.file && !message.error) return;
       const id = payload.transactionId || payload.batchId;
       if (id && message.transactionId && message.transactionId !== id) return;
       clearTimeout(timer); client.off('message', listener); resolve(message);

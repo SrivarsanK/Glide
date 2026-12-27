@@ -238,9 +238,14 @@ export class RevisionLog {
 
   /**
    * `outside` hears of every save another program made, as soon as Glide reads the file. `inProject` tells whether a path still
-   * leads to a file of the project: a link can have taken its place.
+   * leads to a file of the project: a link can have taken its place. `unseen` hears of a file that was saved while it was not in
+   * the log, so that nobody knows where its elements went.
    */
-  constructor(private readonly outside?: (save: OutsideSave) => void, private readonly inProject: (file: string) => boolean = () => true) {}
+  constructor(
+    private readonly outside?: (save: OutsideSave) => void,
+    private readonly inProject: (file: string) => boolean = () => true,
+    private readonly unseen?: (file: string) => void,
+  ) {}
 
   private find(file: string): FileLog | undefined {
     return this.files.get(this.key(file));
@@ -288,21 +293,29 @@ export class RevisionLog {
     for (const [file, error] of failed) if (!known.has(file)) throw error;
   }
 
+  /** Starts the log of a file that has none. `changed` tells whether the file can have been saved since it left the log. */
+  private open(file: string, content: string): { opened: FileLog; changed: boolean } {
+    const key = this.key(file), plain = contentDigest(content), left = this.left.get(key) ?? (this.left.size < KEPT_DIGESTS ? undefined : '');
+    const digest = left === undefined ? plain : sameContent(left, plain) ? left : markDigest(plain);
+    const opened: FileLog = { file, content, digest, revisions: [], elements: [], known: left === undefined ? new Set([digest]) : undefined };
+    this.files.set(key, opened);
+    if (this.files.size > KEPT_FILES) {
+      const [oldest, { digest: newest }] = this.files.entries().next().value!;
+      if (this.left.has(oldest) || this.left.size < KEPT_DIGESTS) this.left.set(oldest, newest);
+      this.files.delete(oldest);
+    }
+    return { opened, changed: left !== undefined && digest !== left };
+  }
+
   /** Takes what was just read from disk and returns its version. Every version Glide gives out must come from here. */
   observe(file: string, content: string): string {
     const log = this.find(file), key = this.key(file);
     // The file that was read last is the last one in the map.
     this.files.delete(key);
     if (!log) {
-      const plain = contentDigest(content), left = this.left.get(key) ?? (this.left.size < KEPT_DIGESTS ? undefined : '');
-      const digest = left === undefined ? plain : sameContent(left, plain) ? left : markDigest(plain);
-      this.files.set(key, { file, content, digest, revisions: [], elements: [], known: left === undefined ? new Set([digest]) : undefined });
-      if (this.files.size > KEPT_FILES) {
-        const [oldest, { digest: newest }] = this.files.entries().next().value!;
-        if (this.left.has(oldest) || this.left.size < KEPT_DIGESTS) this.left.set(oldest, newest);
-        this.files.delete(oldest);
-      }
-      return digest;
+      const { opened, changed } = this.open(file, content);
+      if (changed) this.unseen?.(file);
+      return opened.digest;
     }
     this.files.set(key, log);
     if (log.content === content) return log.digest;
@@ -353,10 +366,9 @@ export class RevisionLog {
     const log = this.find(file);
     if (log) return this.append(log, save, content, []);
     // The file left the log while the save was under way. Undo and Redo still bring back the version they name.
-    const digest = this.observe(file, content);
-    if (!save.back) return digest;
-    this.find(file)!.digest = save.back;
-    return save.back;
+    const { opened } = this.open(file, content);
+    if (save.back) opened.digest = save.back;
+    return opened.digest;
   }
 
   private append(log: FileLog, { back, ...save }: Save, content: string, elements: Element[]): string {

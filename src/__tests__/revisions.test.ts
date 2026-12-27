@@ -669,6 +669,7 @@ describe('what a running server tells the open editors', () => {
     expect([0, 1, 2, 200].map(index => log.knows(name(index)))).toEqual([true, false, true, true]);
     // A save that was under way still gets its version, and the next one who reads the file gets the same.
     const saved = log.commit(name(1), 'new', { actor: 'you', moves: new Map(), rewritten: new Set() });
+    expect(saved).not.toBe(contentDigest('new'));
     expect(saved).toMatch(contentDigest('new'));
     expect(log.observe(name(1), 'new')).toBe(saved);
     expect(() => log.follow(name(1), first, 'you', 'style', { line: 1, column: 1 })).toThrow('STALE_DIGEST');
@@ -679,7 +680,8 @@ describe('what a running server tells the open editors', () => {
   });
 
   test('the log keeps the names of 10,000 files that left it, and takes any other file for one of those after that', () => {
-    const log = new RevisionLog(), name = (index: number) => path.join(os.tmpdir(), `named-${index}.tsx`), plain = contentDigest('a');
+    const unseen: string[] = [], log = new RevisionLog(undefined, undefined, file => unseen.push(file));
+    const name = (index: number) => path.join(os.tmpdir(), `named-${index}.tsx`), plain = contentDigest('a');
     const read = (from: number, to: number) => { for (let index = from; index < to; index++) log.observe(name(index), 'a'); };
     read(0, 10_199);
     expect(log.observe(name(10_199), 'a')).toBe(plain);
@@ -694,7 +696,9 @@ describe('what a running server tells the open editors', () => {
     log.observe(late, 'b');
     read(300, 500);
     expect(log.knows(late)).toBe(false);
-    expect([log.commit(late, 'a', { actor: 'you', moves: new Map(), rewritten: new Set(), back: first }), log.observe(late, 'a')]).toEqual([first, first]);
+    // Only what was read counts as a save that nobody saw. A save by Glide tells where the elements went.
+    expect(unseen).toEqual([name(10_200), late]);
+    expect([log.commit(late, 'a', { actor: 'you', moves: new Map(), rewritten: new Set(), back: first }), log.observe(late, 'a'), unseen.length]).toEqual([first, first, 2]);
     expect((log as unknown as { left: Map<string, string> }).left.size).toBe(10_000);
   });
 
@@ -925,6 +929,23 @@ describe('what a running server tells the open editors', () => {
     expect(f.read()).toBe(SHORT);
     expect(redone.deletedSourceIds).toContain(id('<h1', PAGE));
     expect(redone.selectionRemaps).toContainEqual(expect.objectContaining({ oldSourceId: id('<p>', PAGE), newCoordinates: at('<p>', SHORT) }));
+  });
+
+  test('a jump that leaves a file as it is says nothing about the elements in it', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), { file, line, column } = target('<p>');
+    const tree = async () => (await request(client, { type: 'get-tree', file }, 'tree')).digest as string;
+    const edit = async (at: number, change: SourceChange) =>
+      expect((await request(client, { type: 'edit', transactionId: randomUUID(), file, line, column: at, expectedDigest: await tree(), change })).success).toBe(true);
+    await edit(column, { type: 'duplicate' });
+    const TWO = f.read();
+    f.write('App.tsx', PAGE);
+    await tree();
+    f.write('App.tsx', TWO);
+    await edit(column, { type: 'delete' });
+    expect(f.read()).toBe(PAGE);
+    const version = await tree(), jumped = await request(client, { type: 'JUMP_TO_HISTORY', transactionId: randomUUID(), index: -1 });
+    expect(jumped).toMatchObject({ success: true, changedFiles: [], selectionRemaps: [], deletedSourceIds: [], createdSourceIds: [], rewrittenSourceIds: [] });
+    expect([f.read(), await tree()]).toEqual([PAGE, version]);
   });
 
   test('a jump that fails does not write a file of which only the version would change', async () => {
@@ -1305,12 +1326,51 @@ describe('what a running server tells the open editors', () => {
     expect((await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).background).toBeUndefined();
   });
 
-  test('what makes a component read-only ends when another program saves a file that Glide has not read', async () => {
-    const f = await startTestProject(PAGE);
-    const { ownerReadonly, watcher } = f.server as unknown as { ownerReadonly: Map<string, string>; watcher: { emit(event: string, file: string): void } };
-    ownerReadonly.set('App.tsx:4:5', 'UNMAPPED_SOURCE: old');
-    watcher.emit('change', path.join(f.root, 'App.tsx'));
-    expect(ownerReadonly.size).toBe(0);
+  test('what is read-only in a file that left the log stays so after a save by Glide, and ends when another program saved it', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), file = path.join(f.root, 'App.tsx');
+    const { ownerReadonly, watcher, mutations: { revisions } } = f.server as unknown as {
+      ownerReadonly: Map<string, string>; watcher: { emit(event: string, file: string): void }; mutations: MutationService;
+    };
+    const tree = async () => (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest as string;
+    const leave = () => {
+      for (let index = 0; index < 200; index++) revisions.observe(path.join(f.root, `other-${index}.tsx`), 'a');
+      expect(revisions.knows(file)).toBe(false);
+    };
+    const reasons = ['UNMAPPED_SOURCE: the source map does not match the file', 'UNMAPPED_SOURCE: a component call site stays read-only'];
+    const held = () => [...ownerReadonly.values()];
+    for (const heard of [() => watcher.emit('change', file), tree]) {
+      f.write('App.tsx', PAGE);
+      const { line, column } = target('<p>'), expectedDigest = await tree();
+      ownerReadonly.set(`App.tsx:${line}:${column}`, reasons[0]);
+      ownerReadonly.set(`App.tsx:${line + 1}:${column}`, reasons[1]);
+      expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<h1'), expectedDigest, change: text('Other') })).success).toBe(true);
+      leave();
+      await heard();
+      expect(held()).toEqual(reasons);
+      leave();
+      f.write('App.tsx', `// Added\n${f.read()}`);
+      await heard();
+      expect(held()).toEqual([]);
+    }
+  });
+
+  test('an element that Undo or Redo brings back is refused again when no lookup found out what it is', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), { ownerReadonly } = f.server as unknown as { ownerReadonly: Map<string, string> };
+    const unknown = 'UNMAPPED_SOURCE: the source map does not match the file', { file, line, column } = target('<p>');
+    const step = (type: string) => request(client, { type, transactionId: randomUUID() });
+    const edit = async (at: number, change: SourceChange) => {
+      const { digest } = await request(client, { type: 'get-tree', file }, 'tree');
+      return (await request(client, { type: 'edit', transactionId: randomUUID(), file, line, column: at, expectedDigest: digest, change })).error;
+    };
+    const copy = column + '<p>Body</p>'.length;
+    expect(await edit(column, { type: 'duplicate' })).toBeUndefined();
+    expect(f.read()).toContain('    <p>Body</p><p>Body</p>\n');
+    ownerReadonly.set(`App.tsx:${line}:${copy}`, unknown);
+    await step('undo');
+    expect([f.read(), ownerReadonly.size]).toEqual([PAGE, 0]);
+    await step('redo');
+    expect(await edit(copy, text('New'))).toBe(unknown);
+    expect(await edit(column, text('New'))).toBeUndefined();
   });
 
   test('a component stays read-only when it is looked up before Glide has seen the save of another program', async () => {

@@ -177,6 +177,7 @@ export class GlideServer {
         for (const diff of diffs) this.bumpGeneration(diff.file);
       },
       onOutsideSave: save => this.announceOutsideSave(save),
+      onUnseenSave: file => this.moveReadonly(file),
       onSaved: (file, moves, from, to) => this.moveReadonly(file, moves, from, to),
       readOnlyReason: (file, line, column) => this.ownerReadonly.get(this.ownerKey(file, line, column) ?? ''),
     });
@@ -381,18 +382,21 @@ export class GlideServer {
       const prefix = `${this.projectPaths.relative(this.projectPaths.resolve(canonical, false))}:`;
       const held = [...this.ownerReadonly].filter(([key]) => key.startsWith(prefix));
       for (const [key] of held) this.ownerReadonly.delete(key);
-      // An unknown owner says nothing for good about a version. It lasts until a lookup finds out or another program saves the file.
-      const verdicts = held.filter(([, reason]) => reason !== UNKNOWN_OWNER);
-      for (const [key, reason] of this.pastReadonly.get(prefix + to) ?? []) this.ownerReadonly.set(key, reason);
+      const at = ({ line, column }: Place) => `${prefix}${line}:${column}`, reached = new Set([...moves?.values() ?? []].map(at));
+      for (const [key, reason] of this.pastReadonly.get(prefix + to) ?? []) {
+        // A lookup can have found out since then what an element is that was there all the time.
+        if (reason !== UNKNOWN_OWNER || !reached.has(key)) this.ownerReadonly.set(key, reason);
+      }
       this.pastReadonly.delete(prefix + from);
-      if (from && verdicts.length) this.pastReadonly.set(prefix + from, verdicts);
+      if (from && held.length) this.pastReadonly.set(prefix + from, held);
       if (this.pastReadonly.size > 500) {
         const kept = this.history.versions();
         for (const version of this.pastReadonly.keys()) if (!kept.has(version.slice(version.lastIndexOf(':') + 1))) this.pastReadonly.delete(version);
       }
-      for (const [key, reason] of outside ? verdicts : held) {
+      for (const [key, reason] of held) {
         const now = moves?.get(key.slice(prefix.length));
-        if (now) this.ownerReadonly.set(`${prefix}${now.line}:${now.column}`, reason);
+        // An unknown owner lasts until a lookup finds out or another program saves the file.
+        if (now && !(outside && reason === UNKNOWN_OWNER)) this.ownerReadonly.set(at(now), reason);
       }
     } catch { /* ignore outside paths */ }
   }
@@ -499,7 +503,6 @@ export class GlideServer {
           const { revisions } = this.mutations;
           // The next edit or sync tries again when the file cannot be read.
           if (revisions.knows(filePath)) { revisions.refresh(filePath).catch(() => {}); return; }
-          this.moveReadonly(filePath);
           this.announceDrift(filePath);
         });
         this.watcher.on('error', (err: any) => {

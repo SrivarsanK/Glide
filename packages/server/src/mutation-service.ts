@@ -151,9 +151,10 @@ export class MutationService {
     readOnlyReason?: (file: string, line: number, column: number) => string | undefined;
     /** Called as soon as Glide reads a file that another program saved. */
     onOutsideSave?: (save: OutsideSave) => void;
+    onUnseenSave?: (file: string) => void;
   } = {}) {
     this.paths = new ProjectPaths(projectRoot);
-    this.revisions = new RevisionLog(options.onOutsideSave, file => this.paths.contains(file));
+    this.revisions = new RevisionLog(options.onOutsideSave, file => this.paths.contains(file), options.onUnseenSave);
     this.projectRoot = this.paths.root;
   }
 
@@ -322,7 +323,7 @@ export class MutationService {
         }
         return buffer;
       });
-      const selectionRemaps: HistoryRemap[] = (restoration?.selectionRemaps ?? []).map(remap => ({
+      let selectionRemaps: HistoryRemap[] = (restoration?.selectionRemaps ?? []).map(remap => ({
         ...remap,
         newCoordinates: { ...remap.newCoordinates },
       }));
@@ -336,8 +337,8 @@ export class MutationService {
         }
         return spellings.get(file);
       };
-      const deletedSourceIds: string[] = [...(restoration?.deletedSourceIds ?? [])];
-      const createdSourceIds: string[] = [...(restoration?.createdSourceIds ?? [])];
+      let deletedSourceIds: string[] = [...(restoration?.deletedSourceIds ?? [])];
+      let createdSourceIds: string[] = [...(restoration?.createdSourceIds ?? [])];
       const applied = [...operations];
       const rewrittenSourceIds: string[] = [];
       const variableWrites: { file: string; variable: string; channels: boolean; hasAlphaSlot?: boolean; dark: boolean; value: string }[] = [];
@@ -634,7 +635,17 @@ export class MutationService {
         buffer.temporary = undefined;
         written.push(buffer);
       }
-      for (const remap of restoration?.selectionRemaps ?? []) {
+      if (restoration) {
+        // Steps that cancel each other out can still name elements. A file that stays at its version has the ones it had.
+        const changed = (id: string) => {
+          const place = parseSourceRef(id, { allowHash: false }), buffer = place && bufferNamed(place.file);
+          return !!buffer && written.includes(buffer);
+        };
+        selectionRemaps = selectionRemaps.filter(remap => changed(remap.oldSourceId));
+        deletedSourceIds = deletedSourceIds.filter(changed);
+        createdSourceIds = createdSourceIds.filter(changed);
+      }
+      for (const remap of restoration ? selectionRemaps : []) {
         const place = parseSourceRef(remap.oldSourceId, { allowHash: false });
         const buffer = place && bufferNamed(place.file);
         if (!buffer) continue;
