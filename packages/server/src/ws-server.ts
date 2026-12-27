@@ -21,7 +21,7 @@ import { isTemplateFile, inspectTemplateAnimation } from './template-mutations.j
 import { maintainRegistryFile } from './registry-file.js';
 import { buildGlideBridgeInlineScript, isDevServerUpgrade, parsePathname, proxyUpgradeToDevServer, rewriteProxiedHtml, stripProxyPrefix } from './standalone-proxy.js';
 import {
-  assessOwnerSource, checkOwnerEditError, loadOwnerModuleFromServer, ownerKeyFor, ownerProofFor, putBounded as putBoundedEntry,
+  assessOwnerSource, checkOwnerEditError, loadOwnerModuleFromServer, ownerKeyFor, ownerProofFor, putBounded as putBoundedEntry, UNKNOWN_OWNER,
 } from './next-owner.js';
 import { createGlideRequestHandler, loopbackLiteral } from './http-routes.js';
 import { afterCommit, dispatchGlideWsMessage, type AnyEdit, type GlideWsContext, type MutationMessage } from './ws-protocol.js';
@@ -379,8 +379,10 @@ export class GlideServer {
     try {
       const canonical = fs.existsSync(filePath) ? fs.realpathSync.native(filePath) : filePath;
       const prefix = `${this.projectPaths.relative(this.projectPaths.resolve(canonical, false))}:`;
-      const verdicts = [...this.ownerReadonly].filter(([key]) => key.startsWith(prefix));
-      for (const [key] of verdicts) this.ownerReadonly.delete(key);
+      const held = [...this.ownerReadonly].filter(([key]) => key.startsWith(prefix));
+      for (const [key] of held) this.ownerReadonly.delete(key);
+      // Nobody knows which element an unknown owner was about, so it does not go along with the one that is there.
+      const verdicts = held.filter(([, reason]) => reason !== UNKNOWN_OWNER);
       for (const [key, reason] of this.pastReadonly.get(prefix + to) ?? []) this.ownerReadonly.set(key, reason);
       this.pastReadonly.delete(prefix + from);
       if (from && verdicts.length) this.pastReadonly.set(prefix + from, verdicts);

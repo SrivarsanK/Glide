@@ -99,7 +99,8 @@ const usesPlace = ({ type, placement, parentId }: SourceChange) =>
 /** Points an edit made on an older version at the same elements in the newest one. */
 function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: BufferState, revisions: RevisionLog, actor: Actor, page?: string): MutationOperation & { change: SourceChange } {
   if (edit.expectedDigest === buffer.digest) return edit;
-  const { source, parentId, siblingId, sources, variant, classTarget } = edit.change;
+  const { source, parentId, siblingId, sources, variant, classTarget, action, newIndex } = edit.change;
+  if (newIndex !== undefined) throw new Error('STALE_DIGEST: The file changed, and this position can be another one now.');
   if (variant || (classTarget && classTarget.kind !== 'element')) revisions.refuseOutsideSaves(buffer.file, edit.expectedDigest);
   const type = edit.ifUnchanged ? 'unchanged' : edit.change.type;
   const follow = (place: Place) => {
@@ -113,15 +114,19 @@ function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: 
     const { line, column, hash } = follow(point);
     return (point.local ? `line:${line}:col:${column - 1}` : `${point.file}:${line}:${column}`) + (hash ? `:${hash}` : '') as T;
   };
-  const now = follow(edit);
-  if (usesPlace(edit.change)) revisions.refuseOtherParent(buffer.file, edit.expectedDigest, actor, edit, page);
-  return {
-    ...edit, ...now, expectedDigest: buffer.digest,
+  const followed: MutationOperation & { change: SourceChange } = {
+    ...edit, ...follow(edit), expectedDigest: buffer.digest,
     change: {
       ...edit.change, source: followRef(source), parentId: followRef(parentId), siblingId: followRef(siblingId),
       ...(sources ? { sources: sources.map(followRef) } : {}),
     },
   };
+  const refuseOther = (place: Place, beside?: number) => revisions.refuseOtherParent(buffer.file, edit.expectedDigest, actor, place, page, beside);
+  // One step forward or backward crosses the element next to it.
+  if (usesPlace(edit.change)) refuseOther(edit, action === 'forward' ? 1 : action === 'backward' ? -1 : 0);
+  const sibling = refPlace(siblingId);
+  if (sibling) refuseOther(sibling);
+  return followed;
 }
 
 /** Apply edits in memory before any file write. */

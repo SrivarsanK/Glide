@@ -116,6 +116,9 @@ export function ownerKeyFor(projectPaths: ProjectPaths, file: string, line: numb
   } catch { return null; }
 }
 
+/** Why nothing is written at a place when a lookup could not find out which element is there. */
+export const UNKNOWN_OWNER = 'UNMAPPED_SOURCE: the source map does not match the file';
+
 /**
  * Verify the resolved owner position names the selected HTML tag, or return a refusal reason. Null when the source map is not of
  * the file as it is now: the page can still show an older version, and then this says nothing about what is at the place now.

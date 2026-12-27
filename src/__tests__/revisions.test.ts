@@ -660,6 +660,19 @@ describe('what a running server tells the open editors', () => {
     expect(await saves()).toEqual([contentDigest(addLines(PAGE))]);
   });
 
+  test('the log keeps the 200 files that were read last, and an edit on a version of another one is refused', () => {
+    const log = new RevisionLog(), name = (index: number) => path.join(os.tmpdir(), `many-${index}.tsx`);
+    const first = log.observe(name(0), PAGE);
+    for (let index = 1; index < 200; index++) log.observe(name(index), PAGE);
+    log.observe(name(0), PAGE);
+    log.observe(name(200), PAGE);
+    expect([0, 1, 2, 200].map(index => log.knows(name(index)))).toEqual([true, false, true, true]);
+    // A save that was under way still gets its version, and the next one who reads the file gets the same.
+    const saved = log.commit(name(1), 'new', { actor: 'you', moves: new Map(), rewritten: new Set() });
+    expect([saved, log.observe(name(1), 'new')]).toEqual([contentDigest('new'), contentDigest('new')]);
+    expect(() => log.follow(name(1), first, 'you', 'style', { line: 1, column: 1 })).toThrow('STALE_DIGEST');
+  });
+
   test('sync does not answer that all is well when it cannot read a file, but holds up the other files only once', async () => {
     const f = await startTestProject(PAGE), client = await f.connect(), file = path.join(f.root, 'App.tsx');
     f.write('Card.tsx', PAGE);
@@ -931,6 +944,59 @@ describe('what a running server tells the open editors', () => {
     }
   });
 
+  test('what goes next to a sibling is refused when someone else put that sibling into another element', async () => {
+    const code = 'const App = () => (\n  <section>\n    <main>\n      <i>One</i>\n      <b>Two</b>\n    </main>\n    <aside>\n      <u>Three</u>\n    </aside>\n  </section>\n);\n';
+    const ref = (tag: string) => { const { line, column } = at(code, tag); return `App.tsx:${line}:${column}`; };
+    const beside = { siblingId: ref('<i>'), position: 'after' as const };
+    const adds: SourceChange[] = [{ type: 'insert', elementType: 'rectangle', width: 10, height: 10, ...beside }, { type: 'insert-markup', markup: '<em>New</em>', ...beside }];
+    for (const change of adds) {
+      const after = async (from: string, saved: SourceChange, tag = '<i>') => {
+        const bench = await serviceBench({ 'App.tsx': code }), version = await bench.open();
+        expect((await bench.send(from, version, { ...at(code, tag), change: saved })).error).toBeUndefined();
+        const before = bench.read(), { error } = await bench.send('you', version, { ...at(code, '<main>'), change });
+        return { error, same: bench.read() === before, next: /<\/i>\s*<(div|em)/.test(bench.read()) };
+      };
+      const refused = { error: expect.stringMatching(/^STALE_NODE: What this element is in changed/), same: true, next: false };
+      expect(await after('other', { type: 'reparent', parentId: ref('<aside>') })).toEqual(refused);
+      const done = { error: undefined, same: false, next: true };
+      expect(await after('other', style({ color: 'red' }) as SourceChange)).toEqual(done);
+      expect(await after('other', { type: 'reorder', parentId: ref('<main>'), siblingId: ref('<b>'), position: 'after' })).toEqual(done);
+      expect(await after('other', { type: 'delete' }, '<b>')).toEqual(done);
+    }
+  });
+
+  test('a move to a numbered position is refused on an older version, where the number can mean another place', async () => {
+    const code = 'const App = () => (\n  <main>\n    <i>One</i>\n    <p>Body</p>\n    <b>Two</b>\n  </main>\n);\n', { line, column } = at(code, '<main>');
+    const bench = await serviceBench({ 'App.tsx': code }), version = await bench.open();
+    const move = { ...at(code, '<b>'), change: { type: 'reorder', parentId: `App.tsx:${line}:${column}`, newIndex: 0 } as SourceChange };
+    const first = at(code, '<i>'), beside = { siblingId: `App.tsx:${first.line}:${first.column}`, position: 'before' as const };
+    expect((await bench.send('other', version, { line, column, change: { type: 'insert-markup', markup: '<em>New</em>', ...beside } })).error).toBeUndefined();
+    const changed = bench.read();
+    expect((await bench.send('you', version, move)).error).toBe('STALE_DIGEST: The file changed, and this position can be another one now.');
+    expect(bench.read()).toBe(changed);
+    expect((await bench.send('you', await bench.open(), { ...move, ...at(changed, '<b>') })).error).toBeUndefined();
+    expect(bench.read()).toMatch(/<main>\s*<b>/);
+  });
+
+  test('one step forward or backward is refused when it would cross another element than before', async () => {
+    const code = 'const App = () => (\n  <main>\n    <i>One</i>\n    <p>Body</p>\n    <b>Two</b>\n  </main>\n);\n', add = '    <u>New</u>\n';
+    const arranged = async (tag: string, action: string, before: string) => {
+      const bench = await serviceBench({ 'App.tsx': code }), version = await bench.open();
+      bench.outside(text => text.replace(before, add + before));
+      return (await bench.send('you', version, { ...at(code, tag), change: { type: 'arrange', action } as SourceChange })).error;
+    };
+    const other = expect.stringMatching(/^STALE_NODE: What this element is in changed/);
+    const nextToB = '    <b>', nextToP = '    <p>', last = '  </main>';
+    expect(await arranged('<p>', 'forward', nextToB)).toEqual(other);
+    expect(await arranged('<p>', 'backward', nextToP)).toEqual(other);
+    expect(await arranged('<b>', 'forward', last)).toEqual(other);
+    expect(await arranged('<p>', 'forward', nextToP)).toBeUndefined();
+    expect(await arranged('<p>', 'forward', last)).toBeUndefined();
+    expect(await arranged('<p>', 'backward', nextToB)).toBeUndefined();
+    expect(await arranged('<p>', 'front', nextToB)).toBeUndefined();
+    expect(await arranged('<p>', 'back', nextToP)).toBeUndefined();
+  });
+
   test('a paste goes next to its element also when that is in a component, on the current version and on an older one', async () => {
     const IN = 'const App = () => (\n  <main>\n    <Card>\n      <p>Body</p>\n    </Card>\n  </main>\n);\n', at = target('<Card', IN);
     for (const save of [() => {}, (f: { write(name: string, code: string): void }) => f.write('App.tsx', IN.replace('Body</p>', 'Body</p>\n      <i>New</i>'))]) {
@@ -1064,7 +1130,7 @@ describe('what a running server tells the open editors', () => {
     }
   });
 
-  test('a lookup from a page that still shows an older version says nothing about the element that is at the place now', async () => {
+  test('a lookup from a page that shows another version stops edits at that place, but only until the file changes or a lookup finds out', async () => {
     const f = await startTestProject(PAGE), client = await f.connect(), { file, line, column } = target('<p>');
     const NOW = PAGE.replace('<p>', '<i>New</i>\n    <p>');
     expect(target('<i>', NOW)).toMatchObject({ line, column });
@@ -1076,18 +1142,31 @@ describe('what a running server tells the open editors', () => {
       });
       return (await request(client, { type: 'resolve-source', requestId: 1, source: 'runtime', tagName, frames: ['at App (http://127.0.0.1:5173/App.tsx:1:1)'] }, 'source-resolved')).success;
     };
-    const edit = async () => (await request(client, { type: 'edit', transactionId: randomUUID(), file, line, column, expectedDigest: contentDigest(f.read()), change: style({ color: 'red' }) })).error;
+    const edit = async (place: object = { file, line, column }) => {
+      const { digest } = await request(client, { type: 'get-tree', file }, 'tree');
+      return (await request(client, { type: 'edit', transactionId: randomUUID(), ...place, expectedDigest: digest, change: style({ color: 'red' }) })).error;
+    };
     // Nothing in Glide has read the file before this.
+    const unknown = 'UNMAPPED_SOURCE: the source map does not match the file';
     expect(await lookUp(PAGE.replace(/\n/g, '\r\n'), () => f.write('App.tsx', NOW))).toBe(false);
-    expect(await edit()).toBeUndefined();
+    expect(await edit()).toBe(unknown);
+    // Nobody knows which element that was about, so it does not go along with the one that is there.
+    const LATER = `// Page\n${NOW}`;
+    f.write('App.tsx', LATER);
+    expect(await edit(target('<i>', LATER))).toBeUndefined();
     expect(f.read()).toMatch(/<i style[^>]*>New<\/i>/);
-    // Glide does not know every older version, so the same goes for any copy that is not the file.
-    expect(await lookUp('not the file')).toBe(false);
+    f.write('App.tsx', NOW);
     expect(await edit()).toBeUndefined();
-    // What a lookup finds in the file as it is now counts, also when it is a refusal.
+    // A lookup from a page that shows the file as it is now finds out, and an older page does not take that back.
+    f.write('App.tsx', PAGE);
+    expect([await lookUp('not the file'), await edit()]).toEqual([false, unknown]);
+    expect([await lookUp(PAGE), await lookUp('not the file'), await edit()]).toEqual([true, false, undefined]);
+    // What it found out was about that version.
+    f.write('App.tsx', NOW);
+    expect([await lookUp(PAGE), await edit()]).toEqual([false, unknown]);
     f.write('App.tsx', PAGE);
     expect(await lookUp(PAGE, undefined, 'b')).toBe(true);
-    expect(await edit()).toBe('UNMAPPED_SOURCE: the source tag is p');
+    expect([await lookUp('not the file'), await edit()]).toEqual([false, 'UNMAPPED_SOURCE: the source tag is p']);
   });
 
   test('a tree says whether it was asked for in the background', async () => {

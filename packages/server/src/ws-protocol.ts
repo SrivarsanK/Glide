@@ -40,7 +40,7 @@ import { handleInspectScopes } from './edit-scopes.js';
 import type { Place } from './revisions.js';
 import type { ProjectPaths } from './project-paths.js';
 import { resolveOwnerSource, type ResolvedSource } from './source-map-resolve.js';
-import { checkOwnerEditError, ownerProofFor } from './next-owner.js';
+import { checkOwnerEditError, ownerProofFor, UNKNOWN_OWNER } from './next-owner.js';
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { formatRelativeProjectPath } from './mutation-log.js';
 import { listProjectAssets, pastedGraphic } from './assets.js';
@@ -146,6 +146,11 @@ async function handleResolveSource(ws: WebSocket, message: ClientMessage<'resolv
     const stamp = ctx.ownerKey(resolved.file, resolved.line, resolved.column);
     const assessed = stamp && ctx.assessOwner(resolved, message.tagName);
     if (!assessed) {
+      // Until the file changes or a lookup finds out, nobody writes at this place, unless one did find out before.
+      const { projectPaths, ownerReadonly, ownerProof } = ctx;
+      if (stamp && !ownerReadonly.has(stamp) && (!ownerProof.has(stamp) || checkOwnerEditError(projectPaths, ownerReadonly, ownerProof, resolved.file, resolved.line, resolved.column))) {
+        ctx.putBounded(ownerReadonly, stamp, UNKNOWN_OWNER, 500);
+      }
       sendMessage(ws, { type: 'source-resolved', requestId: message.requestId, success: false });
       return;
     }

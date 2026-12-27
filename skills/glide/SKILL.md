@@ -117,8 +117,8 @@ element again. Your edit is refused when:
 
 - another program changed the element, or someone else set the text that you set or delete (`CONFLICT`)
 - the element was deleted, or an earlier edit by an agent moved it, you or another one (`STALE_NODE`)
-- you duplicate the element or put something after it, and it is in another container or fragment now (`STALE_NODE`)
-- your version is more than 100 saves old, or Glide restarted since (`STALE_DIGEST`)
+- you duplicate the element, or put something next to it, and it is in another container or fragment now (`STALE_NODE`)
+- your version is more than 100 saves old, or Glide restarted or read 200 other files since (`STALE_DIGEST`)
 - you already sent the same insert or duplicate with this version (`STALE_DIGEST`). Do not rely on this when a call
   gives no answer. Read the file first: the edit may be in it, or the user undid it. After an undo the file can be at
   your version again, and then the same call adds it again
@@ -144,7 +144,7 @@ source code is worse than a refusal. The common causes:
 - Targeting a component (`<Card>`) in a template: capitalized component tags are not stamped on canvas in Vue, Svelte, or Astro. Direct API/MCP edits to component attributes or tags are refused (`UNSUPPORTED_OPERATION` in Vue/Astro; `NODE_NOT_FOUND` in Svelte because `listSvelteSpans` marks non-HTML nodes `editable: false`), and Astro also refuses class/style/text edits on components. Deleting or moving a component still works; Vue and Svelte components cannot take an inserted child, while an Astro component with a closing tag can.
 - The element has no closing tag, or it sits inside an Astro `{...}` expression. A void or self-closing tag can be deleted. A `textarea` or `title` cannot take a child. A move into or out of a `v-for`, `v-slot`, `slot-scope`, `{#each}`, `{#await}`, `let:`, or snippet is also refused. The text of the binding stays as written.
 - The element was added by a script at runtime, so it has no source position.
-- `UNMAPPED_SOURCE`: React's owner stack found the element, but the position is not that element's `<`, the resolved source tag does not match the clicked tag, or the tag is a component call site. Edit the component's own file, or select the element again. When the source map has no copy of the file as it is now, the element only stays without an editable source: reload the page and select it again. If that does not help, edit the source file directly.
+- `UNMAPPED_SOURCE`: React's owner stack found the element, but the position is not that element's `<`, the resolved source tag does not match the clicked tag, or the tag is a component call site. Edit the component's own file, or select the element again. When the source map has no copy of the file as it is now, the element stays without an editable source, and nothing is written at that place until the file changes or the element is found: reload the page and select it again. If that does not help, edit the source file directly.
 
 When the user reports a refusal, read the message, find the cause in the source, and offer the
 source edit that does what they wanted. The limits for each file type are in
@@ -155,7 +155,7 @@ source edit that does what they wanted. The limits for each file type are in
 | The user sees | Likely cause | What to do |
 |:---|:---|:---|
 | Elements select, but the properties panel is inactive | No source stamps | Add `glideSourceStamping()` to the Vite config and restart the dev server (see the `glide-setup` skill). On Next.js, start Glide with `npx @srivarsank/glide <port>`; React can resolve without the plugin |
-| `UNMAPPED_SOURCE` | The owner-stack position is not an editable tag | Select the element again, or edit the component's own file |
+| `UNMAPPED_SOURCE` | The owner-stack position is not an editable tag, or the page shows another version of the file | Select the element again, or edit the component's own file |
 | Selecting an element in Next.js does nothing | Glide was not pointed at the app's port, or the page is a production build | Start the app, then `npx @srivarsank/glide <port>`. Vue, Svelte and Astro still need the plugin |
 | "Could not reach dev server" on port 7777 | The `glide` command points at the wrong port | Open the **Dev Target** port popover in the topbar and enter the app's URL, or start with `npx @srivarsank/glide <port>` |
 | `CONFLICT`, `STALE_NODE` or `STALE_DIGEST` | The element was changed or removed after selection, or Glide restarted | Select the element again. With the MCP tools, find it again with `get_tree` |

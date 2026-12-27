@@ -8,6 +8,8 @@ import { isTemplateFile, listTemplateSpans } from './template-mutations.js';
 /** How many saves of one file an edit can be behind and still be followed. */
 const KEPT_REVISIONS = 100;
 const KEPT_DIGESTS = 10_000;
+/** Each of them is read again whenever a page renders, which takes about half a millisecond on Windows. */
+const KEPT_FILES = 200;
 
 export function contentDigest(content: string): string {
   return createHash('sha256').update(content).digest('hex');
@@ -163,8 +165,11 @@ function listElements(file: string, code: string, unclosed = false): Element[] |
 
 const keyOf = ({ line, column }: Place) => `${line}:${column}`;
 
-/** What the element at `place` is in, from the outside in: the nearest element around it, and the fragments between the two. */
-function containersOf(file: string, code: string, place: Place): (Place & { fragment: boolean })[] | undefined {
+/**
+ * What the element at `place` is in, from the outside in: the nearest element around it, and the fragments between the two.
+ * With `beside`, also the element that is so many places after it.
+ */
+function containersOf(file: string, code: string, place: Place, beside = 0): (Place & { fragment: boolean })[] | undefined {
   const nodes: (t.JSXElement | t.JSXFragment)[] = [];
   try {
     t.traverseFast(parseTSX(code, { filePath: file }), node => { if (t.isJSXElement(node) || t.isJSXFragment(node)) nodes.push(node); });
@@ -172,7 +177,9 @@ function containersOf(file: string, code: string, place: Place): (Place & { frag
   const at = (node: t.Node) => ({ line: node.loc!.start.line, column: node.loc!.start.column + 1, fragment: t.isJSXFragment(node) });
   const inner = nodes.find(node => t.isJSXElement(node) && keyOf(at(node)) === keyOf(place));
   const around = nodes.filter(({ start, end }) => inner && start! < inner.start! && inner.end! <= end!);
-  return around.slice(Math.max(around.map(node => t.isJSXElement(node)).lastIndexOf(true), 0)).map(at);
+  const siblings = around.at(-1)?.children.filter(child => t.isJSXElement(child)) ?? [];
+  const next = beside ? siblings[siblings.findIndex(child => child === inner) + beside] : undefined;
+  return [...around.slice(Math.max(around.map(node => t.isJSXElement(node)).lastIndexOf(true), 0)), ...(next ? [next] : [])].map(at);
 }
 
 /** Whether the tab that sends an edit made this save too. */
@@ -204,7 +211,7 @@ function step(save: Revision, at: Place, sender: Actor, type: string, page?: str
 }
 
 /**
- * The last saves of every file Glide has read, and who made them. An edit names the version it was made on; the log
+ * The last saves of the files Glide read last, and who made them. An edit names the version it was made on; the log
  * finds the same element in the newest version, or refuses when it cannot tell exactly which one that is.
  */
 export class RevisionLog {
@@ -266,13 +273,17 @@ export class RevisionLog {
 
   /** Takes what was just read from disk and returns its version. Every version Glide gives out must come from here. */
   observe(file: string, content: string): string {
-    const log = this.find(file);
-    if (log?.content === content) return log.digest;
+    const log = this.find(file), key = this.key(file);
+    // The file that was read last is the last one in the map.
+    this.files.delete(key);
     if (!log) {
       const digest = contentDigest(content);
-      this.files.set(this.key(file), { file, content, digest, revisions: [], elements: [], known: new Set([digest]) });
+      this.files.set(key, { file, content, digest, revisions: [], elements: [], known: new Set([digest]) });
+      if (this.files.size > KEPT_FILES) this.files.delete(this.files.keys().next().value!);
       return digest;
     }
+    this.files.set(key, log);
+    if (log.content === content) return log.digest;
 
     const hunks = lineHunks(log.content, content);
     const moves = new Map<string, Move>(), rewritten = new Set<string>(), elements: Element[] = [];
@@ -317,7 +328,8 @@ export class RevisionLog {
 
   /** Records a save Glide made to the content it last observed, and returns the new version. */
   commit(file: string, content: string, save: Save): string {
-    return this.append(this.find(file)!, save, content, []);
+    const log = this.find(file);
+    return log ? this.append(log, save, content, []) : contentDigest(content);
   }
 
   private append(log: FileLog, { back, ...save }: Save, content: string, elements: Element[]): string {
@@ -369,18 +381,18 @@ export class RevisionLog {
   }
 
   /**
-   * Refuses an edit that depends on what its element is in, when someone else changed that since this version: nobody chose the
-   * new place. No save follows a fragment, so its first line has to be a line that stayed. Follow the element first: this
-   * expects it to be there still.
+   * Refuses an edit that depends on what an element is in, or on the one `beside` it, when someone else changed that since this
+   * version: nobody chose the new place. No save follows a fragment, so its first line has to be a line that stayed. Follow the
+   * element first: this expects it to be there still.
    */
-  refuseOtherParent(file: string, digest: string, sender: Actor, place: Place, page?: string): void {
+  refuseOtherParent(file: string, digest: string, sender: Actor, place: Place, page?: string, beside?: number): void {
     const saves = this.since(file, digest);
     saves.reduce((at, save, index) => {
       const now = save.moves.get(keyOf(at))!;
       if (isOwn(save, sender, page)) return now;
       const newer = saves[index + 1]?.before ?? this.find(file)!.content, hunks = lineHunks(save.before, newer);
-      const expected = containersOf(file, save.before, at)?.map(one => (one.fragment ? followLine(hunks, one) : save.moves.get(keyOf(one))));
-      if (expected?.map(one => (one ? keyOf(one) : 'gone')).join() !== containersOf(file, newer, now)?.map(keyOf).join()) {
+      const expected = containersOf(file, save.before, at, beside)?.map(one => (one.fragment ? followLine(hunks, one) : save.moves.get(keyOf(one))));
+      if (expected?.map(one => (one ? keyOf(one) : 'gone')).join() !== containersOf(file, newer, now, beside)?.map(keyOf).join()) {
         throw new Error(`STALE_NODE: What this element is in changed after you ${sender === 'you' ? 'made this edit. Select it again' : 'read it. Read the file again'}.`);
       }
       return now;
