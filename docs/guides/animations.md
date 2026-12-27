@@ -80,8 +80,8 @@ Glide fills in good settings for you. Change them only if you want to:
 | --- | --- | --- |
 | **Dur** (duration) | How long it takes. `500ms` is half a second. | `1ms` to `60000ms` (the panel starts at `10ms`) |
 | **Delay** | How long it waits before starting. | `0ms` to `60000ms` |
-| Easing | How the speed changes. **Ease out** starts fast and stops gently. | `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, or a valid `cubic-bezier(...)`, such as **Spring** and **Snappy** |
-| Repeat | How many times it plays. | `1` to `99`, or `infinite` (not for **In view**) |
+| Easing | How the speed changes. **Ease out** starts fast and stops gently. | Panel: **Ease out**, **Ease in-out**, **Ease in**, **Linear**, **Spring**, and **Snappy**. Server also accepts `ease` and any valid `cubic-bezier(...)`. |
+| Repeat | How many times it plays. | Panel: `1x`, `2x`, `3x`, `5x`, and **Infinite** (not for **In view**). Server accepts `1` to `99` or `infinite`. |
 
 **Enter** and **In view** start at `500ms`, `ease-out`, once. **Loop** starts at `1500ms`, `ease-in-out`, forever. Glide refuses any other value with `INVALID_OPERATION` and changes nothing.
 
@@ -276,7 +276,7 @@ Plain CSS puts the whole animation inside the same checks:
 
 ### One undo for every file
 
-An animation can change your component, your stylesheet, and your Tailwind config. Glide saves them together. If one file cannot be saved, none of them change. One **Undo** restores them all, and one **Redo** brings them all back.
+An animation can change your component, your stylesheet, and your Tailwind config. Glide saves them together. If one file cannot be saved, Glide attempts to restore the files already written, though rollback can fail (for example after an external edit) and leave partial changes; inspect the affected files if recovery fails. One **Undo** reverts the change across those files, and one **Redo** reapplies it.
 
 <p align="center">
   <img src="../../.github/assets/docs/divider.svg" alt="" width="100%">
