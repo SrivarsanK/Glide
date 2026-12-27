@@ -273,15 +273,28 @@ try {
     return code;
   };
   const addLink = label => saveOutside('document.body.append(<button', `document.body.append(<a style={{ width: '50px' }}>${label}</a>);\ndocument.body.append(<button`, label);
+  // The page can show a save before the editor hears of it. The editor then ends a selection that it is not sure of, and asks for
+  // another click. Only that notice allows one here.
+  await page.evaluate(() => {
+    const notices = document.getElementById('toast-container');
+    new MutationObserver(() => { if (notices.textContent.includes('Select the element again')) window.clickAgain = true; }).observe(notices, { childList: true });
+  });
   const pickButton = async () => {
-    await page.evaluate(() => { document.getElementById('toast-container').textContent = ''; }); // a notice covers the button
+    await page.evaluate(() => { document.getElementById('toast-container').textContent = ''; window.clickAgain = false; }); // a notice covers the button
     await hostedButton.click();
-    await page.waitForFunction(() => selectedElement && selectedElement.source && !/Reading/.test(document.getElementById('source-props').textContent));
+    await page.waitForFunction(() => clickAgain || (selectedElement && selectedElement.source && !/Reading/.test(document.getElementById('source-props').textContent)));
   };
   const stageWidth = async value => {
-    await page.locator('#prop-w').fill(value);
-    await page.locator('#prop-w').press('Enter');
-    await page.waitForFunction(() => staging.count() === 1);
+    for (let clicks = 0; ; clicks++) {
+      try {
+        await page.locator('#prop-w').fill(value, { timeout: 5000 });
+        await page.locator('#prop-w').press('Enter', { timeout: 5000 });
+        return await page.waitForFunction(() => staging.count() === 1, null, { timeout: 5000 });
+      } catch (error) {
+        if (clicks === 2 || !await page.evaluate(() => clickAgain)) throw error;
+        await pickButton();
+      }
+    }
   };
   const buttonLine = () => read().split('\n').findIndex(line => line.includes('<button')) + 1;
   const followed = line => page.waitForFunction(line => selectedElement && selectedElement.source.includes(`:${line}:`), line, { timeout: 5000 });
