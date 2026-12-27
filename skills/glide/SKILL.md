@@ -93,6 +93,7 @@ moved off the page to keep for later. It never renders. Do not delete it as dead
 - Animations added in the editor write CSS keyframes (Tailwind v4 `@theme` `--animate-*` + `@keyframes`, Tailwind v3 `theme.extend.animation` + `keyframes`, or plain CSS `.glide-anim-*`) with `motion-safe:` / `prefers-reduced-motion: no-preference`, plus `@supports (animation-timeline: view())` for `in-view` triggers.
 - Elements animated with JavaScript libraries (Framer Motion, GSAP, AOS, React Spring `animated.*`, Svelte transitions, Vue `v-motion`) are detected and kept read-only in the Animation panel.
 - Effects (shadows, blurs, rotation, strokes), inline `<svg>` shapes and pen paths, Asset board new-image inserts (JSX-only; templates update `<img>` `src`), **Tokens** tab theme edits, and system clipboard paste (JSX-only) write source markup and classes through the same atomic writer.
+- A pasted SVG over 4 KB is saved as `public/assets/pasted-graphic-<digest>.svg`, and every page with that graphic uses the same file. Never edit, rename or delete one for a single page: save the changed graphic under a new name and point that page at it.
 
 **Expect a conflict only on an element you change yourself.** Each canvas edit carries a digest of the
 file, and the server remembers the last 100 saves of each file. When you write a file, the user's

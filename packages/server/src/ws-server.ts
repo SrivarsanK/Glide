@@ -404,7 +404,7 @@ export class GlideServer {
 
     // Bidirectional sync: update stale history flags and parse JSX elements on drift
     try {
-      const diskContent = content ?? (fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf-8') : undefined);
+      const diskContent = content ?? (fs.existsSync(filePath) && this.projectPaths.contains(filePath) ? fs.readFileSync(filePath, 'utf-8') : undefined);
       if (this.history.markFileDrifted(filePath, diskContent)) {
         this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
       }

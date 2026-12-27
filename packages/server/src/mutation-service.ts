@@ -109,8 +109,10 @@ function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: 
     const { line, column, hash } = follow(point);
     return (point.local ? `line:${line}:col:${column - 1}` : `${point.file}:${line}:${column}`) + (hash ? `:${hash}` : '') as T;
   };
+  const now = follow(edit);
+  if (edit.change.type === 'duplicate' || edit.change.placement === 'after') revisions.refuseOtherParent(buffer.file, edit.expectedDigest, actor, edit, page);
   return {
-    ...edit, ...follow(edit), expectedDigest: buffer.digest,
+    ...edit, ...now, expectedDigest: buffer.digest,
     change: {
       ...edit.change, source: followRef(source), parentId: followRef(parentId), siblingId: followRef(siblingId),
       ...(sources ? { sources: sources.map(followRef) } : {}),
@@ -141,8 +143,8 @@ export class MutationService {
     /** Called as soon as Glide reads a file that another program saved. */
     onOutsideSave?: (save: OutsideSave) => void;
   } = {}) {
-    this.revisions = new RevisionLog(options.onOutsideSave);
     this.paths = new ProjectPaths(projectRoot);
+    this.revisions = new RevisionLog(options.onOutsideSave, file => this.paths.contains(file));
     this.projectRoot = this.paths.root;
   }
 

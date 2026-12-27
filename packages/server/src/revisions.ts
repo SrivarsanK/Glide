@@ -7,6 +7,7 @@ import { isTemplateFile, listTemplateSpans } from './template-mutations.js';
 
 /** How many saves of one file an edit can be behind and still be followed. */
 const KEPT_REVISIONS = 100;
+const KEPT_DIGESTS = 10_000;
 
 export function contentDigest(content: string): string {
   return createHash('sha256').update(content).digest('hex');
@@ -46,10 +47,7 @@ interface FileLog {
   revisions: Revision[];
   /** The elements known to be in `content`, for when it does not parse. */
   elements: Element[];
-  /**
-   * The digest of every content the file had.
-   * shortcut: grows with each save, about 10 MB after 100,000. Upgrade when versions get a number of their own.
-   */
+  /** The digests of the first contents the file had. When this is full, every other content counts as one that came back. */
   known: Set<string>;
 }
 
@@ -131,24 +129,36 @@ export function lineHunks(before: string, after: string): LineHunk[] {
   return hunks;
 }
 
-/** Every element that has a known end, with the lines it spans, or null when the file does not parse. */
-function listElements(file: string, code: string, unclosed = false): Element[] | null {
+/** Where every element that has a known end is in the code, or null when the file does not parse. */
+function listSpans(file: string, code: string, unclosed: boolean): (Place & { start: number; end: number })[] | null {
   try {
-    const spans: { line: number; column: number; start: number; end: number }[] = [];
+    const spans: (Place & { start: number; end: number })[] = [];
     if (isTemplateFile(file)) spans.push(...listTemplateSpans(file, code).filter(span => unclosed || span.whole !== false));
     else if (sourceKind(file) === 'jsx') {
       t.traverseFast(parseTSX(code, { filePath: file }), node => {
         if (t.isJSXElement(node)) spans.push({ line: node.loc!.start.line, column: node.loc!.start.column + 1, start: node.start!, end: node.end! });
       });
     }
-    return spans.map(({ line, column, start, end }) => {
-      const source = code.slice(start, end);
-      return { line, column, endLine: line + source.split('\n').length - 1, tag: /^<[^\s/>]*/.exec(source)?.[0] ?? '', hash: computeNodeHash(source) };
-    });
+    return spans;
   } catch { return null; }
 }
 
+/** The same elements with the lines they span. */
+function listElements(file: string, code: string, unclosed = false): Element[] | null {
+  return listSpans(file, code, unclosed)?.map(({ line, column, start, end }) => {
+    const source = code.slice(start, end);
+    return { line, column, endLine: line + source.split('\n').length - 1, tag: /^<[^\s/>]*/.exec(source)?.[0] ?? '', hash: computeNodeHash(source) };
+  }) ?? null;
+}
+
 const keyOf = ({ line, column }: Place) => `${line}:${column}`;
+
+/** The place of the element that the one at `place` is in. */
+function parentOf(file: string, code: string, place: Place): string | undefined {
+  const spans = listSpans(file, code, true) ?? [], inner = spans.find(span => keyOf(span) === keyOf(place));
+  const around = spans.filter(({ start, end }) => inner && start < inner.start && inner.end <= end);
+  return around.length ? keyOf(around.reduce((a, b) => (b.start > a.start ? b : a))) : undefined;
+}
 
 /** Whether the tab that sends an edit made this save too. */
 const isOwn = (save: Revision, sender: Actor, page?: string) => save.actor === 'you' && sender === 'you' && save.page === page;
@@ -185,8 +195,11 @@ function step(save: Revision, at: Place, sender: Actor, type: string, page?: str
 export class RevisionLog {
   private files = new Map<string, FileLog>();
 
-  /** `outside` hears of every save another program made, as soon as Glide reads the file. */
-  constructor(private readonly outside?: (save: OutsideSave) => void) {}
+  /**
+   * `outside` hears of every save another program made, as soon as Glide reads the file. `inProject` tells whether a path still
+   * leads to a file of the project: a link can have taken its place.
+   */
+  constructor(private readonly outside?: (save: OutsideSave) => void, private readonly inProject: (file: string) => boolean = () => true) {}
 
   private find(file: string): FileLog | undefined {
     return this.files.get(this.key(file));
@@ -201,11 +214,15 @@ export class RevisionLog {
     return !!this.find(file);
   }
 
-  /** Looks for an outside save of a file Glide has read. A deleted file counts as an empty one. Fails when it cannot be read. */
+  /**
+   * Looks for an outside save of a file Glide has read. A deleted file counts as an empty one. Fails when it cannot be read.
+   * A path that leads out of the project now is left alone, and an edit of it is refused.
+   */
   async refresh(file: string): Promise<void> {
     const log = this.find(file);
     if (!log) return;
     const read = () => {
+      if (!this.inProject(log.file)) return log.content;
       try { return fs.readFileSync(log.file, 'utf8'); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw error; }
     };
@@ -296,7 +313,7 @@ export class RevisionLog {
    */
   private nameVersion(log: FileLog, moves: Map<string, Move>, content: string): string {
     const digest = contentDigest(content);
-    if (!log.known.has(digest)) {
+    if (!log.known.has(digest) && log.known.size < KEPT_DIGESTS) {
       log.known.add(digest);
       return digest;
     }
@@ -328,6 +345,23 @@ export class RevisionLog {
   /** Where the element that an edit of this type names in an older version is now. */
   follow(file: string, digest: string, sender: Actor, type: string, place: Place, page?: string): Place {
     return this.since(file, digest).reduce((at, revision) => step(revision, at, sender, type, page), place);
+  }
+
+  /**
+   * Refuses to add something next to an element that someone else put into another one since this version. It would go into that
+   * one, and nobody chose it. Follow the element first: this expects it to be there still.
+   */
+  refuseOtherParent(file: string, digest: string, sender: Actor, place: Place, page?: string): void {
+    const saves = this.since(file, digest);
+    saves.reduce((at, save, index) => {
+      const now = save.moves.get(keyOf(at))!;
+      if (isOwn(save, sender, page)) return now;
+      const parent = parentOf(file, save.before, at), moved = parent && save.moves.get(parent);
+      if (parentOf(file, saves[index + 1]?.before ?? this.find(file)!.content, now) !== (moved && keyOf(moved))) {
+        throw new Error(`STALE_NODE: This element was put into another one after you ${sender === 'you' ? 'made this edit. Select it again' : 'read it. Read the file again'}.`);
+      }
+      return now;
+    }, place);
   }
 
   /** Refuses what an agent added already on this version. Its call has no ID, so nothing else tells a second try after a lost answer. */

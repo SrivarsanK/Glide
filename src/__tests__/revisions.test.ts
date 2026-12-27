@@ -376,6 +376,14 @@ describe('the lines an outside save changed', () => {
     expect(follow([before, list('A', 'Same', 'B')], 6)).toBe(5);
   });
 
+  test('a file saved very often keeps a bounded number of digests, and a text that comes back late still gets a name of its own', () => {
+    const log = new RevisionLog(), file = path.join(os.tmpdir(), 'often.txt');
+    const names = Array.from({ length: 10_300 }, (_, save) => log.observe(file, `Save ${save}`));
+    const again = log.observe(file, 'Save 10100');
+    expect([new Set([...names, again]).size, sameContent(again, contentDigest('Save 10100'))]).toEqual([10_301, true]);
+    expect((log as unknown as { files: Map<string, { known: Set<string> }> }).files.values().next().value!.known.size).toBe(10_000);
+  });
+
   test('do not lead to an equal element that another program put back after deleting the first one', () => {
     const before = list('A', 'B', 'C'), after = list('New', 'A', 'B', 'C');
     expect(() => follow([before, list('A', 'C'), before, after], 4)).toThrow('STALE_NODE');
@@ -478,6 +486,24 @@ describe('what a running server tells the open editors', () => {
   /** The answer comes after every save made so far, so nothing has to be waited for. */
   const sync = (client: WebSocket) => request(client, { type: 'sync', requestId: ++syncs }, 'synced');
   const target = (tag: string, code = PAGE) => ({ file: 'App.tsx', ...at(code, tag) });
+
+  test('a file whose folder became a link out of the project is not read, and the saves of the others still come', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), heard = listen(client), scenes = listen(client, 'scene_update');
+    const folder = path.join(f.root, 'src'), outside = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-outside-'));
+    roots.push(outside);
+    fs.mkdirSync(folder);
+    f.write('src/Card.tsx', PAGE);
+    for (const file of ['src/Card.tsx', 'App.tsx']) await request(client, { type: 'get-tree', file }, 'tree');
+    for (const file of ['Card.tsx', 'New.tsx']) fs.writeFileSync(path.join(outside, file), addLines(PAGE));
+    fs.rmSync(folder, { recursive: true });
+    fs.symlinkSync(outside, folder, process.platform === 'win32' ? 'junction' : 'dir');
+    f.write('App.tsx', addLines(PAGE));
+    // The watcher tells of a file that Glide has not read yet.
+    (f.server as unknown as { announceDrift(file: string): void }).announceDrift(path.join(folder, 'New.tsx'));
+    await sync(client);
+    const saved = heard.filter(message => message.type === 'source-saved').flatMap(message => message.changedFiles.map((file: Heard) => path.basename(file.path)));
+    expect([saved, scenes.map(scene => scene.relativeFile).filter(Boolean)]).toEqual([['App.tsx'], ['App.tsx']]);
+  });
 
   test('each save by anyone reaches the other editors once, in order, with where the elements went', async () => {
     const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
@@ -797,6 +823,44 @@ describe('what a running server tells the open editors', () => {
     expect([(await jump(2)).error, saved]).toEqual(['The disk is full.', ['Card.tsx']]);
     options.rename = undefined;
     expect([f.read(), f.read('Card.tsx'), await tree('App.tsx'), (await jump(2)).error]).toEqual([PAGE, PAGE, first, undefined]);
+  });
+
+  test('what is added next to an element is refused when someone else put that one into another element, and goes there on your own move', async () => {
+    const WRAPPED = PAGE.replace('    <p>Body</p>', '    <Card>\n    <p>Body</p>\n    </Card>');
+    const paste = { type: 'clipboard-paste', kind: 'html', content: '<b>New</b>', placement: 'after' }, duplicate = { type: 'edit', change: { type: 'duplicate' } };
+    for (const add of [paste, duplicate]) {
+      const f = await startTestProject(PAGE), client = await f.connect(), other = await f.connect();
+      const send = (from: WebSocket, code: string, more: object) => request(from, { transactionId: randomUUID(), ...target('<p>', code), expectedDigest: contentDigest(code), ...more });
+      await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+      f.write('App.tsx', WRAPPED);
+      expect((await send(client, PAGE, add)).error).toBe('STALE_NODE: This element was put into another one after you made this edit. Select it again.');
+      expect(f.read()).toBe(WRAPPED);
+      // Its own color does not depend on where it is, and the card is where a newer edit was meant for.
+      expect((await send(client, PAGE, { type: 'edit', change: style({ color: 'red' }) })).error).toBeUndefined();
+      expect((await send(client, f.read(), { ...add, ...target('<p', f.read()) })).error).toBeUndefined();
+
+      f.write('App.tsx', PAGE);
+      await sync(client);
+      const version = (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest, on = { expectedDigest: version };
+      const refs = ['<h1', '<p>'].map(tag => at(PAGE, tag)).map(({ line, column }) => `App.tsx:${line}:${column}`);
+      expect((await send(client, PAGE, { ...on, type: 'edit', change: { type: 'group', sources: refs } })).error).toBeUndefined();
+      expect((await send(other, PAGE, { ...on, ...add })).error).toMatch(/^STALE_NODE: This element was put into another one/);
+      expect((await send(client, PAGE, { ...on, ...add })).error).toBeUndefined();
+    }
+  });
+
+  test('an agent hears that its element is in another one now, and a duplicate follows an element whose container only changed', async () => {
+    const wrap = (code: string) => code.replace('    <p>Body</p>', '    <Card>\n    <p>Body</p>\n    </Card>');
+    const duplicate = { ...at(PAGE, '<p>'), change: { type: 'duplicate' } as SourceChange };
+    const after = async (...saves: ((code: string) => string)[]) => {
+      const bench = await serviceBench({ 'App.tsx': PAGE }), version = await bench.open();
+      for (const save of saves) { bench.outside(save); await bench.open(); }
+      return { error: (await bench.send('agent', version, duplicate)).error, copies: bench.read().match(/<p>Body<\/p>/g)!.length };
+    };
+    const moved = { error: 'STALE_NODE: This element was put into another one after you read it. Read the file again.', copies: 1 };
+    expect([await after(wrap), await after(wrap, addLines), await after(addLines, wrap)]).toEqual([moved, moved, moved]);
+    const main = (code: string) => code.replace('<main>', '<main id="page">'), lower = (code: string) => `// Page\n${code}`, done = { error: undefined, copies: 2 };
+    expect([await after(addLines), await after(main), await after(addLines, main), await after(lower)]).toEqual([done, done, done, done]);
   });
 
   test('a paste goes next to its element also when that is in a component, on the current version and on an older one', async () => {
