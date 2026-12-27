@@ -18,7 +18,7 @@ concurrency:
 env:
   AGENTSMARKET_CLI_VERSION: ${{ vars.AGENTSMARKET_CLI_VERSION || '0.36.0' }}
   LAZY_FIX_VERSION: '0.1.7'
-  LOOP_GATE_REF: 0c499e420f135e31efa682625e33d39833ede48e
+  LOOP_GATE_REF: cfd131976894d893d24cb993b75f368c8ec54be4
   PROVIDER: ${{ vars.LAZY_FIX_PROVIDER || 'minimax' }}
   MODEL: ${{ vars.LAZY_FIX_MODEL || 'MiniMax-M3' }}
   TEST_COMMAND: ${{ vars.LAZY_FIX_TEST_COMMAND }}
@@ -154,7 +154,7 @@ jobs:
     needs: verify
     if: needs.verify.result == 'success'
     permissions: {contents: read, actions: read, pull-requests: write, issues: write}  # the reusable review declares writes; a caller must grant them
-    uses: agents-market/github-workflows/.github/workflows/ai-review.yml@0c499e420f135e31efa682625e33d39833ede48e
+    uses: agents-market/github-workflows/.github/workflows/ai-review.yml@cfd131976894d893d24cb993b75f368c8ec54be4
     with:
       provider: ${{ vars.LAZY_FIX_REVIEW_PROVIDER || 'minimax' }}
       model: ${{ vars.LAZY_FIX_REVIEW_MODEL }}

@@ -73,7 +73,7 @@ env:
   DEFAULT_SCOPE: ${{ vars.LAZY_REVIEW_SCOPE || 'HEAD .' }}
   DEFAULT_MIN_SEVERITY: ${{ vars.LAZY_REVIEW_MIN_SEVERITY || 'should_fix' }}
   # The review script is fetched at this ref, the same one the fix half uses.
-  LOOP_GATE_REF: 0c499e420f135e31efa682625e33d39833ede48e
+  LOOP_GATE_REF: cfd131976894d893d24cb993b75f368c8ec54be4
 
 jobs:
   review:

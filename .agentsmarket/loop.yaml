@@ -20,7 +20,7 @@ tests:
   command: npm run build && npm run knip && npm run typecheck && npm test && npm run test:artifact
   setup: npm ci
   working_directory: .
-  glob: '\.(test|spec)\.ts$'
+  glob: '^src/__tests__/.*\.test\.ts$'
   require_test: true
 review:
   # Block on high and critical findings; lower severities are advisory.
