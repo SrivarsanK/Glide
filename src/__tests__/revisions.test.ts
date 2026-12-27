@@ -689,6 +689,12 @@ describe('what a running server tells the open editors', () => {
     read(300, 500);
     expect(log.knows(name(0))).toBe(false);
     expect(log.observe(name(0), 'b')).toBe(newest);
+    // One by Undo keeps the version it names, but not in that list.
+    const late = name(20_000), first = log.observe(late, 'a');
+    log.observe(late, 'b');
+    read(300, 500);
+    expect(log.knows(late)).toBe(false);
+    expect([log.commit(late, 'a', { actor: 'you', moves: new Map(), rewritten: new Set(), back: first }), log.observe(late, 'a')]).toEqual([first, first]);
     expect((log as unknown as { left: Map<string, string> }).left.size).toBe(10_000);
   });
 
@@ -894,6 +900,31 @@ describe('what a running server tells the open editors', () => {
     expect(f.read()).toBe(PAGE);
     expect((await edit('<p>', SHORT, replaced, style({ color: 'red' }))).success).toBe(true);
     expect(f.read().replace(/<p style=\{\{[^}]*\}\}>/, '<p>')).toBe(PAGE);
+  });
+
+  test('an undo and a redo on the same text with another element in it tell the editor where that one went', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), SHORT = PAGE.replace(/ *<h1.*\n/, '');
+    const at = (tag: string, code: string) => { const { line, column } = target(tag, code); return { line, column }; };
+    const id = (tag: string, code: string) => `App.tsx:${Object.values(at(tag, code)).join(':')}`;
+    const tree = async () => (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest as string;
+    const replace = async (line: RegExp) => {
+      const code = f.read(), before = await tree();
+      f.write('App.tsx', code.replace(line, ''));
+      await tree();
+      f.write('App.tsx', code);
+      expect(await tree()).not.toBe(before);
+    };
+    await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<h1', PAGE), expectedDigest: await tree(), change: { type: 'delete' } });
+    expect(f.read()).toBe(SHORT);
+    await replace(/ *<p>Body.*\n/);
+    const undone = await request(client, { type: 'undo', transactionId: randomUUID() });
+    expect(f.read()).toBe(PAGE);
+    expect(undone.selectionRemaps).toContainEqual(expect.objectContaining({ oldSourceId: id('<p>', SHORT), newCoordinates: at('<p>', PAGE) }));
+    await replace(/ *<h1.*\n/);
+    const redone = await request(client, { type: 'redo', transactionId: randomUUID() });
+    expect(f.read()).toBe(SHORT);
+    expect(redone.deletedSourceIds).toContain(id('<h1', PAGE));
+    expect(redone.selectionRemaps).toContainEqual(expect.objectContaining({ oldSourceId: id('<p>', PAGE), newCoordinates: at('<p>', SHORT) }));
   });
 
   test('a jump that fails does not write a file of which only the version would change', async () => {
@@ -1212,7 +1243,7 @@ describe('what a running server tells the open editors', () => {
     }
   });
 
-  test('a lookup from a page that shows another version stops edits at that place, but only until the file changes or a lookup finds out', async () => {
+  test('a lookup from a page that shows another version stops edits at that place, but only until another program saves the file or a lookup finds out', async () => {
     const f = await startTestProject(PAGE), client = await f.connect(), { file, line, column } = target('<p>');
     const NOW = PAGE.replace('<p>', '<i>New</i>\n    <p>');
     expect(target('<i>', NOW)).toMatchObject({ line, column });
@@ -1232,7 +1263,24 @@ describe('what a running server tells the open editors', () => {
     const unknown = 'UNMAPPED_SOURCE: the source map does not match the file';
     expect(await lookUp(PAGE.replace(/\n/g, '\r\n'), () => f.write('App.tsx', NOW))).toBe(false);
     expect(await edit()).toBe(unknown);
-    // Nobody knows which element that was about, so it does not go along with the one that is there.
+    // A save by Glide does not find out either.
+    const save = async (change: SourceChange) => {
+      const { digest } = await request(client, { type: 'get-tree', file }, 'tree');
+      expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<h1', NOW), expectedDigest: digest, change })).success).toBe(true);
+    };
+    const undo = () => request(client, { type: 'undo', transactionId: randomUUID() });
+    await save({ type: 'delete' });
+    expect(target('<i>', f.read()).line).toBe(line - 1);
+    expect(await edit(target('<i>', f.read()))).toBe(unknown);
+    await undo();
+    expect([f.read(), await edit()]).toEqual([NOW, unknown]);
+    await save(text('Other'));
+    expect([await edit(), await lookUp(f.read(), undefined, 'i')]).toEqual([unknown, true]);
+    await undo();
+    expect([f.read(), await edit()]).toEqual([NOW, undefined]);
+    f.write('App.tsx', NOW);
+    expect([await lookUp('not the file'), await edit()]).toEqual([false, unknown]);
+    // After a save by another program nobody knows which element that was about.
     const LATER = `// Page\n${NOW}`;
     f.write('App.tsx', LATER);
     expect(await edit(target('<i>', LATER))).toBeUndefined();

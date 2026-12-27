@@ -146,7 +146,7 @@ async function handleResolveSource(ws: WebSocket, message: ClientMessage<'resolv
     const stamp = ctx.ownerKey(resolved.file, resolved.line, resolved.column);
     const assessed = stamp && ctx.assessOwner(resolved, message.tagName);
     if (!assessed) {
-      // Until the file changes or a lookup finds out, nobody writes at this place, unless one did find out before.
+      // Until another program saves the file or a lookup finds out, nobody writes at this place, unless one did find out before.
       const { projectPaths, ownerReadonly, ownerProof } = ctx;
       if (stamp && !ownerReadonly.has(stamp) && (!ownerProof.has(stamp) || checkOwnerEditError(projectPaths, ownerReadonly, ownerProof, resolved.file, resolved.line, resolved.column))) {
         ctx.putBounded(ownerReadonly, stamp, UNKNOWN_OWNER, 500);

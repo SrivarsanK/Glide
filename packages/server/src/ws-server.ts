@@ -367,7 +367,7 @@ export class GlideServer {
       deletedSourceIds: ids(gone), createdSourceIds: ids(created), rewrittenSourceIds: ids(rewritten),
     });
     const unchanged = new Map([...moves].filter(([place]) => !rewritten.includes(place)));
-    this.moveReadonly(file, unchanged, oldDigest, newDigest);
+    this.moveReadonly(file, unchanged, oldDigest, newDigest, true);
     this.announceDrift(file, content);
   }
 
@@ -375,13 +375,13 @@ export class GlideServer {
    * Takes the read-only verdicts of a saved file along with their elements, or drops them so that they cannot reach other ones.
    * When the file is back at an older version, such as after Redo, the verdicts of that version hold again.
    */
-  private moveReadonly(filePath: string, moves?: ReadonlyMap<string, Place>, from?: string, to?: string): void {
+  private moveReadonly(filePath: string, moves?: ReadonlyMap<string, Place>, from?: string, to?: string, outside = false): void {
     try {
       const canonical = fs.existsSync(filePath) ? fs.realpathSync.native(filePath) : filePath;
       const prefix = `${this.projectPaths.relative(this.projectPaths.resolve(canonical, false))}:`;
       const held = [...this.ownerReadonly].filter(([key]) => key.startsWith(prefix));
       for (const [key] of held) this.ownerReadonly.delete(key);
-      // Nobody knows which element an unknown owner was about, so it does not go along with the one that is there.
+      // An unknown owner says nothing for good about a version. It lasts until a lookup finds out or another program saves the file.
       const verdicts = held.filter(([, reason]) => reason !== UNKNOWN_OWNER);
       for (const [key, reason] of this.pastReadonly.get(prefix + to) ?? []) this.ownerReadonly.set(key, reason);
       this.pastReadonly.delete(prefix + from);
@@ -390,7 +390,7 @@ export class GlideServer {
         const kept = this.history.versions();
         for (const version of this.pastReadonly.keys()) if (!kept.has(version.slice(version.lastIndexOf(':') + 1))) this.pastReadonly.delete(version);
       }
-      for (const [key, reason] of verdicts) {
+      for (const [key, reason] of outside ? verdicts : held) {
         const now = moves?.get(key.slice(prefix.length));
         if (now) this.ownerReadonly.set(`${prefix}${now.line}:${now.column}`, reason);
       }

@@ -100,7 +100,9 @@ carries a digest of the file, and the server remembers the last 100 saves of eac
 file, the user's selection and staged edits follow elements that only moved. A staged edit on an element
 whose own lines you changed or removed is refused (`CONFLICT` or `STALE_NODE`) and stays staged. A staged
 edit of a shared `cva` style is refused with `CONFLICT` after any write of yours to the element's file or to
-one that the style comes from, also when you only added a comment there. The transaction writes nothing.
+one that the style comes from, also when you only added a comment there. When the file changed and the
+version of a staged edit is no longer remembered (more than 100 saves or 200 other files later, or after a
+restart), the refusal is `STALE_DIGEST` instead. The transaction writes nothing.
 This is the safety working. **Discard** drops every staged edit, not only the refused one, so tell the user
 to note the others first, then to discard, select the elements again and redo what they still want.
 **Apply Changes** can take several transactions. Each one saves completely or not at all, so those before a

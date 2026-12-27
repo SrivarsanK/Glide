@@ -353,8 +353,10 @@ export class RevisionLog {
     const log = this.find(file);
     if (log) return this.append(log, save, content, []);
     // The file left the log while the save was under way. Undo and Redo still bring back the version they name.
-    if (save.back) this.left.set(this.key(file), save.back);
-    return this.observe(file, content);
+    const digest = this.observe(file, content);
+    if (!save.back) return digest;
+    this.find(file)!.digest = save.back;
+    return save.back;
   }
 
   private append(log: FileLog, { back, ...save }: Save, content: string, elements: Element[]): string {
