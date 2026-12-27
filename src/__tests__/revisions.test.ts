@@ -1309,6 +1309,27 @@ describe('what a running server tells the open editors', () => {
     expect(f.read()).toBe(addLines(PAGE).replace('Body', 'One').replace('Two', 'Second').replace('Foot', 'Three'));
   });
 
+  test('an agent hears where the element it edited is now, to look at that one', async () => {
+    const f = await startTestProject(PAGE);
+    const { digest: expectedDigest } = JSON.parse((await callTool(f, 'get_tree', { file: 'App.tsx' })).text);
+    f.write('App.tsx', addLines(f.read()));
+    const call = async (name: string, args: object) => { const { isError, text } = await callTool(f, name, args); expect(isError, text).toBeFalsy(); return JSON.parse(text); };
+    const source = (tag: string, code: string) => { const { line, column } = at(code, tag); return `App.tsx:${line}:${column}`; };
+    const red = () => call('update_styles', { source: source('<p>', PAGE), styles: { color: 'red' }, expectedDigest });
+    const { current } = await red();
+    expect(current).toEqual({ source: source('<p', f.read()), digest: contentDigest(f.read()) });
+    expect((await call('get_source', { source: current.source })).code).toContain('Body');
+    // Nothing is left to change the second time, and the element is still at another line than the one the agent named.
+    expect((await red()).current).toEqual(current);
+    // The place goes with its own version. Nothing moved after that one.
+    expect(await call('set_text', { source: current.source, text: 'Red', expectedDigest: current.digest })).not.toHaveProperty('current');
+    expect(f.read()).toMatch(/<p [^>]*>Red</);
+    expect(await call('delete_element', { source: source('<footer>', PAGE), expectedDigest })).not.toHaveProperty('current');
+    const code = f.read();
+    const put = await call('move_element', { source: source('<p ', code), parent: source('<ul>', code), expectedDigest: contentDigest(code) });
+    expect((await call('get_source', { source: put.current.source })).code).toContain('Red');
+  });
+
   test('every alias in selectionRemaps keeps the marked version when a file returns to earlier text', async () => {
     const f = await startTestProject(PAGE), client = await f.connect();
     await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');

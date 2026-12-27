@@ -205,7 +205,8 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
         const now = ctx.mutations.revisions.follow(full, expectedDigest, 'agent', change.type, { line: at.line, column: at.column });
         if (now.line !== at.line || now.column !== at.column) throw new Error(`STALE_NODE: The file changed after you read it.${hint}`);
       }
-      const result = await ctx.mutations.execute(`mcp-${Date.now()}-${Math.random().toString(36).slice(2)}`, [{
+      const transactionId = `mcp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const result = await ctx.mutations.execute(transactionId, [{
         operationId: 'mcp', filePath: relative(full),
         expectedDigest,
         hash: proof?.hash, line: ref.line, column: ref.column, change: change as any }], 'agent');
@@ -215,10 +216,16 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
       const changed = result.changedFiles.find(file => file.path === full);
       const digest = inPlace && changed?.oldDigest === expectedDigest ? changed.newDigest : expectedDigest;
       ctx.lastRead.set(full, digest);
+      // The edit can have followed its element, or moved it. The tools that look at the page take a place without a version.
+      const [edited] = ctx.mutations.applied(transactionId);
+      const from = `${full.replace(/\\/g, '/')}:${edited.line}:${edited.column}`;
+      const place = changed ? result.selectionRemaps.find(({ oldSourceId }) => oldSourceId === from)?.newCoordinates : edited;
+      const moved = place && (place.line !== ref.line || place.column !== ref.column);
       ctx.committed?.(result.changedFiles.length ? result.changedFiles.map(file => file.path) : [full], result);
       return {
         ok: true,
         digest,
+        ...(moved ? { current: { source: `${relative(full)}:${place.line}:${place.column}`, digest: changed?.newDigest ?? edited.expectedDigest } } : {}),
         ...(result.changedFiles.length > 1
           ? { changedFiles: result.changedFiles.map(file => ({ file: file.relativePath, digest: file.newDigest })) }
           : {}),

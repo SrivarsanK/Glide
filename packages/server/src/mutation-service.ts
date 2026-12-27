@@ -104,7 +104,7 @@ function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: 
     return (point.local ? `line:${line}:col:${column - 1}` : `${point.file}:${line}:${column}`) + (hash ? `:${hash}` : '') as T;
   };
   return {
-    ...edit, ...follow(edit),
+    ...edit, ...follow(edit), expectedDigest: buffer.digest,
     change: {
       ...edit.change, source: followRef(source), parentId: followRef(parentId), siblingId: followRef(siblingId),
       ...(sources ? { sources: sources.map(followRef) } : {}),

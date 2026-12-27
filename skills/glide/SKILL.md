@@ -27,7 +27,7 @@ that Glide and the user can keep working with, and (3) explain Glide's behavior 
 If your tool list includes Glide's MCP tools (`get_selection`, `get_source`, `update_styles`, …), prefer them: `get_selection` shows what the user selected, and edit tools keep edits in the project's style format and undo history. For anything the tools do not cover, edit source files directly.
 
 - **Setup & discovery:** Run `npx @srivarsank/glide setup` (or `setup --with-ai`) to wire Vite/Astro configs and `.gitignore` automatically; configure MCP via `npx @srivarsank/glide mcp install --agent claude` (or `cursor`, `vscode`, `all`), inspect setup and live reachability with `npx @srivarsank/glide mcp status` (`--json`), or run `npx -y @srivarsank/glide mcp` over stdio. Call `get_guide` once for conventions, and `inspect_element` for an element's tag, classes, box, computed styles, and child count.
-- **Visual edits & screenshots:** Build new JSX sections with `insert_markup` (`insert_markup`, `duplicate_element`, and `extract_component` are JSX-only). After any visual edit, call `capture_screenshot` on the element and inspect the image before describing it.
+- **Visual edits & screenshots:** Build new JSX sections with `insert_markup` (`insert_markup`, `duplicate_element`, and `extract_component` are JSX-only). After any visual edit, call `capture_screenshot` on the element (on `current.source` when the answer has it) and inspect the image before describing it.
 - **Design freeze vs. Live Preview:** Design-mode artboards hold still once settled (entrance animations rest at their end state while loops, repeating timers, and media pause); motion, scroll parallax, and interactions run in Live Preview.
 - **Workspace UI state:** Controls span the `40px` topbar (`55`-preset Figma frame picker, zoom, Light/Dark toggle), `42px` icon rail (`Layers`, `Pages`, `Assets`, `History`, `MCP Hub`, `Code`), `Design`/`Code`/`Tokens` inspector tabs, `WATCH AST` diff drawer (`D`), and footer updater. Artboard positions, Layers lock/hide flags, Live Preview width, writeback mode, and Carbon Obsidian Dark / Daylight Ash Light theme live only in editor `localStorage`.
 
@@ -108,7 +108,9 @@ save wins and both stay in History.
 
 **With the MCP tools, pass `expectedDigest` with the references you read.** Glide then finds elements that
 the user or another program moved since, and each answer has the digest to pass with those same references
-next. Your edit is refused when:
+next. When the element you edited is at another place now, the answer also has `current`, with its new
+`source` and the `digest` that goes with it. `capture_screenshot` and `inspect_element` take no digest, so use
+`current.source` there: another element can be on the old line. Your edit is refused when:
 
 - another program changed the element, or someone else set the text that you set or delete (`CONFLICT`)
 - the element was deleted, or an earlier edit by an agent moved it, you or another one (`STALE_NODE`)
