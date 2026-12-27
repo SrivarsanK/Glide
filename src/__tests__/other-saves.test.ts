@@ -172,6 +172,24 @@ test('a save this editor did not hear of ends every reference to the file, and l
   expect(run(`[selected(), applied[0] === first, pick('App.tsx:3:5')]`)).toEqual([null, true, null]);
 });
 
+test('what a save moves or deletes is not applied to references from before a save this editor did not hear of', () => {
+  const undone = { type: 'source-saved', action: 'undo', success: true, transactionId: 'undone', operationResults: [],
+    changedFiles: [{ path: 'App.tsx', relativePath: 'App.tsx', oldDigest: 'missed', newDigest: 'undone', revisionId: 'r' }], createdSourceIds: [], rewrittenSourceIds: [],
+    selectionRemaps: [{ oldSourceId: 'App.tsx:3:5', oldHash: 'a', newHash: 'a', newDigest: 'undone', newCoordinates: { line: 5, column: 5 } }], deletedSourceIds: ['App.tsx:4:5'] } as const;
+  const others = `acceptOtherSave(${JSON.stringify({ ...undone, actor: 'you' })})`;
+  for (const [place, save] of [['3:5', others], ['4:5', others], ['4:5', `acceptOwnSave(${JSON.stringify(undone)})`]]) {
+    const { run } = setup();
+    run(`click('App.tsx:${place}'); glideClipboard = { source: 'App.tsx:${place}' }; agentWaits.add({ source: 'App.tsx:${place}' }); agentWaits.add({ source: 'Other.tsx:${place}' })`);
+    run(save);
+    expect(run('[selected(), glideClipboard, toasts]')).toEqual([null, null, ['App.tsx changed. Select the element again.']]);
+    expect(run('Array.from(agentWaits, wait => !!wait.deleted)')).toEqual([true, false]);
+  }
+  // A drawn object is found again by its id.
+  const { run } = setup();
+  run(`selectedElement = { source: 'App.tsx:4:5', workspaceId: 'ws-1' }; selectedSources = ['App.tsx:4:5']; ${others}`);
+  expect(run('[selectedElement && selectedElement.workspaceId, selectedSources.length]')).toEqual(['ws-1', 1]);
+});
+
 test('edits that still wait when another program rewrites their element leave first, with the version and element they were made on', () => {
   const { run, outside } = setup();
   run(`const first = getFileDigest('App.tsx'), left = []; transport.send = message => { left.push([message.line, message.hash, getFileDigest('App.tsx') === first]); };

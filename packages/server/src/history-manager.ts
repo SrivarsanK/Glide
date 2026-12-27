@@ -2,6 +2,15 @@ import * as crypto from 'crypto';
 import * as path from 'path';
 import { HistoryEntry, HistoryRemap, HistoryStepName, FileDiff, parseSourceRef } from '@srivarsank/core';
 
+/** What one step of Undo, Redo or a jump does to one file. */
+export interface RestoreStep {
+  after: string;
+  /** The version it leads to, and what gives the step the versions that the file really had. */
+  version?: string;
+  rename(from: string, to: string): void;
+  selectionRemaps: HistoryRemap[];
+}
+
 interface HistoryTransition {
   selectionRemaps: HistoryRemap[];
   deletedSourceIds: string[];
@@ -372,11 +381,12 @@ export class HistoryStore {
       throw new Error('INVALID_HISTORY: The history index is outside the available range.');
     }
     const fingerprint = JSON.stringify(this.getState());
-    const writes = new Map<string, FileDiff>();
+    const writes = new Map<string, FileDiff & { steps: RestoreStep[] }>();
     let transition: HistoryTransition = { selectionRemaps: [], deletedSourceIds: [], createdSourceIds: [] };
     const direction = targetIndex > this.currentIndex ? 1 : -1;
     for (let i = this.currentIndex; i !== targetIndex; i += direction) {
       const entry = this.stack[direction === 1 ? i + 1 : i];
+      const step = direction === 1 ? entryTransition(entry) : invertEntry(entry, this.projectRoot);
       for (const diff of entry.diffs) {
         const before = direction === 1 ? diff.before : diff.after;
         const after = direction === 1 ? diff.after : diff.before;
@@ -390,9 +400,12 @@ export class HistoryStore {
           // An Undo can name them too: a repeated request is for the version it brings back, and only saves after that one count.
           added: [...(previous?.added ?? []), ...(diff.added ?? [])],
           versions: previous ? joinVersions(previous.versions, versions) : versions,
+          steps: [...(previous?.steps ?? []), {
+            after, version: versions?.[1], selectionRemaps: step.selectionRemaps,
+            rename: (from, to) => { diff.versions = direction === 1 ? [from, to] : [to, from]; },
+          }],
         });
       }
-      const step = direction === 1 ? entryTransition(entry) : invertEntry(entry, this.projectRoot);
       transition = composeTransitions(transition, step, this.projectRoot);
     }
     return {

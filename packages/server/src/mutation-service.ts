@@ -4,9 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { transformJSXTransaction, v3ColorVariable, writeV3Animation, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
 import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseSourceRef, parseTSX, sameContent, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type Actor, type ExternalSymbolResolver, type FileDiff, type HistoryRemap, type HistoryStepName, type ModuleResolver, type MutationResult, type MutationScope, type SourceChange, type TailwindTheme, type ThemeTokenWrite } from '@srivarsank/core';
 import { createFileSymbolResolver } from './external-symbols.js';
-import type { HistoryStore } from './history-manager.js';
+import type { HistoryStore, RestoreStep } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
-import { RevisionLog, contentDigest, type Move, type OutsideSave, type Place } from './revisions.js';
+import { RevisionLog, contentDigest, markDigest, type Move, type OutsideSave, type Place } from './revisions.js';
 import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
 
 export { contentDigest };
@@ -78,8 +78,9 @@ interface BufferState {
   moves: Map<string, Move>;
   rewritten: Set<string>;
   added: string[];
-  /** For Undo and Redo, the version that the save brings back. */
+  /** For Undo and Redo, the version that the save brings back, and the steps that lead there. */
   back?: string;
+  steps?: RestoreStep[];
   /** The version of `after`, once it is saved. */
   version?: string;
 }
@@ -133,7 +134,7 @@ function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: 
 export class MutationService {
   private queue: Promise<unknown> = Promise.resolve();
   private completed = new Map<string, { signature: string; result: MutationResult; applied?: MutationOperation[] }>();
-  /** The IDs that were in `completed` before. shortcut: one for each request, about 10 MB after 100,000. Upgrade when a session gets that long. */
+  /** The IDs that were in `completed` before. shortcut: a request repeated after 100,000 later ones runs again, keep more when that can happen. */
   private forgotten = new Set<string>();
   readonly projectRoot: string;
   readonly revisions: RevisionLog;
@@ -145,16 +146,18 @@ export class MutationService {
     onRestore?: (diffs: { file: string; before: string; after: string }[]) => void;
     /** Tailwind theme for class edits; defaults to the project's own theme. */
     theme?: () => TailwindTheme;
-    /** Called for every file that a save wrote, with where its elements went. */
-    onSaved?: (file: string, moves: ReadonlyMap<string, Move>, from: string, to: string) => void;
+    /** Called for every file that a save wrote, with where its elements went. A jump through History is one save for each of its steps. */
+    onSaved?: (file: string, moves: ReadonlyMap<string, Place>, from: string, to: string) => void;
     /** Why the element at this place cannot be edited, if it is known to be read-only. */
     readOnlyReason?: (file: string, line: number, column: number) => string | undefined;
     /** Called as soon as Glide reads a file that another program saved. */
     onOutsideSave?: (save: OutsideSave) => void;
     onUnseenSave?: (file: string) => void;
+    /** Whether anything is known about elements of this file that holds only as long as its version has a name. */
+    needsVersion?: (file: string) => boolean;
   } = {}) {
     this.paths = new ProjectPaths(projectRoot);
-    this.revisions = new RevisionLog(options.onOutsideSave, file => this.paths.contains(file), options.onUnseenSave);
+    this.revisions = new RevisionLog(options.onOutsideSave, file => this.paths.contains(file), options.onUnseenSave, options.needsVersion);
     this.projectRoot = this.paths.root;
   }
 
@@ -185,6 +188,7 @@ export class MutationService {
     const oldest = this.completed.keys().next().value!;
     this.completed.delete(oldest);
     this.forgotten.add(oldest);
+    if (this.forgotten.size > 100_000) this.forgotten.delete(this.forgotten.keys().next().value!);
   }
 
   /** `entry` names the step an undo takes back. */
@@ -279,7 +283,7 @@ export class MutationService {
   }
 
   private apply(transactionId: string, operations: MutationOperation[], actor: Actor, page: string | undefined, restoration?: {
-    writes: FileDiff[];
+    writes: (FileDiff & { steps: RestoreStep[] })[];
     confirm: () => void;
     signature: string;
     selectionRemaps?: HistoryRemap[];
@@ -431,10 +435,10 @@ export class MutationService {
       const primaryBuffers = [...buffers.values()];
       for (const buffer of primaryBuffers) {
         if (restoration) {
-          const { after, versions, added = [] } = restoration.writes[targets.indexOf(buffer)];
+          const { after, versions, steps, added = [] } = restoration.writes[targets.indexOf(buffer)];
           // From another version with the same content, it does not bring back the same elements. It does the same to the text at
           // every place, so its moves hold for the elements that are there now.
-          Object.assign(buffer, { after, added, back: versions?.[0] === buffer.digest ? versions[1] : undefined });
+          Object.assign(buffer, { after, added, steps, back: versions?.[0] === buffer.digest ? versions[1] : undefined });
           if (!isTemplateFile(buffer.file) && sourceKind(buffer.file) !== 'css') {
             parseTSX(buffer.after, { filePath: buffer.file, ...(isThemeConfig(buffer.file) ? { jsx: false } : {}) });
           }
@@ -685,7 +689,22 @@ export class MutationService {
           },
         );
       }
-      for (const { file, moves, digest, version } of written) this.options.onSaved?.(file, moves, digest, version!);
+      for (const { file, moves, digest, version, back, steps = [] } of written) {
+        if (!steps.length) this.options.onSaved?.(file, moves, digest, version!);
+        let from = digest;
+        for (const step of steps) {
+          // Another program can have put the same text back since. Then History gets the names that the versions have now.
+          const to = step === steps.at(-1) ? version! : back ? step.version! : markDigest(contentDigest(step.after));
+          const stepMoves = new Map<string, Place>();
+          for (const { oldSourceId, newCoordinates } of step.selectionRemaps) {
+            const place = parseSourceRef(oldSourceId, { allowHash: false });
+            if (place && bufferNamed(place.file)?.file === file) stepMoves.set(placeKey(place), newCoordinates);
+          }
+          step.rename(from, to);
+          this.options.onSaved?.(file, stepMoves, from, to);
+          from = to;
+        }
+      }
       const result: MutationResult = {
         transactionId, success: true,
         changedFiles: written.map(buffer => ({

@@ -686,19 +686,23 @@ describe('what a running server tells the open editors', () => {
     read(0, 10_199);
     expect(log.observe(name(10_199), 'a')).toBe(plain);
     expect(log.observe(name(10_200), 'a')).not.toBe(plain);
-    expect(log.observe(name(0), 'a')).toBe(plain);
-    const newest = log.observe(name(0), 'b');
-    read(300, 500);
-    expect(log.knows(name(0))).toBe(false);
-    expect(log.observe(name(0), 'b')).toBe(newest);
-    // One by Undo keeps the version it names, but not in that list.
+    // The oldest name went for the newest one.
+    expect(log.observe(name(0), 'a')).not.toBe(plain);
+    expect(log.observe(name(5000), 'a')).toBe(plain);
+    const newest = log.observe(name(5000), 'b');
+    // It leaves again now, so the names of the files that left before it go first.
+    read(30_000, 35_500);
+    expect(log.knows(name(5000))).toBe(false);
+    expect(log.observe(name(5000), 'b')).toBe(newest);
+    // One by Undo keeps the version it names.
     const late = name(20_000), first = log.observe(late, 'a');
     log.observe(late, 'b');
-    read(300, 500);
+    read(9_000, 9_200);
     expect(log.knows(late)).toBe(false);
     // Only what was read counts as a save that nobody saw. A save by Glide tells where the elements went.
-    expect(unseen).toEqual([name(10_200), late]);
-    expect([log.commit(late, 'a', { actor: 'you', moves: new Map(), rewritten: new Set(), back: first }), log.observe(late, 'a'), unseen.length]).toEqual([first, first, 2]);
+    expect(unseen.splice(0).filter(file => !file.includes('named-3'))).toEqual([name(10_200), name(0), late]);
+    for (const file of [late, name(1)]) expect(log.commit(file, 'a', { actor: 'you', moves: new Map(), rewritten: new Set(), back: first })).toBe(first);
+    expect([log.observe(late, 'a'), unseen]).toEqual([first, []]);
     expect((log as unknown as { left: Map<string, string> }).left.size).toBe(10_000);
   });
 
@@ -1373,6 +1377,113 @@ describe('what a running server tells the open editors', () => {
     expect(await edit(column, text('New'))).toBeUndefined();
   });
 
+  test('a jump through History leaves what is read-only in every version it passes, until a lookup finds out what it is', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), { ownerReadonly } = f.server as unknown as { ownerReadonly: Map<string, string> };
+    const unknown = 'UNMAPPED_SOURCE: the source map does not match the file', { file, line, column } = target('<p>'), copy = column + '<p>Body</p>'.length;
+    const go = async (message: object) => expect((await request(client, { transactionId: randomUUID(), ...message })).success).toBe(true);
+    const tree = async () => (await request(client, { type: 'get-tree', file }, 'tree')).digest as string;
+    const edit = async (at: object, change: SourceChange) =>
+      (await request(client, { type: 'edit', transactionId: randomUUID(), file, ...at, expectedDigest: await tree(), change })).error;
+    const jump = (index: number) => go({ type: 'JUMP_TO_HISTORY', index }), refused = () => edit({ line, column: copy }, { type: 'delete' });
+    expect(await edit({ line, column }, { type: 'duplicate' })).toBeUndefined();
+    const between = await tree();
+    expect(await edit(target('<h1'), text('Other'))).toBeUndefined();
+    ownerReadonly.set(`App.tsx:${line}:${copy}`, unknown);
+    await jump(-1);
+    expect([f.read(), ownerReadonly.size]).toEqual([PAGE, 0]);
+    // The lookup was about the version after this one.
+    await go({ type: 'redo' });
+    expect([await refused(), await tree()]).toEqual([unknown, between]);
+    await go({ type: 'redo' });
+    expect(await refused()).toBe(unknown);
+    await jump(-1);
+    await jump(1);
+    expect(await refused()).toBe(unknown);
+    await jump(-1);
+    await go({ type: 'redo' });
+    ownerReadonly.delete(`App.tsx:${line}:${copy}`);
+    await go({ type: 'undo' });
+    await jump(1);
+    expect(await refused()).toBeUndefined();
+  });
+
+  test('Undo of typing gives the file the version from before the first letter', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), file = path.join(f.root, 'App.tsx');
+    const { mutations: { revisions } } = f.server as unknown as { mutations: MutationService };
+    const tree = async () => (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest as string, first = await tree();
+    for (const letters of ['N', 'Ne', 'New']) {
+      expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest: await tree(), change: text(letters) })).success).toBe(true);
+    }
+    // The log of the file is gone, so only the step in History still names that version.
+    for (let index = 0; index < 200; index++) revisions.observe(path.join(f.root, `other-${index}.tsx`), 'a');
+    expect(revisions.knows(file)).toBe(false);
+    expect((await request(client, { type: 'undo', transactionId: randomUUID() })).success).toBe(true);
+    expect([f.read(), await tree()]).toEqual([PAGE, first]);
+  });
+
+  test('what is read-only stays so when the log has no more room for the names of files', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), file = path.join(f.root, 'App.tsx');
+    const { ownerReadonly, mutations: { revisions } } = f.server as unknown as { ownerReadonly: Map<string, string>; mutations: MutationService };
+    const { left } = revisions as unknown as { left: Map<string, string> };
+    const { line, column } = target('<p>'), copy = column + '<p>Body</p>'.length, unknown = 'UNMAPPED_SOURCE: the source map does not match the file';
+    let others = 0;
+    const read = (count: number) => { while (count--) revisions.observe(path.join(f.root, `other-${others++}.tsx`), 'a'); };
+    const leave = () => {
+      read(200);
+      expect(revisions.knows(file)).toBe(false);
+      // Its name is the oldest one in a full list, and one more file leaves.
+      const [oldest] = [...left].filter(([key]) => /app\.tsx$/i.test(key));
+      left.clear();
+      left.set(...oldest);
+      while (left.size < 10_000) left.set(`full-${left.size}`, '');
+      read(1);
+      expect(left.size).toBe(10_000);
+    };
+    const edit = async (at: number, change: SourceChange) => {
+      const { digest } = await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+      return (await request(client, { type: 'edit', transactionId: randomUUID(), file: 'App.tsx', line, column: at, expectedDigest: digest, change })).error;
+    };
+    expect(await edit(column, { type: 'duplicate' })).toBeUndefined();
+    ownerReadonly.set(`App.tsx:${line}:${copy}`, unknown);
+    leave();
+    expect(await edit(copy, text('New'))).toBe(unknown);
+    // Undo takes the element away, and Redo can still bring it back.
+    await request(client, { type: 'undo', transactionId: randomUUID() });
+    leave();
+    await request(client, { type: 'redo', transactionId: randomUUID() });
+    expect(await edit(copy, text('New'))).toBe(unknown);
+  });
+
+  test.each([
+    ['Undo', [{ type: 'undo' }, { type: 'undo' }]], ['a jump', [{ type: 'JUMP_TO_HISTORY', index: -1 }]],
+  ])('what is read-only comes back with Redo after %s also when another program had put the same text back', async (_, back) => {
+    const f = await startTestProject(PAGE), client = await f.connect(), { ownerReadonly } = f.server as unknown as { ownerReadonly: Map<string, string> };
+    const unknown = 'UNMAPPED_SOURCE: the source map does not match the file', { file, line, column } = target('<p>'), copy = column + '<p>Body</p>'.length;
+    const tree = async () => (await request(client, { type: 'get-tree', file }, 'tree')).digest as string;
+    const go = async (message: object) => expect((await request(client, { transactionId: randomUUID(), ...message })).success).toBe(true);
+    const edit = async (at: object, change: SourceChange) =>
+      (await request(client, { type: 'edit', transactionId: randomUUID(), file, ...at, expectedDigest: await tree(), change })).error;
+    expect(await edit({ line, column }, { type: 'duplicate' })).toBeUndefined();
+    const between = await tree();
+    expect(await edit(target('<h1'), text('Other'))).toBeUndefined();
+    const saved = f.read(), first = await tree();
+    f.write('App.tsx', PAGE);
+    await tree();
+    f.write('App.tsx', saved);
+    const again = await tree();
+    expect(again).not.toBe(first);
+    ownerReadonly.set(`App.tsx:${line}:${copy}`, unknown);
+    for (const step of back) await go(step);
+    expect([f.read(), ownerReadonly.size]).toEqual([PAGE, 0]);
+    for (let index = 0; index < 2; index++) {
+      await go({ type: 'redo' });
+      expect(await edit({ line, column: copy }, { type: 'delete' })).toBe(unknown);
+      // The version in between does not have the elements it had before the other program's saves either.
+      expect(await tree()).not.toBe(between);
+    }
+    expect(await tree()).toBe(again);
+  });
+
   test('a component stays read-only when it is looked up before Glide has seen the save of another program', async () => {
     const LONG = 'const App = () => (\n  <main><Card /><p>Body</p></main>\n);\n', MOVED = `// Added\n${LONG}`;
     const f = await startTestProject(LONG), client = await f.connect();
@@ -1624,6 +1735,12 @@ describe('what a running server tells the open editors', () => {
     expect((await insert()).error).toMatch(/^ALREADY_SAVED: This was saved before/);
     expect((await undo()).error).toMatch(/^ALREADY_SAVED: This was saved before/);
     expect([f.read(), f.read('Other.tsx')]).toEqual([saved, other]);
+    // The list ends at 100,000 IDs, and the oldest one leaves it first.
+    const { forgotten } = mutations as unknown as { forgotten: Set<string> };
+    for (let index = 0; forgotten.size < 100_000; index++) forgotten.add(`old-${index}`);
+    expect(forgotten.has('first')).toBe(true);
+    await send('newest', 'Other.tsx', '<p>', { type: 'text', value: 'Newest' });
+    expect([forgotten.size, forgotten.has('first'), (await insert()).error?.split(':')[0]]).toEqual([100_000, false, 'ALREADY_SAVED']);
   // 200 saves take a while on a busy computer.
   }, 20_000);
 

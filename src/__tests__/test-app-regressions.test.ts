@@ -671,7 +671,7 @@ describe('editor', () => {
 
   test('a request whose place is from another version of the file is detached, for the agent and on the canvas', async () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'commentStore', 'canvasComments', 'activeCommentId', 'draftAnchor', 'otherSaves', 'setTreelessDigest',
-      'leaveVersion', 'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', ...saved]);
+      'leaveVersion', 'loadComments', 'saveComments', 'isPinLost', 'renderComments', 'agentWaits', 'renderSettled', 'replyAgent', 'answerAgent', 'dropReferences', ...saved]);
     vm.runInContext(`
       function flushLiveEdits() {}
       const node = () => ({ className: '', style: {}, isConnected: true, classList: { add(name) { this.names = (this.names || []).concat(name); } }, appendChild() {}, addEventListener() {} });

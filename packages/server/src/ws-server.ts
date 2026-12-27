@@ -178,6 +178,10 @@ export class GlideServer {
       },
       onOutsideSave: save => this.announceOutsideSave(save),
       onUnseenSave: file => this.moveReadonly(file),
+      needsVersion: file => {
+        const prefix = this.ownerPrefix(file);
+        return !!prefix && [...this.ownerReadonly.keys(), ...this.pastReadonly.keys()].some(key => key.startsWith(prefix));
+      },
       onSaved: (file, moves, from, to) => this.moveReadonly(file, moves, from, to),
       readOnlyReason: (file, line, column) => this.ownerReadonly.get(this.ownerKey(file, line, column) ?? ''),
     });
@@ -372,33 +376,39 @@ export class GlideServer {
     this.announceDrift(file, content);
   }
 
+  /** What the key of every read-only verdict in this file starts with, unless it is outside the project. */
+  private ownerPrefix(filePath: string): string | undefined {
+    try {
+      const canonical = fs.existsSync(filePath) ? fs.realpathSync.native(filePath) : filePath;
+      return `${this.projectPaths.relative(this.projectPaths.resolve(canonical, false))}:`;
+    } catch { return undefined; }
+  }
+
   /**
    * Takes the read-only verdicts of a saved file along with their elements, or drops them so that they cannot reach other ones.
    * When the file is back at an older version, such as after Redo, the verdicts of that version hold again.
    */
   private moveReadonly(filePath: string, moves?: ReadonlyMap<string, Place>, from?: string, to?: string, outside = false): void {
-    try {
-      const canonical = fs.existsSync(filePath) ? fs.realpathSync.native(filePath) : filePath;
-      const prefix = `${this.projectPaths.relative(this.projectPaths.resolve(canonical, false))}:`;
-      const held = [...this.ownerReadonly].filter(([key]) => key.startsWith(prefix));
-      for (const [key] of held) this.ownerReadonly.delete(key);
-      const at = ({ line, column }: Place) => `${prefix}${line}:${column}`, reached = new Set([...moves?.values() ?? []].map(at));
-      for (const [key, reason] of this.pastReadonly.get(prefix + to) ?? []) {
-        // A lookup can have found out since then what an element is that was there all the time.
-        if (reason !== UNKNOWN_OWNER || !reached.has(key)) this.ownerReadonly.set(key, reason);
-      }
-      this.pastReadonly.delete(prefix + from);
-      if (from && held.length) this.pastReadonly.set(prefix + from, held);
-      if (this.pastReadonly.size > 500) {
-        const kept = this.history.versions();
-        for (const version of this.pastReadonly.keys()) if (!kept.has(version.slice(version.lastIndexOf(':') + 1))) this.pastReadonly.delete(version);
-      }
-      for (const [key, reason] of held) {
-        const now = moves?.get(key.slice(prefix.length));
-        // An unknown owner lasts until a lookup finds out or another program saves the file.
-        if (now && !(outside && reason === UNKNOWN_OWNER)) this.ownerReadonly.set(at(now), reason);
-      }
-    } catch { /* ignore outside paths */ }
+    const prefix = this.ownerPrefix(filePath);
+    if (!prefix) return;
+    const held = [...this.ownerReadonly].filter(([key]) => key.startsWith(prefix));
+    for (const [key] of held) this.ownerReadonly.delete(key);
+    const at = ({ line, column }: Place) => `${prefix}${line}:${column}`, reached = new Set([...moves?.values() ?? []].map(at));
+    for (const [key, reason] of this.pastReadonly.get(prefix + to) ?? []) {
+      // A lookup can have found out since then what an element is that was there all the time.
+      if (reason !== UNKNOWN_OWNER || !reached.has(key)) this.ownerReadonly.set(key, reason);
+    }
+    this.pastReadonly.delete(prefix + from);
+    if (from && held.length) this.pastReadonly.set(prefix + from, held);
+    if (this.pastReadonly.size > 500) {
+      const kept = this.history.versions();
+      for (const version of this.pastReadonly.keys()) if (!kept.has(version.slice(version.lastIndexOf(':') + 1))) this.pastReadonly.delete(version);
+    }
+    for (const [key, reason] of held) {
+      const now = moves?.get(key.slice(prefix.length));
+      // An unknown owner lasts until a lookup finds out or another program saves the file.
+      if (now && !(outside && reason === UNKNOWN_OWNER)) this.ownerReadonly.set(at(now), reason);
+    }
   }
 
   /** A source file changed: bump its generation and send open editors the new elements, tree and digest. */

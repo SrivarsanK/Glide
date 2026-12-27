@@ -16,7 +16,7 @@ export function contentDigest(content: string): string {
 }
 
 /** Another name for a version with this digest, for when other elements can be in it than in one that had the name before. */
-const markDigest = (digest: string) => `${digest}~${randomUUID().slice(0, 8)}`;
+export const markDigest = (digest: string) => `${digest}~${randomUUID().slice(0, 8)}`;
 
 /** Where an element starts, both counted from one. */
 export interface Place { line: number; column: number; hash?: string }
@@ -230,7 +230,7 @@ export class RevisionLog {
   private files = new Map<string, FileLog>();
   /**
    * What the newest version of each file that left the log is called. One that comes back never gets the name of an older version.
-   * When this is full, every file that is not in here counts as one that was in the log.
+   * When this is full, the oldest name that nothing depends on goes, and a file that is not in here counts as one that was in the log.
    */
   private left = new Map<string, string>();
   /** The files that could not be read the last time all of them were looked at. */
@@ -239,12 +239,13 @@ export class RevisionLog {
   /**
    * `outside` hears of every save another program made, as soon as Glide reads the file. `inProject` tells whether a path still
    * leads to a file of the project: a link can have taken its place. `unseen` hears of a file that was saved while it was not in
-   * the log, so that nobody knows where its elements went.
+   * the log, so that nobody knows where its elements went. `needed` tells whether what Glide knows about this file is lost with its name.
    */
   constructor(
     private readonly outside?: (save: OutsideSave) => void,
     private readonly inProject: (file: string) => boolean = () => true,
     private readonly unseen?: (file: string) => void,
+    private readonly needed: (file: string) => boolean = () => false,
   ) {}
 
   private find(file: string): FileLog | undefined {
@@ -301,8 +302,12 @@ export class RevisionLog {
     this.files.set(key, opened);
     if (this.files.size > KEPT_FILES) {
       const [oldest, { digest: newest }] = this.files.entries().next().value!;
-      if (this.left.has(oldest) || this.left.size < KEPT_DIGESTS) this.left.set(oldest, newest);
       this.files.delete(oldest);
+      this.left.delete(oldest);
+      this.left.set(oldest, newest);
+      if (this.left.size > KEPT_DIGESTS) {
+        for (const name of this.left.keys()) if (!this.needed(name)) { this.left.delete(name); break; }
+      }
     }
     return { opened, changed: left !== undefined && digest !== left };
   }

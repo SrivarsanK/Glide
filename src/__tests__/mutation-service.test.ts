@@ -163,6 +163,32 @@ describe('Mutation transactions', () => {
     expect(fs.readdirSync(f2.root).filter(name => name.startsWith('.glide-'))).toEqual([]);
   });
 
+  test('a jump tells for each of its steps where the elements of each file went', async () => {
+    const f = fixture(), store = new HistoryStore(), source = 'const A = () => <><b>A</b><i>B</i></>;', next = source.indexOf('<i') + 1;
+    for (const file of ['A.tsx', 'B.tsx']) fs.writeFileSync(path.join(f.root, file), source);
+    const saves: string[][] = [], versions: string[] = [];
+    const service = new MutationService(f.root, {
+      onPersist: (diffs, _operations, meta) => store.push({ description: 'Edit', diffs, ...meta }),
+      onSaved: (file, moves, from, to) => {
+        saves.push([path.basename(file), ...[...moves].filter(([place, at]) => place !== `${at.line}:${at.column}`).map(([place, at]) => `${place} ${at.column}`)]);
+        versions.push(from, to);
+      },
+    });
+    const edit = async (...texts: string[]) => {
+      const { success } = await service.execute(texts.join(), ['A.tsx', 'B.tsx'].map((file, index) => ({
+        ...f.operation(file, file), expectedDigest: contentDigest(f.read(file)), column: source.indexOf('<b') + 1, change: { type: 'text', value: texts[index] },
+      })));
+      expect(success).toBe(true);
+    };
+    await edit('AA', 'BBBB');
+    await edit('AAA', 'B');
+    const [, a, , b, , a2, , b2] = versions.splice(0);
+    saves.length = 0;
+    expect((await service.restoreHistory('jump', store, -1)).success).toBe(true);
+    expect(saves).toEqual([['A.tsx', `1:${next + 2} ${next + 1}`], ['A.tsx', `1:${next + 1} ${next}`], ['B.tsx', `1:${next} ${next + 3}`], ['B.tsx', `1:${next + 3} ${next}`]]);
+    expect(versions).toEqual([a2, a, a, contentDigest(source), b2, b, b, contentDigest(source)]);
+  });
+
   test('restoreHistory emits inverted selectionRemaps and deletedSourceIds so stale editor refs keep working on undo and redo', async () => {
     const f = fixture();
     const initial = 'const App = () => <main><button className="p-2">First</button><span>Second</span></main>;';

@@ -1332,6 +1332,9 @@ function applyTransactionMappings(message, untracked = []) {
     prior: getFileDigest(file.path) || file.oldDigest,
     next: file.newDigest
   }));
+  // After a save that went unheard, the places in this one can be those of other elements here.
+  const unheard = priorDigests.filter(file => file.from && file.prior !== file.from).map(file => file.path);
+  unheard.forEach(file => dropReferences(file));
   changedFiles.forEach(file => {
     if (file.relativePath) {
       registerSourceAlias(file.path, file.relativePath);
@@ -1349,7 +1352,8 @@ function applyTransactionMappings(message, untracked = []) {
   // An element goes with the component usage that draws it, though its own line stays for the other usages.
   // Another program can rewrite a drawn object, which is found again by its id.
   const redrawn = message.actor === 'external' && !!(selectedElement && selectedElement.workspaceId);
-  const isGone = (source, item) => !redrawn && (isDeleted(source) || ((item && item.owners) || []).some(owner => isDeleted(owner.source)));
+  const isUnheard = source => { const parsed = parseSource(source); return !!parsed && unheard.some(file => sameSourceFile(file, parsed.file)); };
+  const isGone = (source, item) => !redrawn && [source, ...((item && item.owners) || []).map(owner => owner.source)].some(place => isDeleted(place) && !isUnheard(place));
   const stays = selectedSources.map(source => !isGone(source, selectionSnapshots.get(source)));
   selectedSources = selectedSources.filter((source, i) => stays[i]);
   selectedRects = selectedRects.filter((rect, i) => stays[i]);
@@ -1369,7 +1373,7 @@ function applyTransactionMappings(message, untracked = []) {
     const names = [];
     if (typeof payload.source === 'string') names.push(payload.source);
     if (payload.sources && payload.sources.forEach) payload.sources.forEach(item => { if (typeof item === 'string') names.push(item); });
-    if (names.some(isDeleted)) payload.deleted = true;
+    if (names.some(name => isDeleted(name) || isUnheard(name))) payload.deleted = true;
   });
 
   const remap = source => (remaps.length ? sourceMapping.remap(source, remaps, currentFile) : source);
