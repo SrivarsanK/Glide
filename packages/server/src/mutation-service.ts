@@ -431,7 +431,8 @@ export class MutationService {
       for (const buffer of primaryBuffers) {
         if (restoration) {
           const { after, versions, added = [] } = restoration.writes[targets.indexOf(buffer)];
-          // From another version with the same content, it does not bring back the same elements.
+          // From another version with the same content, it does not bring back the same elements. It does the same to the text at
+          // every place, so its moves hold for the elements that are there now.
           Object.assign(buffer, { after, added, back: versions?.[0] === buffer.digest ? versions[1] : undefined });
           if (!isTemplateFile(buffer.file) && sourceKind(buffer.file) !== 'css') {
             parseTSX(buffer.after, { filePath: buffer.file, ...(isThemeConfig(buffer.file) ? { jsx: false } : {}) });

@@ -95,14 +95,16 @@ moved off the page to keep for later. It never renders. Do not delete it as dead
 - Effects (shadows, blurs, rotation, strokes), inline `<svg>` shapes and pen paths, Asset board new-image inserts (JSX-only; templates update `<img>` `src`), **Tokens** tab theme edits, and system clipboard paste (JSX-only) write source markup and classes through the same atomic writer.
 - A pasted SVG over 4 KB is saved as `public/assets/pasted-graphic-<digest>.svg`, and every page with that graphic uses the same file. Never edit, rename or delete one for a single page: save the changed graphic under a new name and point that page at it.
 
-**Expect a conflict only on an element you change yourself, or on shared `cva` styles whose definition or
-re-export you change.** Each canvas edit carries a digest of the
-file, and the server remembers the last 100 saves of each file. When you write a file, the user's
-selection and staged edits follow elements that only moved. A staged edit on an element whose own lines
-you changed or removed is refused (`CONFLICT` or `STALE_NODE`) and stays staged. Its transaction writes
-nothing. This is the safety working. **Discard** drops every staged edit, not only the refused one, so tell the
-user to note the others first, then to discard, select the elements again and redo what they still want. **Apply Changes** can take several transactions. Each one saves completely or not at all, so
-those before a refused one stay saved.
+**Expect a conflict only on an element you change yourself, or on shared `cva` styles.** Each canvas edit
+carries a digest of the file, and the server remembers the last 100 saves of each file. When you write a
+file, the user's selection and staged edits follow elements that only moved. A staged edit on an element
+whose own lines you changed or removed is refused (`CONFLICT` or `STALE_NODE`) and stays staged. A staged
+edit of a shared `cva` style is refused with `CONFLICT` after any write of yours to the element's file or to
+one that the style comes from, also when you only added a comment there. The transaction writes nothing.
+This is the safety working. **Discard** drops every staged edit, not only the refused one, so tell the user
+to note the others first, then to discard, select the elements again and redo what they still want.
+**Apply Changes** can take several transactions. Each one saves completely or not at all, so those before a
+refused one stay saved.
 
 A change you make with the Glide MCP tools stands in the way of a staged edit in fewer cases: if you
 deleted the element, or if you both set its text. When you both set the same style or attribute, the last

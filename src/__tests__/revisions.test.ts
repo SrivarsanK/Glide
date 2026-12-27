@@ -672,6 +672,24 @@ describe('what a running server tells the open editors', () => {
     expect(saved).toMatch(contentDigest('new'));
     expect(log.observe(name(1), 'new')).toBe(saved);
     expect(() => log.follow(name(1), first, 'you', 'style', { line: 1, column: 1 })).toThrow('STALE_DIGEST');
+    // One by Undo still brings back the version it names.
+    for (let index = 2; index < 202; index++) log.observe(name(index), PAGE);
+    expect(log.knows(name(1))).toBe(false);
+    expect([log.commit(name(1), PAGE, { actor: 'you', moves: new Map(), rewritten: new Set(), back: first }), log.observe(name(1), PAGE)]).toEqual([first, first]);
+  });
+
+  test('the log keeps the names of 10,000 files that left it, and takes any other file for one of those after that', () => {
+    const log = new RevisionLog(), name = (index: number) => path.join(os.tmpdir(), `named-${index}.tsx`), plain = contentDigest('a');
+    const read = (from: number, to: number) => { for (let index = from; index < to; index++) log.observe(name(index), 'a'); };
+    read(0, 10_199);
+    expect(log.observe(name(10_199), 'a')).toBe(plain);
+    expect(log.observe(name(10_200), 'a')).not.toBe(plain);
+    expect(log.observe(name(0), 'a')).toBe(plain);
+    const newest = log.observe(name(0), 'b');
+    read(300, 500);
+    expect(log.knows(name(0))).toBe(false);
+    expect(log.observe(name(0), 'b')).toBe(newest);
+    expect((log as unknown as { left: Map<string, string> }).left.size).toBe(10_000);
   });
 
   test('a file that left the log keeps the name of its newest version, and never gets an older one again', () => {
@@ -854,6 +872,28 @@ describe('what a running server tells the open editors', () => {
     expect([(await jump(1)).success, await tree(), f.read()]).toEqual([true, copy, PAGE]);
     expect((await edit(copy, style({ color: 'red' }))).error).toBe(reason);
     expect([(await jump(-1)).success, (await edit(first, style({ color: 'red' }))).error]).toEqual([true, undefined]);
+  });
+
+  test('an undo on the same text with another element in it moves that one, and an edit on the one before it is still refused', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect();
+    const tree = async () => (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest as string;
+    const edit = (tag: string, code: string, expectedDigest: string, change: SourceChange) =>
+      request(client, { type: 'edit', transactionId: randomUUID(), ...target(tag, code), expectedDigest, change });
+    const first = await tree();
+    await edit('<h1', PAGE, first, { type: 'delete' });
+    const SHORT = f.read(), second = await tree();
+    f.write('App.tsx', SHORT.replace('    <p>Body</p>\n', ''));
+    await tree();
+    f.write('App.tsx', SHORT);
+    const replaced = await tree();
+    expect([replaced === second, sameContent(replaced, second)]).toEqual([false, true]);
+
+    expect((await request(client, { type: 'undo', transactionId: randomUUID() })).success).toBe(true);
+    expect([f.read(), await tree() === first]).toEqual([PAGE, false]);
+    for (const [code, version] of [[PAGE, first], [SHORT, second]]) expect((await edit('<p>', code, version, style({ color: 'red' }))).error).toMatch(/^STALE_NODE/);
+    expect(f.read()).toBe(PAGE);
+    expect((await edit('<p>', SHORT, replaced, style({ color: 'red' }))).success).toBe(true);
+    expect(f.read().replace(/<p style=\{\{[^}]*\}\}>/, '<p>')).toBe(PAGE);
   });
 
   test('a jump that fails does not write a file of which only the version would change', async () => {

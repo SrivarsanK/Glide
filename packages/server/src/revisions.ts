@@ -228,7 +228,10 @@ function step(save: Revision, at: Place, sender: Actor, type: string, page?: str
  */
 export class RevisionLog {
   private files = new Map<string, FileLog>();
-  /** What the newest version of each file that left the log is called. One that comes back never gets the name of an older version. */
+  /**
+   * What the newest version of each file that left the log is called. One that comes back never gets the name of an older version.
+   * When this is full, every file that is not in here counts as one that was in the log.
+   */
   private left = new Map<string, string>();
   /** The files that could not be read the last time all of them were looked at. */
   private unreadable = new Set<string>();
@@ -291,12 +294,12 @@ export class RevisionLog {
     // The file that was read last is the last one in the map.
     this.files.delete(key);
     if (!log) {
-      const plain = contentDigest(content), left = this.left.get(key);
-      const digest = !left ? plain : sameContent(left, plain) ? left : markDigest(plain);
-      this.files.set(key, { file, content, digest, revisions: [], elements: [], known: left ? undefined : new Set([digest]) });
+      const plain = contentDigest(content), left = this.left.get(key) ?? (this.left.size < KEPT_DIGESTS ? undefined : '');
+      const digest = left === undefined ? plain : sameContent(left, plain) ? left : markDigest(plain);
+      this.files.set(key, { file, content, digest, revisions: [], elements: [], known: left === undefined ? new Set([digest]) : undefined });
       if (this.files.size > KEPT_FILES) {
         const [oldest, { digest: newest }] = this.files.entries().next().value!;
-        this.left.set(oldest, newest);
+        if (this.left.has(oldest) || this.left.size < KEPT_DIGESTS) this.left.set(oldest, newest);
         this.files.delete(oldest);
       }
       return digest;
@@ -348,7 +351,10 @@ export class RevisionLog {
   /** Records a save Glide made to the content it last observed, and returns the new version. */
   commit(file: string, content: string, save: Save): string {
     const log = this.find(file);
-    return log ? this.append(log, save, content, []) : this.observe(file, content);
+    if (log) return this.append(log, save, content, []);
+    // The file left the log while the save was under way. Undo and Redo still bring back the version they name.
+    if (save.back) this.left.set(this.key(file), save.back);
+    return this.observe(file, content);
   }
 
   private append(log: FileLog, { back, ...save }: Save, content: string, elements: Element[]): string {
