@@ -668,7 +668,7 @@ describe('what a running server tells the open editors', () => {
     fs.mkdirSync(file);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     client.send(JSON.stringify({ type: 'sync', requestId: ++syncs }));
-    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('Cannot look for saves')), 5000);
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('Cannot look for saves: App.tsx is not a file')), 5000);
     warn.mockRestore();
     fs.rmdirSync(file);
     f.write('App.tsx', PAGE);
@@ -861,6 +861,25 @@ describe('what a running server tells the open editors', () => {
     expect([await after(wrap), await after(wrap, addLines), await after(addLines, wrap)]).toEqual([moved, moved, moved]);
     const main = (code: string) => code.replace('<main>', '<main id="page">'), lower = (code: string) => `// Page\n${code}`, done = { error: undefined, copies: 2 };
     expect([await after(addLines), await after(main), await after(addLines, main), await after(lower)]).toEqual([done, done, done, done]);
+  });
+
+  test('a duplicate is refused when the container of its element was removed, and when a fragment came or went between them', async () => {
+    const lines = (...inside: string[]) => ['const App = () => (', '<>', ...inside, '</>', ');', ''].join('\n'), p = '<p>Body</p>';
+    const duplicated = async (before: string, after: string) => {
+      const bench = await serviceBench({ 'App.tsx': before }), version = await bench.open();
+      bench.outside(() => after);
+      return (await bench.send('you', version, { ...at(before, '<p>'), change: { type: 'duplicate' } })).error;
+    };
+    const inMain = lines('<main>', p, '</main>'), inFragment = lines('<main>', '<>', p, '</>', '</main>'), other = expect.stringMatching(/^STALE_NODE: This element was put into another one/);
+    expect(await duplicated(inMain, lines(p))).toEqual(other);
+    expect(await duplicated(lines(p), inMain)).toEqual(other);
+    expect(await duplicated(inMain, inFragment)).toEqual(other);
+    expect(await duplicated(inFragment, inMain)).toEqual(other);
+    expect(await duplicated(lines(p).replace('<>', '<main>\n<>').replace('</>', '</>\n</main>'), lines(p))).toEqual(other);
+    // Another element took the place of the container, in the same one as before.
+    const inCard = lines('<main>', '<Card>', p, '</Card>', '</main>');
+    expect(await duplicated(inCard, inCard.replaceAll('Card', 'List'))).toEqual(other);
+    for (const code of [lines(p), inMain, inFragment]) expect(await duplicated(code, code.replace(p, `<i>New</i>\n${p}`))).toBeUndefined();
   });
 
   test('a paste goes next to its element also when that is in a component, on the current version and on an older one', async () => {

@@ -129,35 +129,39 @@ export function lineHunks(before: string, after: string): LineHunk[] {
   return hunks;
 }
 
-/** Where every element that has a known end is in the code, or null when the file does not parse. */
-function listSpans(file: string, code: string, unclosed: boolean): (Place & { start: number; end: number })[] | null {
+/** Every element that has a known end, with the lines it spans, or null when the file does not parse. */
+function listElements(file: string, code: string, unclosed = false): Element[] | null {
   try {
-    const spans: (Place & { start: number; end: number })[] = [];
+    const spans: { line: number; column: number; start: number; end: number }[] = [];
     if (isTemplateFile(file)) spans.push(...listTemplateSpans(file, code).filter(span => unclosed || span.whole !== false));
     else if (sourceKind(file) === 'jsx') {
       t.traverseFast(parseTSX(code, { filePath: file }), node => {
         if (t.isJSXElement(node)) spans.push({ line: node.loc!.start.line, column: node.loc!.start.column + 1, start: node.start!, end: node.end! });
       });
     }
-    return spans;
+    return spans.map(({ line, column, start, end }) => {
+      const source = code.slice(start, end);
+      return { line, column, endLine: line + source.split('\n').length - 1, tag: /^<[^\s/>]*/.exec(source)?.[0] ?? '', hash: computeNodeHash(source) };
+    });
   } catch { return null; }
-}
-
-/** The same elements with the lines they span. */
-function listElements(file: string, code: string, unclosed = false): Element[] | null {
-  return listSpans(file, code, unclosed)?.map(({ line, column, start, end }) => {
-    const source = code.slice(start, end);
-    return { line, column, endLine: line + source.split('\n').length - 1, tag: /^<[^\s/>]*/.exec(source)?.[0] ?? '', hash: computeNodeHash(source) };
-  }) ?? null;
 }
 
 const keyOf = ({ line, column }: Place) => `${line}:${column}`;
 
-/** The place of the element that the one at `place` is in. */
-function parentOf(file: string, code: string, place: Place): string | undefined {
-  const spans = listSpans(file, code, true) ?? [], inner = spans.find(span => keyOf(span) === keyOf(place));
-  const around = spans.filter(({ start, end }) => inner && start < inner.start && inner.end <= end);
-  return around.length ? keyOf(around.reduce((a, b) => (b.start > a.start ? b : a))) : undefined;
+/**
+ * What the element at `place` is directly in: the element around it, under the name that `follow` gives its place, and how many
+ * fragments are between the two. No save follows a fragment, because it has no place of its own.
+ */
+function slotOf(file: string, code: string, place: Place, follow: (key: string) => string | undefined): string | undefined {
+  const nodes: (t.JSXElement | t.JSXFragment)[] = [];
+  const key = ({ loc }: t.Node) => `${loc!.start.line}:${loc!.start.column + 1}`;
+  try {
+    t.traverseFast(parseTSX(code, { filePath: file }), node => { if (t.isJSXElement(node) || t.isJSXFragment(node)) nodes.push(node); });
+  } catch { return undefined; }
+  const inner = nodes.find(node => t.isJSXElement(node) && key(node) === keyOf(place));
+  const around = nodes.filter(({ start, end }) => inner && start! < inner.start! && inner.end! <= end!);
+  const element = around.map(node => t.isJSXElement(node)).lastIndexOf(true);
+  return `${element < 0 ? 'none' : follow(key(around[element])) ?? 'gone'} ${around.length - 1 - element}`;
 }
 
 /** Whether the tab that sends an edit made this save too. */
@@ -223,8 +227,11 @@ export class RevisionLog {
     if (!log) return;
     const read = () => {
       if (!this.inProject(log.file)) return log.content;
-      try { return fs.readFileSync(log.file, 'utf8'); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw error; }
+      try {
+        // Reading a named pipe would stop the server.
+        if (!fs.statSync(log.file).isFile()) throw new Error(`${path.basename(log.file)} is not a file.`);
+        return fs.readFileSync(log.file, 'utf8');
+      } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw error; }
     };
     let content: string | undefined;
     try { content = read(); } catch { /* Read again below. */ }
@@ -356,8 +363,8 @@ export class RevisionLog {
     saves.reduce((at, save, index) => {
       const now = save.moves.get(keyOf(at))!;
       if (isOwn(save, sender, page)) return now;
-      const parent = parentOf(file, save.before, at), moved = parent && save.moves.get(parent);
-      if (parentOf(file, saves[index + 1]?.before ?? this.find(file)!.content, now) !== (moved && keyOf(moved))) {
+      const before = slotOf(file, save.before, at, key => save.moves.has(key) ? keyOf(save.moves.get(key)!) : undefined);
+      if (before !== slotOf(file, saves[index + 1]?.before ?? this.find(file)!.content, now, key => key)) {
         throw new Error(`STALE_NODE: This element was put into another one after you ${sender === 'you' ? 'made this edit. Select it again' : 'read it. Read the file again'}.`);
       }
       return now;
