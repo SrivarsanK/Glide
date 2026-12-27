@@ -110,7 +110,9 @@ save wins and both stay in History.
 the user or another program moved since, and each answer has the digest to pass with those same references
 next. When the element you edited is at another place now, the answer also has `current`, with its new
 `source` and the `digest` that goes with it. `capture_screenshot` and `inspect_element` take no digest, so use
-`current.source` there: another element can be on the old line. Your edit is refused when:
+`current.source` there: another element can be on the old line. For these two tools a reference is right only
+until the next save by anyone. Look right after your edit. Before a later look, call `get_tree` and find the
+element again. Your edit is refused when:
 
 - another program changed the element, or someone else set the text that you set or delete (`CONFLICT`)
 - the element was deleted, or an earlier edit by an agent moved it, you or another one (`STALE_NODE`)
