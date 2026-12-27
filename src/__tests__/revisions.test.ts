@@ -1135,16 +1135,6 @@ describe('what a running server tells the open editors', () => {
     expect(heard.map(message => message.type)).toEqual(['source-saved', 'source-saved', 'synced']);
   });
 
-  test('two open connections with one name are two tabs, so neither saves over the other one', async () => {
-    const f = await startTestProject(PAGE), a = await f.connect('one'), b = await f.connect('one');
-    const type = async (client: WebSocket, value: string) => (await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>'),
-      expectedDigest: contentDigest(PAGE), change: text(value) })).error ?? '';
-    await request(a, { type: 'get-tree', file: 'App.tsx' }, 'tree');
-    expect([await type(a, 'M'), await type(a, 'Mi')]).toEqual(['', '']);
-    expect(await type(b, 'Yours')).toMatch(/^CONFLICT: Another tab /);
-    expect(f.read()).toContain('<p>Mi</p>');
-  });
-
   test('an undo that is sent again gets its answer again, and the other editors hear of it once', async () => {
     const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
     const undo = { type: 'undo', transactionId: randomUUID() };
@@ -1238,32 +1228,47 @@ describe('what a running server tells the open editors', () => {
 
   test('a tab stays the same one when it reconnects, so typing on its way is not refused as from another tab', async () => {
     const f = await startTestProject(PAGE), expectedDigest = contentDigest(PAGE);
-    const type = async (tab: string, value: string) => {
-      const client = await f.connect(tab);
+    const type = async (client: WebSocket, value: string) =>
+      (await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest, change: text(value) })).error ?? '';
+    const first = await f.connect();
+    await request(first, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    expect(await type(first, 'M')).toBe('');
+    // The old connection can still be open or closing when the page is back.
+    const second = await f.connect(first.ticket);
+    expect(await type(second, 'Mi')).toBe('');
+    second.close();
+    second.pause();
+    const third = await f.connect(second.ticket);
+    expect(await type(third, 'Min')).toBe('');
+    second.terminate();
+    third.close();
+    // A ticket works once, and a name that a connection made up works never.
+    for (const ticket of [first.ticket, second.ticket, undefined]) expect(await type(await f.connect(ticket), 'Yours')).toMatch(/^CONFLICT: Another tab /);
+    expect(f.read()).toContain('<p>Min</p>');
+  });
+
+  test('a connection cannot go on as a closed one by giving the name that one gave', async () => {
+    const f = await startTestProject(PAGE), expectedDigest = contentDigest(PAGE);
+    const type = async (value: string) => {
+      const client = await f.connect('made-up');
       const { error } = await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest, change: text(value) });
       client.close();
       return error ?? '';
     };
     await request(await f.connect(), { type: 'get-tree', file: 'App.tsx' }, 'tree');
-    expect([await type('one', 'M'), await type('one', 'Mi')]).toEqual(['', '']);
-    expect(await type('two', 'Yours')).toMatch(/^CONFLICT: Another tab /);
-    expect(f.read()).toContain('<p>Mi</p>');
-    // The old connection can still be closing when the page is back.
-    const closing = await f.connect('one');
-    closing.close();
-    closing.pause();
-    expect(await type('one', 'Min')).toBe('');
-    closing.terminate();
+    expect(await type('Mine')).toBe('');
+    expect(await type('Yours')).toMatch(/^CONFLICT: Another tab /);
   });
 
-  test('no other tab hears the name of a tab, which decides whose text is replaced', async () => {
-    const f = await startTestProject(PAGE), other = await f.connect('two'), one = await f.connect('name-of-one'), heard: string[] = [];
+  test('no other tab hears the ticket of a tab, which decides whose text is replaced', async () => {
+    const f = await startTestProject(PAGE), other = await f.connect(), one = await f.connect(), heard: string[] = [];
     other.on('message', data => { heard.push(String(data)); });
     await request(other, { type: 'get-tree', file: 'App.tsx' }, 'tree');
     expect((await request(one, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest: contentDigest(PAGE), change: text('Mine') })).success).toBe(true);
     expect((await request(one, { type: 'undo', transactionId: randomUUID() })).success).toBe(true);
     await request(other, { type: 'get-tree', file: 'App.tsx' }, 'tree');
-    expect([heard.some(message => message.includes('source-saved')), heard.some(message => message.includes('name-of-one'))]).toEqual([true, false]);
+    expect(one.ticket).toMatch(/^[\w-]{36}$/);
+    expect([heard.some(message => message.includes('source-saved')), heard.some(message => message.includes(one.ticket))]).toEqual([true, false]);
   });
 
   test('a file read for the first time right after it was saved is marked, since the page may still show the version before', async () => {
@@ -1307,6 +1312,19 @@ describe('what a running server tells the open editors', () => {
       version = JSON.parse(answer.text).digest;
     }
     expect(f.read()).toBe(addLines(PAGE).replace('Body', 'One').replace('Two', 'Second').replace('Foot', 'Three'));
+  });
+
+  test('an edit on an older version leaves the last read of an agent as it is, for its edits without a version', async () => {
+    const f = await startTestProject(PAGE);
+    const call = (name: string, args: object) => callTool(f, name, args);
+    const source = (tag: string, code: string) => { const { line, column } = at(code, tag); return `App.tsx:${line}:${column}`; };
+    const { digest: expectedDigest } = JSON.parse((await call('get_tree', { file: 'App.tsx' })).text);
+    f.write('App.tsx', PAGE.replace('    <footer>', '    <aside>New</aside>\n    <footer>'));
+    await call('get_tree', { file: 'App.tsx' });
+    expect((await call('update_styles', { source: source('<p>', PAGE), styles: { color: 'red' }, expectedDigest })).isError).toBeFalsy();
+    const answer = await call('set_text', { source: source('<aside>', f.read()), text: 'Newer' });
+    expect(answer.isError, answer.text).toBeFalsy();
+    expect(f.read()).toContain('<aside>Newer</aside>');
   });
 
   test('an agent hears where the element it edited is now, to look at that one', async () => {

@@ -126,8 +126,8 @@ interface UndoStep extends HistoryStep { entry?: HistoryStepName }
 interface NoFields {}
 
 export interface ClientMessages {
-  /** `editor` is a random id of the page, the same after a reconnect. It tells the user's tabs apart. */
-  hello: { token: string; editor?: string };
+  /** `ticket` is the one from the page's last connection. With it the server knows the page again, and tells the user's tabs apart. */
+  hello: { token: string; ticket?: string };
   /** The frames and position come from the page, so the server reads them as unknown. */
   'resolve-source': { requestId?: RequestId; source?: string; tagName?: string;
     frames?: unknown; fileName?: unknown; lineNumber?: unknown; columnNumber?: unknown };
@@ -287,7 +287,7 @@ interface HistoryOutcome {
 }
 
 export interface ServerMessages {
-  authenticated: { success: true; tailwind: boolean; breakpoints: [name: string, minWidth: string][]; theme: ReturnType<typeof themePanel> };
+  authenticated: { success: true; ticket: string; tailwind: boolean; breakpoints: [name: string, minWidth: string][]; theme: ReturnType<typeof themePanel> };
   /** The outcome of an edit or a history step, or the refusal of any message. */
   status: Partial<MutationResult> & {
     success: boolean; requestId?: RequestId; count?: number;

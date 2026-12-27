@@ -44,7 +44,7 @@ test('an edit waits for the server to accept the session, and other requests do 
   socket.open();
   expect(transport.send(edit('new'))).toBe(true);
   expect(transport.send({ type: 'list-routes' })).toBe(true);
-  expect(socket.sent).toEqual([{ type: 'hello', token: 'secret', editor: expect.any(String) }, { type: 'list-routes' }]);
+  expect(socket.sent).toEqual([{ type: 'hello', token: 'secret' }, { type: 'list-routes' }]);
 
   socket.receive({ type: 'authenticated' });
   expect(received).toEqual(['authenticated']);
@@ -83,16 +83,17 @@ test('after a reconnect an edit waits for the session again', () => {
   expect(next.sent[1]).toMatchObject({ type: 'batch-edit', edits: [{ change: { value: 'new' } }] });
 });
 
-test('no page can guess the name of another one, which would let it save over that page as if it were its own', () => {
-  vi.spyOn(Math, 'random').mockReturnValue(0.5);
-  const names = [0, 1].map(index => {
-    connected();
-    FakeSocket.all[index].open();
-    return FakeSocket.all[index].sent[0].editor;
-  });
-  expect(new Set(names).size).toBe(2);
-  // The server gives a longer name up for one of its own, and the page would then be another one after a reconnect.
-  for (const name of names) expect(name).toMatch(/^[\da-z-]{20,64}$/);
+test('a page shows the ticket of its last connection when it reconnects, so the server knows it is the same page', () => {
+  const { socket } = connected(), hellos = [];
+  for (const ticket of ['first', 'second', 'third']) {
+    const open = FakeSocket.all.at(-1)!;
+    open.open();
+    open.receive({ type: 'authenticated', ticket });
+    hellos.push(open.sent[0].ticket);
+    open.drop();
+    vi.advanceTimersByTime(2000);
+  }
+  expect([socket.sent[0].token, ...hellos]).toEqual(['secret', undefined, 'first', 'second']);
 });
 
 test('a message that is not JSON does not stop the ones after it', () => {

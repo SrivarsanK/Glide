@@ -16,8 +16,8 @@ interface EditorTransportOptions extends Omit<TransportOptions, 'send'> {
 /** The editor's connection to the Glide server. Source edits wait their turn in a queue; everything else goes straight out. */
 export function createEditorTransport(options: EditorTransportOptions) {
   let socket: WebSocket | null = null;
-  // The server takes edits under this name as made by this page. crypto.randomUUID is missing on a page served over plain HTTP to another device.
-  const editor = [...crypto.getRandomValues(new Uint32Array(4))].map(part => part.toString(36)).join('-');
+  // The server gives a new one with every connection. With it, edits after a reconnect still count as made by this page.
+  let ticket: string | undefined;
   const queue = createMutationTransport({ ...options, send: data => socket?.send(data) });
   const isOpen = () => socket?.readyState === WebSocket.OPEN;
 
@@ -33,7 +33,7 @@ export function createEditorTransport(options: EditorTransportOptions) {
     options.connecting();
     socket = new WebSocket(options.url);
     socket.addEventListener('open', () => {
-      send({ type: 'hello', token: options.token, editor });
+      send({ type: 'hello', token: options.token, ticket });
       options.opened();
     });
     socket.addEventListener('close', () => {
@@ -45,7 +45,10 @@ export function createEditorTransport(options: EditorTransportOptions) {
     socket.addEventListener('message', event => {
       try {
         const message: ServerMessage = JSON.parse(event.data);
-        if (message.type === 'authenticated') queue.connected();
+        if (message.type === 'authenticated') {
+          ({ ticket } = message);
+          queue.connected();
+        }
         options.received(message);
       } catch (error) {
         console.error('[Glide] WS parse error:', error);

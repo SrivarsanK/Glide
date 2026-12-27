@@ -112,6 +112,8 @@ export class GlideServer {
   private sessionToken = randomBytes(32).toString('hex');
   /** The editors that gave the token, each with the id of its page. */
   private authenticated = new WeakMap<WebSocket, string>();
+  /** The page that each ticket belongs to. A page gets one with every connection, and shows it on the next one. */
+  private tickets = new Map<string, string>();
   /** Agents reach Glide over MCP with this token, written to a run file only the user can read. */
   private mcpToken = randomBytes(32).toString('hex');
   private editors = new Set<WebSocket>();
@@ -571,9 +573,11 @@ export class GlideServer {
                   ws.close(1008, 'Session handshake required.');
                   return;
                 }
-                // A page that reconnects keeps its id. While another connection has that id open, this is not the same page.
-                const { editor } = message, taken = [...this.editors].some(other => other.readyState === WebSocket.OPEN && this.authenticated.get(other) === editor);
-                this.authenticated.set(ws, typeof editor === 'string' && editor.length <= 64 && !taken ? editor : randomUUID());
+                // Only the page that got a ticket can show it, and only once. Without a known one, this is a new page.
+                const shown = String(message.ticket), page = this.tickets.get(shown) ?? randomUUID(), ticket = randomUUID();
+                this.tickets.delete(shown);
+                this.putBounded(this.tickets, ticket, page, 1000);
+                this.authenticated.set(ws, page);
                 this.editors.add(ws);
                 ws.on('close', () => this.editors.delete(ws));
                 clearTimeout(timer);
@@ -582,6 +586,7 @@ export class GlideServer {
                 sendMessage(ws, {
                   type: 'authenticated',
                   success: true,
+                  ticket,
                   tailwind: theme.version !== null,
                   breakpoints: theme.version !== null ? [...theme.breakpoints] : [],
                   theme: themePanel(theme),

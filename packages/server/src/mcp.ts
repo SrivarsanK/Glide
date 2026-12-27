@@ -215,7 +215,8 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
       const inPlace = result.selectionRemaps.every(({ oldSourceId, newCoordinates }) => oldSourceId.endsWith(`:${newCoordinates.line}:${newCoordinates.column}`));
       const changed = result.changedFiles.find(file => file.path === full);
       const digest = inPlace && changed?.oldDigest === expectedDigest ? changed.newDigest : expectedDigest;
-      ctx.lastRead.set(full, digest);
+      // An edit on an older version does not undo what was read since.
+      if ((ctx.lastRead.get(full) ?? expectedDigest) === expectedDigest) ctx.lastRead.set(full, digest);
       // The edit can have followed its element, or moved it. The tools that look at the page take a place without a version.
       const [edited] = ctx.mutations.applied(transactionId);
       const from = `${full.replace(/\\/g, '/')}:${edited.line}:${edited.column}`;

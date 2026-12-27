@@ -134,7 +134,7 @@ The first message must be `hello` with the session token from the editor page. O
 
 | Message | Direction | Description |
 |:---|:---|:---|
-| `hello` `{ token, editor? }` | Client → Server | Session handshake; reply is `authenticated` (includes initial `theme`). `editor` is a random id of the page that stays the same after a reconnect, so the server can tell tabs apart |
+| `hello` `{ token, ticket? }` | Client → Server | Session handshake; reply is `authenticated` (includes initial `theme` and a `ticket`). A page that reconnects sends the ticket of its last connection, which works once, so the server can tell tabs apart |
 | `batch-edit` `{ batchId, edits[] }` | Client → Server | One transaction. Each edit: `{ file, line, column, hash?, expectedDigest, change }` |
 | `edit`, `insert`, `reorder`, `reparent`, `group`, `ungroup`, `arrange` | Client → Server | Single operations; handled as a transaction |
 | `status` | Server → Client | Result: `success`, `error`, `transactionId`, `action`, `changedFiles`, `selectionRemaps`, `deletedSourceIds`, `createdSourceIds`, `operationResults`, `count`, and on a save or undo/redo/jump `history` (each entry's `id` and `timestamp`, and `currentIndex`). A request sent again gets its first result with the current `history` |
