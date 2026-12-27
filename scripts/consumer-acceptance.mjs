@@ -572,8 +572,15 @@ try {
   assert.equal(await frame.getByText('New text', { exact: true }).count(), 0);
   await page.locator('#workspace-layers [data-workspace-layer]').first().dblclick();
   const textInput = page.getByRole('textbox', { name: 'Canvas object text', exact: true });
-  await textInput.fill('Canvas note');
+  await textInput.fill('Canvas draft');
   await textInput.press('Tab');
+  await waitForSource(project, code => /Canvas draft/.test(code));
+  await outside.filter({ hasText: 'Canvas draft' }).waitFor();
+  // The editor hears of a newer version before the list of drawn objects does. The edit goes with the version of the list.
+  await page.locator('#workspace-layers [data-workspace-layer]').first().click();
+  await page.evaluate(() => setFileDigest(currentFile, 'newer'));
+  await page.locator('#prop-text-content').fill('Canvas note');
+  await page.locator('#prop-text-content').press('Tab');
   await waitForSource(project, code => /Canvas note/.test(code));
   await outside.filter({ hasText: 'Canvas note' }).waitFor();
   // Each write reloads the preview a few hundred ms later, or folds into a reload already under way,

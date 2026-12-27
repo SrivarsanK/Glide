@@ -664,16 +664,21 @@ test('a shadow added to a folded section shows', () => {
 // ── As the editor page wires it ──
 
 test('the page gives each kind of write its own sender, sends a new tag with the version of the file it read, and asks the server for a component', () => {
-  const sent: object[] = [], resized: unknown[] = [];
-  const page = { open: true, selectedElement: { source: SOURCE } as { source: string } | null };
+  const sent: object[] = [], resized: unknown[] = [], drawn: unknown[] = [];
+  const page = { open: true, object: { source: 'src/App.tsx:4:7', digest: 'listed' } as object | null, selectedElement: { source: SOURCE } as { source: string } | null };
   const wiring = () => run(`${constant('properties')}\nproperties`, {
     createProperties: (options: object) => options, selectedElement: page.selectedElement, currentFile: 'src/App.tsx',
     parseSource: (source: string) => createSourceMapping().parse(source, null), getFileDigest: (file: string) => `digest of ${file}`,
     transport: { isOpen: () => page.open, send: (message: object) => sent.push(message) },
-    workspaceCanvas: { setSize: (...size: unknown[]) => { resized.push(size); } }, homePreview: 0, pixelIcons: 0, showToast: 0,
-    sendEdit: 'one change', sendStylePropsChange: 'styles in the project format', sendMultiClassChange: 'classes', sendPositionChange: 'position', mutateWorkspace: 'drawn',
+    workspaceCanvas: { setSize: (...size: unknown[]) => { resized.push(size); }, getSelected: () => page.object }, homePreview: 0, pixelIcons: 0, showToast: 0,
+    sendEdit: 'one change', sendStylePropsChange: 'styles in the project format', sendMultiClassChange: 'classes', sendPositionChange: 'position', mutateWorkspace: (...edit: unknown[]) => { drawn.push(edit); },
   });
-  expect(wiring()).toMatchObject({ edit: 'one change', editStyles: 'styles in the project format', editClasses: 'classes', move: 'position', editDrawn: 'drawn' });
+  expect(wiring()).toMatchObject({ edit: 'one change', editStyles: 'styles in the project format', editClasses: 'classes', move: 'position' });
+  // The panel can know the object's place in a newer version than its list has.
+  wiring().editDrawn('src/App.tsx:9:7', { type: 'text', value: 'New' });
+  page.object = null;
+  wiring().editDrawn('src/App.tsx:9:7', { type: 'text', value: 'New' });
+  expect(drawn).toEqual([['src/App.tsx:4:7', { type: 'text', value: 'New' }, 'listed']]);
   wiring().resizeDrawn(DRAWN.source, { width: 300 });
   expect(resized).toEqual([[DRAWN.source, { width: 300 }]]);
   wiring().retag('main');

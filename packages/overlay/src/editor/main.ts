@@ -645,7 +645,7 @@ function handleServerMessage(message) {
   if (message.type === 'tree') {
     if (!acceptTreeMessage(message)) return;
     currentFile = message.file;
-    workspaceCanvas.update(message.file, message.workspaceObjects || []);
+    workspaceCanvas.update(message.file, message.workspaceObjects || [], message.digest);
     if (selectedElement && selectedElement.workspaceId) {
       const updatedWs = workspaceCanvas.getSelected();
       if (updatedWs) {
@@ -2332,12 +2332,13 @@ function insideFrame(x, y) {
   return x >= 0 && y >= 0 && x < frame.clientWidth && y < frame.clientHeight;
 }
 // Outside-frame edits write immediately in both modes: staged previews only reach the page, and these objects are drawn from source.
-function mutateWorkspace(source, change) {
+// A drawn object has no hash, so its edits name the version that its place is from. The server follows it from there.
+function mutateWorkspace(source, change, listed = '') {
   const parsed = parseSource(source);
   if (!parsed || !transport.isOpen()) return;
-  // The server rejects edits whose digest does not match the file on disk.
-  const expectedDigest = getFileDigest(parsed.file);
-  if (!expectedDigest) { showToast('error', 'Source mapping is not ready. Select the element again.'); return; }
+  const known = getFileDigest(parsed.file), expectedDigest = listed || known;
+  // The page names the container as it is now, and an edit has one version for all its places.
+  if (!expectedDigest || (change.parentId && expectedDigest !== known)) { showToast('error', 'Source mapping is not ready. Select the element again.'); return; }
   transport.send({ type: 'edit', ...parsed, expectedDigest, change });
 }
 function selectWorkspaceObject(source, object) {
@@ -3952,7 +3953,7 @@ const properties = createProperties({
   editStyles: sendStylePropsChange,
   editClasses: sendMultiClassChange,
   move: sendPositionChange,
-  editDrawn: mutateWorkspace,
+  editDrawn: (source, change) => { const object = workspaceCanvas.getSelected(); if (object) mutateWorkspace(object.source, change, object.digest); },
   resizeDrawn: (source, size) => workspaceCanvas.setSize(source, size),
   retag(tagName) {
     const parsed = selectedElement && parseSource(selectedElement.source);

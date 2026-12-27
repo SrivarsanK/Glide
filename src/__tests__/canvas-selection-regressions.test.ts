@@ -399,10 +399,16 @@ test('workspace mutations carry the file digest the server checks', () => {
     mutateWorkspace('src/App.tsx:4:7', { type: 'detach', workspaceId: 'one', x: 0, y: 0 });
     fileDigests.set('src/App.tsx', 'abc123');
     mutateWorkspace('src/App.tsx:4:7', { type: 'workspace-position', x: 10, y: 20 });
+    // The list of drawn objects is from before the newest save. The container that one is dropped on is named as it is now.
+    mutateWorkspace('src/App.tsx:4:7', { type: 'attach' }, 'older');
+    mutateWorkspace('src/App.tsx:4:7', { type: 'attach', parentId: 'src/App.tsx:9:3', x: 0, y: 0 }, 'older');
+    mutateWorkspace('src/App.tsx:4:7', { type: 'attach', parentId: 'src/App.tsx:9:3', x: 0, y: 0 }, 'abc123');
   `, context);
-  expect(vm.runInContext('toasts.length', context)).toBe(1);
+  expect(vm.runInContext('toasts.length', context)).toBe(2);
   expect(vm.runInContext('sent', context)).toMatchObject([
     { type: 'edit', file: 'src/App.tsx', line: 4, column: 7, expectedDigest: 'abc123', change: { type: 'workspace-position' } },
+    { expectedDigest: 'older', change: { type: 'attach' } },
+    { expectedDigest: 'abc123', change: { type: 'attach', parentId: 'src/App.tsx:9:3' } },
   ]);
 });
 

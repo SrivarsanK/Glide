@@ -270,13 +270,13 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
       point: () => ({ x: 0, y: 0 }),
       inside: () => false,
       destination: () => null,
-      mutate: (source, change) => mutated.push({ source, change }),
+      mutate: (source, change, digest) => mutated.push({ source, change, digest }),
       error: () => {},
       select: (source, object) => selectedCalls.push({ source, object }),
     });
     canvas.update('App.tsx', [
       { id: 'ws-1', source: 'App.tsx:10:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Floating card', styles: {} },
-    ]);
+    ], 'v1');
 
     const header = layers.children[0];
     expect(header.className).toContain('layer-section-header');
@@ -314,14 +314,14 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
     // The update moved the object to 12:5, so the rename writes there, not to whatever now sits at 10:5.
     canvas.update('App.tsx', [
       { id: 'ws-1', source: 'App.tsx:12:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Floating card', styles: {} },
-    ]);
+    ], 'v2');
     expect(layers.children[1]).toBe(row);
     expect(collectTags(row, 'input')[0]).toBe(editInput);
     // Enter that confirms an IME candidate does not end the rename.
     editInput.dispatch('keydown', { key: 'Enter', isComposing: true });
     expect(collectTags(row, 'input')[0]).toBe(editInput);
     editInput.dispatch('keydown', { key: 'Enter' });
-    expect(mutated).toContainEqual({ source: 'App.tsx:12:5', change: { type: 'text', value: 'Renamed card' } });
+    expect(mutated).toContainEqual({ source: 'App.tsx:12:5', change: { type: 'text', value: 'Renamed card' }, digest: 'v2' });
     expect(mutated.some(m => m.change.type === 'text' && m.source === 'App.tsx:10:5')).toBe(false);
     expect(layers.children[1]).not.toBe(row);
 
@@ -334,11 +334,11 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
     goneInput.dispatch('keydown', { key: 'Enter' });
     expect(mutated.some(m => m.change.value === 'Gone card')).toBe(false);
 
-    // Restore and Delete button payloads.
+    // Restore and Delete button payloads. The object of an old row has a place in the version that its own list came with.
     buttons[0].dispatch('click');
     buttons[1].dispatch('click');
-    expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'attach' } });
-    expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'delete' } });
+    expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'attach' }, digest: 'v1' });
+    expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'delete' }, digest: 'v1' });
 
     // setSize bounds checks (1..10000).
     expect(canvas.setSize('App.tsx:10:5', { width: 0 })).toBe(false);
@@ -354,11 +354,14 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
     const appObject = { id: 'ws-1', source: 'App.tsx:10:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Floating card', styles: {} };
     canvas.update('Other.tsx', [
       { id: 'ws-1', source: 'Other.tsx:4:3', file: 'Other.tsx', x: 300, y: 40, width: 80, height: 40, tagName: 'div', text: 'Other card', styles: {} },
-    ]);
+    ], 'o1');
     const rowLabelled = (label: string) => layers.children.find((c: any) => c.getAttribute && c.getAttribute('aria-label') === label);
     rowLabelled('Select Other card').dispatch('click', { target: {} });
     canvas.update('App.tsx', [appObject]);
     expect(canvas.getSelected()?.source).toBe('Other.tsx:4:3');
+    // The panel can know the place in a newer version already, where another object is at the one from the list.
+    expect(canvas.setSize('Other.tsx:9:3', { height: 90 })).toBe(true);
+    expect(mutated.at(-1)).toMatchObject({ source: 'Other.tsx:4:3', change: { value: { height: '90px' } }, digest: 'o1' });
     expect(rowLabelled('Select Other card').className).toContain(' active');
     expect(rowLabelled('Select Floating card').className).not.toContain(' active');
   } finally {

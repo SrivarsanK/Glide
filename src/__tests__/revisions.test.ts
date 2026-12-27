@@ -1052,6 +1052,18 @@ describe('what a running server tells the open editors', () => {
     }
   });
 
+  test('a drawn object is found on the version that its list came with, though nothing but its place names it', async () => {
+    const drawn = (id: string) => `    {false && <p data-gl-workspace-id="${id}" data-gl-workspace-x="0" data-gl-workspace-y="0">${id}</p>}\n`;
+    const code = `const App = () => (\n  <main>\n${drawn('one')}${drawn('two')}${drawn('six')}  </main>\n);\n`;
+    const bench = await serviceBench({ 'App.tsx': code }), listed = await bench.open(), { line, column } = at(code, '<p data-gl-workspace-id="two"');
+    expect((await bench.send('other', listed, { ...at(code, '<p data-gl-workspace-id="one"'), change: { type: 'delete' } })).error).toBeUndefined();
+    // Another object is at that line now, and both of these leave before a new list comes.
+    for (const change of [text('Two'), { type: 'workspace-position', x: 5, y: 6 }] as SourceChange[]) {
+      expect((await bench.send('you', listed, { line, column, change })).error).toBeUndefined();
+    }
+    expect(bench.read()).toMatch(/id="two" data-gl-workspace-x="5" data-gl-workspace-y="6">Two<[^]*id="six" data-gl-workspace-x="0" data-gl-workspace-y="0">six</);
+  });
+
   test('arrange and restore are refused when someone else changed what the element is in', async () => {
     const page = (p: string) => `const App = () => (\n  <main>\n    <i>One</i>\n    ${p}\n    <b>Two</b>\n  </main>\n);\n`;
     for (const [code, change] of [[page('<p>Body</p>'), { type: 'arrange', action: 'back' }], [page('{false && <p data-gl-workspace-id="w" data-gl-workspace-x="0" data-gl-workspace-y="0">Body</p>}'), { type: 'attach' }]] as [string, SourceChange][]) {
@@ -2047,6 +2059,20 @@ describe('what a running server tells the open editors', () => {
     }
     pastedGraphic(f.root, svg).save();
     expect(names()).toEqual([expect.stringMatching(/^pasted-graphic-[0-9a-f]{16}\.svg$/)]);
+  });
+
+  test('a pasted graphic is used again when Glide ended before it removed the second name of the file', async () => {
+    const f = await startTestProject(PAGE), svg = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>';
+    const first = pastedGraphic(f.root, svg), file = path.join(f.root, 'public', first.url), folder = path.dirname(file);
+    first.save();
+    fs.linkSync(file, path.join(folder, `.glide-${randomUUID()}.tmp`));
+    fs.writeFileSync(path.join(folder, `.glide-${randomUUID()}.tmp`), 'of a paste that is being saved');
+    expect(pastedGraphic(f.root, svg).url).toBe(first.url);
+    expect([fs.readdirSync(folder).length, fs.readFileSync(file, 'utf8')]).toEqual([2, svg]);
+    // Any other second name can be a file that somebody else needs.
+    fs.linkSync(file, path.join(folder, 'mine.svg'));
+    expect(pastedGraphic(f.root, svg).url).not.toBe(first.url);
+    expect(fs.existsSync(path.join(folder, 'mine.svg'))).toBe(true);
   });
 
   test('a pasted graphic is saved on a disk without hard links too, and not over the file of another program', async () => {

@@ -587,6 +587,18 @@ function validateAssetUpload(bytes: Uint8Array, fileName: string, allowSvg: bool
   return name;
 }
 
+/** When Glide ends right after it linked a graphic, the complete file still has its `.glide-*.tmp` name too, and would not count as unique. */
+function removeLeftoverName(file: string): void {
+  try {
+    const { ino, dev, nlink } = fs.lstatSync(file, { bigint: true }), folder = path.dirname(file);
+    for (const name of nlink > 1n ? fs.readdirSync(folder) : []) {
+      if (!/^\.glide-[0-9a-f-]{36}\.tmp$/.test(name)) continue;
+      const other = fs.lstatSync(path.join(folder, name), { bigint: true });
+      if (other.ino === ino && other.dev === dev) fs.rmSync(path.join(folder, name));
+    }
+  } catch { /* The graphic gets another name then. */ }
+}
+
 function readUniqueRegularFile(file: string): Buffer | 'missing' | 'conflict' {
   let stat: fs.Stats;
   try { stat = fs.lstatSync(file); } catch (error) {
@@ -608,6 +620,7 @@ export function pastedGraphic(projectRoot: string, svg: string): { url: string; 
   const { stem, ext } = validateAssetUpload(bytes, `pasted-graphic-${contentDigest(svg).slice(0, 16)}.svg`, true);
   for (let number = 1; ; number++) {
     const name = `${stem}${number > 1 ? `-${number}` : ''}${ext}`, file = paths.resolve(`public/assets/${name}`, false);
+    removeLeftoverName(file);
     const existing = readUniqueRegularFile(file);
     if (existing === 'conflict' || (existing !== 'missing' && !bytes.equals(existing))) continue;
     return {
