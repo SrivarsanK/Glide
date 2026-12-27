@@ -192,7 +192,7 @@ test('a tree that was asked for in the background brings the version of its file
 describe('a comment pin belongs to the version it was placed on', () => {
   const pinned = (run: (script: string) => unknown) => run(`var canvasComments = [{ id: 'c', source: 'App.tsx:3:5' }], draftAnchor = { source: 'App.tsx:4:5' };
     var stored = JSON.stringify(canvasComments); const localStorage = { getItem: () => stored, setItem(key, value) { stored = value; } };
-    const commentStore = { load: raw => JSON.parse(raw) }; var drawn = []; function renderComments() { drawn = canvasComments.map(isPinLost); } ${constant('foundNotes')} ${declarations('sameContent', 'isPinLost', 'isFoundPin', 'isPinChanged', 'isReplaced', 'keepMarks', 'pinDigest', 'pinFile', 'datePins', 'noteVersions', 'loadComments', 'openComments', 'saveComments')}
+    const commentStore = { load: raw => JSON.parse(raw) }; var drawn = []; function renderComments() { drawn = canvasComments.map(isPinLost); } ${constant('foundNotes')} ${declarations('sameContent', 'isPinLost', 'isFoundPin', 'isPinChanged', 'isReplaced', 'canBeVersion', 'keepMarks', 'pinDigest', 'pinFile', 'datePins', 'noteVersions', 'loadComments', 'openComments', 'saveComments')}
     const pins = () => [...canvasComments, draftAnchor].map(pin => [place(pin.source), !!pin.gone])`);
   const placed = [['3:5', false], ['4:5', false]];
   const versionOf = ([message]: ServerMessage[]) => (message.type === 'source-saved' ? message.changedFiles[0].newDigest : '');
@@ -225,56 +225,60 @@ describe('a comment pin belongs to the version it was placed on', () => {
     expect(run('pins()')).toEqual([['4:5', false], ['5:5', false]]);
   });
 
-  test('it stays with the lines it was placed on when another program takes them out and puts them back', () => {
+  test('it stays detached when another program takes its lines out and puts them back, until its own version is back', () => {
     const { run, receive, unheard, outside, file } = setup();
     pinned(run);
     unheard(B);
     receive({ type: 'tree', file: file.replace(/\\/g, '/'), requestedFile: 'App.tsx', relativeFile: 'App.tsx', digest: versionOf(unheard(H1, P, B)), tree: [], workspaceObjects: [], generation: 1 });
-    expect(run(`[getFileDigest('App.tsx') !== draftAnchor.digest, pins(), [...canvasComments, draftAnchor].map(isPinLost)]`)).toEqual([true, placed, [false, false]]);
-    // The elements in these lines can be other ones, so it has the mark for that.
-    const marks = () => run('[...canvasComments, draftAnchor].map(isPinChanged)');
-    expect(marks()).toEqual([true, true]);
+    // The elements in these lines are other ones, so it does not go along with them.
+    const lost = () => run('[...canvasComments, draftAnchor].map(isPinLost)');
+    expect([run('pins()'), lost()]).toEqual([placed, [true, true]]);
     outside('<nav>Menu</nav>', H1, P, B);
-    expect([run('pins()'), marks()]).toEqual([[['4:5', false], ['5:5', false]], [true, true]]);
+    expect([run('pins()'), lost()]).toEqual([placed, [true, true]]);
+    run(`setTreelessDigest('App.tsx', draftAnchor.digest)`);
+    expect([run('pins()'), lost()]).toEqual([placed, [false, false]]);
   });
 
-  test('it is marked when it comes back to an element that another program put in the place of its own, and no other pin is', () => {
+  test('it stays deleted when another program puts an equal element in its place, and goes along with no save after that', () => {
     const { run, outside } = setup();
     pinned(run);
-    const marks = () => run('[...canvasComments, draftAnchor].map(isPinChanged)');
     outside(P, B);
     expect(run('pins()')).toEqual([['3:5', true], ['3:5', false]]);
     outside(H1, P, B);
-    expect([run('pins()'), marks()]).toEqual([placed, [true, false]]);
-    // The server names versions anew when it starts again, so the note itself has to say it.
-    const reopened = setup();
-    pinned(reopened.run);
-    reopened.run(`stored = ${JSON.stringify(run('stored'))}; loadComments(); openComments()`);
-    expect(reopened.run('canvasComments.map(isPinChanged)')).toEqual([true]);
-    // One write to the storage does for the new place and the mark.
-    reopened.run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:3:5' }]); loadComments();
-      var writes = 0; const { setItem } = localStorage; localStorage.setItem = (key, value) => { writes++; setItem(key, value); }`);
-    reopened.outside(P, B);
-    reopened.outside(H1, P, B);
-    expect([reopened.run('JSON.parse(stored)[0].changed'), reopened.run('writes')]).toEqual([true, 2]);
-    // A note that is still being written gets it too, also when it is the only one.
-    const draft = () => reopened.run('[isPinLost(draftAnchor), draftAnchor.changed]');
-    reopened.run(`stored = '[]'; loadComments(); draftAnchor = { source: 'App.tsx:3:5', digest: getFileDigest('App.tsx') }`);
-    reopened.outside(P, B);
-    reopened.outside(H1, P, B);
-    expect(draft()).toEqual([false, true]);
-    // Here the editor only hears of the version, with the tree.
-    const hear = (mark: string) => reopened.receive({
-      type: 'tree', file: 'App.tsx', requestedFile: 'App.tsx', digest: `${(reopened.run(`getFileDigest('App.tsx')`) as string).split('~')[0]}~${mark}`, tree: [], workspaceObjects: [], generation: 1,
-    });
-    reopened.run(`draftAnchor = { source: 'App.tsx:3:5', digest: getFileDigest('App.tsx') }`);
-    hear('00000000');
-    expect(draft()).toEqual([false, true]);
-    reopened.run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:3:5', digest: getFileDigest('App.tsx') }]); loadComments()`);
-    hear('11111111');
-    expect(reopened.run('JSON.parse(stored)[0].changed')).toBe(true);
+    const pins = () => run('[pins(), [...canvasComments, draftAnchor].map(isPinChanged)]');
+    expect(pins()).toEqual([[['3:5', true], ['4:5', false]], [false, false]]);
     outside('<nav>Menu</nav>', H1, P, B);
-    expect([run('pins()'), marks()]).toEqual([[['4:5', false], ['5:5', false]], [true, false]]);
+    expect(pins()).toEqual([[['3:5', true], ['5:5', false]], [false, false]]);
+  });
+
+  test('it is marked when its text is back in another version, since a server that starts again can use the old name', () => {
+    const { run, receive, unheard, outside } = setup();
+    pinned(run);
+    const note = `[{ id: 'c', source: 'App.tsx:3:5', digest: getFileDigest('App.tsx') }]`;
+    // One write to the storage does for the version and the mark.
+    run(`stored = JSON.stringify(${note}); loadComments();
+      var writes = 0; const { setItem } = localStorage; localStorage.setItem = (key, value) => { writes++; setItem(key, value); }`);
+    unheard(B);
+    outside(H1, P, B);
+    expect([run('JSON.parse(stored)[0].changed'), run('writes')]).toEqual([true, 1]);
+    // A note that is still being written gets it too, also when it is the only one.
+    const draft = () => run('[isPinLost(draftAnchor), draftAnchor.changed]');
+    run(`stored = '[]'; loadComments(); draftAnchor = ${note}[0]`);
+    unheard(B);
+    outside(H1, P, B);
+    expect(draft()).toEqual([true, true]);
+    // Here the editor only hears of the version, with the tree.
+    const text = (run(`getFileDigest('App.tsx')`) as string).split('~')[0];
+    const hear = (digest: string) => receive({ type: 'tree', file: 'App.tsx', requestedFile: 'App.tsx', digest, tree: [], workspaceObjects: [], generation: 1 });
+    run(`draftAnchor = ${note}[0]`);
+    hear(`${text}~00000000`);
+    expect(draft()).toEqual([true, true]);
+    run(`stored = JSON.stringify(${note}); loadComments()`);
+    hear(`${text}~11111111`);
+    expect(run('[isPinLost(canvasComments[0]), JSON.parse(stored)[0].changed]')).toEqual([true, true]);
+    // Without a mark in the name nobody knows whether these are the same elements.
+    hear(text);
+    expect([draft(), run('[isPinLost(canvasComments[0]), isPinChanged(canvasComments[0])]')]).toEqual([[false, true], [false, true]]);
   });
 
   test('it is marked once another program changed what stands there, and not when its element only moved', () => {
@@ -374,11 +378,15 @@ describe('a comment pin belongs to the version it was placed on', () => {
     const { run } = setup();
     pinned(run);
     run(`stored = JSON.stringify([{ id: 'c', source: 'App.tsx:3:5', digest: 'yesterday' }, { id: 'd', source: 'App.tsx:3:5', digest: getFileDigest('App.tsx') }]); loadComments(); openComments()`);
-    const first = run(`getFileDigest('App.tsx')`), saved = (oldDigest: unknown, newDigest: unknown, deletedSourceIds: string[]) => run(`acceptOtherSave(${JSON.stringify({ type: 'source-saved', actor: 'agent', success: true,
+    const first = run(`getFileDigest('App.tsx')`), saved = (oldDigest: unknown, newDigest: unknown, deletedSourceIds: string[], action?: string) => run(`acceptOtherSave(${JSON.stringify({ type: 'source-saved', actor: 'agent', success: true, action,
       transactionId: newDigest, changedFiles: [{ path: 'App.tsx', relativePath: 'App.tsx', oldDigest, newDigest }], selectionRemaps: [], deletedSourceIds, createdSourceIds: [], rewrittenSourceIds: [] })})`);
     saved(first, 'deleted', ['App.tsx:3:5']);
     expect(run('canvasComments.map(item => !!item.gone)')).toEqual([true, true]);
+    // Text that a program puts back does not bring a note back, even when a server that started again calls it by the same name.
     saved('deleted', first, []);
+    expect(run('canvasComments.map(item => !!item.gone)')).toEqual([true, true]);
+    saved(first, 'deleted', []);
+    saved('deleted', first, [], 'undo');
     expect(run('canvasComments.map(item => [!!item.gone, isPinChanged(item)])')).toEqual([[false, true], [false, false]]);
   });
 
@@ -390,7 +398,7 @@ describe('a comment pin belongs to the version it was placed on', () => {
     expect(run('[canvasComments[0].digest, JSON.parse(stored)[0].digest, draftAnchor.digest, isPinChanged(canvasComments[0])]')).toEqual(['c1', 'c1', 'c1', false]);
   });
 
-  test('a deleted note that a tab found keeps its version through a save that goes unheard, and comes back with it', () => {
+  test('a deleted note that a tab found keeps its version through a save that goes unheard, and comes back with Undo', () => {
     const { run, unheard, outside, receive } = setup();
     pinned(run);
     const placed = run(`getFileDigest('App.tsx')`);
@@ -400,6 +408,8 @@ describe('a comment pin belongs to the version it was placed on', () => {
     receive({ type: 'tree', file: 'App.tsx', requestedFile: 'App.tsx', digest, tree: [], workspaceObjects: [], generation: 1 });
     expect(run('[pins()[0], canvasComments[0].digest]')).toEqual([['3:5', true], placed]);
     outside(H1, P, B);
+    expect(run('pins()[0]')).toEqual(['3:5', true]);
+    run(`applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'App.tsx', oldDigest: getFileDigest('App.tsx'), newDigest: '${placed}' }], selectionRemaps: [] })`);
     expect(run('[pins()[0], canvasComments.map(isPinLost)]')).toEqual([['3:5', false], [false]]);
   });
 

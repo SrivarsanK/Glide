@@ -157,7 +157,7 @@ describe('editor', () => {
     expect(vm.runInContext('selectedSources', context)).toEqual(['src/App.tsx:3:5']);
   });
 
-  const saved = ['setFileDigest', 'applyTransactionMappings', 'trackStaleStamps', 'pendingStampRemaps', '_styleTimers', '_pendingEdits', 'pinDigest', 'noteVersions', 'foundNotes', 'isFoundPin', 'isPinChanged', 'isReplaced', 'keepMarks', 'pinFile', 'datePins', 'enterVersion', 'sameContent'];
+  const saved = ['setFileDigest', 'applyTransactionMappings', 'trackStaleStamps', 'pendingStampRemaps', '_styleTimers', '_pendingEdits', 'pinDigest', 'noteVersions', 'foundNotes', 'isFoundPin', 'isPinChanged', 'isReplaced', 'canBeVersion', 'keepMarks', 'pinFile', 'datePins', 'enterVersion', 'sameContent'];
   const moved = (pairs: [number, number][]) => `{ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: 'd' }], selectionRemaps: [${
     pairs.map(([from, to]) => `{ oldSourceId: 'src/App.tsx:3:${from}', oldHash: '00000000', newHash: '00000000', newCoordinates: { line: 3, column: ${to} } }`).join(', ')}] }`;
 
@@ -330,7 +330,7 @@ describe('editor', () => {
     expect(asked("historyPanel.show([{ id: 'first', timestamp: 1 }], 0)")).toEqual(['GET_HISTORY']);
   });
 
-  test.each(['', '~x'])('undo of a delete restores that request, and a different file does not, with "%s" after the digest', mark => {
+  test('undo of a delete restores that request, and a different file or other elements with the same text do not', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor', ...saved]);
     const anchor = () => vm.runInContext('({ comment: canvasComments[0], draft: draftAnchor })', context);
     vm.runInContext(`
@@ -350,9 +350,12 @@ describe('editor', () => {
     expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
     expect(anchor().draft).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
 
+    vm.runInContext(`applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'before~x' }], selectionRemaps: [] })`, context);
+    expect([anchor().comment.gone, anchor().draft.gone]).toEqual([true, true]);
+
     vm.runInContext(`
       historyPanel.show([{ id: 'move' }, { id: 'delete', deletedSourceIds: ['src/App.tsx:3:40'] }], 0);
-      applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'before${mark}' }], selectionRemaps: [] });
+      applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'before' }], selectionRemaps: [] });
     `, context);
     expect(anchor().comment.gone).toBeUndefined();
     expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', reviveDigest: 'before', goneDigest: 'deleted', goneEntry: 'delete', verifiedEntry: 'move' });
@@ -367,7 +370,7 @@ describe('editor', () => {
     expect(anchor().draft).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
   });
 
-  test.each(['', '~x'])('undo past a revived request detaches it, and the same bytes from another delete do not, with "%s" after the digest', mark => {
+  test('undo past a revived request detaches it, and the same bytes from another delete do not', () => {
     const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor',
       'historyListed', ...saved]);
     const anchor = () => vm.runInContext('({ comment: canvasComments[0], draft: draftAnchor })', context);
@@ -384,7 +387,7 @@ describe('editor', () => {
 
     vm.runInContext(`
       historyPanel.show(${stack}, 1);
-      applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'at80${mark}' }], selectionRemaps: [] });
+      applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'at80' }], selectionRemaps: [] });
     `, context);
     expect(anchor().comment.gone).toBeUndefined();
     expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:80', goneEntry: 'delete', verifiedEntry: 'move' });
@@ -395,7 +398,7 @@ describe('editor', () => {
     for (const index of [0, 3, 1]) {
       vm.runInContext(`
         historyPanel.show([...${stack}, { id: 'later' }], ${index});
-        applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'at80${mark}' }], selectionRemaps: [] });
+        applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'at80' }], selectionRemaps: [] });
       `, context);
       expect(anchor().comment.gone).toBeUndefined();
     }
@@ -417,7 +420,7 @@ describe('editor', () => {
 
     vm.runInContext(`
       historyPanel.moveTo(1);
-      applyTransactionMappings({ success: true, action: 'redo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'at80${mark}' }], selectionRemaps: [] });
+      applyTransactionMappings({ success: true, action: 'redo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'at80' }], selectionRemaps: [] });
     `, context);
     expect(anchor().comment.gone).toBeUndefined();
     expect(anchor().comment.source).toBe('src/App.tsx:3:80');
@@ -428,6 +431,16 @@ describe('editor', () => {
     `, context);
     expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:80', gone: true });
     expect(anchor().draft.gone).toBe(true);
+
+    // A step to the same text with other elements in it is no way back to the element either.
+    for (const [index, action] of [[0, 'undo'], [3, 'redo']] as const) {
+      const step = (to: number, name: string, digest: string) => vm.runInContext(`historyPanel.moveTo(${to});
+        applyTransactionMappings({ success: true, action: '${name}', changedFiles: [{ path: 'src/App.tsx', newDigest: '${digest}' }], selectionRemaps: [] })`, context);
+      step(1, action === 'undo' ? 'redo' : 'undo', 'at80');
+      expect(anchor().comment.gone).toBeUndefined();
+      step(index, action, 'at80~x');
+      expect(anchor().comment.gone).toBe(true);
+    }
   });
 
   test('an undo reply restores a request at its own history position when the history update never arrived', () => {
@@ -688,22 +701,22 @@ describe('editor', () => {
     vm.runInContext(`setTreelessDigest('src/App.tsx', 'four')`, context);
     expect(await vm.runInContext('shown()', context)).toEqual([true]);
 
-    // Another text says nothing about the element. The same text again does: its elements can be other ones.
+    // Another text says nothing about the element. The same text again does: its elements are other ones.
     vm.runInContext(`const marked = async () => { const rows = await listed(); return [rows[0][3], sent.at(-1).result.requests[0].changed]; }`, context);
     expect(await vm.runInContext('marked()', context)).toEqual([true, false]);
     vm.runInContext('canvasComments = [{ ...canvasComments[0], changed: true }]', context);
     expect(await vm.runInContext('marked()', context)).toEqual([true, true]);
     vm.runInContext('canvasComments = [{ ...canvasComments[0], changed: false }]', context);
     vm.runInContext(`setTreelessDigest('src/App.tsx', 'one~x')`, context);
-    expect([await vm.runInContext('shown()', context), await vm.runInContext('marked()', context)]).toEqual([[true], [false, true]]);
+    expect([await vm.runInContext('shown()', context), await vm.runInContext('marked()', context)]).toEqual([[true], [true, true]]);
     // Nothing takes the mark away again: after a restart the server can call that version "one" too.
     vm.runInContext(`setTreelessDigest('src/App.tsx', 'one')`, context);
     expect([await vm.runInContext('shown()', context), await vm.runInContext('marked()', context)]).toEqual([[true], [false, true]]);
     const unmark = 'canvasComments = canvasComments.map(item => ({ ...item, changed: false }));';
     vm.runInContext(unmark, context);
-    // Here it comes back while the page is asked.
+    // Here other elements get that text while the page is asked.
     vm.runInContext(`during = () => { during = () => {}; setTreelessDigest('src/App.tsx', 'one~x'); }`, context);
-    expect(await vm.runInContext('marked()', context)).toEqual([false, true]);
+    expect(await vm.runInContext('marked()', context)).toEqual([true, true]);
 
     // The place stays the same while the page is asked, but the version does not.
     vm.runInContext(`setTreelessDigest('src/App.tsx', 'one'); ${unmark} during = () => { during = () => {}; saveFrom('two', 'three'); }`, context);
@@ -731,7 +744,7 @@ describe('editor', () => {
       };
     `, context);
     await vm.runInContext('listed()', context);
-    expect(vm.runInContext('sent.at(-1).result.requests.map(item => [item.detached, item.changed])', context)).toEqual([[false, true], [false, true]]);
+    expect(vm.runInContext('sent.at(-1).result.requests.map(item => [item.detached, item.changed])', context)).toEqual([[true, true], [true, true]]);
 
     // A page that just opened does not know the version of the file. It comes after the first request is answered, and is the one of both notes.
     vm.runInContext(`

@@ -1045,10 +1045,18 @@ function pinFile(item) {
   return item && item.source ? (parseSource(item.source) || {}).file : undefined;
 }
 
+/**
+ * Whether the elements of one version can be the ones in another. A mark in its name says that they are not. The server forgets the
+ * marks when it starts again, so then nobody knows.
+ */
+function canBeVersion(version, placed) {
+  return version === placed || (!version.includes('~') && sameContent(version, placed));
+}
+
 /** The pin's element is gone, or its place is in another version of the file, where another element can be now. */
 function isPinLost(item) {
   const placed = pinDigest(item), known = placed && getFileDigest(pinFile(item));
-  return !!(item.gone || (known && !sameContent(known, placed)));
+  return !!(item.gone || (known && !canBeVersion(known, placed)));
 }
 
 /**
@@ -1065,7 +1073,7 @@ function isPinChanged(item) {
 /** The file has the text the note was saved with again, in another version. */
 function isReplaced(item) {
   const known = getFileDigest(pinFile(item));
-  return !!(known && item.digest && known !== item.digest && sameContent(known, item.digest));
+  return !!(!item.gone && known && item.digest && known !== item.digest && sameContent(known, item.digest));
 }
 
 /** The server names versions anew when it starts again, and this one can have the note's name then. So the note keeps the mark. Says whether a saved one has to be stored. */
@@ -1381,10 +1389,9 @@ function applyTransactionMappings(message, untracked = []) {
     return parsed && parsed.file ? priorDigests.find(entry => sameSourceFile(entry.path, parsed.file)) : undefined;
   };
   // A save says nothing about a pin that was placed on another version than the save started from. It can come back.
-  // Unlike an edit, a pin writes nothing. It belongs to the text it was placed on, so it is back when that text is, with a
-  // mark if another program took the lines out and put them back.
+  // The same text put back by a program holds other elements, so only a step in History brings a deleted one back.
   const versionOf = item => pinDigest(item) || (savedFile(item) || {}).prior;
-  const pinFollows = item => { const file = savedFile(item); return !file || !file.from || sameContent(versionOf(item) || '', file.from); };
+  const pinFollows = item => { const file = savedFile(item); return !file || !file.from || canBeVersion(file.from, versionOf(item) || ''); };
   const isPinDeleted = item => pinFollows(item) && isDeleted(item.source);
   // The same element with something else in it, or another element with the same tag. The server cannot tell.
   const rewritten = message.actor === 'external' ? message.rewrittenSourceIds || [] : [];
@@ -1411,33 +1418,31 @@ function applyTransactionMappings(message, untracked = []) {
       if (typeof versionOf(item) === 'string') next.digest = next.reviveDigest = versionOf(item);
       return next;
     }
-    if (item.gone && file && file.next && sameContent(file.next, item.reviveDigest || '') && !isPinDeleted(item)) {
+    if (item.gone && restoring && file && file.next && file.next === item.reviveDigest && !isPinDeleted(item)) {
       const restored = { ...item };
       delete restored.gone;
       if (historyId) restored.verifiedEntry = historyId;
       delete restored.goneEntry;
       // An undo or a jump leaves the step that deleted it on the redo stack.
-      if (restoring) {
-        // The status names steps by id only: the panel has what they changed.
-        const ids = (history || []).slice(historyIndex + 1).map(entry => entry.id);
-        const later = historyPanel.position().stack.filter(entry => ids.includes(entry.id));
-        const textBefore = entry => entry.diffs?.find(diff => sameSourceFile(diff.file, parsed.file))?.before;
-        // Another element can have been deleted at the same place, but not from the text the file has now.
-        const text = later.map(textBefore).find(before => before !== undefined);
-        const deletion = later.find(entry => textBefore(entry) === text && entry.deletedSourceIds?.includes(parsed.file + ':' + parsed.line + ':' + parsed.column));
-        if (deletion) restored.goneEntry = deletion.id;
-      }
+      // The status names steps by id only: the panel has what they changed.
+      const ids = (history || []).slice(historyIndex + 1).map(entry => entry.id);
+      const later = historyPanel.position().stack.filter(entry => ids.includes(entry.id));
+      const textBefore = entry => entry.diffs?.find(diff => sameSourceFile(diff.file, parsed.file))?.before;
+      // Another element can have been deleted at the same place, but not from the text the file has now.
+      const text = later.map(textBefore).find(before => before !== undefined);
+      const deletion = later.find(entry => textBefore(entry) === text && entry.deletedSourceIds?.includes(parsed.file + ':' + parsed.line + ':' + parsed.column));
+      if (deletion) restored.goneEntry = deletion.id;
       return restored;
     }
     // The same bytes can come from deleting a different element. Only this delete's history entry counts.
     if (!item.gone && item.goneEntry && historyId && item.goneEntry === historyId) return { ...item, gone: true };
     // A jump can land past that entry. Every later snapshot still contains the deletion.
     const goneAt = (!item.gone && restoring && item.goneEntry && history) ? history.findIndex(entry => entry && entry.id === item.goneEntry) : -1;
-    if (goneAt >= 0 && historyIndex >= goneAt && file && file.next && !sameContent(file.next, item.reviveDigest || '') && !movedSource(item)) {
+    if (goneAt >= 0 && historyIndex >= goneAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item)) {
       return { ...item, gone: true };
     }
     const verifiedAt = (!item.gone && restoring && item.verifiedEntry && history) ? history.findIndex(entry => entry && entry.id === item.verifiedEntry) : -1;
-    if (verifiedAt >= 0 && historyIndex < verifiedAt && file && file.next && !sameContent(file.next, item.reviveDigest || '') && !movedSource(item)) {
+    if (verifiedAt >= 0 && historyIndex < verifiedAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item)) {
       return { ...item, gone: true };
     }
     return item;

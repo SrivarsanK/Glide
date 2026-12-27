@@ -1242,9 +1242,21 @@ describe('what a running server tells the open editors', () => {
     expect(await type(third, 'Min')).toBe('');
     second.terminate();
     third.close();
-    // A ticket works once, and a name that a connection made up works never.
+    // A ticket ends when the page has the next one.
     for (const ticket of [first.ticket, second.ticket, undefined]) expect(await type(await f.connect(ticket), 'Yours')).toMatch(/^CONFLICT: Another tab /);
     expect(f.read()).toContain('<p>Min</p>');
+  });
+
+  test('a tab whose reconnect broke off before the answer came is still the same one on the next try', async () => {
+    const f = await startTestProject(PAGE), expectedDigest = contentDigest(PAGE);
+    const type = async (client: WebSocket, value: string) =>
+      (await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest, change: text(value) })).error ?? '';
+    const first = await f.connect();
+    await request(first, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    expect(await type(first, 'M')).toBe('');
+    // The server answered, but nothing says that the answer arrived. The page still has its old ticket.
+    (await f.connect(first.ticket, { autoPong: false })).terminate();
+    expect(await type(await f.connect(first.ticket), 'Mi')).toBe('');
   });
 
   test('a connection cannot go on as a closed one by giving the name that one gave', async () => {
@@ -1325,6 +1337,21 @@ describe('what a running server tells the open editors', () => {
     const answer = await call('set_text', { source: source('<aside>', f.read()), text: 'Newer' });
     expect(answer.isError, answer.text).toBeFalsy();
     expect(f.read()).toContain('<aside>Newer</aside>');
+  });
+
+  test('an edit of an agent without a version is refused when its element moves while the edit waits', async () => {
+    const f = await startTestProject(PAGE), { mutations } = f.server as unknown as { mutations: MutationService };
+    const call = (name: string, args: object) => callTool(f, name, args);
+    const source = (tag: string) => { const { line, column } = at(PAGE, tag); return `App.tsx:${line}:${column}`; };
+    await call('get_tree', { file: 'App.tsx' });
+    const execute = mutations.execute.bind(mutations), moved = `// Moved\n${PAGE}`;
+    for (const args of [{ source: source('<p>'), text: 'Mine' }, { source: source('<main'), sibling: source('<p>'), markup: '<i />' }]) {
+      f.write('App.tsx', PAGE);
+      vi.spyOn(mutations, 'execute').mockImplementationOnce((...rest) => { f.write('App.tsx', moved); return execute(...rest); });
+      const answer = await call('text' in args ? 'set_text' : 'insert_markup', args);
+      expect([answer.isError, answer.text]).toEqual([true, expect.stringMatching(/^STALE_NODE: The file changed after you read it\./)]);
+      expect(f.read()).toBe(moved);
+    }
   });
 
   test('an agent hears where the element it edited is now, to look at that one', async () => {

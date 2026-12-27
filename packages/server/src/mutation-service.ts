@@ -39,6 +39,8 @@ export interface MutationOperation extends MutationScope {
   hash?: string;
   sideEffectDigests?: Record<string, string>;
   ifUnchanged?: boolean;
+  /** Refuse the edit when an element it names is at another place now. */
+  ifInPlace?: boolean;
   change: SourceChange | ThemeChange;
 }
 
@@ -96,7 +98,11 @@ function followEdit(edit: MutationOperation & { change: SourceChange }, buffer: 
   const { source, parentId, siblingId, sources, variant, classTarget } = edit.change;
   if (variant || (classTarget && classTarget.kind !== 'element')) revisions.refuseOutsideSaves(buffer.file, edit.expectedDigest);
   const type = edit.ifUnchanged ? 'unchanged' : edit.change.type;
-  const follow = (place: Place) => revisions.follow(buffer.file, edit.expectedDigest, actor, type, place, page);
+  const follow = (place: Place) => {
+    const now = revisions.follow(buffer.file, edit.expectedDigest, actor, type, place, page);
+    if (edit.ifInPlace && placeKey(now) !== placeKey(place)) throw new Error('STALE_NODE: The file changed after you read it.');
+    return now;
+  };
   const followRef = <T extends string | undefined>(ref: T): T => {
     const point = refPlace(ref);
     if (!point) return ref;

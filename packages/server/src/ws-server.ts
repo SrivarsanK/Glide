@@ -573,9 +573,8 @@ export class GlideServer {
                   ws.close(1008, 'Session handshake required.');
                   return;
                 }
-                // Only the page that got a ticket can show it, and only once. Without a known one, this is a new page.
+                // Only the page that got a ticket can show it. Without a known one, this is a new page.
                 const shown = String(message.ticket), page = this.tickets.get(shown) ?? randomUUID(), ticket = randomUUID();
-                this.tickets.delete(shown);
                 this.putBounded(this.tickets, ticket, page, 1000);
                 this.authenticated.set(ws, page);
                 this.editors.add(ws);
@@ -591,6 +590,9 @@ export class GlideServer {
                   breakpoints: theme.version !== null ? [...theme.breakpoints] : [],
                   theme: themePanel(theme),
                 });
+                // The answer to a ping comes after the page got its new ticket. Until then it can only show the old one again.
+                ws.once('pong', () => this.tickets.delete(shown));
+                ws.ping();
                 return;
               }
 

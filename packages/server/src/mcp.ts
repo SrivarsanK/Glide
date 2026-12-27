@@ -200,15 +200,12 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
       const newest = ctx.mutations.revisions.observe(full, code);
       const version: string | undefined = proof?.digest ?? (typeof args.expectedDigest === 'string' ? args.expectedDigest : undefined);
       const expectedDigest = version ?? ctx.lastRead.get(full) ?? newest;
-      // Without a version, the lines can come from Glide's last read or from the agent's own look at the file.
-      for (const at of version ? [] : [args.source, args.parent, args.sibling].filter(Boolean).map(parseReference)) {
-        const now = ctx.mutations.revisions.follow(full, expectedDigest, 'agent', change.type, { line: at.line, column: at.column });
-        if (now.line !== at.line || now.column !== at.column) throw new Error(`STALE_NODE: The file changed after you read it.${hint}`);
-      }
       const transactionId = `mcp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const result = await ctx.mutations.execute(transactionId, [{
         operationId: 'mcp', filePath: relative(full),
         expectedDigest,
+        // Without a version, the lines can come from Glide's last read or from the agent's own look at the file.
+        ifInPlace: !version,
         hash: proof?.hash, line: ref.line, column: ref.column, change: change as any }], 'agent');
       if (!result.success) throw new Error((result.error ?? 'The edit was refused.') + (/^(STALE_|CONFLICT)/.test(result.error ?? '') ? hint : ''));
       // The agent's other references belong to the new version only if they came from the one before it and nothing moved.

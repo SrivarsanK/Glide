@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import type WebSocket from 'ws';
+import type { ClientOptions } from 'ws';
 import { GlideServer } from '../../packages/server/src/ws-server.js';
 import { contentDigest } from '../../packages/server/src/mutation-service.js';
 import { connectLocal } from './ws-client.js';
@@ -19,7 +20,7 @@ export async function startTestProject(source = 'const App = () => <main><button
   cleanups.push(async () => { await server.stop(); fs.rmSync(root, { recursive: true, force: true }); });
   await server.start();
   const port = (server as any).server.address().port as number;
-  const connect = (ticket?: string) => connectLocal(port, ticket);
+  const connect = (ticket?: string, options?: ClientOptions) => connectLocal(port, ticket, options);
   const edit = (change: any, tag = '<button', file = 'App.tsx') => ({ type: 'edit', transactionId: randomUUID(),
     file, line: 1, column: read(file).indexOf(tag) + 1, expectedDigest: contentDigest(read(file)), change });
   return { root, server, port, connect, edit, read, write };
