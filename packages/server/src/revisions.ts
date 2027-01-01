@@ -44,6 +44,8 @@ interface Revision {
   revived?: Revived;
   /** Another program left the file empty or broken, which says nothing about its elements. */
   unreadable?: boolean;
+  /** For a jump through History, the saves from after its first step to the end, as if each step had been saved. */
+  steps?: Revision[];
 }
 
 type Save = Omit<Revision, 'before' | 'beforeDigest'> & {
@@ -414,10 +416,10 @@ export class RevisionLog {
     return opened.digest;
   }
 
-  /** Adds what an undo, redo or jump brought back to the save it just made. */
-  noteRevived(file: string, revived: Revived): void {
+  /** Adds what an undo, redo or jump brought back to the save it just made, and the steps of the jump after the first one. */
+  noteSteps(file: string, revived: Revived, steps: Revision[]): void {
     const save = this.find(file)?.revisions.at(-1);
-    if (save) save.revived = revived;
+    if (save) Object.assign(save, { revived, steps });
   }
 
   private append(log: FileLog, { back, ...save }: Save, content: string, elements: Element[]): string {
@@ -433,7 +435,7 @@ export class RevisionLog {
 
   /** The oldest save after one of these versions, or the number of saves when there is none. */
   private firstKept(revisions: Revision[], kept: Set<string>): number {
-    const first = revisions.findIndex(({ beforeDigest }) => kept.has(beforeDigest));
+    const first = revisions.findIndex(({ beforeDigest, steps }) => kept.has(beforeDigest) || steps?.some(step => kept.has(step.beforeDigest)));
     return first < 0 ? revisions.length : first;
   }
 
@@ -474,9 +476,17 @@ export class RevisionLog {
     return saves;
   }
 
+  /** The same for a version in History, as far back as Glide has the saves. A jump can have given it a name between two steps. */
+  private allSince(file: string, version: string): Revision[] {
+    const log = this.find(file), at = log?.revisions.findIndex(({ steps }) => steps?.some(step => step.beforeDigest === version)) ?? -1;
+    if (at < 0) return this.since(file, version, Infinity);
+    const steps = log!.revisions[at].steps!;
+    return [...steps.slice(steps.findIndex(step => step.beforeDigest === version)), ...this.since(file, log!.revisions[at + 1]?.beforeDigest ?? log!.digest, Infinity)];
+  }
+
   /** Who saved the file after it held this text. Empty when Glide does not know that version any more. */
   saversSince(file: string, content: string, version = contentDigest(content)): Set<Actor> {
-    try { return new Set(this.since(file, version, Infinity).map(({ actor }) => actor)); } catch { return new Set(); }
+    try { return new Set(this.allSince(file, version).map(({ actor }) => actor)); } catch { return new Set(); }
   }
 
   /**
@@ -486,7 +496,7 @@ export class RevisionLog {
    */
   isReplaced(file: string, version: string, places: string[], isBack: (version: string, place: string) => boolean): boolean {
     let saves: Revision[];
-    try { saves = this.since(file, version, Infinity); } catch {
+    try { saves = this.allSince(file, version); } catch {
       throw new Error(`UNDO_CONFLICT: Glide no longer has every save of ${path.basename(file)} since this change, so it cannot tell whether the element is still the same one. Nothing changed.`);
     }
     const parsed = new Map<string, Element[]>();

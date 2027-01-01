@@ -118,7 +118,8 @@ change of yours in the History panel. Saves you make to a file directly show up 
 class or style, or rewrote or deleted the element (also when an equal one was put in its place since),
 nothing is undone (`UNDO_CONFLICT`), and the message
 says whether an agent or another program saved it. The same happens when the file had so many saves since that
-Glide no longer has them all.
+Glide no longer has them all. Only what the file holds now counts: a value that was changed and then put back
+can be undone.
 
 **With the MCP tools, pass `expectedDigest` with the references you read.** Glide then finds elements that
 the user or another program moved since, and each answer has the digest to pass with those same references
@@ -172,7 +173,7 @@ source edit that does what they wanted. The limits for each file type are in
 | Selecting an element in Next.js does nothing | Glide was not pointed at the app's port, or the page is a production build | Start the app, then `npx @srivarsank/glide <port>`. Vue, Svelte and Astro still need the plugin |
 | "Could not reach dev server" on port 7777 | The `glide` command points at the wrong port | Open the **Dev Target** port popover in the topbar and enter the app's URL, or start with `npx @srivarsank/glide <port>` |
 | `CONFLICT`, `STALE_NODE` or `STALE_DIGEST` | The element was changed or removed after selection, or Glide restarted | Select the element again. With the MCP tools, find it again with `get_tree` |
-| `UNDO_CONFLICT` | A later save changed the same thing as the change to undo or redo, or Glide no longer has every save since | Undo the later change in the History panel first, or edit the value by hand |
+| `UNDO_CONFLICT` | A later save changed the same thing as the change to undo or redo, or Glide no longer has every save since | If the later change is in the History panel with an Undo button, undo that one first. If another program saved it, or saves are missing, edit the value by hand |
 | `UNSUPPORTED_OPERATION`, `UNSUPPORTED_SCOPE`, `UNSUPPORTED_LAYOUT` | Dynamic binding, scope conflict, JSX-only op on template, or dragging a sticky element | Edit in source |
 | `INVALID_PROP`, `INVALID_TARGET`, `INVALID_OPERATION`, `INVALID_PATH` | Disallowed attribute/URL (e.g. `javascript:` or event handler), invalid target, or path outside project root | Fix arguments or edit in source |
 | `NO_EDITOR` or `UNAUTHORIZED` | No live editor tab open for MCP canvas queries, or missing/expired session/bearer token | Open the editor at the printed URL or restart Glide |

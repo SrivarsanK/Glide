@@ -7,11 +7,19 @@ import { contentDigest } from './revisions.js';
 
 const execFileAsync = promisify(execFile);
 
-/**
- * What Glide saved to a file since someone else last did. `texts` are the digests of each text the file had.
- * `earlier` is the same for what Glide saved before that.
- */
-export interface OwnSaves { file: string; before: string; after: string; texts: Set<string>; earlier?: OwnSaves }
+/** What Glide saved to a file since someone else last did. */
+export interface OwnSaves {
+  file: string;
+  /** The text before the first of these saves and after the last one. Missing when Glide no longer knows all of them. */
+  before?: string;
+  after?: string;
+  /** The digests of each text the file had. */
+  texts: Set<string>;
+  /** Whether someone else saved the file in between and put the same text back. Then a commit can have a text that is not in here. */
+  interrupted?: boolean;
+  /** What Glide saved before that: whether a commit with one of these texts has all of it, and whether one with any other text has. */
+  earlier?: { commits: Map<string, boolean>; other: boolean };
+}
 
 /**
  * Commits what Glide changed since the last commit, and only files in which nobody else did. A file without changes since is
@@ -34,17 +42,19 @@ export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], me
     const head = oidIn('HEAD'), staged = oidIn('');
     // Nothing is left to commit when the file, the index and the commit are the same. A deleted file is in none of them.
     if (head === staged && head === (content === undefined ? undefined : oidOf(content))) continue;
-    // The commit can hold any text that the file had between these saves, as it is in git or as git writes it to disk.
-    const inHead = ({ before, texts }: OwnSaves) => !!head && (oidOf(before) === head
-      || ['blob', '--filters'].some(form => texts.has(contentDigest(git(['cat-file', form, `HEAD:${relative}`])))));
+    const { before, after, texts, interrupted, earlier } = own, isHead = (text?: string) => !!head && text !== undefined && oidOf(text) === head;
     // Nothing by Glide is left when its newest text is committed, or when its changes cancel each other out and nothing is left from before.
-    const settled = (save?: OwnSaves): boolean => !save || oidOf(save.after) === head
-      || (save.before === save.after && !inHead(save) && settled(save.earlier));
-    if (settled(own)) continue;
-    if (content === own.after && head === staged && inHead(own)) { files.push(relative); continue; }
+    if (isHead(after)) continue;
+    // The commit can hold any text that the file had between these saves, as it is in git or as git writes it to disk.
+    const first = isHead(before);
+    const forms = head && !first ? ['blob', '--filters'].map(form => contentDigest(git(['cat-file', form, `HEAD:${relative}`]))) : [];
+    const inHead = first || forms.some(form => texts.has(form));
+    if (before === after && !inHead && !interrupted
+      && (!earlier || (forms.map(form => earlier.commits.get(form)).find(known => known !== undefined) ?? earlier.other))) continue;
+    if (content === after && head === staged && inHead) { files.push(relative); continue; }
     throw new Error(`GIT_CONFLICT: ${content === undefined ? `${relative} was deleted after Glide changed it. Commit that yourself, or put the file back.`
       : !head || !staged ? 'Only previously tracked, clean files can be finalized automatically.'
-      : content === own.after ? 'Preserve existing work in this file by committing manually.' : 'An editor-owned file has newer external changes.'}`);
+      : after === undefined || content === after ? 'Preserve existing work in this file by committing manually.' : 'An editor-owned file has newer external changes.'}`);
   }
   if (!files.length) throw new Error('GIT_CONFLICT: No editor-owned changes to commit.');
   // --only commits these working-tree paths and preserves unrelated index entries.

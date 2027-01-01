@@ -303,6 +303,10 @@ export type HistoryAction = 'undo' | 'redo' | { undo: HistoryStepName } | { redo
 /** Whether an entry is a change that Glide can take back now. A save by another program never is. */
 const counts = ({ actor, undone }: HistoryEntry): boolean => !undone && actor !== 'external';
 
+/** For saving to Git: how many files Glide keeps the texts of, and how many digests for one file. */
+const KEPT_FILES = 1_000;
+const KEPT_TEXTS = 10_000;
+
 /**
  * The changes Glide saved, oldest first. A change that is undone stays in its place and is marked. Its diffs hold the
  * files with and without it, as they were when it was last made, undone or redone. That is why redo puts back what was
@@ -316,6 +320,8 @@ export class HistoryStore {
   private version = 0;
   /** What Glide saved to each file since someone else last did. */
   private saved = new Map<string, OwnSaves>();
+  /** The files that someone else saved since Glide last did. */
+  private touched = new Set<string>();
   /** The files in the newest row for other programs, newest first. */
   private outside: string[] = [];
   private readonly projectRoot?: string;
@@ -332,13 +338,32 @@ export class HistoryStore {
     this.version++;
     for (const { file, before, after } of diffs) {
       const last = this.saved.get(file);
-      const own = last?.after === before ? last
-        // Changes that do not cancel each other out tell enough, so nothing older is needed.
-        : { file, before, after, texts: new Set([contentDigest(before)]), earlier: last && last.before !== last.after ? { ...last, earlier: undefined } : last };
+      const own: OwnSaves = last?.after === before ? last : { file, before, texts: new Set([contentDigest(before)]), earlier: last && this.past(last) };
+      if (this.touched.delete(resolvePathKey(file, this.projectRoot)) && own === last) own.interrupted = true;
       own.after = after;
       own.texts.add(contentDigest(after));
+      // The file that was saved last is the last one.
+      this.saved.delete(file);
       this.saved.set(file, own);
+      if (own.texts.size + (own.earlier?.commits.size ?? 0) > KEPT_TEXTS) this.forget(file, after);
+      const whole = [...this.saved.values()].filter(one => one.after !== undefined);
+      if (whole.length > KEPT_FILES) this.forget(whole[0].file, whole[0].after);
     }
+  }
+
+  /** What to remember of these saves when someone else saved the file after them. */
+  private past({ before, after, texts, interrupted, earlier }: OwnSaves): OwnSaves['earlier'] {
+    // Changes that do not cancel each other out are only in a commit that has the last text.
+    if (before !== after) return { commits: new Map([[contentDigest(after!), true]]), other: false };
+    const { commits, other } = earlier ?? { commits: new Map<string, boolean>(), other: true };
+    for (const text of texts) commits.set(text, false);
+    if (after !== undefined) commits.set(contentDigest(after), true);
+    return { commits, other: other && !interrupted };
+  }
+
+  /** Keeps only that Glide changed this file, so it has to be committed by hand unless the commit has this text. */
+  private forget(file: string, after?: string): void {
+    this.saved.set(file, { file, texts: new Set(), earlier: { commits: new Map(after === undefined ? [] : [[contentDigest(after), true]]), other: false } });
   }
 
   public push(change: Omit<HistoryEntry, 'id' | 'timestamp' | 'undone' | 'actor'> & { actor?: Actor }): void {
@@ -384,6 +409,7 @@ export class HistoryStore {
 
   /** Lists that another program saved a file. Such saves share a row until Glide saves again. */
   public noteOutsideSave(file: string): void {
+    this.touched.add(resolvePathKey(file, this.projectRoot));
     const last = this.stack[this.stack.length - 1], shared = last?.actor === 'external';
     this.outside = [file, ...(shared ? this.outside.filter(other => other !== file) : [])];
     const more = this.outside.length - 2;
@@ -423,7 +449,7 @@ export class HistoryStore {
 
   /** What Glide saved to each file since someone else last did. */
   public savedDiffs(): OwnSaves[] {
-    return structuredClone([...this.saved.values()]);
+    return [...this.saved.values()];
   }
 
   /** The changes an action undoes or redoes, in the order to do it. */
@@ -528,6 +554,8 @@ export class HistoryStore {
         this.undos = undos;
         this.save([...writes.values()]);
       },
+      /** For a file that could not be put back when the restore failed. */
+      unfinished: (file: string) => this.forget(file),
     };
   }
 
@@ -535,5 +563,6 @@ export class HistoryStore {
     this.version++;
     this.stack = [];
     this.saved.clear();
+    this.touched.clear();
   }
 }

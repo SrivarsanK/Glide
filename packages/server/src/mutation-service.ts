@@ -5,8 +5,9 @@ import { transformJSXTransaction, v3ColorVariable, writeV3Animation, writeV3Them
 import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseSourceRef, parseTSX, sameContent, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type Actor, type ExternalSymbolResolver, type FileDiff, type HistoryRemap, type ModuleResolver, type MutationResult, type MutationScope, type SourceChange, type TailwindTheme, type ThemeTokenWrite } from '@srivarsank/core';
 import { createFileSymbolResolver } from './external-symbols.js';
 import type { HistoryAction, HistoryStore, RestoreOrigin, RestoreStep } from './history-manager.js';
+import { mergeChange } from './merge.js';
 import { ProjectPaths } from './project-paths.js';
-import { RevisionLog, contentDigest, markDigest, type Move, type OutsideSave, type Place, type Revived } from './revisions.js';
+import { RevisionLog, contentDigest, listElements, markDigest, type Move, type OutsideSave, type Place, type Revived } from './revisions.js';
 import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
 
 export { contentDigest };
@@ -81,6 +82,8 @@ interface BufferState {
   /** For Undo and Redo, the version that the save brings back, and the steps that lead there. */
   back?: string;
   steps?: RestoreStep[];
+  /** The name that History has for the file. */
+  name?: string;
   /** The version of `after`, once it is saved. */
   version?: string;
 }
@@ -240,6 +243,7 @@ export class MutationService {
       return this.apply(transactionId, operations, 'you', page, {
         writes: plan.writes,
         confirm: plan.confirm,
+        unfinished: plan.unfinished,
         signature,
         selectionRemaps: plan.selectionRemaps,
         deletedSourceIds: plan.deletedSourceIds,
@@ -291,6 +295,8 @@ export class MutationService {
   private apply(transactionId: string, operations: MutationOperation[], actor: Actor, page: string | undefined, restoration?: {
     writes: (FileDiff & { steps: RestoreStep[] })[];
     confirm: () => void;
+    /** Called for a file that could not be put back when the restore failed. */
+    unfinished: (file: string) => void;
     signature: string;
     selectionRemaps?: HistoryRemap[];
     deletedSourceIds?: string[];
@@ -441,10 +447,10 @@ export class MutationService {
       const primaryBuffers = [...buffers.values()];
       for (const buffer of primaryBuffers) {
         if (restoration) {
-          const { after, versions, steps, added = [] } = restoration.writes[targets.indexOf(buffer)];
+          const { file: name, after, versions, steps, added = [] } = restoration.writes[targets.indexOf(buffer)];
           // From another version with the same content, it does not bring back the same elements. It does the same to the text at
           // every place, so its moves hold for the elements that are there now.
-          Object.assign(buffer, { after, added, steps, back: versions?.[0] === buffer.digest ? versions[1] : undefined });
+          Object.assign(buffer, { name, after, added, steps, back: versions?.[0] === buffer.digest ? versions[1] : undefined });
           if (!isTemplateFile(buffer.file) && sourceKind(buffer.file) !== 'css') {
             parseTSX(buffer.after, { filePath: buffer.file, ...(isThemeConfig(buffer.file) ? { jsx: false } : {}) });
           }
@@ -704,7 +710,7 @@ export class MutationService {
           const place = parseSourceRef(id, { allowHash: false });
           return place && bufferNamed(place.file)?.file === file ? [placeKey(place)] : [];
         }))];
-        const moved: Map<string, Place>[] = [];
+        const moved: Map<string, Place>[] = [], names: string[] = [];
         let from = digest;
         for (const step of steps) {
           // Another program can have put the same text back since. Then History gets the names that the versions have now.
@@ -717,11 +723,15 @@ export class MutationService {
           step.rename(from, to);
           this.options.onSaved?.(file, stepMoves, from, to, step.origin);
           moved.push(stepMoves);
+          names.push(to);
           from = to;
         }
         const found = findRevived(digest, steps, moved, steps.map(step => placesOf(step.createdSourceIds)));
         revived.set(file, found);
-        this.revisions.noteRevived(file, found);
+        // A jump is one save, but a change in History can name the version after any of its steps.
+        this.revisions.noteSteps(file, found, back ? [] : steps.slice(0, -1).map(({ after }, index) => ({
+          actor, before: after, beforeDigest: names[index], moves: moved[index + 1] as Map<string, Move>, rewritten: new Set(),
+        })));
       }
       const result: MutationResult = {
         transactionId, success: true,
@@ -747,15 +757,19 @@ export class MutationService {
         if (buffer.after === buffer.before) continue;
         let recovery: string | undefined;
         try {
-          if (fs.readFileSync(buffer.file, 'utf8') !== buffer.after) {
+          const now = fs.readFileSync(buffer.file, 'utf8');
+          // An undo is also taken out of a text that another program saved in between, if that can be done exactly.
+          const back = now === buffer.after ? buffer.before : restoration ? mergeChange(buffer.file, buffer.after, buffer.before, now, this.theme) : null;
+          if (back === null || !listElements(buffer.file, back)) {
             throw new Error(`RECOVERY_CONFLICT: Could not put ${this.paths.relative(buffer.file)} back, because another program saved it at the same moment.`);
           }
           recovery = path.join(path.dirname(buffer.file), `.glide-${randomUUID()}.tmp`);
-          fs.writeFileSync(recovery, buffer.before, { encoding: 'utf8', flag: 'wx', mode: buffer.mode });
+          fs.writeFileSync(recovery, back, { encoding: 'utf8', flag: 'wx', mode: buffer.mode });
           retryBusy(this.options.rename ?? fs.renameSync)(recovery, buffer.file);
           recovery = undefined;
         } catch (rollbackError) {
           reason += ` ${String(rollbackError)}`;
+          if (buffer.name) restoration?.unfinished(buffer.name);
         } finally {
           if (recovery) {
             try { fs.rmSync(recovery, { force: true }); } catch {}

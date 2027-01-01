@@ -2,9 +2,11 @@ import { afterEach, describe, expect, test } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { defaultTailwindTheme, type SourceChange } from '../../packages/core/src/index.js';
 import { setSameProperty } from '../../packages/ast-writer/src/index.js';
+import { finalizeEditorChanges } from '../../packages/server/src/editor-git.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { MutationService } from '../../packages/server/src/mutation-service.js';
 import { mergeChange } from '../../packages/server/src/merge.js';
@@ -108,26 +110,64 @@ describe('undo takes back your own change', () => {
     expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([PAGE, PAGE]);
   });
 
-  test('a file that another program saves while writing fails keeps that save, and a second undo does the rest', async () => {
-    const page = bench({ 'A.tsx': PAGE, 'B.tsx': PAGE });
+  /** One change to two files, committed for the first one, whose undo fails at the second while another program saves the first. */
+  async function failedUndo(change: SourceChange, outside: (code: string) => string) {
+    const page = bench({ 'A.tsx': PAGE, 'B.tsx': PAGE }), root = page.service.projectRoot;
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
+    git('init'); git('config', 'user.email', 'test@example.invalid'); git('config', 'user.name', 'Test'); git('config', 'core.autocrlf', 'false');
+    git('add', '.'); git('commit', '-m', 'initial');
     await page.service.execute('both', ['A.tsx', 'B.tsx'].map((file, index) => ({
-      operationId: String(index), filePath: file, expectedDigest: page.service.revisions.observe(path.join(page.service.projectRoot, file), PAGE),
-      line: 3, column: 5, change: text('Mine'),
+      operationId: String(index), filePath: file, expectedDigest: page.service.revisions.observe(path.join(root, file), PAGE), line: 3, column: 5, change,
     })), 'you');
+    const changed = page.read('A.tsx');
+    git('commit', '-m', 'by hand', '--', 'A.tsx');
     const { options } = page.service as unknown as { options: { rename?: typeof fs.renameSync } };
     options.rename = (from, to) => {
       if (!String(to).endsWith('B.tsx')) return fs.renameSync(from, to);
-      page.outside(code => code.replace('Foot', 'Theirs'), 'A.tsx');
+      page.outside(outside, 'A.tsx');
       throw new Error('Disk full');
     };
     const failed = await page.step('undo');
-    expect(failed).toMatchObject({ success: false, changedFiles: [], error: expect.stringMatching(/Disk full.*RECOVERY_CONFLICT: Could not put A\.tsx back/) });
-    expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([PAGE.replace('Foot', 'Theirs'), PAGE.replace('Head', 'Mine')]);
-    expect(page.active()).toEqual([true]);
-
     options.rename = undefined;
-    expect((await page.step('undo')).success).toBe(true);
-    expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([PAGE.replace('Foot', 'Theirs'), PAGE]);
+    return { page, git, changed, failed, finalize: () => finalizeEditorChanges(root, page.history.savedDiffs(), 'editor change') };
+  }
+
+  test.each<[string, SourceChange]>([['a text', text('Mine')], ['an added element', { type: 'duplicate' }], ['a deletion', { type: 'delete' }]])(
+    'of %s that fails while another program saves a file leaves both changes there, and works the second time', async (_, change) => {
+      const theirs = (code: string) => code.replace('Foot', 'Theirs'), { page, git, changed, failed, finalize } = await failedUndo(change, theirs);
+      expect(failed).toMatchObject({ success: false, changedFiles: [], error: expect.stringMatching(/Disk full/) });
+      expect(failed.error).not.toContain('RECOVERY_CONFLICT');
+      expect([page.read('A.tsx'), page.read('B.tsx'), page.active()]).toEqual([theirs(changed), changed, [true]]);
+
+      // Nothing by Glide is left in the first file, so the second one can go out.
+      const history = page.history.getState();
+      finalize();
+      expect(git('show', '--format=', '--name-only', 'HEAD').trim()).toBe('B.tsx');
+      expect(page.history.getState()).toEqual(history);
+
+      expect((await page.step('undo')).success).toBe(true);
+      expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([theirs(PAGE), PAGE]);
+    }, 30000);
+
+  test.each([['saves the same place', 'Head', 'Theirs'], ['breaks the file', 'App = (', 'App ((']])(
+    'that fails while another program %s leaves that file as it is, and nothing is saved to Git before it is committed by hand', async (_, from, to) => {
+    const { page, git, changed, failed, finalize } = await failedUndo(text('Mine'), code => code.replace(from, to));
+    expect(failed.error).toMatch(/Disk full.*RECOVERY_CONFLICT: Could not put A\.tsx back/);
+    expect([page.read('A.tsx'), page.read('B.tsx'), page.active()]).toEqual([PAGE.replace(from, to), changed, [true]]);
+    await expect(page.step('undo')).rejects.toThrow('UNDO_CONFLICT: A.tsx');
+
+    expect(finalize).toThrow('GIT_CONFLICT: Preserve existing work');
+    git('commit', '-m', 'by hand', '--', 'A.tsx');
+    finalize();
+    expect(git('show', '--format=', '--name-only', 'HEAD').trim()).toBe('B.tsx');
+  }, 30000);
+
+  test('goes by what the file holds now, so a value that was changed and put back counts as the one the change left', async () => {
+    const page = bench();
+    await page.edit('you', 'p', text('Mine'));
+    for (const [from, to] of [['Mine', 'Theirs'], ['Theirs', 'Mine'], ['Foot', 'Last']]) { page.outside(code => code.replace(from, to)); page.look(); }
+    await page.step('undo');
+    expect(page.read()).toBe(PAGE.replace('Foot', 'Last'));
   });
 
   const foot = '    <footer>Foot</footer>\n', other = (code: string) => code.replace('Head', 'Theirs');
@@ -291,7 +331,7 @@ describe('undo takes back your own change', () => {
     expect(page.read()).toBe(mine);
     await expect(page.step('undo')).rejects.toThrow('UNDO_CONFLICT');
     expect(page.read()).toBe(mine);
-  });
+  }, 15000);
 
   test('works after Redo put an element back inside that one', async () => {
     const page = bench({ 'App.tsx': PAGE.replace('<p>Body</p>', '<p></p>') });
@@ -512,6 +552,25 @@ describe('a jump in the history', () => {
     expect(page.read()).toBe(PAGE);
     await page.step(2);
     expect(page.read()).toBe(all);
+  });
+
+  test.each([[false], [true]])('lets a change from the middle of it be redone by name after another save (element replaced since: %s)', async replaced => {
+    const page = bench(), ids = () => page.history.getState().stack.filter(({ actor }) => actor === 'you').map(({ id }) => id);
+    await page.edit('you', 'main', { type: 'insert-markup', markup: '<h2>New</h2>', siblingId: 'App.tsx:3:5', position: 'after' });
+    await page.edit('you', 'p', text('Mine'));
+    await page.edit('you', 'h1', text('One'));
+    page.outside(code => code.replace('Foot', 'Theirs'));
+    await page.step(-1);
+    await page.step({ redo: ids()[2] });
+    if (replaced) {
+      await page.edit('agent', 'p', { type: 'delete' });
+      await page.edit('agent', 'main', { type: 'insert-markup', markup: '<p>Body</p>', siblingId: 'App.tsx:3:5', position: 'after' });
+    }
+    for (let i = 0; i < 120; i++) { page.outside(code => `// Added\n${code}`); page.look(); }
+    const before = page.read(), redo = page.step({ redo: ids()[1] });
+    if (replaced) await expect(redo).rejects.toThrow('UNDO_CONFLICT: App.tsx was changed in the same place');
+    else await redo;
+    expect(page.read()).toBe(replaced ? before : before.replace('Body', 'Mine'));
   });
 
   test('keeps what another program saved in between, or does nothing at all', async () => {

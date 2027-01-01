@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'vitest';
+import { afterAll, afterEach, expect, test } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -7,12 +7,20 @@ import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { checkBranchName, finalizeEditorChanges, githubCompareUrl, publishBranch } from '../../packages/server/src/editor-git.js';
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
+let template = '';
+afterAll(() => fs.rmSync(template, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-git-')); roots.push(root);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
-  git('init'); git('config', 'user.email', 'test@example.invalid'); git('config', 'user.name', 'Test'); git('config', 'core.autocrlf', 'false');
   const write = (file: string, value: string) => fs.writeFileSync(path.join(root, file), value);
-  write('App.tsx', 'before'); write('Other.tsx', 'other'); git('add', '.'); git('commit', '-m', 'initial');
+  // Each test gets a copy of the first repository, because every git command takes a while on Windows.
+  if (template) fs.cpSync(template, root, { recursive: true });
+  else {
+    git('init'); git('config', 'user.email', 'test@example.invalid'); git('config', 'user.name', 'Test'); git('config', 'core.autocrlf', 'false');
+    write('App.tsx', 'before'); write('Other.tsx', 'other'); git('add', '.'); git('commit', '-m', 'initial');
+    template = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-git-'));
+    fs.cpSync(root, template, { recursive: true });
+  }
   return { root, git, write, diffs: [{ file: 'App.tsx', before: 'before', after: 'after', texts: new Set<string>() }] };
 }
 test('finalizes owned files while preserving unrelated staged and unstaged content', () => {
@@ -33,67 +41,145 @@ test.each(['staged', 'external', 'preexisting'])('refuses %s changes in an owned
   expect(f.git('rev-parse', 'HEAD')).toBe(head); expect(f.git('show', ':App.tsx')).toBe(index);
 }, 15000);
 
-test('work that was committed by hand does not stand in the way of later changes', () => {
+/** A history with its project, where `save` is a change by Glide and `f.write` one by another program. */
+function project() {
   const f = fixture(), history = new HistoryStore(f.root), head = () => f.git('rev-parse', 'HEAD');
   const save = (file: string, after: string) => {
     history.push({ description: 'Edit', diffs: [{ file, before: fs.readFileSync(path.join(f.root, file), 'utf8'), after }] });
     f.write(file, after);
   };
+  const byHand = (file: string) => { f.git('commit', '-m', 'by hand', '--', file); };
   const finalize = () => finalizeEditorChanges(f.root, history.savedDiffs(), 'editor change');
+  const committed = () => f.git('show', '--format=', '--name-only', 'HEAD').trim();
+  return { f, head, save, byHand, finalize, committed };
+}
+
+test('work that was committed by hand does not stand in the way of later changes', () => {
+  const { f, head, save, byHand, finalize, committed } = project();
   save('App.tsx', 'glide'); f.write('App.tsx', 'outside'); save('App.tsx', 'outside and glide');
   const start = head();
   expect(finalize).toThrow('GIT_CONFLICT');
   expect(head()).toBe(start);
 
-  f.git('commit', '-am', 'by hand');
+  byHand('App.tsx');
   expect(finalize).toThrow('GIT_CONFLICT: No editor-owned changes to commit.');
   save('Other.tsx', 'glide');
   finalize();
-  expect(f.git('show', '--format=', '--name-only', 'HEAD').trim()).toBe('Other.tsx');
+  expect(committed()).toBe('Other.tsx');
 
   // A change after that commit goes out alone, also one that puts an earlier text back.
   save('App.tsx', 'more'); save('App.tsx', 'outside and glide'); save('App.tsx', 'outside');
   finalize();
   expect(f.git('show', 'HEAD:App.tsx')).toBe('outside');
+}, 30000);
 
-  // Changes that cancel each other out leave nothing to commit, in a file with other work and in one that is not in git.
+test('changes that cancel each other out leave nothing to commit, in a file with other work and in one that is not in git', () => {
+  const { f, save, finalize, committed } = project();
   f.write('App.tsx', 'work'); save('App.tsx', 'glide'); save('App.tsx', 'work');
   f.write('New.tsx', 'new'); save('New.tsx', 'glide'); save('New.tsx', 'new');
-  save('Other.tsx', 'also'); finalize();
-  expect(f.git('show', '--format=', '--name-only', 'HEAD').trim()).toBe('Other.tsx');
+  save('Other.tsx', 'also');
+  finalize();
+  expect(committed()).toBe('Other.tsx');
+}, 30000);
 
+test('a file leaves nothing to commit when its work is in a commit with what others did since, or its deletion is', () => {
+  const { f, save, byHand, finalize } = project();
+  save('App.tsx', 'glide'); f.write('App.tsx', 'glide and others'); byHand('App.tsx');
+  save('Other.tsx', 'glide'); fs.rmSync(path.join(f.root, 'Other.tsx')); byHand('Other.tsx');
+  expect(finalize).toThrow('GIT_CONFLICT: No editor-owned changes to commit.');
+}, 30000);
+
+test('nothing goes out while a file has work by Glide that is not committed, also when that file was deleted', () => {
+  const { f, head, save, byHand, finalize } = project();
   // Glide took back what was committed by hand, and then someone else went on.
-  save('App.tsx', 'glide'); f.git('add', 'App.tsx'); f.git('commit', '-m', 'by hand'); save('App.tsx', 'work'); f.write('App.tsx', 'work by others');
+  save('App.tsx', 'glide'); byHand('App.tsx'); save('App.tsx', 'before'); f.write('App.tsx', 'work by others');
   save('Other.tsx', 'next');
+  const start = head();
   expect(finalize).toThrow('GIT_CONFLICT');
-
-  // A deleted file can hold the only changes by Glide that are not committed, so nothing else goes out without it.
   fs.rmSync(path.join(f.root, 'App.tsx'));
-  const before = head();
   expect(finalize).toThrow('GIT_CONFLICT: App.tsx was deleted');
   f.git('rm', '-q', '--cached', 'App.tsx');
   expect(finalize).toThrow('GIT_CONFLICT: App.tsx was deleted');
-  expect(head()).toBe(before);
-  f.git('reset', '-q', 'HEAD', 'App.tsx'); f.git('checkout', '--', 'App.tsx');
+  expect(head()).toBe(start);
 
-  // Its last changes cancel each other out, but the one from before is still in the file.
-  save('App.tsx', 'glide again'); f.write('App.tsx', 'both'); save('App.tsx', 'more'); save('App.tsx', 'both');
-  expect(finalize).toThrow('GIT_CONFLICT: Preserve existing work');
-  // The same when it took back what was committed by hand.
-  f.git('commit', '-m', 'both', '--', 'App.tsx'); save('App.tsx', 'glide'); f.git('commit', '-m', 'glide', '--', 'App.tsx'); save('App.tsx', 'both');
-  f.write('App.tsx', 'outside'); save('App.tsx', 'more'); save('App.tsx', 'outside');
-  expect(finalize).toThrow('GIT_CONFLICT: Preserve existing work');
-  f.write('App.tsx', 'both');
-  // All of its work is committed here, and what others did since is theirs.
-  f.git('commit', '-m', 'both', '--', 'App.tsx'); f.write('App.tsx', 'work by others');
+  // A deletion that is committed leaves nothing of it.
+  f.git('commit', '-m', 'deleted');
   finalize();
-  expect(f.git('show', '--format=', '--name-only', 'HEAD').trim()).toBe('Other.tsx');
+  expect(f.git('show', 'HEAD:Other.tsx')).toBe('next');
+}, 30000);
+
+test('the last changes to a file can cancel each other out while one from before is still in it', () => {
+  const { f, save, byHand, finalize, committed } = project();
+  save('App.tsx', 'glide'); f.write('App.tsx', 'both'); save('App.tsx', 'more'); save('App.tsx', 'both');
+  expect(finalize).toThrow('GIT_CONFLICT: Preserve existing work');
+  // All of its work is committed here, and what others did since is theirs.
+  byHand('App.tsx'); f.write('App.tsx', 'work by others');
+  save('Other.tsx', 'next');
+  finalize();
+  expect(committed()).toBe('Other.tsx');
   expect(f.git('show', 'HEAD:App.tsx')).toBe('both');
 
-  f.write('App.tsx', 'newer'); f.git('commit', '-m', 'newer', '--', 'App.tsx'); f.git('rm', '-q', 'App.tsx'); f.git('commit', '-m', 'deleted');
-  save('Other.tsx', 'again');
+  // That stays so after more changes that cancel each other out.
+  save('App.tsx', 'again'); save('App.tsx', 'work by others');
+  expect(finalize).toThrow('GIT_CONFLICT: No editor-owned changes to commit.');
+}, 30000);
+
+test.each([[false, 'GIT_CONFLICT: No editor-owned changes to commit.'], [true, 'GIT_CONFLICT: Preserve existing work']])(
+  'changes that cancel out count with the ones before another save, whose commit was taken back: %s', (takenBack, error) => {
+    const f = fixture(), history = new HistoryStore(f.root);
+    const save = (before: string, after: string) => { history.push({ description: 'Edit', diffs: [{ file: 'App.tsx', before, after }] }); f.write('App.tsx', after); };
+    const finalize = () => finalizeEditorChanges(f.root, history.savedDiffs(), 'editor change');
+    save('before', 'glide'); f.git('commit', '-am', 'by hand');
+    if (takenBack) save('glide', 'before');
+    f.write('App.tsx', 'others');
+    // What others did after the commit is theirs.
+    if (!takenBack) expect(finalize).toThrow(error);
+    save('others', 'more'); save('more', 'others');
+    expect(finalize).toThrow(error);
+  }, 15000);
+
+test('a text that another program took away and put back does not hide what was committed meanwhile', () => {
+  const f = fixture(), root = fs.realpathSync.native(f.root), history = new HistoryStore(root), file = path.join(root, 'App.tsx');
+  const save = (before: string, after: string) => { history.push({ description: 'Edit', diffs: [{ file, before, after }] }); f.write('App.tsx', after); };
+  const outside = (text: string) => { f.write('App.tsx', text); history.noteOutsideSave('App.tsx'); };
+  const finalize = () => finalizeEditorChanges(f.root, history.savedDiffs(), 'editor change');
+  // Everything here is by Glide, so it goes out.
+  save('before', 'one'); outside('others'); outside('one'); save('one', 'two');
+  finalize(); history.clear();
+  expect(f.git('show', 'HEAD:App.tsx')).toBe('two');
+
+  outside('theirs'); save('theirs', 'theirs and glide'); outside('glide');
+  f.git('commit', '-am', 'by hand');
+  outside('theirs and glide'); save('theirs and glide', 'theirs');
+  // That Glide took its change back is not committed.
+  expect(finalize).toThrow('GIT_CONFLICT: Preserve existing work');
+  outside('others'); save('others', 'more'); save('more', 'others');
+  expect(finalize).toThrow('GIT_CONFLICT: Preserve existing work');
+}, 15000);
+
+test.each(['one file with too many texts', 'too many files'])('%s is committed by hand when Glide no longer keeps what it needs for that', kind => {
+  const f = fixture(), history = new HistoryStore(f.root);
+  const save = (file: string, before: string, after: string) => history.push({ description: 'Edit', diffs: [{ file, before, after }] });
+  const finalize = () => finalizeEditorChanges(f.root, history.savedDiffs().filter(({ file }) => !file.startsWith('many')), 'editor change');
+  f.write('App.tsx', 'glide'); save('App.tsx', 'before', 'glide');
+  if (kind === 'too many files') {
+    for (let i = 0; i < 1000; i++) save(`many${i}.tsx`, 'a', 'b');
+    // The one that was saved longest ago is next.
+    save('many0.tsx', 'b', 'c'); save('many1000.tsx', 'a', 'b');
+    expect(history.savedDiffs().filter(({ after }) => after === undefined).map(({ file }) => file)).toEqual(['App.tsx', 'many1.tsx']);
+  }
+  // Each of these cancels itself out, and another program saves after it.
+  else for (let i = 0; i < 6000; i++) { save('App.tsx', `others ${i}`, `glide ${i}`); save('App.tsx', `glide ${i}`, `others ${i}`); }
+  expect(finalize).toThrow('GIT_CONFLICT');
+  const { texts, earlier } = history.savedDiffs().find(({ file }) => file === 'App.tsx')!;
+  expect(texts.size + earlier!.commits.size).toBeLessThan(10_001);
+  f.git('commit', '-am', 'by hand');
+  // Glide still knows which text the last save left, so what others do after this commit is theirs.
+  f.write('App.tsx', 'others');
+  if (kind === 'too many files') expect(finalize).toThrow('GIT_CONFLICT: No editor-owned changes to commit.');
+  f.write('App.tsx', 'more'); save('App.tsx', 'glide', 'more');
   finalize();
-  expect(f.git('show', 'HEAD:Other.tsx')).toBe('again');
+  expect(f.git('show', 'HEAD:App.tsx')).toBe('more');
 }, 30000);
 
 test('finalizes editor changes inside a monorepo package subdirectory and with CRLF autocrlf checkouts', () => {

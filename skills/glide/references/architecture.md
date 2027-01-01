@@ -92,7 +92,7 @@ The selection and staged edits follow their elements; a selection ends when its 
   After any of these an agent finds the element again with `get_tree`, reads it with `get_source`, and checks that the edit still fits.
 
 - **Element gate (JSX).** An optional hash on the element gives `STALE_NODE` if the element changed.
-- **Atomic write.** Each file is written to a temp file, checked again, then renamed. A failure restores the files already written (including multi-file edits such as CSS keyframe animations). A file that another program saved in between is left as it is, so its save is not lost, and `RECOVERY_CONFLICT` names that file.
+- **Atomic write.** Each file is written to a temp file, checked again, then renamed. A failure restores the files already written (including multi-file edits such as CSS keyframe animations). A file that another program saved in between is left as it is, so its save is not lost, and `RECOVERY_CONFLICT` names that file. A failed undo or redo is first taken out of that save, and the file is only left as it is when that cannot be done exactly.
 - **Path safety.** Files must be in the project, not in `.git` or `node_modules`, and not a symlink escape or a hard link. Each of the 200 files read last is checked again when Glide looks for outside saves: one that a link took out of the project is not read.
 
 Error codes thrown across `packages/`:
