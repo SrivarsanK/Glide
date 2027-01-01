@@ -2,6 +2,7 @@
 import vm from 'node:vm';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
+import * as path from 'node:path';
 import { parse } from '@babel/parser';
 import { describe, expect, test } from 'vitest';
 import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
@@ -10,6 +11,8 @@ import { createSourceMapping } from '../../packages/overlay/src/source-mapping.j
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { buildBridgeScript } from '../../packages/vite-plugin/src/index.js';
 import { buildGlideBridgeInlineScript } from '../../packages/server/src/ws-server.js';
+import { HistoryStore } from '../../packages/server/src/history-manager.js';
+import { MutationService } from '../../packages/server/src/mutation-service.js';
 import { transformTemplateBatch } from '../../packages/server/src/template-mutations.js';
 import { transformJSXBatch } from '../../packages/ast-writer/src/index.js';
 import { DEFAULT_CONFIG, loadTailwindTheme } from '../../packages/core/src/index.js';
@@ -398,6 +401,63 @@ describe('editor', () => {
 
     save('again', "action: 'redo', deletedSourceIds: ['src/App.tsx:5:40']");
     expect(anchor()).toMatchObject({ comment: { gone: true, reviveDigest: 'merged' }, draft: { gone: true, reviveDigest: 'merged' } });
+  });
+
+  // D deletes the element of the request. A is a change by an agent to another one.
+  test.each([
+    ['D, A, undo D, redo D, undo D, undo A', ['D', 'A', '-D', '+D', '-D', '-A']],
+    ['A, D, undo D, undo A, redo A', ['A', 'D', '-D', '-A', '+A']],
+    ['D, A, undo D, redo D, undo D, back to the start', ['D', 'A', '-D', '+D', '-D', 'start']],
+  ])('a request stays on its element while changes to others are undone: %s', async (_name, steps) => {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-pin-'))), file = path.join(root, 'src/App.tsx');
+    try {
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(file, 'const App = () => (\n  <main>\n    <p>Body</p>\n    <footer>Foot</footer>\n  </main>\n);\n');
+      const history = new HistoryStore(root), ids: Record<string, string> = {};
+      const service = new MutationService(root, { onPersist: (diffs, _operations, meta) => history.push({ description: 'Edit', diffs, ...meta }) });
+      const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor', 'historyListed', ...saved]);
+      context.version = service.revisions.observe(file, fs.readFileSync(file, 'utf8'));
+      vm.runInContext(`
+        canvasComments = [{ id: 'c_1', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 1, source: 'src/App.tsx:3:5', tag: 'p', kind: 'request' }];
+        draftAnchor = { source: 'src/App.tsx:3:5', tag: 'p' };
+        fileDigests.set('src/App.tsx', version);
+      `, context);
+      for (const step of steps) {
+        const code = fs.readFileSync(file, 'utf8'), entry = history.getState().stack.find(({ id }) => id === ids[step.slice(1)]);
+        const named = { id: entry?.id ?? '', timestamp: entry?.timestamp ?? 0 };
+        const edit = (tag: string, change: { type: 'delete' } | { type: 'text'; value: string }, actor: 'you' | 'agent') => service.execute(step, [{
+          operationId: step, filePath: 'src/App.tsx', expectedDigest: service.revisions.observe(file, code), change,
+          line: code.split('\n').findIndex(line => line.includes(`<${tag}`)) + 1, column: 5,
+        }], actor);
+        const result = step === 'D' ? await edit('p', { type: 'delete' }, 'you') : step === 'A' ? await edit('footer', { type: 'text', value: 'Agent' }, 'agent')
+          : await service.restoreHistory(String(Math.random()), history, step === 'start' ? -1 : step[0] === '-' ? { undo: named } : { redo: named });
+        expect(result.success, result.error).toBe(true);
+        const { stack, currentIndex } = history.getState();
+        ids[step] = stack.at(-1)!.id;
+        Object.assign(context, { stack, currentIndex, reply: { ...result, action: step.length === 1 ? 'edit' : step[0] === '+' ? 'redo' : step === 'start' ? -1 : 'undo' } });
+        vm.runInContext('historyPanel.show(stack, currentIndex); applyTransactionMappings(reply)', context);
+        const there = fs.readFileSync(file, 'utf8').includes('<p>');
+        expect(vm.runInContext('[canvasComments[0], draftAnchor].map(item => [!item.gone, item.source.slice(0, 15)])', context), step).toEqual([[there, 'src/App.tsx:3:5'], [there, 'src/App.tsx:3:5']]);
+      }
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test.each([
+    ['the element itself', 'at80', '3:80', 'aaaaaaaa', false],
+    ['another element', 'at80', '3:12', 'aaaaaaaa', true],
+    ['other content at its place', 'at80', '3:80', 'bbbbbbbb', true],
+    ['its place in another version', 'other', '3:80', 'aaaaaaaa', true],
+  ])('a step back past the change that a revived request was checked at names %s', (_name, oldDigest, place, oldHash, gone) => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor', 'historyListed', ...saved]);
+    vm.runInContext(`
+      canvasComments = [{ id: 'c_1', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 1, source: 'src/App.tsx:3:80:aaaaaaaa', tag: 'p', kind: 'request',
+        digest: 'at80', reviveDigest: 'at80', goneEntry: 'delete', verifiedEntry: 'move' }];
+      draftAnchor = null;
+      historyPanel.show(${stackAt([{ id: 'base' }, { id: 'move' }, { id: 'delete' }], 0)}, 0);
+      applyTransactionMappings({ success: true, action: 'undo', changedFiles: [{ path: 'src/App.tsx', oldDigest: '${oldDigest}', newDigest: 'before' }], selectionRemaps: [
+        { oldSourceId: 'src/App.tsx:${place}', oldHash: '${oldHash}', newHash: '${oldHash}', newCoordinates: { line: ${Number(place[0])}, column: ${Number(place.slice(2))} } }] });
+    `, context);
+    expect(vm.runInContext('!!canvasComments[0].gone', context)).toBe(gone);
   });
 
   test('undo past a revived request detaches it, and the same bytes from another delete do not', () => {

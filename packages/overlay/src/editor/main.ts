@@ -1381,7 +1381,7 @@ function applyTransactionMappings(message, untracked = []) {
   staging.remap(message, remap);
 
   // A deleted element keeps its last reference. Remapping it would attach the request to whatever landed there.
-  // shortcut: undo past the snapshot that revived a request detaches it instead of retargeting the source. Upgrade when a restoration should follow the element.
+  // shortcut: undo past the snapshot that revived a request detaches it when the server does not name its element, upgrade when it names every one.
   const restoring = message.action === 'undo' || message.action === 'redo' || typeof message.action === 'number';
   // The reply to a save or a history step names where it landed. Any other change has only the last known position to go by.
   if (message.history) historyPanel.moveTo(message.history);
@@ -1409,10 +1409,10 @@ function applyTransactionMappings(message, untracked = []) {
     if (!pinFollows(item)) return { ...item, digest: versionOf(item) };
     return { ...item, source: remap(item.source), digest: file.next, ...(isRewritten(item) || isUnsure(item) ? { changed: true } : {}) };
   };
-  const movedSource = item => {
-    if (!remaps.length) return false;
-    const at = value => { const parsed = parseSource(value); return parsed ? parsed.line + ':' + parsed.column : ''; };
-    return at(movePin(item).source) !== at(item.source);
+  // The server names each element that a step keeps, also one that stays in its place.
+  const isKept = item => {
+    const { file, line, column, hash } = parseSource(item.source) || {};
+    return pinFollows(item) && remaps.some(({ oldSourceId, oldHash }) => oldSourceId === file + ':' + line + ':' + column && (!hash || hash === oldHash));
   };
   const applyAnchor = item => {
     if (!item || !item.source) return item;
@@ -1447,11 +1447,11 @@ function applyTransactionMappings(message, untracked = []) {
     if (!item.gone && item.goneEntry && historyId && item.goneEntry === historyId) return { ...item, gone: true };
     // A jump can land past that entry. Every later snapshot still contains the deletion.
     const goneAt = (!item.gone && restoring && item.goneEntry && history) ? history.findIndex(entry => entry && entry.id === item.goneEntry) : -1;
-    if (goneAt >= 0 && !history[goneAt].undone && file && file.next && file.next !== item.reviveDigest && !movedSource(item)) {
+    if (goneAt >= 0 && !history[goneAt].undone && file && file.next && file.next !== item.reviveDigest && !isKept(item)) {
       return { ...item, gone: true };
     }
     const verifiedAt = (!item.gone && restoring && item.verifiedEntry && history) ? history.findIndex(entry => entry && entry.id === item.verifiedEntry) : -1;
-    if (verifiedAt >= 0 && history[verifiedAt].undone && file && file.next && file.next !== item.reviveDigest && !movedSource(item)) {
+    if (verifiedAt >= 0 && history[verifiedAt].undone && file && file.next && file.next !== item.reviveDigest && !isKept(item)) {
       return { ...item, gone: true };
     }
     return item;

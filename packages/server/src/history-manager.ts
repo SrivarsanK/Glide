@@ -271,9 +271,14 @@ function composeTransitions(first: HistoryTransition, second: HistoryTransition,
   };
 }
 
-/** Where the elements go when these files change, for a merged text that no edit describes. */
-function compareFiles(diffs: FileDiff[]): HistoryTransition {
-  const transition: HistoryTransition = { selectionRemaps: [], deletedSourceIds: [], createdSourceIds: [] };
+/** What a change does to the elements when these of its files were merged: no edit describes those texts. */
+function withMerged(entry: HistoryEntry, diffs: FileDiff[], projectRoot?: string): HistoryTransition {
+  const isApart = (id: string) => !diffs.some(diff => diffMatchesPath(diff, parseSourceId(id)?.file ?? '', projectRoot));
+  const { selectionRemaps, deletedSourceIds, createdSourceIds } = entryTransition(entry);
+  const transition: HistoryTransition = {
+    selectionRemaps: selectionRemaps.filter(remap => isApart(remap.oldSourceId)),
+    deletedSourceIds: deletedSourceIds.filter(isApart), createdSourceIds: createdSourceIds.filter(isApart),
+  };
   for (const { file, before, after, aliases = [] } of diffs) {
     const { moves, rewritten, gone, created } = compareVersions(file, before, after);
     const newDigest = fileDigest(after);
@@ -457,7 +462,7 @@ export class HistoryStore {
     let { undos } = this;
     for (const entry of this.chosen(action)) {
       const undo = !entry.undone;
-      let exact = true;
+      const merged: FileDiff[] = [];
       const origins = new Map<string, RestoreOrigin>();
       const diffs = entry.diffs.map(diff => {
         const [base, ours] = undo ? [diff.after, diff.before] : [diff.before, diff.after], previous = writes.get(diff.file);
@@ -466,7 +471,6 @@ export class HistoryStore {
           const by = [...savers(diff.file, base, diff.versions?.[undo ? 1 : 0])].map(actor => BY[actor]).join(' or ') || 'a later change';
           throw new Error(`UNDO_CONFLICT: ${path.basename(diff.file)} was changed in the same place by ${by}. Nothing was ${undo ? 'undone' : 'redone'}.`);
         }
-        exact &&= before === base;
         // With changes by others in it, the file is at a version that it was not at before.
         const saved = before === base ? diff.versions : undefined, version = diff.versions?.[undo ? 0 : 1];
         if ((!saved || (previous && !previous.versions)) && version) origins.set(diff.file, { version, moves: compareVersions(diff.file, ours, after).moves });
@@ -478,10 +482,12 @@ export class HistoryStore {
           versions: previous ? joinVersions(previous.versions, versions) : versions,
           steps: previous?.steps ?? [],
         });
-        return { ...diff, ...(undo ? { before: after, after: before } : { before, after }), versions: saved };
+        const now = { ...diff, ...(undo ? { before: after, after: before } : { before, after }), versions: saved };
+        if (before !== base) merged.push(now);
+        return now;
       });
-      // What the edit said about its elements holds as long as nobody else changed the files.
-      const now = exact ? entry : { ...entry, ...compareFiles(diffs), diffs };
+      // What the edit said about the elements of a file holds as long as nobody else changed that one.
+      const now = merged.length ? { ...entry, ...withMerged(entry, merged, this.projectRoot), diffs } : entry;
       const step = undo ? invertEntry(now, this.projectRoot) : entryTransition(now);
       transition = composeTransitions(transition, step, this.projectRoot);
       for (const diff of now.diffs) {

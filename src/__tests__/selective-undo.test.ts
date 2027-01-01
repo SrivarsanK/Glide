@@ -106,6 +106,38 @@ describe('undo takes back your own change', () => {
     expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([PAGE, PAGE]);
   });
 
+  test('a file that nobody changed since keeps what the edit said about its elements', async () => {
+    const twins = PAGE.replace('<h1>Head</h1>', '<b>Same</b>').replace('<p>Body</p>', '<b>Same</b>');
+    const page = bench({ 'A.tsx': twins, 'B.tsx': PAGE });
+    const both = async (id: string) => page.service.execute(id, ['A.tsx', 'B.tsx'].map((file, index) => ({
+      operationId: String(index), filePath: file, expectedDigest: page.service.revisions.observe(path.join(page.service.projectRoot, file), page.read(file)),
+      line: 3, column: 5, change: index ? text('Mine') : { type: 'delete' as const },
+    })), 'you');
+    expect((await both('both')).success).toBe(true);
+    page.outside(code => code.replace('Foot', 'Theirs'), 'B.tsx');
+    const { selectionRemaps, deletedSourceIds, createdSourceIds } = await page.step('undo');
+    expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([twins, PAGE.replace('Foot', 'Theirs')]);
+    const places = (file: string) => selectionRemaps!.filter(({ oldSourceId }) => oldSourceId.startsWith(file))
+      .map(({ oldSourceId, newCoordinates: { line, column } }) => `${oldSourceId.slice(file.length + 1)} ${line}:${column}`).sort();
+    // The text alone cannot tell which of the two came back. The edit can.
+    expect(places('A.tsx')).toEqual(['2:3 2:3', '3:5 4:5', '4:5 5:5']);
+    expect(places('B.tsx')).toEqual(['2:3 2:3', '3:5 3:5', '4:5 4:5', '5:5 5:5']);
+    expect([deletedSourceIds, createdSourceIds!.filter(id => id.startsWith('A.tsx'))]).toEqual([[], ['A.tsx:3:5']]);
+  });
+
+  test('and says of a merged file only what the step did to its text', async () => {
+    const undone = async (change: SourceChange) => {
+      const page = bench();
+      await page.edit('you', 'p', change);
+      page.outside(code => code.replace('    <h1>', '    <h2>New</h2>\n    <h1>'));
+      const { createdSourceIds, deletedSourceIds } = await page.step('undo');
+      return [createdSourceIds, deletedSourceIds].map(ids => ids!.filter(id => id.startsWith('App.tsx')));
+    };
+    expect(await undone({ type: 'delete' })).toEqual([['App.tsx:5:5'], []]);
+    // The copy stands on the line of the original. The text does not tell which of the two went, so neither is taken for the one that stays.
+    expect(await undone({ type: 'duplicate', source: 'App.tsx:4:5' })).toEqual([['App.tsx:5:5'], ['App.tsx:5:5', 'App.tsx:5:16']]);
+  });
+
   test.each([
     ['an agent', async (page: ReturnType<typeof bench>) => { await page.edit('agent', 'h1', text('Theirs')); }],
     ['another program', async (page: ReturnType<typeof bench>) => { page.outside(code => code.replace('Mine', 'Theirs')); }],
@@ -599,11 +631,11 @@ describe('mergeChange', () => {
     for (const pair of ['padding paddingTop', 'paddingInline paddingLeft', 'paddingBlockStart paddingTop', 'inset left', 'insetBlock bottom', 'margin marginInlineEnd',
       'border borderColor', 'borderTop borderWidth', 'borderTopColor borderColor', 'border borderImage', 'borderRadius borderTopLeftRadius', 'background backgroundColor',
       'font lineHeight', 'font fontSize', 'flex flexGrow', 'flexFlow flexWrap', 'gap rowGap', 'overflow overflowX', 'gridArea gridRowStart', 'grid gridTemplateColumns',
-      'placeItems alignItems', 'columns columnCount', 'transition transitionDuration', 'all color', 'WebkitMask maskImage', 'inlineSize width', 'gridGap rowGap', 'padding-top padding', 'border-left border-style']) {
+      'placeItems alignItems', 'columns columnCount', 'transition transitionDuration', 'all color', 'WebkitMask maskImage', 'inlineSize width', 'gridGap rowGap', 'marginInlineStart marginInline', 'marginInlineEnd marginLeft', 'borderStartStartRadius borderTopLeftRadius', 'borderStartStartRadius borderRadius', 'padding-top padding', 'border-left border-style']) {
       expect(compete(pair), pair).toEqual([true, true]);
     }
     for (const pair of ['paddingTop margin', 'paddingTop paddingBottom', 'paddingInline paddingTop', 'top left', 'width borderWidth', 'color borderColor', 'border borderRadius',
-      'borderTop borderLeftColor', 'borderTopWidth borderTopColor', 'borderTopLeftRadius borderTopRightRadius', 'borderTop borderTopLeftRadius', 'flex flexDirection', 'flexFlow flexGrow', 'fontSize lineHeight',
+      'borderTop borderLeftColor', 'borderTopWidth borderTopColor', 'borderTopLeftRadius borderTopRightRadius', 'marginInlineStart marginInlineEnd', 'insetBlockStart insetBlockEnd', 'borderInlineStartWidth borderInlineEndWidth', 'marginInlineStart marginBlockStart', 'borderStartStartRadius borderEndEndRadius', 'borderTop borderTopLeftRadius', 'flex flexDirection', 'flexFlow flexGrow', 'fontSize lineHeight',
       'overflow overflowWrap', 'transform transformOrigin', 'outline outlineOffset', 'rowGap columnGap', 'color colorScheme', 'all --brand', '--a --a-b', 'padding-top margin']) {
       expect(compete(pair), pair).toEqual([false, false]);
     }
@@ -614,14 +646,14 @@ test('two classes compete when they set the same property, or a part of it, at t
   const theme = { ...defaultTailwindTheme(), version: 4 as const };
   const compete = (pair: string) => { const [a, b] = pair.split(' '); return [setSameProperty(a, b, theme), setSameProperty(b, a, theme)]; };
   for (const pair of ['p-2 p-8', 'px-4 p-2', 'pt-4 py-2', '-mx-1 m-2', 'size-4 w-4', 'gap-x-2 gap-4', 'inset-0 top-0', 'inset-x-0 left-2',
-    'rounded-t-lg rounded', 'rounded-t-lg rounded-tl-sm', 'rounded-s-lg rounded-tl-sm', 'rounded-full rounded-br-lg', 'border-t border', 'md:hover:p-2 hover:md:p-4',
+    'rounded-t-lg rounded', 'rounded-t-lg rounded-tl-sm', 'rounded-s-lg rounded-tl-sm', 'rounded-s-lg rounded-ss-sm', 'rounded-e-lg rounded-se-sm', 'rounded-e-lg rounded', 'rounded-full rounded-br-lg', 'border-t border', 'md:hover:p-2 hover:md:p-4',
     'grid-cols-2 grid-cols-4', 'flex hidden', 'md:hidden md:table-cell', 'inline-table contents', 'italic not-italic', 'underline no-underline', 'uppercase normal-case',
     'visible invisible', 'antialiased subpixel-antialiased', 'truncate whitespace-normal', 'truncate overflow-auto']) {
     expect(compete(pair), pair).toEqual([true, true]);
   }
   for (const pair of ['pt-4 pb-2', 'px-4 py-2', 'gap-x-2 gap-y-4', 'inset-x-0 top-0', 'w-4 h-4', 'w-4 min-w-4', 'text-sm text-red-500', 'font-bold font-sans',
     'border-2 border-red-500', 'flex flex-col', 'flex-col hidden', 'flex flex-1', 'grid grid-cols-2', 'table table-auto', 'underline uppercase', 'md:p-2 p-4', 'hover:p-2 focus:p-2',
-    'rounded-tl-lg rounded-br-lg', 'rounded-t-lg rounded-b-lg', 'rounded-l-lg rounded-tr-sm', 'truncate text-sm', 'flex md:hidden']) {
+    'rounded-s-lg rounded-e-lg', 'rounded-ss-lg rounded-es-lg', 'rounded-s-lg rounded-ee-sm', 'rounded-tl-lg rounded-br-lg', 'rounded-t-lg rounded-b-lg', 'rounded-l-lg rounded-tr-sm', 'truncate text-sm', 'flex md:hidden']) {
     expect(compete(pair), pair).toEqual([false, false]);
   }
 });

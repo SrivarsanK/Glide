@@ -548,8 +548,10 @@ const KEYWORDS = [
 ];
 /** What `truncate` sets. */
 const TRUNCATE = /^(?:overflow|whitespace)-|^text-(?:ellipsis|clip)$/;
-/** The corners that a class rounds. Those of a logical one, such as `rounded-s`, depend on how the text runs, so it can be any. */
-const CORNERS: Record<string, string> = { t: 'ab', r: 'bc', b: 'cd', l: 'da', tl: 'a', tr: 'b', br: 'c', bl: 'd' };
+/** The corners that a class rounds, as a to d. W to z are those named by how the text runs, so each can be any of a to d. */
+const CORNERS: Record<string, string> = {
+  t: 'ab', r: 'bc', b: 'cd', l: 'da', tl: 'a', tr: 'b', br: 'c', bl: 'd', s: 'wz', e: 'xy', ss: 'w', se: 'x', ee: 'y', es: 'z',
+};
 
 /**
  * Whether two classes set the same property, or one a part of the other's, at the same width and in the same state.
@@ -566,7 +568,7 @@ export function setSameProperty(a: string, b: string, theme: TailwindTheme): boo
   const groups = [one, other].map(({ name }) => KEYWORDS.findIndex(group => group.test(name)));
   if (groups.some(group => group >= 0)) return groups[0] === groups[1];
   const [rounds, othersRounds] = [one, other].map(({ name }) => (/^rounded(?:-|$)/.test(name) ? CORNERS[name.split('-')[1]] ?? 'abcd' : ''));
-  if (rounds && othersRounds) return [...rounds].some(corner => othersRounds.includes(corner));
+  if (rounds && othersRounds) return (rounds >= 'w') !== (othersRounds >= 'w') || [...rounds].some(corner => othersRounds.includes(corner));
   if (reaches(one, other) || reaches(other, one)) return true;
   return !(one.sets.length && other.sets.length) && one.name.split('-')[0] === other.name.split('-')[0];
 }
