@@ -202,7 +202,8 @@ test.each([false, true])('open editors hear of the step an agent edit made, then
     messages.push(message);
     if (message.type === 'tree') resolve(message);
   }));
-  const reply = await fetch(run.url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${run.token}` },
+  // The next variant starts a server on the same port, and must not get this connection.
+  const reply = await fetch(run.url, { method: 'POST', headers: { connection: 'close', 'content-type': 'application/json', authorization: `Bearer ${run.token}` },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'delete_element', arguments: { source: 'App.tsx:3:5' } } }) });
   expect((await reply.json()).result.isError).toBeUndefined();
   const { digest } = await tree;
