@@ -27,6 +27,7 @@ import {
   type ClientMessage,
   type ComponentTreeNode,
   type GlideConfig,
+  type HistoryStepName,
   type InspectedAnimation,
   type MutationResult,
   type ServerMessage,
@@ -34,7 +35,7 @@ import {
   type WorkspaceObject,
 } from '@srivarsank/core';
 import { inspectJSXProps, jsxElementRange, listWorkspaceObjects } from '@srivarsank/ast-writer';
-import type { HistoryStore } from './history-manager.js';
+import type { HistoryAction, HistoryStore } from './history-manager.js';
 import { type MutationOperation, type MutationService } from './mutation-service.js';
 import { handleInspectScopes } from './edit-scopes.js';
 import type { Place } from './revisions.js';
@@ -826,11 +827,11 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
     return;
   }
   try {
-    const entry = message.type === 'JUMP_TO_HISTORY' ? undefined : message.entry;
     // In one order, so that the same request sent again is the same.
-    const name = entry && { id: entry.id, timestamp: entry.timestamp };
-    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history,
-      !name ? action : action === 'redo' ? { redo: name } : { undo: name }, ctx.pageOf(ws));
+    const nameOf = ({ id, timestamp }: HistoryStepName) => ({ id, timestamp });
+    const step: HistoryAction = message.type === 'JUMP_TO_HISTORY' ? (message.stack ? { jump: message.index!, stack: message.stack.map(nameOf) } : action)
+      : !message.entry ? action : action === 'redo' ? { redo: nameOf(message.entry) } : { undo: nameOf(message.entry) };
+    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, step, ctx.pageOf(ws));
     const outcome = { action, ...result, history: ctx.history.getPosition() };
     if (result.success) {
       const isNews = ctx.isNews(result);

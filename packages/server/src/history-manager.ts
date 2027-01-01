@@ -296,8 +296,8 @@ function withMerged(entry: HistoryEntry, diffs: FileDiff[], projectRoot?: string
 
 const BY: Record<Actor, string> = { you: 'a later change of yours', agent: 'an agent', external: 'another program' };
 
-/** What to undo or redo: the newest change it applies to, one change by its ID, or everything up to an index. */
-export type HistoryAction = 'undo' | 'redo' | { undo: HistoryStepName } | { redo: HistoryStepName } | number;
+/** What to undo or redo: the newest change it applies to, one change by its ID, or everything up to an index, of this list if one is given. */
+export type HistoryAction = 'undo' | 'redo' | { undo: HistoryStepName } | { redo: HistoryStepName } | number | { jump: number; stack: HistoryStepName[] };
 
 /** Whether an entry is a change that Glide can take back now. A save by another program never is. */
 const counts = ({ actor, undone }: HistoryEntry): boolean => !undone && actor !== 'external';
@@ -425,6 +425,14 @@ export class HistoryStore {
 
   /** The changes an action undoes or redoes, in the order to do it. */
   private chosen(action: HistoryAction): HistoryEntry[] {
+    if (typeof action === 'object' && 'jump' in action) {
+      // Another editor or an agent can have added or removed a row since, and then the index is for another one.
+      const seen = action.stack;
+      if (seen.length !== this.stack.length || this.stack.some(({ id, timestamp }, i) => id !== seen[i].id || timestamp !== seen[i].timestamp)) {
+        throw new Error('HISTORY_CONFLICT: Nothing changed. The history has changed since.');
+      }
+      return this.chosen(action.jump);
+    }
     if (typeof action === 'number') {
       if (!Number.isInteger(action) || action < -1 || action >= this.stack.length) {
         throw new Error('INVALID_HISTORY: The history index is outside the available range.');

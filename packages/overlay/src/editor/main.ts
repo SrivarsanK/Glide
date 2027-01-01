@@ -3187,13 +3187,6 @@ const drawOverlay = overlaySvg.drawOverlay;
 const renderSnapGuides = overlaySvg.renderSnapGuides;
 const syncUserGuidesToIframe = overlaySvg.syncUserGuidesToIframe;
 
-window.addEventListener('glide-jump-history', (e) => {
-  const index = e.detail?.index;
-  if (typeof index === 'number') {
-    transport.send({ type: 'JUMP_TO_HISTORY', index });
-  }
-});
-
 // ═══════════════════════════════════════════════════════════════
 // BRIDGE COMMUNICATION (postMessage from iframe)
 // ═══════════════════════════════════════════════════════════════

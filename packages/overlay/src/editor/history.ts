@@ -55,7 +55,9 @@ export function createHistory(options: HistoryOptions) {
       + '; background: ' + (current ? 'rgba(13, 153, 255, 0.1)' : 'transparent')
       + '; color: ' + (current ? 'var(--text-primary)' : 'var(--text-secondary)') + ';';
     element.append(...parts);
-    element.addEventListener('click', () => { options.send({ type: 'JUMP_TO_HISTORY', index }); });
+    element.addEventListener('click', () => {
+      options.send({ type: 'JUMP_TO_HISTORY', index, stack: stack.map(({ id, timestamp }) => ({ id, timestamp })) });
+    });
     return element;
   }
 

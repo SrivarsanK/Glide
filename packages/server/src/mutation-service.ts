@@ -745,7 +745,7 @@ export class MutationService {
         let recovery: string | undefined;
         try {
           if (fs.readFileSync(buffer.file, 'utf8') !== buffer.after) {
-            throw new Error('RECOVERY_CONFLICT: An external edit prevents rollback.');
+            throw new Error(`RECOVERY_CONFLICT: Could not put ${this.paths.relative(buffer.file)} back, because another program saved it at the same moment.`);
           }
           recovery = path.join(path.dirname(buffer.file), `.glide-${randomUUID()}.tmp`);
           fs.writeFileSync(recovery, buffer.before, { encoding: 'utf8', flag: 'wx', mode: buffer.mode });

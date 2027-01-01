@@ -553,6 +553,40 @@ test('watcher errors, failed startup, and early stop after attach do not crash o
   }
 });
 
+test('a jump from a list that changed since changes nothing, and brings the current list', async () => {
+  const f = await startTestProject(), tab = await f.connect(), other = await f.connect(), code = f.read(), names = ['A.tsx', 'B.tsx', 'C.tsx', 'D.tsx'];
+  for (const name of names) f.write(name, code);
+  const edit = (name: string) => request(other, f.edit({ type: 'text', value: 'Changed' }, '<button', name));
+  const list = async () => (await request(tab, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE')).stack.map(({ id, timestamp }: { id: string; timestamp: number }) => ({ id, timestamp }));
+  let id = 0;
+  const send = (message: object) => request(tab, { transactionId: String(id++), ...message });
+  for (const name of names.slice(0, 2)) expect((await edit(name)).success).toBe(true);
+  const shorter = await list();
+  expect((await edit('C.tsx')).success).toBe(true);
+  // A jump to the first row would take back the change to C too, which this list does not show.
+  expect((await send({ type: 'JUMP_TO_HISTORY', index: 0, stack: shorter })).error).toMatch(/^HISTORY_CONFLICT/);
+  expect(names.map(name => f.read(name) !== code)).toEqual([true, true, true, false]);
+  expect((await send({ type: 'undo', entry: (await list())[0] })).success).toBe(true);
+
+  // A new change ends the redo of the first one. So the second row is the change to C now, and was the one to B.
+  const seen = await list();
+  expect((await edit('D.tsx')).success).toBe(true);
+  const changed = names.map(name => f.read(name));
+  const updates: unknown[] = [];
+  tab.on('message', data => { const message = JSON.parse(String(data)); if (message.type === 'HISTORY_UPDATE') updates.push(message.stack.length); });
+  expect(await send({ type: 'JUMP_TO_HISTORY', index: 1, stack: seen })).toMatchObject({ action: 1, success: false, error: expect.stringMatching(/^HISTORY_CONFLICT: Nothing changed\./) });
+  expect(names.map(name => f.read(name))).toEqual(changed);
+  expect(updates.at(-1)).toBe(3);
+
+  // The same change, undone or redone since, is not the same row either.
+  const now = await list();
+  expect((await send({ type: 'undo' })).success).toBe(true);
+  expect((await send({ type: 'redo' })).success).toBe(true);
+  expect((await send({ type: 'JUMP_TO_HISTORY', index: 0, stack: now })).error).toMatch(/^HISTORY_CONFLICT/);
+  expect((await send({ type: 'JUMP_TO_HISTORY', index: 0, stack: await list() })).success).toBe(true);
+  expect(names.map(name => f.read(name) !== code)).toEqual([false, true, false, false]);
+});
+
 test('JUMP_TO_HISTORY rejects missing/invalid index without redoing and handles a no-op jump', async () => {
   const f = await startTestProject(), client = await f.connect();
   expect((await request(client, f.edit({ type: 'text', value: 'Changed' }))).success).toBe(true);

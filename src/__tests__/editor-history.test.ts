@@ -83,7 +83,9 @@ test('a click on a step goes there, also to before the first one', () => {
   const { history, rows, sent } = setup();
   history.show([entry('a'), entry('b')], 1);
   rows().forEach(row => row.fire('click'));
-  expect(sent).toEqual([-1, 0, 1].map(index => ({ type: 'JUMP_TO_HISTORY', index })));
+  // With the list that the index is for, as another tab can have changed it.
+  const stack = [{ id: 'a', timestamp: NOW }, { id: 'b', timestamp: NOW }];
+  expect(sent).toEqual([-1, 0, 1].map(index => ({ type: 'JUMP_TO_HISTORY', index, stack })));
 });
 
 test('a new current step is reported once, and a move between known steps is not new', () => {
@@ -134,7 +136,7 @@ test('a save by another program is a row without a button, and a click on it goe
   expect(texts()).toEqual(['● [initial state]', '● Color just now', '◇ Edited outside Glide: App.tsx 2m ago']);
   expect(rows().map(row => row.querySelectorAll('button').length)).toEqual([0, 1, 0]);
   rows()[2].fire('click');
-  expect(sent).toEqual([{ type: 'JUMP_TO_HISTORY', index: 1 }]);
+  expect(sent).toMatchObject([{ type: 'JUMP_TO_HISTORY', index: 1 }]);
 });
 
 test('a history step\'s reply says which of the steps already listed are undone', () => {

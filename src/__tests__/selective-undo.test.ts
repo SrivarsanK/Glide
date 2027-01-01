@@ -106,6 +106,43 @@ describe('undo takes back your own change', () => {
     expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([PAGE, PAGE]);
   });
 
+  test('a file that another program saves while writing fails keeps that save, and a second undo does the rest', async () => {
+    const page = bench({ 'A.tsx': PAGE, 'B.tsx': PAGE });
+    await page.service.execute('both', ['A.tsx', 'B.tsx'].map((file, index) => ({
+      operationId: String(index), filePath: file, expectedDigest: page.service.revisions.observe(path.join(page.service.projectRoot, file), PAGE),
+      line: 3, column: 5, change: text('Mine'),
+    })), 'you');
+    const { options } = page.service as unknown as { options: { rename?: typeof fs.renameSync } };
+    options.rename = (from, to) => {
+      if (!String(to).endsWith('B.tsx')) return fs.renameSync(from, to);
+      page.outside(code => code.replace('Foot', 'Theirs'), 'A.tsx');
+      throw new Error('Disk full');
+    };
+    const failed = await page.step('undo');
+    expect(failed).toMatchObject({ success: false, changedFiles: [], error: expect.stringMatching(/Disk full.*RECOVERY_CONFLICT: Could not put A\.tsx back/) });
+    expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([PAGE.replace('Foot', 'Theirs'), PAGE.replace('Head', 'Mine')]);
+    expect(page.active()).toEqual([true]);
+
+    options.rename = undefined;
+    expect((await page.step('undo')).success).toBe(true);
+    expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([PAGE.replace('Foot', 'Theirs'), PAGE]);
+  });
+
+  test('an equal element that another program put back counts as the same one at its old place only', async () => {
+    const line = '    <p>Mine</p>\n';
+    for (const [back, refused] of [['    <footer>', false], ['  </main>', true]] as const) {
+      const page = bench();
+      await page.edit('you', 'p', text('Mine'));
+      page.outside(code => code.replace(line, ''));
+      page.look();
+      page.outside(code => code.replace('Head', 'Theirs').replace(back, line + back));
+      const undo = page.step('undo');
+      if (refused) await expect(undo).rejects.toThrow('UNDO_CONFLICT'); else expect((await undo).success).toBe(true);
+      expect(page.read().includes('Mine')).toBe(refused);
+      expect(page.read()).toContain('Theirs');
+    }
+  });
+
   test('a file that nobody changed since keeps what the edit said about its elements', async () => {
     const twins = PAGE.replace('<h1>Head</h1>', '<b>Same</b>').replace('<p>Body</p>', '<b>Same</b>');
     const page = bench({ 'A.tsx': twins, 'B.tsx': PAGE });

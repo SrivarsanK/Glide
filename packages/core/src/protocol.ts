@@ -166,7 +166,8 @@ export interface ClientMessages {
   UNDO: NamedStep;
   redo: NamedStep;
   REDO: NamedStep;
-  JUMP_TO_HISTORY: HistoryStep & { index?: number };
+  /** `stack` is the list that `index` is for. When the list is not the same any more, nothing changes. */
+  JUMP_TO_HISTORY: HistoryStep & { index?: number; stack?: HistoryStepName[] };
   GET_HISTORY: NoFields;
   /** Asks the server to look for saves it has not noticed yet. It reports them before it answers `synced`. */
   sync: { requestId?: RequestId };
