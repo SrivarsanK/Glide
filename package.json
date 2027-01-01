@@ -119,7 +119,7 @@
     "@vue/compiler-sfc": "^3.5.47",
     "esbuild": "^0.28.2",
     "knip": "^6.53.0",
-    "lucide": "1.94.0",
+    "lucide": "1.96.0",
     "playwright": "1.66.1",
     "svelte": "^5.60.2",
     "typescript": "^7.0.2",
