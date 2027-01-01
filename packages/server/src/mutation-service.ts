@@ -6,7 +6,7 @@ import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureVi
 import { createFileSymbolResolver } from './external-symbols.js';
 import type { HistoryAction, HistoryStore, RestoreOrigin, RestoreStep } from './history-manager.js';
 import { ProjectPaths } from './project-paths.js';
-import { RevisionLog, contentDigest, markDigest, type Move, type OutsideSave, type Place } from './revisions.js';
+import { RevisionLog, contentDigest, markDigest, type Move, type OutsideSave, type Place, type Revived } from './revisions.js';
 import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
 
 export { contentDigest };
@@ -86,8 +86,6 @@ interface BufferState {
 }
 
 const placeKey = ({ line, column }: Place) => `${line}:${column}`;
-
-type Revived = NonNullable<MutationResult['changedFiles'][number]['revived']>;
 
 /** The elements of one file that a restoration brings back from another version than the one it leads to. `moves` and `created` are what each step does. */
 function findRevived(digest: string, steps: RestoreStep[], moves: ReadonlyMap<string, Place>[], created: string[][]): Revived {
@@ -222,7 +220,7 @@ export class MutationService {
           return content;
         },
         savers: (name, content, version) => this.revisions.saversSince(this.paths.sourceFile(name), content, version),
-        isReplaced: (name, version, places, restoring) => this.revisions.isReplaced(this.paths.sourceFile(name), version, places, restoring),
+        isReplaced: (name, version, places, isBack) => this.revisions.isReplaced(this.paths.sourceFile(name), version, places, isBack),
         theme: this.theme,
       });
       if (!plan.writes.length) {
@@ -667,7 +665,7 @@ export class MutationService {
       restoration?.confirm();
       for (const buffer of written) {
         const { moves, rewritten, added, back } = buffer;
-        buffer.version = this.revisions.commit(buffer.file, buffer.after, { actor, page, moves, rewritten, added, back, restores: !!restoration });
+        buffer.version = this.revisions.commit(buffer.file, buffer.after, { actor, page, moves, rewritten, added, back });
       }
       for (const remap of selectionRemaps) {
         const place = parseSourceRef(remap.oldSourceId, { allowHash: false });
@@ -719,7 +717,9 @@ export class MutationService {
           moved.push(stepMoves);
           from = to;
         }
-        revived.set(file, findRevived(digest, steps, moved, steps.map(step => placesOf(step.createdSourceIds))));
+        const found = findRevived(digest, steps, moved, steps.map(step => placesOf(step.createdSourceIds)));
+        revived.set(file, found);
+        this.revisions.noteRevived(file, found);
       }
       const result: MutationResult = {
         transactionId, success: true,

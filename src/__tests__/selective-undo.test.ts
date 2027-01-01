@@ -136,6 +136,17 @@ describe('undo takes back your own change', () => {
     ['added one above, deleted it, then put an equal one there', true, line => [code => code.replace('    <h1>', '    <nav />\n    <h1>'), code => code.replace(line, ''), code => other(code).replace(foot, line + foot)]],
     ['deleted it and added another, then put an equal one there', true, line => [code => code.replace(line, '').replace('    <h1>', '    <nav />\n    <h1>'), code => other(code).replace(foot, line + foot)]],
     ['deleted it next to an equal one, then put an equal one there', true, line => [code => code.replace('  <main>\n', '  <main>\n' + line), code => code.replace(line + foot, foot), code => other(code).replace(foot, line + foot)]],
+    ['put another in its place, then an equal one', true, line => [code => code.replace(line, '    <nav />\n'), code => other(code).replace('    <nav />\n', line)]],
+    ['moved it away and back, deleted it, then put an equal one there', true, line => [
+      code => other(code).replace(line + foot, foot + line), code => code.replace(foot + line, line + foot), code => code.replace(line, ''), code => code.replace(foot, line + foot),
+    ]],
+    ['emptied the file for a moment, deleted it next to an equal one, then put an equal one there', true, line => {
+      const all = PAGE.replace('    <p>Body</p>\n', line).replace('  <main>\n', '  <main>\n' + line);
+      return [() => all, () => '', () => other(all), code => code.replace(line + foot, foot), code => code.replace(foot, line + foot)];
+    }],
+    ['took the edit out and put it back with other changes, deleted it, then put an equal one there', true, (line, before) => [
+      code => code.replace(line, before).replace('    <h1>', '    <nav />\n    <h1>'), code => code.replace(before, line).replace('    <nav />\n', ''), code => other(code).replace(line, ''), code => code.replace(foot, line + foot),
+    ]],
     ['deleted it, then put the whole file back', false, line => [code => code.replace(line, ''), code => code.replace(foot, line + foot)]],
     ['moved it down and up again', false, line => [code => code.replace(line + foot, foot + line), code => other(code).replace(foot + line, line + foot)]],
     ['moved another one past it and back', false, line => [code => code.replace(line, '').replace('    <h1>', line + '    <h1>'), code => other(code.replace(line, '').replace(foot, line + foot))]],
@@ -143,6 +154,9 @@ describe('undo takes back your own change', () => {
     ['emptied the file for a moment', false, line => [() => '', () => other(PAGE).replace('    <p>Body</p>\n', line)]],
     ['saved half a tag on the way', false, line => [code => code.replace(line, '').replace(foot, foot + '    <\n'), code => other(code).replace(foot + '    <\n', line + foot)]],
     ['took the edit out while adding an element, then put it back', false, (line, before) => [code => code.replace(line, before).replace('    <h1>', '    <nav />\n    <h1>'), code => code.replace(before, line)]],
+    ['broke the code above, mended it while taking the edit out and adding an element, then put it back', false, (line, before) => [
+      code => code.replace('App = (', 'App (('), code => code.replace('App ((', 'App = (').replace(line, before).replace('    <h1>', '    <nav />\n    <h1>'), code => code.replace(before, line),
+    ]],
     ['took the edit out and put it back', false, (line, before) => [code => code.replace(line, before), code => other(code).replace(before, line)]],
   ])('on an element that is surely another one is refused: a program %s', async (_name, refused, saves) => {
     const [mine, body] = ['    <p>Mine</p>\n', '    <p>Body</p>\n'];
@@ -171,12 +185,36 @@ describe('undo takes back your own change', () => {
     await expect(another.step('undo')).rejects.toThrow('UNDO_CONFLICT: App.tsx was changed in the same place by an agent or another program.');
     expect(another.read()).toContain(line);
 
-    for (const jump of [false, true]) {
+    // The deletion is done again, or another element is brought back.
+    for (const again of [true, false]) {
       const { page, deletion } = await start();
-      page.outside(other);
-      if (!jump) await page.step({ undo: deletion });
+      if (again) await page.step({ undo: deletion });
+      else {
+        await page.edit('agent', 'footer', { type: 'delete' });
+        page.outside(code => code.replace('  <main>\n', '  <main>\n    <nav />\n'));
+      }
+      const { stack } = page.history.getState();
+      await page.step(again ? { redo: deletion } : { undo: stack.find(entry => entry.actor === 'agent' && entry.id !== deletion)!.id });
+      page.outside(code => other(code).replace(foot, line + foot));
+      await expect(page.step('undo')).rejects.toThrow('UNDO_CONFLICT');
+      expect(page.read()).toContain(line);
+    }
+
+    for (const [jump, early] of [[false, false], [true, false], [false, true], [true, true]]) {
+      const page = bench();
+      await page.edit('you', 'p', text('Mine'));
+      // Undo of the deletion is exact when the other program saved before it, and is merged when it saved after it.
+      if (early) page.outside(other);
+      await page.edit('agent', 'p', { type: 'delete' });
+      const deletion = page.history.getState().stack.at(-1)!.id;
+      if (!early) page.outside(other);
+      if (!jump) {
+        await page.step({ undo: deletion });
+        expect(page.read()).toContain(line);
+        page.outside(code => code.replace('Foot', 'Last'));
+      }
       expect((await page.step(jump ? -1 : 'undo')).success).toBe(true);
-      expect(page.read()).toBe(other(PAGE));
+      expect(page.read()).toBe(jump ? other(PAGE) : other(PAGE).replace('Foot', 'Last'));
     }
   });
 

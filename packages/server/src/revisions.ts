@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import * as t from '@babel/types';
-import { computeNodeHash, parseTSX, sameContent, sourceKind, type Actor } from '@srivarsank/core';
+import { computeNodeHash, parseTSX, sameContent, sourceKind, type Actor, type MutationResult } from '@srivarsank/core';
 import { isTemplateFile, listTemplateSpans } from './template-mutations.js';
 
 /** How many saves of one file an edit can be behind and still be followed. */
@@ -24,6 +24,8 @@ export interface Place { line: number; column: number; hash?: string }
 /** Where a save left an element, and the hash of its source before and after. */
 export interface Move extends Place { hash: string; oldHash: string }
 
+export type Revived = NonNullable<MutationResult['changedFiles'][number]['revived']>;
+
 interface Revision {
   actor: Actor;
   /** Which editor page the user saved from. Each tab is one. */
@@ -36,8 +38,8 @@ interface Revision {
   rewritten: Set<string>;
   /** What an agent added, to know the same request when it comes again. */
   added?: string[];
-  /** Undo, Redo or a jump made this save, so it can bring back an element that Glide deleted. */
-  restores?: boolean;
+  /** The elements that an undo, redo or jump brought back: each place, in the version it is from and after this save. */
+  revived?: Revived;
 }
 
 type Save = Omit<Revision, 'before' | 'beforeDigest'> & {
@@ -386,6 +388,12 @@ export class RevisionLog {
     return opened.digest;
   }
 
+  /** Adds what an undo, redo or jump brought back to the save it just made. */
+  noteRevived(file: string, revived: Revived): void {
+    const save = this.find(file)?.revisions.at(-1);
+    if (save) save.revived = revived;
+  }
+
   private append(log: FileLog, { back, ...save }: Save, content: string, elements: Element[]): string {
     const digest = back ?? this.nameVersion(log, save.moves, content);
     log.revisions.push({ ...save, before: log.content, beforeDigest: log.digest });
@@ -435,27 +443,43 @@ export class RevisionLog {
   }
 
   /**
-   * Whether one of these elements was deleted after this version, so that an equal one in its place is another one. Not when the
-   * saves leave that open, and not when Glide deleted it and a restore since, or the one `restoring` now, can have brought it back.
+   * Whether one of these elements was deleted after this version, so that an equal one in its place is another one. Where a save
+   * leaves open which element it is now, each that it can be counts. `isBack` tells whether the restore that asks brings it back.
    */
-  isReplaced(file: string, version: string, places: string[], restoring: boolean): boolean {
+  isReplaced(file: string, version: string, places: string[], isBack: (version: string, place: string) => boolean): boolean {
     let saves: Revision[];
     try { saves = this.since(file, version); } catch { return false; }
-    return places.some(place => {
-      let at = place;
-      for (const [index, { actor, before, moves, rewritten }] of saves.entries()) {
-        const move = moves.get(at);
-        if (move) { at = keyOf(move); continue; }
-        if (rewritten.has(at)) return false;
-        if (actor !== 'external') return !restoring && !saves.slice(index).some(save => save.restores);
-        // A program can leave the file empty or broken for a moment while it saves.
-        const after = saves[index + 1]?.before ?? this.find(file)!.content, left = after.trim() ? listElements(file, after) : undefined;
-        // When it moves an element, that is deleted in one place and an equal one is new in another.
-        const hash = listElements(file, before)?.find(element => keyOf(element) === at)?.hash, old = new Set([...moves.values()].map(keyOf));
-        return !!left && !left.some(element => element.hash === hash && !old.has(keyOf(element)));
+    // For each element, where it can be after the saves so far, and where it could be in the versions before.
+    let now = places.map(place => new Set([place])), unread: string | undefined;
+    const seen: { version: string; now: Set<string>[] }[] = [], parsed = new Map<string, Element[] | null>();
+    const elementsOf = (text: string) => parsed.get(text) ?? parsed.set(text, text.trim() ? listElements(file, text) : null).get(text);
+    for (const [index, save] of saves.entries()) {
+      if (unread === undefined) seen.push({ version: save.beforeDigest, now });
+      let { moves } = save, others = (_place: string): string[] => [];
+      if (unread !== undefined || now.some(set => [...set].some(place => !moves.has(place)))) {
+        const older = unread ?? save.before, newer = saves[index + 1]?.before ?? this.find(file)!.content;
+        const elements = elementsOf(newer);
+        // A program can leave the file empty or broken for a moment while it saves. Its next save is compared with the text before.
+        unread = elements ? undefined : older;
+        if (!elements) continue;
+        const old = new Map(elementsOf(older)?.map(element => [keyOf(element), element])), whole = older === save.before;
+        // A save by Glide names the elements it left, but not each one it leaves open. For one by another program the log compared the texts.
+        const text = whole && save.actor === 'external' ? save : compareVersions(file, older, newer);
+        if (!whole) ({ moves } = text);
+        const reached = new Set([...moves.values()].map(keyOf)), added = elements.filter(element => !reached.has(keyOf(element)));
+        // A rewritten element keeps its tag. One that a program moved is deleted in one place, and an equal one is new in another.
+        // When the older text is a broken one, neither is known, and each new one counts.
+        others = place => {
+          const was = old.get(place);
+          return added.filter(({ tag, hash }) => !was || (text.rewritten.has(place) ? tag === was.tag : hash === was.hash)).map(keyOf);
+        };
       }
-      return false;
-    });
+      now = now.map((set, i) => new Set([
+        ...[...set].flatMap(place => { const move = moves.get(place); return move ? [keyOf(move)] : others(place); }),
+        ...(save.revived ?? []).filter(one => seen.some(({ version, now: then }) => version === one.version && then[i].has(one.from))).map(({ to }) => to),
+      ]));
+    }
+    return now.some((set, i) => !set.size && !seen.some(({ version, now: then }) => [...then[i]].some(place => isBack(version, place))));
   }
 
   /** Where the element that an edit of this type names in an older version is now. */

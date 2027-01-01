@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { HistoryEntry } from '../../packages/core/src/index.js';
+import type { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { GlideServer, isIgnoredWatchPath } from '../../packages/server/src/ws-server.js';
 import { contentDigest } from '../../packages/server/src/mutation-service.js';
 import { maintainRegistryFile } from '../../packages/server/src/registry-file.js';
@@ -585,6 +586,17 @@ test('a jump from a list that changed since changes nothing, and brings the curr
   expect((await send({ type: 'JUMP_TO_HISTORY', index: 0, stack: now })).error).toMatch(/^HISTORY_CONFLICT/);
   expect((await send({ type: 'JUMP_TO_HISTORY', index: 0, stack: await list() })).success).toBe(true);
   expect(names.map(name => f.read(name) !== code)).toEqual([false, true, false, false]);
+});
+
+test('a jump can name every row of the longest history', async () => {
+  const f = await startTestProject(), tab = await f.connect(), { history } = f.server as unknown as { history: HistoryStore };
+  history.setLimit(1000);
+  for (const actor of ['you', 'agent'] as const) for (let i = 0; i < 1000; i++) history.push({ description: 'Edit', actor, diffs: [] });
+  // A save by Glide after each one, as saves by other programs in a row share one.
+  for (let i = 0; i < 1000; i++) { history.noteOutsideSave(`${i}.tsx`); history.push({ description: 'Edit', diffs: [] }); }
+  const { stack } = history.getPosition(), names = stack.map(({ id, timestamp }) => ({ id, timestamp }));
+  expect(names.length).toBe(3000);
+  expect(await request(tab, { type: 'JUMP_TO_HISTORY', transactionId: 'all', index: names.length - 1, stack: names })).toMatchObject({ transactionId: 'all', success: true });
 });
 
 test('JUMP_TO_HISTORY rejects missing/invalid index without redoing and handles a no-op jump', async () => {

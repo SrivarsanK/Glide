@@ -142,7 +142,8 @@ export function parseEnvelope(value: unknown): { type: string; [field: string]: 
   const inspect = (item: unknown, depth: number): void => {
     if (depth > 16) throw new Error('INVALID_MESSAGE: The message is too deeply nested.');
     if (!item || typeof item !== 'object') return;
-    if (Object.keys(item).length > 1000) throw new Error('INVALID_MESSAGE: The message has too many items.');
+    // A jump names every row of History: up to 1,000 for each of the three actors.
+    if (Object.keys(item).length > 3000) throw new Error('INVALID_MESSAGE: The message has too many items.');
     for (const [key, child] of Object.entries(item)) {
       if (['__proto__', 'constructor', 'prototype'].includes(key)) throw new Error('INVALID_MESSAGE: Reserved property name.');
       inspect(child, depth + 1);
