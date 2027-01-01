@@ -33,6 +33,20 @@ async function waitForSource(project, predicate) {
   }
   throw new Error('Timed out waiting for the browser mutation to persist.');
 }
+// Each write reloads the preview a few hundred ms later, or folds into a reload already under way.
+// Until it stops navigating it has no place to measure, and Glide refuses to draw.
+// shortcut: a fixed 1s quiet window, not a reload signal; lengthen it if CI shows reloads later than that.
+async function settlePreview(page, frame) {
+  let lastNavigation = Date.now();
+  const markNavigation = f => { if (f.parentFrame()) lastNavigation = Date.now(); };
+  page.on('framenavigated', markNavigation);
+  for (const deadline = Date.now() + 10000; Date.now() - lastNavigation < 1000;) {
+    assert.ok(Date.now() < deadline, 'Preview kept reloading after a write');
+    await page.waitForTimeout(100);
+  }
+  page.off('framenavigated', markNavigation);
+  await frame.locator('main').waitFor();
+}
 try {
   const packed = JSON.parse(runNpm(['pack', '--json', '--pack-destination', temp], root));
   fs.writeFileSync(path.join(temp, 'package.json'), JSON.stringify({ name: 'glide-isolated-consumer', private: true, type: 'module' }));
@@ -576,10 +590,12 @@ try {
   await textInput.press('Tab');
   await waitForSource(project, code => /Canvas draft/.test(code));
   await outside.filter({ hasText: 'Canvas draft' }).waitFor();
+  await settlePreview(page, frame);
   await page.evaluate(() => setTool('text'));
   await page.mouse.click(zoomedFrame.x - 70, zoomedFrame.y + 130);
   const second = outside.filter({ hasText: 'New text' });
   await second.waitFor();
+  await settlePreview(page, frame);
   // The editor hears of a newer version before the list of drawn objects does. The edit goes with the version of the list, and the
   // press on another object, which ends the field, does not make it an edit of that one.
   await page.getByLabel('Select Canvas draft', { exact: true }).click();
@@ -594,18 +610,7 @@ try {
   await waitForSource(project, code => !/New text/.test(code));
   await second.waitFor({ state: 'detached' });
   await outside.filter({ hasText: 'Canvas note' }).waitFor();
-  // Each write reloads the preview a few hundred ms later, or folds into a reload already under way,
-  // so wait until the preview stops navigating before measuring the drop target.
-  // shortcut: a fixed 1s quiet window, not a reload signal; lengthen it if CI shows reloads later than that.
-  let lastNavigation = Date.now();
-  const markNavigation = f => { if (f.parentFrame()) lastNavigation = Date.now(); };
-  page.on('framenavigated', markNavigation);
-  for (const deadline = Date.now() + 10000; Date.now() - lastNavigation < 1000;) {
-    assert.ok(Date.now() < deadline, 'Preview kept reloading after the canvas text edit');
-    await page.waitForTimeout(100);
-  }
-  page.off('framenavigated', markNavigation);
-  await frame.locator('main').waitFor();
+  await settlePreview(page, frame);
   const outsideBounds = await outside.boundingBox();
   const destinationBounds = await frame.locator('main').boundingBox();
   await page.mouse.move(outsideBounds.x + 5, outsideBounds.y + 5);
