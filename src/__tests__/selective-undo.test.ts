@@ -147,6 +147,12 @@ describe('undo takes back your own change', () => {
     ['took the edit out and put it back with other changes, deleted it, then put an equal one there', true, (line, before) => [
       code => code.replace(line, before).replace('    <h1>', '    <nav />\n    <h1>'), code => code.replace(before, line).replace('    <nav />\n', ''), code => other(code).replace(line, ''), code => code.replace(foot, line + foot),
     ]],
+    ['broke the code above, deleted it, mended the code, then put an equal one there', true, line => [
+      code => code.replace('App = (', 'App (('), code => code.replace(line, ''), code => code.replace('App ((', 'App = ('), code => other(code).replace(foot, line + foot),
+    ]],
+    ['emptied the file, deleted it, emptied the file again, then put an equal one there', true, line => [
+      () => '', () => other(PAGE).replace('    <p>Body</p>\n', ''), () => '', () => other(PAGE).replace('    <p>Body</p>\n', line),
+    ]],
     ['deleted it, then put the whole file back', false, line => [code => code.replace(line, ''), code => code.replace(foot, line + foot)]],
     ['moved it down and up again', false, line => [code => code.replace(line + foot, foot + line), code => other(code).replace(foot + line, line + foot)]],
     ['moved another one past it and back', false, line => [code => code.replace(line, '').replace('    <h1>', line + '    <h1>'), code => other(code.replace(line, '').replace(foot, line + foot))]],
@@ -156,6 +162,9 @@ describe('undo takes back your own change', () => {
     ['took the edit out while adding an element, then put it back', false, (line, before) => [code => code.replace(line, before).replace('    <h1>', '    <nav />\n    <h1>'), code => code.replace(before, line)]],
     ['broke the code above, mended it while taking the edit out and adding an element, then put it back', false, (line, before) => [
       code => code.replace('App = (', 'App (('), code => code.replace('App ((', 'App = (').replace(line, before).replace('    <h1>', '    <nav />\n    <h1>'), code => code.replace(before, line),
+    ]],
+    ['broke the code above in two saves, mended it and added an element', false, () => [
+      code => code.replace('App = (', 'App (('), code => code.replace('App ((', 'App ((('), code => code.replace('App (((', 'App = (').replace('    <h1>', '    <nav />\n    <h1>'),
     ]],
     ['took the edit out and put it back', false, (line, before) => [code => code.replace(line, before), code => other(code).replace(before, line)]],
   ])('on an element that is surely another one is refused: a program %s', async (_name, refused, saves) => {
@@ -217,6 +226,32 @@ describe('undo takes back your own change', () => {
       expect(page.read()).toBe(jump ? other(PAGE) : other(PAGE).replace('Foot', 'Last'));
     }
   });
+
+  test('works after Redo put an element back inside that one', async () => {
+    const page = bench({ 'App.tsx': PAGE.replace('<p>Body</p>', '<p></p>') });
+    await page.edit('agent', 'p', { type: 'insert-markup', markup: '<em>New</em>' });
+    const added = page.read(), { id } = page.history.getState().stack[0];
+    await page.step({ undo: id });
+    await page.edit('agent', 'p', style({ color: 'red' }));
+    page.outside(other);
+    await page.step({ redo: id });
+    await page.step({ undo: page.history.getState().stack[1].id });
+    expect(page.read()).toBe(other(added));
+  });
+
+  // Each of them can be any other one after this. Followed one by one, that takes about 30 seconds.
+  test('on many elements that a program rewrote twice stays fast', () => {
+    const { revisions } = bench().service, rows = Array.from({ length: 512 }, (_, index) => index);
+    const page = (added: number, word: string) => ['const App = () => (', '  <main>', ...rows.map(row => `    <p>${word} ${row}</p>`), ...Array(added).fill('    <hr />'), '  </main>', ');', ''].join('\n');
+    const version = revisions.observe('App.tsx', page(0, 'Mine'));
+    revisions.observe('App.tsx', page(1, 'Theirs'));
+    revisions.observe('App.tsx', page(2, 'Last'));
+    const places = rows.map(row => `${row + 3}:5`);
+    expect(revisions.isReplaced('App.tsx', version, places, () => false)).toBe(false);
+    revisions.observe('App.tsx', page(2, 'Last').replace(/ *<p>.*\n/g, ''));
+    revisions.observe('App.tsx', page(2, 'Last'));
+    expect(revisions.isReplaced('App.tsx', version, places, () => false)).toBe(true);
+  }, 5000);
 
   test('of an added element is refused when a program deleted that one and put an equal one there', async () => {
     const page = bench();

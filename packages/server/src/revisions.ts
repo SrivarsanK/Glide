@@ -40,6 +40,8 @@ interface Revision {
   added?: string[];
   /** The elements that an undo, redo or jump brought back: each place, in the version it is from and after this save. */
   revived?: Revived;
+  /** Another program left the file empty or broken, which says nothing about its elements. */
+  unreadable?: boolean;
 }
 
 type Save = Omit<Revision, 'before' | 'beforeDigest'> & {
@@ -239,8 +241,26 @@ export function compareVersions(file: string, older: string, newer: string, know
   }
   const reached = new Set([...moves.values()].map(keyOf));
   return {
-    elements, moves, rewritten,
+    elements, moves, rewritten, unreadable: !after || !newer.trim(),
     gone: before.map(keyOf).filter(place => !moves.has(place)), created: [...now.keys()].filter(place => !reached.has(place)),
+  };
+}
+
+/**
+ * For an element that a change left open, the new ones it can be. A rewritten element keeps its tag. One that a program moved is
+ * deleted in one place, and an equal one is new in another. Elements that can be the same ones get the same set.
+ */
+function newPlaces(older: Element[], newer: Element[], moves: Map<string, Move>, rewritten: Set<string>): (place: string) => Set<string> {
+  const old = new Map(older.map(element => [keyOf(element), element])), reached = new Set([...moves.values()].map(keyOf));
+  const tags = new Map<string, Set<string>>(), hashes = new Map<string, Set<string>>();
+  for (const element of newer) {
+    const place = keyOf(element);
+    if (reached.has(place)) continue;
+    for (const [sets, name] of [[tags, element.tag], [hashes, element.hash]] as const) sets.set(name, (sets.get(name) ?? new Set()).add(place));
+  }
+  return place => {
+    const was = old.get(place);
+    return (was && (rewritten.has(place) ? tags.get(was.tag) : hashes.get(was.hash))) ?? new Set();
   };
 }
 
@@ -372,8 +392,8 @@ export class RevisionLog {
     this.files.set(key, log);
     if (log.content === content) return log.digest;
 
-    const { elements, moves, rewritten, gone, created } = compareVersions(file, log.content, content, log.elements), oldDigest = log.digest;
-    const newDigest = this.append(log, { actor: 'external', moves, rewritten }, content, elements);
+    const { elements, moves, rewritten, unreadable, gone, created } = compareVersions(file, log.content, content, log.elements), oldDigest = log.digest;
+    const newDigest = this.append(log, { actor: 'external', moves, rewritten, unreadable }, content, elements);
     this.outside?.({ file, content, oldDigest, newDigest, moves, rewritten: [...rewritten].filter(place => moves.has(place)), gone, created });
     return newDigest;
   }
@@ -414,7 +434,8 @@ export class RevisionLog {
     }
     const from = log.revisions.map(({ beforeDigest }) => sameContent(beforeDigest, digest)).lastIndexOf(true);
     const saves = [...log.revisions.slice(from).map(revision => revision.moves), moves];
-    const same = from >= 0 && listElements(log.file, content, true)?.every(element => {
+    // An empty file has no elements to tell it by.
+    const same = from >= 0 && content.trim() && listElements(log.file, content, true)?.every(element => {
       const end = saves.reduce<Place | undefined>((at, save) => at && save.get(keyOf(at)), element);
       return end && keyOf(end) === keyOf(element);
     });
@@ -449,37 +470,40 @@ export class RevisionLog {
   isReplaced(file: string, version: string, places: string[], isBack: (version: string, place: string) => boolean): boolean {
     let saves: Revision[];
     try { saves = this.since(file, version); } catch { return false; }
-    // For each element, where it can be after the saves so far, and where it could be in the versions before.
-    let now = places.map(place => new Set([place])), unread: string | undefined;
-    const seen: { version: string; now: Set<string>[] }[] = [], parsed = new Map<string, Element[] | null>();
-    const elementsOf = (text: string) => parsed.get(text) ?? parsed.set(text, text.trim() ? listElements(file, text) : null).get(text);
+    const parsed = new Map<string, Element[]>();
+    const elementsOf = (text: string) => parsed.get(text) ?? parsed.set(text, listElements(file, text) ?? []).get(text)!;
+    // For each element, where it can be after the saves so far, and where it could be in the versions before. `readable` is the
+    // last text with elements in it, when the newest one has none.
+    let now = places.map(place => new Set([place])), readable: string | undefined;
+    const seen = new Map<string, Set<string>[]>();
     for (const [index, save] of saves.entries()) {
-      if (unread === undefined) seen.push({ version: save.beforeDigest, now });
-      let { moves } = save, others = (_place: string): string[] => [];
-      if (unread !== undefined || now.some(set => [...set].some(place => !moves.has(place)))) {
-        const older = unread ?? save.before, newer = saves[index + 1]?.before ?? this.find(file)!.content;
-        const elements = elementsOf(newer);
-        // A program can leave the file empty or broken for a moment while it saves. Its next save is compared with the text before.
-        unread = elements ? undefined : older;
-        if (!elements) continue;
-        const old = new Map(elementsOf(older)?.map(element => [keyOf(element), element])), whole = older === save.before;
-        // A save by Glide names the elements it left, but not each one it leaves open. For one by another program the log compared the texts.
-        const text = whole && save.actor === 'external' ? save : compareVersions(file, older, newer);
-        if (!whole) ({ moves } = text);
-        const reached = new Set([...moves.values()].map(keyOf)), added = elements.filter(element => !reached.has(keyOf(element)));
-        // A rewritten element keeps its tag. One that a program moved is deleted in one place, and an equal one is new in another.
-        // When the older text is a broken one, neither is known, and each new one counts.
-        others = place => {
-          const was = old.get(place);
-          return added.filter(({ tag, hash }) => !was || (text.rewritten.has(place) ? tag === was.tag : hash === was.hash)).map(keyOf);
-        };
-      }
-      now = now.map((set, i) => new Set([
-        ...[...set].flatMap(place => { const move = moves.get(place); return move ? [keyOf(move)] : others(place); }),
-        ...(save.revived ?? []).filter(one => seen.some(({ version, now: then }) => version === one.version && then[i].has(one.from))).map(({ to }) => to),
-      ]));
+      if (readable === undefined) seen.set(save.beforeDigest, now);
+      if (save.unreadable) { readable ??= save.before; continue; }
+      const older = readable ?? save.before, newer = saves[index + 1]?.before ?? this.find(file)!.content;
+      const compared = readable === undefined ? undefined : compareVersions(file, older, newer), { moves } = compared ?? save;
+      readable = undefined;
+      let placesFor: ((place: string) => Set<string>) | undefined;
+      const open = (place: string) => {
+        // A save by Glide does not tell what it leaves open. For one by another program, the log compared the texts.
+        placesFor ??= newPlaces(elementsOf(older), elementsOf(newer), moves,
+          (compared ?? (save.actor === 'external' ? save : compareVersions(file, older, newer))).rewritten);
+        return placesFor(place);
+      };
+      // Many elements can share a set, so each set is followed once.
+      const followed = new Map([...new Set(now)].map(set => {
+        const moved = new Set<string>(), others = new Set<Set<string>>();
+        for (const place of set) {
+          const move = moves.get(place);
+          if (move) moved.add(keyOf(move)); else others.add(open(place));
+        }
+        return [set, others.size === 1 && !moved.size ? [...others][0] : new Set([moved, ...others].flatMap(one => [...one]))];
+      }));
+      now = now.map((set, i) => {
+        const next = followed.get(set)!, back = (save.revived ?? []).filter(one => seen.get(one.version)?.[i].has(one.from));
+        return back.length ? new Set([...next, ...back.map(({ to }) => to)]) : next;
+      });
     }
-    return now.some((set, i) => !set.size && !seen.some(({ version, now: then }) => [...then[i]].some(place => isBack(version, place))));
+    return now.some((set, i) => !set.size && ![...seen].some(([version, then]) => [...then[i]].some(place => isBack(version, place))));
   }
 
   /** Where the element that an edit of this type names in an older version is now. */
