@@ -222,6 +222,7 @@ export class MutationService {
           return content;
         },
         savers: (name, content, version) => this.revisions.saversSince(this.paths.sourceFile(name), content, version),
+        isReplaced: (name, version, places, restoring) => this.revisions.isReplaced(this.paths.sourceFile(name), version, places, restoring),
         theme: this.theme,
       });
       if (!plan.writes.length) {
@@ -666,7 +667,7 @@ export class MutationService {
       restoration?.confirm();
       for (const buffer of written) {
         const { moves, rewritten, added, back } = buffer;
-        buffer.version = this.revisions.commit(buffer.file, buffer.after, { actor, page, moves, rewritten, added, back });
+        buffer.version = this.revisions.commit(buffer.file, buffer.after, { actor, page, moves, rewritten, added, back, restores: !!restoration });
       }
       for (const remap of selectionRemaps) {
         const place = parseSourceRef(remap.oldSourceId, { allowHash: false });

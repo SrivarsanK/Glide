@@ -115,7 +115,8 @@ save wins and both stay in History.
 **Undo.** The user's `Ctrl Z` takes back their own last change and leaves yours. They can undo a single
 change of yours in the History panel. Saves you make to a file directly show up there as
 `Edited outside Glide`, without a way to undo them. When a later save set the same text, attribute,
-class or style, or rewrote or deleted the element, nothing is undone (`UNDO_CONFLICT`), and the message
+class or style, or rewrote or deleted the element (also when an equal one was put in its place since),
+nothing is undone (`UNDO_CONFLICT`), and the message
 says whether an agent or another program saved it.
 
 **With the MCP tools, pass `expectedDigest` with the references you read.** Glide then finds elements that

@@ -150,7 +150,7 @@ describe('[Stress] HistoryStore: beyond maxHistory cap', () => {
     expect(state.stack.length).toBe(50);
     expect(state.currentIndex).toBe(49);
 
-    expect(store.prepareRestore('undo', { read: () => 'v200', savers: () => new Set(), theme: defaultTailwindTheme }).writes).toMatchObject([{ file: 'App.tsx', before: 'v200', after: 'v199' }]);
+    expect(store.prepareRestore('undo', { read: () => 'v200', savers: () => new Set(), isReplaced: () => false, theme: defaultTailwindTheme }).writes).toMatchObject([{ file: 'App.tsx', before: 'v200', after: 'v199' }]);
   });
 });
 
@@ -281,7 +281,7 @@ describe('[Bug] HistoryStore: jump boundary safety', () => {
   test.each([-2, 999, 0.5])('a jump to %s is refused', index => {
     const store = new HistoryStore();
     store.push({ description: 'A', diffs: [{ file: 'f', before: '1', after: '2' }] });
-    expect(() => store.prepareRestore(index, { read: () => '2', savers: () => new Set(), theme: defaultTailwindTheme })).toThrow('INVALID_HISTORY');
+    expect(() => store.prepareRestore(index, { read: () => '2', savers: () => new Set(), isReplaced: () => false, theme: defaultTailwindTheme })).toThrow('INVALID_HISTORY');
   });
 
   test('setLimit(0) clamped to 1 — push still works', () => {

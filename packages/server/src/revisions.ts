@@ -36,6 +36,8 @@ interface Revision {
   rewritten: Set<string>;
   /** What an agent added, to know the same request when it comes again. */
   added?: string[];
+  /** Undo, Redo or a jump made this save, so it can bring back an element that Glide deleted. */
+  restores?: boolean;
 }
 
 type Save = Omit<Revision, 'before' | 'beforeDigest'> & {
@@ -430,6 +432,30 @@ export class RevisionLog {
   /** Who saved the file after it held this text. Empty when Glide does not know that version any more. */
   saversSince(file: string, content: string, version = contentDigest(content)): Set<Actor> {
     try { return new Set(this.since(file, version).map(({ actor }) => actor)); } catch { return new Set(); }
+  }
+
+  /**
+   * Whether one of these elements was deleted after this version, so that an equal one in its place is another one. Not when the
+   * saves leave that open, and not when Glide deleted it and a restore since, or the one `restoring` now, can have brought it back.
+   */
+  isReplaced(file: string, version: string, places: string[], restoring: boolean): boolean {
+    let saves: Revision[];
+    try { saves = this.since(file, version); } catch { return false; }
+    return places.some(place => {
+      let at = place;
+      for (const [index, { actor, before, moves, rewritten }] of saves.entries()) {
+        const move = moves.get(at);
+        if (move) { at = keyOf(move); continue; }
+        if (rewritten.has(at)) return false;
+        if (actor !== 'external') return !restoring && !saves.slice(index).some(save => save.restores);
+        // A program can leave the file empty or broken for a moment while it saves.
+        const after = saves[index + 1]?.before ?? this.find(file)!.content, left = after.trim() ? listElements(file, after) : undefined;
+        // When it moves an element, that is deleted in one place and an equal one is new in another.
+        const hash = listElements(file, before)?.find(element => keyOf(element) === at)?.hash, old = new Set([...moves.values()].map(keyOf));
+        return !!left && !left.some(element => element.hash === hash && !old.has(keyOf(element)));
+      }
+      return false;
+    });
   }
 
   /** Where the element that an edit of this type names in an older version is now. */

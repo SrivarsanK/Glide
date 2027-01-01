@@ -460,10 +460,12 @@ export class HistoryStore {
 
   /**
    * Works out an undo, a redo or a jump against what the files hold now. Nothing changes before `confirm`.
-   * `read` gives a file's text, and `savers` who saved it after it held a text, at this version if that is known.
+   * `read` gives a file's text, and `savers` who saved it after it held a text, at this version if that is known. `isReplaced` tells
+   * whether an element of a version was deleted since. `restoring` says that this action can have brought it back.
    */
-  public prepareRestore(action: HistoryAction, { read, savers, theme }: {
+  public prepareRestore(action: HistoryAction, { read, savers, isReplaced, theme }: {
     read(file: string): string; savers(file: string, content: string, version?: string): Set<Actor>; theme(): TailwindTheme;
+    isReplaced(file: string, version: string, places: string[], restoring: boolean): boolean;
   }) {
     const { version } = this, writes = new Map<string, FileDiff & { steps: RestoreStep[] }>(), next = new Map<HistoryEntry, HistoryEntry>();
     let transition: HistoryTransition = { selectionRemaps: [], deletedSourceIds: [], createdSourceIds: [] };
@@ -475,8 +477,13 @@ export class HistoryStore {
       const diffs = entry.diffs.map(diff => {
         const [base, ours] = undo ? [diff.after, diff.before] : [diff.before, diff.after], previous = writes.get(diff.file);
         const before = previous?.after ?? read(diff.file), after = mergeChange(diff.file, base, ours, before, theme);
-        if (after === null || (before !== base && !listElements(diff.file, after))) {
-          const by = [...savers(diff.file, base, diff.versions?.[undo ? 1 : 0])].map(actor => BY[actor]).join(' or ') || 'a later change';
+        const held = diff.versions?.[undo ? 1 : 0];
+        const replaced = () => {
+          const { rewritten, gone } = compareVersions(diff.file, base, ours);
+          return !!held && isReplaced(diff.file, held, [...rewritten, ...gone], !!previous);
+        };
+        if (after === null || (before !== base && (!listElements(diff.file, after) || replaced()))) {
+          const by = [...savers(diff.file, base, held)].map(actor => BY[actor]).join(' or ') || 'a later change';
           throw new Error(`UNDO_CONFLICT: ${path.basename(diff.file)} was changed in the same place by ${by}. Nothing was ${undo ? 'undone' : 'redone'}.`);
         }
         // With changes by others in it, the file is at a version that it was not at before.

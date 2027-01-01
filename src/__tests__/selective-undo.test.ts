@@ -128,19 +128,67 @@ describe('undo takes back your own change', () => {
     expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([PAGE.replace('Foot', 'Theirs'), PAGE]);
   });
 
-  test('an equal element that another program put back counts as the same one at its old place only', async () => {
-    const line = '    <p>Mine</p>\n';
-    for (const [back, refused] of [['    <footer>', false], ['  </main>', true]] as const) {
+  const foot = '    <footer>Foot</footer>\n', other = (code: string) => code.replace('Head', 'Theirs');
+  test.each<[string, boolean, (line: string, before: string) => ((code: string) => string)[]]>([
+    ['deleted it, then put an equal one there', true, line => [code => code.replace(line, ''), code => other(code).replace(foot, line + foot)]],
+    ['deleted it, then put an equal one elsewhere', true, line => [code => code.replace(line, ''), code => other(code).replace(foot, foot + line)]],
+    ['deleted it with others, then put equal ones there', true, line => [code => code.replace(line + foot, ''), code => other(code).replace('  </main>', line + foot + '  </main>')]],
+    ['added one above, deleted it, then put an equal one there', true, line => [code => code.replace('    <h1>', '    <nav />\n    <h1>'), code => code.replace(line, ''), code => other(code).replace(foot, line + foot)]],
+    ['deleted it and added another, then put an equal one there', true, line => [code => code.replace(line, '').replace('    <h1>', '    <nav />\n    <h1>'), code => other(code).replace(foot, line + foot)]],
+    ['deleted it next to an equal one, then put an equal one there', true, line => [code => code.replace('  <main>\n', '  <main>\n' + line), code => code.replace(line + foot, foot), code => other(code).replace(foot, line + foot)]],
+    ['deleted it, then put the whole file back', false, line => [code => code.replace(line, ''), code => code.replace(foot, line + foot)]],
+    ['moved it down and up again', false, line => [code => code.replace(line + foot, foot + line), code => other(code).replace(foot + line, line + foot)]],
+    ['moved another one past it and back', false, line => [code => code.replace(line, '').replace('    <h1>', line + '    <h1>'), code => other(code.replace(line, '').replace(foot, line + foot))]],
+    ['put it in another element and took it out', false, line => [code => code.replace(line, '    <div>\n' + line + '    </div>\n'), code => other(code).replace('    <div>\n', '').replace('    </div>\n', '')]],
+    ['emptied the file for a moment', false, line => [() => '', () => other(PAGE).replace('    <p>Body</p>\n', line)]],
+    ['saved half a tag on the way', false, line => [code => code.replace(line, '').replace(foot, foot + '    <\n'), code => other(code).replace(foot + '    <\n', line + foot)]],
+    ['took the edit out while adding an element, then put it back', false, (line, before) => [code => code.replace(line, before).replace('    <h1>', '    <nav />\n    <h1>'), code => code.replace(before, line)]],
+    ['took the edit out and put it back', false, (line, before) => [code => code.replace(line, before), code => other(code).replace(before, line)]],
+  ])('on an element that is surely another one is refused: a program %s', async (_name, refused, saves) => {
+    const [mine, body] = ['    <p>Mine</p>\n', '    <p>Body</p>\n'];
+    for (const action of ['undo', 'redo'] as const) {
+      const page = bench(), lines: [string, string] = action === 'undo' ? [mine, body] : [body, mine];
+      await page.edit('you', 'p', text('Mine'));
+      if (action === 'redo') await page.step('undo');
+      for (const save of saves(...lines)) { page.outside(save); page.look(); }
+      const now = page.read(), step = page.step(action);
+      expect(now).toContain(lines[0]);
+      if (refused) await expect(step).rejects.toThrow('UNDO_CONFLICT: App.tsx was changed in the same place by another program.');
+      else expect((await step).success).toBe(true);
+      expect(page.read()).toBe(refused ? now : now.replace(...lines));
+    }
+  });
+
+  test('on an element that Glide deleted works once Undo brought it back, and not on an equal one of another program', async () => {
+    const line = '    <p>Mine</p>\n', start = async () => {
       const page = bench();
       await page.edit('you', 'p', text('Mine'));
-      page.outside(code => code.replace(line, ''));
-      page.look();
-      page.outside(code => code.replace('Head', 'Theirs').replace(back, line + back));
-      const undo = page.step('undo');
-      if (refused) await expect(undo).rejects.toThrow('UNDO_CONFLICT'); else expect((await undo).success).toBe(true);
-      expect(page.read().includes('Mine')).toBe(refused);
-      expect(page.read()).toContain('Theirs');
+      await page.edit('agent', 'p', { type: 'delete' });
+      return { page, deletion: page.history.getState().stack[1].id };
+    };
+    const { page: another } = await start();
+    another.outside(code => other(code).replace(foot, line + foot));
+    await expect(another.step('undo')).rejects.toThrow('UNDO_CONFLICT: App.tsx was changed in the same place by an agent or another program.');
+    expect(another.read()).toContain(line);
+
+    for (const jump of [false, true]) {
+      const { page, deletion } = await start();
+      page.outside(other);
+      if (!jump) await page.step({ undo: deletion });
+      expect((await page.step(jump ? -1 : 'undo')).success).toBe(true);
+      expect(page.read()).toBe(other(PAGE));
     }
+  });
+
+  test('of an added element is refused when a program deleted that one and put an equal one there', async () => {
+    const page = bench();
+    await page.edit('you', 'main', { type: 'insert-markup', markup: '<em>New</em>', siblingId: 'App.tsx:4:5', position: 'after' });
+    const line = '    <em>New</em>\n';
+    expect(page.read()).toBe(PAGE.replace(foot, line + foot));
+    page.outside(code => code.replace(line, ''));
+    page.look();
+    page.outside(code => other(code).replace(foot, line + foot));
+    await expect(page.step('undo')).rejects.toThrow('UNDO_CONFLICT');
   });
 
   test('a file that nobody changed since keeps what the edit said about its elements', async () => {
@@ -266,7 +314,7 @@ describe('the change of an agent', () => {
       history.push({ actor: 'agent', description: 'Text', diffs: [{ file: 'App.tsx', before, after }], squashKey: 'text:App.tsx:3:5' });
     type('a', 'b');
     const [{ id, timestamp }] = history.getState().stack;
-    history.prepareRestore({ undo: { id, timestamp } }, { read: () => 'b', savers: () => new Set(), theme: defaultTailwindTheme }).confirm();
+    history.prepareRestore({ undo: { id, timestamp } }, { read: () => 'b', savers: () => new Set(), isReplaced: () => false, theme: defaultTailwindTheme }).confirm();
     type('b', 'c');
     expect(history.getState().stack.map(({ undone, diffs }) => [Boolean(undone), diffs[0].before, diffs[0].after])).toEqual([[true, 'a', 'b'], [false, 'b', 'c']]);
   });
