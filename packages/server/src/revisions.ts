@@ -465,7 +465,8 @@ export class RevisionLog {
 
   /**
    * Whether one of these elements was deleted after this version, so that an equal one in its place is another one. Where a save
-   * leaves open which element it is now, each that it can be counts. `isBack` tells whether the restore that asks brings it back.
+   * leaves open which element it is now, each that it can be counts. When another program puts the whole text of this version
+   * back, its elements count as the ones from then. `isBack` tells whether the restore that asks brings it back.
    */
   isReplaced(file: string, version: string, places: string[], isBack: (version: string, place: string) => boolean): boolean {
     let saves: Revision[];
@@ -474,14 +475,15 @@ export class RevisionLog {
     const elementsOf = (text: string) => parsed.get(text) ?? parsed.set(text, listElements(file, text) ?? []).get(text)!;
     // For each element, where it can be after the saves so far, and where it could be in the versions before. `readable` is the
     // last text with elements in it, when the newest one has none.
-    let now = places.map(place => new Set([place])), readable: string | undefined;
-    const seen = new Map<string, Set<string>[]>();
+    const own = places.map(place => new Set([place])), seen = new Map<string, Set<string>[]>();
+    let now = own, readable: string | undefined;
     for (const [index, save] of saves.entries()) {
       if (readable === undefined) seen.set(save.beforeDigest, now);
       if (save.unreadable) { readable ??= save.before; continue; }
-      const older = readable ?? save.before, newer = saves[index + 1]?.before ?? this.find(file)!.content;
-      const compared = readable === undefined ? undefined : compareVersions(file, older, newer), { moves } = compared ?? save;
+      const older = readable ?? save.before, newer = saves[index + 1]?.before ?? this.find(file)!.content, skipped = readable !== undefined;
       readable = undefined;
+      if (save.actor === 'external' && newer === saves[0].before) { now = own; continue; }
+      const compared = skipped ? compareVersions(file, older, newer) : undefined, { moves } = compared ?? save;
       let placesFor: ((place: string) => Set<string>) | undefined;
       const open = (place: string) => {
         // A save by Glide does not tell what it leaves open. For one by another program, the log compared the texts.
@@ -503,7 +505,9 @@ export class RevisionLog {
         return back.length ? new Set([...next, ...back.map(({ to }) => to)]) : next;
       });
     }
-    return now.some((set, i) => !set.size && ![...seen].some(([version, then]) => [...then[i]].some(place => isBack(version, place))));
+    // The same text can have the element in another place, where an equal one was.
+    const same = saves[0]?.before === this.find(file)!.content;
+    return now.some((set, i) => !(same ? set.has(places[i]) : set.size) && ![...seen].some(([version, then]) => [...then[i]].some(place => isBack(version, place))));
   }
 
   /** Where the element that an edit of this type names in an older version is now. */

@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { checkBranchName, finalizeEditorChanges, githubCompareUrl, publishBranch } from '../../packages/server/src/editor-git.js';
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
@@ -12,7 +13,7 @@ function fixture() {
   git('init'); git('config', 'user.email', 'test@example.invalid'); git('config', 'user.name', 'Test'); git('config', 'core.autocrlf', 'false');
   const write = (file: string, value: string) => fs.writeFileSync(path.join(root, file), value);
   write('App.tsx', 'before'); write('Other.tsx', 'other'); git('add', '.'); git('commit', '-m', 'initial');
-  return { root, git, write, diffs: [{ file: 'App.tsx', before: 'before', after: 'after' }] };
+  return { root, git, write, diffs: [{ file: 'App.tsx', before: 'before', after: 'after', texts: new Set<string>() }] };
 }
 test('finalizes owned files while preserving unrelated staged and unstaged content', () => {
   const f = fixture(); f.write('App.tsx', 'after'); f.write('Other.tsx', 'staged'); f.git('add', 'Other.tsx'); f.write('Other.tsx', 'unstaged');
@@ -32,6 +33,41 @@ test.each(['staged', 'external', 'preexisting'])('refuses %s changes in an owned
   expect(f.git('rev-parse', 'HEAD')).toBe(head); expect(f.git('show', ':App.tsx')).toBe(index);
 }, 15000);
 
+test('work that was committed by hand does not stand in the way of later changes', () => {
+  const f = fixture(), history = new HistoryStore(f.root), head = () => f.git('rev-parse', 'HEAD');
+  const save = (file: string, after: string) => {
+    history.push({ description: 'Edit', diffs: [{ file, before: fs.readFileSync(path.join(f.root, file), 'utf8'), after }] });
+    f.write(file, after);
+  };
+  const finalize = () => finalizeEditorChanges(f.root, history.savedDiffs(), 'editor change');
+  save('App.tsx', 'glide'); f.write('App.tsx', 'outside'); save('App.tsx', 'outside and glide');
+  const start = head();
+  expect(finalize).toThrow('GIT_CONFLICT');
+  expect(head()).toBe(start);
+
+  f.git('commit', '-am', 'by hand');
+  expect(finalize).toThrow('GIT_CONFLICT: No editor-owned changes to commit.');
+  save('Other.tsx', 'glide');
+  finalize();
+  expect(f.git('show', '--format=', '--name-only', 'HEAD').trim()).toBe('Other.tsx');
+
+  // A change after that commit goes out alone, also one that puts an earlier text back.
+  save('App.tsx', 'more'); save('App.tsx', 'outside and glide'); save('App.tsx', 'outside');
+  finalize();
+  expect(f.git('show', 'HEAD:App.tsx')).toBe('outside');
+
+  // Changes that cancel each other out leave nothing to commit, in a file with other work and in one that is not in git.
+  f.write('App.tsx', 'work'); save('App.tsx', 'glide'); save('App.tsx', 'work');
+  f.write('New.tsx', 'new'); save('New.tsx', 'glide'); save('New.tsx', 'new');
+  save('Other.tsx', 'also'); finalize();
+  expect(f.git('show', '--format=', '--name-only', 'HEAD').trim()).toBe('Other.tsx');
+
+  f.write('App.tsx', 'newer'); f.git('commit', '-am', 'newer'); f.git('rm', '-q', 'App.tsx'); f.git('commit', '-m', 'deleted');
+  save('Other.tsx', 'again');
+  finalize();
+  expect(f.git('show', 'HEAD:Other.tsx')).toBe('again');
+}, 30000);
+
 test('finalizes editor changes inside a monorepo package subdirectory and with CRLF autocrlf checkouts', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-git-mono-')); roots.push(root);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
@@ -46,8 +82,17 @@ test('finalizes editor changes inside a monorepo package subdirectory and with C
   const beforeCrlf = 'const a = 1;\r\nconst b = 2;\r\n';
   const afterCrlf = 'const a = 1;\r\nconst b = 3;\r\n';
   fs.writeFileSync(appFile, afterCrlf);
-  finalizeEditorChanges(pkgRoot, [{ file: 'App.tsx', before: beforeCrlf, after: afterCrlf }], 'monorepo crlf edit');
+  finalizeEditorChanges(pkgRoot, [{ file: 'App.tsx', before: beforeCrlf, after: afterCrlf, texts: new Set() }], 'monorepo crlf edit');
   expect(git('show', 'HEAD:packages/web/App.tsx')).toBe('const a = 1;\nconst b = 3;\n');
+}, 15000);
+
+test.each(['\n', '\r\n'])('a commit between two changes is found with autocrlf and %j on disk', eol => {
+  const f = fixture(), history = new HistoryStore(f.root), texts = ['before', 'one', 'two'].map(text => `${text}${eol}`);
+  f.git('config', 'core.autocrlf', 'true');
+  f.write('App.tsx', texts[1]); f.git('commit', '-am', 'by hand'); f.write('App.tsx', texts[2]);
+  for (const i of [0, 1]) history.push({ description: 'Edit', diffs: [{ file: 'App.tsx', before: texts[i], after: texts[i + 1] }] });
+  finalizeEditorChanges(f.root, history.savedDiffs(), 'editor change');
+  expect(f.git('show', 'HEAD:App.tsx')).toBe('two\n');
 }, 15000);
 
 test('a GitHub remote becomes a compare URL, and other hosts do not', () => {

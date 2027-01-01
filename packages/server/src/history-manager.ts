@@ -1,8 +1,9 @@
 import * as crypto from 'crypto';
 import * as path from 'path';
 import { type Actor, type HistoryEntry, type HistoryRemap, type HistoryStepName, type FileDiff, type TailwindTheme, parseSourceRef } from '@srivarsank/core';
+import type { OwnSaves } from './editor-git.js';
 import { mergeChange } from './merge.js';
-import { compareVersions, listElements } from './revisions.js';
+import { compareVersions, contentDigest, listElements } from './revisions.js';
 
 /** What one step of Undo, Redo or a jump does to one file. */
 export interface RestoreStep {
@@ -313,8 +314,8 @@ export class HistoryStore {
   private undos = 0;
   /** Counts every change here, so that a restoration can tell that its plan is still right. */
   private version = 0;
-  /** What Glide saved to each file, with a new item where someone else saved in between. */
-  private saved: FileDiff[] = [];
+  /** What Glide saved to each file since someone else last did. */
+  private saved = new Map<string, OwnSaves>();
   /** The files in the newest row for other programs, newest first. */
   private outside: string[] = [];
   private readonly projectRoot?: string;
@@ -330,11 +331,10 @@ export class HistoryStore {
   private save(diffs: FileDiff[]): void {
     this.version++;
     for (const { file, before, after } of diffs) {
-      const earlier = this.saved.filter(diff => diff.file === file), last = earlier.pop();
-      if (last?.after === before) { last.after = after; continue; }
-      // Two items are enough to show that someone else saved in between.
-      if (earlier.length) this.saved.splice(this.saved.indexOf(earlier[0]), 1);
-      this.saved.push({ file, before, after });
+      const last = this.saved.get(file), own = last?.after === before ? last : { file, before, after, texts: new Set([contentDigest(before)]) };
+      own.after = after;
+      own.texts.add(contentDigest(after));
+      this.saved.set(file, own);
     }
   }
 
@@ -418,9 +418,9 @@ export class HistoryStore {
     return structuredClone({ stack: this.stack, currentIndex: this.currentIndex });
   }
 
-  /** Every save, joined per file while nobody else saved it in between. */
-  public savedDiffs(): FileDiff[] {
-    return structuredClone(this.saved);
+  /** What Glide saved to each file since someone else last did. */
+  public savedDiffs(): OwnSaves[] {
+    return structuredClone([...this.saved.values()]);
   }
 
   /** The changes an action undoes or redoes, in the order to do it. */
@@ -479,11 +479,12 @@ export class HistoryStore {
         const before = previous?.after ?? read(diff.file), after = mergeChange(diff.file, base, ours, before, theme);
         const held = diff.versions?.[undo ? 1 : 0];
         const replaced = () => {
+          if (!held || previous?.versions?.[1] === held) return false;
           const { rewritten, gone } = compareVersions(diff.file, base, ours);
-          return !!held && isReplaced(diff.file, held, [...rewritten, ...gone], (version, place) => !!previous?.steps.some(({ origin, versions }) =>
+          return isReplaced(diff.file, held, [...rewritten, ...gone], (version, place) => !!previous?.steps.some(({ origin, versions }) =>
             origin ? origin.version === version && origin.moves.has(place) : versions?.[1] === version));
         };
-        if (after === null || (before !== base && (!listElements(diff.file, after) || replaced()))) {
+        if (after === null || (before !== base && !listElements(diff.file, after)) || replaced()) {
           const by = [...savers(diff.file, base, held)].map(actor => BY[actor]).join(' or ') || 'a later change';
           throw new Error(`UNDO_CONFLICT: ${path.basename(diff.file)} was changed in the same place by ${by}. Nothing was ${undo ? 'undone' : 'redone'}.`);
         }
@@ -530,6 +531,6 @@ export class HistoryStore {
   public clear(): void {
     this.version++;
     this.stack = [];
-    this.saved = [];
+    this.saved.clear();
   }
 }

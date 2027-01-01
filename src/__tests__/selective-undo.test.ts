@@ -8,6 +8,7 @@ import { setSameProperty } from '../../packages/ast-writer/src/index.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { MutationService } from '../../packages/server/src/mutation-service.js';
 import { mergeChange } from '../../packages/server/src/merge.js';
+import { contentDigest } from '../../packages/server/src/revisions.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -225,6 +226,48 @@ describe('undo takes back your own change', () => {
       expect((await page.step(jump ? -1 : 'undo')).success).toBe(true);
       expect(page.read()).toBe(jump ? other(PAGE) : other(PAGE).replace('Foot', 'Last'));
     }
+  });
+
+  test('on an element that Glide replaced with an equal one is refused when the text is the same again', async () => {
+    const page = bench(), { footer, edit } = { footer: { type: 'insert-markup', markup: '<footer>Foot</footer>' } as SourceChange, edit: page.edit };
+    await edit('you', 'p', text('Mine'));
+    const mine = page.read(), first = page.history.getState().stack[0].id;
+    // Another element that was replaced does not matter, but the version from before does not come back with it.
+    await edit('agent', 'footer', { type: 'delete' });
+    await edit('agent', 'main', footer);
+    expect(page.read()).toBe(mine);
+    await page.step('undo');
+    expect(page.read()).toBe(PAGE);
+    const old = await page.service.execute(randomUUID(), [{
+      operationId: 'old', filePath: 'App.tsx', expectedDigest: contentDigest(PAGE), line: 5, column: 5, change: text('Late'), authoringRepresentation: 'inline',
+    }], 'agent');
+    expect(old.success).toBe(false);
+    await page.step({ redo: first });
+
+    await edit('agent', 'p', { type: 'delete' });
+    await edit('agent', 'main', { type: 'insert-markup', markup: '<p>Mine</p>', siblingId: 'App.tsx:3:5', position: 'after' });
+    expect(page.read()).toBe(mine);
+    await expect(page.step('undo')).rejects.toThrow('UNDO_CONFLICT: App.tsx was changed in the same place by an agent.');
+    expect(page.read()).toBe(mine);
+
+    // When another program puts the whole file back, each element counts as the one from before.
+    page.outside(() => PAGE.replace('    <p>Body</p>\n', ''));
+    page.look();
+    page.outside(() => mine);
+    await page.step('undo');
+    expect(page.read()).toBe(PAGE);
+  });
+
+  test('on an element that Glide swapped with an equal one is refused when the text is the same again', async () => {
+    const page = bench({ 'App.tsx': PAGE.replace('<p>Body</p>', '<p>Body</p><p>Mine</p>') });
+    await page.edit('you', 'p', text('Mine'));
+    const mine = page.read();
+    await page.edit('agent', 'p', text('Theirs'));
+    await page.edit('agent', 'p', { type: 'reorder', parentId: 'App.tsx:2:3', siblingId: 'App.tsx:4:18', position: 'after' });
+    await page.edit('agent', 'p>Theirs', text('Mine'));
+    expect(page.read()).toBe(mine);
+    await expect(page.step('undo')).rejects.toThrow('UNDO_CONFLICT');
+    expect(page.read()).toBe(mine);
   });
 
   test('works after Redo put an element back inside that one', async () => {
@@ -584,16 +627,16 @@ test('a long undo reaches the first change, because undoing adds none', async ()
   expect(page.history.getState().stack).toHaveLength(60);
 });
 
-test('the saves for a commit follow each other through an undo out of order, and break at an outside save', async () => {
-  const page = bench();
+test('the saves for a commit are joined through an undo out of order, and start again after an outside save', async () => {
+  const page = bench(), saved = (before: string) => [expect.objectContaining({ file: expect.stringContaining('App.tsx'), before, after: page.read() })];
   await page.edit('you', 'h1', text('Mine'));
   await page.edit('agent', 'p', text('From the agent'));
   await page.step('undo');
-  expect(page.history.savedDiffs()).toEqual([{ file: expect.stringContaining('App.tsx'), before: PAGE, after: page.read() }]);
+  expect(page.history.savedDiffs()).toEqual(saved(PAGE));
   page.outside(code => code.replace('Foot', 'Theirs'));
+  const theirs = page.read();
   await page.edit('you', 'h1', text('Again'));
-  const [first, second] = page.history.savedDiffs();
-  expect(first.after).not.toBe(second.before);
+  expect(page.history.savedDiffs()).toEqual(saved(theirs));
 });
 
 const style = (value: Record<string, string>): SourceChange => ({ type: 'style', value });

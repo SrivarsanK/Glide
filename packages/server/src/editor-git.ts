@@ -3,40 +3,47 @@ import { promisify } from 'node:util';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ProjectPaths } from './project-paths.js';
+import { contentDigest } from './revisions.js';
 
 const execFileAsync = promisify(execFile);
 
-/** Finalize only complete editor-owned changes in previously clean tracked files. */
-export function finalizeEditorChanges(projectRoot: string, diffs: { file: string; before: string; after: string }[], message: string): string {
+/** What Glide saved to a file since someone else last did. `texts` are the digests of each text the file had. */
+export interface OwnSaves { file: string; before: string; after: string; texts: Set<string> }
+
+/**
+ * Commits what Glide changed since the last commit, and only files in which nobody else did. A file without changes since is
+ * left out, whoever committed them.
+ */
+export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], message: string): string {
   const paths = new ProjectPaths(projectRoot);
   const gitAt = (cwd: string, args: string[], input?: string) =>
-    execFileSync('git', args, { cwd, input, encoding: 'utf8', windowsHide: true });
+    execFileSync('git', args, { cwd, input, encoding: 'utf8', windowsHide: true, maxBuffer: Infinity });
   const root = fs.realpathSync.native(gitAt(paths.root, ['rev-parse', '--show-toplevel']).trim());
   const git = (args: string[], input?: string) => gitAt(root, args, input);
-  const owned = new Map<string, { before: string; after: string }>();
-  for (const diff of diffs) {
-    const file = paths.sourceFile(diff.file);
-    const prior = owned.get(file);
-    if (prior && prior.after !== diff.before) throw new Error('GIT_CONFLICT: History includes external edits; commit these changes manually.');
-    owned.set(file, { before: prior?.before ?? diff.before, after: diff.after });
-  }
   const files: string[] = [];
-  for (const [file, diff] of owned) {
-    if (diff.before === diff.after) continue;
-    const relative = path.relative(root, fs.realpathSync.native(file)).replace(/\\/g, '/');
+  for (const { file: name, before, after, texts } of saves) {
+    if (!fs.existsSync(paths.resolve(name, false))) continue;
+    const file = paths.sourceFile(name), content = fs.readFileSync(file, 'utf8');
+    const relative = path.relative(root, file).replace(/\\/g, '/');
     if (relative.startsWith('../') || path.isAbsolute(relative)) throw new Error('GIT_CONFLICT: Source is outside the repository.');
-    if (fs.readFileSync(file, 'utf8') !== diff.after) throw new Error('GIT_CONFLICT: An editor-owned file has newer external changes.');
+    // Use git's own clean/CRLF filters via `hash-object --path` so Windows CRLF checkouts match LF git blobs.
+    const oidOf = (text: string) => git(['hash-object', '--stdin', '--path', relative], text).trim();
     let headOid: string, stagedOid: string;
     try {
       headOid = git(['rev-parse', '--verify', `HEAD:${relative}`]).trim();
       stagedOid = git(['rev-parse', '--verify', `:${relative}`]).trim();
     } catch {
+      if (before === after) continue;
       throw new Error('GIT_CONFLICT: Only previously tracked, clean files can be finalized automatically.');
     }
-    // Use git's own clean/CRLF filters via `hash-object --path` so Windows CRLF checkouts match LF git blobs.
-    const beforeOid = git(['hash-object', '--stdin', '--path', relative], diff.before).trim();
-    if (headOid !== beforeOid || stagedOid !== beforeOid) throw new Error('GIT_CONFLICT: Preserve existing work in this file by committing manually.');
-    files.push(relative);
+    if (headOid === stagedOid && oidOf(content) === headOid) continue;
+    // The commit can hold any text that the file had between these saves, as it is in git or as git writes it to disk.
+    const owned = headOid === stagedOid && (oidOf(before) === headOid
+      || ['blob', '--filters'].some(form => texts.has(contentDigest(git(['cat-file', form, `HEAD:${relative}`])))));
+    if (content === after && owned) { files.push(relative); continue; }
+    if (before === after) continue;
+    throw new Error(content === after ? 'GIT_CONFLICT: Preserve existing work in this file by committing manually.'
+      : 'GIT_CONFLICT: An editor-owned file has newer external changes.');
   }
   if (!files.length) throw new Error('GIT_CONFLICT: No editor-owned changes to commit.');
   // --only commits these working-tree paths and preserves unrelated index entries.
