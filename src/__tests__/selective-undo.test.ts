@@ -33,6 +33,7 @@ function bench(files: Record<string, string> = { 'App.tsx': PAGE }, tailwind = f
     ...(tailwind ? { theme: () => ({ ...defaultTailwindTheme(), version: 4 as const }) } : {}),
     onPersist: (diffs, _operations, meta) => history.push({ description: 'Edit', diffs, ...meta }),
     onOutsideSave: ({ file }) => history.noteOutsideSave(path.basename(file)),
+    keptVersions: () => history.versions(),
   });
   const read = (file = 'App.tsx') => fs.readFileSync(path.join(root, file), 'utf8');
   return {
@@ -257,6 +258,28 @@ describe('undo takes back your own change', () => {
     await page.step('undo');
     expect(page.read()).toBe(PAGE);
   });
+
+  test('of an old change looks for its element through every save since, and is refused when Glide does not have them all', async () => {
+    const page = async (replace: boolean, saves: number) => {
+      const page = bench();
+      await page.edit('you', 'p', text('Mine'));
+      if (replace) {
+        await page.edit('agent', 'p', { type: 'delete' });
+        await page.edit('agent', 'main', { type: 'insert-markup', markup: '<p>Mine</p>', siblingId: 'App.tsx:3:5', position: 'after' });
+      }
+      for (let i = 0; i < saves; i++) { page.outside(code => code.replace(/<h1>.*</, `<h1>Save ${i}<`)); page.look(); }
+      return page;
+    };
+    const old = await page(false, 150), saved = old.read();
+    await old.step('undo');
+    expect(old.read()).toBe(saved.replace('Mine', 'Body'));
+
+    await expect((await page(true, 150)).step('undo')).rejects.toThrow('UNDO_CONFLICT: App.tsx was changed in the same place');
+
+    const long = await page(false, 1001), last = long.read();
+    await expect(long.step('undo')).rejects.toThrow('UNDO_CONFLICT: Glide no longer has every save of App.tsx');
+    expect(long.read()).toBe(last);
+  }, 30000);
 
   test('on an element that Glide swapped with an equal one is refused when the text is the same again', async () => {
     const page = bench({ 'App.tsx': PAGE.replace('<p>Body</p>', '<p>Body</p><p>Mine</p>') });

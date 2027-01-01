@@ -331,7 +331,10 @@ export class HistoryStore {
   private save(diffs: FileDiff[]): void {
     this.version++;
     for (const { file, before, after } of diffs) {
-      const last = this.saved.get(file), own = last?.after === before ? last : { file, before, after, texts: new Set([contentDigest(before)]) };
+      const last = this.saved.get(file);
+      const own = last?.after === before ? last
+        // Changes that do not cancel each other out tell enough, so nothing older is needed.
+        : { file, before, after, texts: new Set([contentDigest(before)]), earlier: last && last.before !== last.after ? { ...last, earlier: undefined } : last };
       own.after = after;
       own.texts.add(contentDigest(after));
       this.saved.set(file, own);

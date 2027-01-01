@@ -62,7 +62,35 @@ test('work that was committed by hand does not stand in the way of later changes
   save('Other.tsx', 'also'); finalize();
   expect(f.git('show', '--format=', '--name-only', 'HEAD').trim()).toBe('Other.tsx');
 
-  f.write('App.tsx', 'newer'); f.git('commit', '-am', 'newer'); f.git('rm', '-q', 'App.tsx'); f.git('commit', '-m', 'deleted');
+  // Glide took back what was committed by hand, and then someone else went on.
+  save('App.tsx', 'glide'); f.git('add', 'App.tsx'); f.git('commit', '-m', 'by hand'); save('App.tsx', 'work'); f.write('App.tsx', 'work by others');
+  save('Other.tsx', 'next');
+  expect(finalize).toThrow('GIT_CONFLICT');
+
+  // A deleted file can hold the only changes by Glide that are not committed, so nothing else goes out without it.
+  fs.rmSync(path.join(f.root, 'App.tsx'));
+  const before = head();
+  expect(finalize).toThrow('GIT_CONFLICT: App.tsx was deleted');
+  f.git('rm', '-q', '--cached', 'App.tsx');
+  expect(finalize).toThrow('GIT_CONFLICT: App.tsx was deleted');
+  expect(head()).toBe(before);
+  f.git('reset', '-q', 'HEAD', 'App.tsx'); f.git('checkout', '--', 'App.tsx');
+
+  // Its last changes cancel each other out, but the one from before is still in the file.
+  save('App.tsx', 'glide again'); f.write('App.tsx', 'both'); save('App.tsx', 'more'); save('App.tsx', 'both');
+  expect(finalize).toThrow('GIT_CONFLICT: Preserve existing work');
+  // The same when it took back what was committed by hand.
+  f.git('commit', '-m', 'both', '--', 'App.tsx'); save('App.tsx', 'glide'); f.git('commit', '-m', 'glide', '--', 'App.tsx'); save('App.tsx', 'both');
+  f.write('App.tsx', 'outside'); save('App.tsx', 'more'); save('App.tsx', 'outside');
+  expect(finalize).toThrow('GIT_CONFLICT: Preserve existing work');
+  f.write('App.tsx', 'both');
+  // All of its work is committed here, and what others did since is theirs.
+  f.git('commit', '-m', 'both', '--', 'App.tsx'); f.write('App.tsx', 'work by others');
+  finalize();
+  expect(f.git('show', '--format=', '--name-only', 'HEAD').trim()).toBe('Other.tsx');
+  expect(f.git('show', 'HEAD:App.tsx')).toBe('both');
+
+  f.write('App.tsx', 'newer'); f.git('commit', '-m', 'newer', '--', 'App.tsx'); f.git('rm', '-q', 'App.tsx'); f.git('commit', '-m', 'deleted');
   save('Other.tsx', 'again');
   finalize();
   expect(f.git('show', 'HEAD:Other.tsx')).toBe('again');

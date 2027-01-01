@@ -169,9 +169,11 @@ export class MutationService {
     onUnseenSave?: (file: string) => void;
     /** Whether anything is known about elements of this file that holds only as long as its version has a name. */
     needsVersion?: (file: string) => boolean;
+    /** The versions that Undo and Redo can ask about. */
+    keptVersions?: () => Set<string>;
   } = {}) {
     this.paths = new ProjectPaths(projectRoot);
-    this.revisions = new RevisionLog(options.onOutsideSave, file => this.paths.contains(file), options.onUnseenSave, options.needsVersion);
+    this.revisions = new RevisionLog(options.onOutsideSave, file => this.paths.contains(file), options.onUnseenSave, options.needsVersion, options.keptVersions);
     this.projectRoot = this.paths.root;
   }
 

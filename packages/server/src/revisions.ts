@@ -7,6 +7,8 @@ import { isTemplateFile, listTemplateSpans } from './template-mutations.js';
 
 /** How many saves of one file an edit can be behind and still be followed. */
 const KEPT_REVISIONS = 100;
+/** The same for a file with a change in History. Undo and Redo need every save since. */
+const KEPT_FOR_HISTORY = 1_000;
 const KEPT_DIGESTS = 10_000;
 /** Each of them is read again whenever a page renders, which takes about half a millisecond on Windows. */
 const KEPT_FILES = 200;
@@ -307,12 +309,14 @@ export class RevisionLog {
    * `outside` hears of every save another program made, as soon as Glide reads the file. `inProject` tells whether a path still
    * leads to a file of the project: a link can have taken its place. `unseen` hears of a file that was saved while it was not in
    * the log, so that nobody knows where its elements went. `needed` tells whether what Glide knows about this file is lost with its name.
+   * `kept` gives the versions that Undo and Redo can ask about.
    */
   constructor(
     private readonly outside?: (save: OutsideSave) => void,
     private readonly inProject: (file: string) => boolean = () => true,
     private readonly unseen?: (file: string) => void,
     private readonly needed: (file: string) => boolean = () => false,
+    private readonly kept: () => Set<string> = () => new Set(),
   ) {}
 
   private find(file: string): FileLog | undefined {
@@ -368,7 +372,9 @@ export class RevisionLog {
     const opened: FileLog = { file, content, digest, revisions: [], elements: [], known: left === undefined ? new Set([digest]) : undefined };
     this.files.set(key, opened);
     if (this.files.size > KEPT_FILES) {
-      const [oldest, { digest: newest }] = this.files.entries().next().value!;
+      // The one read first goes, but rather one without a change that Undo or Redo can ask about.
+      const logs = [...this.files], kept = this.kept();
+      const [oldest, { digest: newest }] = logs.slice(0, -1).find(([, { revisions }]) => this.firstKept(revisions, kept) === revisions.length) ?? logs[0];
       this.files.delete(oldest);
       this.left.delete(oldest);
       this.left.set(oldest, newest);
@@ -417,9 +423,18 @@ export class RevisionLog {
   private append(log: FileLog, { back, ...save }: Save, content: string, elements: Element[]): string {
     const digest = back ?? this.nameVersion(log, save.moves, content);
     log.revisions.push({ ...save, before: log.content, beforeDigest: log.digest });
-    if (log.revisions.length > KEPT_REVISIONS) log.revisions.shift();
+    if (log.revisions.length > KEPT_REVISIONS) {
+      const first = this.firstKept(log.revisions, this.kept());
+      log.revisions.splice(0, Math.max(Math.min(first, log.revisions.length - KEPT_REVISIONS), log.revisions.length - KEPT_FOR_HISTORY));
+    }
     Object.assign(log, { content, digest, elements });
     return digest;
+  }
+
+  /** The oldest save after one of these versions, or the number of saves when there is none. */
+  private firstKept(revisions: Revision[], kept: Set<string>): number {
+    const first = revisions.findIndex(({ beforeDigest }) => kept.has(beforeDigest));
+    return first < 0 ? revisions.length : first;
   }
 
   /**
@@ -445,13 +460,14 @@ export class RevisionLog {
   /**
    * The saves that lead from a version to the newest one. When a version came back in between, what happened until then is left
    * out. A file with the same text again has another name when its elements can be other ones, so it does not count as back.
+   * An edit can only ask about the last 100 saves.
    */
-  private since(file: string, digest: string): Revision[] {
+  private since(file: string, digest: string, limit = KEPT_REVISIONS): Revision[] {
     const log = this.find(file), saves: Revision[] = [];
     const names = log?.revisions.map(({ beforeDigest }) => beforeDigest) ?? [];
     for (let at = digest; at !== log?.digest;) {
       const last = names.lastIndexOf(at);
-      if (last < 0) throw new Error('STALE_DIGEST: The file changed, and Glide does not have the version this edit was made on.');
+      if (last < Math.max(0, names.length - limit)) throw new Error('STALE_DIGEST: The file changed, and Glide does not have the version this edit was made on.');
       saves.push(log!.revisions[last]);
       at = names[last + 1] ?? log!.digest;
     }
@@ -460,7 +476,7 @@ export class RevisionLog {
 
   /** Who saved the file after it held this text. Empty when Glide does not know that version any more. */
   saversSince(file: string, content: string, version = contentDigest(content)): Set<Actor> {
-    try { return new Set(this.since(file, version).map(({ actor }) => actor)); } catch { return new Set(); }
+    try { return new Set(this.since(file, version, Infinity).map(({ actor }) => actor)); } catch { return new Set(); }
   }
 
   /**
@@ -470,7 +486,9 @@ export class RevisionLog {
    */
   isReplaced(file: string, version: string, places: string[], isBack: (version: string, place: string) => boolean): boolean {
     let saves: Revision[];
-    try { saves = this.since(file, version); } catch { return false; }
+    try { saves = this.since(file, version, Infinity); } catch {
+      throw new Error(`UNDO_CONFLICT: Glide no longer has every save of ${path.basename(file)} since this change, so it cannot tell whether the element is still the same one. Nothing changed.`);
+    }
     const parsed = new Map<string, Element[]>();
     const elementsOf = (text: string) => parsed.get(text) ?? parsed.set(text, listElements(file, text) ?? []).get(text)!;
     // For each element, where it can be after the saves so far, and where it could be in the versions before. `readable` is the

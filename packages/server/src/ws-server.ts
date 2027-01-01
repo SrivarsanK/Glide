@@ -178,6 +178,7 @@ export class GlideServer {
       },
       onOutsideSave: save => this.announceOutsideSave(save),
       onUnseenSave: file => this.moveReadonly(file),
+      keptVersions: () => this.history.versions(),
       needsVersion: file => {
         const prefix = this.ownerPrefix(file);
         return !!prefix && [...this.ownerReadonly.keys(), ...this.pastReadonly.keys()].some(key => key.startsWith(prefix));

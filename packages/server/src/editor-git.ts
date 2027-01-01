@@ -7,8 +7,11 @@ import { contentDigest } from './revisions.js';
 
 const execFileAsync = promisify(execFile);
 
-/** What Glide saved to a file since someone else last did. `texts` are the digests of each text the file had. */
-export interface OwnSaves { file: string; before: string; after: string; texts: Set<string> }
+/**
+ * What Glide saved to a file since someone else last did. `texts` are the digests of each text the file had.
+ * `earlier` is the same for what Glide saved before that.
+ */
+export interface OwnSaves { file: string; before: string; after: string; texts: Set<string>; earlier?: OwnSaves }
 
 /**
  * Commits what Glide changed since the last commit, and only files in which nobody else did. A file without changes since is
@@ -21,29 +24,27 @@ export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], me
   const root = fs.realpathSync.native(gitAt(paths.root, ['rev-parse', '--show-toplevel']).trim());
   const git = (args: string[], input?: string) => gitAt(root, args, input);
   const files: string[] = [];
-  for (const { file: name, before, after, texts } of saves) {
-    if (!fs.existsSync(paths.resolve(name, false))) continue;
-    const file = paths.sourceFile(name), content = fs.readFileSync(file, 'utf8');
+  for (const own of saves) {
+    const file = paths.resolve(own.file, false), content = fs.existsSync(file) ? fs.readFileSync(paths.sourceFile(own.file), 'utf8') : undefined;
     const relative = path.relative(root, file).replace(/\\/g, '/');
     if (relative.startsWith('../') || path.isAbsolute(relative)) throw new Error('GIT_CONFLICT: Source is outside the repository.');
     // Use git's own clean/CRLF filters via `hash-object --path` so Windows CRLF checkouts match LF git blobs.
     const oidOf = (text: string) => git(['hash-object', '--stdin', '--path', relative], text).trim();
-    let headOid: string, stagedOid: string;
-    try {
-      headOid = git(['rev-parse', '--verify', `HEAD:${relative}`]).trim();
-      stagedOid = git(['rev-parse', '--verify', `:${relative}`]).trim();
-    } catch {
-      if (before === after) continue;
-      throw new Error('GIT_CONFLICT: Only previously tracked, clean files can be finalized automatically.');
-    }
-    if (headOid === stagedOid && oidOf(content) === headOid) continue;
+    const oidIn = (tree: 'HEAD' | '') => { try { return git(['rev-parse', '--verify', '--quiet', `${tree}:${relative}`]).trim(); } catch { return undefined; } };
+    const head = oidIn('HEAD'), staged = oidIn('');
+    // Nothing is left to commit when the file, the index and the commit are the same. A deleted file is in none of them.
+    if (head === staged && head === (content === undefined ? undefined : oidOf(content))) continue;
     // The commit can hold any text that the file had between these saves, as it is in git or as git writes it to disk.
-    const owned = headOid === stagedOid && (oidOf(before) === headOid
+    const inHead = ({ before, texts }: OwnSaves) => !!head && (oidOf(before) === head
       || ['blob', '--filters'].some(form => texts.has(contentDigest(git(['cat-file', form, `HEAD:${relative}`])))));
-    if (content === after && owned) { files.push(relative); continue; }
-    if (before === after) continue;
-    throw new Error(content === after ? 'GIT_CONFLICT: Preserve existing work in this file by committing manually.'
-      : 'GIT_CONFLICT: An editor-owned file has newer external changes.');
+    // Nothing by Glide is left when its newest text is committed, or when its changes cancel each other out and nothing is left from before.
+    const settled = (save?: OwnSaves): boolean => !save || oidOf(save.after) === head
+      || (save.before === save.after && !inHead(save) && settled(save.earlier));
+    if (settled(own)) continue;
+    if (content === own.after && head === staged && inHead(own)) { files.push(relative); continue; }
+    throw new Error(`GIT_CONFLICT: ${content === undefined ? `${relative} was deleted after Glide changed it. Commit that yourself, or put the file back.`
+      : !head || !staged ? 'Only previously tracked, clean files can be finalized automatically.'
+      : content === own.after ? 'Preserve existing work in this file by committing manually.' : 'An editor-owned file has newer external changes.'}`);
   }
   if (!files.length) throw new Error('GIT_CONFLICT: No editor-owned changes to commit.');
   // --only commits these working-tree paths and preserves unrelated index entries.

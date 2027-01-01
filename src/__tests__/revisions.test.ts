@@ -350,6 +350,9 @@ describe.each([['the save service', serviceBench], ['a running server', serverBe
   });
 });
 
+/** Lets a file with a change in History leave the log like any other, as it does when more than 200 files have one. */
+const letAnyLeave = (revisions: RevisionLog) => { Object.assign(revisions, { kept: () => new Set() }); };
+
 describe('the lines an outside save changed', () => {
   test('are separate groups, each with what it took out and put in', () => {
     expect(lineHunks('a\nb\nc\nd\ne', 'a\nB\nc\nd\nx\ne')).toMatchObject([{ start: 1, removed: 1, added: 1 }, { start: 4, removed: 0, added: 1 }]);
@@ -687,6 +690,34 @@ describe('what a running server tells the open editors', () => {
     for (let index = 2; index < 202; index++) log.observe(name(index), PAGE);
     expect(log.knows(name(1))).toBe(false);
     expect([log.commit(name(1), PAGE, { actor: 'you', moves: new Map(), rewritten: new Set(), back: first }), log.observe(name(1), PAGE)]).toEqual([first, first]);
+  });
+
+  test('a file with a change that Undo can ask about stays in the log while another one can go', () => {
+    const kept = new Set<string>(), log = new RevisionLog(undefined, undefined, undefined, undefined, () => kept);
+    const name = (index: number) => path.join(os.tmpdir(), `kept-${index}.tsx`);
+    const edit = (index: number) => {
+      kept.add(log.observe(name(index), `${index}`));
+      log.commit(name(index), `${index} new`, { actor: 'you', moves: new Map(), rewritten: new Set() });
+    };
+    const known = (...files: number[]) => files.map(index => log.knows(name(index)));
+    edit(0);
+    for (let index = 1; index <= 200; index++) log.observe(name(index), `${index}`);
+    expect(known(0, 1, 2, 200)).toEqual([true, false, true, true]);
+    // When all of them have one, the one that was read first goes, and never the one that is read now.
+    for (let index = 2; index <= 200; index++) edit(index);
+    log.observe(name(201), '201');
+    expect(known(0, 2, 200, 201)).toEqual([false, true, true, true]);
+  });
+
+  test('a version from more than 100 saves ago is too old for an edit, also when Undo can still ask about it', () => {
+    const kept = new Set<string>(), log = new RevisionLog(undefined, undefined, undefined, undefined, () => kept);
+    const file = path.join(os.tmpdir(), 'old.tsx'), first = log.observe(file, PAGE), { line, column } = at(PAGE, '<p>');
+    kept.add(first);
+    for (let index = 0; index < 100; index++) log.observe(file, `// ${index}\n${PAGE}`);
+    expect(log.follow(file, first, 'you', 'style', { line, column })).toMatchObject({ line: line + 1, column });
+    log.observe(file, `// Last\n${PAGE}`);
+    expect(() => log.follow(file, first, 'you', 'style', { line, column })).toThrow('STALE_DIGEST');
+    expect([...log.saversSince(file, PAGE, first)]).toEqual(['external']);
   });
 
   test('the log keeps the names of 10,000 files that left it, and takes any other file for one of those after that', () => {
@@ -1358,6 +1389,7 @@ describe('what a running server tells the open editors', () => {
       ownerReadonly: Map<string, string>; watcher: { emit(event: string, file: string): void }; mutations: MutationService;
     };
     const tree = async () => (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest as string;
+    letAnyLeave(revisions);
     const leave = () => {
       for (let index = 0; index < 200; index++) revisions.observe(path.join(f.root, `other-${index}.tsx`), 'a');
       expect(revisions.knows(file)).toBe(false);
@@ -1436,8 +1468,12 @@ describe('what a running server tells the open editors', () => {
     for (const letters of ['N', 'Ne', 'New']) {
       expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest: await tree(), change: text(letters) })).success).toBe(true);
     }
+    const readOthers = () => { for (let index = 0; index < 200; index++) revisions.observe(path.join(f.root, `other-${index}.tsx`), 'a'); };
+    readOthers();
+    expect(revisions.knows(file)).toBe(true);
     // The log of the file is gone, so only the step in History still names that version.
-    for (let index = 0; index < 200; index++) revisions.observe(path.join(f.root, `other-${index}.tsx`), 'a');
+    letAnyLeave(revisions);
+    readOthers();
     expect(revisions.knows(file)).toBe(false);
     expect((await request(client, { type: 'undo', transactionId: randomUUID() })).success).toBe(true);
     expect([f.read(), await tree()]).toEqual([PAGE, first]);
@@ -1449,6 +1485,7 @@ describe('what a running server tells the open editors', () => {
     const { left } = revisions as unknown as { left: Map<string, string> };
     const { line, column } = target('<p>'), copy = column + '<p>Body</p>'.length, unknown = 'UNMAPPED_SOURCE: the source map does not match the file';
     let others = 0;
+    letAnyLeave(revisions);
     const read = (count: number) => { while (count--) revisions.observe(path.join(f.root, `other-${others++}.tsx`), 'a'); };
     const leave = () => {
       read(200);
