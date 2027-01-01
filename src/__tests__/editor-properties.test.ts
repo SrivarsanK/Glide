@@ -664,18 +664,35 @@ test('a shadow added to a folded section shows', () => {
 // ── As the editor page wires it ──
 
 test('the page gives each kind of write its own sender, sends a new tag with the version of the file it read, and asks the server for a component', () => {
-  const sent: object[] = [], resized: unknown[] = [];
-  const page = { open: true, selectedElement: { source: SOURCE } as { source: string } | null };
-  const wiring = () => run(`${constant('properties')}\nproperties`, {
+  const sent: object[] = [], resized: unknown[] = [], drawn: unknown[] = [];
+  const page = { open: true, selectedElement: { source: SOURCE } as { source: string; workspaceId?: string } | null };
+  const listed = (id: string, line: number, file = 'src/App.tsx') => ({ id, file, source: `${file}:${line}:7`, digest: `list of ${file}` });
+  let objects = [listed('one', 2, 'src/Other.tsx'), listed('one', 4), listed('two', 5)];
+  const wiring = () => run(`${constant('shownObject')}\n${constant('properties')}\nproperties`, {
+    sameSourceFile: (a: string, b: string) => a === b,
     createProperties: (options: object) => options, selectedElement: page.selectedElement, currentFile: 'src/App.tsx',
     parseSource: (source: string) => createSourceMapping().parse(source, null), getFileDigest: (file: string) => `digest of ${file}`,
     transport: { isOpen: () => page.open, send: (message: object) => sent.push(message) },
-    workspaceCanvas: { setSize: (...size: unknown[]) => { resized.push(size); } }, homePreview: 0, pixelIcons: 0, showToast: 0,
-    sendEdit: 'one change', sendStylePropsChange: 'styles in the project format', sendMultiClassChange: 'classes', sendPositionChange: 'position', mutateWorkspace: 'drawn',
+    workspaceCanvas: { setSize: (...size: unknown[]) => { resized.push(size); }, find: (test: (object: typeof objects[number]) => boolean) => objects.find(test), getSelected: () => objects[2] }, homePreview: 0, pixelIcons: 0, showToast: 0,
+    sendEdit: 'one change', sendStylePropsChange: 'styles in the project format', sendMultiClassChange: 'classes', sendPositionChange: 'position', mutateWorkspace: (...edit: unknown[]) => { drawn.push(edit); },
   });
-  expect(wiring()).toMatchObject({ edit: 'one change', editStyles: 'styles in the project format', editClasses: 'classes', move: 'position', editDrawn: 'drawn' });
-  wiring().resizeDrawn(DRAWN.source, { width: 300 });
-  expect(resized).toEqual([[DRAWN.source, { width: 300 }]]);
+  expect(wiring()).toMatchObject({ edit: 'one change', editStyles: 'styles in the project format', editClasses: 'classes', move: 'position' });
+  // The panel can know the object's place in a newer version than its list has. The canvas selects the next object before a field of
+  // the panel writes its value, and that value is still for the one the panel shows.
+  const write = () => {
+    wiring().editDrawn('src/App.tsx:9:7', { type: 'text', value: 'New' });
+    wiring().resizeDrawn('src/App.tsx:9:7', { width: 300 });
+  };
+  page.selectedElement = { source: 'src/App.tsx:9:7', workspaceId: 'one' };
+  write();
+  expect(drawn).toEqual([['src/App.tsx:4:7', { type: 'text', value: 'New' }, 'list of src/App.tsx']]);
+  expect(resized).toEqual([['src/App.tsx:4:7', { width: 300 }, 'list of src/App.tsx']]);
+  // It is gone from the list, or the panel shows an element of the page.
+  objects = objects.slice(2);
+  write();
+  page.selectedElement = { source: SOURCE };
+  write();
+  expect([drawn.length, resized.length]).toEqual([1, 1]);
   wiring().retag('main');
   wiring().openComponent('Button');
   expect(sent).toEqual([

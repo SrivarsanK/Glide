@@ -222,5 +222,5 @@ Glide only saves edits it can apply cleanly. If an element relies on runtime log
 | `/__glide/` shows 404 | Make sure `npm run dev` is running (not `npm run build` / `preview`) and `glideSourceStamping()` is in `vite.config.ts`. Run `npx @srivarsank/glide setup` to check. |
 | The card has no styling or **Tokens** is empty | Confirm `tailwindcss()` is in `vite.config.ts`, `src/main.tsx` imports `src/index.css`, and `src/index.css` has `@import "tailwindcss";` and `@theme`. |
 | The canvas changed, but my `.tsx` file did not | Click **Apply Changes** in the bottom bar (Glide defaults to **Staged** mode). |
-| `STALE_NODE` or `STALE_DIGEST` after editing in your code editor | Click the element again on the canvas to refresh it, then retry. |
+| `CONFLICT`, `STALE_NODE` or `STALE_DIGEST` after changing the element in your code editor | Click the element again on the canvas to refresh it, then retry. |
 | Warnings during `npm install` | See [Install warnings and conflicts](../INSTALL.md#install-warnings-and-conflicts). |

@@ -166,7 +166,8 @@ try {
   await mirrorFrame.getByRole('button', { name: 'Hosted button' }).waitFor();
   const holdsPage = () => page.evaluate(() => document.getElementById('frame-wrapper').contains(document.getElementById('app-iframe')));
   await frame.getByRole('button', { name: 'Hosted button' }).click();
-  const hostedSource = await (await page.waitForFunction(() => selectedElement && selectedElement.source)).jsonValue();
+  // The rectangle drawn in Panel.tsx can still be selected.
+  const hostedSource = await (await page.waitForFunction(() => selectedElement?.source?.startsWith('App.tsx:') && selectedElement.source)).jsonValue();
   assert.equal(await holdsPage(), true);
   const diskBefore = read();
   // Everything the editor's own listener is offered, so a message that was delivered and then ignored can be told from one that never came.
@@ -261,43 +262,73 @@ try {
   await page.locator('#btn-live-preview-close').click();
   console.log('PASS: Live Preview loads on the preview origin, runs unfrozen, and is never trusted by the editor');
 
-  // A file saved outside Glide puts another element on the line an edit was aimed at. Neither may take the edit.
+  // A file saved outside Glide puts another element on the line an edit was aimed at. The edit goes with its own element.
   await page.locator('#mode-btn-staged').click();
   const hostedButton = frame.getByRole('button', { name: 'Hosted button' });
-  const saveOutside = async label => {
-    const code = read().replace('document.body.append(<button', `document.body.append(<a style={{ width: '50px' }}>${label}</a>);\ndocument.body.append(<button`);
+  const saveOutside = async (from, to, label) => {
+    const code = read().replace(from, to);
+    assert.notEqual(code, read());
     fs.writeFileSync(path.join(project, 'App.tsx'), code);
-    await frame.getByText(label, { exact: true }).waitFor();
+    if (label) await frame.getByText(label, { exact: true }).waitFor();
     return code;
   };
+  const addLink = label => saveOutside('document.body.append(<button', `document.body.append(<a style={{ width: '50px' }}>${label}</a>);\ndocument.body.append(<button`, label);
+  // The page can show a save before the editor hears of it. The editor then ends a selection that it is not sure of, and asks for
+  // another click. Only that notice allows one here.
+  await page.evaluate(() => {
+    const notices = document.getElementById('toast-container');
+    new MutationObserver(() => { if (notices.textContent.includes('Select the element again')) window.clickAgain = true; }).observe(notices, { childList: true });
+  });
   const pickButton = async () => {
-    await page.evaluate(() => { document.getElementById('toast-container').textContent = ''; }); // a notice covers the button
+    await page.evaluate(() => { document.getElementById('toast-container').textContent = ''; window.clickAgain = false; }); // a notice covers the button
     await hostedButton.click();
-    await page.waitForFunction(() => selectedElement && selectedElement.source && !/Reading/.test(document.getElementById('source-props').textContent));
+    await page.waitForFunction(() => clickAgain || (selectedElement && selectedElement.source && !/Reading/.test(document.getElementById('source-props').textContent)));
   };
   const stageWidth = async value => {
-    await pickButton();
-    await page.locator('#prop-w').fill(value);
-    await page.locator('#prop-w').press('Enter');
-    await page.waitForFunction(() => staging.count() === 1);
+    for (let clicks = 0; ; clicks++) {
+      try {
+        await page.locator('#prop-w').fill(value, { timeout: 5000 });
+        await page.locator('#prop-w').press('Enter', { timeout: 5000 });
+        return await page.waitForFunction(() => staging.count() === 1, null, { timeout: 5000 });
+      } catch (error) {
+        if (clicks === 2 || !await page.evaluate(() => clickAgain)) throw error;
+        await pickButton();
+      }
+    }
   };
-  await stageWidth('311');
-  const savedOutside = await saveOutside('First');
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await page.evaluate(() => staging.apply());
-    await page.waitForFunction(() => transport.pending() === 0);
-    assert.equal(read(), savedOutside, 'a staged edit made before an outside save is refused, however often it is applied');
-    assert.equal(await page.evaluate(() => staging.count()), 1, 'and it stays staged');
-  }
-  await page.evaluate(() => staging.discard());
+  const buttonLine = () => read().split('\n').findIndex(line => line.includes('<button')) + 1;
+  const followed = line => page.waitForFunction(line => selectedElement && selectedElement.source.includes(`:${line}:`), line, { timeout: 5000 });
   await pickButton();
-  await saveOutside('Second');
-  await page.waitForFunction(() => selectedElement === null, undefined, { timeout: 5000 });
+  await stageWidth('311');
+  await addLink('First');
+  await followed(buttonLine());
+  await page.evaluate(() => staging.apply());
+  await waitForSource(code => /<button[^>]*311/.test(code), 'the staged edit on its own element, one line further down');
+  assert.equal(read().match(/311/g).length, 1);
+  await page.waitForFunction(() => transport.pending() === 0 && staging.count() === 0);
+
+  // The same selection goes on through the next save, and the page can be clicked right after it.
+  await addLink('Second');
+  await followed(buttonLine());
+  await pickButton();
   await stageWidth('322');
   await page.evaluate(() => staging.apply());
   await waitForSource(code => /<button[^>]*322/.test(code), 'the edit on the element selected again');
   assert.equal(read().match(/322/g).length, 1);
-  console.log('PASS: an outside save never moves an edit onto another element');
+  await page.waitForFunction(() => transport.pending() === 0 && staging.count() === 0);
+
+  // An element that the other program changed itself: its staged edit is refused, however often it is applied, and stays.
+  await stageWidth('333');
+  const savedOutside = await saveOutside('<button', '<button title="Outside"');
+  await frame.locator('button[title="Outside"]').waitFor();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.evaluate(() => staging.apply());
+    await page.waitForFunction(() => transport.pending() === 0);
+    assert.equal(read(), savedOutside, 'nothing is written over what the other program changed');
+    assert.equal(await page.evaluate(() => staging.count()), 1, 'and the edit stays staged');
+  }
+  await page.evaluate(() => staging.discard());
+  console.log('PASS: an edit follows its element through outside saves, and is refused when that element was changed');
   assert.deepEqual(errors, [], 'no browser errors');
   console.log('PASS: no browser errors');
 } finally {

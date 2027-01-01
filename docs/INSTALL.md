@@ -431,7 +431,7 @@ Glide writes every visual edit directly into your source files. There is no `gli
 | No `Glide:` line when starting dev server | Plugin is missing from the active Vite or Astro config | Run `npx @srivarsank/glide setup` and restart `npm run dev`. |
 | Elements highlight, but right panel is disabled | Dev server was not restarted after setup, or Next.js is running a production build | Stop and restart `npm run dev`. |
 | `UNMAPPED_SOURCE` (Next.js) | You clicked a component wrapper like `<Card />` or the source map is stale | Click an inner HTML tag (`<button>`, `<h1>`), or edit the component file directly. |
-| `STALE_DIGEST` or `STALE_NODE` | The file was edited outside Glide after you selected the element | Click the element again on the canvas to refresh it, then retry. |
+| `CONFLICT`, `STALE_NODE` or `STALE_DIGEST` | The element was changed or removed by someone else after you selected it, or Glide restarted since | Click the element again on the canvas to refresh it, then retry. |
 | `UNSUPPORTED_OPERATION` | The element uses a dynamic class/style (like `:class`, `class:list`, `{...spread}`) or a missing/older Vue/Svelte compiler | Edit dynamic bindings in code; for Vue/Svelte check that `vue@^3.5` or `svelte@^5` is installed. |
 | Editor says `Disconnected` | Opened from a host that is not allowed | Open the exact `Glide:` URL printed in your terminal, or configure `remoteAccess` in `glide.config.json`. |
 | Port `7777` is already in use | Another process is using port `7777` | Run `npx @srivarsank/glide -p 8888`, set `PORT=8888`, or set `"port"` in `glide.config.json`. |

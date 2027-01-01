@@ -181,5 +181,5 @@ Full rules live in [Framework adapters and write-back rules](../../skills/glide/
 | Canvas changed, but `.astro` file did not | Click **Apply Changes** in the bottom bar (Glide defaults to **Staged** mode). |
 | Edit refused with `UNSUPPORTED_OPERATION` | The element uses dynamic syntax (`class:list`, `class={...}`, `{...spread}`) or is a component tag. Edit dynamic syntax in code. |
 | Text edit refused | The element contains an expression (`{title}`) or child tags. Only plain literal text can be edited inline. |
-| `STALE_DIGEST` or `STALE_NODE` | The file changed on disk after selection. Click the element again and retry. |
+| `CONFLICT`, `STALE_NODE` or `STALE_DIGEST` | The element changed on disk after selection. Click the element again and retry. |
 | Warnings during `npm install` (such as `EBADENGINE`, `audit`, or `allow-scripts`) | See [Install warnings and conflicts](../INSTALL.md#install-warnings-and-conflicts). |

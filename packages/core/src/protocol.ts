@@ -85,6 +85,8 @@ interface SourceTarget {
 export interface SourceEdit extends SourceTarget, MutationScope {
   operationId?: string;
   sideEffectDigests?: Record<string, string>;
+  /** Refuse the edit when anyone else changed the element since, also in a way that could be kept. */
+  ifUnchanged?: boolean;
   change: SourceChange;
 }
 
@@ -124,7 +126,8 @@ interface UndoStep extends HistoryStep { entry?: HistoryStepName }
 interface NoFields {}
 
 export interface ClientMessages {
-  hello: { token: string };
+  /** `ticket` is the one from the page's last connection. With it the server knows the page again, and tells the user's tabs apart. */
+  hello: { token: string; ticket?: string };
   /** The frames and position come from the page, so the server reads them as unknown. */
   'resolve-source': { requestId?: RequestId; source?: string; tagName?: string;
     frames?: unknown; fileName?: unknown; lineNumber?: unknown; columnNumber?: unknown };
@@ -139,7 +142,8 @@ export interface ClientMessages {
   arrange: StructuralEdit;
   'agent-query-result': { id: number; result?: unknown };
   'list-routes': NoFields;
-  'get-tree': { file?: string };
+  /** In the background: the editor wants the file's version, and keeps the file it has open. */
+  'get-tree': { file?: string; background?: boolean };
   /** `file` is missing until the editor has a file open. */
   'get-element-source': { requestId?: RequestId; file?: string; line: number; column: number; source?: string; includeFile?: boolean };
   'clipboard-paste': SourceTarget & InsertionPoint & { kind: 'svg' | 'html' | 'text' | 'image-url'; content?: string; url?: string; alt?: string };
@@ -164,6 +168,8 @@ export interface ClientMessages {
   REDO: HistoryStep;
   JUMP_TO_HISTORY: HistoryStep & { index?: number };
   GET_HISTORY: NoFields;
+  /** Asks the server to look for saves it has not noticed yet. It reports them before it answers `synced`. */
+  sync: { requestId?: RequestId };
 }
 
 export type ClientMessage<T extends keyof ClientMessages = keyof ClientMessages> = { [K in T]: { type: K } & ClientMessages[K] }[T];
@@ -171,6 +177,9 @@ export type ClientMessage<T extends keyof ClientMessages = keyof ClientMessages>
 // ── Server to editor ─────────────────────────────────────────
 
 type Outcome<T> = ({ success: true } & T) | { success: false; error: string };
+
+/** Who saved a file: the user in any editor tab, an agent over MCP, or a program outside Glide. */
+export type Actor = 'you' | 'agent' | 'external';
 
 export interface MutationResult {
   transactionId: string;
@@ -182,6 +191,8 @@ export interface MutationResult {
   deletedSourceIds?: string[];
   /** Elements the transaction made, named as the editor sent the file. */
   createdSourceIds?: string[];
+  /** Elements whose text the transaction set, or that another program changed. */
+  rewrittenSourceIds?: string[];
 }
 
 export interface JSXElementRecord {
@@ -266,20 +277,26 @@ export interface ScopeFile {
   aliases?: string[];
 }
 
+interface HistoryOutcome {
+  action?: string | number;
+  /**
+   * Where a save or a history step landed. The editor cannot count on the matching HISTORY_UPDATE having arrived.
+   * A request sent again gets its first result, but the position the history is at now.
+   */
+  history?: { stack: HistoryStepName[]; currentIndex: number };
+}
+
 export interface ServerMessages {
-  authenticated: { success: true; tailwind: boolean; breakpoints: [name: string, minWidth: string][]; theme: ReturnType<typeof themePanel> };
+  authenticated: { success: true; ticket: string; tailwind: boolean; breakpoints: [name: string, minWidth: string][]; theme: ReturnType<typeof themePanel> };
   /** The outcome of an edit or a history step, or the refusal of any message. */
   status: Partial<MutationResult> & {
-    success: boolean; action?: string | number; requestId?: RequestId; count?: number;
-    /**
-     * Where a save or a history step landed. The editor cannot count on the matching HISTORY_UPDATE having arrived.
-     * A request sent again gets its first result, but the position the history is at now.
-     */
-    history?: { stack: HistoryStepName[]; currentIndex: number };
-  };
+    success: boolean; requestId?: RequestId; count?: number;
+  } & HistoryOutcome;
   'source-resolved': { requestId?: RequestId } & ({ success: false } | { success: true; source: string; stamp: string; digest?: string; hash?: string });
-  tree: { file: string | null; requestedFile?: string } & (
-    | { relativeFile: string; tree: ComponentTreeNode[]; workspaceObjects: WorkspaceObject[]; digest: string; generation: number }
+  tree: { file: string | null; requestedFile?: string; background?: boolean } & (
+    | { relativeFile: string; tree: ComponentTreeNode[]; workspaceObjects: WorkspaceObject[]; digest: string; generation: number;
+      /** The first version read of a file that was saved a moment ago, so the page may still show the one before it. */
+      justSaved?: boolean }
     | { relativeFile?: string; tree: null; error: string });
   'element-source': { requestId?: RequestId } & Outcome<{
     source: string; file?: string; relFile: string; line: number; column: number; language: CodeLanguage;
@@ -303,7 +320,9 @@ export interface ServerMessages {
   'target-port': { success: boolean; port: number; error?: string };
   HISTORY_UPDATE: { stack: HistoryEntry[]; currentIndex: number };
   'agent-activity': { tool: string; source: string | null };
-  'agent-edit': MutationResult;
+  /** A save made anywhere but in this tab, so its references can move with the source. They arrive in the order of the saves. */
+  'source-saved': MutationResult & { actor: Actor } & HistoryOutcome;
+  synced: { requestId?: RequestId };
   'agent-query': { id: number; query: string; payload?: unknown };
   'file-digest': { file: string; relativeFile: string; digest: string; generation: number };
   scene_update: { file: string; relativeFile: string; elements: JSXElementRecord[]; generation: number };

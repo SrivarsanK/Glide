@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'node:url';
 import { computeNodeHash, jsxElementRange } from '@srivarsank/ast-writer';
+import { sameContent } from '@srivarsank/core';
 import { contentDigest } from './mutation-service.js';
 import type { ProjectPaths } from './project-paths.js';
 import type { ResolvedSource } from './source-map-resolve.js';
@@ -115,27 +116,41 @@ export function ownerKeyFor(projectPaths: ProjectPaths, file: string, line: numb
   } catch { return null; }
 }
 
-/** Verify the resolved owner position matches disk and names the selected HTML tag, or return a refusal reason. */
+/** Why nothing is written at a place when a lookup could not find out which element is there. */
+export const UNKNOWN_OWNER = 'UNMAPPED_SOURCE: the source map does not match the file';
+
+/**
+ * Verify the resolved owner position names the selected HTML tag, or return a refusal reason. Null when the source map is not of
+ * the file as it is now: the page can still show an older version, and then this says nothing about what is at the place now.
+ */
 export function assessOwnerSource(
   projectPaths: ProjectPaths,
   resolved: ResolvedSource,
   tagName: unknown,
-): { digest: string; hash: string } | string {
-  if (typeof resolved.sourcesContent !== 'string') return 'UNMAPPED_SOURCE: the source map has no copy of the file';
+): { digest: string; hash: string } | string | null {
+  if (typeof resolved.sourcesContent !== 'string') return null;
   let code: string;
   let resolvedFile: string;
   try {
     resolvedFile = projectPaths.resolve(resolved.file);
     code = fs.readFileSync(resolvedFile, 'utf8');
   }
-  catch { return 'UNMAPPED_SOURCE: the source map does not match the file'; }
+  catch { return null; }
   const text = (value: string) => value.replace(/\r\n?/g, '\n');
-  if (text(resolved.sourcesContent) !== text(code)) return 'UNMAPPED_SOURCE: the source map does not match the file';
+  if (text(resolved.sourcesContent) !== text(code)) return null;
   const range = jsxElementRange(code, resolved.line, resolved.column, resolvedFile);
   if (!range) return 'UNMAPPED_SOURCE: no element starts at that position';
   if (!range.name || !/^[a-z]/.test(range.name)) return 'UNMAPPED_SOURCE: a component call site stays read-only';
   if (range.name.toLowerCase() !== (typeof tagName === 'string' ? tagName.toLowerCase() : '')) return `UNMAPPED_SOURCE: the source tag is ${range.name}`;
   return { digest: contentDigest(code), hash: computeNodeHash(code.slice(range.start, range.end)) };
+}
+
+/** What a lookup found at a place, unless an edit names it in another version of the file, where another element can be there. */
+export function ownerProofFor(
+  ownerProof: Map<string, { digest: string; hash: string }>, key: string | null, expectedDigest?: string,
+): { digest: string; hash: string } | null {
+  const proof = key ? ownerProof.get(key) : undefined;
+  return proof && (!expectedDigest || expectedDigest === proof.digest) ? proof : null;
 }
 
 /** Check whether edits against an owner-resolved element are blocked by read-only state or disk drift. */
@@ -146,18 +161,24 @@ export function checkOwnerEditError(
   file: unknown,
   line: unknown,
   column: unknown,
+  expectedDigest?: string,
 ): string | null {
   if (typeof file !== 'string' || typeof line !== 'number' || typeof column !== 'number') return null;
   const key = ownerKeyFor(projectPaths, file, line, column);
   if (!key) return null;
-  const refused = ownerReadonly.get(key);
-  if (refused) return refused;
-  const proof = ownerProof.get(key);
-  if (!proof) return null;
+  const refused = ownerReadonly.get(key), proof = ownerProof.get(key);
+  if (!refused && !proof) return null;
   try {
     const resolvedFile = projectPaths.resolve(file);
     const code = fs.readFileSync(resolvedFile, 'utf8');
-    if (contentDigest(code) !== proof.digest) return 'STALE_DIGEST: File changed before operation. Select the element again.';
+    const diskDigest = contentDigest(code);
+    // An older version can have another element at this place. The save looks at where that one is now.
+    if (refused && (!expectedDigest || sameContent(expectedDigest, diskDigest))) return refused;
+    if (!proof) return null;
+    if (!sameContent(diskDigest, proof.digest)) {
+      // An edit that names its version is followed through the saves since then.
+      return expectedDigest ? null : 'STALE_DIGEST: File changed before operation. Select the element again.';
+    }
     const range = jsxElementRange(code, line, column, resolvedFile);
     if (!range || computeNodeHash(code.slice(range.start, range.end)) !== proof.hash) return 'STALE_NODE: Reference is stale. Select the element again.';
   } catch { return 'STALE_DIGEST: File changed before operation. Select the element again.'; }

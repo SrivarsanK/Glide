@@ -75,6 +75,11 @@ export function isTemplateFile(file: string): boolean {
   return !!writerFor(file);
 }
 
+/** Every element of a template. */
+export function listTemplateSpans(file: string, code: string): TemplateSpan[] {
+  return writerFor(file)!.spans(code);
+}
+
 /** Blank `{#...}`, `{/...}`, `{:...}`, and `{@...}` Svelte block delimiters while keeping every offset and newline intact. */
 function maskSvelteBlocks(code: string): string {
   const blank = (segment: string) => segment.replace(/[^\r\n]/g, ' ');

@@ -68,6 +68,10 @@ export interface FileDiff {
   before: string;
   after: string;
   aliases?: string[];
+  /** The names of the versions before and after the save. */
+  versions?: [before: string, after: string];
+  /** What an agent added in the save, to know the same request when it comes again. */
+  added?: string[];
 }
 
 export interface HistoryRemap {
@@ -76,6 +80,8 @@ export interface HistoryRemap {
   newHash: string;
   newDigest: string;
   newCoordinates: { line: number; column: number };
+  /** True when the save set this element's text, so that an undo gives the old text back. */
+  rewritten?: boolean;
 }
 
 export interface HistoryEntry {

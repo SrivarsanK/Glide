@@ -334,13 +334,13 @@ Glide refuses any edit it cannot make safely (such as a dynamic `:class` binding
 Glide changes the text of the edit and nothing else. Formatting, comments and quotes stay as you wrote them. With Tailwind, it replaces only the classes for the property you changed, preserves responsive and state variants (`md:`, `hover:`), and writes values that match your theme as theme tokens.
 
 <p align="center">
-  <img src=".github/assets/docs/write-path.svg" alt="The write path. A transaction must come from a trusted request, find its source unchanged, and be an edit Glide can make exactly. If any check fails, the edit is refused with a code such as STALE_DIGEST and the file is left as it was. If all pass, Glide writes every file through a temp file and a rename." width="100%">
+  <img src=".github/assets/docs/write-path.svg" alt="The write path. A transaction must come from a trusted request, find its element unchanged, and be an edit Glide can make exactly. If any check fails, the edit is refused with a code such as STALE_DIGEST and the file is left as it was. If all pass, Glide writes every file through a temp file and a rename." width="100%">
   <br>
   <sub>FIG. 3 — Every write passes origin/token trust, SHA-256 digest, and exact-edit checks before atomic temp-and-rename commit.</sub>
 </p>
 
 - **Exact targeting.** Elements resolve by file, line and column. JSX elements also carry a content hash so stale targets are refused (`STALE_NODE`). In Next.js dev servers, React owner stacks are traced through dev source maps and verified against the opening `<` before writing (`UNMAPPED_SOURCE`).
-- **Stale-file checks.** Every transaction carries a SHA-256 digest of each file it touches; external changes refuse safely (`STALE_DIGEST`). MCP agents then find the element again with `get_tree`.
+- **Works alongside your code editor and agents.** Every transaction carries a SHA-256 digest of each file it touches. When a file changed since, Glide finds where the element went and saves there, so moving or changing other code does not cost you a selection or staged edits. If the element itself was changed or removed, the edit is refused and nothing is written (`CONFLICT`, `STALE_NODE`, or `STALE_DIGEST` when the version is more than 100 saves old).
 - **All or nothing.** Multi-file transactions (such as writing CSS `@keyframes` alongside a component class) write through temp files and renames and undo together.
 - **Class expressions &amp; edit scopes.** In JSX, Glide edits classes inside `cn(...)`, `clsx(...)`, `cva(...)` and template literals, lets you choose a component definition, single usage, local or cross-file `cva` variant, or explicit opt-in shared `cva` base scope (updating all project users while keeping `node_modules` and out-of-root definitions read-only), and refuses edits that a condition would override.
 - **Instant or staged.** Write immediately or batch edits in Staged mode, preview Before/After, and apply in one transaction.
@@ -515,7 +515,7 @@ Browse all 18 tools, check the quality score, or test Glide online with [MCP Ins
 | `get_selection` | Currently selected canvas elements with source references and computed styles |
 | `capture_screenshot` | PNG of one element or the visible viewport (long side capped at 1568 px) |
 | `inspect_element` | Tag, classes, page box, computed styles and child count of one element |
-| `get_requests` | Open user requests pinned to canvas elements (including `detached` flags) |
+| `get_requests` | Open user requests pinned to canvas elements (including `detached` and `changed` flags) |
 | `resolve_request` | Mark a pinned request done with a one-line note shown on its pin |
 | `get_tree` | Element tree of one source file with source references |
 | `get_source` | Exact source (JSX, Vue, Svelte, Astro, HTML) and SHA-256 file digest |

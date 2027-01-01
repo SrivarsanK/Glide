@@ -212,5 +212,5 @@ Dynamic configs (exported through functions, spreads, or computed expressions) c
 | `/__glide/` returns 404 | Confirm `npm run dev` is running and `glideSourceStamping()` is in `vite.config.ts` (run `npx @srivarsank/glide setup`). |
 | Button is unstyled or `brand` is missing | Check that Tailwind v3 and PostCSS are configured, `src/main.ts` imports `src/style.css`, and `content` in `tailwind.config.ts` covers your HTML/source files. |
 | Canvas changed, but file did not | Click **Apply Changes** in the bottom bar (Glide defaults to **Staged** mode). |
-| `STALE_NODE` or `STALE_DIGEST` | Click the button again on the canvas after any external code edit. |
+| `CONFLICT`, `STALE_NODE` or `STALE_DIGEST` | The button was changed in your code editor. Click it again on the canvas. |
 | Warnings during `npm install` | See [Install warnings and conflicts](../INSTALL.md#install-warnings-and-conflicts). |

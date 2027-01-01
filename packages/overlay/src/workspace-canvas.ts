@@ -4,6 +4,8 @@ interface WorkspaceObject {
   id: string;
   source: string;
   file: string;
+  /** The version of the file that `source` is a place in. */
+  digest?: string;
   x: number;
   y: number;
   width: number;
@@ -21,7 +23,7 @@ export function createWorkspaceCanvas(options: {
   point(event: PointerEvent): { x: number; y: number };
   inside(x: number, y: number): boolean;
   destination(x: number, y: number): Destination | null | Promise<Destination | null>;
-  mutate(source: string, change: Record<string, unknown>): void;
+  mutate(source: string, change: Record<string, unknown>, digest?: string): void;
   error(message: string): void;
   select(source: string, object?: WorkspaceObject): void;
   sameFile?(a: string, b: string): boolean;
@@ -98,7 +100,7 @@ export function createWorkspaceCanvas(options: {
   function getSelected(): WorkspaceObject | null {
     return allObjects().find(item => isSelected(item.file, item.id)) || null;
   }
-  function setSize(source: string, dims: { width?: number; height?: number }): boolean {
+  function setSize(source: string, dims: { width?: number; height?: number }, digest?: string): boolean {
     if (!source || !dims) return false;
     const value: Record<string, string> = {};
     for (const property of ['width', 'height'] as const) {
@@ -108,7 +110,7 @@ export function createWorkspaceCanvas(options: {
       value[property] = Math.round(n) + 'px';
     }
     if (!Object.keys(value).length) return false;
-    options.mutate(source, { type: 'style', value, authoringRepresentation: 'inline' });
+    options.mutate(source, { type: 'style', value, authoringRepresentation: 'inline' }, digest);
     return true;
   }
   function render() {
@@ -180,12 +182,12 @@ export function createWorkspaceCanvas(options: {
               }
               // destination offsets are for the pointer; retain the grabbed offset.
               options.mutate(object.source, { type: 'attach', parentId: target.parentId,
-                x: target.x - (drop.x - x), y: target.y - (drop.y - y) });
+                x: target.x - (drop.x - x), y: target.y - (drop.y - y) }, object.digest);
               if (deferredRender) { deferredRender = false; render(); }
             });
             return;
           }
-          options.mutate(object.source, { type: 'workspace-position', x, y });
+          options.mutate(object.source, { type: 'workspace-position', x, y }, object.digest);
           if (deferredRender) { deferredRender = false; render(); }
         };
         const cancel = (next: PointerEvent) => finish(next);
@@ -224,8 +226,8 @@ export function createWorkspaceCanvas(options: {
       const actions = document.createElement('div');
       actions.className = 'layer-actions';
       actions.append(
-        actionButton('workspace-restore-btn', 'Restore', 'Restore into frame', restoreIcon, () => options.mutate(object.source, { type: 'attach' })),
-        actionButton('workspace-delete-btn', 'Delete', 'Delete object', deleteIcon, () => options.mutate(object.source, { type: 'delete' })),
+        actionButton('workspace-restore-btn', 'Restore', 'Restore into frame', restoreIcon, () => options.mutate(object.source, { type: 'attach' }, object.digest)),
+        actionButton('workspace-delete-btn', 'Delete', 'Delete object', deleteIcon, () => options.mutate(object.source, { type: 'delete' }, object.digest)),
       );
 
       row.append(iconSpan, labelWrap, actions);
@@ -260,7 +262,7 @@ export function createWorkspaceCanvas(options: {
             nameSpan.title = nextDisplay;
             // A source update during the rename may have moved this object: write to where it is now, or drop the rename if it is gone.
             const current = allObjects().find(item => item.file === object.file && item.id === object.id);
-            if (current && nextText !== initialVal) options.mutate(current.source, { type: 'text', value: nextText });
+            if (current && nextText !== initialVal) options.mutate(current.source, { type: 'text', value: nextText }, current.digest);
           } else {
             nameSpan.textContent = displayName;
             nameSpan.title = displayName;
@@ -313,9 +315,10 @@ export function createWorkspaceCanvas(options: {
     }
   }
   return {
-    update(file: string, objects: WorkspaceObject[]) { files.set(file, objects); render(); },
+    update(file: string, objects: WorkspaceObject[], digest?: string) { files.set(file, objects.map(object => ({ ...object, digest }))); render(); },
     clearSelection() { selected = null; syncSelectionClasses(); },
     getSelected,
+    find: (test: (object: WorkspaceObject) => boolean) => allObjects().find(test),
     setSize,
     refresh: render,
   };

@@ -1,8 +1,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { isIgnoredWatchPath, type AssetCategory, type ProjectAsset } from '@srivarsank/core';
 import { ProjectPaths } from './project-paths.js';
+import { contentDigest } from './revisions.js';
 
 const ALLOWED_ASSET_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp',
@@ -577,18 +578,89 @@ export function saveUploadedAsset(
   return `/assets/${encodeURIComponent(fileName)}`;
 }
 
-/** Save uploaded bytes (e.g. a pasted image or sanitized large SVG) under `public/assets/` without overwriting existing files. */
+function validateAssetUpload(bytes: Uint8Array, fileName: string, allowSvg: boolean): { ext: string; stem: string } {
+  const name = validateAssetName(fileName, allowSvg);
+  const limit = name.ext === '.svg' ? MAX_SVG_ASSET_BYTES : MAX_ASSET_BYTES;
+  if (!bytes.byteLength || bytes.byteLength > limit) {
+    throw new Error(`INVALID_ASSET: Asset size must be between 1 byte and ${Math.round(limit / 1024)} KB.`);
+  }
+  return name;
+}
+
+/** When Glide ends right after it linked a graphic, the complete file still has its `.glide-*.tmp` name too, and would not count as unique. */
+function removeLeftoverName(file: string): void {
+  try {
+    const { ino, dev, nlink } = fs.lstatSync(file, { bigint: true }), folder = path.dirname(file);
+    for (const name of nlink > 1n ? fs.readdirSync(folder) : []) {
+      if (!/^\.glide-[0-9a-f-]{36}\.tmp$/.test(name)) continue;
+      const other = fs.lstatSync(path.join(folder, name), { bigint: true });
+      if (other.ino === ino && other.dev === dev) fs.rmSync(path.join(folder, name));
+    }
+  } catch { /* The graphic gets another name then. */ }
+}
+
+function readUniqueRegularFile(file: string): Buffer | 'missing' | 'conflict' {
+  let stat: fs.Stats;
+  try { stat = fs.lstatSync(file); } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'conflict';
+  }
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) return 'conflict';
+  try { return fs.readFileSync(file); } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'conflict';
+  }
+}
+
+/**
+ * Where a pasted SVG goes under `public/assets/`. The name comes from its content, with a number when another file has that
+ * name, so the same graphic gets the same URL again. `save` writes it, and never over another file. It stays when the page cannot
+ * be saved after that, as it does after Undo, and the next paste of it uses it again.
+ */
+export function pastedGraphic(projectRoot: string, svg: string): { url: string; save: () => void } {
+  const bytes = Buffer.from(svg, 'utf8'), paths = new ProjectPaths(projectRoot);
+  const { stem, ext } = validateAssetUpload(bytes, `pasted-graphic-${contentDigest(svg).slice(0, 16)}.svg`, true);
+  for (let number = 1; ; number++) {
+    const name = `${stem}${number > 1 ? `-${number}` : ''}${ext}`, file = paths.resolve(`public/assets/${name}`, false);
+    removeLeftoverName(file);
+    const existing = readUniqueRegularFile(file);
+    if (existing === 'conflict' || (existing !== 'missing' && !bytes.equals(existing))) continue;
+    return {
+      url: `/assets/${name}`,
+      save: () => {
+        // A link can have taken the place of a folder since.
+        if (paths.resolve(`public/assets/${name}`, false) !== file) throw new Error('CONFLICT: The folder for pasted graphics was replaced. Paste it again.');
+        // Another paste of the same graphic can have saved it, also in the meantime.
+        const isSaved = () => {
+          const current = readUniqueRegularFile(file);
+          return typeof current !== 'string' && bytes.equals(current);
+        };
+        if (isSaved()) return;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        // Nothing removes the file again: by then it can be the one of another program.
+        const part = path.join(path.dirname(file), `.glide-${randomUUID()}.tmp`);
+        try {
+          fs.writeFileSync(part, bytes, { flag: 'wx' });
+          // The link publishes a complete file. shortcut: a disk without hard links, such as exFAT, gets a copy. Readers can meet a part
+          // of it there, and a crash can leave one, until Node can rename without replacing.
+          try { fs.linkSync(part, file); } catch { fs.copyFileSync(part, file, fs.constants.COPYFILE_EXCL); }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          if (!isSaved()) throw new Error('CONFLICT: Another program just saved a file with the name of this graphic. Paste it again.');
+        } finally {
+          try { fs.rmSync(part, { force: true }); } catch {}
+        }
+      },
+    };
+  }
+}
+
+/** Save uploaded bytes (e.g. a pasted image) under `public/assets/` without overwriting existing files. */
 export function saveUploadedAssetBuffer(
   projectRoot: string,
   bytes: Uint8Array,
   fileName: string,
   options?: { allowSvg?: boolean }
 ): string {
-  const { ext, stem } = validateAssetName(fileName, options?.allowSvg === true);
-  const limit = ext === '.svg' ? MAX_SVG_ASSET_BYTES : MAX_ASSET_BYTES;
-  if (!bytes.byteLength || bytes.byteLength > limit) {
-    throw new Error(`INVALID_ASSET: Asset size must be between 1 byte and ${Math.round(limit / 1024)} KB.`);
-  }
+  const { ext, stem } = validateAssetUpload(bytes, fileName, options?.allowSvg === true);
   const paths = new ProjectPaths(projectRoot);
   const assetsDir = paths.resolve('public/assets', false);
   if (!fs.existsSync(assetsDir)) {

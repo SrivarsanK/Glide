@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="440" viewBox="0 0 960 440" role="img" aria-labelledby="write-path-title write-path-desc">
   <title id="write-path-title">The write path</title>
-  <desc id="write-path-desc">Every transaction passes trusted-request, unchanged-digest, and exact-edit checks before atomic temp-and-rename writeback.</desc>
+  <desc id="write-path-desc">Every transaction passes trusted-request, unchanged-element, and exact-edit checks before atomic temp-and-rename writeback.</desc>
   <defs>
     <pattern id="dot-grid" width="16" height="16" patternUnits="userSpaceOnUse">
       <circle cx="1" cy="1" r="1" fill="#f5f6f8" fill-opacity="0.06"/>
@@ -62,7 +62,7 @@
 <text class="s" x="256" y="172" fill="#f5f6f8" font-size="12" font-weight="600" text-anchor="middle">Trusted</text>
 <text class="s" x="256" y="188" fill="#8c909c" font-size="11" text-anchor="middle">request?</text>
   <polygon points="424,128 488,176 424,224 360,176" fill="#16171c" stroke="#2f323b" stroke-width="1"/>
-<text class="s" x="424" y="172" fill="#f5f6f8" font-size="12" font-weight="600" text-anchor="middle">Source</text>
+<text class="s" x="424" y="172" fill="#f5f6f8" font-size="12" font-weight="600" text-anchor="middle">Element</text>
 <text class="s" x="424" y="188" fill="#8c909c" font-size="11" text-anchor="middle">unchanged?</text>
   <polygon points="592,128 656,176 592,224 528,176" fill="#16171c" stroke="#2f323b" stroke-width="1"/>
 <text class="s" x="592" y="172" fill="#f5f6f8" font-size="12" font-weight="600" text-anchor="middle">Exact edit</text>

@@ -91,6 +91,28 @@ describe('Editor page', () => {
     expect(sent.at(-1)).toEqual({ type: 'get-tree', file: 'src/components/Button.tsx' });
     expect(toasts).toEqual([['error', 'No export named Button'], ['success', 'Resolved <Button> in Button.tsx:3']]);
   });
+
+  test('a staged Apply goes on when its batch was saved before the answer was lost', () => {
+    const calls: string[] = [];
+    const editor: Record<string, unknown> = {
+      transport: { accept: () => ({ accepted: true, savedVersions: [], rolledBackVersions: [] }) },
+      staging: { reportStale: () => false, settle: (message: { error?: string }) => !/^CONFLICT/.test(message.error ?? ''), applyRest: () => calls.push('rest') },
+      sourceProps: { accept() {} }, acceptEditScopes() {},
+      workspaceCanvas: { refresh() {} }, console: { error() {} }, duplicateTransaction: null, insertTransaction: null,
+      appliedTransactions: new Set(), currentFile: null, livePreview: { scheduleReload() {} }, refreshSelectionPanels() {}, showSaveFlash() {},
+      acceptOwnSave: () => calls.push('moves'),
+      showToast: (kind: string, message: string) => calls.push(`${kind}: ${message}`),
+    };
+    const receive = run(`(${declarations('handleServerMessage')})`, editor);
+    receive({ type: 'status', action: 'batch-edit', transactionId: 'one', success: false, error: 'ALREADY_SAVED: This was saved before.' });
+    expect(calls.sort()).toEqual(['info: This was saved before.', 'rest']);
+    receive({ type: 'status', action: 'batch-edit', transactionId: 'two', success: false, error: 'CONFLICT: Changed.' });
+    expect(calls).toEqual(['info: This was saved before.', 'rest', 'error: CONFLICT: Changed.']);
+    // After a save with an answer, the rest first follows its moves.
+    calls.length = 0;
+    receive({ type: 'status', action: 'batch-edit', transactionId: 'three', success: true });
+    expect(calls).toEqual(['moves', 'rest']);
+  });
 });
 
 test('the editor stylesheet has no rule left open around later rules', () => {
@@ -248,13 +270,13 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
       point: () => ({ x: 0, y: 0 }),
       inside: () => false,
       destination: () => null,
-      mutate: (source, change) => mutated.push({ source, change }),
+      mutate: (source, change, digest) => mutated.push({ source, change, digest }),
       error: () => {},
       select: (source, object) => selectedCalls.push({ source, object }),
     });
     canvas.update('App.tsx', [
       { id: 'ws-1', source: 'App.tsx:10:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Floating card', styles: {} },
-    ]);
+    ], 'v1');
 
     const header = layers.children[0];
     expect(header.className).toContain('layer-section-header');
@@ -292,14 +314,14 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
     // The update moved the object to 12:5, so the rename writes there, not to whatever now sits at 10:5.
     canvas.update('App.tsx', [
       { id: 'ws-1', source: 'App.tsx:12:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Floating card', styles: {} },
-    ]);
+    ], 'v2');
     expect(layers.children[1]).toBe(row);
     expect(collectTags(row, 'input')[0]).toBe(editInput);
     // Enter that confirms an IME candidate does not end the rename.
     editInput.dispatch('keydown', { key: 'Enter', isComposing: true });
     expect(collectTags(row, 'input')[0]).toBe(editInput);
     editInput.dispatch('keydown', { key: 'Enter' });
-    expect(mutated).toContainEqual({ source: 'App.tsx:12:5', change: { type: 'text', value: 'Renamed card' } });
+    expect(mutated).toContainEqual({ source: 'App.tsx:12:5', change: { type: 'text', value: 'Renamed card' }, digest: 'v2' });
     expect(mutated.some(m => m.change.type === 'text' && m.source === 'App.tsx:10:5')).toBe(false);
     expect(layers.children[1]).not.toBe(row);
 
@@ -312,11 +334,11 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
     goneInput.dispatch('keydown', { key: 'Enter' });
     expect(mutated.some(m => m.change.value === 'Gone card')).toBe(false);
 
-    // Restore and Delete button payloads.
+    // Restore and Delete button payloads. The object of an old row has a place in the version that its own list came with.
     buttons[0].dispatch('click');
     buttons[1].dispatch('click');
-    expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'attach' } });
-    expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'delete' } });
+    expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'attach' }, digest: 'v1' });
+    expect(mutated).toContainEqual({ source: 'App.tsx:10:5', change: { type: 'delete' }, digest: 'v1' });
 
     // setSize bounds checks (1..10000).
     expect(canvas.setSize('App.tsx:10:5', { width: 0 })).toBe(false);
@@ -332,11 +354,16 @@ test('outside-frame workspace rows use theme variables, layer-item styling, inli
     const appObject = { id: 'ws-1', source: 'App.tsx:10:5', file: 'App.tsx', x: 40, y: 40, width: 200, height: 120, tagName: 'div', text: 'Floating card', styles: {} };
     canvas.update('Other.tsx', [
       { id: 'ws-1', source: 'Other.tsx:4:3', file: 'Other.tsx', x: 300, y: 40, width: 80, height: 40, tagName: 'div', text: 'Other card', styles: {} },
-    ]);
+    ], 'o1');
     const rowLabelled = (label: string) => layers.children.find((c: any) => c.getAttribute && c.getAttribute('aria-label') === label);
     rowLabelled('Select Other card').dispatch('click', { target: {} });
-    canvas.update('App.tsx', [appObject]);
+    canvas.update('App.tsx', [appObject], 'v3');
     expect(canvas.getSelected()?.source).toBe('Other.tsx:4:3');
+    // Another object than the selected one can get a size: the one that the panel still shows.
+    const shown = canvas.find(object => object.file === 'App.tsx')!;
+    expect(shown).toMatchObject({ source: 'App.tsx:10:5', digest: 'v3' });
+    expect(canvas.setSize(shown.source, { height: 90 }, shown.digest)).toBe(true);
+    expect(mutated.at(-1)).toMatchObject({ source: 'App.tsx:10:5', change: { value: { height: '90px' } }, digest: 'v3' });
     expect(rowLabelled('Select Other card').className).toContain(' active');
     expect(rowLabelled('Select Floating card').className).not.toContain(' active');
   } finally {

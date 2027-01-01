@@ -103,7 +103,7 @@ Glide has two separate installers. Choose the one that matches the task.
 
 ## Try a small edit
 
-Start each session with `get_guide`. Before an edit, read the element with `get_source` and pass the returned file digest as `expectedDigest`. If you see `STALE_DIGEST`, read the current source again and check what changed before retrying.
+Start each session with `get_guide`. Before an edit, read the element with `get_source` and pass the returned file digest as `expectedDigest`. Glide finds elements that the user or another program moved since. If you see `CONFLICT`, `STALE_NODE` or `STALE_DIGEST`, the element itself changed or is gone, an agent moved it, or the digest is too old: find it with `get_tree` and check what changed before retrying.
 
 ### 1. Adjust the selected button
 
@@ -133,7 +133,7 @@ Choose **Comment** (the speech bubble immediately left of the smiley on the bott
 
 Type “Change this heading to Spring collection.” Check **For the agent** and confirm the tag beside it matches the heading, then click **Post Note**. If the checkbox is missing, cancel and click directly on the element.
 
-> Call `get_requests` and find my heading request. Stop if it is detached or ambiguous. Read the target with `get_source`. If the text is a literal, use `set_text` to change it to “Spring collection”. Check the result with `capture_screenshot`. If the text is cut off, capture its parent section or omit `source` for the visible part of the page. Only call `resolve_request` with the original ID and a short note once you can see that the heading fits.
+> Call `get_requests` and find my heading request. Stop if it is detached, changed or ambiguous. Read the target with `get_source`. If the text is a literal, use `set_text` to change it to “Spring collection”. Check the result with `capture_screenshot`. If the text is cut off, capture its parent section or omit `source` for the visible part of the page. Only call `resolve_request` with the original ID and a short note once you can see that the heading fits.
 
 Open the green check mark on the pin to read the agent’s note. Call `get_requests` again to confirm the original request has left the open list.
 

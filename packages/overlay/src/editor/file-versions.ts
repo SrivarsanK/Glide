@@ -46,6 +46,11 @@ export function setFileDigest(file: string, digest: string): void {
   });
 }
 
+/** Every file with a version here, under one name each. */
+export function knownFiles(): string[] {
+  return [...new Set([...fileDigests.keys()].map(file => sourceFileAliases.get(file) ?? file))];
+}
+
 export function getFileDigest(file: string): string | undefined {
   const key = normalizePathSlash(file);
   if (!key) return undefined;

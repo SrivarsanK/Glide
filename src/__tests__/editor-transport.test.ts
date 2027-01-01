@@ -56,7 +56,7 @@ test('an edit in flight when the connection drops is sent again, unchanged, on t
   socket.open();
   socket.receive({ type: 'authenticated' });
   transport.send(edit('new'));
-  const [, inFlight] = socket.sent;
+  const [hello, inFlight] = socket.sent;
 
   socket.drop();
   expect(transport.isOpen()).toBe(false);
@@ -66,7 +66,7 @@ test('an edit in flight when the connection drops is sent again, unchanged, on t
   const next = FakeSocket.all[1];
   next.open();
   next.receive({ type: 'authenticated' });
-  expect(next.sent).toEqual([{ type: 'hello', token: 'secret' }, inFlight]);
+  expect(next.sent).toEqual([hello, inFlight]);
 });
 
 test('after a reconnect an edit waits for the session again', () => {
@@ -78,9 +78,22 @@ test('after a reconnect an edit waits for the session again', () => {
   const next = FakeSocket.all[1];
   next.open();
   transport.send(edit('new'));
-  expect(next.sent).toEqual([{ type: 'hello', token: 'secret' }]);
+  expect(next.sent).toEqual([socket.sent[0]]);
   next.receive({ type: 'authenticated' });
   expect(next.sent[1]).toMatchObject({ type: 'batch-edit', edits: [{ change: { value: 'new' } }] });
+});
+
+test('a page shows the ticket of its last connection when it reconnects, so the server knows it is the same page', () => {
+  const { socket } = connected(), hellos = [];
+  for (const ticket of ['first', 'second', 'third']) {
+    const open = FakeSocket.all.at(-1)!;
+    open.open();
+    open.receive({ type: 'authenticated', ticket });
+    hellos.push(open.sent[0].ticket);
+    open.drop();
+    vi.advanceTimersByTime(2000);
+  }
+  expect([socket.sent[0].token, ...hellos]).toEqual(['secret', undefined, 'first', 'second']);
 });
 
 test('a message that is not JSON does not stop the ones after it', () => {

@@ -250,14 +250,14 @@ test('workspace canvas matches relative and absolute paths for the same source f
     const errors: string[] = [];
     const host = makeEl('div');
     const layers = makeEl('div');
-    let destFile = 'App.tsx';
+    let destFile = 'App.tsx', overPage = true;
     const canvas = createWorkspaceCanvas({
       host,
       layers,
       point: (ev: any) => ({ x: ev.clientX, y: ev.clientY }),
-      inside: () => true,
+      inside: () => overPage,
       destination: () => ({ parentId: `${destFile}:10:1`, file: destFile, x: 50, y: 60 }),
-      mutate: (source, change) => mutated.push({ source, change }),
+      mutate: (source, change, digest) => mutated.push({ source, change, digest }),
       error: msg => errors.push(msg),
       select() {},
       sameFile: (a, b) => a === b || (a === 'App.tsx' && b === 'C:/repo/App.tsx') || (a === 'C:/repo/App.tsx' && b === 'App.tsx'),
@@ -273,7 +273,7 @@ test('workspace canvas matches relative and absolute paths for the same source f
       tagName: 'span',
       text: 'Note',
       styles: {},
-    }]);
+    }], 'v1');
     const el = host.children[0];
     el.dispatch('pointerdown', { button: 0, clientX: -90, clientY: 30, pointerId: 1, preventDefault() {}, stopPropagation() {} });
     el.dispatch('pointermove', { clientX: 80, clientY: 90, pointerId: 1 });
@@ -281,7 +281,7 @@ test('workspace canvas matches relative and absolute paths for the same source f
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(errors).toEqual([]);
     expect(mutated).toHaveLength(1);
-    expect(mutated[0].change).toMatchObject({ type: 'attach', parentId: 'App.tsx:10:1' });
+    expect(mutated[0]).toMatchObject({ change: { type: 'attach', parentId: 'App.tsx:10:1' }, digest: 'v1' });
 
     // Distinct files must still be rejected.
     destFile = 'Other.tsx';
@@ -290,6 +290,14 @@ test('workspace canvas matches relative and absolute paths for the same source f
     el.dispatch('pointerup', { type: 'pointerup', clientX: 80, clientY: 90, pointerId: 2 });
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(errors).toHaveLength(1);
+
+    // Beside the page, the object only gets another position.
+    overPage = false;
+    const dropped = host.children[0];
+    dropped.dispatch('pointerdown', { button: 0, clientX: -90, clientY: 30, pointerId: 3, preventDefault() {}, stopPropagation() {} });
+    dropped.dispatch('pointermove', { clientX: -40, clientY: 90, pointerId: 3 });
+    dropped.dispatch('pointerup', { type: 'pointerup', clientX: -40, clientY: 90, pointerId: 3 });
+    expect(mutated.at(-1)).toEqual({ source: 'C:/repo/App.tsx:15:5', change: { type: 'workspace-position', x: -50, y: 80 }, digest: 'v1' });
   } finally {
     if (prevDoc === undefined) delete (globalThis as any).document;
     else (globalThis as any).document = prevDoc;

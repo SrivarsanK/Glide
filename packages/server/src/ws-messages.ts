@@ -86,7 +86,7 @@ const change = object<SourceChange>({
   })),
 });
 
-const sourceEdit: Fields<SourceEdit> = { ...target, ...mutationScope, operationId: optional(text), sideEffectDigests: digests, change };
+const sourceEdit: Fields<SourceEdit> = { ...target, ...mutationScope, operationId: optional(text), sideEffectDigests: digests, ifUnchanged: optional(flag), change };
 
 const structuralEdit: Fields<ClientMessages['insert']> = {
   ...structuralFields, ...mutationScope, transactionId, operationId: optional(text), file: text, expectedDigest: optional(text),
@@ -109,7 +109,7 @@ const REQUESTS: { [T in RequestType]: Fields<ClientMessages[T]> } = {
   arrange: structuralEdit,
   'agent-query-result': { id: number, result: anything },
   'list-routes': {},
-  'get-tree': { file: optional(text) },
+  'get-tree': { file: optional(text), background: optional(flag) },
   'get-element-source': { requestId, file: optional(text), line: number, column: number, source: optional(text), includeFile: optional(flag) },
   'clipboard-paste': { ...target, ...insertionPoint, kind: oneOf('svg', 'html', 'text', 'image-url'), content: optional(text), url: optional(text), alt: optional(text) },
   'list-assets': { requestId },
@@ -130,6 +130,7 @@ const REQUESTS: { [T in RequestType]: Fields<ClientMessages[T]> } = {
   REDO: { transactionId },
   JUMP_TO_HISTORY: { transactionId, index: optional(number) },
   GET_HISTORY: {},
+  sync: { requestId },
 };
 
 /** Check the shape and size limits every message shares, before anything reads it. */

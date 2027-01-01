@@ -24,7 +24,7 @@
     {
       "id": 4,
       "prompt": "I changed a file in VS Code while I had an element selected in Glide, and my next edit in Glide failed. How does Glide prevent one write from overwriting the other?",
-      "expected_output": "Agent explains that each transaction carries a SHA-256 digest of the file. If the file changed, the server refuses with STALE_DIGEST (or STALE_NODE for a changed JSX element) and writes nothing; a failed transaction is rolled back in all files. The user selects the element again and repeats the edit. Agent does not describe a per-property LWW queue.",
+      "expected_output": "Agent explains that each transaction carries a SHA-256 digest of the file and that the server remembers the last 100 saves. If only other code changed, the edit follows its element to the new place. If the element itself was changed or removed in VS Code, the server refuses with CONFLICT or STALE_NODE and writes nothing; a failed transaction is rolled back in all files. The user selects the element again and repeats the edit.",
       "files": []
     }
   ]

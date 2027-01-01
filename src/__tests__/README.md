@@ -91,6 +91,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `mutation-service.test.ts`: Atomic transaction lifecycle, digest gates, idempotency, multi-file restore, and rollbacks.
 - `package-updates.test.ts`: Editor asset MIME/path safety, HTTP update check/install routes, changelog loading, and icon-catalog SVG checks.
 - `project-paths.test.ts`: Path canonicalization, Windows 8.3 handling, symlink/hard-link blocking, and allowlists.
+- `revisions.test.ts`: The revision log and every row of the conflict table, through the save service and through a running server, and what other open editors are told.
 - `server.test.ts`: WebSocket server lifecycles, message validation, and broadcast handlers.
 - `server-security.test.ts`: Localhost binding, `Host`/`Origin` checks, session handshake, and escape attempts.
 - `source-map-resolve.test.ts`: React owner-stack source-map resolution and opening-tag verification (`UNMAPPED_SOURCE`).
@@ -117,7 +118,8 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `layer-separation.test.ts`: Workspace-only Lock/Hide flags, and `Ctrl/Cmd+click` select-behind.
 - `live-preview.test.ts`: Live Preview URL anchoring, the bridge's replay and reload, and untrusted-frame isolation.
 - `editor-transport.test.ts`: The editor's connection: handshake order, refusal while disconnected, and resending after a reconnect.
-- `mutation-transport.test.ts`: Serialized mutation queue, transaction tracking, and ACK remapping.
+- `mutation-transport.test.ts`: Serialized mutation queue and transaction tracking; queued edits keep the version they were made on.
+- `other-saves.test.ts`: What the editor does with a save by another tab, an agent, or another program, using the messages a real server sends.
 - `overlay.test.ts`: Served editor HTML/CSS generation, chrome controls, and inline script syntax.
 - `overlay-controllers.test.ts`: Extracted SVG overlay, color popup, and viewport preset controller units (`overlay-svg.ts`, `color-popup.ts`, `viewport-presets.ts`).
 - `previews.test.ts`: Breakpoint preview mirrors and viewport widths.
