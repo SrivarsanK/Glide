@@ -1330,7 +1330,8 @@ function applyTransactionMappings(message, untracked = []) {
     path: file.path,
     from: file.oldDigest,
     prior: getFileDigest(file.path) || file.oldDigest,
-    next: file.newDigest
+    next: file.newDigest,
+    revived: file.revived || []
   }));
   // After a save that went unheard, the places in this one can be those of other elements here.
   const unheard = priorDigests.filter(file => file.from && file.prior !== file.from).map(file => file.path);
@@ -1421,6 +1422,12 @@ function applyTransactionMappings(message, untracked = []) {
       if (file && file.next) next.goneDigest = file.next;
       if (typeof versionOf(item) === 'string') next.digest = next.reviveDigest = versionOf(item);
       return next;
+    }
+    const back = item.gone && restoring && file && file.revived.find(({ version, from }) => version === item.reviveDigest && from === parsed.line + ':' + parsed.column);
+    if (back) {
+      // The file is at a new version, and a redo names the element as deleted there. So nothing of the old deletion stays.
+      const { gone, goneEntry, goneDigest, reviveDigest, verifiedEntry, ...live } = item;
+      return { ...live, source: parsed.file + ':' + back.to, digest: file.next };
     }
     if (item.gone && restoring && file && file.next && file.next === item.reviveDigest && !isPinDeleted(item)) {
       const restored = { ...item };

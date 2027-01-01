@@ -181,7 +181,11 @@ type Outcome<T> = ({ success: true } & T) | { success: false; error: string };
 export interface MutationResult {
   transactionId: string;
   success: boolean;
-  changedFiles: { path: string; relativePath: string; oldDigest: string; newDigest: string; revisionId: string }[];
+  changedFiles: {
+    path: string; relativePath: string; oldDigest: string; newDigest: string; revisionId: string;
+    /** Elements that an undo, redo or jump brought back from a version other than the new one: each place, as `line:column`, in that version and now. */
+    revived?: { version: string; from: string; to: string }[];
+  }[];
   operationResults: { operationId: string; ok: boolean; error?: string }[];
   selectionRemaps: HistoryRemap[];
   error?: string;

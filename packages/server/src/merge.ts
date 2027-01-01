@@ -1,6 +1,7 @@
 import type { TailwindTheme } from '@srivarsank/core';
 import { setSameProperty } from '@srivarsank/ast-writer';
 import { listElements, listHunks, type LineHunk } from './revisions.js';
+import { setSameStyle } from './style-overlap.js';
 
 /** Merges one thing that both changed. Undefined is one that is not there. Null when it cannot. */
 type MergeBoth = (base: string | undefined, ours: string | undefined, theirs: string | undefined) => string | undefined | null;
@@ -39,16 +40,33 @@ function mergePieces(base: string[], ours: string[], theirs: string[], both: Mer
   return result;
 }
 
-/** Merges things that have a name, such as attributes. One that only ours has goes back to its old place. */
-function mergeNamed(base: Item[], ours: Item[], theirs: Item[], nameOf: (text: string) => string, both: MergeBoth): Item[] | null {
+/**
+ * Whether ours changed a name that competes with one the others changed. Both are lists, with a place for each string the names are in.
+ * Two names do not clash when both sides changed both.
+ */
+function clash(ours: string[][], others: string[][], compete: (a: string, b: string) => boolean, apart = (_i: number, _j: number) => false): boolean {
+  return ours.some((mine, i) => others.some((theirs, j) => !apart(i, j) && mine.some(a => theirs.some(b =>
+    !(others[i].includes(a) && ours[j].includes(b)) && compete(a, b)))));
+}
+
+/**
+ * Merges things that have a name, such as attributes. One that only ours has goes back to its old place.
+ * Null when ours and theirs changed two that `compete`.
+ */
+function mergeNamed(
+  base: Item[], ours: Item[], theirs: Item[], nameOf: (text: string) => string, both: MergeBoth, compete = (_a: string, _b: string) => false,
+): Item[] | null {
   const byName = (items: Item[]) => new Map(items.map(item => [nameOf(item.text), item]));
   const [was, wanted, now] = [base, ours, theirs].map(byName);
   // The same name twice: nothing says which one changed.
   if (was.size !== base.length || wanted.size !== ours.length || now.size !== theirs.length) return null;
+  const names = [...new Set([...was.keys(), ...wanted.keys(), ...now.keys()])];
+  const [mine, others] = [wanted, now].map(side => names.filter(name => was.get(name)?.text !== side.get(name)?.text));
+  if (clash([mine], [others], compete)) return null;
   const result = [...theirs], at = (name: string) => result.findIndex(item => nameOf(item.text) === name);
-  for (const name of new Set([...was.keys(), ...wanted.keys()])) {
+  for (const name of mine) {
     const before = was.get(name)?.text, after = wanted.get(name)?.text, there = now.get(name)?.text;
-    if (after === before || after === there) continue;
+    if (after === there) continue;
     const text = there === before ? after : both(before, after, there);
     if (text === null) return null;
     if (there !== undefined) result.splice(at(name), 1, ...(text === undefined ? [] : [{ ...now.get(name)!, text }]));
@@ -107,14 +125,8 @@ function mergeList(theme: () => TailwindTheme, base?: string, ours?: string, the
   if (!written || lists.includes(null)) return null;
   const [was, wanted, now] = lists.map(list => list?.items ?? []);
   const classes = !written.joint, nameOf = (text: string) => (classes ? text : text.split(':')[0].trim().replace(/^(["'])(.*)\1$/, '$2'));
-  if (classes) {
-    const [old, ...sides] = [was, wanted, now].map(items => items.map(({ text }) => text));
-    // The classes each side added or took away.
-    const [mine, others] = sides.map(side => [...side.filter(text => !old.includes(text)), ...old.filter(text => !side.includes(text))]);
-    const made = (a: string, b: string) => others.includes(a) && mine.includes(b);
-    if (mine.some(a => others.some(b => a !== b && !made(a, b) && setSameProperty(a, b, theme())))) return null;
-  }
-  const items = mergeNamed(was, wanted.map(item => ({ ...item, space: now[0]?.space ?? item.space })), now, nameOf, () => null);
+  const items = mergeNamed(was, wanted.map(item => ({ ...item, space: now[0]?.space ?? item.space })), now, nameOf, () => null,
+    classes ? (a, b) => setSameProperty(a, b, theme()) : setSameStyle);
   if (!items) return null;
   // Each side left the attribute to the other one's value, and now both are gone.
   if (!items.length) return undefined;
@@ -134,6 +146,14 @@ function readTag(piece: string): Item[] | null {
 function mergeStrings(theme: () => TailwindTheme, base = '', ours = '', theirs = ''): string | null {
   const [was, wanted, now] = [base, ours, theirs].map(text => text.split(/("[^"\n]*"|'[^'\n]*')/));
   if (!/^class(?:Name|:list)?=\{/.test(base) || was.length !== wanted.length || was.length !== now.length) return null;
+  // The classes that each side added to a string or took out of it.
+  const [mine, others] = [wanted, now].map(side => was.map((piece, i) => {
+    const [a, b] = [piece, side[i]].map(text => (i % 2 ? text.slice(1, -1).split(/\s+/).filter(Boolean) : []));
+    return [...a.filter(name => !b.includes(name)), ...b.filter(name => !a.includes(name))];
+  }));
+  // The strings of `on ? 'a' : 'b'` never apply together: after the first comes a colon, and nothing up to the second ends the alternative.
+  const apart = (i: number, j: number) => /^\s*:[^,)\]}]*$/.test(was.slice(Math.min(i, j) + 1, Math.max(i, j)).filter((_, at) => at % 2 === 0).join(''));
+  if (clash(mine, others, (a, b) => setSameProperty(a, b, theme()), apart)) return null;
   const merged = was.map((piece, i) => {
     if (piece === wanted[i] && (piece === now[i] || i % 2)) return now[i];
     if (i % 2 && piece === now[i]) return wanted[i];
@@ -155,14 +175,33 @@ function mergeTag(theme: () => TailwindTheme, base: string, ours: string, theirs
   return merged && merged.map(({ space, text }) => space + text).join('');
 }
 
+/** The elements, with where each starts in the text. Null when it does not parse. */
+function placeElements(file: string, code: string) {
+  const starts = [0];
+  for (const line of code.split('\n')) starts.push(starts.at(-1)! + line.length + 1);
+  return listElements(file, code)?.map(({ line, column, endLine }) => ({ line, endLine, start: starts[line - 1] + column - 1 })) ?? null;
+}
+
+/** Whether both changed lines of one opening tag. An element in one of its attributes, such as `icon={<b />}`, is not a part of it. */
+function shareTag(file: string, base: string, ours: string, theirs: string): boolean {
+  const sides = [ours, theirs].map(side => listHunks(base.split('\n'), side.split('\n'))), elements = placeElements(file, base) ?? [];
+  return elements.some(({ line, endLine, start }) => {
+    const end = valueEnd(base, start, />/), last = Math.min(endLine, end < 0 ? endLine : line + base.slice(start, end).split('\n').length - 1);
+    if (last === line) return false;
+    const inner = elements.filter(element => element.start > start && element.start < end);
+    // A hunk counts lines from 0. What it adds goes before its line.
+    const inside = (hunk: LineHunk, from: number, to: number) => hunk.first + Math.min(hunk.removed, 1) >= from && hunk.last + hunk.removed <= to - (hunk.removed ? 0 : 1);
+    return sides.every(hunks => hunks.some(hunk => hunk.first < last && hunk.last + hunk.removed >= line
+      && !inner.some(element => inside(hunk, element.line, element.endLine))));
+  });
+}
+
 /** The text in pieces: every opening tag is one, with the indent before it, and the rest is cut at line starts and before other tags. */
 function pieces(file: string, code: string): string[] | null {
-  const places = listElements(file, code);
+  const places = placeElements(file, code), result: string[] = [];
   if (!places) return null;
-  const lines = code.split('\n'), starts = [0], result: string[] = [];
-  for (const line of lines) starts.push(starts.at(-1)! + line.length + 1);
   let from = 0;
-  for (const start of places.map(({ line, column }) => starts[line - 1] + column - 1).sort((a, b) => a - b)) {
+  for (const start of places.map(place => place.start).sort((a, b) => a - b)) {
     if (start < from) continue;
     const end = valueEnd(code, start, />/), between = code.slice(from, start), indent = /\n[^\S\n]*$/.exec(between)?.[0] ?? '';
     if (end < 0) return null;
@@ -180,7 +219,8 @@ function pieces(file: string, code: string): string[] | null {
 export function mergeChange(file: string, base: string, ours: string, theirs: string, theme: () => TailwindTheme): string | null {
   if (theirs === base || theirs === ours) return ours;
   const lines = mergePieces(base.split('\n'), ours.split('\n'), theirs.split('\n'), (_base, a, b) => (a === b ? a : null));
-  if (lines) return lines.join('\n');
+  // Lines that fit together can still be of one tag, whose name, classes and styles go together too.
+  if (lines && !shareTag(file, base, ours, theirs)) return lines.join('\n');
   const [was, wanted, now] = [base, ours, theirs].map(code => pieces(file, code));
   if (!was || !wanted || !now) return null;
   return mergePieces(was, wanted, now, (a, b, c) => mergeTag(theme, a!, b!, c!))?.join('') ?? null;

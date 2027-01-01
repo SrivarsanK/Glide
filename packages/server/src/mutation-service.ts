@@ -87,6 +87,22 @@ interface BufferState {
 
 const placeKey = ({ line, column }: Place) => `${line}:${column}`;
 
+type Revived = NonNullable<MutationResult['changedFiles'][number]['revived']>;
+
+/** The elements of one file that a restoration brings back from another version than the one it leads to. `moves` and `created` are what each step does. */
+function findRevived(digest: string, steps: RestoreStep[], moves: ReadonlyMap<string, Place>[], created: string[][]): Revived {
+  let revived: Revived = [], version: string | undefined = digest;
+  steps.forEach(({ origin, versions }, i) => {
+    revived = revived.flatMap(item => { const now = moves[i].get(item.to); return now ? [{ ...item, to: placeKey(now) }] : []; });
+    const stayed = new Set([...moves[i].values()].map(placeKey));
+    for (const [from, now] of origin?.moves ?? []) if (!stayed.has(placeKey(now))) revived.push({ version: origin!.version, from, to: placeKey(now) });
+    // Up to the first step with changes by others in it, each leads to a version that the file had. For the last step that says enough.
+    version = version && versions?.[0] === version ? versions[1] : undefined;
+    if (version && i < steps.length - 1) for (const at of created[i]) revived.push({ version, from: at, to: at });
+  });
+  return revived;
+}
+
 /** The place that a source reference names. A local reference counts its columns from 0. */
 function refPlace(ref: string | undefined) {
   const point = parseSourceRef(ref, { allowLocal: true, minCoord: 0 });
@@ -205,7 +221,7 @@ export class MutationService {
           this.revisions.observe(file, content);
           return content;
         },
-        savers: (name, content) => this.revisions.saversSince(this.paths.sourceFile(name), content),
+        savers: (name, content, version) => this.revisions.saversSince(this.paths.sourceFile(name), content, version),
         theme: this.theme,
       });
       if (!plan.writes.length) {
@@ -679,12 +695,19 @@ export class MutationService {
           },
         );
       }
+      const revived = new Map<string, Revived>();
       for (const { file, moves, digest, version, back, steps = [] } of written) {
         if (!steps.length) this.options.onSaved?.(file, moves, digest, version!);
+        // A file can be there under more than one name.
+        const placesOf = (ids: string[]) => [...new Set(ids.flatMap(id => {
+          const place = parseSourceRef(id, { allowHash: false });
+          return place && bufferNamed(place.file)?.file === file ? [placeKey(place)] : [];
+        }))];
+        const moved: Map<string, Place>[] = [];
         let from = digest;
         for (const step of steps) {
           // Another program can have put the same text back since. Then History gets the names that the versions have now.
-          const to = step === steps.at(-1) ? version! : back ? step.version! : markDigest(contentDigest(step.after));
+          const to = step === steps.at(-1) ? version! : back ? step.versions![1] : markDigest(contentDigest(step.after));
           const stepMoves = new Map<string, Place>();
           for (const { oldSourceId, newCoordinates } of step.selectionRemaps) {
             const place = parseSourceRef(oldSourceId, { allowHash: false });
@@ -692,8 +715,10 @@ export class MutationService {
           }
           step.rename(from, to);
           this.options.onSaved?.(file, stepMoves, from, to, step.origin);
+          moved.push(stepMoves);
           from = to;
         }
+        revived.set(file, findRevived(digest, steps, moved, steps.map(step => placesOf(step.createdSourceIds))));
       }
       const result: MutationResult = {
         transactionId, success: true,
@@ -703,6 +728,7 @@ export class MutationService {
           oldDigest: buffer.digest,
           newDigest: buffer.version!,
           revisionId: randomUUID(),
+          ...(revived.get(buffer.file)?.length ? { revived: revived.get(buffer.file) } : {}),
         })),
         operationResults: operations.map(op => ({ operationId: op.operationId, ok: true })),
         selectionRemaps,

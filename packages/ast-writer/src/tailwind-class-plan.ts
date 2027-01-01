@@ -532,7 +532,7 @@ const ALSO_SETS: Record<string, RegExp> = {
 /** Every property that `matchesProperty` knows. */
 const PROPERTIES = [
   ...Object.keys({ ...SPACING_PREFIXES, ...COLOR_PREFIXES, ...OTHER_PREFIXES, ...TYPOGRAPHY_PREFIXES }),
-  'display', 'position', 'left', 'top', 'right', 'bottom', 'flexDirection', 'justifyContent', 'alignItems', 'textAlign', 'borderStyle',
+  'position', 'left', 'top', 'right', 'bottom', 'flexDirection', 'justifyContent', 'alignItems', 'textAlign', 'borderStyle',
   'boxShadow', 'filter', 'backdropFilter', 'rotate', 'outline', 'animation', 'viewTransitionName',
   'transitionProperty', 'transitionDuration', 'transitionTimingFunction',
 ];
@@ -540,18 +540,33 @@ const PROPERTIES = [
 /** `inset-*` sets the offsets of its axis, or all four. */
 const INSET: Record<string, RegExp> = { top: /^inset-(?!x-)/, bottom: /^inset-(?!x-)/, left: /^inset-(?!y-)/, right: /^inset-(?!y-)/ };
 
+/** Classes that name a value and not the property, so those for one property have no first word in common. */
+const KEYWORDS = [
+  /^(?:block|flex|grid|table|inline(?:-(?:block|flex|grid|table))?|flow-root|contents|list-item|hidden|table-(?:caption|cell|(?:row|column|header|footer)(?:-group)?))$/,
+  /^(?:not-)?italic$/, /^(?:underline|overline|line-through|no-underline)$/, /^(?:uppercase|lowercase|capitalize|normal-case)$/,
+  /^(?:visible|invisible|collapse)$/, /^(?:subpixel-)?antialiased$/,
+];
+/** What `truncate` sets. */
+const TRUNCATE = /^(?:overflow|whitespace)-|^text-(?:ellipsis|clip)$/;
+/** The corners that a class rounds. Those of a logical one, such as `rounded-s`, depend on how the text runs, so it can be any. */
+const CORNERS: Record<string, string> = { t: 'ab', r: 'bc', b: 'cd', l: 'da', tl: 'a', tr: 'b', br: 'c', bl: 'd' };
+
 /**
  * Whether two classes set the same property, or one a part of the other's, at the same width and in the same state.
  * When Glide does not know one of them, the same first word counts as the same property.
  */
 export function setSameProperty(a: string, b: string, theme: TailwindTheme): boolean {
   const [one, other] = [a, b].map(c => {
-    const scope = splitClassVariants(c), name = scope.pop()!.replace(/^!?-?/, '');
-    return { c, name, scope: scope.sort().join(':'), sets: PROPERTIES.filter(property => matchesProperty(c, property, theme)) };
+    const scope = splitClassVariants(c), name = scope.pop()!.replace(/^!?-?|!$/g, '');
+    return { name, scope: scope.sort().join(':'), sets: PROPERTIES.filter(property => matchesProperty(c, property, theme)) };
   });
-  const reaches = (from: typeof one, to: typeof one) => from.sets.some(property => (ALSO_SETS[property] ?? INSET[property])?.test(to.name)
+  const reaches = (from: typeof one, to: typeof one) => (from.name === 'truncate' && TRUNCATE.test(to.name)) || from.sets.some(property => (ALSO_SETS[property] ?? INSET[property])?.test(to.name)
     || overlappingProperties(property).some(part => to.sets.includes(part)));
   if (one.scope !== other.scope) return false;
+  const groups = [one, other].map(({ name }) => KEYWORDS.findIndex(group => group.test(name)));
+  if (groups.some(group => group >= 0)) return groups[0] === groups[1];
+  const [rounds, othersRounds] = [one, other].map(({ name }) => (/^rounded(?:-|$)/.test(name) ? CORNERS[name.split('-')[1]] ?? 'abcd' : ''));
+  if (rounds && othersRounds) return [...rounds].some(corner => othersRounds.includes(corner));
   if (reaches(one, other) || reaches(other, one)) return true;
   return !(one.sets.length && other.sets.length) && one.name.split('-')[0] === other.name.split('-')[0];
 }

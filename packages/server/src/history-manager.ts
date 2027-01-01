@@ -7,14 +7,15 @@ import { compareVersions, listElements } from './revisions.js';
 /** What one step of Undo, Redo or a jump does to one file. */
 export interface RestoreStep {
   after: string;
-  /** The version it leads to, and what gives the step the versions that the file really had. */
-  version?: string;
+  /** The versions it leads from and to, and what gives the step the ones that the file really had. */
+  versions?: FileDiff['versions'];
   rename(from: string, to: string): void;
   selectionRemaps: HistoryRemap[];
+  createdSourceIds: string[];
   origin?: RestoreOrigin;
 }
 
-/** For a step merged with later changes: the version it takes elements from, and where those are now. */
+/** For a step merged with later changes, or that comes after one: the version it takes elements from, and where those are now. */
 export interface RestoreOrigin {
   version: string;
   moves: ReadonlyMap<string, { line: number; column: number }>;
@@ -340,7 +341,7 @@ export class HistoryStore {
     const now = Date.now();
 
     const last = this.stack.filter(({ actor }) => actor !== 'external').pop();
-    if (entry.squashKey && last?.squashKey === entry.squashKey && last.actor === entry.actor) {
+    if (entry.squashKey && last?.squashKey === entry.squashKey && last.actor === entry.actor && !last.undone) {
       const windowMs = entry.squashWindowMs ?? 2000;
       const contiguous = entry.diffs.every(newDiff => {
         const existing = last.diffs.find(d => d.file === newDiff.file);
@@ -446,10 +447,10 @@ export class HistoryStore {
 
   /**
    * Works out an undo, a redo or a jump against what the files hold now. Nothing changes before `confirm`.
-   * `read` gives a file's text, and `savers` who saved it after it held a text.
+   * `read` gives a file's text, and `savers` who saved it after it held a text, at this version if that is known.
    */
   public prepareRestore(action: HistoryAction, { read, savers, theme }: {
-    read(file: string): string; savers(file: string, content: string): Set<Actor>; theme(): TailwindTheme;
+    read(file: string): string; savers(file: string, content: string, version?: string): Set<Actor>; theme(): TailwindTheme;
   }) {
     const { version } = this, writes = new Map<string, FileDiff & { steps: RestoreStep[] }>(), next = new Map<HistoryEntry, HistoryEntry>();
     let transition: HistoryTransition = { selectionRemaps: [], deletedSourceIds: [], createdSourceIds: [] };
@@ -462,13 +463,13 @@ export class HistoryStore {
         const [base, ours] = undo ? [diff.after, diff.before] : [diff.before, diff.after], previous = writes.get(diff.file);
         const before = previous?.after ?? read(diff.file), after = mergeChange(diff.file, base, ours, before, theme);
         if (after === null || (before !== base && !listElements(diff.file, after))) {
-          const by = [...savers(diff.file, base)].map(actor => BY[actor]).join(' or ') || 'a later change';
+          const by = [...savers(diff.file, base, diff.versions?.[undo ? 1 : 0])].map(actor => BY[actor]).join(' or ') || 'a later change';
           throw new Error(`UNDO_CONFLICT: ${path.basename(diff.file)} was changed in the same place by ${by}. Nothing was ${undo ? 'undone' : 'redone'}.`);
         }
         exact &&= before === base;
         // With changes by others in it, the file is at a version that it was not at before.
         const saved = before === base ? diff.versions : undefined, version = diff.versions?.[undo ? 0 : 1];
-        if (!saved && version) origins.set(diff.file, { version, moves: compareVersions(diff.file, ours, after).moves });
+        if ((!saved || (previous && !previous.versions)) && version) origins.set(diff.file, { version, moves: compareVersions(diff.file, ours, after).moves });
         const versions: FileDiff['versions'] = saved && undo ? [saved[1], saved[0]] : saved;
         writes.set(diff.file, {
           file: diff.file, before: previous?.before ?? before, after,
@@ -485,7 +486,8 @@ export class HistoryStore {
       transition = composeTransitions(transition, step, this.projectRoot);
       for (const diff of now.diffs) {
         writes.get(diff.file)!.steps.push({
-          after: undo ? diff.before : diff.after, version: diff.versions?.[undo ? 0 : 1], selectionRemaps: step.selectionRemaps,
+          after: undo ? diff.before : diff.after, versions: undo && diff.versions ? [diff.versions[1], diff.versions[0]] : diff.versions,
+          selectionRemaps: step.selectionRemaps, createdSourceIds: step.createdSourceIds,
           rename: (from, to) => { diff.versions = undo ? [to, from] : [from, to]; }, origin: origins.get(diff.file),
         });
       }

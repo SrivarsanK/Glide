@@ -427,9 +427,9 @@ export class RevisionLog {
     return saves;
   }
 
-  /** Who saved the file after it held this text. Empty when Glide does not know that text any more. */
-  saversSince(file: string, content: string): Set<Actor> {
-    try { return new Set(this.since(file, contentDigest(content)).map(({ actor }) => actor)); } catch { return new Set(); }
+  /** Who saved the file after it held this text. Empty when Glide does not know that version any more. */
+  saversSince(file: string, content: string, version = contentDigest(content)): Set<Actor> {
+    try { return new Set(this.since(file, version).map(({ actor }) => actor)); } catch { return new Set(); }
   }
 
   /** Where the element that an edit of this type names in an older version is now. */

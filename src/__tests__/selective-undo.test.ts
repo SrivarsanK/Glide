@@ -129,6 +129,45 @@ describe('undo takes back your own change', () => {
     expect(selectionRemaps.find(({ oldSourceId }) => oldSourceId.endsWith(`App.tsx:${before}:5`))?.newCoordinates).toEqual({ line: footerLine(), column: 5 });
     expect(page.read()).toBe(PAGE.replace('Head', 'From the agent'));
   });
+
+  test('and names the elements it brings back, with their places in the version they were deleted from', async () => {
+    const page = bench();
+    const { changedFiles: [{ oldDigest }] } = await page.edit('you', 'p', { type: 'delete' });
+    page.outside(code => code.replace('    <h1>', '    <h2>New</h2>\n    <h1>'));
+    await page.edit('agent', 'footer', text('From the agent'));
+    expect((await page.step('undo')).changedFiles[0].revived).toEqual([{ version: oldDigest, from: '4:5', to: '5:5' }]);
+    expect(page.read().split('\n')[4]).toBe('    <p>Body</p>');
+  });
+
+  test('and, when a jump brings back several, where each is at the end', async () => {
+    const page = bench();
+    const first = (await page.edit('you', 'h1', { type: 'delete' })).changedFiles[0].oldDigest;
+    page.outside(code => code.replace('Foot', 'Theirs'));
+    const second = (await page.edit('you', 'p', { type: 'delete' })).changedFiles[0].oldDigest;
+    // Nobody changed the file after the second one, so the first step of the jump merges nothing.
+    expect((await page.step(-1)).changedFiles[0].revived).toEqual([{ version: second, from: '3:5', to: '4:5' }, { version: first, from: '3:5', to: '3:5' }]);
+    expect(page.read()).toBe(PAGE.replace('Foot', 'Theirs'));
+    await page.step(1);
+    expect((await page.step('undo')).changedFiles[0].revived).toBeUndefined();
+
+    // The other way round: the agent's change goes as well, so the last step has nothing to merge any more.
+    const other = bench();
+    const start = (await other.edit('you', 'h1', { type: 'delete' })).changedFiles[0].oldDigest;
+    const { changedFiles: [{ newDigest: agents }] } = await other.edit('agent', 'footer', text('From the agent'));
+    await other.edit('you', 'p', { type: 'delete' });
+    await other.step({ undo: other.history.getState().stack[1].id });
+    expect((await other.step(-1)).changedFiles[0].revived).toEqual([{ version: agents, from: '3:5', to: '4:5' }, { version: start, from: '3:5', to: '3:5' }]);
+    expect(other.read()).toBe(PAGE);
+  });
+
+  test('or names who changed the same thing since, also when the file held the same text before', async () => {
+    const page = bench();
+    await page.edit('you', 'h1', text('One'));
+    for (const code of [PAGE.replace('    <h1>Head</h1>\n', ''), PAGE]) { page.outside(() => code); page.look(); }
+    await page.edit('you', 'h1', text('One'));
+    await page.edit('agent', 'h1', text('From the agent'));
+    await expect(page.step('undo')).rejects.toThrow('UNDO_CONFLICT: App.tsx was changed in the same place by an agent. Nothing was undone.');
+  });
 });
 
 describe('the change of an agent', () => {
@@ -150,6 +189,17 @@ describe('the change of an agent', () => {
     type('you', 'ab', 'abc');
     type('you', 'abc', 'abcd');
     expect(history.getState().stack.map(({ actor, diffs }) => [actor, diffs[0].before, diffs[0].after])).toEqual([['agent', 'a', 'ab'], ['you', 'ab', 'abcd']]);
+  });
+
+  test('does not join one that you undid, when another program put that text back', () => {
+    const { history } = bench();
+    const type = (before: string, after: string) =>
+      history.push({ actor: 'agent', description: 'Text', diffs: [{ file: 'App.tsx', before, after }], squashKey: 'text:App.tsx:3:5' });
+    type('a', 'b');
+    const [{ id, timestamp }] = history.getState().stack;
+    history.prepareRestore({ undo: { id, timestamp } }, { read: () => 'b', savers: () => new Set(), theme: defaultTailwindTheme }).confirm();
+    type('b', 'c');
+    expect(history.getState().stack.map(({ undone, diffs }) => [Boolean(undone), diffs[0].before, diffs[0].after])).toEqual([[true, 'a', 'b'], [false, 'b', 'c']]);
   });
 
   test('is only undone when you name it, and that leaves what you can redo', async () => {
@@ -489,6 +539,20 @@ describe('mergeChange', () => {
     ['a class that both replaced in the same way', '<b className="p-4">t</b>', '<b className="p-2 a">t</b>', '<b className="p-2 b">t</b>', '<b className="p-2 a b">t</b>'],
     ['classes in the strings of an expression', '<b className={cn("p-4 a", on && \'b\')}>t</b>', '<b className={cn("a", on && \'b\')}>t</b>',
       '<b className={cn("p-4 a italic", on && \'c\')}>t</b>', '<b className={cn("a italic", on && \'c\')}>t</b>'],
+    ['the classes of two strings that never apply together', '<b className={on ? "p-4" : off ? "a" : "p-1"}>t</b>', '<b className={on ? "p-2" : off ? "a" : "p-1"}>t</b>',
+      '<b className={on ? "p-4" : off ? "p-3" : "p-8"}>t</b>', '<b className={on ? "p-2" : off ? "p-3" : "p-8"}>t</b>'],
+    ['two styles that both set the same way', '<b style={{ padding: 4 }}>t</b>', '<b style={{ padding: 2, paddingTop: 1, color: "red" }}>t</b>',
+      '<b style={{ padding: 2, paddingTop: 1, top: 1 }}>t</b>', '<b style={{ padding: 2, paddingTop: 1, color: "red", top: 1 }}>t</b>'],
+    ['its tag over more lines', '<b\n  id="x"\n  className="p-4"\n>t</b>', '<b\n  id="x"\n  className="p-2"\n>t</b>',
+      '<b\n  id="y"\n  className="p-4"\n  title="t"\n>t</b>', '<b\n  id="y"\n  className="p-2"\n  title="t"\n>t</b>'],
+    ['the tag around it, which is another one now', '<main\n  id="x"\n>\n  <b\n    className="p-4">t</b>\n</main>', '<main\n  id="x"\n>\n  <b\n    className="p-2">t</b>\n</main>',
+      '<section\n  id="x"\n>\n  <b\n    className="p-4">t</b>\n</section>', '<section\n  id="x"\n>\n  <b\n    className="p-2">t</b>\n</section>'],
+    ['an equal one is put before it, below a tag over more lines', '<main\n  id="x"\n>\n  <b>One</b>\n  <b className="p-4">Two</b>\n</main>',
+      '<main\n  id="x"\n>\n  <b>One</b>\n  <b className="p-2">Two</b>\n</main>', '<main\n  id="x"\n>\n  <b>One</b>\n  <b className="p-4">New</b>\n  <b className="p-4">Two</b>\n</main>',
+      '<main\n  id="x"\n>\n  <b>One</b>\n  <b className="p-4">New</b>\n  <b className="p-2">Two</b>\n</main>'],
+    ['it stands in a property of another one', '<Page\n  main={\n    <div>\n      <b>new</b>\n      <i>t</i>\n    </div>\n  }\n/>',
+      '<Page\n  main={\n    <div>\n      <b>old</b>\n      <i>t</i>\n    </div>\n  }\n/>', '<Sheet\n  main={\n    <div>\n      <b>new</b>\n      <i>other</i>\n    </div>\n  }\n/>',
+      '<Sheet\n  main={\n    <div>\n      <b>old</b>\n      <i>other</i>\n    </div>\n  }\n/>'],
   ])('one element, %s', (_name, base, ours, theirs, merged) => {
     expect(merge(jsx(base), jsx(ours), jsx(theirs), 'A.tsx')).toBe(jsx(merged));
   });
@@ -509,9 +573,40 @@ describe('mergeChange', () => {
       '<b style={{ top: 1 // big\n, left: 1, right: 2 }}>t</b>', '<b style={{ top: 3 // big\n }}>t</b>'],
     ['the same class in an expression', '<b className={cn("p-4", on)}>t</b>', '<b className={cn("p-2", on)}>t</b>', '<b className={cn("p-8", on)}>t</b>'],
     ['a string in an expression that ours added', '<b className={cn("a", on)}>t</b>', '<b className={cn(on)}>t</b>', '<b className={cn("a b", on)}>t</b>'],
+    ['a class in one string and one for the same property in another', '<b className={cn("p-4", on && "text-sm")}>t</b>', '<b className={cn("p-2", on && "text-sm")}>t</b>',
+      '<b className={cn("p-4", on && "p-8 text-sm")}>t</b>'],
+    ['a class that two alternatives are added to, and one of them', '<b className={(on ? "a" : "b") + " p-4"}>t</b>', '<b className={(on ? "a" : "b") + " p-2"}>t</b>',
+      '<b className={(on ? "a p-8" : "b") + " p-4"}>t</b>'],
+    ['the tag, and each attribute has its own line', '<b\n  id="x"\n  className="p-4"\n>t</b>', '<b\n  id="x"\n  className="p-2"\n>t</b>', '<i\n  id="x"\n  className="p-4"\n>t</i>'],
+    ['one style, and each has its own line', '<b style={{\n  paddingTop: 1,\n  top: 1,\n  left: 1\n}}>t</b>', '<b style={{\n  paddingTop: 2,\n  top: 1,\n  left: 1\n}}>t</b>',
+      '<b style={{\n  paddingTop: 1,\n  top: 1,\n  left: 1,\n  padding: 8\n}}>t</b>'],
+    ['a style and what is spread over it', '<b style={{ top: 1 }}>t</b>', '<b style={{ top: 2 }}>t</b>', '<b style={{ top: 1, ...big }}>t</b>'],
     ['an expression, and not only its classes', '<b className={cn("p-4", on)}>t</b>', '<b className={cn("p-2", on)}>t</b>', '<b className={cn("p-4", off)}>t</b>'],
   ])('one element is refused when both changed %s', (_name, base, ours, theirs) => {
     expect(merge(jsx(base), jsx(ours), jsx(theirs), 'A.tsx')).toBeNull();
+  });
+
+  test('two inline styles compete when one sets a part of the other', () => {
+    const compete = (pair: string) => {
+      const [a, b] = pair.split(' ');
+      const both = ([mine, other]: string[], html: boolean) => {
+        const element = (...values: [string, number][]) => (html ? `<b style="${values.map(([name, value]) => `${name}: ${value}`).join('; ')}">t</b>\n`
+          : jsx(`<b style={{ ${values.map(([name, value]) => `${/-/.test(name) ? `'${name}'` : name}: ${value}`).join(', ')} }}>t</b>`));
+        return merge(element([mine, 1]), element([mine, 2]), element([mine, 1], [other, 1]), html ? 'a.html' : 'A.tsx') === null;
+      };
+      return [[a, b], [b, a]].map(names => both(names, a.includes('-') && !a.startsWith('--')));
+    };
+    for (const pair of ['padding paddingTop', 'paddingInline paddingLeft', 'paddingBlockStart paddingTop', 'inset left', 'insetBlock bottom', 'margin marginInlineEnd',
+      'border borderColor', 'borderTop borderWidth', 'borderTopColor borderColor', 'border borderImage', 'borderRadius borderTopLeftRadius', 'background backgroundColor',
+      'font lineHeight', 'font fontSize', 'flex flexGrow', 'flexFlow flexWrap', 'gap rowGap', 'overflow overflowX', 'gridArea gridRowStart', 'grid gridTemplateColumns',
+      'placeItems alignItems', 'columns columnCount', 'transition transitionDuration', 'all color', 'WebkitMask maskImage', 'inlineSize width', 'gridGap rowGap', 'padding-top padding', 'border-left border-style']) {
+      expect(compete(pair), pair).toEqual([true, true]);
+    }
+    for (const pair of ['paddingTop margin', 'paddingTop paddingBottom', 'paddingInline paddingTop', 'top left', 'width borderWidth', 'color borderColor', 'border borderRadius',
+      'borderTop borderLeftColor', 'borderTopWidth borderTopColor', 'borderTopLeftRadius borderTopRightRadius', 'borderTop borderTopLeftRadius', 'flex flexDirection', 'flexFlow flexGrow', 'fontSize lineHeight',
+      'overflow overflowWrap', 'transform transformOrigin', 'outline outlineOffset', 'rowGap columnGap', 'color colorScheme', 'all --brand', '--a --a-b', 'padding-top margin']) {
+      expect(compete(pair), pair).toEqual([false, false]);
+    }
   });
 });
 
@@ -519,11 +614,14 @@ test('two classes compete when they set the same property, or a part of it, at t
   const theme = { ...defaultTailwindTheme(), version: 4 as const };
   const compete = (pair: string) => { const [a, b] = pair.split(' '); return [setSameProperty(a, b, theme), setSameProperty(b, a, theme)]; };
   for (const pair of ['p-2 p-8', 'px-4 p-2', 'pt-4 py-2', '-mx-1 m-2', 'size-4 w-4', 'gap-x-2 gap-4', 'inset-0 top-0', 'inset-x-0 left-2',
-    'rounded-t-lg rounded', 'border-t border', 'md:hover:p-2 hover:md:p-4', 'grid-cols-2 grid-cols-4']) {
+    'rounded-t-lg rounded', 'rounded-t-lg rounded-tl-sm', 'rounded-s-lg rounded-tl-sm', 'rounded-full rounded-br-lg', 'border-t border', 'md:hover:p-2 hover:md:p-4',
+    'grid-cols-2 grid-cols-4', 'flex hidden', 'md:hidden md:table-cell', 'inline-table contents', 'italic not-italic', 'underline no-underline', 'uppercase normal-case',
+    'visible invisible', 'antialiased subpixel-antialiased', 'truncate whitespace-normal', 'truncate overflow-auto']) {
     expect(compete(pair), pair).toEqual([true, true]);
   }
   for (const pair of ['pt-4 pb-2', 'px-4 py-2', 'gap-x-2 gap-y-4', 'inset-x-0 top-0', 'w-4 h-4', 'w-4 min-w-4', 'text-sm text-red-500', 'font-bold font-sans',
-    'border-2 border-red-500', 'flex flex-col', 'md:p-2 p-4', 'hover:p-2 focus:p-2']) {
+    'border-2 border-red-500', 'flex flex-col', 'flex-col hidden', 'flex flex-1', 'grid grid-cols-2', 'table table-auto', 'underline uppercase', 'md:p-2 p-4', 'hover:p-2 focus:p-2',
+    'rounded-tl-lg rounded-br-lg', 'rounded-t-lg rounded-b-lg', 'rounded-l-lg rounded-tr-sm', 'truncate text-sm', 'flex md:hidden']) {
     expect(compete(pair), pair).toEqual([false, false]);
   }
 });

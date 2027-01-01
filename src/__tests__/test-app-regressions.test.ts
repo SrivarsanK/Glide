@@ -365,11 +365,39 @@ describe('editor', () => {
     expect(anchor().draft.goneEntry).toBe('delete');
 
     vm.runInContext(`
-      historyPanel.moveTo({ stack: ${stackAt(['move', 'delete'], 1)}, currentIndex: 1 });
+      historyPanel.moveTo({ stack: ${stackAt([{ id: 'move' }, { id: 'delete' }], 1)}, currentIndex: 1 });
       applyTransactionMappings({ success: true, action: 'redo', changedFiles: [{ path: 'src/App.tsx', newDigest: 'deleted' }], selectionRemaps: [] });
     `, context);
+    expect(vm.runInContext('historyPanel.position()', context)).toMatchObject({ stack: [{ id: 'move', undone: undefined }, { id: 'delete', undone: undefined }], currentIndex: 1 });
     expect(anchor().comment).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
     expect(anchor().draft).toMatchObject({ source: 'src/App.tsx:3:40', gone: true });
+  });
+
+  test('undo of a delete in a file that changed since brings that request back where its element is now', () => {
+    const context = editor(['normalizePathSlash', 'sameSourceFile', 'parseSource', 'canvasComments', 'draftAnchor', ...saved]);
+    const anchor = () => vm.runInContext('({ comment: canvasComments[0], draft: draftAnchor })', context);
+    const save = (version: string, rest: string, revived = '[]') => vm.runInContext(
+      `applyTransactionMappings({ success: true, changedFiles: [{ path: 'src/App.tsx', newDigest: '${version}', revived: ${revived} }], selectionRemaps: [], ${rest} })`, context);
+    vm.runInContext(`
+      canvasComments = [{ id: 'c_9', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 2, source: 'src/App.tsx:3:40', tag: 'button', kind: 'request' }];
+      draftAnchor = { source: 'src/App.tsx:3:40', tag: 'button' };
+      fileDigests.set('src/App.tsx', 'before');
+    `, context);
+    save('deleted', "deletedSourceIds: ['src/App.tsx:3:40']");
+    save('agent', "createdSourceIds: ['src/App.tsx:3:40']");
+
+    // Another element, one of another version, and a save that is no step in History.
+    save('merged', "action: 'undo'", "[{ version: 'before', from: '3:70', to: '5:70' }]");
+    save('merged', "action: 'undo'", "[{ version: 'agent', from: '3:40', to: '5:40' }]");
+    save('merged', "action: 'edit'", "[{ version: 'before', from: '3:40', to: '5:40' }]");
+    expect([anchor().comment.gone, anchor().draft.gone]).toEqual([true, true]);
+
+    save('merged', "action: 'undo'", "[{ version: 'before', from: '3:70', to: '5:70' }, { version: 'before', from: '3:40', to: '5:40' }]");
+    expect(anchor().comment).toEqual({ id: 'c_9', x: 0, y: 0, author: 'Ana', text: 'Blue', timestamp: 2, source: 'src/App.tsx:5:40', tag: 'button', kind: 'request', digest: 'merged' });
+    expect(anchor().draft).toEqual({ source: 'src/App.tsx:5:40', tag: 'button', digest: 'merged' });
+
+    save('again', "action: 'redo', deletedSourceIds: ['src/App.tsx:5:40']");
+    expect(anchor()).toMatchObject({ comment: { gone: true, reviveDigest: 'merged' }, draft: { gone: true, reviveDigest: 'merged' } });
   });
 
   test('undo past a revived request detaches it, and the same bytes from another delete do not', () => {
@@ -682,7 +710,7 @@ describe('editor', () => {
     ]);
 
     vm.runInContext(`
-      historyPanel.show(${stackAt(['base', 'delete'], 0)}, 0);
+      historyPanel.show(${stackAt([{ id: 'base' }, { id: 'delete' }], 0)}, 0);
       applyTransactionMappings({
         success: true,
         action: 'undo',
@@ -697,6 +725,7 @@ describe('editor', () => {
     expect(comments[1].source).toBe('src/App.tsx:3:70:00000000');
     expect(vm.runInContext('draftAnchor.gone', context)).toBeUndefined();
     expect(vm.runInContext('draftAnchor.source', context)).toBe('src/App.tsx:3:40');
+    expect([comments[0].verifiedEntry, vm.runInContext('draftAnchor.verifiedEntry', context)]).toEqual(['base', 'base']);
   });
 
   test('a request whose place is from another version of the file is detached, for the agent and on the canvas', async () => {
