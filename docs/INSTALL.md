@@ -27,7 +27,7 @@
 
 # Glide installation and setup guide
 
-> Doc version: Glide 3.2.1 · Checked 2026-12-23 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
+> Doc version: Glide 3.2.1 · Checked 2027-01-02 · [Out of date? Report it](https://github.com/SrivarsanK/Glide/issues/new?template=doc_update.yml)
 
 Add **Glide** (`@srivarsank/glide`) to your web project in under a minute. Glide lets you click any element on your running app, edit styles or text visually, and save the exact change straight into your code file.
 
@@ -377,7 +377,24 @@ Most projects need no Glide config file at all. If you want to customize ports, 
 }
 ```
 
-Additional optional `GlideConfig` keys include `selfWriteDebounceMs`, `maxGapDetection`, `maxDistanceIndicator`, `sourceAttribute`, `hoverAttribute`, `selectedAttribute`, `editorTheme`, and `sidebarWidth`.
+Every `GlideConfig` key, its default, and what it changes:
+
+| Key | Default | What it changes |
+| --- | --- | --- |
+| `port` | `7777` | Port Glide's own editor and proxy server listens on in standalone mode (`npx @srivarsank/glide`). |
+| `targetPort` | `5173` | Port your app's dev server runs on, which the editor previews and the standalone proxy forwards to. |
+| `remoteAccess` | unset | Lets a browser on another host reach the editor; see [the remote access guide](https://github.com/SrivarsanK/Glide/blob/main/docs/guides/remote-access.md). |
+| `historyLimit` | `100` | How many edits you can undo; the server keeps it in the range `1`–`1000`. |
+| `selfWriteDebounceMs` | `3000` | Nothing yet: no code under `packages/` reads this key. |
+| `snapThresholdPx` | `4` | How near, in pixels, a dragged element's edges must come to another edge or guide before they snap together. |
+| `maxGapDetection` | `500` | How wide, in pixels, the gap between two neighbouring elements may be and still act as a snap target. |
+| `maxDistanceIndicator` | `120` | How far away, in pixels, a neighbouring element may be and still get a measurement line while you drag. |
+| `sourceAttribute` | `data-gl-source` | Attribute Glide stamps on elements to record the source file, line, and column they came from. |
+| `hoverAttribute` | `data-glide-hover` | Attribute the page bridge marks the element under the pointer with. |
+| `selectedAttribute` | `data-glide-selected` | Attribute the page bridge marks the selected element with. |
+| `editorTheme` | `{ accentColor: '#38BDF8', bgCanvas: '#0E0F12', bgPanel: '#16171C', borderColor: '#2F323B', fontFamily: "'Geist Variable', 'Inter', system-ui, sans-serif" }` | Colours of the editor UI: the nested `accentColor` for highlights, `bgCanvas` and `bgPanel` for the canvas and panels, and `borderColor` for borders; the nested `fontFamily` key has no effect yet. |
+| `defaultViewport` | `{ width: 1440, height: 1024 }` | Size in pixels of the artboard the editor opens with, from the nested `width` and `height` keys. |
+| `sidebarWidth` | `260` | Width in pixels of the editor's sidebar. |
 
 To allow connections from a remote dev host (such as a container or LAN address), configure `remoteAccess`:
 
