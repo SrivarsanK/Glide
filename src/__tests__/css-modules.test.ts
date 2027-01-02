@@ -8,6 +8,7 @@ import { ProjectPaths } from '../../packages/core/src/project-paths.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { contentDigest, MutationService } from '../../packages/server/src/mutation-service.js';
 import { forgetModuleUses, projectModuleUses } from '../../packages/server/src/module-class-uses.js';
+import { createClassCheck } from '../../packages/overlay/src/editor/class-check.js';
 
 const IMPORT = "import styles from './Card.module.css';\n";
 const CARD_START = 'export const Card = ({ on, size, ...props }: any) => ';
@@ -157,6 +158,59 @@ describe('saving into the class', () => {
     const installed = project({ 'src/Card.tsx': CARD.replace('./Card', '../node_modules/kit/Card'), 'node_modules/kit/Card.module.css': SHEET });
     expect((await installed.save(installed.edit('<section', { type: 'class', property: 'color', value: 'navy', ...card }))).success).toBe(false);
     expect(installed.read('node_modules/kit/Card.module.css')).toBe(SHEET);
+  });
+});
+
+describe('after a save into the class', () => {
+  const CARD_AT = { source: 'src/Card.tsx:3:3', className: 'card' };
+  const color = (value: string, more: object = {}) => ({ file: 'src/Card.tsx', change: { type: 'class', property: 'color', value, ...card, ...more } }) as any;
+  /** `answers` are what the page says each time: which of the styles something else decides. */
+  function check(...answers: (string[] | null)[]) {
+    vi.useFakeTimers();
+    const asked: unknown[] = [], warnings: string[] = [], page = { selected: CARD_AT as typeof CARD_AT | null };
+    const made = createClassCheck({ selected: () => page.selected, warn: text => { warnings.push(text); },
+      ask: async (source, styles) => { asked.push([source, styles]); return answers.length > 1 ? answers.shift()! : answers[0]; } });
+    return { ...made, asked, warnings, page, later: () => vi.advanceTimersByTimeAsync(10000) };
+  }
+  afterEach(() => { vi.useRealTimers(); });
+
+  test('tells when something else wins on the selected element', async () => {
+    const h = check(['color']);
+    h.saved([color('red'), color('navy'), { file: 'src/Card.tsx', change: { type: 'style', value: { width: '4px', margin: '' }, ...card } } as any]);
+    await h.later();
+    expect(h.asked[0]).toEqual([CARD_AT.source, { color: 'navy', width: '4px' }]);
+    expect(h.warnings).toEqual([expect.stringMatching(/\.card.*color/)]);
+  });
+
+  test('waits for a page that is slow to show it, and is quiet when it does or when the element is gone', async () => {
+    for (const answers of [[['color'], []], [[]], [null]]) {
+      const h = check(...answers);
+      h.saved([color('red')]);
+      await h.later();
+      expect([h.asked.length, h.warnings]).toEqual([answers.length, []]);
+    }
+  });
+
+  test('two quick saves are checked together', async () => {
+    const h = check(['color']);
+    h.saved([color('red')]);
+    await vi.advanceTimersByTimeAsync(500);
+    h.saved([{ file: 'src/Card.tsx', change: { type: 'class', property: 'width', value: '4px', ...card } } as any]);
+    await h.later();
+    expect(h.asked[0]).toEqual([CARD_AT.source, { color: 'red', width: '4px' }]);
+    expect(h.warnings).toHaveLength(1);
+  });
+
+  test.each([
+    ['an undo', (h: any) => { h.saved([color('red')]); h.saved([]); }], ['another edit after it', (h: any) => { h.saved([color('red')]); h.saved([{ file: 'src/Card.tsx', change: { type: 'text', value: 'a' } }]); }], ['another selection', (h: any) => { h.saved([color('red')]); h.page.selected = { ...CARD_AT, source: 'src/Card.tsx:9:3' }; }],
+    ['hover', (h: any) => h.saved([color('red', { pseudoState: 'hover' })])], ['a breakpoint', (h: any) => h.saved([{ ...color('red'), breakpoint: 'md' }])],
+    ['an edit of another class', (h: any) => h.saved([color('red', { classTarget: { kind: 'css-class', className: 'title' } })])],
+    ['an edit that is not for a class', (h: any) => h.saved([color('red', { classTarget: undefined })])],
+  ])('asks nothing for %s', async (_name, act) => {
+    const h = check(['color']);
+    act(h);
+    await h.later();
+    expect([h.asked, h.warnings]).toEqual([[], []]);
   });
 });
 

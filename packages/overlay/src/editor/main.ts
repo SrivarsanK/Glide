@@ -20,6 +20,7 @@ import { createLivePreview } from './preview.js';
 import { createStaging } from './staging.js';
 import { createEditorTransport } from './transport.js';
 import { createHistory } from './history.js';
+import { createClassCheck } from './class-check.js';
 import { createLayers } from './layers.js';
 import { createProperties, RETAG_TAGS } from './properties.js';
 import { createComments } from '../comments.js';
@@ -242,6 +243,14 @@ const editScopeController = createEditScope({
   captureStyleFormat: () => mutationScope.capture({ type: 'style' }).authoringRepresentation,
   hasTailwind: () => projectHasTailwind,
   showToast: (kind, message) => showToast(kind, message),
+});
+const classCheck = createClassCheck({
+  selected: () => {
+    const target = editScopeController.current()?.classTarget;
+    return selectedElement && target?.kind === 'css-class' ? { source: selectedElement.source, className: target.className } : null;
+  },
+  ask: (source, styles) => frameAsk('overruled', { source, styles }),
+  warn: message => showToast('info', message, true),
 });
 const sourceProps = createSourceProps({
   container: document.getElementById('source-props'),
@@ -720,6 +729,7 @@ function handleServerMessage(message) {
       }
     }
     if (message.success) acceptOwnSave(message);
+    if (message.success) classCheck.saved(acceptedStatus?.savedEdits || []);
     if (continueStagedApply) staging.applyRest();
     if (message.success) {
       refreshSelectionPanels();
@@ -6091,7 +6101,7 @@ function showAgentActivity(tool, source) {
   agentBadgeTimer = setTimeout(() => { badge.hidden = true; }, 15000);
 }
 
-function showToast(type, text) {
+function showToast(type, text, undo = type === 'success' && !!text && text.includes('updated')) {
   const container = document.getElementById('toast-container');
   if (!container || !text) return;
 
@@ -6112,7 +6122,7 @@ function showToast(type, text) {
   if (type === 'info') icon = '⚡';
 
   let undoHTML = '';
-  if (type === 'success' && text.includes('updated')) {
+  if (undo) {
     undoHTML = '<span class="toast-undo" onclick="triggerUndo()">Undo</span>';
   }
 

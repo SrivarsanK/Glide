@@ -660,7 +660,10 @@ async function runCssModulesHostedCheck() {
   const APP = `import styles from './Card.module.css';
 const h = (tag, attrs, ...children) => {
   const el = document.createElement(tag);
-  for (const [key, value] of Object.entries(attrs || {})) el.setAttribute(key === 'className' ? 'class' : key, value);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (key === 'style') Object.assign(el.style, value);
+    else el.setAttribute(key === 'className' ? 'class' : key, value);
+  }
   el.append(...children);
   return el;
 };
@@ -742,6 +745,18 @@ document.body.append(
     assert.match(readFile('App.tsx'), /id="one" className=\{styles\.card\} style=\{\{ width: '280px' \}\}/, 'the element alone');
     assert.equal(readFile('Card.module.css'), SHEET.replace('200px', '260px'));
     console.log('PASS: the class also takes staged edits, and "This element" writes to the element alone');
+
+    await frame.locator('#one[style]').waitFor();
+    await page.locator('#edit-scope').selectOption('1');
+    await setWidth('320');
+    await page.locator('.toast', { hasText: 'Saved in .card, but this element shows another width' }).waitFor({ timeout: 10000 });
+    assert.equal(await frame.locator('#one').evaluate(el => [el.getAttribute('style'), getComputedStyle(el).width].join(' ')), 'width: 280px; 280px', 'the question leaves the element as it is');
+    const overruled = async id => page.evaluate(({ source, styles }) => frameAsk('overruled', { source, styles }), { styles: { width: '320px' }, source: await frame.locator(id).getAttribute('data-gl-source') });
+    assert.deepEqual([await overruled('#one'), await overruled('#two')], [['width'], []], 'only the element with a style of its own');
+    await page.locator('.toast-undo').click();
+    for (let wait = 0; wait < 100 && readFile('Card.module.css').includes('320px'); wait++) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(readFile('Card.module.css'), SHEET.replace('200px', '260px'), 'Undo in the message');
+    console.log('PASS: a message says when the style of the element wins over its class, with Undo');
     assert.deepEqual(errors, [], 'no browser errors with CSS Modules');
   } finally {
     await chrome?.close();

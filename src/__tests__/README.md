@@ -45,7 +45,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `component-registry.test.ts`: Component discovery, project metadata, and file watching.
 - `component-resolve.test.ts`: Component definition and call-site resolution.
 - `config-loader.test.ts`: Loading, parsing, and error propagation for project `glide.config.*` files.
-- `css-modules.test.ts`: The CSS Modules class of an element, and saving styles into its rule.
+- `css-modules.test.ts`: The CSS Modules class of an element, how often the project uses it, saving styles into its rule, and the check after a save.
 - `css-rules.test.ts`: Changing one value in the CSS rule of a class, and every case that is refused.
 - `frame-queries.test.ts`: Page queries shared by the editor and the bridge.
 - `meta.test.ts`: Project metadata detection (`detectProjectMeta`: `framework`, `metaFramework`, and `srcDir` for Next.js/React, Nuxt/Vue, and SvelteKit/Svelte).

@@ -133,7 +133,7 @@ export function createMutationTransport(options: TransportOptions) {
       return false;
     }
   }
-  function accept(message: ServerMessage): { accepted: true; savedVersions: number[]; rolledBackVersions: number[] } | undefined {
+  function accept(message: ServerMessage): { accepted: true; savedVersions: number[]; rolledBackVersions: number[]; savedEdits?: SourceEdit[] } | undefined {
     if (message.type !== 'status' || !active || message.transactionId !== active.id) return undefined;
     const completed = active;
     active = null;
@@ -153,7 +153,7 @@ export function createMutationTransport(options: TransportOptions) {
       return { accepted: true, savedVersions: [], rolledBackVersions };
     }
     transmit();
-    return { accepted: true, savedVersions: completed.previewVersions.slice(), rolledBackVersions: [] };
+    return { accepted: true, savedVersions: completed.previewVersions.slice(), rolledBackVersions: [], savedEdits: editsOf(completed) };
   }
   return { send, accept, connected() { ready = true; transmit(); }, disconnected() { ready = false; },
     pending() { return (active ? 1 : 0) + queue.length; } };
