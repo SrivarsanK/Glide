@@ -461,6 +461,12 @@ try {
   assert.ok(pinned.onTop, 'Scrolled properties paint over the Design selectors');
   assert.equal(pinned.alpha, 1, 'The Design selectors need an opaque background');
   assert.deepEqual(pinned.outside, [], 'Breakpoint, State, Format, and scope controls belong in the pinned bar');
+  // Every field in the Design panel has a name a screen reader can announce.
+  const unnamed = await page.evaluate(() => [...document.querySelectorAll('#glide-design-panel input, #glide-design-panel select, #glide-design-panel textarea')]
+    .filter(el => !el.getAttribute('aria-label') && !el.getAttribute('title') && el.labels.length === 0)
+    .map(el => el.id || el.outerHTML.slice(0, 80)));
+  if (unnamed.length) console.log('Design panel fields without a name:', unnamed.join(', '));
+  assert.deepEqual(unnamed, [], `Design panel fields without a name: ${unnamed.join(', ')}`);
   const zoomBefore = await page.evaluate(() => zoomLevel);
   const pillHeight = async () => (await label.locator('rect').boundingBox()).height;
   const atStart = await pillHeight();
