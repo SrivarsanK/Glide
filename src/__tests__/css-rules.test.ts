@@ -206,7 +206,7 @@ describe('what is not clear is refused', () => {
     ['for a global class with this name', HOVER, '.card:hover { color: red; } :global(.card):hover, :global .card:hover { color: green !important; }'],
     ['later in a scope, for every state', HOVER, '.card:hover { color: red; } @scope (.wrap) { .card { color: green; } }'],
     ['later under a condition, and the editor looks there', {}, '.card { color: red; } @supports (display: grid) { .card { color: green; } }'],
-    ['with another value of an attribute that the element always has', HAS, '.card:hover { color: red; } .card[type=radio]:hover, .card[data-size="lg"]:hover { color: green; }'],
+    ['with another value of an attribute that the element always has', HAS, '.card:hover { color: red; } .card[type=radio]:hover, .card[data-size="lg"]:hover, .card[data-quote="]b"]:hover { color: green; }'],
     ['with the flag that makes capitals count', HAS, '.card:hover { color: red; } .card[type="CHECKBOX" s]:hover { color: green; }'],
     ['with other capitals in a value', HAS, '.card:hover { color: red; } .card[data-size="SM md-1"]:hover { color: green; }'],
     ['for elements without the class', HOVER, '.card:hover { color: red; } :not(.card):hover, :is(.x, .card-big):hover { color: green !important; }'],
