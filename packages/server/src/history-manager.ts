@@ -474,7 +474,7 @@ export class HistoryStore {
     const named = typeof action === 'object' ? ('undo' in action ? action.undo : action.redo) : undefined;
     const undo = action === 'undo' || (typeof action === 'object' && 'undo' in action);
     if (!undo && action !== 'redo' && !named) throw new Error('INVALID_HISTORY: Expected undo, redo, or an integer history index.');
-    const mine = this.stack.filter(entry => (undo ? counts(entry) && entry.actor === 'you' : entry.undone));
+    const mine = this.stack.filter(entry => entry.actor === 'you' && (undo ? counts(entry) : entry.undone));
     // Another editor undid it or added to it since, or this is a request sent again after its reply was lost.
     const able = !named ? mine : this.stack.filter(entry => (undo ? counts(entry) : entry.undone) && entry.id === named.id && entry.timestamp === named.timestamp);
     if (!undo) able.sort((a, b) => a.undone! - b.undone!);

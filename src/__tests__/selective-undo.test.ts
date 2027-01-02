@@ -548,10 +548,11 @@ describe('the change of an agent', () => {
     const agent = page.history.getState().stack[1].id;
     expect((await page.step({ undo: agent })).success).toBe(true);
     expect(page.read()).toBe(PAGE);
-    // The last thing you undid comes back first.
+    // Also when that is the last thing you undid.
     await page.step('redo');
-    expect(page.read()).toBe(PAGE.replace('Body', 'From the agent'));
-    await page.step('redo');
+    expect(page.read()).toBe(PAGE.replace('Head', 'Mine'));
+    await expect(page.step('redo')).rejects.toThrow('NOTHING_TO_REDO: Nothing to redo.');
+    await page.step({ redo: agent });
     expect(page.read()).toBe(PAGE.replace('Head', 'Mine').replace('Body', 'From the agent'));
     expect(page.active()).toEqual([true, true]);
   });
