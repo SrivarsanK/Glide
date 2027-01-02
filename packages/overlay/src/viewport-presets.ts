@@ -208,6 +208,7 @@ export function createViewportPresets(deps: ViewportPresetsDeps) {
     const q = String(query || '').trim().toLowerCase();
     const curW = Math.round(Number(deps.getIframeWidth()) || deps.defaultWidth);
     const curH = getCurrentViewportHeight();
+    const fallbackPresetId = activeViewportPresetId ? null : findMatchingPreset(curW, curH)?.id ?? null;
     let renderedCount = 0;
 
     viewportPresets.forEach((group) => {
@@ -241,7 +242,7 @@ export function createViewportPresets(deps: ViewportPresetsDeps) {
         renderedCount++;
         const isSelected = activeViewportPresetId
           ? activeViewportPresetId === item.id && curW === item.width && curH === item.height
-          : curW === item.width && curH === item.height;
+          : fallbackPresetId === item.id;
         const row = document.createElement('button');
         row.type = 'button';
         row.className = 'vp-item' + (isSelected ? ' is-selected' : '');

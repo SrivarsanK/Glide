@@ -411,6 +411,16 @@ describe('overlay controllers', () => {
 
         ctrl.syncViewportTriggerLabel(1111, 777);
         expect(map['viewport-trigger-text'].textContent).toBe('1111 \u00d7 777');
+
+        // When no preset is active on a shared size (402x874), only the first matching row is selected.
+        width = 402;
+        height = 874;
+        ctrl.clearActivePreset();
+        ctrl.buildViewportDropdown();
+        const selectedIds = map['viewport-preset-list'].children
+          .filter(el => el.getAttribute('role') === 'option' && el.getAttribute('aria-selected') === 'true')
+          .map(el => el.getAttribute('data-preset-id'));
+        expect(selectedIds).toEqual(['iphone-17']);
       },
     );
   });
