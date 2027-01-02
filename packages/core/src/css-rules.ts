@@ -58,8 +58,29 @@ function canWin(one: Block, decl: Declaration, target: Block, className: string,
 /** The states that an element also has in this one. A rule for any other state is for another look. */
 const WITH_STATE: Record<string, string[]> = { active: ['hover', 'focus', 'focus-within'], focus: ['focus-within'], 'focus-visible': ['focus', 'focus-within'] };
 
-/** A part like `[type="0" i]`: name, sign before the `=`, number of the quoted text or a value without quotes, and flag. */
-const ATTRIBUTE = /\[\s*([\w-]+)\s*(?:([~|^$*]?)=\s*(?:"(\d+)"|([^\s"\]]+))\s*([is])?\s*)?\]/gi;
+/** A part of a selector: a name with its sign, an attribute, or what is between two elements. A function also has what is in its parentheses. */
+interface Part { text: string; inside?: string }
+
+const QUOTED = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`;
+const PART = new RegExp(String.raw`${QUOTED}|\[(?:${QUOTED}|[^\]"'])*\]|(?:::?|[.#])?(?:[\w-]|[^\x00-\x7f]|\\(?:[\da-f]{1,6}\s?|.))+|[\s>+~]+|.`, 'gis');
+/** Name, sign before the `=`, value with or without quotes, and flag. */
+const ATTRIBUTE = new RegExp(String.raw`^\[\s*([\w-]+)\s*(?:([~|^$*]?)=\s*(?:(${QUOTED})|([^\s"'\]]+))\s*([is])?\s*)?\]$`, 'is');
+
+function partsOf(selector: string): Part[] {
+  const found: Part[] = [];
+  let depth = 0;
+  for (const [text] of selector.matchAll(PART)) {
+    const last = found.at(-1);
+    if (text === ')') depth--;
+    if (depth > 0 && last) last.inside += text;
+    else if (text === '(' && last) last.inside = '';
+    else if (text !== ')') found.push({ text });
+    if (text === '(') depth++;
+  }
+  return found;
+}
+const listIn = ({ inside }: Part) => inside === undefined ? [] : postcss.list.comma(inside).map(partsOf);
+
 /** Whether the value of an attribute matches, for each sign before the `=`. */
 const MATCHES: Record<string, (has: string, value: string) => boolean> = {
   '': (has, value) => has === value,
@@ -70,30 +91,37 @@ const MATCHES: Record<string, (has: string, value: string) => boolean> = {
   '*': (has, value) => has.includes(value),
 };
 
+/** Whether an element that always has these attributes matches a part like `[type="radio" i]`. */
+function alwaysMatches(text: string, attributes: Record<string, string>): boolean {
+  const [, key = '', sign = '', quoted, plain, flag] = ATTRIBUTE.exec(text) ?? [], has = attributes[key.toLowerCase()], value = quoted?.slice(1, -1) ?? plain;
+  if (has === undefined) return false;
+  if (value === undefined) return true;
+  // HTML itself reads some values without regard to capitals, such as the one of `type`.
+  const read = flag === 'i' || !/^(?:data|aria)-/i.test(key) ? (one: string) => one.toLowerCase() : (one: string) => one;
+  return MATCHES[sign](read(has), read(unescaped(value).replace(/\\(.)/gs, '$1')));
+}
+
 /** How much a selector counts for an element with the class in this state, or 0 when it is for something else. */
 function weightOf(selector: string, className: string, { pseudoState: state = '', attributes = {} }: ClassRuleScope): number {
-  // Text in quotes can look like any other part, so it is set aside.
-  const texts: string[] = [], bare = selector.replace(/"[^"]*"|'[^']*'/g, text => `"${texts.push(text.slice(1, -1)) - 1}"`);
-  // What is in `:global` has another name on the page.
-  const own = bare.replace(/:global(?:\([^()]*\)|\s.*)/g, '.\uFFFD'), name = new RegExp(`\\.${className}(?![\\w\\\\-]|[^\\x00-\\x7f])`, 'g');
-  const last = /(?:[^\s>+~()[\]]|\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])*$/.exec(own)![0];
-  if (!last.match(name) || /::|:(?:before|after|first-line|first-letter)(?![\w-])/.test(last)) return 0;
+  const parts = partsOf(selector), last = parts.slice(parts.map(({ text }) => /^[\s>+~]/.test(text)).lastIndexOf(true) + 1);
+  const isFor = (some: Part[]): boolean => some.some(part => part.text === `.${className}` || (/^:(?:is|where)$/.test(part.text) && listIn(part).some(isFor)));
+  // Every name after `:global` has another name on the page.
+  if (!isFor(last) || parts.some(({ text, inside }) => text === ':global' && inside === undefined)) return 0;
+  if (last.some(({ text }) => /^::|^:(?:before|after|first-line|first-letter)$/.test(text))) return 0;
   // With another class or an attribute it is for another look, as `.tab.active` and `.tab[aria-selected]` are. An attribute that the element always has makes no difference.
-  const more = last.replace(/\((?:[^()]|\([^()]*\))*\)/g, '').replace(name, '').replace(ATTRIBUTE, (text, key: string, sign: string, quoted?: string, plain?: string, flag?: string) => {
-    const has = attributes[key.toLowerCase()], value = quoted ? texts[Number(quoted)] : plain;
-    // HTML itself reads some values without regard to capitals, such as the one of `type`.
-    const read = flag === 'i' || !/^(?:data|aria)-/i.test(key) ? (one: string) => one.toLowerCase() : (one: string) => one;
-    return has === undefined || (value !== undefined && !MATCHES[sign](read(has), read(value))) ? text : '';
+  if (last.some(({ text }) => (text[0] === '.' && text !== `.${className}`) || text === ':global' || (text[0] === '[' && !alwaysMatches(text, attributes)))) return 0;
+  const forOther = (some: Part[]): boolean => some.some(part => {
+    if (part.text === ':not') return false;
+    // One of the selectors in a list is enough.
+    if (part.inside) return listIn(part).every(forOther);
+    const found = /^:(hover|focus(?:-visible|-within)?|active|disabled)$/.exec(part.text)?.[1];
+    return !!found && found !== state && !WITH_STATE[state]?.includes(found);
   });
-  if (/[.[]/.test(more)) return 0;
-  const forOther = (part: string) => [...part.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, '').matchAll(/:(hover|focus(?:-visible|-within)?|active|disabled)(?![\w-])/g)]
-    .some(([, name]) => name !== state && !WITH_STATE[state]?.includes(name));
-  // One of the selectors in `:is()` is enough.
-  if (forOther(own.replace(/:(?:is|where)\(((?:[^()]|\([^()]*\))*)\)/g, (text, list: string) => list.split(',').every(forOther) ? text : ''))) return 0;
-  // `:not()`, `:is()` and attributes are not counted, so such a selector can win.
-  if (/[([]/.test(own)) return Infinity;
-  const count = (part: RegExp) => own.match(part)?.length ?? 0;
-  return count(/#/g) * 1e6 + count(/[.:]/g) * 1e3 + count(/(?:^|[\s>+~])[a-z]/gi);
+  if (forOther(parts)) return 0;
+  // What a function or an attribute counts is not read, so such a selector can win.
+  if (parts.some(({ text, inside }) => (inside !== undefined && text !== ':global') || text[0] === '[')) return Infinity;
+  const count = (start: RegExp) => parts.filter(({ text }) => start.test(text)).length;
+  return count(/^#/) * 1e6 + count(/^[.:]/) * 1e3 + count(/^[a-z]/i);
 }
 
 function parse(css: string): Root {
