@@ -91,7 +91,6 @@ export function createCodeHighlighter() {
     'catch', 'finally', 'throw', 'new', 'async', 'await', 'type', 'interface', 'extends',
     'implements', 'class', 'true', 'false', 'null', 'undefined', 'as', 'typeof', 'keyof',
     'readonly', 'void', 'in', 'of', 'instanceof', 'satisfies', 'enum', 'namespace',
-    'yield', 'delete',
   ]);
   const STRING_START_KEYWORDS = new Set([
     'return', 'case', 'typeof', 'from', 'import', 'in', 'of', 'as', 'default',
@@ -780,7 +779,28 @@ export function createCodeHighlighter() {
             w = wordChar.start;
             wordChar = prevChar(line, w);
           }
-          textApostrophe = !STRING_START_KEYWORDS.has(line.slice(w, i)) || CONTRACTION_SUFFIX.test(line.slice(i + 1));
+          let suffixIsText = CONTRACTION_SUFFIX.test(line.slice(i + 1));
+          if (suffixIsText) {
+            // A closed string that ends before a code delimiter or the line end is not prose.
+            let closing = i + 1;
+            while (closing < n) {
+              if (line[closing] === '\\' && closing + 1 < n) {
+                closing += 2;
+                continue;
+              }
+              if (line[closing] === "'") {
+                break;
+              }
+              closing += 1;
+            }
+            if (closing < n) {
+              const after = line[closing + 1];
+              if (after === undefined || /[;),\]}:]/.test(after)) {
+                suffixIsText = false;
+              }
+            }
+          }
+          textApostrophe = !STRING_START_KEYWORDS.has(line.slice(w, i)) || suffixIsText;
         }
 
         if (!mdxProse && !textApostrophe && (ch === '"' || (!isJson && (ch === "'" || (hasJs && ch === BACKTICK))))) {

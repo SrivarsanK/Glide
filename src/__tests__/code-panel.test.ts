@@ -311,6 +311,17 @@ describe('E6 code panel core helpers', () => {
       expect(tokens.some(t => t.type === 'tag' && t.text === 'p')).toBe(true);
     }
 
+    const keywordContractionStrings = [
+      { line: "return's value';", literal: "'s value'" },
+      { line: "import's.css';", literal: "'s.css'" },
+      { line: "return's value'", literal: "'s value'" },
+    ];
+    for (const { line, literal } of keywordContractionStrings) {
+      const tokens = highlighter.tokenizeLines(line, 'tsx')[0];
+      expect(tokens.map(t => t.text).join('')).toBe(line);
+      expect(tokens.filter(t => t.type === 'string').map(t => t.text)).toEqual([literal]);
+    }
+
     const astral = "<p>𐐀's café</p>";
     const astralTokens = highlighter.tokenizeLines(astral, 'tsx')[0];
     expect(astralTokens.map(t => t.text).join('')).toBe(astral);
