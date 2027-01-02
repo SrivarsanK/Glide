@@ -26,27 +26,50 @@ export function writeClassRule(css: string, className: string, styles: Record<st
   const where = `${selector}${scope.minWidth ? ` from ${scope.minWidth} up` : ''}`;
   const all = containers(root), matches = all.filter(one => !one.condition && one.selectors.includes(selector) && sameWidth(one.widths, scope.minWidth));
   const own = matches.filter(one => one.selectors.length === 1);
-  const rivals = all.filter(one => unchecked && !matches.includes(one) && [selector, `.${className}`].some(name => one.selectors.includes(name)) && one.widths.every(width => pixels(width) <= pixels(scope.minWidth ?? '0')));
+  // Without a breakpoint, a rule for some widths is for another look.
+  const from = pixels(scope.minWidth ?? '0'), to = scope.minWidth ? from : Infinity;
+  const rivals = all.filter(one => unchecked && !matches.includes(one) && one.widths.every(width => pixels(width) <= from) && upTo(one.condition) >= to);
   if (!own.length) refuse(`The stylesheet has no rule that is just for ${where}. Add one in source first.`);
   for (const [property, value] of entries) {
     const setters = matches.filter(one => declarations(one.node).some(decl => overlap(nameOf(decl), property, vertical)));
     if (setters.some(one => one.selectors.length > 1)) refuse(`A rule that ${where} shares with other selectors sets ${property}. Edit it in source.`);
     if (setters.length > 1 || (!setters.length && own.length > 1)) refuse(`The stylesheet has more than one rule for ${where}. Edit ${property} in source.`);
     const target = setters[0] ?? own[0];
-    const rival = rivals.find(one => declarations(one.node).some(decl => overlap(nameOf(decl), property, vertical) && canWin(one, decl, target, selector)));
-    if (rival) refuse(`Another rule for .${className}${rival.condition && ` in ${rival.condition}`} sets ${property} and can win over the one for ${where}. Edit it in source.`);
+    const rival = rivals.find(one => declarations(one.node).some(decl => overlap(nameOf(decl), property, vertical) && canWin(one, decl, target, className, scope.pseudoState)));
+    if (rival) refuse(`Another rule for ${rival.selectors.join(', ')}${rival.condition && ` in ${rival.condition}`} sets ${property} and can win over the one for ${where}. Edit it in source.`);
     write(target.node, property, value, where, vertical);
   }
   return root.toString();
 }
 
-/** Whether this declaration can win over the ones of the target, in a look that both are for. */
-// shortcut: the order of two layers is not read, so either can win. Read `@layer a, b;` if that refuses too much.
-function canWin(one: Block, decl: Declaration, target: Block, selector: string): boolean {
+/** Whether this declaration can win over the ones of the target, on an element with the class in this state. */
+// shortcut: only rules that name the class are compared, and the order of two layers is not read. Ask the page instead once it can show a state.
+function canWin(one: Block, decl: Declaration, target: Block, className: string, state?: string): boolean {
+  const [weight, least] = [one, target].map(({ selectors }) => Math.max(0, ...selectors.map(text => weightOf(text, className, state))));
+  if (!weight) return false;
   if (decl.important) return true;
   if (one.layer !== target.layer) return target.layer !== '';
-  // Of two equal rules the later one wins. Without the state a rule counts less.
-  return one.selectors.includes(selector) && decl.source!.start!.offset > target.node.source!.start!.offset;
+  // Of two rules that count the same, one in a scope wins, and then the later one.
+  return weight > least || (weight === least && (one.scope !== '' || decl.source!.start!.offset > target.node.source!.start!.offset));
+}
+
+/** The states that an element also has in this one. A rule for any other state is for another look. */
+const WITH_STATE: Record<string, string[]> = { active: ['hover', 'focus', 'focus-within'], focus: ['focus-within'], 'focus-visible': ['focus', 'focus-within'] };
+
+/** How much a selector counts for an element with the class in this state, or 0 when it is for something else. */
+function weightOf(selector: string, className: string, state = ''): number {
+  // What is in `:global` has another name on the page.
+  const own = selector.replace(/:global(?:\([^()]*\)|\s.*)/g, '.\uFFFD'), name = new RegExp(`\\.${className}(?![\\w\\\\-]|[^\\x00-\\x7f])`, 'g');
+  const last = /(?:[^\s>+~()[\]]|\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])*$/.exec(own)![0];
+  if (!last.match(name) || /::|:(?:before|after|first-line|first-letter)(?![\w-])/.test(last)) return 0;
+  // With another class or an attribute it is for another look, as `.tab.active` and `.tab[aria-selected]` are.
+  if (last.replace(/\((?:[^()]|\([^()]*\))*\)/g, '').replace(name, '').match(/[.[]/)) return 0;
+  const states = own.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, '').matchAll(/:(hover|focus(?:-visible|-within)?|active|disabled)(?![\w-])/g);
+  if ([...states].some(([, name]) => name !== state && !WITH_STATE[state]?.includes(name))) return 0;
+  // `:not()`, `:is()` and attributes are not counted, so such a selector can win.
+  if (/[([]/.test(own)) return Infinity;
+  const count = (part: RegExp) => own.match(part)?.length ?? 0;
+  return count(/#/g) * 1e6 + count(/[.:]/g) * 1e3 + count(/(?:^|[\s>+~])[a-z]/gi);
 }
 
 function parse(css: string): Root {
@@ -108,14 +131,14 @@ export function unescaped(text: string): string {
 /** JavaScript takes a no-break space for white space. In CSS it is a letter, so here it gets to be one that no name has. */
 const cssSpaces = (text: string) => text.replace(/[^\S \t\n\f\r]/g, '\uFFFD');
 
-/** A block with declarations, with its whole selectors, the widths it is for, its layer, and any other condition around it. */
-interface Block { node: Rule | AtRule; selectors: string[]; widths: string[]; layer: string; condition: string }
+/** A block with declarations, with its whole selectors, the widths it is for, its layer, the root of its scope, and any condition around it. */
+interface Block { node: Rule | AtRule; selectors: string[]; widths: string[]; layer: string; scope: string; condition: string }
 
 function containers(root: Root): Block[] {
   const found: Block[] = [];
   const visit = (parent: Container, outer: Omit<Block, 'node'>) => parent.each(node => {
     if (node.type === 'rule') {
-      const selectors = postcss.list.comma(cssSpaces(node.selector)).flatMap(text => nested(text.replace(/:local\(([^()]*)\)/g, '$1').trim(), outer.selectors));
+      const selectors = postcss.list.comma(cssSpaces(node.selector)).flatMap(text => nested(text.replace(/:local\(([^()]*)\)/g, '$1').replace(/:scope(?![\w-])/g, `:is${outer.scope}`).trim(), outer.selectors));
       found.push({ ...outer, node, selectors });
       visit(node, { ...outer, selectors });
     } else if (node.type === 'atrule' && node.nodes) {
@@ -124,11 +147,12 @@ function containers(root: Root): Block[] {
       if (width) inside.widths = [...outer.widths, width];
       else if (node.name === 'layer') inside.layer += `${node.params}.`;
       else inside.condition = `@${node.name} ${node.params}`.trim();
+      if (node.name === 'scope') inside.scope = node.params.replace(/\)\s*to\s*\(.*/s, ')') || '(*)';
       if (outer.selectors.length) found.push({ ...inside, node });
       visit(node, inside);
     }
   });
-  visit(root, { selectors: [], widths: [], layer: '', condition: '' });
+  visit(root, { selectors: [], widths: [], layer: '', scope: '', condition: '' });
   return found;
 }
 
@@ -139,6 +163,8 @@ function nested(text: string, outer: string[]): string[] {
 }
 
 const pixels = (width: string) => parseFloat(width) * (/em$/.test(width) ? 16 : 1);
+/** The largest width that a condition is for. */
+const upTo = (condition: string) => pixels(/^@media (?:screen and )?\(\s*(?:max-width\s*:|width\s*<=?)\s*([\d.]+(?:px|rem|em))\s*\)$/.exec(condition)?.[1] ?? 'Infinity');
 const sameWidth = (widths: string[], wanted: string | undefined) => wanted ? widths.length === 1 && pixels(widths[0]) === pixels(wanted) : !widths.length;
 
 function checkedProperty(name: string): string {

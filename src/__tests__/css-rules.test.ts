@@ -141,8 +141,27 @@ describe('what is not clear is refused', () => {
     ['later for every width', WIDE, '@media (min-width: 48rem) { .card { color: red; } } .card { color: green; }'],
     ['later after nested CSS', WIDE, '.card { @media (min-width: 48rem) { color: red; } color: green; }'],
     ['later from a smaller width', WIDE, '@media (min-width: 48rem) { .card { color: red; } } @media (min-width: 640px) { .card, .other { color: green; } }'],
+    ['with a longer selector', HOVER, '.wrap .card:hover { color: green; } .card:hover { color: red; }'],
+    ['later with a longer selector for every state', HOVER, '.card:hover { color: red; } .wrap .card { color: green; }'],
+    ['in a list', HOVER, '.other, .wrap .card:hover { color: green; } .card:hover { color: red; }'],
+    ['with an id', HOVER, '#app .card { color: green; } .card:hover { color: red; }'],
+    ['for an element type too', WIDE, 'div.card { color: green; } @media (min-width: 48rem) { .card { color: red; } }'],
+    ['with :not()', HOVER, '.card:not(:disabled):hover { color: green; } .card:hover { color: red; }'],
+    ['with the class twice', HOVER, '.card.card:hover { color: green; } .card:hover { color: red; }'],
+    ['only without another class', HOVER, '.card:not(.big):hover { color: green; } .card:hover { color: red; }'],
+    ['up to a larger width', WIDE, '@media (min-width: 48rem) { .card { color: red; } } @media (max-width: 1200px) { .card { color: green; } }'],
+    ['up to a smaller width or in print', WIDE, '@media (min-width: 48rem) { .card { color: red; } } @media (max-width: 600px), print { .card { color: green; } }'],
+    ['in a page with an attribute', WIDE, '[data-theme=dark] .card { color: green; } @media (min-width: 48rem) { .card { color: red; } }'],
+    ['only without an attribute', HOVER, '.card:not([open]):hover { color: green; } .card:hover { color: red; }'],
+    ['under a global class', HOVER, ':global(.dark) .card:hover { color: green; } .card:hover { color: red; }'],
+    ['when the parent has the state', HOVER, '.wrap:hover .card { color: green; } .card { padding: 0; } .card:hover { color: red; }'],
+    ['later for a state that comes with it', { pseudoState: 'active' }, '.card:active { color: red; } .card:hover { color: green; }'],
+    ['before it in a scope', HOVER, '@scope (.wrap) { @supports (display: grid) { .card:hover { color: green; } } } .card:hover { color: red; }'],
+    ['before it in a scope without a root', HOVER, '@scope { .card:hover { color: green; } } .card:hover { color: red; }'],
+    ['before it as the root of a scope with an end', HOVER, '@scope (.card) to (.title) { :scope:hover { color: green; } } .card:hover { color: red; }'],
+    ['before it as the root of a scope', HOVER, '@scope (.card) { :scope:hover { color: green; } } .card:hover { color: red; }'],
   ])('a rule that wins where the editor does not look, %s', (_name, scope, css) => {
-    expect(() => write(css, { color: 'navy' }, scope)).toThrow(/^UNSUPPORTED_OPERATION: Another rule for \.card.* sets color and can win/);
+    expect(() => write(css, { color: 'navy' }, scope)).toThrow(/^UNSUPPORTED_OPERATION: Another rule for .*\.card.* sets color and can win/);
     expect(write(css, { padding: '2px' }, scope)).toBe(css.replace('color: red;', 'color: red; padding: 2px;'));
   });
 
@@ -151,16 +170,29 @@ describe('what is not clear is refused', () => {
     ['later for every state', HOVER, '.card:hover { color: red; } .card { color: green; }'],
     ['later for another state', HOVER, '.card:hover { color: red; } .card:focus { color: green; }'],
     ['from another width up', HOVER, '.card:hover { color: red; } @media (min-width: 48rem) { .card:hover { color: green; } }'],
+    ['up to another width', HOVER, '.card:hover { color: red; } @media (max-width: 48rem) { .card:hover { color: green; } }'],
     ['from a larger width up', WIDE, '.card { color: green; } @media (min-width: 48rem) { .card { color: red; } } @media (min-width: 64rem) { .card { color: green; } }'],
     ['before it in the same layer', WIDE, '@layer ui { .card { color: green; } @media (min-width: 48rem) { .card { color: red; } } }'],
     ['later in a layer', WIDE, '@media (min-width: 48rem) { .card { color: red; } } @layer ui { .card { color: green; } }'],
+    ['before it with a selector that counts as much', HOVER, '.wrap .card { color: green; } .card:hover { color: red; }'],
+    ['later with a longer selector that counts less', HOVER, '.card:hover { color: red; } div > .card { color: green; }'],
+    ['with a longer selector for another state', HOVER, '.card:hover { color: red; } .wrap .card:focus { color: green !important; }'],
+    ['for a state that it does not come with', { pseudoState: 'focus' }, '.card:focus { color: red; } .card:hover { color: green !important; }'],
+    ['for the class together with another', HOVER, '.card:hover { color: red; } .card.active, .wrap .card.active:hover, .card:global(.active):hover { color: green !important; }'],
+    ['with an attribute', HOVER, '.card:hover { color: red; } .card[aria-label="a .card"], .card[aria-pressed=true]:hover { color: green !important; }'],
+    ['up to a smaller width', WIDE, '@media (min-width: 48rem) { .card { color: red; } } @media (max-width: 600px) { .card { color: green !important; } } @media screen and (width <= 40rem) { .card { color: green !important; } }'],
+    ['for what is inside', HOVER, '.card:hover { color: red; } .card:hover > .title { color: green !important; }'],
+    ['for its ::before', HOVER, '.card:hover { color: red; } .card:hover::before, .card:hover:after { color: green !important; }'],
+    ['for a longer name', HOVER, '.card:hover { color: red; } .card-big:hover, .card\u00a0:hover, .card\\:x:hover { color: green !important; }'],
+    ['for a global class with this name', HOVER, '.card:hover { color: red; } :global(.card):hover, :global .card:hover { color: green !important; }'],
+    ['later in a scope, for every state', HOVER, '.card:hover { color: red; } @scope (.wrap) { .card { color: green; } }'],
     ['later under a condition, and the editor looks there', {}, '.card { color: red; } @supports (display: grid) { .card { color: green; } }'],
   ])('but not one that cannot win, %s', (_name, scope, css) => {
     expect(write(css, { color: 'navy' }, scope)).toBe(css.replace('red', 'navy'));
   });
 
   test('the reason names the condition', () => {
-    expect(() => write('.card:hover { color: red; } @supports (display: grid) { .card:hover { color: green; } }', { color: 'navy' }, HOVER)).toThrow('Another rule for .card in @supports (display: grid) sets color and can win over the one for .card:hover.');
+    expect(() => write('.card:hover { color: red; } @supports (display: grid) { .card:hover { color: green; } }', { color: 'navy' }, HOVER)).toThrow('Another rule for .card:hover in @supports (display: grid) sets color and can win over the one for .card:hover.');
   });
 
   test('a class whose name ends with a no-break space', () => {
