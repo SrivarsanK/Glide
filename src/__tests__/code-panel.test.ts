@@ -322,6 +322,12 @@ describe('E6 code panel core helpers', () => {
     expect(astralKeywordTokens.map(t => t.text).join('')).toBe(astralKeyword);
     expect(astralKeywordTokens.some(t => t.type === 'string')).toBe(false);
 
+    const astralKeywordSuffix = "<p>𐐀in'side</p>";
+    const astralKeywordSuffixTokens = highlighter.tokenizeLines(astralKeywordSuffix, 'tsx')[0];
+    expect(astralKeywordSuffixTokens.map(t => t.text).join('')).toBe(astralKeywordSuffix);
+    expect(astralKeywordSuffixTokens.some(t => t.type === 'string')).toBe(false);
+    expect(astralKeywordSuffixTokens.find(t => t.text === "'side")).toEqual({ type: 'plain', text: "'side" });
+
     const stringsAfterKeywords = "yield'x' delete've'";
     const keywordTokens = highlighter.tokenizeLines(stringsAfterKeywords, 'tsx')[0];
     expect(keywordTokens.map(t => t.text).join('')).toBe(stringsAfterKeywords);
