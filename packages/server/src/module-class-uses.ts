@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { collectSourceFiles, sourceKind, type createModuleResolver } from '@srivarsank/core';
+import { collectSourceFiles, type createModuleResolver } from '@srivarsank/core';
 import { countModuleClass } from '@srivarsank/ast-writer';
 
 type Uses = ReturnType<typeof countModuleClass>;
@@ -34,10 +34,10 @@ function sheetNames(file: string): string[] {
 }
 
 function usesIn(file: string, sheet: string, className: string, resolver: ReturnType<typeof createModuleResolver>): Uses {
-  if (sourceKind(file) === 'template') return { uses: 0, more: true };
   const isSheet = (specifier: string) => {
     const target = resolver.resolveImport(specifier, file);
     return target.kind === 'resolved' && path.relative(target.file, sheet) === '';
   };
+  // A template does not parse as TSX, so it counts as a file that cannot be read.
   try { return countModuleClass(fs.readFileSync(file, 'utf8'), isSheet, className, file); } catch { return { uses: 0, more: true }; }
 }
