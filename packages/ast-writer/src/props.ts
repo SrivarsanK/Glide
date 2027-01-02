@@ -13,13 +13,21 @@ function literal(value: t.Node | null | undefined): PropValue | undefined {
   return undefined;
 }
 
+/** React writes true and false into these as text. Any other attribute is there or it is not. */
+const TEXT_BOOLEAN = /^(?:(?:aria|data)-|(?:contenteditable|draggable|spellcheck)$)/;
+
 /** The attributes that an element always has, by their names in HTML. */
 export function fixedAttributes({ openingElement }: t.JSXElement): Record<string, string> {
-  const found: Record<string, string> = {};
+  let found: Record<string, string> = {};
   for (const attr of openingElement.attributes) {
-    if (!t.isJSXAttribute(attr) || !t.isJSXIdentifier(attr.name)) continue;
-    const value = literal(attr.value);
-    if (value !== undefined) found[attr.name.name.toLowerCase()] = String(value);
+    // What comes later can replace a value.
+    if (!t.isJSXAttribute(attr)) found = {};
+    else if (t.isJSXIdentifier(attr.name)) {
+      const lower = attr.name.name.toLowerCase(), name = lower === 'htmlfor' ? 'for' : lower, value = literal(attr.value);
+      const bare = typeof value === 'boolean' && !TEXT_BOOLEAN.test(name);
+      delete found[name];
+      if (value !== undefined && !(bare && !value)) found[name] = bare ? '' : String(value);
+    }
   }
   return found;
 }

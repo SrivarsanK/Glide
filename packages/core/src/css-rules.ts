@@ -58,23 +58,38 @@ function canWin(one: Block, decl: Declaration, target: Block, className: string,
 /** The states that an element also has in this one. A rule for any other state is for another look. */
 const WITH_STATE: Record<string, string[]> = { active: ['hover', 'focus', 'focus-within'], focus: ['focus-within'], 'focus-visible': ['focus', 'focus-within'] };
 
-/** A part like `[type="radio" i]`: name, operator and value. */
-const ATTRIBUTE = /\[\s*([\w-]+)\s*(?:([~|^$*]?=)\s*["']?([^\]]*?)["']?\s*(?:\s[is]\s*)?)?\]/gi;
+/** A part like `[type="0" i]`: name, sign before the `=`, number of the quoted text or a value without quotes, and flag. */
+const ATTRIBUTE = /\[\s*([\w-]+)\s*(?:([~|^$*]?)=\s*(?:"(\d+)"|([^\s"\]]+))\s*([is])?\s*)?\]/gi;
+/** Whether the value of an attribute matches, for each sign before the `=`. */
+const MATCHES: Record<string, (has: string, value: string) => boolean> = {
+  '': (has, value) => has === value,
+  '~': (has, value) => has.split(/\s+/).includes(value),
+  '|': (has, value) => has === value || has.startsWith(`${value}-`),
+  '^': (has, value) => has.startsWith(value),
+  '$': (has, value) => has.endsWith(value),
+  '*': (has, value) => has.includes(value),
+};
 
 /** How much a selector counts for an element with the class in this state, or 0 when it is for something else. */
 function weightOf(selector: string, className: string, { pseudoState: state = '', attributes = {} }: ClassRuleScope): number {
+  // Text in quotes can look like any other part, so it is set aside.
+  const texts: string[] = [], bare = selector.replace(/"[^"]*"|'[^']*'/g, text => `"${texts.push(text.slice(1, -1)) - 1}"`);
   // What is in `:global` has another name on the page.
-  const own = selector.replace(/:global(?:\([^()]*\)|\s.*)/g, '.\uFFFD'), name = new RegExp(`\\.${className}(?![\\w\\\\-]|[^\\x00-\\x7f])`, 'g');
+  const own = bare.replace(/:global(?:\([^()]*\)|\s.*)/g, '.\uFFFD'), name = new RegExp(`\\.${className}(?![\\w\\\\-]|[^\\x00-\\x7f])`, 'g');
   const last = /(?:[^\s>+~()[\]]|\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])*$/.exec(own)![0];
   if (!last.match(name) || /::|:(?:before|after|first-line|first-letter)(?![\w-])/.test(last)) return 0;
   // With another class or an attribute it is for another look, as `.tab.active` and `.tab[aria-selected]` are. An attribute that the element always has makes no difference.
-  const more = last.replace(/\((?:[^()]|\([^()]*\))*\)/g, '').replace(name, '').replace(ATTRIBUTE, (text, key: string, operator?: string, value = '') => {
-    const has = attributes[key.toLowerCase()];
-    return has === undefined || (operator === '=' && has.toLowerCase() !== value.toLowerCase()) ? text : '';
+  const more = last.replace(/\((?:[^()]|\([^()]*\))*\)/g, '').replace(name, '').replace(ATTRIBUTE, (text, key: string, sign: string, quoted?: string, plain?: string, flag?: string) => {
+    const has = attributes[key.toLowerCase()], value = quoted ? texts[Number(quoted)] : plain;
+    // HTML itself reads some values without regard to capitals, such as the one of `type`.
+    const read = flag === 'i' || !/^(?:data|aria)-/i.test(key) ? (one: string) => one.toLowerCase() : (one: string) => one;
+    return has === undefined || (value !== undefined && !MATCHES[sign](read(has), read(value))) ? text : '';
   });
   if (/[.[]/.test(more)) return 0;
-  const states = own.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, '').matchAll(/:(hover|focus(?:-visible|-within)?|active|disabled)(?![\w-])/g);
-  if ([...states].some(([, name]) => name !== state && !WITH_STATE[state]?.includes(name))) return 0;
+  const forOther = (part: string) => [...part.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, '').matchAll(/:(hover|focus(?:-visible|-within)?|active|disabled)(?![\w-])/g)]
+    .some(([, name]) => name !== state && !WITH_STATE[state]?.includes(name));
+  // One of the selectors in `:is()` is enough.
+  if (forOther(own.replace(/:(?:is|where)\(((?:[^()]|\([^()]*\))*)\)/g, (text, list: string) => list.split(',').every(forOther) ? text : ''))) return 0;
   // `:not()`, `:is()` and attributes are not counted, so such a selector can win.
   if (/[([]/.test(own)) return Infinity;
   const count = (part: RegExp) => own.match(part)?.length ?? 0;

@@ -129,6 +129,13 @@ describe('saving into the class', () => {
   test.each([
     ['always has', 'aria-current="page"', '[aria-current="page"]', false],
     ['always has as an expression', 'tabIndex={0}', '[tabindex="0"]', false],
+    ['always has by another name', 'htmlFor="name"', '[for="name"]', false],
+    ['always has without a value', 'disabled', '[disabled=""]', false],
+    ['always has as the text "true"', 'aria-pressed draggable={true}', '[aria-pressed="true"][draggable="true"]', false],
+    ['always has after a spread', '{...props} aria-current="page"', '[aria-current]', false],
+    ['can lose to a spread', 'aria-current="page" {...props}', '[aria-current]', true],
+    ['has twice, the last time from code', 'title="a" title={name}', '[title]', true],
+    ['never has', 'disabled={false}', '[disabled]', true],
     ['has on and off', "aria-current={on ? 'page' : undefined}", '[aria-current]', true],
   ])('hover, when a rule with an attribute wins that the element %s', async (_name, attribute, selector, saves) => {
     const css = `${SHEET}.card${selector}:hover { color: green; }\n`, p = project({ 'src/Card.module.css': css });
