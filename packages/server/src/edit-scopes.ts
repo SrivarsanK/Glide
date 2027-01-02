@@ -1,8 +1,11 @@
 import type { WebSocket } from 'ws';
 import * as fs from 'fs';
-import { createModuleResolver, sourceKind, type ClassTarget, type ClientMessage, type CvaScope, type ScopeFile } from '@srivarsank/core';
-import { activeCvaScopes, forwardsClassName, type ActiveCvaScope } from '@srivarsank/ast-writer';
+import {
+  createModuleResolver, sourceKind, writeClassRule, type ClassTarget, type ClientMessage, type CssClassScope, type CvaScope, type ScopeFile,
+} from '@srivarsank/core';
+import { activeCvaScopes, forwardsClassName, moduleClassAt, type ActiveCvaScope } from '@srivarsank/ast-writer';
 import { createFileSymbolResolver } from './external-symbols.js';
+import { projectModuleUses } from './module-class-uses.js';
 import type { GlideWsContext } from './ws-protocol.js';
 import { sendMessage } from './ws-messages.js';
 
@@ -110,6 +113,19 @@ export function handleInspectScopes(ws: WebSocket, message: ClientMessage<'inspe
         ...(scope.disabledReason ? { disabledReason: scope.disabledReason } : {}),
       };
     });
+    const readCssClass = (): CssClassScope | undefined => {
+      const found = moduleClassAt(first.code, levels[0].line, levels[0].column, first.canonical);
+      if (!found) return undefined;
+      if ('reason' in found) return { disabledReason: found.reason };
+      const { specifier, className } = found;
+      if (!specifier.endsWith('.css')) return { disabledReason: 'Sass, Less and Stylus files are edited in source' };
+      const sheet = symbolResolverFor(first.canonical)(specifier, '*');
+      if (sheet?.kind !== 'resolved') return { disabledReason: sheet?.reason ?? `Glide cannot find ${specifier}` };
+      try { writeClassRule(sheet.source, className, {}); } catch (error) { return { disabledReason: (error as Error).message.replace(/^[A-Z_]+: /, '') }; }
+      const { uses, more } = projectModuleUses(ctx.projectPaths.root, sheet.file, className, moduleResolver);
+      return { className, file: registerSideEffectFile(sheet.file), uses, ...(more ? { more } : {}) };
+    };
+    const cssClass = readCssClass();
     const variants = rawCvaScopes
       .filter((entry): entry is ActiveCvaScope & { target: Extract<ClassTarget, { kind: 'cva-variant' }> } =>
         entry.target.kind === 'cva-variant' && !entry.disabledReason)
@@ -127,6 +143,7 @@ export function handleInspectScopes(ws: WebSocket, message: ClientMessage<'inspe
       forwards,
       variants,
       cvaScopes,
+      ...(cssClass ? { cssClass } : {}),
       files: [...byCanonical.values()],
     });
   } catch (error: any) {

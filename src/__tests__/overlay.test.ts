@@ -100,7 +100,7 @@ describe('Editor page', () => {
       sourceProps: { accept() {} }, acceptEditScopes() {},
       workspaceCanvas: { refresh() {} }, console: { error() {} }, duplicateTransaction: null, insertTransaction: null,
       appliedTransactions: new Set(), currentFile: null, livePreview: { scheduleReload() {} }, refreshSelectionPanels() {}, showSaveFlash() {},
-      acceptOwnSave: () => calls.push('moves'),
+      acceptOwnSave: () => calls.push('moves'), classCheck: { saved() {} },
       showToast: (kind: string, message: string) => calls.push(`${kind}: ${message}`),
     };
     const receive = run(`(${declarations('handleServerMessage')})`, editor);

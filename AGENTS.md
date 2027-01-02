@@ -81,7 +81,7 @@ A hand check uses a local app that is not part of this repository. Rebuild Glide
 - Refuse what cannot be done exactly. Throw `CODE: message` (`UNSUPPORTED_OPERATION`, `INVALID_OPERATION`, `STALE_NODE`, and the rest) and leave the file unchanged.
 - Static source only. Dynamic expressions and spreads are refused.
 - A structural change runs in its own transaction.
-- Follow the Style format. Auto means Tailwind when `theme.version !== null`, and inline styles otherwise.
+- Follow the Style format. Auto means Tailwind when `theme.version !== null`, and inline styles otherwise. An element with one CSS Modules class has its rule as the default edit scope in Auto. CSS rules go through `writeClassRule` in `packages/core/src/css-rules.ts`, which changes one value and never adds a selector or an at-rule.
 - Validate at trust boundaries. Allowlist attribute names, never write `javascript:` URLs, and never write event handlers from the editor. Declare a new editor message or field in `packages/core/src/protocol.ts` and parse it in `packages/server/src/ws-messages.ts`.
 - Every new rule, parser, or branch gets a test in `src/__tests__/` that fails when the behavior breaks. For the editor's inline script, run the real code through `src/__tests__/editor-script.ts`; check layout in `scripts/consumer-acceptance.mjs`. Never assert on the text of `getEditorHTML()` or the bridge script: such a test passes while the feature is broken. `source-text-assertions.test.ts` holds the remaining ones, and its counts only go down.
 - When behavior that agents rely on changes, update `skills/glide/SKILL.md` and the README feature table.

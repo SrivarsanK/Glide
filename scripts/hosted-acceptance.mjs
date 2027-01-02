@@ -653,3 +653,116 @@ document.body.append(
 }
 
 await runCrossFileCvaHostedCheck();
+
+async function runCssModulesHostedCheck() {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-hosted-css-')));
+  const SHEET = `.card {\n  width: 200px;\n  padding: 8px; /* space */\n}\n.card:hover {\n  width: 220px;\n}\n.title { font-size: 20px; }\n`;
+  const APP = `import styles from './Card.module.css';
+const h = (tag, attrs, ...children) => {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (key === 'style') Object.assign(el.style, value);
+    else el.setAttribute(key === 'className' ? 'class' : key, value);
+  }
+  el.append(...children);
+  return el;
+};
+document.body.append(
+  <main>
+    <section id="one" className={styles.card}>One</section>
+    <section id="two" className={styles.card}>Two</section>
+  </main>
+);
+`;
+  let server, chrome;
+  try {
+    for (const [file, text] of Object.entries({
+      'index.html': '<html><head></head><body><script type="module" src="/App.tsx"></script></body></html>',
+      'glide.config.json': JSON.stringify({ defaultViewport: { width: 800, height: 600 } }), 'App.tsx': APP, 'Card.module.css': SHEET,
+    })) fs.writeFileSync(path.join(root, file), text);
+    const readFile = file => fs.readFileSync(path.join(root, file), 'utf8');
+    server = await createServer({ root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true }, oxc: { jsx: { runtime: 'classic', pragma: 'h' } },
+      plugins: [glideSourceStamping()], server: { host: '127.0.0.1', port: 0, watch: { usePolling: true } } });
+    await server.listen();
+    chrome = await chromium.launch({ headless: true });
+    const page = await chrome.newPage({ viewport: { width: 1600, height: 1000 } });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await page.goto(`http://localhost:${server.httpServer.address().port}/__glide/`);
+      if (page.url().includes('/__glide/') && await page.locator('#app-iframe').count()) break;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    await page.locator('#mode-btn-live').click();
+    const frame = page.frameLocator('#app-iframe');
+    const sheetIs = async (expected, what) => {
+      for (let wait = 0; wait < 100 && readFile('Card.module.css') !== expected; wait++) await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(readFile('Card.module.css'), expected, what);
+      assert.equal(readFile('App.tsx'), APP, `${what}: the component stays as it is`);
+    };
+    // The saved stylesheet reloads the page, so a question can get lost.
+    const bothAre = async width => {
+      let seen;
+      for (let wait = 0; wait < 100; wait++) {
+        seen = await Promise.all(['one', 'two'].map(id => frame.locator(`#${id}`).evaluate(el => getComputedStyle(el).width, undefined, { timeout: 500 }).catch(() => 'nothing')));
+        if (seen.every(one => one === width)) return;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      assert.fail(`both sections should be ${width} wide, not ${seen}`);
+    };
+    const setWidth = async value => { await page.locator('#prop-w').fill(value); await page.locator('#prop-w').press('Enter'); };
+
+    await frame.locator('#one').click();
+    await page.mouse.move(5, 5);
+    await page.waitForFunction(() => document.getElementById('edit-scope').options.length === 2);
+    assert.equal(await page.locator('#edit-representation').inputValue(), 'inline', 'the project has no Tailwind');
+    assert.equal(await page.locator('#edit-scope option:checked').textContent(), '.card · Card.module.css · 2 elements');
+    await setWidth('300');
+    await sheetIs(SHEET.replace('200px', '300px'), 'a width in the class');
+    await bothAre('300px');
+    await page.locator('#edit-pseudo-state').selectOption('hover');
+    await setWidth('340');
+    await sheetIs(SHEET.replace('200px', '300px').replace('220px', '340px'), 'a width while hovered');
+    await page.locator('#edit-pseudo-state').selectOption('');
+    for (const expected of [SHEET.replace('200px', '300px'), SHEET]) {
+      await page.evaluate(() => triggerUndo());
+      await sheetIs(expected, 'undo');
+    }
+    await bothAre('200px');
+    console.log('PASS: a style edit changes the CSS Modules rule for every element that has the class, and undo takes it back');
+
+    await page.locator('#mode-btn-staged').click();
+    await setWidth('260');
+    await page.waitForFunction(() => staging.count() === 1);
+    await sheetIs(SHEET, 'a staged width is not saved');
+    await page.evaluate(() => staging.apply());
+    await sheetIs(SHEET.replace('200px', '260px'), 'the staged width');
+    await bothAre('260px');
+    await page.locator('#mode-btn-live').click();
+    await page.locator('#edit-scope').selectOption('0');
+    await setWidth('280');
+    for (let wait = 0; wait < 100 && readFile('App.tsx') === APP; wait++) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.match(readFile('App.tsx'), /id="one" className=\{styles\.card\} style=\{\{ width: '280px' \}\}/, 'the element alone');
+    assert.equal(readFile('Card.module.css'), SHEET.replace('200px', '260px'));
+    console.log('PASS: the class also takes staged edits, and "This element" writes to the element alone');
+
+    await frame.locator('#one[style]').waitFor();
+    await page.locator('#edit-scope').selectOption('1');
+    await setWidth('320');
+    await page.locator('.toast', { hasText: 'Saved in .card, but this element shows another width' }).waitFor({ timeout: 10000 });
+    assert.equal(await frame.locator('#one').evaluate(el => [el.getAttribute('style'), getComputedStyle(el).width].join(' ')), 'width: 280px; 280px', 'the question leaves the element as it is');
+    const overruled = async id => page.evaluate(({ source, styles }) => frameAsk('overruled', { source, styles }), { styles: { width: '320px' }, source: await frame.locator(id).getAttribute('data-gl-source') });
+    assert.deepEqual([await overruled('#one'), await overruled('#two')], [['width'], []], 'only the element with a style of its own');
+    await page.locator('.toast-undo').click();
+    for (let wait = 0; wait < 100 && readFile('Card.module.css').includes('320px'); wait++) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(readFile('Card.module.css'), SHEET.replace('200px', '260px'), 'Undo in the message');
+    console.log('PASS: a message says when the style of the element wins over its class, with Undo');
+    assert.deepEqual(errors, [], 'no browser errors with CSS Modules');
+  } finally {
+    await chrome?.close();
+    await server?.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+await runCssModulesHostedCheck();

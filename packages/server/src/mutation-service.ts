@@ -537,8 +537,8 @@ export class MutationService {
         const batchByFile = new Map(batches.map(item => [item.buffer.file, item]));
         for (const sideEffect of tx.sideEffects) {
           const extKind = sourceKind(sideEffect.targetFile);
-          if (extKind !== 'jsx' && extKind !== 'ts') {
-            throw new Error('UNSUPPORTED_OPERATION: Cross-file edits only support JSX and TypeScript files.');
+          if (!['jsx', 'ts', 'css'].includes(extKind)) {
+            throw new Error('UNSUPPORTED_OPERATION: Cross-file edits only support JSX, TypeScript and CSS files.');
           }
           const sourceBatch = sideEffect.sourceFile ? batchByFile.get(sideEffect.sourceFile) : undefined;
           const sourceOps = sourceBatch?.edits ?? operations;
@@ -555,8 +555,8 @@ export class MutationService {
         }
         for (const extEdit of tx.externalEdits) {
           const extKind = sourceKind(extEdit.file);
-          if (extKind !== 'jsx' && extKind !== 'ts') {
-            throw new Error('UNSUPPORTED_OPERATION: Cross-file edits only support JSX and TypeScript files.');
+          if (!['jsx', 'ts', 'css'].includes(extKind)) {
+            throw new Error('UNSUPPORTED_OPERATION: Cross-file edits only support JSX, TypeScript and CSS files.');
           }
           const extBuffer = openSideEffectBuffer(extEdit.file);
           if (extBuffer.after !== extBuffer.before || targets.includes(extBuffer)) {

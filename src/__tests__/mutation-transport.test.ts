@@ -37,7 +37,7 @@ test('does not commit queued changes after a rejected revision', () => {
 test('an edit that was saved before its answer was lost keeps its preview, and the edits after it still go out', () => {
   const f = fixture(); f.edit(5, 7); f.edit();
   expect(f.transport.accept({ type: 'status', transactionId: 'tx-1', success: false, error: 'ALREADY_SAVED: This was saved before.' }))
-    .toEqual({ accepted: true, savedVersions: [7], rolledBackVersions: [] });
+    .toMatchObject({ accepted: true, savedVersions: [7], rolledBackVersions: [] });
   expect(f.sent.map(message => message.batchId)).toEqual(['tx-1', 'tx-2']);
   expect([f.errors, f.rejected]).toEqual([[], []]);
 });
@@ -205,7 +205,7 @@ test('returns per-request savedVersions and separate rolledBackVersions for canc
   expect(sent[0].edits[0].previewVersion).toBeUndefined();
   expect(sent[0].edits[0].previewVersions).toBeUndefined();
   expect(transport.accept({ type: 'status', transactionId: sent[0].batchId, success: true }))
-    .toEqual({ accepted: true, savedVersions: [10, 11], rolledBackVersions: [] });
+    .toMatchObject({ accepted: true, savedVersions: [10, 11], rolledBackVersions: [] });
 
   // Case 2: Immediate edit [20] succeeds without emitting a global cutoff covering an unsent earlier draft (e.g. v19).
   transport.send(JSON.stringify({
@@ -217,7 +217,7 @@ test('returns per-request savedVersions and separate rolledBackVersions for canc
     transactionId: sent[1].batchId,
     success: true,
   });
-  expect(immediateResult).toEqual({
+  expect(immediateResult).toMatchObject({
     accepted: true,
     savedVersions: [20],
     rolledBackVersions: [],

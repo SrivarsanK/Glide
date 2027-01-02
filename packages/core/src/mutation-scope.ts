@@ -7,7 +7,11 @@ export interface MutationScope {
 export type ClassTarget =
   | { kind: 'element' }
   | { kind: 'cva-base'; definition: string }
-  | { kind: 'cva-variant'; definition: string; group: string; option: string };
+  | { kind: 'cva-variant'; definition: string; group: string; option: string }
+  /** The rule of the CSS Modules class that the element has. */
+  | { kind: 'css-class'; className: string };
+
+export type CvaTarget = Extract<ClassTarget, { kind: 'cva-base' | 'cva-variant' }>;
 
 export interface EditScopeDescriptor {
   kind: 'element' | 'usage' | 'cva-base' | 'cva-variant';

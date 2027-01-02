@@ -65,6 +65,8 @@ export interface EditScopeOptions {
   setDigest: (file: string, digest: string) => void;
   registerAlias: (canonical: string, alias: string) => void;
   captureStyleFormat: () => string | undefined;
+  /** Without Tailwind the editor starts with the Inline format, so Inline does not say that the user chose it. */
+  hasTailwind: () => boolean;
   showToast: (kind: string, message: string) => void;
 }
 
@@ -159,9 +161,10 @@ export function createEditScope(options: EditScopeOptions) {
           shared: !!variant.shared,
         }));
     const owners = selected.owners || [];
-    if (!owners.length && !rawCvaScopes.length) return;
+    const cssClass = message.cssClass;
+    if (!owners.length && !rawCvaScopes.length && !cssClass) return;
     // Inside a component, an element that does not take the component's className has no usage to choose.
-    if (owners.length && !owners[0].root && !(message.forwards && message.forwards[0]) && !rawCvaScopes.length) return;
+    if (owners.length && !owners[0].root && !(message.forwards && message.forwards[0]) && !rawCvaScopes.length && !cssClass) return;
     const where = (source: string) => {
       const parsed = options.parseSource(source);
       return parsed ? normalizeSlash(parsed.file).split('/').pop() + ':' + parsed.line : '';
@@ -220,6 +223,17 @@ export function createEditScope(options: EditScopeOptions) {
         });
       }
     }
+    if (cssClass) {
+      scopes.push({
+        element,
+        source: element,
+        ...('disabledReason' in cssClass ? { label: 'CSS class', reason: cssClass.disabledReason } : {
+          classTarget: { kind: 'css-class', className: cssClass.className },
+          sideEffectFiles: [cssClass.file],
+          label: '.' + cssClass.className + ' · ' + normalizeSlash(cssClass.file).split('/').pop() + ' · ' + cssClass.uses + (cssClass.more ? '+ elements' : cssClass.uses === 1 ? ' element' : ' elements'),
+        }),
+      });
+    }
     scopesList = scopes;
     const select = options.dom.select;
     if (select) {
@@ -232,22 +246,43 @@ export function createEditScope(options: EditScopeOptions) {
         return option;
       }));
     }
-    // Like a Figma instance, default to the outermost usage that reaches the element. Inline styles
-    // cannot reach a usage, and shared cva scopes are strictly opt-in.
-    let chosen = 0;
-    if (options.captureStyleFormat() !== 'inline') {
-      scopes.forEach((scope, index) => {
-        if (index && !scope.variant && !scope.classTarget && !scope.reason) chosen = index;
-      });
-    }
-    if (select) {
-      select.value = String(chosen);
-      select.onchange = () => { editScope = scopesList[Number(select.value)]; };
-    }
-    editScope = scopes[chosen];
+    if (select) select.onchange = () => { editScope = scopesList[Number(select.value)]; };
+    chooseDefault();
     if (options.dom.row) options.dom.row.style.display = 'block';
     // The picker states where edits go; a shared-source warning beside it would only repeat that.
     if (options.dom.mappingError) options.dom.mappingError.hidden = true;
+  }
+
+  /**
+   * With the Auto format, styles go where the element has them: into its CSS Modules class. Otherwise, like a Figma instance,
+   * default to the outermost usage that reaches the element. Inline styles cannot reach a usage, and shared cva scopes are strictly opt-in.
+   */
+  function chooseDefault(): void {
+    const format = options.captureStyleFormat();
+    let chosen = !format || (format === 'inline' && !options.hasTailwind()) ? scopesList.findIndex(isCssClass) : -1;
+    if (chosen < 0) {
+      chosen = 0;
+      if (format !== 'inline') {
+        scopesList.forEach((scope, index) => {
+          if (index && !scope.variant && !scope.classTarget && !scope.reason) chosen = index;
+        });
+      }
+    }
+    if (options.dom.select) options.dom.select.value = String(chosen);
+    editScope = scopesList[chosen];
+  }
+
+  const isCssClass = (scope: EditScopeEntry | null) => scope?.classTarget?.kind === 'css-class';
+
+  /** The format decides whether the CSS class is the default. */
+  function formatChanged(): void {
+    if (scopesList.some(isCssClass)) chooseDefault();
+  }
+
+  /** These are read back from the element itself, or are a step from its own value. */
+  function staysOnElement(change: EditScopeChange): boolean {
+    const styles = change.type === 'class' ? { [change.property || '']: change.value } : change.value;
+    return Object.entries(styles || {}).some(([property, value]) => /^(className|transition|viewTransition)/.test(property) || /^[-+]=/.test(String(value)));
   }
 
   /** Class edits for the selection go to its chosen scope; other edits stay on the element. */
@@ -260,6 +295,10 @@ export function createEditScope(options: EditScopeOptions) {
     if (!editScope || !selected || !samePoint(source, selected.source) || !samePoint(editScope.element, source)
       || (samePoint(editScope.source, source) && !editScope.variant && !editScope.classTarget)) return { source, change };
     if (!['class', 'multi-class', 'style'].includes(change.type)) return { source, change };
+    if (isCssClass(editScope)) {
+      if (staysOnElement(change)) return { source, change };
+      return { source, change: { ...change, authoringRepresentation: undefined, classTarget: editScope.classTarget }, sideEffectFiles: editScope.sideEffectFiles };
+    }
     // Inline styles land on the definition's element, so they cannot follow a usage, cva base, or variant scope.
     if (change.authoringRepresentation === 'inline') {
       const ownerName = selected.owners?.[0]?.name;
@@ -296,5 +335,5 @@ export function createEditScope(options: EditScopeOptions) {
     return editScope;
   }
 
-  return { request, reset, accept, route, remap, current };
+  return { request, reset, accept, route, remap, current, formatChanged };
 }

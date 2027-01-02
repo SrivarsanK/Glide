@@ -24,6 +24,8 @@ export function createMutationScope(read: () => MutationScope) {
         target = ['cva-base', change.classTarget.definition];
       } else if (change.classTarget.kind === 'cva-variant') {
         target = ['cva-variant', change.classTarget.definition, change.classTarget.group, change.classTarget.option];
+      } else if (change.classTarget.kind === 'css-class') {
+        target = ['css-class', change.classTarget.className];
       }
     } else if (change.variant) {
       target = ['cva-variant', '', change.variant.group, change.variant.option];

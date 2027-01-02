@@ -156,7 +156,7 @@ function blankPreservingNewlines(match: string): string {
 const SOURCE_EXTS = new Set(['.jsx', '.tsx', '.vue', '.svelte', '.astro', '.html', '.js', '.ts']);
 const IGNORE_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.nuxt', 'coverage', '__tests__', 'test', 'tests']);
 
-export function collectSourceFiles(dir: string): string[] {
+export function collectSourceFiles(dir: string, extensions: ReadonlySet<string> = SOURCE_EXTS): string[] {
   const results: string[] = [];
   function walk(current: string) {
     let entries: fs.Dirent[];
@@ -165,7 +165,7 @@ export function collectSourceFiles(dir: string): string[] {
       if (entry.isDirectory()) {
         if (IGNORE_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
         walk(path.join(current, entry.name));
-      } else if (entry.isFile() && SOURCE_EXTS.has(path.extname(entry.name).toLowerCase())) {
+      } else if (entry.isFile() && extensions.has(path.extname(entry.name).toLowerCase())) {
         results.push(path.join(current, entry.name));
       }
     }

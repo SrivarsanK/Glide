@@ -76,6 +76,27 @@ export function createFrameQueries(win: any, attributes: { source: string; selec
     return attr === source || attr === stripSourceHash(source);
   }
 
+  /** Which of these styles something else decides, such as the element's own style or a stronger rule. */
+  function overruled(source: string, styles: Record<string, string>): string[] | null {
+    const same = stampedElements().filter(item => matchSource(item, source)), el = same.length > 1 ? same.find(item => item.hasAttribute(attributes.selected)) || same[0] : same[0];
+    if (!el) return null;
+    const own = el.getAttribute('style');
+    // Design mode holds transitions, so a new value shows at once.
+    const lost = Object.keys(styles).filter(name => {
+      const property = name.startsWith('--') ? name : name.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
+      const read = () => win.getComputedStyle(el).getPropertyValue(property);
+      const shown = read(), value = el.style.getPropertyValue(property), priority = el.style.getPropertyPriority(property);
+      el.style.setProperty(property, styles[name], 'important');
+      const wanted = read();
+      el.style.setProperty(property, value, priority);
+      return shown !== wanted;
+    });
+    // A page can forbid style attributes, but not this.
+    el.style.cssText = own || '';
+    if (own === null) el.removeAttribute('style');
+    return lost;
+  }
+
   /** The first authored block container: where a shape drawn outside the frame is kept. */
   function firstContainer() {
     const root = stampedElements().filter(el => ['div', 'main', 'section', 'article'].indexOf(el.localName) >= 0)[0];
@@ -158,6 +179,7 @@ export function createFrameQueries(win: any, attributes: { source: string; selec
         while (el && !el.hasAttribute(attributes.source)) el = el.parentElement;
         return el ? { source: el.getAttribute(attributes.source), tag: el.localName } : null;
       }
+      case 'overruled': return overruled(String(payload.source), payload.styles as Record<string, string>);
       case 'sources': return stampedElements().map(el => el.getAttribute(attributes.source));
       case 'link-info': {
         const all = stampedElements().filter(item => matchSource(item, String(payload.source || ''))), el = all[0];

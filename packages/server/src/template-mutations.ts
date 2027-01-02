@@ -274,6 +274,7 @@ export function transformTemplateBatch(file: string, source: string, edits: Docu
   for (const edit of edits) {
     const target = edit.change?.classTarget;
     if (edit.change?.variant || (target && target.kind !== 'element')) {
+      if (target?.kind === 'css-class') throw new Error('UNSUPPORTED_OPERATION: CSS class edits need a JSX className.');
       throw new Error(target?.kind === 'cva-base'
         ? 'UNSUPPORTED_OPERATION: Base edits need a JSX cva className.'
         : 'UNSUPPORTED_OPERATION: Variant edits need a JSX cva className.');

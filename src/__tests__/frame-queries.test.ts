@@ -22,6 +22,37 @@ function page() {
   return win;
 }
 
+test('overruled names the styles that something else decides, and leaves the element as it was', () => {
+  for (const own of [null, 'background-color: navy']) {
+    // The class sets the color and the width. A style of the element wins over the class.
+    const inClass: Record<string, string> = { color: 'red', width: '4px', 'background-color': 'white', '--gap': '2px' };
+    let inline = new Map<string, string>(own ? [['background-color', 'navy']] : []), attribute = own;
+    const style = {
+      getPropertyValue: (name: string) => inline.get(name) ?? '', getPropertyPriority: () => '',
+      setProperty(name: string, value: string) { if (value) inline.set(name, value); else inline.delete(name); attribute = 'changed'; },
+      set cssText(text: string) { inline = new Map(text ? [text.split(': ') as [string, string]] : []); attribute = text; },
+    };
+    const el = { style, getAttribute: (name: string) => name === 'style' ? attribute : 'App.tsx:3:5', removeAttribute() { attribute = null; } };
+    const win = { getComputedStyle: () => ({ getPropertyValue: (name: string) => inline.get(name) ?? inClass[name] ?? '' }), document: { querySelectorAll: () => [el] } };
+    const run = createFrameQueries(win, attributes), styles = { color: 'red', backgroundColor: 'white', width: '9px', '--gap': '2px' };
+    expect(run('overruled', { source: 'App.tsx:3:5', styles })).toEqual(own ? ['backgroundColor', 'width'] : ['width']);
+    expect([attribute, [...inline]]).toEqual(own ? [own, [['background-color', 'navy']]] : [null, []]);
+    expect(run('overruled', { source: 'App.tsx:9:9', styles })).toBeNull();
+  }
+});
+
+test('overruled reads the selected one of the elements with the same source', () => {
+  const card = (marked: boolean) => ({ getAttribute: (name: string) => name === attributes.source ? 'Card.tsx:3:5' : null, hasAttribute: (name: string) => marked && name === attributes.selected, removeAttribute() {},
+    style: { getPropertyValue: () => '', getPropertyPriority: () => '', setProperty() {} } });
+  const ask = (...marked: boolean[]) => {
+    const cards = marked.map(card), read: number[] = [];
+    const win = { getComputedStyle: (el: ReturnType<typeof card>) => ({ getPropertyValue: () => { read.push(cards.indexOf(el)); return ''; } }), document: { querySelectorAll: () => cards } };
+    createFrameQueries(win, attributes)('overruled', { source: 'Card.tsx:3:5', styles: { color: 'red' } });
+    return [...new Set(read)];
+  };
+  expect([ask(false, true), ask(false, false)]).toEqual([[1], [0]]);
+});
+
 test('inspect reads any stamped element, and a strict export misses quietly', () => {
   const main = { ...element('main', 'App.tsx:3:5'), children: [{}, {}, {}] };
   const win = { scrollX: 5, scrollY: 7,

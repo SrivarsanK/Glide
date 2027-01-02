@@ -4,7 +4,7 @@
  */
 import type { AnimationFormat, AnimationSpec, InspectedAnimation } from './animations.js';
 import type { CodeLanguage } from './code-highlight.js';
-import type { ClassTarget, MutationScope } from './mutation-scope.js';
+import type { ClassTarget, CvaTarget, MutationScope } from './mutation-scope.js';
 import type { RouteEntry } from './routes.js';
 import type { themePanel } from './tailwind-theme.js';
 import type { ThemeTokenWrite } from './theme-writer.js';
@@ -262,13 +262,22 @@ export interface SourceProps {
 }
 
 export interface CvaScope {
-  target: Exclude<ClassTarget, { kind: 'element' }>;
+  target: CvaTarget;
   definition: string;
   shared: boolean;
   externalFile?: string;
   sideEffectFiles?: string[];
   disabledReason?: string;
 }
+
+/** The CSS Modules class of an element, or why its rule cannot be edited. */
+export type CssClassScope = { disabledReason: string } | {
+  className: string;
+  file: string;
+  /** Elements in the source with this class. With `more`, other uses cannot be read, so there can be more. */
+  uses: number;
+  more?: boolean;
+};
 
 /** A file an edit scope reads, under every name the editor may know it by. */
 export interface ScopeFile {
@@ -309,7 +318,7 @@ export interface ServerMessages {
   'source-props': { requestId?: RequestId } & Outcome<SourceProps & { file: string; line: number; column: number; digest: string }>;
   'edit-scopes': { requestId?: RequestId } & Outcome<{
     /** Per component around the element: whether it passes `className` on to it. */
-    forwards: boolean[]; variants: (VariantOption & { definition: string; shared: boolean })[]; cvaScopes: CvaScope[]; files: ScopeFile[];
+    forwards: boolean[]; variants: (VariantOption & { definition: string; shared: boolean })[]; cvaScopes: CvaScope[]; cssClass?: CssClassScope; files: ScopeFile[];
   }>;
   resolved_component: { componentName: string } & Outcome<{
     file: string; line: number; column: number; isLocal: boolean; exportType?: string; opened: boolean;

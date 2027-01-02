@@ -9,6 +9,7 @@ import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import { parseJSXElements, listWorkspaceObjects, readV3Animation } from '@srivarsank/ast-writer';
 import { HistoryStore, type RestoreOrigin } from './history-manager.js';
+import { forgetModuleUses } from './module-class-uses.js';
 import { MutationService, isThemeChange, type MutationOperation } from './mutation-service.js';
 import type { OutsideSave, Place } from './revisions.js';
 import { summarizeMutationForLog } from './mutation-log.js';
@@ -434,7 +435,7 @@ export class GlideServer {
           this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
         }
         const kind = sourceKind(filePath);
-        if (kind === 'ts') {
+        if (kind === 'ts' || kind === 'css') {
           this.broadcast({
             type: 'file-digest',
             file: filePath,
@@ -512,6 +513,7 @@ export class GlideServer {
           backend: 'auto',
           ignored: (filePath: string) => isIgnoredWatchPath(srcPath, filePath),
         });
+        this.watcher.on('all', (_event, filePath) => { forgetModuleUses(filePath); });
         this.watcher.on('change', (filePath: string) => {
           // The log tells Glide's own saves apart, and announces the others.
           const { revisions } = this.mutations;

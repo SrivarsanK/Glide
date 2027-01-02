@@ -20,6 +20,7 @@ import { createLivePreview } from './preview.js';
 import { createStaging } from './staging.js';
 import { createEditorTransport } from './transport.js';
 import { createHistory } from './history.js';
+import { createClassCheck } from './class-check.js';
 import { createLayers } from './layers.js';
 import { createProperties, RETAG_TAGS } from './properties.js';
 import { createComments } from '../comments.js';
@@ -224,7 +225,8 @@ const historyPanel = createHistory({
 const commentStore = createComments();
 let currentFile = null;
 let selectedElement = null;
-// Where class edits for the selection are written: its definition, a usage, or a cva variant.
+let projectHasTailwind = true;
+// Where style edits for the selection are written: its definition, a usage, a cva variant, or its CSS Modules class.
 const editScopeController = createEditScope({
   dom: {
     row: document.getElementById('edit-scope-row'),
@@ -235,11 +237,20 @@ const editScopeController = createEditScope({
   getSelected: () => selectedElement,
   parseSource: source => parseSource(source),
   send: message => transport.send(message),
-  // A file moves to a new version with its tree, which also settles what still holds the old lines. A .ts file has none.
-  setDigest: (file, digest) => { if (/\.[cm]?ts$/i.test(file) || !getFileDigest(file)) setTreelessDigest(file, digest); },
+  // A file moves to a new version with its tree, which also settles what still holds the old lines. A .ts or .css file has none.
+  setDigest: (file, digest) => { if (/\.(?:[cm]?ts|css)$/i.test(file) || !getFileDigest(file)) setTreelessDigest(file, digest); },
   registerAlias: (canonical, alias) => registerSourceAlias(canonical, alias),
   captureStyleFormat: () => mutationScope.capture({ type: 'style' }).authoringRepresentation,
+  hasTailwind: () => projectHasTailwind,
   showToast: (kind, message) => showToast(kind, message),
+});
+const classCheck = createClassCheck({
+  selected: () => {
+    const scope = editScopeController.current(), target = scope?.classTarget;
+    return selectedElement && target?.kind === 'css-class' ? { source: selectedElement.source, className: target.className, stylesheet: scope.sideEffectFiles?.[0] } : null;
+  },
+  ask: (source, styles) => frameAsk('overruled', { source, styles }),
+  warn: message => showToast('info', message, true),
 });
 const sourceProps = createSourceProps({
   container: document.getElementById('source-props'),
@@ -579,7 +590,8 @@ function handleServerMessage(message) {
   acceptEditScopes(message);
   if (message.type === 'authenticated') {
     // shortcut: Tailwind from a CDN script is not detected, choose "Tailwind" in the Style format menu then.
-    if (message.tailwind === false) document.getElementById('edit-representation').value = 'inline';
+    projectHasTailwind = message.tailwind !== false;
+    if (!projectHasTailwind) document.getElementById('edit-representation').value = 'inline';
     if (message.theme) renderThemePanel(message.theme);
     artboards.setBreakpoints(Array.isArray(message.breakpoints) && message.breakpoints.length ? message.breakpoints : null);
     // Saves made while disconnected went unheard, so ask for every version again.
@@ -717,6 +729,7 @@ function handleServerMessage(message) {
       }
     }
     if (message.success) acceptOwnSave(message);
+    if (message.success) classCheck.saved(acceptedStatus?.savedEdits || []);
     if (continueStagedApply) staging.applyRest();
     if (message.success) {
       refreshSelectionPanels();
@@ -4625,12 +4638,14 @@ function refreshInteractions() {
 }
 const STATE_NAMES = { hover: 'Hover', active: 'Pressed', 'focus-visible': 'Focus' };
 const STATE_WHILE = { hover: 'hovered', active: 'pressed', 'focus-visible': 'focused' };
+/** Inline styles have no states. The rules of a CSS class do. */
+const canStyleStates = () => document.getElementById('edit-representation').value !== 'inline' || editScopeController.current()?.classTarget?.kind === 'css-class';
 /** States reuse the header's state picker: choosing one makes style edits apply in that state. */
 function renderStates() {
   const picker = document.getElementById('edit-pseudo-state');
   document.querySelectorAll('[data-interaction-state]').forEach(button => button.classList.toggle('active', picker.value === button.dataset.interactionState));
   const note = document.getElementById('interaction-states');
-  if (document.getElementById('edit-representation').value === 'inline') {
+  if (!canStyleStates()) {
     note.textContent = 'States are written as Tailwind classes. Set the Style format to Tailwind to use them.';
     return;
   }
@@ -4640,7 +4655,7 @@ function renderStates() {
     + (summary || 'No state styles yet.');
 }
 document.querySelectorAll('[data-interaction-state]').forEach(button => button.addEventListener('click', () => {
-  if (document.getElementById('edit-representation').value !== 'inline') {
+  if (canStyleStates()) {
     const picker = document.getElementById('edit-pseudo-state');
     picker.value = picker.value === button.dataset.interactionState ? '' : button.dataset.interactionState;
     picker.dispatchEvent(new Event('change'));
@@ -4651,7 +4666,7 @@ document.getElementById('edit-pseudo-state').addEventListener('change', () => {
   renderStates();
   staging.reconcile();
 });
-document.getElementById('edit-representation').addEventListener('change', renderStates);
+document.getElementById('edit-representation').addEventListener('change', () => { editScopeController.formatChanged(); renderStates(); });
 let interactionMotionInline = false;
 /** The transition belongs to the element's normal look, whatever state is being edited. */
 function sendAnimation() {
@@ -6086,7 +6101,7 @@ function showAgentActivity(tool, source) {
   agentBadgeTimer = setTimeout(() => { badge.hidden = true; }, 15000);
 }
 
-function showToast(type, text) {
+function showToast(type, text, undo = type === 'success' && !!text && text.includes('updated')) {
   const container = document.getElementById('toast-container');
   if (!container || !text) return;
 
@@ -6107,7 +6122,7 @@ function showToast(type, text) {
   if (type === 'info') icon = '⚡';
 
   let undoHTML = '';
-  if (type === 'success' && text.includes('updated')) {
+  if (undo) {
     undoHTML = '<span class="toast-undo" onclick="triggerUndo()">Undo</span>';
   }
 
