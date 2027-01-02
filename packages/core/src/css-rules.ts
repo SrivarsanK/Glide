@@ -47,8 +47,10 @@ export function writeClassRule(css: string, className: string, styles: Record<st
 /** Whether this declaration can win over the ones of the target, on an element with the class in this state. */
 // shortcut: only rules that name the class are compared, and the order of two layers is not read. Ask the page instead once it can show a state.
 function canWin(one: Block, decl: Declaration, target: Block, className: string, scope: ClassRuleScope): boolean {
-  const [weight, least] = [one, target].map(({ selectors }) => Math.max(0, ...selectors.map(text => weightOf(text, className, scope))));
-  if (!weight) return false;
+  const [found, least] = [one, target].map(({ selectors }) => Math.max(0, ...selectors.map(text => weightOf(text, className, scope))));
+  if (!found) return false;
+  // The strongest selector of a list counts for what is nested in it, also when another one matches.
+  const weight = one.inList ? Infinity : found;
   if (decl.important) return true;
   if (one.layer !== target.layer) return target.layer !== '';
   // Of two rules that count the same, one in a scope wins, and then the later one.
@@ -192,16 +194,17 @@ export function unescaped(text: string): string {
 /** JavaScript takes a no-break space for white space. In CSS it is a letter, so here it gets to be one that no name has. */
 const cssSpaces = (text: string) => text.replace(/[^\S \t\n\f\r]/g, '\uFFFD');
 
-/** A block with declarations, with its whole selectors, the widths it is for, its layer, the root of its scope, and any condition around it. */
-interface Block { node: Rule | AtRule; selectors: string[]; widths: string[]; layer: string; scope: string; condition: string }
+/** A block with declarations, with its whole selectors, whether a list of selectors is around it, the widths it is for, its layer, the root of its scope, and any condition around it. */
+interface Block { node: Rule | AtRule; selectors: string[]; inList: boolean; widths: string[]; layer: string; scope: string; condition: string }
 
 function containers(root: Root): Block[] {
   const found: Block[] = [];
   const visit = (parent: Container, outer: Omit<Block, 'node'>) => parent.each(node => {
     if (node.type === 'rule') {
       const selectors = postcss.list.comma(cssSpaces(node.selector)).flatMap(text => nested(text.replace(/:local\(([^()]*)\)/g, '$1').replace(/:scope(?![\w-])/g, `:is${outer.scope}`).trim(), outer.selectors));
-      found.push({ ...outer, node, selectors });
-      visit(node, { ...outer, selectors });
+      const inList = outer.selectors.length > 1;
+      found.push({ ...outer, node, selectors, inList });
+      visit(node, { ...outer, selectors, inList });
     } else if (node.type === 'atrule' && node.nodes) {
       const width = node.name === 'media' && /^\(\s*(?:min-width\s*:|width\s*>=)\s*([\d.]+(?:px|rem|em))\s*\)$/.exec(node.params)?.[1];
       const inside = { ...outer };
@@ -213,7 +216,7 @@ function containers(root: Root): Block[] {
       visit(node, inside);
     }
   });
-  visit(root, { selectors: [], widths: [], layer: '', scope: '', condition: '' });
+  visit(root, { selectors: [], inList: false, widths: [], layer: '', scope: '', condition: '' });
   return found;
 }
 
