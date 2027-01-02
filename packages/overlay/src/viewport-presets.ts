@@ -30,6 +30,10 @@ export function createViewportPresets(deps: ViewportPresetsDeps) {
     {
       category: 'Phone',
       items: [
+        { id: 'iphone-17', name: 'iPhone 17', width: 402, height: 874 },
+        { id: 'iphone-17-pro', name: 'iPhone 17 Pro', width: 402, height: 874 },
+        { id: 'iphone-17-pro-max', name: 'iPhone 17 Pro Max', width: 440, height: 956 },
+        { id: 'iphone-air', name: 'iPhone Air', width: 420, height: 912 },
         { id: 'iphone-16', name: 'iPhone 16', width: 393, height: 852 },
         { id: 'iphone-16-pro', name: 'iPhone 16 Pro', width: 402, height: 874 },
         { id: 'iphone-16-pro-max', name: 'iPhone 16 Pro Max', width: 440, height: 956 },
@@ -50,6 +54,9 @@ export function createViewportPresets(deps: ViewportPresetsDeps) {
     {
       category: 'Tablet',
       items: [
+        { id: 'ipad-a16', name: 'iPad (A16)', width: 820, height: 1180 },
+        { id: 'ipad-pro-11-m4', name: 'iPad Pro 11" (M4)', width: 834, height: 1210 },
+        { id: 'ipad-pro-13-m4', name: 'iPad Pro 13" (M4)', width: 1032, height: 1376 },
         { id: 'surface-pro-8', name: 'Surface Pro 8', width: 1440, height: 960 },
         { id: 'ipad-mini-8-3', name: 'iPad mini 8.3"', width: 744, height: 1133 },
         { id: 'ipad', name: 'iPad', width: 768, height: 1024 },
@@ -201,6 +208,7 @@ export function createViewportPresets(deps: ViewportPresetsDeps) {
     const q = String(query || '').trim().toLowerCase();
     const curW = Math.round(Number(deps.getIframeWidth()) || deps.defaultWidth);
     const curH = getCurrentViewportHeight();
+    const fallbackPresetId = activeViewportPresetId ? null : findMatchingPreset(curW, curH)?.id ?? null;
     let renderedCount = 0;
 
     viewportPresets.forEach((group) => {
@@ -234,7 +242,7 @@ export function createViewportPresets(deps: ViewportPresetsDeps) {
         renderedCount++;
         const isSelected = activeViewportPresetId
           ? activeViewportPresetId === item.id && curW === item.width && curH === item.height
-          : curW === item.width && curH === item.height;
+          : fallbackPresetId === item.id;
         const row = document.createElement('button');
         row.type = 'button';
         row.className = 'vp-item' + (isSelected ? ' is-selected' : '');

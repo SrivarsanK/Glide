@@ -402,9 +402,25 @@ describe('overlay controllers', () => {
 
         ctrl.clearActivePreset();
         expect(ctrl.findMatchingPreset(393, 852)?.id).toBe('iphone-16');
+        expect(ctrl.findMatchingPreset(402, 874)?.id).toBe('iphone-17');
+        expect(ctrl.findMatchingPreset(440, 956)?.id).toBe('iphone-17-pro-max');
+        expect(ctrl.findMatchingPreset(420, 912)?.id).toBe('iphone-air');
+        expect(ctrl.findMatchingPreset(820, 1180)?.id).toBe('ipad-a16');
+        expect(ctrl.findMatchingPreset(834, 1210)?.id).toBe('ipad-pro-11-m4');
+        expect(ctrl.findMatchingPreset(1032, 1376)?.id).toBe('ipad-pro-13-m4');
 
         ctrl.syncViewportTriggerLabel(1111, 777);
         expect(map['viewport-trigger-text'].textContent).toBe('1111 \u00d7 777');
+
+        // When no preset is active on a shared size (402x874), only the first matching row is selected.
+        width = 402;
+        height = 874;
+        ctrl.clearActivePreset();
+        ctrl.buildViewportDropdown();
+        const selectedIds = map['viewport-preset-list'].children
+          .filter(el => el.getAttribute('role') === 'option' && el.getAttribute('aria-selected') === 'true')
+          .map(el => el.getAttribute('data-preset-id'));
+        expect(selectedIds).toEqual(['iphone-17']);
       },
     );
   });
