@@ -42,9 +42,15 @@ describe('the CSS Modules class of an element', () => {
     expect(moduleClassAt(`${IMPORT}const A = ({ styles }: any) => <div className={styles.card} />;\n`, 2, 'const A = ({ styles }: any) => '.length + 1, 'A.tsx')).toBeNull();
   });
 
+  test('is the one of the element at that place', () => {
+    const source = `${IMPORT}export const A = () => <>\n  <i className={styles.card} />\n  <b className={styles.big} />\n</>;\n`;
+    expect([3, 4].map(line => moduleClassAt(source, line, 3, 'A.tsx'))).toEqual([{ specifier: './Card.module.css', className: 'card' }, { specifier: './Card.module.css', className: 'big' }]);
+  });
+
   test('is counted by element, and uses that cannot be read are told', () => {
     const count = (body: string) => countModuleClass(IMPORT + body, specifier => specifier.startsWith('./Card'), 'card', 'Card.tsx');
     expect(count('export const A = () => <><i className={styles.card} /><b className={cn(styles.card, styles.big)} /><u className={styles.big} /></>;')).toEqual({ uses: 2, more: false });
+    expect(countModuleClass('import { card } from "./Card.module.css"; export const A = () => <i className={card} />;', () => true, 'card', 'A.tsx')).toEqual({ uses: 0, more: true });
     expect(count('const name = styles.card; export const A = ({ x }: any) => <><i className={styles[x]} /><b className={styles.card} /></>;')).toEqual({ uses: 1, more: true });
   });
 });
@@ -140,6 +146,7 @@ describe('saving into the class', () => {
     ['a class that code decides', '<p', { type: 'class', property: 'color', value: 'navy', classTarget: { kind: 'css-class', className: 'title' } }, /^INVALID_TARGET: /],
     ['a change that is not a style', '<section', { type: 'text', value: 'x', ...card }, /^UNSUPPORTED_OPERATION: /],
     ['the class attribute', '<section', { type: 'class', property: 'className', value: 'p-4', ...card }, /^UNSUPPORTED_OPERATION: /],
+    ['a breakpoint that the theme does not have', '<section', { type: 'class', property: 'color', value: 'navy', breakpoint: 'huge', ...card }, /^UNSUPPORTED_SCOPE: /],
     ['a step from a value', '<section', { type: 'class', property: 'marginTop', value: '+=1px', ...card }, /^INVALID_PROP: /],
     ['a value that ends the rule', '<section', { type: 'class', property: 'color', value: 'red } body { color: red', ...card }, /^INVALID_PROP: /],
     ['an old position of the element', '<section', { type: 'class', property: 'color', value: 'navy', ...card, hash: 'x' }, /^STALE_NODE: /],
@@ -197,7 +204,7 @@ describe('after a save into the class', () => {
     await vi.advanceTimersByTimeAsync(500);
     h.saved([{ file: 'src/Card.tsx', change: { type: 'class', property: 'width', value: '4px', ...card } } as any]);
     await h.later();
-    expect(h.asked[0]).toEqual([CARD_AT.source, { color: 'red', width: '4px' }]);
+    expect(h.asked).toEqual(Array(3).fill([CARD_AT.source, { color: 'red', width: '4px' }]));
     expect(h.warnings).toHaveLength(1);
   });
 

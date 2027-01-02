@@ -33,10 +33,8 @@ export function writeClassRule(css: string, className: string, styles: Record<st
 }
 
 function parse(css: string): Root {
-  let root: Root | undefined;
-  try { root = postcss.parse(css); } catch { /* Refused below. */ }
-  // PostCSS keeps the text of what nobody changes. Whatever it cannot give back exactly is refused.
-  return root?.toString() === css ? root : refuse('The stylesheet does not parse. Fix it in source first.');
+  // PostCSS keeps the text of what nobody changes.
+  try { return postcss.parse(css); } catch { return refuse('The stylesheet does not parse. Fix it in source first.'); }
 }
 
 function write(rule: Rule | AtRule, property: string, value: string, where: string): void {

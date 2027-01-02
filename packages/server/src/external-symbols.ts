@@ -41,8 +41,7 @@ export function createFileSymbolResolver(
       return { kind: 'blocked', reason: 'Circular import back to this file (read-only)' };
     }
     const kind = sourceKind(status.file);
-    // A stylesheet has no symbols. It is only for who asks for the whole file.
-    if (kind !== 'jsx' && kind !== 'ts' && !(kind === 'css' && importedName === '*')) {
+    if (!['jsx', 'ts', 'css'].includes(kind)) {
       return { kind: 'blocked', reason: 'Imported from an unsupported file type (read-only)' };
     }
     let source: string | null = options.readFile?.(status.file) ?? null;

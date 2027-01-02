@@ -86,12 +86,18 @@ describe('what is not clear is refused', () => {
     ['two rules that set the property', '.card { color: red; } .card { color: blue; }'],
     ['two rules that do not', '.card { padding: 0; } .card { margin: 0; }'],
     ['a rule shared with another class', '.card { margin: 0; } .card, .box { color: red; }'],
+    ['only a shared rule, without the property', '.card, .box { margin: 0; }'],
     ['!important', '.card { color: red !important; }'],
     ['the property twice', '.card { color: red; color: oklch(0.6 0.2 20); }'],
     ['a comment in the value', '.card { color: red /* brand */; }'],
     ['a file that does not parse', '.card { color: red;'],
   ])('%s', (_name, css) => {
     expect(() => write(css, { color: 'navy' })).toThrow(/^UNSUPPORTED_OPERATION: /);
+  });
+
+  test('with the reason', () => {
+    expect(() => write('.card { color: red; color: oklch(0.6 0.2 20); }', { color: 'navy' })).toThrow(/more than once/);
+    for (const name of ['card:hover', 'wrap .card', '2xl']) expect(() => writeClassRule('.card:hover { color: red } .wrap .card { color: red }', name, { color: 'navy' })).toThrow(/has to escape/);
   });
 
   test.each([
@@ -111,7 +117,7 @@ describe('what is not clear is refused', () => {
     expect(write(`.card { ${authored}; }`, { [property]: '1px' })).toBe(`.card { ${result}; }`);
   });
 
-  test.each(['red; margin: 0', 'red } .x { color: blue', 'red {', 'red /* x', 'x */ red', 'red\nblue', 'url(https://x.test/a.png)', 'URL (a)', 'image-set("https://x.test/a.png" 1x)', '-webkit-image-set("a.png" 1x)', 'src("a.png")', 'expression(alert(1))', '@import "a"',
+  test.each(['red; margin: 0', 'red } .x { color: blue', 'red {', 'red /* x', 'x */ red', 'red\nblue', 'url(https://x.test/a.png)', 'URL (a)', 'image-set("https://x.test/a.png" 1x)', '-webkit-image-set("a.png" 1x)', 'src("a.png")', 'calc(1px', '1px)', 'expression(alert(1))', '@import "a"',
     'red !important', 'calc(1px', '"open', 'red\\', '</style>', ' ', '+=1px'])('the value %j', value => {
     expect(() => write(CARD, { color: value })).toThrow(/^INVALID_PROP: /);
   });

@@ -30,8 +30,7 @@ function moduleClassUses(ast: t.File): ModuleClassUse[] {
   traverse(ast, { ImportDeclaration(path: NodePath<t.ImportDeclaration>) {
     const specifier = path.node.source.value;
     if (!MODULE_FILE.test(specifier)) return;
-    for (const { local, type } of path.node.specifiers) {
-      if (type === 'ImportSpecifier') continue;
+    for (const { local } of path.node.specifiers) {
       for (const reference of path.scope.getBinding(local.name)?.referencePaths ?? []) uses.push({ specifier, ...readUse(reference) });
     }
   } });
@@ -88,7 +87,7 @@ export function moduleClassAt(source: string, line: number, column: number, file
 export function countModuleClass(source: string, isSheet: (specifier: string) => boolean, className: string, filePath?: string): { uses: number; more: boolean } {
   const all = moduleClassUses(parseTSX(source, { filePath })).filter(use => isSheet(use.specifier));
   return {
-    uses: new Set(all.filter(use => use.className === className).map(use => use.element).filter(Boolean)).size,
+    uses: all.filter(use => use.element && use.className === className).length,
     more: all.some(use => !use.className || (use.className === className && !use.element)),
   };
 }
