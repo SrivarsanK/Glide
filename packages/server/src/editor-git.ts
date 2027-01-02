@@ -122,9 +122,9 @@ export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], me
       // Nothing by Glide is left when its newest text is committed, or when its changes cancel each other out and nothing is left from before.
       if (isHead(after)) {
         // Glide could not update the index after an earlier commit, and the next commit by anyone would take that one back.
-        // Git can have changed the line endings of the text in its index.
-        const byGlide = new Set(texts.values());
-        if (staged && staged !== head && formsIn('').some(form => byGlide.has(lineDigest(form)))) throw new Error(`GIT_CONFLICT: Git's index has an older version of ${relative} than the last commit. Look at "git status" before you commit again. "git restore --staged" on this file repairs that.`);
+        // When git changes line endings on its way in, the text in its index can have others than Glide's.
+        const changesLines = oidOf('\r\n') === oidOf('\n'), byGlide = new Set(changesLines ? texts.values() : texts.keys());
+        if (staged && staged !== head && formsIn('').some(form => byGlide.has((changesLines ? lineDigest : contentDigest)(form)))) throw new Error(`GIT_CONFLICT: Git's index has an older version of ${relative} than the last commit. Look at "git status" before you commit again. "git restore --staged" on this file repairs that.`);
         continue;
       }
       const first = isHead(before);

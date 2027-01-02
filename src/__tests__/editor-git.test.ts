@@ -292,6 +292,16 @@ test.each(['\n', '\r\n'])('nothing more is committed while the index has an olde
   expect([committed(), f.git('show', ':App.tsx')]).toEqual(['Other.tsx', 'mine']);
 }, 30000);
 
+test.each(['before\r\n', 'after\r\n'])('a staged change of line endings does not hold up other files when git keeps them as they are (%j)', staged => {
+  const { f, finalize, committed, save } = project();
+  f.write('App.tsx', 'before\n'); f.git('commit', '-qam', 'line endings');
+  save('App.tsx', 'after\n'); f.git('commit', '-qam', 'by hand');
+  f.write('App.tsx', staged); f.git('add', 'App.tsx');
+  save('Other.tsx', 'glide');
+  finalize();
+  expect([committed(), f.git('show', ':App.tsx')]).toEqual(['Other.tsx', staged]);
+}, 15000);
+
 test('the error says that there is a commit when git fails after it made one', () => {
   const { f, finalize, head, save, hook } = project(), before = head().trim();
   save('App.tsx', 'after');
