@@ -641,6 +641,44 @@ describe('a jump in the history', () => {
     expect(page.read()).toBe(`// Added\n${PAGE}`);
   });
 
+  test.each([[false], [true]])('goes by the element that changed and not by what is around it (redo: %s)', async redo => {
+    const page = bench({ 'App.tsx': PAGE.replace('    <p>Body</p>\n', '    <section>\n      <p>Body</p>\n      <em>Same</em>\n    </section>\n') });
+    await page.edit('you', 'p', text('Mine'));
+    if (redo) await page.step('undo');
+    page.outside(code => code.replace('<section>', '<article>').replace('</section>', '</article>'));
+    await page.step(redo ? 'redo' : 'undo');
+    expect(page.read()).toContain(`    <article>\n      <p>${redo ? 'Mine' : 'Body'}</p>\n`);
+    // When all of it goes, the element in it does too.
+    const block = page.read().match(/    <article>[^]*<\/article>\n/)![0];
+    page.outside(code => code.replace(block, ''));
+    page.look();
+    page.outside(code => `// Added\n${code.replace('    <footer>', `${block}    <footer>`)}`);
+    await expect(page.step(redo ? 'undo' : 'redo')).rejects.toThrow('UNDO_CONFLICT');
+  });
+
+  test('of an added block is refused when an agent replaced an element in it', async () => {
+    const page = bench();
+    await page.edit('you', 'main', { type: 'insert-markup', markup: '<section>\n  <em>One</em>\n  <b>Two</b>\n</section>', siblingId: 'App.tsx:3:5', position: 'after' });
+    const [{ id }] = page.history.getState().stack, lines = page.read().split('\n'), line = lines.findIndex(code => code.includes('<em>')) + 1;
+    expect(lines[line - 1].trim()).toBe('<em>One</em>');
+    await page.edit('agent', 'b', { type: 'delete' });
+    await page.edit('agent', 'section', { type: 'insert-markup', markup: '<b>Two</b>', siblingId: `App.tsx:${line}:${lines[line - 1].indexOf('<') + 1}`, position: 'after' });
+    expect(page.read()).toBe(lines.join('\n'));
+    await expect(page.step({ undo: id })).rejects.toThrow('UNDO_CONFLICT');
+  });
+
+  test.each(['replaced', 'renamed'])('does not put an element back into another one than it was in (%s)', async how => {
+    const page = bench({ 'App.tsx': PAGE.replace('    <p>Body</p>\n', '    <section>\n      <em>Same</em>\n      <p>Body</p>\n    </section>\n') });
+    await page.edit('you', 'p', { type: 'delete' });
+    const block = page.read().match(/    <section>[^]*<\/section>\n/)![0];
+    if (how === 'replaced') {
+      page.outside(code => code.replace(block, ''));
+      page.look();
+      page.outside(code => `// Added\n${code.replace('    <footer>', `${block}    <footer>`)}`);
+    } else page.outside(code => code.replace('<section>', '<article>').replace('</section>', '</article>'));
+    await expect(page.step('undo')).rejects.toThrow('UNDO_CONFLICT');
+  });
+
   test('in a jump works for the change that was undone last, after a step that takes back another one', async () => {
     const page = bench();
     await page.edit('you', 'h1', text('Mine'));

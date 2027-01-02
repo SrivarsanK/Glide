@@ -1,8 +1,9 @@
-import { afterAll, afterEach, expect, test } from 'vitest';
+import { afterAll, afterEach, expect, test, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { checkBranchName, finalizeEditorChanges, githubCompareUrl, publishBranch } from '../../packages/server/src/editor-git.js';
 const roots: string[] = [];
@@ -51,7 +52,8 @@ function project() {
   const byHand = (file: string) => { f.git('commit', '-m', 'by hand', '--', file); };
   const finalize = () => finalizeEditorChanges(f.root, history.savedDiffs(), 'editor change');
   const committed = () => f.git('show', '--format=', '--name-only', 'HEAD').trim();
-  return { f, head, save, byHand, finalize, committed };
+  const hook = (script: string) => fs.writeFileSync(path.join(f.root, '.git/hooks/pre-commit'), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  return { f, head, save, byHand, finalize, committed, hook };
 }
 
 test('work that was committed by hand does not stand in the way of later changes', () => {
@@ -121,11 +123,59 @@ test.each([['its work is committed', false], ['Glide changed it back', true]])(
     expect(head()).toBe(start);
   }, 30000);
 
+/** Does this right before the commit, when Glide has checked everything. */
+function atCommit(act: () => void) {
+  const run = childProcess.execFileSync, spy = vi.spyOn(childProcess, 'execFileSync').mockImplementation(((file: string, args: string[], options: object) => {
+    if (args.includes('commit')) { spy.mockRestore(); syncBuiltinESMExports(); act(); }
+    return run(file, args, options);
+  }) as typeof run);
+  syncBuiltinESMExports();
+}
+
+test('what another program saves while Glide commits stays out of the commit, and what a hook changes goes in', () => {
+  const { f, finalize, save, hook } = project();
+  f.git('update-index', '--chmod=+x', 'App.tsx'); f.git('commit', '-m', 'mode');
+  save('App.tsx', 'after');
+  hook('exit 1');
+  expect(finalize).toThrow();
+  expect(f.git('status', '--porcelain')).toBe(' M App.tsx\n');
+  hook('printf formatted > Other.tsx; git add Other.tsx');
+  atCommit(() => f.write('App.tsx', 'after, and work by others'));
+  finalize();
+  expect([f.git('show', 'HEAD:App.tsx'), f.git('show', 'HEAD:Other.tsx')]).toEqual(['after', 'formatted']);
+  expect(f.git('ls-tree', 'HEAD', 'App.tsx')).toMatch(/^100755 /);
+  expect(f.git('diff', '--name-only', '--', 'App.tsx')).toBe('App.tsx\n');
+  expect(f.git('diff', '--cached', '--name-only', '--', 'App.tsx')).toBe('');
+}, 15000);
+
+test('a commit that someone else makes at the same moment stays, and Glide makes none', () => {
+  const { f, finalize, save } = project();
+  save('App.tsx', 'after');
+  atCommit(() => { f.write('Other.tsx', 'theirs'); f.git('commit', '-m', 'theirs', '--', 'Other.tsx'); });
+  expect(finalize).toThrow('GIT_CONFLICT: Someone else made a commit at the same moment. Try again.');
+  expect(f.git('log', '--format=%s')).toBe('theirs\ninitial\n');
+  expect(f.git('status', '--porcelain')).toBe(' M App.tsx\n');
+  finalize();
+  expect([f.git('show', 'HEAD:App.tsx'), f.git('show', 'HEAD:Other.tsx')]).toEqual(['after', 'theirs']);
+}, 15000);
+
+test.each(['MERGE_HEAD', 'CHERRY_PICK_HEAD'])('nothing is committed while git waits for the end of another commit (%s)', name => {
+  const { f, finalize, head, save } = project(), before = head();
+  save('App.tsx', 'after');
+  f.write(`.git/${name}`, before);
+  expect(finalize).toThrow('GIT_CONFLICT: Finish the merge or cherry-pick in this project first.');
+  expect(head()).toBe(before);
+}, 15000);
+
 test('a file name that git can read as a pattern commits only that file', () => {
-  const { f, save, finalize, committed } = project();
+  const { f, save, finalize, committed, hook } = project();
   fs.mkdirSync(path.join(f.root, 'app')); f.write('app/[slug].tsx', 'page'); f.write('app/s.tsx', 'other page');
   f.git('add', '.'); f.git('commit', '-m', 'pages');
-  f.write('app/s.tsx', 'work by others'); save('app/[slug].tsx', 'glide');
+  f.write('app/s.tsx', 'work by others'); f.git('add', '.'); save('app/[slug].tsx', 'glide');
+  hook('exit 1');
+  expect(finalize).toThrow();
+  expect(f.git('diff', '--cached', '--name-only').trim()).toBe('app/s.tsx');
+  hook('exit 0');
   finalize();
   expect(committed()).toBe('app/[slug].tsx');
 }, 30000);

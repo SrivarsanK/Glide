@@ -3,7 +3,7 @@ import * as path from 'path';
 import { type Actor, type HistoryEntry, type HistoryRemap, type HistoryStepName, type FileDiff, type TailwindTheme, parseSourceRef } from '@srivarsank/core';
 import { lineDigest, type OwnSaves } from './editor-git.js';
 import { mergeChange } from './merge.js';
-import { compareVersions, contentDigest, listElements } from './revisions.js';
+import { changedPlaces, compareVersions, contentDigest, listElements } from './revisions.js';
 
 /** What one step of Undo, Redo or a jump does to one file. */
 export interface RestoreStep {
@@ -509,8 +509,7 @@ export class HistoryStore {
         const after = mergeChange(diff.file, base, ours, before, theme), held = diff.versions?.[undo ? 1 : 0];
         const replaced = () => {
           if (!held || at === held) return false;
-          const { rewritten, gone } = compareVersions(diff.file, base, ours);
-          return isReplaced(diff.file, held, [...rewritten, ...gone], (version, place) => !!previous?.steps.some(({ origin }, i) => {
+          return isReplaced(diff.file, held, changedPlaces(diff.file, base, ours), (version, place) => !!previous?.steps.some(({ origin }, i) => {
             let now = origin?.version === version ? origin.moves.get(place) : undefined;
             // Followed back through the steps, an element that was there before the first one is not one that they bring back.
             for (; now && i >= 0; i--) {

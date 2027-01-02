@@ -251,6 +251,21 @@ export function compareVersions(file: string, older: string, newer: string, know
 }
 
 /**
+ * The elements that a change is about: of those around the same lines only the innermost one. When something around that is
+ * replaced, it is too, and another tag around it does not matter to it.
+ */
+export function changedPlaces(file: string, older: string, newer: string): string[] {
+  const { rewritten, gone } = compareVersions(file, older, newer), places = new Set([...rewritten, ...gone]), about = new Set<string>();
+  const changed = (listElements(file, older) ?? []).filter(element => places.has(keyOf(element)));
+  for (const hunk of lineHunks(older, newer)) {
+    const near = changed.filter(({ line, endLine }) => !besideHunk(hunk, line, endLine).apart);
+    const inner = near.filter(({ line, endLine }) => line <= hunk.first + 1 && hunk.last + hunk.removed <= endLine).at(-1);
+    for (const element of near) if (!inner || !(element.line < inner.line && inner.endLine < element.endLine)) about.add(keyOf(element));
+  }
+  return [...about];
+}
+
+/**
  * For an element that a change left open, the new ones it can be. A rewritten element keeps its tag. One that a program moved is
  * deleted in one place, and an equal one is new in another. Elements that can be the same ones get the same set.
  */
