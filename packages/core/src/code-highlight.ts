@@ -95,9 +95,11 @@ export function createCodeHighlighter() {
   ]);
   const STRING_START_KEYWORDS = new Set([
     'return', 'case', 'typeof', 'from', 'import', 'in', 'of', 'as', 'default',
-    'throw', 'await', 'else', 'yield', 'delete',
+    'throw', 'await', 'else', 'yield', 'delete', 'void', 'instanceof', 'keyof',
+    'extends', 'satisfies',
   ]);
   const WORD_CHAR = /[\p{L}\p{M}\p{N}_$]/u;
+  const CONTRACTION_SUFFIX = /^(?:re|ve|ll|s|t|d|m)(?![\p{L}\p{M}\p{N}_$'])/u;
   const prevChar = (text: string, index: number) => {
     if (index <= 0) return { start: 0, char: '' };
     const low = text.charCodeAt(index - 1);
@@ -778,7 +780,7 @@ export function createCodeHighlighter() {
             w = wordChar.start;
             wordChar = prevChar(line, w);
           }
-          textApostrophe = !STRING_START_KEYWORDS.has(line.slice(w, i));
+          textApostrophe = !STRING_START_KEYWORDS.has(line.slice(w, i)) || CONTRACTION_SUFFIX.test(line.slice(i + 1));
         }
 
         if (!mdxProse && !textApostrophe && (ch === '"' || (!isJson && (ch === "'" || (hasJs && ch === BACKTICK))))) {

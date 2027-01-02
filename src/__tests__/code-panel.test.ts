@@ -287,12 +287,29 @@ describe('E6 code panel core helpers', () => {
     expect(accentedTokens.some(t => t.type === 'string')).toBe(false);
     expect(accentedTokens.find(t => t.text === "José's café")).toEqual({ type: 'plain', text: "José's café" });
 
-    const contraction = "<p>Now let's begin</p>";
-    const contractionTokens = highlighter.tokenizeLines(contraction, 'tsx')[0];
-    expect(contractionTokens.map(t => t.text).join('')).toBe(contraction);
-    expect(contractionTokens.some(t => t.type === 'string')).toBe(false);
-    const contractionCloseIndex = contractionTokens.findIndex(t => t.text === '</');
-    expect(contractionTokens.slice(contractionCloseIndex).some(t => t.type === 'tag' && t.text === 'p')).toBe(true);
+    const contractions = [
+      "<p>Now let's begin</p>",
+      "<p>Check each case's result</p>",
+      "<p>do's and don'ts</p>",
+    ];
+    for (const contraction of contractions) {
+      const contractionTokens = highlighter.tokenizeLines(contraction, 'tsx')[0];
+      expect(contractionTokens.map(t => t.text).join('')).toBe(contraction);
+      expect(contractionTokens.some(t => t.type === 'string')).toBe(false);
+      const contractionCloseIndex = contractionTokens.findIndex(t => t.text === '</');
+      expect(contractionTokens.slice(contractionCloseIndex).some(t => t.type === 'tag' && t.text === 'p')).toBe(true);
+    }
+
+    const keywordStrings = [
+      "void'x'", "instanceof'x'", "keyof'x'", "extends'x'", "satisfies'x'", "return's'", "delete've'",
+    ];
+    for (const sample of keywordStrings) {
+      const line = `<p>${sample}</p>`;
+      const tokens = highlighter.tokenizeLines(line, 'tsx')[0];
+      expect(tokens.map(t => t.text).join('')).toBe(line);
+      expect(tokens.some(t => t.type === 'string' && t.text.startsWith("'"))).toBe(true);
+      expect(tokens.some(t => t.type === 'tag' && t.text === 'p')).toBe(true);
+    }
 
     const astral = "<p>𐐀's café</p>";
     const astralTokens = highlighter.tokenizeLines(astral, 'tsx')[0];
