@@ -275,6 +275,44 @@ test.each([
   expect(f.git('show', `:${staged}`)).toBe('mine');
 }, 30000);
 
+test.each(['\n', '\r\n'])('nothing more is committed while the index has an older text by Glide than the last commit (%j)', eol => {
+  const { f, finalize, committed, save, hook } = project();
+  // Git keeps a file with Windows line endings with Unix ones then, and gives it back with those.
+  f.git('config', 'core.autocrlf', 'input');
+  f.write('App.tsx', `before${eol}`); f.git('commit', '-qam', 'line endings');
+  hook('[ -f .git/once ] && exit; touch .git/once; git commit -q --allow-empty -m hook', 'post-commit');
+  save('App.tsx', `after${eol}`);
+  withFs('renameSync', () => () => { throw new Error('Disk full'); }, () => expect(finalize).toThrow('and there is a newer one'));
+  save('Other.tsx', 'glide');
+  expect(finalize).toThrow('GIT_CONFLICT: Git\'s index has an older version of App.tsx than the last commit.');
+  f.git('restore', '--staged', 'App.tsx');
+  // What someone staged there is not by Glide, and waits for their own commit.
+  f.write('App.tsx', 'mine'); f.git('add', 'App.tsx');
+  finalize();
+  expect([committed(), f.git('show', ':App.tsx')]).toEqual(['Other.tsx', 'mine']);
+}, 30000);
+
+test.each([['before\r\n', 'after\n'], ['after\r\n', 'after\n'], ['before\r\n', 'after']])('a staged change of line endings does not hold up other files when git keeps them as they are (%j, %j)', (staged, after) => {
+  const { f, finalize, committed, save } = project();
+  f.write('App.tsx', 'before\n'); f.git('commit', '-qam', 'line endings');
+  save('App.tsx', after); f.git('commit', '-qam', 'by hand');
+  f.write('App.tsx', staged); f.git('add', 'App.tsx');
+  save('Other.tsx', 'glide');
+  finalize();
+  expect([committed(), f.git('show', ':App.tsx')]).toEqual(['Other.tsx', staged]);
+}, 15000);
+
+test.each(['after', 'after\n'])('a filter of the project only gets text that a source file had (%j)', after => {
+  const { f, finalize, committed, save } = project();
+  f.write('.git/info/attributes', '*.tsx filter=strict\n');
+  f.git('config', 'filter.strict.clean', "perl -0777 -ne 'exit 1 if !/\\S/ || /\\n\\r?\\n\\z/; print'"); f.git('config', 'filter.strict.smudge', 'cat'); f.git('config', 'filter.strict.required', 'true');
+  save('App.tsx', after); f.git('commit', '-qam', 'by hand');
+  f.write('App.tsx', 'mine'); f.git('add', 'App.tsx');
+  save('Other.tsx', 'glide');
+  finalize();
+  expect([committed(), f.git('show', ':App.tsx')]).toEqual(['Other.tsx', 'mine']);
+}, 15000);
+
 test('the error says that there is a commit when git fails after it made one', () => {
   const { f, finalize, head, save, hook } = project(), before = head().trim();
   save('App.tsx', 'after');
