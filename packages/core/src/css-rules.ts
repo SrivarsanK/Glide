@@ -93,19 +93,22 @@ const MATCHES: Record<string, (has: string, value: string) => boolean> = {
 
 /** Whether an element that always has these attributes matches a part like `[type="radio" i]`. */
 function alwaysMatches(text: string, attributes: Record<string, string>): boolean {
-  const [, key = '', sign = '', quoted, plain, flag] = ATTRIBUTE.exec(text) ?? [], has = attributes[key.toLowerCase()], value = quoted?.slice(1, -1) ?? plain;
+  const found = ATTRIBUTE.exec(text);
+  // What is not read, such as `[*|type]`, can match.
+  if (!found) return true;
+  const [, key, sign = '', quoted, plain, flag] = found, has = attributes[key.toLowerCase()], value = quoted?.slice(1, -1) ?? plain;
   if (has === undefined) return false;
   if (value === undefined) return true;
   // HTML itself reads some values without regard to capitals, such as the one of `type`.
   const anyCase = flag ? /i/i.test(flag) : !/^(?:data|aria)-/i.test(key);
   const read = (one: string) => anyCase ? cssSpaces(one).toLowerCase() : cssSpaces(one);
-  return MATCHES[sign](read(has), read(unescaped(value).replace(/\\(.)/gs, '$1')));
+  return MATCHES[sign](read(has), read(value.replace(/\\(?:[\da-f]{1,6}\s?|.)/gis, one => /^\\[\da-f]/i.test(one) ? unescaped(one) : one.slice(1))));
 }
 
 /** How much a selector counts for an element with the class in this state, or 0 when it is for something else. */
 function weightOf(selector: string, className: string, { pseudoState: state = '', attributes = {} }: ClassRuleScope): number {
   const parts = partsOf(selector), last = parts.slice(parts.map(({ text }) => /^[\s>+~]/.test(text)).lastIndexOf(true) + 1);
-  const isFor = (some: Part[]): boolean => some.some(part => part.text === `.${className}` || (/^:(?:is|where)$/.test(part.text) && listIn(part).some(isFor)));
+  const isFor = (some: Part[]): boolean => some.some(part => part.text === `.${className}` || (/^:(?:is|where|local)$/i.test(part.text) && listIn(part).some(isFor)));
   // Every name after `:global` has another name on the page.
   if (!isFor(last) || parts.some(({ text, inside }) => text === ':global' && inside === undefined)) return 0;
   if (last.some(({ text }) => /^::|^:(?:before|after|first-line|first-letter)$/.test(text))) return 0;
@@ -120,8 +123,9 @@ function weightOf(selector: string, className: string, { pseudoState: state = ''
   });
   if (forOther(parts)) return 0;
   // What a function or an attribute counts is not read, so such a selector can win.
-  if (parts.some(({ text, inside }) => (inside !== undefined && text !== ':global') || text[0] === '[')) return Infinity;
-  const count = (start: RegExp) => parts.filter(({ text }) => start.test(text)).length;
+  const counted = parts.flatMap(part => part.text === ':global' ? partsOf(part.inside ?? '') : [part]);
+  if (counted.some(({ text, inside }) => inside !== undefined || text[0] === '[')) return Infinity;
+  const count = (start: RegExp) => counted.filter(({ text }) => start.test(text)).length;
   return count(/^#/) * 1e6 + count(/^[.:]/) * 1e3 + count(/^[a-z]/i);
 }
 

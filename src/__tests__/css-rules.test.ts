@@ -3,7 +3,7 @@ import { writeClassRule } from '../../packages/core/src/css-rules.js';
 
 const HOVER = { pseudoState: 'hover' }, WIDE = { minWidth: '768px' };
 /** Hover, on an element that always has these attributes. */
-const HAS = { ...HOVER, attributes: { 'aria-current': 'page', type: 'checkbox', 'data-size': 'sm md-1', 'data-label': 'a (b)::c', 'data-quote': 'a "]b', 'data-space': 'a\u00a0b c' } };
+const HAS = { ...HOVER, attributes: { 'aria-current': 'page', type: 'checkbox', 'data-size': 'sm md-1', 'data-label': 'a (b)::c', 'data-quote': 'a "]b', 'data-space': 'a\u00a0b c', 'data-path': 'a\\61 x41' } };
 
 const CARD = `/* Cards */
 .card {
@@ -151,6 +151,12 @@ describe('what is not clear is refused', () => {
     ['with text in quotes that looks like a selector', HAS, '.card[data-label="a (b)::c"]:hover { color: green; } .card:hover { color: red; }'],
     ['with escapes and a bracket in quotes', HAS, '.card[data-quote="\\61  \\"]b"]:hover { color: green; } .card:hover { color: red; }'],
     ['with a no-break space in quotes', HAS, '.card[data-space~="a\u00a0b"]:hover { color: green; } .card:hover { color: red; }'],
+    ['in a page with a global class and a type', HOVER, ':global(html.dark) .card { color: green; } .card:hover { color: red; }'],
+    ['in a page with a global id', HOVER, ':global(#app) .card { color: green; } .card:hover { color: red; }'],
+    ['with an escaped backslash before a number', HAS, '.card[data-path="a\\\\61 \\x41"]:hover { color: green; } .card:hover { color: red; }'],
+    ['with an attribute that is not read', HAS, '.card[*|type="checkbox"]:hover { color: green; } .card:hover { color: red; }'],
+    ['with the class in a list with capitals', HOVER, '.wrap :IS(.x, .card):hover { color: green; } .card:hover { color: red; }'],
+    ['with the class in a local list', HOVER, ':local(.card:not(.x)):hover { color: green; } .card:hover { color: red; }'],
     ['only without an id', HOVER, '.card:not(#x) { color: green; } .card:hover { color: red; }'],
     ['with a list in a list', HOVER, '.card:hover { color: red; } .card:is(:not(:focus, :active):hover, :focus) { color: green; }'],
     ['with a list in a list in a list', HOVER, '.card:hover { color: red; } .card:is(:focus, :not(:has(:focus, .x)):hover) { color: green; }'],
