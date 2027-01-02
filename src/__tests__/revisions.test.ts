@@ -2296,11 +2296,13 @@ test.each<[string, string, (code: string) => string, string[]]>([
   ['the text of an element in it', 'App.tsx', code => code.replace('Body', 'Mine'), ['p']],
   ['an attribute beside an element', 'App.tsx', code => code.replace('Old', 'Mine'), ['b', 'section']],
   ['its own text', 'App.vue', code => code.replace('Hello', 'Mine'), ['section']],
+  ['nothing but the space in its text', 'App.html', code => code.replace('one\n  two', 'one\n two'), ['pre']],
   ['an element less', 'App.vue', code => code.replace('    <p>Body</p>\n', ''), ['p']],
   ['an element more', 'App.tsx', code => code.replace('    <p>', '    <em>New</em>\n    <p>'), ['section']],
+  ['an element more and no space around it', 'App.tsx', code => code.replace('Hello', '<em>New</em>Hello'), ['section']],
 ])('a change is about the element with %s', (_, file, change, tags) => {
   const page = '<main>\n  <section\n    title="Old" content={<b>x</b>}\n  >\n    Hello\n    <p>Body</p>\n  </section>\n</main>';
-  const code = file.endsWith('.vue') ? `<template>\n${page.replace(' content={<b>x</b>}', '')}\n</template>\n` : `const App = () => (\n${page}\n);\n`;
+  const code = file.endsWith('.html') ? '<main>\n  <pre>one\n  two</pre>\n</main>\n' : file.endsWith('.vue') ? `<template>\n${page.replace(' content={<b>x</b>}', '')}\n</template>\n` : `const App = () => (\n${page}\n);\n`;
   const lines = code.split('\n'), places = changedPlaces(file, code, change(code));
   expect(places.map(place => { const [line, column] = place.split(':').map(Number); return /^<(\w+)/.exec(lines[line - 1].slice(column - 1))![1]; }).sort()).toEqual(tags);
 });

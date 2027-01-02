@@ -136,7 +136,7 @@ describe('undo takes back your own change', () => {
     return { page, git, changed, failed, finalize: () => finalizeEditorChanges(root, page.history.savedDiffs(), 'editor change') };
   }
 
-  test.each([['outside', 'INVALID_PATH'], ['inside', 'RECOVERY_CONFLICT']])('that fails does not write into another folder that took the place of the one before (%s the project)', async (where, error) => {
+  test.each(['outside', 'inside'])('that fails does not write into another folder that took the place of the one before, and names the file (%s the project)', async where => {
     const page = bench({ 'A.tsx': PAGE, 'B.tsx': PAGE }), root = page.service.projectRoot, outside = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-undo-')));
     roots.push(outside);
     const src = path.join(root, 'src'), other = where === 'inside' ? path.join(root, 'other') : outside;
@@ -155,7 +155,7 @@ describe('undo takes back your own change', () => {
       fs.symlinkSync(other, src, 'junction');
       throw new Error('Disk full');
     };
-    expect((await page.step('undo')).error).toMatch(new RegExp(`Disk full.*${error}`));
+    expect((await page.step('undo')).error).toMatch(/Disk full.*RECOVERY_CONFLICT: Could not put src\/A\.tsx back/);
     expect(fs.readFileSync(path.join(other, 'A.tsx'), 'utf8')).toBe(theirs);
   });
 
@@ -677,6 +677,28 @@ describe('a jump in the history', () => {
     page.look();
     page.outside(code => `// Added\n${code.replace('    <footer>', `${block}    <footer>`)}`);
     await expect(page.step(redo ? 'undo' : 'redo')).rejects.toThrow('UNDO_CONFLICT');
+  });
+
+  test('works at a place that a lookup on the page could not make out, where a new edit is refused', async () => {
+    const page = bench(), { options } = page.service as unknown as { options: { readOnlyReason?: () => string } };
+    await page.edit('you', 'p', text('Mine'));
+    page.outside(code => code.replace('Foot', 'Theirs'));
+    options.readOnlyReason = () => 'UNMAPPED_SOURCE: the source map does not match the file';
+    await expect(page.edit('you', 'p', text('Newer'))).rejects.toThrow('UNMAPPED_SOURCE');
+    expect((await page.step('undo')).success).toBe(true);
+    expect(page.read()).toBe(PAGE.replace('Foot', 'Theirs'));
+  });
+
+  test('is refused when the element was replaced and only the space in its text was changed', async () => {
+    const PRE = '<main>\n  <pre>one\n  two</pre>\n  <p>Foot</p>\n</main>\n', page = bench({ 'a.html': PRE });
+    await page.edit('you', 'pre', text('one\n two'), 'a.html');
+    const edited = page.read('a.html');
+    expect(edited).toBe(PRE.replace('  two', ' two'));
+    page.outside(code => code.replace(/  <pre>[^]*<\/pre>\n/, ''), 'a.html');
+    page.look('a.html');
+    page.outside(() => edited.replace('Foot', 'Theirs'), 'a.html');
+    await expect(page.step('undo')).rejects.toThrow('UNDO_CONFLICT');
+    expect(page.read('a.html')).toBe(edited.replace('Foot', 'Theirs'));
   });
 
   test('is refused when the element was replaced, also when one in its tag stayed', async () => {

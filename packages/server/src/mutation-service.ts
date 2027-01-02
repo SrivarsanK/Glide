@@ -223,6 +223,8 @@ export class MutationService {
       const signature = `history:${JSON.stringify(action)}`;
       const previous = this.answered(transactionId, signature);
       if (previous) return previous;
+      // A place that a lookup on the page could not make out stays read-only for edits that are made there. This takes back a
+      // change that Glide recorded itself, and finds it in the file and not on the page.
       const plan = history.prepareRestore(action, {
         read: name => {
           const file = this.paths.sourceFile(name), content = fs.readFileSync(file, 'utf8');
@@ -763,7 +765,9 @@ export class MutationService {
         let recovery: string | undefined;
         try {
           const conflict = new Error(`RECOVERY_CONFLICT: Could not put ${this.paths.relative(buffer.file)} back, because another program changed it at the same moment.`);
-          if (!inPlace(buffer)) throw conflict;
+          let here = false;
+          try { here = inPlace(buffer); } catch { /* It leads out of the project. */ }
+          if (!here) throw conflict;
           const now = fs.readFileSync(buffer.file, 'utf8');
           // An undo is also taken out of a text that another program saved in between, if that can be done exactly.
           const back = now === buffer.after ? buffer.before : restoration ? mergeChange(buffer.file, buffer.after, buffer.before, now, this.theme) : null;

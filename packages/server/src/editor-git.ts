@@ -29,26 +29,25 @@ export const lineDigest = (text: string): string => contentDigest(text.replace(/
 type Git = (args: string[], input?: string, env?: Record<string, string>) => string;
 
 /**
- * Runs `act` while git's index is locked, as `git commit --only` does: nobody can stage, commit or merge meanwhile. The new
- * index, which `act` writes to `lock`, counts only when all went well.
+ * Runs `act` while git's index is locked, as `git commit --only` does: nobody can stage, commit or merge meanwhile. `act`
+ * writes the new index to `lock`, and `swap` puts it in place.
  * shortcut: a process that is killed leaves the lock there, and git then says how to remove it. Upgrade if that happens.
  */
-function withIndexLock<T>(git: Git, root: string, act: (lock: string) => T): T {
+function withIndexLock<T>(git: Git, root: string, act: (lock: string, swap: () => void) => T): T {
   const index = path.resolve(root, git(['rev-parse', '--git-path', 'index']).trim()), lock = `${index}.lock`;
-  try { fs.copyFileSync(index, lock, fs.constants.COPYFILE_EXCL); } catch (error) {
+  try { fs.closeSync(fs.openSync(lock, 'wx')); } catch (error) {
     throw (error as NodeJS.ErrnoException).code === 'EEXIST' ? new Error('GIT_CONFLICT: Another git command is running in this project. Try again.') : error;
   }
+  let held = true;
   try {
+    fs.copyFileSync(index, lock);
     // Git compares the times of files with the one of its index, and not every system copies that.
     const time = Math.floor(fs.statSync(index).mtimeMs / 1000);
     fs.utimesSync(lock, time, time);
-    const result = act(lock);
-    retryBusy(fs.renameSync)(lock, index);
-    return result;
-  } catch (error) {
-    // Only then: after the swap, the lock can be someone else's.
-    fs.rmSync(lock, { force: true });
-    throw error;
+    return act(lock, () => { retryBusy(fs.renameSync)(lock, index); held = false; });
+  } finally {
+    // After the swap, a lock is someone else's.
+    if (held) fs.rmSync(lock, { force: true });
   }
 }
 
@@ -56,7 +55,7 @@ function withIndexLock<T>(git: Git, root: string, act: (lock: string) => T): T {
  * Commits these texts on top of `base`. Git does not read the files again, because another program can save one at any
  * moment. The commit has an index of its own, so what else is staged stays out of it. Hooks can still change what goes in.
  */
-function commitTexts(git: Git, lock: string, base: string, files: { name: string; mode: string; text: string }[], message: string): string {
+function commitTexts(git: Git, lock: string, swap: () => void, base: string, files: { name: string; mode: string; text: string }[], message: string): string {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-commit-')), own = { GIT_INDEX_FILE: path.join(folder, 'index') };
   const locked = { GIT_INDEX_FILE: lock };
   const stage = (entries: string[], env: Record<string, string>) => git(['update-index', '-z', '--index-info'], entries.join(''), env);
@@ -66,15 +65,21 @@ function commitTexts(git: Git, lock: string, base: string, files: { name: string
     // Its first line is like "[main 1cdbf07] message". A hook can have made another commit after it.
     const made = /^\[.*? ([0-9a-f]+)\]/.exec(git(['commit', '-m', message], undefined, own))![1];
     const [commit, parent] = git(['rev-parse', made, `${made}^`]).trim().split('\n');
-    if (parent !== base) {
+    try {
       // A program that does not use git's lock was faster, and this commit would take its work back.
-      git(['update-ref', 'HEAD', parent, commit]);
-      throw new Error('GIT_CONFLICT: Someone else made a commit at the same moment. Try again.');
+      if (parent !== base) throw new Error('GIT_CONFLICT: Someone else made a commit at the same moment. Try again.');
+      // Git's index gets what was committed, except where something else is staged.
+      const staged = new Set(git(['diff-index', '--cached', '--name-only', '-z', base], undefined, locked).split('\0'));
+      const changes = git(['diff-tree', '-r', '-z', base, 'HEAD']).matchAll(/:\d+ (\d+) \w+ (\w+) \w\0([^\0]+)\0/g);
+      stage([...changes].filter(([, , , name]) => !staged.has(name)).map(([, mode, id, name]) => `${mode} ${id}\t${name}\0`), locked);
+      swap();
+    } catch (error) {
+      // The index does not have this commit, so the next one by anyone would take it back. Git only removes it while it is the newest.
+      try { git(['update-ref', 'HEAD', parent, commit]); } catch {
+        throw new Error(`GIT_CONFLICT: Glide made the commit ${commit}, but could not update git's index. Run "git reset -- ${files.map(({ name }) => `':/${name}'`).join(' ')}" before you commit again. It also unstages what you staged in these files.`);
+      }
+      throw error;
     }
-    // Git's index gets what was committed, except where something else is staged.
-    const staged = new Set(git(['diff-index', '--cached', '--name-only', '-z', base], undefined, locked).split('\0'));
-    const changes = git(['diff-tree', '-r', '-z', base, 'HEAD']).matchAll(/:\d+ (\d+) \w+ (\w+) \w\0([^\0]+)\0/g);
-    stage([...changes].filter(([, , , name]) => !staged.has(name)).map(([, mode, id, name]) => `${mode} ${id}\t${name}\0`), locked);
     return commit;
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 }
@@ -90,10 +95,10 @@ export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], me
   const root = fs.realpathSync.native(gitAt(paths.root, ['rev-parse', '--show-toplevel']).trim());
   const git: Git = (args, input, env) => gitAt(root, args, input, env);
   const idOf = (name: string) => { try { return git(['rev-parse', '--verify', '--quiet', name]).trim(); } catch { return undefined; } };
-  return withIndexLock(git, root, lock => {
+  return withIndexLock(git, root, (lock, swap) => {
     const folderOfGit = git(['rev-parse', '--absolute-git-dir']).trim();
     if (['MERGE_HEAD', 'CHERRY_PICK_HEAD'].some(name => fs.existsSync(path.join(folderOfGit, name)))) throw new Error('GIT_CONFLICT: Finish the merge or cherry-pick in this project first.');
-    const base = idOf('HEAD'), files: Parameters<typeof commitTexts>[3] = [];
+    const base = idOf('HEAD'), files: Parameters<typeof commitTexts>[4] = [];
     for (const own of saves) {
       const file = paths.resolve(own.file, false), content = fs.existsSync(file) ? fs.readFileSync(paths.sourceFile(own.file), 'utf8') : undefined;
       const relative = path.relative(root, file).replace(/\\/g, '/');
@@ -123,7 +128,7 @@ export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], me
         : after === undefined || content === after ? 'Preserve existing work in this file by committing manually.' : 'An editor-owned file has newer external changes.'}`);
     }
     if (!files.length) throw new Error('GIT_CONFLICT: No editor-owned changes to commit.');
-    return commitTexts(git, lock, base!, files, message);
+    return commitTexts(git, lock, swap, base!, files, message);
   });
 }
 

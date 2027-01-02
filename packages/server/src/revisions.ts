@@ -250,7 +250,7 @@ export function compareVersions(file: string, older: string, newer: string, know
   };
 }
 
-/** What of an element is its own, without the elements in it, and how many of those there are. How its lines are laid out does not count. */
+/** What of an element is its own, without the elements in it, and how many of those there are. */
 function ownParts({ start, end }: Element, elements: Element[], code: string) {
   let text = '', from = start, inside = 0;
   for (const inner of elements) {
@@ -259,7 +259,7 @@ function ownParts({ start, end }: Element, elements: Element[], code: string) {
     from = inner.end;
     inside++;
   }
-  return { text: (text + code.slice(from, end)).replace(/\s*\n\s*/g, '\n'), inside };
+  return { text: text + code.slice(from, end), inside };
 }
 
 /**
@@ -274,7 +274,9 @@ export function changedPlaces(file: string, older: string, newer: string): strin
     const place = followLine(hunks, element), now = place && after.find(other => keyOf(other) === keyOf(place));
     if (!now) return true;
     const was = ownParts(element, before, older), is = ownParts(now, after, newer);
-    return was.text !== is.text || is.inside > was.inside;
+    // An element less leaves its line break behind or takes it along.
+    const layout = (text: string) => is.inside < was.inside ? text.replace(/\s*\n\s*/g, '\n') : text;
+    return layout(was.text) !== layout(is.text) || is.inside > was.inside;
   }).map(keyOf);
 }
 

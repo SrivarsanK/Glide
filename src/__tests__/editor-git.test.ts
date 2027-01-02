@@ -182,14 +182,40 @@ test('nobody can stage while Glide commits, and a commit that did not ask for th
   expect(f.git('log', '--format=%s')).toBe('editor change\ntheirs\ninitial\n');
 }, 30000);
 
-test('a lock that someone else takes right after the commit stays', () => {
-  const { f, finalize, save } = project(), lock = path.join(f.root, '.git/index.lock'), rename = nodeFs.renameSync;
-  save('App.tsx', 'after');
-  const spy = vi.spyOn(nodeFs, 'renameSync').mockImplementation((from, to) => { rename(from, to); fs.writeFileSync(lock, 'theirs'); });
+/** Runs `act` with another version of this function of `fs`. */
+function withFs<K extends 'renameSync' | 'copyFileSync'>(name: K, other: (original: typeof fs[K]) => typeof fs[K], act: () => void) {
+  const mocked = other(nodeFs[name]), spy = vi.spyOn(nodeFs, name).mockImplementation(mocked as never);
   syncBuiltinESMExports();
-  try { finalize(); } finally { spy.mockRestore(); syncBuiltinESMExports(); }
+  try { act(); } finally { spy.mockRestore(); syncBuiltinESMExports(); }
+}
+
+test('the lock is there before Glide reads the index, and one that someone else takes after the commit stays', () => {
+  const { f, finalize, save } = project(), lock = path.join(f.root, '.git/index.lock');
+  f.write('Other.tsx', 'mine'); f.git('add', 'Other.tsx');
+  save('App.tsx', 'after');
+  withFs('copyFileSync', copy => (from, to, mode) => {
+    expect(() => f.git('reset', '-q')).toThrow('index.lock');
+    copy(from, to, mode);
+  }, () => withFs('renameSync', rename => (from, to) => { rename(from, to); fs.writeFileSync(lock, 'theirs'); }, finalize));
   expect(fs.readFileSync(lock, 'utf8')).toBe('theirs');
+  expect(f.git('show', ':Other.tsx')).toBe('mine');
 }, 15000);
+
+test.each([[false], [true]])('a commit that cannot get into the index is taken back, or named when a hook made one after it (%s)', hooked => {
+  const { f, finalize, head, save, hook } = project(), before = head(), full = () => () => { throw new Error('Disk full'); };
+  save('App.tsx', 'after');
+  if (hooked) hook('[ -f .git/once ] && exit; touch .git/once; git commit -q --allow-empty -m hook', 'post-commit');
+  withFs('renameSync', full, () => expect(finalize).toThrow(hooked ? 'could not update git\'s index. Run "git reset -- \':/App.tsx\'"' : 'Disk full'));
+  if (hooked) {
+    expect(f.git('log', '--format=%s')).toBe('hook\neditor change\ninitial\n');
+    f.git('reset', '-q', '--', ':/App.tsx');
+    expect(f.git('status', '--porcelain')).toBe('');
+    return;
+  }
+  expect([head(), f.git('status', '--porcelain')]).toEqual([before, ' M App.tsx\n']);
+  finalize();
+  expect(f.git('status', '--porcelain')).toBe('');
+}, 30000);
 
 test('a commit that a hook makes after the one by Glide stays, and so does what someone staged in a file that a hook changed', () => {
   const { f, finalize, save, hook } = project();
