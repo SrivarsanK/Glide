@@ -140,8 +140,8 @@ test('what another program saves while Glide commits stays out of the commit, an
   const { f, finalize, save, hook } = project();
   f.git('update-index', '--chmod=+x', 'App.tsx'); f.git('commit', '-m', 'mode');
   save('App.tsx', 'after');
-  hook('exit 1');
-  expect(finalize).toThrow();
+  hook('echo not today >&2; exit 1');
+  expect(finalize).toThrow(/^Command failed: git commit .*\snot today/);
   expect(f.git('status', '--porcelain')).toBe(' M App.tsx\n');
   hook('printf formatted > Other.tsx; git add Other.tsx');
   atCommit(() => f.write('App.tsx', 'after, and work by others'));
@@ -231,8 +231,8 @@ test('a commit that cannot get into the index is named when a hook made one afte
   withFs('renameSync', () => () => { throw new Error('Disk full'); }, () => { answered = dispatchGlideWsMessage(ws, { type: 'git-branch-finalize', commitMessage: 'editor change' }, ctx); });
   await answered;
   expect(f.git('log', '--format=%s')).toBe('hook\neditor change\ninitial\n');
-  expect(sent).toMatchObject([{ type: 'git-status', action: 'finalize', success: false, error: expect.stringContaining(`GIT_CONFLICT: Glide made the commit ${f.git('rev-parse', 'HEAD^').trim()}, but`) }]);
-  expect(sent[0].error).toContain('"git status"');
+  expect(sent).toMatchObject([{ type: 'git-status', action: 'finalize', success: false, error: expect.stringContaining(`GIT_CONFLICT: Glide made the commit ${f.git('rev-parse', 'HEAD^').trim()}, and there is a newer one`) }]);
+  expect(sent[0].error).toMatch(/"git status".* The error was: Disk full$/);
   expect(history.getState().stack).toHaveLength(1);
   expect(f.git('show', ':Other.tsx')).toBe('mine');
 }, 15000);
@@ -274,6 +274,15 @@ test.each([
   expect(f.git('diff', '--cached', '--name-status')).toBe(`M\t${staged}\n`);
   expect(f.git('show', `:${staged}`)).toBe('mine');
 }, 30000);
+
+test('the error says that there is a commit when git fails after it made one', () => {
+  const { f, finalize, head, save, hook } = project(), before = head().trim();
+  save('App.tsx', 'after');
+  // Git does not find the parent of this commit any more, so Glide cannot tell whose work is below it.
+  hook('git rev-parse HEAD > .git/shallow', 'post-commit');
+  expect(finalize).toThrow(new RegExp(`GIT_CONFLICT: There is a new commit after ${before}, but .*"git status"`));
+  expect(f.git('log', '--format=%s')).toBe('editor change\n');
+}, 15000);
 
 test.each(['MERGE_HEAD', 'CHERRY_PICK_HEAD'])('nothing is committed while git waits for the end of another commit (%s)', name => {
   const { f, finalize, head, save } = project(), before = head();

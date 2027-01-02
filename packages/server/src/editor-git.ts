@@ -61,10 +61,11 @@ function commitTexts(git: Git, lock: string, swap: () => void, base: string, sta
   try {
     git(['read-tree', base], undefined, own);
     stage(files.map(({ name, mode, text }) => `${mode} ${git(['hash-object', '-w', '--stdin', '--path', name], text).trim()}\t${name}\0`), own);
-    // Its first line is like "[main 1cdbf07] message". A hook can have made another commit after it.
-    const made = /^\[.*? ([0-9a-f]+)\]/.exec(git(['commit', '-m', message], undefined, own))![1];
-    const [commit, parent] = git(['rev-parse', made, `${made}^`]).trim().split('\n');
+    let commit = '', parent = '';
     try {
+      // Its first line is like "[main 1cdbf07] message". A hook can have made another commit after it.
+      const made = /^\[.*? ([0-9a-f]+)\]/.exec(git(['commit', '-m', message], undefined, own))![1];
+      [commit, parent] = git(['rev-parse', made, `${made}^`]).trim().split('\n');
       // A program that does not use git's lock was faster, and this commit would take its work back.
       if (parent !== base) throw new Error('GIT_CONFLICT: Someone else made a commit at the same moment. Try again.');
       // Git's index gets what was committed, and what a hook staged or committed since, except where something else is staged. A file
@@ -74,9 +75,12 @@ function commitTexts(git: Git, lock: string, swap: () => void, base: string, sta
       stage([...changes].filter(([, , , name]) => !taken(name)).map(([, mode, id, name]) => `${mode} ${id}\t${name}\0`), { GIT_INDEX_FILE: lock });
       swap();
     } catch (error) {
-      // The next commit by anyone would take back what the index does not have. Git only removes this one while it is the newest.
+      // Git refused to commit, for instance because of a hook.
+      if (!commit && git(['rev-parse', 'HEAD']).trim() === base) throw error;
+      // The next commit by anyone would take back what the index does not have. Git only removes this one while it is the newest,
+      // and refuses the empty names when Glide does not know which one it is.
       try { git(['update-ref', 'HEAD', parent, commit]); } catch {
-        throw new Error(`GIT_CONFLICT: Glide made the commit ${commit}, but could not update git's index, and there is a newer commit. Look at "git status" before you commit again. What is staged there and not by you would take the commit back. "git restore --staged" on those files repairs that.`);
+        throw new Error(`GIT_CONFLICT: ${commit ? `Glide made the commit ${commit}, and there is a newer one` : `There is a new commit after ${base}`}, but Glide could not update git's index. Look at "git status" before you commit again. What is staged there and not by you would take the commit back. "git restore --staged" on those files repairs that. The error was: ${(error as Error).message}`);
       }
       throw error;
     }
