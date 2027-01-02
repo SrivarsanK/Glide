@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import vm from 'node:vm';
 import { createFrameQueries } from '../../packages/core/src/frame-queries.js';
 import { buildBridgeScript } from '../../packages/vite-plugin/src/index.js';
-import { getEditorHTML } from '../../packages/overlay/src/editor-html.js';
+import { declarations } from './editor-script.js';
 
 const attributes = { source: 'data-gl-source', selected: 'data-glide-selected', hover: 'data-glide-hover' };
 
@@ -94,30 +94,37 @@ test('the function is self-contained, so it runs in the editor page and in the b
   const source = createFrameQueries.toString();
   const run = vm.runInNewContext(`(${source})`)(page(), attributes);
   expect(run('first-container', {})).toEqual({ parentId: 'App.tsx:3:5' });
-  expect(getEditorHTML()).toMatch(/case ["']container-at["']/);
-  expect(buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 4)).toMatch(/case ["']container-at["']/);
+  const served = vm.runInNewContext(`${declarations('createFrameQueries')}\ncreateFrameQueries`)(page(), attributes);
+  expect(served('container-at', { x: 40, y: 60 })).toEqual({ parentId: 'App.tsx:3:5', x: 30, y: 40 });
 });
 
 test('the bridge answers a query from the editor with the same id', () => {
   const sent: any[] = [];
   const listeners: Record<string, ((event: any) => void)[]> = {};
   const parent = { postMessage: (message: any) => sent.push(message) };
-  const main = element('main', 'App.tsx:3:5');
+  const main = element('main', 'App.tsx:3:5', null, 'relative');
   const node = () => ({ style: {}, setAttribute() {}, appendChild() {}, addEventListener() {}, classList: { add() {}, remove() {} } });
   const document: any = { referrer: 'http://127.0.0.1:5173/__glide/', readyState: 'complete', documentElement: node(), head: node(), body: node(),
     createElement: node, addEventListener() {}, querySelectorAll: () => [main], querySelector: () => null, elementFromPoint: () => main };
   const window: any = { parent, top: {}, document, location: { ancestorOrigins: ['http://127.0.0.1:5173'], href: 'http://localhost:5173/' },
     addEventListener: (type: string, listener: (event: any) => void) => { (listeners[type] ||= []).push(listener); },
-    getComputedStyle: () => ({ position: 'static', transform: 'none' }), requestAnimationFrame: () => 0, setTimeout: () => 0, setInterval: () => 0,
+    getComputedStyle: (el: any) => ({ position: el.position || 'static', transform: 'none' }), requestAnimationFrame: () => 0, setTimeout: () => 0, setInterval: () => 0,
     MutationObserver: class { observe() {} }, ResizeObserver: class { observe() {} } };
   window.window = window;
   vm.runInNewContext(buildBridgeScript('data-gl-source', 'data-glide-hover', 'data-glide-selected', 4),
     { ...window, window, document, URL, console, MutationObserver: window.MutationObserver, ResizeObserver: window.ResizeObserver });
-  const message = (origin: string) => ({ source: parent, origin, data: { type: 'glide:query', id: 7, query: 'first-container', payload: {} } });
+  const message = (origin: string, id = 7, query = 'first-container', payload: any = {}) =>
+    ({ source: parent, origin, data: { type: 'glide:query', id, query, payload } });
   for (const listener of listeners.message || []) listener(message('http://evil.test'));
   expect(sent.filter(item => item.type === 'glide:query-result')).toEqual([]);
-  for (const listener of listeners.message || []) listener(message('http://127.0.0.1:5173'));
-  expect(sent.filter(item => item.type === 'glide:query-result')).toEqual([{ type: 'glide:query-result', id: 7, result: { parentId: 'App.tsx:3:5' } }]);
+  for (const listener of listeners.message || []) {
+    listener(message('http://127.0.0.1:5173'));
+    listener(message('http://127.0.0.1:5173', 8, 'container-at', { x: 40, y: 60 }));
+  }
+  expect(sent.filter(item => item.type === 'glide:query-result')).toEqual([
+    { type: 'glide:query-result', id: 7, result: { parentId: 'App.tsx:3:5' } },
+    { type: 'glide:query-result', id: 8, result: { parentId: 'App.tsx:3:5', x: 30, y: 40 } },
+  ]);
 });
 
 function row(display: string, flexDirection = 'row') {
