@@ -91,6 +91,7 @@ export function createCodeHighlighter() {
     'catch', 'finally', 'throw', 'new', 'async', 'await', 'type', 'interface', 'extends',
     'implements', 'class', 'true', 'false', 'null', 'undefined', 'as', 'typeof', 'keyof',
     'readonly', 'void', 'in', 'of', 'instanceof', 'satisfies', 'enum', 'namespace',
+    'yield', 'delete',
   ]);
   const BACKTICK = String.fromCharCode(96);
   const JSON_VALUE = /true\b|false\b|null\b|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?/y;
@@ -758,9 +759,9 @@ export function createCodeHighlighter() {
         // In markup, an apostrophe in text such as Don't is not a string start.
         // It starts a string only when the word before it is a keyword, as in return'x'.
         let textApostrophe = false;
-        if (isMarkup && ch === "'" && i > 0 && /[A-Za-z0-9]/.test(line[i - 1])) {
+        if (isMarkup && ch === "'" && i > 0 && /[\p{L}\p{M}\p{N}]/u.test(line[i - 1])) {
           let w = i;
-          while (w > 0 && /[A-Za-z0-9_$]/.test(line[w - 1])) w--;
+          while (w > 0 && /[\p{L}\p{M}\p{N}_$]/u.test(line[w - 1])) w--;
           textApostrophe = !KEYWORDS.has(line.slice(w, i));
         }
 

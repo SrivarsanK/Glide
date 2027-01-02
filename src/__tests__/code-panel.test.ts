@@ -280,6 +280,17 @@ describe('E6 code panel core helpers', () => {
     const tagTokens = highlighter.tokenizeLines(tag, 'tsx')[0];
     expect(tagTokens.map(t => t.text).join('')).toBe(tag);
     expect(tagTokens.filter(t => t.type === 'string').map(t => t.text)).toEqual(["'box'"]);
+
+    const accented = "<p>José's café</p>";
+    const accentedTokens = highlighter.tokenizeLines(accented, 'tsx')[0];
+    expect(accentedTokens.map(t => t.text).join('')).toBe(accented);
+    expect(accentedTokens.some(t => t.type === 'string')).toBe(false);
+    expect(accentedTokens.find(t => t.text === "José's café")).toEqual({ type: 'plain', text: "José's café" });
+
+    const stringsAfterKeywords = "yield'x' delete've'";
+    const keywordTokens = highlighter.tokenizeLines(stringsAfterKeywords, 'tsx')[0];
+    expect(keywordTokens.map(t => t.text).join('')).toBe(stringsAfterKeywords);
+    expect(keywordTokens.filter(t => t.type === 'string').map(t => t.text)).toEqual(["'x'", "'ve'"]);
   });
 
   test('detects YAML extensions and highlights mappings, scalars, comments, and markers losslessly', () => {
