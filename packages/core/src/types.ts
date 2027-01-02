@@ -63,6 +63,9 @@ export interface ComponentDefinition {
 
 // ── History Types ──────────────────────────────────────────────────────
 
+/** Who saved a file: the user in any editor tab, an agent over MCP, or a program outside Glide. */
+export type Actor = 'you' | 'agent' | 'external';
+
 export interface FileDiff {
   file: string;
   before: string;
@@ -92,9 +95,10 @@ export interface HistoryEntry {
   selectionRemaps?: HistoryRemap[];
   deletedSourceIds?: string[];
   createdSourceIds?: string[];
-  /** True when one or more files in `diffs` changed externally since Glide wrote them. */
-  stale?: boolean;
-  driftedFiles?: string[];
+  /** Whose change it is. Undo without a name takes back the user's own. */
+  actor: Actor;
+  /** Set while the change is undone. The highest one was undone last, and redo starts with it. */
+  undone?: number;
   /** If set, consecutive pushes with same squashKey within squashWindowMs are merged. */
   squashKey?: string;
   squashWindowMs?: number;

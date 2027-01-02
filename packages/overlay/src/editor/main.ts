@@ -1330,7 +1330,8 @@ function applyTransactionMappings(message, untracked = []) {
     path: file.path,
     from: file.oldDigest,
     prior: getFileDigest(file.path) || file.oldDigest,
-    next: file.newDigest
+    next: file.newDigest,
+    revived: file.revived || []
   }));
   // After a save that went unheard, the places in this one can be those of other elements here.
   const unheard = priorDigests.filter(file => file.from && file.prior !== file.from).map(file => file.path);
@@ -1380,10 +1381,10 @@ function applyTransactionMappings(message, untracked = []) {
   staging.remap(message, remap);
 
   // A deleted element keeps its last reference. Remapping it would attach the request to whatever landed there.
-  // shortcut: undo past the snapshot that revived a request detaches it instead of retargeting the source. Upgrade when a restoration should follow the element.
+  // shortcut: undo past the snapshot that revived a request detaches it when the server does not name its element, upgrade when it names every one.
   const restoring = message.action === 'undo' || message.action === 'redo' || typeof message.action === 'number';
   // The reply to a save or a history step names where it landed. Any other change has only the last known position to go by.
-  if (message.history) historyPanel.moveTo(message.history.currentIndex, message.history.stack[message.history.currentIndex]);
+  if (message.history) historyPanel.moveTo(message.history);
   const landed = message.history || historyPanel.position();
   const history = landed.stack;
   const historyIndex = history ? landed.currentIndex : -1;
@@ -1408,10 +1409,10 @@ function applyTransactionMappings(message, untracked = []) {
     if (!pinFollows(item)) return { ...item, digest: versionOf(item) };
     return { ...item, source: remap(item.source), digest: file.next, ...(isRewritten(item) || isUnsure(item) ? { changed: true } : {}) };
   };
-  const movedSource = item => {
-    if (!remaps.length) return false;
-    const at = value => { const parsed = parseSource(value); return parsed ? parsed.line + ':' + parsed.column : ''; };
-    return at(movePin(item).source) !== at(item.source);
+  // The server names each element that a step keeps, also one that stays in its place.
+  const isKept = item => {
+    const { file, line, column, hash } = parseSource(item.source) || {};
+    return pinFollows(item) && remaps.some(({ oldSourceId, oldHash }) => oldSourceId === file + ':' + line + ':' + column && (!hash || hash === oldHash));
   };
   const applyAnchor = item => {
     if (!item || !item.source) return item;
@@ -1422,19 +1423,23 @@ function applyTransactionMappings(message, untracked = []) {
       if (typeof versionOf(item) === 'string') next.digest = next.reviveDigest = versionOf(item);
       return next;
     }
+    const back = item.gone && restoring && file && file.revived.find(({ version, from }) => version === item.reviveDigest && from === parsed.line + ':' + parsed.column);
+    if (back) {
+      // The file is at a new version, and a redo names the element as deleted there. So nothing of the old deletion stays.
+      const { gone, goneEntry, goneDigest, reviveDigest, verifiedEntry, ...live } = item;
+      return { ...live, source: parsed.file + ':' + back.to, digest: file.next };
+    }
     if (item.gone && restoring && file && file.next && file.next === item.reviveDigest && !isPinDeleted(item)) {
       const restored = { ...item };
       delete restored.gone;
       if (historyId) restored.verifiedEntry = historyId;
       delete restored.goneEntry;
-      // An undo or a jump leaves the step that deleted it on the redo stack.
-      // The status names steps by id only: the panel has what they changed.
-      const ids = (history || []).slice(historyIndex + 1).map(entry => entry.id);
-      const later = historyPanel.position().stack.filter(entry => ids.includes(entry.id));
+      // The one undone last left the file with the text from before it.
+      const undone = historyPanel.position().stack.filter(entry => entry.undone).sort((a, b) => b.undone - a.undone);
       const textBefore = entry => entry.diffs?.find(diff => sameSourceFile(diff.file, parsed.file))?.before;
       // Another element can have been deleted at the same place, but not from the text the file has now.
-      const text = later.map(textBefore).find(before => before !== undefined);
-      const deletion = later.find(entry => textBefore(entry) === text && entry.deletedSourceIds?.includes(parsed.file + ':' + parsed.line + ':' + parsed.column));
+      const text = undone.map(textBefore).find(before => before !== undefined);
+      const deletion = undone.find(entry => textBefore(entry) === text && entry.deletedSourceIds?.includes(parsed.file + ':' + parsed.line + ':' + parsed.column));
       if (deletion) restored.goneEntry = deletion.id;
       return restored;
     }
@@ -1442,11 +1447,11 @@ function applyTransactionMappings(message, untracked = []) {
     if (!item.gone && item.goneEntry && historyId && item.goneEntry === historyId) return { ...item, gone: true };
     // A jump can land past that entry. Every later snapshot still contains the deletion.
     const goneAt = (!item.gone && restoring && item.goneEntry && history) ? history.findIndex(entry => entry && entry.id === item.goneEntry) : -1;
-    if (goneAt >= 0 && historyIndex >= goneAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item)) {
+    if (goneAt >= 0 && !history[goneAt].undone && file && file.next && file.next !== item.reviveDigest && !isKept(item)) {
       return { ...item, gone: true };
     }
     const verifiedAt = (!item.gone && restoring && item.verifiedEntry && history) ? history.findIndex(entry => entry && entry.id === item.verifiedEntry) : -1;
-    if (verifiedAt >= 0 && historyIndex < verifiedAt && file && file.next && file.next !== item.reviveDigest && !movedSource(item)) {
+    if (verifiedAt >= 0 && history[verifiedAt].undone && file && file.next && file.next !== item.reviveDigest && !isKept(item)) {
       return { ...item, gone: true };
     }
     return item;
@@ -3181,13 +3186,6 @@ function scaleSelectionLabel(group) { overlaySvg.scaleSelectionLabel(group); }
 const drawOverlay = overlaySvg.drawOverlay;
 const renderSnapGuides = overlaySvg.renderSnapGuides;
 const syncUserGuidesToIframe = overlaySvg.syncUserGuidesToIframe;
-
-window.addEventListener('glide-jump-history', (e) => {
-  const index = e.detail?.index;
-  if (typeof index === 'number') {
-    transport.send({ type: 'JUMP_TO_HISTORY', index });
-  }
-});
 
 // ═══════════════════════════════════════════════════════════════
 // BRIDGE COMMUNICATION (postMessage from iframe)
@@ -6137,9 +6135,9 @@ function showSaveFlash() {
   el.addEventListener('animationend', () => el.remove());
 }
 
-function triggerUndo() {
+function triggerUndo(entry = historyPanel.last(true)) {
   // The transport refuses it while a save is running, and says so itself.
-  if (transport.isOpen() && transport.send({ type: 'undo', entry: historyPanel.last() })) showToast('info', 'Undoing last change...');
+  if (transport.isOpen() && transport.send({ type: 'undo', entry })) showToast('info', 'Undoing last change...');
 }
 window.triggerUndo = triggerUndo;
 
@@ -6301,7 +6299,8 @@ studioShell = createStudioShell({
       showToast('error', 'Not connected to Glide server.');
       return;
     }
-    triggerUndo();
+    // The diff above the button shows this change, whoever made it.
+    triggerUndo(historyPanel.last());
   },
   onOpenBranchModal: function() {
     const btn = document.getElementById('btn-branching');

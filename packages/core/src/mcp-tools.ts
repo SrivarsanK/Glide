@@ -73,7 +73,7 @@ export const MCP_GUIDE = [
 
 export const MCP_INSTRUCTIONS = 'Glide is a visual editor whose canvas is the running app and whose only record is the source code. '
   + 'Use get_selection to see what the user is pointing at, get_requests for what they pinned for you (resolve_request when done), get_source before editing, and the edit tools for style, text and '
-  + 'delete changes so they keep the project conventions and join the user\'s undo history. Refused edits explain why; '
+  + 'delete changes so they keep the project conventions and join the History panel, where the user can undo each one. Refused edits explain why; '
   + 'after STALE_DIGEST, STALE_NODE or CONFLICT, find the element again with get_tree. For anything else (logic, new components), edit the files directly '
   + 'and keep class names and attributes as plain literals so the canvas can still edit them.';
 

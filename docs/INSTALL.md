@@ -278,7 +278,7 @@ Keep `glideSourceStamping()` in your Vite or Astro config so elements remain edi
 
 ## AI agent skills and MCP server
 
-Glide includes three skills for coding agents (`glide`, `glide-component-segregator`, `glide-setup`) and an 18-tool local MCP server that shares the same undo stack as the visual canvas.
+Glide includes three skills for coding agents (`glide`, `glide-component-segregator`, `glide-setup`) and an 18-tool local MCP server whose edits show up in the History panel, where you can undo each one.
 
 Wire both skills and MCP in one command:
 

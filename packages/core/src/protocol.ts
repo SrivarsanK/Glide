@@ -8,7 +8,7 @@ import type { ClassTarget, MutationScope } from './mutation-scope.js';
 import type { RouteEntry } from './routes.js';
 import type { themePanel } from './tailwind-theme.js';
 import type { ThemeTokenWrite } from './theme-writer.js';
-import type { ComponentTreeNode, HistoryEntry, HistoryRemap } from './types.js';
+import type { Actor, ComponentTreeNode, HistoryEntry, HistoryRemap } from './types.js';
 
 // ── Source edits ─────────────────────────────────────────────
 
@@ -117,11 +117,11 @@ interface InsertionPoint {
 export type RequestId = number | string;
 
 interface HistoryStep { transactionId?: string }
-/** Names a step as it was at one time. It keeps its id, but gets a later time when typing adds to it or an undo, redo or jump moves to it. */
+/** Names a change as it was at one time. It keeps its id, but gets a later time when typing adds to it or it is undone or redone. */
 export type HistoryStepName = Pick<HistoryEntry, 'id' | 'timestamp'>;
 
-/** `entry` is the step to take back. When it is not the last one any more, or its time has changed, nothing is undone. */
-interface UndoStep extends HistoryStep { entry?: HistoryStepName }
+/** `entry` is the change to undo or redo. When it is not the same any more, nothing is. Without one it is the user's newest, or the one undone last. */
+interface NamedStep extends HistoryStep { entry?: HistoryStepName }
 
 interface NoFields {}
 
@@ -162,11 +162,12 @@ export interface ClientMessages {
   'git-branch-publish': NoFields;
   /** A bad port still gets a `target-port` reply, because the editor holds the page load until one comes. */
   'set-target-port': { port?: unknown };
-  undo: UndoStep;
-  UNDO: UndoStep;
-  redo: HistoryStep;
-  REDO: HistoryStep;
-  JUMP_TO_HISTORY: HistoryStep & { index?: number };
+  undo: NamedStep;
+  UNDO: NamedStep;
+  redo: NamedStep;
+  REDO: NamedStep;
+  /** `stack` is the list that `index` is for. When the list is not the same any more, nothing changes. */
+  JUMP_TO_HISTORY: HistoryStep & { index?: number; stack?: HistoryStepName[] };
   GET_HISTORY: NoFields;
   /** Asks the server to look for saves it has not noticed yet. It reports them before it answers `synced`. */
   sync: { requestId?: RequestId };
@@ -178,13 +179,14 @@ export type ClientMessage<T extends keyof ClientMessages = keyof ClientMessages>
 
 type Outcome<T> = ({ success: true } & T) | { success: false; error: string };
 
-/** Who saved a file: the user in any editor tab, an agent over MCP, or a program outside Glide. */
-export type Actor = 'you' | 'agent' | 'external';
-
 export interface MutationResult {
   transactionId: string;
   success: boolean;
-  changedFiles: { path: string; relativePath: string; oldDigest: string; newDigest: string; revisionId: string }[];
+  changedFiles: {
+    path: string; relativePath: string; oldDigest: string; newDigest: string; revisionId: string;
+    /** Elements that an undo, redo or jump brought back from a version other than the new one: each place, as `line:column`, in that version and now. */
+    revived?: { version: string; from: string; to: string }[];
+  }[];
   operationResults: { operationId: string; ok: boolean; error?: string }[];
   selectionRemaps: HistoryRemap[];
   error?: string;
@@ -283,7 +285,7 @@ interface HistoryOutcome {
    * Where a save or a history step landed. The editor cannot count on the matching HISTORY_UPDATE having arrived.
    * A request sent again gets its first result, but the position the history is at now.
    */
-  history?: { stack: HistoryStepName[]; currentIndex: number };
+  history?: { stack: Pick<HistoryEntry, 'id' | 'timestamp' | 'undone'>[]; currentIndex: number };
 }
 
 export interface ServerMessages {

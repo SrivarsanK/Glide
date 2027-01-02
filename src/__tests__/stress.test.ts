@@ -9,6 +9,7 @@ import { connectLocal } from './ws-client.js';
 import { startTestProject, closeTestProjects, request } from './server-fixture.js';
 afterEach(closeTestProjects);
 import { GlideServer } from '../../packages/server/src/ws-server.js';
+import { defaultTailwindTheme } from '../../packages/core/src/index.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -149,10 +150,7 @@ describe('[Stress] HistoryStore: beyond maxHistory cap', () => {
     expect(state.stack.length).toBe(50);
     expect(state.currentIndex).toBe(49);
 
-    // Undo should return valid diffs
-    const diffs = store.undo();
-    expect(diffs).not.toBeNull();
-    expect(diffs!.length).toBe(1);
+    expect(store.prepareRestore('undo', { read: () => ({ content: 'v200' }), savers: () => new Set(), isReplaced: () => false, theme: defaultTailwindTheme }).writes).toMatchObject([{ file: 'App.tsx', before: 'v200', after: 'v199' }]);
   });
 });
 
@@ -277,21 +275,13 @@ describe('[Stress] Server: broadcast reaches all 50 clients', () => {
 // ─── 15. Empty/null edge cases in SceneGraph ─────────────────────────────────
 
 
-// ─── 16. HistoryStore: jumpTo out-of-bounds safety ──────────────────────────
+// ─── 16. HistoryStore: jump out-of-bounds safety ──────────────────────────
 
-describe('[Bug] HistoryStore: jumpTo boundary safety', () => {
-  test('jumpTo(-2) returns empty without throwing', () => {
+describe('[Bug] HistoryStore: jump boundary safety', () => {
+  test.each([-2, 999, 0.5])('a jump to %s is refused', index => {
     const store = new HistoryStore();
     store.push({ description: 'A', diffs: [{ file: 'f', before: '1', after: '2' }] });
-    expect(() => store.jumpTo(-2)).not.toThrow();
-    expect(store.jumpTo(-2)).toEqual([]);
-  });
-
-  test('jumpTo beyond stack end returns empty without throwing', () => {
-    const store = new HistoryStore();
-    store.push({ description: 'A', diffs: [{ file: 'f', before: '1', after: '2' }] });
-    expect(() => store.jumpTo(999)).not.toThrow();
-    expect(store.jumpTo(999)).toEqual([]);
+    expect(() => store.prepareRestore(index, { read: () => ({ content: '2' }), savers: () => new Set(), isReplaced: () => false, theme: defaultTailwindTheme })).toThrow('INVALID_HISTORY');
   });
 
   test('setLimit(0) clamped to 1 — push still works', () => {

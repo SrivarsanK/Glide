@@ -1,8 +1,21 @@
 import * as crypto from 'node:crypto';
 import { describe, expect, test, beforeEach, vi } from 'vitest';
-import { HistoryStore } from '../../packages/server/src/history-manager.js';
+import { defaultTailwindTheme } from '../../packages/core/src/index.js';
+import { HistoryStore, type HistoryAction } from '../../packages/server/src/history-manager.js';
 
 const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
+
+/** Plans an undo, redo or jump on files that still hold what Glide saved last. */
+const plan = (store: HistoryStore, action: HistoryAction) =>
+  store.prepareRestore(action, {
+    read: file => ({ content: store.savedDiffs().filter(diff => diff.file === file).pop()!.after }), savers: () => new Set(), isReplaced: () => false, theme: defaultTailwindTheme,
+  });
+
+function step(store: HistoryStore, action: HistoryAction) {
+  const { writes, confirm } = plan(store, action);
+  confirm();
+  return writes;
+}
 
 describe('HistoryStore Undo/Redo System', () => {
   let store: HistoryStore;
@@ -21,19 +34,25 @@ describe('HistoryStore Undo/Redo System', () => {
     expect(state1.stack.length).toBe(1);
     expect(state1.currentIndex).toBe(0);
 
-    // Perform Undo
-    const undoneDiffs = store.undo();
-    expect(undoneDiffs).not.toBeNull();
-    expect(undoneDiffs![0].file).toBe('src/App.tsx');
-    expect(undoneDiffs![0].before).toBe('Initial content');
-    expect(store.getState().currentIndex).toBe(-1);
+    expect(step(store, 'undo')).toMatchObject([{ file: 'src/App.tsx', before: 'First edit', after: 'Initial content' }]);
+    expect(store.getState()).toMatchObject({ currentIndex: -1, stack: [{ actor: 'you', undone: 1 }] });
 
-    // Perform Redo
-    const redoneDiffs = store.redo();
-    expect(redoneDiffs).not.toBeNull();
-    expect(redoneDiffs![0].file).toBe('src/App.tsx');
-    expect(redoneDiffs![0].after).toBe('First edit');
+    expect(step(store, 'redo')).toMatchObject([{ file: 'src/App.tsx', before: 'Initial content', after: 'First edit' }]);
     expect(store.getState().currentIndex).toBe(0);
+    expect(store.getState().stack[0].undone).toBeUndefined();
+  });
+
+  test('a step names its versions until it is undone in a file that others changed since', () => {
+    const file = 'notes.css', a = 'a {}\n', ab = 'a {}\nb {}\n', names = () => store.getState().stack[0].diffs[0].versions;
+    store.push({ description: 'Add b', diffs: [{ file, before: a, after: ab, versions: ['one', 'two'] }] });
+    const restore = (action: HistoryAction, content: string, version?: string) => {
+      const { writes, confirm } = store.prepareRestore(action, { read: () => ({ content, version }), savers: () => new Set(), isReplaced: () => false, theme: defaultTailwindTheme });
+      confirm();
+      return writes[0].versions;
+    };
+    expect([restore('undo', ab, 'two'), names()]).toEqual([['two', 'one'], ['one', 'two']]);
+    expect([restore('redo', a, 'one'), names()]).toEqual([['one', 'two'], ['one', 'two']]);
+    expect([restore('undo', `c {}\n${ab}`), names()]).toEqual([undefined, undefined]);
   });
 
   test('should clear redo stack when recording a new change', () => {
@@ -41,7 +60,7 @@ describe('HistoryStore Undo/Redo System', () => {
       description: 'First edit',
       diffs: [{ file: 'src/App.tsx', before: 'Initial content', after: 'First edit' }]
     });
-    store.undo();
+    step(store, 'undo');
     expect(store.getState().currentIndex).toBe(-1);
 
     store.push({
@@ -68,17 +87,7 @@ describe('HistoryStore Undo/Redo System', () => {
 
     expect(store.getState().stack.length).toBe(3);
 
-    const diff1 = store.undo();
-    expect(diff1![0].before).toBe('V2');
-
-    const diff2 = store.undo();
-    expect(diff2![0].before).toBe('V1');
-
-    const redo1 = store.redo();
-    expect(redo1![0].after).toBe('V2');
-
-    const redo2 = store.redo();
-    expect(redo2![0].after).toBe('V3');
+    expect(['undo', 'undo', 'redo', 'redo'].map(action => step(store, action as HistoryAction)[0].after)).toEqual(['V2', 'V1', 'V2', 'V3']);
   });
 
   test('a typing step keeps its ID and gets a later time with every save in it, even within one millisecond', () => {
@@ -134,7 +143,7 @@ describe('HistoryStore Undo/Redo System', () => {
       createdSourceIds: ['src/App.tsx:3:10'],
     });
 
-    const undoPlan = store.prepareRestore(-1);
+    const undoPlan = plan(store, -1);
     expect(undoPlan.selectionRemaps).toEqual([
       { oldSourceId: 'C:/repo/src/App.tsx:3:55', oldHash: 'bbbb2222', newHash: 'aaaa1111', newDigest: sha256(before), newCoordinates: { line: 3, column: 40 } },
       { oldSourceId: 'src/App.tsx:3:55', oldHash: 'bbbb2222', newHash: 'aaaa1111', newDigest: sha256(before), newCoordinates: { line: 3, column: 40 } },
@@ -143,7 +152,7 @@ describe('HistoryStore Undo/Redo System', () => {
     expect(undoPlan.createdSourceIds).toEqual(['C:/repo/src/App.tsx:3:20', 'src/App.tsx:3:20']);
     undoPlan.confirm();
 
-    const redoPlan = store.prepareRestore(0);
+    const redoPlan = plan(store, 0);
     expect(redoPlan.selectionRemaps).toEqual([
       { oldSourceId: 'C:/repo/src/App.tsx:3:40', oldHash: 'aaaa1111', newHash: 'bbbb2222', newDigest: sha256(after), newCoordinates: { line: 3, column: 55 } },
       { oldSourceId: 'src/App.tsx:3:40', oldHash: 'aaaa1111', newHash: 'bbbb2222', newDigest: sha256(after), newCoordinates: { line: 3, column: 55 } },
@@ -152,7 +161,7 @@ describe('HistoryStore Undo/Redo System', () => {
     expect(redoPlan.createdSourceIds).toEqual(['src/App.tsx:3:10']);
   });
 
-  test('prepareRestore composes chained remaps, create-then-remap, remap-then-delete, and create-then-delete across jumpTo', () => {
+  test('prepareRestore composes chained remaps, create-then-remap, remap-then-delete, and create-then-delete across a jump', () => {
     const s0 = 's0';
     const s1 = 's1';
     const s2 = 's2';
@@ -180,8 +189,8 @@ describe('HistoryStore Undo/Redo System', () => {
     });
 
     // Jump back to initial state, then jump forward across both entries in one step.
-    store.prepareRestore(-1).confirm();
-    const jumpForward = store.prepareRestore(1);
+    plan(store, -1).confirm();
+    const jumpForward = plan(store, 1);
     expect(jumpForward.createdSourceIds).toEqual(['App.tsx:1:15']);
     expect(jumpForward.deletedSourceIds).toEqual(['C:/repo/App.tsx:1:20', 'App.tsx:1:20']);
     expect(jumpForward.selectionRemaps).toEqual([
@@ -201,8 +210,8 @@ describe('HistoryStore Undo/Redo System', () => {
       diffs: [{ file: 'C:/repo/App.tsx', before: s1, after: s0 }],
       deletedSourceIds: ['C:/repo/App.tsx:1:10', 'App.tsx:1:10'],
     });
-    cancelStore.prepareRestore(-1).confirm();
-    const cancelled = cancelStore.prepareRestore(1);
+    plan(cancelStore, -1).confirm();
+    const cancelled = plan(cancelStore, 1);
     expect(cancelled.createdSourceIds).toEqual([]);
     expect(cancelled.deletedSourceIds).toEqual([]);
   });
@@ -241,7 +250,7 @@ describe('HistoryStore Undo/Redo System', () => {
         { oldSourceId: 'src/Button.tsx:1:10', oldHash: 'aaaa1111', newHash: 'bbbb2222', newDigest: untouchedDigest, newCoordinates: { line: 1, column: 10 } },
       ],
     });
-    const undoPlan = store.prepareRestore(-1);
+    const undoPlan = plan(store, -1);
     expect(undoPlan.selectionRemaps).toEqual([
       { oldSourceId: 'src/Button.tsx:1:10', oldHash: 'bbbb2222', newHash: 'aaaa1111', newDigest: untouchedDigest, newCoordinates: { line: 1, column: 10 } },
     ]);
@@ -262,7 +271,7 @@ describe('HistoryStore Undo/Redo System', () => {
       createdSourceIds: ['Alias.tsx:1:25'],
     });
 
-    const undoPlan = store.prepareRestore(-1);
+    const undoPlan = plan(store, -1);
     expect(undoPlan.selectionRemaps).toEqual([
       { oldSourceId: 'Alias.tsx:1:10', oldHash: 'h2', newHash: 'h1', newDigest: sha256(beforeActual), newCoordinates: { line: 1, column: 10 } },
       { oldSourceId: 'C:/repo/src/Actual.tsx:2:5', oldHash: 'h4', newHash: 'h3', newDigest: sha256(beforeActual), newCoordinates: { line: 2, column: 5 } },
@@ -274,24 +283,8 @@ describe('HistoryStore Undo/Redo System', () => {
     ]));
   });
 
-  test('markFileDrifted and prepareRestore resolve aliases against projectRoot without matching nested files by suffix', () => {
+  test('prepareRestore resolves aliases against projectRoot', () => {
     const rooted = new HistoryStore('/repo');
-    rooted.push({
-      description: 'Edit nested App',
-      diffs: [{ file: '/repo/nested/App.tsx', aliases: ['nested/App.tsx'], before: 'n0', after: 'n1' }],
-    });
-    expect(rooted.markFileDrifted('App.tsx', 'root-external')).toBe(false);
-    expect(rooted.markFileDrifted('/repo/App.tsx', 'root-external')).toBe(false);
-    expect(rooted.getState().stack[0].stale).toBeUndefined();
-
-    rooted.push({
-      description: 'Edit root App',
-      diffs: [{ file: '/repo/App.tsx', aliases: ['App.tsx'], before: 'r0', after: 'r1' }],
-    });
-    expect(rooted.markFileDrifted('/repo/nested/App.tsx', 'nested-external')).toBe(true);
-    expect(rooted.getState().stack[0].stale).toBe(true);
-    expect(rooted.getState().stack[1].stale).toBeUndefined();
-
     rooted.push({
       description: 'Edit symlink Alias',
       diffs: [{ file: '/repo/src/Actual.tsx', aliases: ['Alias.tsx'], before: 'a0', after: 'a1' }],
@@ -299,20 +292,8 @@ describe('HistoryStore Undo/Redo System', () => {
         { oldSourceId: '/repo/Alias.tsx:1:10', oldHash: 'h1', newHash: 'h2', newDigest: 'd-forward', newCoordinates: { line: 1, column: 10 } },
       ],
     });
-    expect(rooted.markFileDrifted('/repo/nested/Alias.tsx', 'other')).toBe(false);
-    expect(rooted.getState().stack[2].stale).toBeUndefined();
-
-    const restoreAlias = rooted.prepareRestore(1);
-    expect(restoreAlias.selectionRemaps).toEqual([
+    expect(plan(rooted, -1).selectionRemaps).toEqual([
       { oldSourceId: '/repo/Alias.tsx:1:10', oldHash: 'h2', newHash: 'h1', newDigest: sha256('a0'), newCoordinates: { line: 1, column: 10 } },
     ]);
-
-    const unrooted = new HistoryStore();
-    unrooted.push({
-      description: 'Edit root App without root',
-      diffs: [{ file: '/repo/App.tsx', aliases: ['App.tsx'], before: 'r0', after: 'r1' }],
-    });
-    expect(unrooted.markFileDrifted('/repo/nested/App.tsx', 'nested-external')).toBe(false);
-    expect(unrooted.getState().stack[0].stale).toBeUndefined();
   });
 });

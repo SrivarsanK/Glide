@@ -27,6 +27,7 @@ import {
   type ClientMessage,
   type ComponentTreeNode,
   type GlideConfig,
+  type HistoryStepName,
   type InspectedAnimation,
   type MutationResult,
   type ServerMessage,
@@ -34,7 +35,7 @@ import {
   type WorkspaceObject,
 } from '@srivarsank/core';
 import { inspectJSXProps, jsxElementRange, listWorkspaceObjects } from '@srivarsank/ast-writer';
-import type { HistoryStore } from './history-manager.js';
+import type { HistoryAction, HistoryStore } from './history-manager.js';
 import { type MutationOperation, type MutationService } from './mutation-service.js';
 import { handleInspectScopes } from './edit-scopes.js';
 import type { Place } from './revisions.js';
@@ -756,9 +757,7 @@ async function handleGitBranchMessage(ws: WebSocket, message: ClientMessage<'git
     }
     console.log(formatGlideLog('git', `commit "${commitMessage}"`, { detail: ctx.projectPaths.root }));
     try {
-      const state = ctx.history.getState();
-      finalizeEditorChanges(ctx.projectPaths.root,
-        state.stack.slice(0, state.currentIndex + 1).flatMap(entry => entry.diffs), commitMessage);
+      finalizeEditorChanges(ctx.projectPaths.root, ctx.history.savedDiffs(), commitMessage);
       ctx.history.clear();
       ctx.broadcast({ type: 'HISTORY_UPDATE', ...ctx.history.getState() });
       let branch: string | undefined;
@@ -828,7 +827,11 @@ async function handleHistoryMessage(ws: WebSocket, message: ClientMessage<'undo'
     return;
   }
   try {
-    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, action, 'entry' in message ? message.entry : undefined, ctx.pageOf(ws));
+    // In one order, so that the same request sent again is the same.
+    const nameOf = ({ id, timestamp }: HistoryStepName) => ({ id, timestamp });
+    const step: HistoryAction = message.type === 'JUMP_TO_HISTORY' ? (message.stack ? { jump: message.index!, stack: message.stack.map(nameOf) } : action)
+      : !message.entry ? action : action === 'redo' ? { redo: nameOf(message.entry) } : { undo: nameOf(message.entry) };
+    const result = await ctx.mutations.restoreHistory(transactionId, ctx.history, step, ctx.pageOf(ws));
     const outcome = { action, ...result, history: ctx.history.getPosition() };
     if (result.success) {
       const isNews = ctx.isNews(result);

@@ -6,12 +6,12 @@ import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { encode } from '@jridgewell/sourcemap-codec';
 import type WebSocket from 'ws';
-import type { SourceChange } from '../../packages/core/src/index.js';
+import type { HistoryEntry, SourceChange } from '../../packages/core/src/index.js';
 import { computeNodeHash } from '../../packages/core/src/utils.js';
 import { sameContent } from '../../packages/core/src/version-name.js';
 import { MutationService, contentDigest, type MutationOperation } from '../../packages/server/src/mutation-service.js';
 import { pastedGraphic } from '../../packages/server/src/assets.js';
-import { RevisionLog, lineHunks } from '../../packages/server/src/revisions.js';
+import { changedPlaces, RevisionLog, lineHunks } from '../../packages/server/src/revisions.js';
 import { closeTestProjects, request, startTestProject } from './server-fixture.js';
 
 const roots: string[] = [];
@@ -350,6 +350,9 @@ describe.each([['the save service', serviceBench], ['a running server', serverBe
   });
 });
 
+/** Lets a file with a change in History leave the log like any other, as it does when more than 200 files have one. */
+const letAnyLeave = (revisions: RevisionLog) => { Object.assign(revisions, { kept: () => new Set() }); };
+
 describe('the lines an outside save changed', () => {
   test('are separate groups, each with what it took out and put in', () => {
     expect(lineHunks('a\nb\nc\nd\ne', 'a\nB\nc\nd\nx\ne')).toMatchObject([{ start: 1, removed: 1, added: 1 }, { start: 4, removed: 0, added: 1 }]);
@@ -503,6 +506,16 @@ describe('what a running server tells the open editors', () => {
     await sync(client);
     const saved = heard.filter(message => message.type === 'source-saved').flatMap(message => message.changedFiles.map((file: Heard) => path.basename(file.path)));
     expect([saved, scenes.map(scene => scene.relativeFile).filter(Boolean)]).toEqual([['App.tsx'], ['App.tsx']]);
+  });
+
+  test('a save by another program is listed in the history of every open editor', async () => {
+    const f = await startTestProject(PAGE), a = await f.connect(), b = await f.connect();
+    await request(a, { type: 'get-tree', file: 'App.tsx' }, 'tree');
+    const heard = listen(b, 'HISTORY_UPDATE');
+    f.write('App.tsx', addLines(PAGE));
+    await sync(b);
+    expect(heard.filter(({ type }) => type === 'HISTORY_UPDATE').map(update => (update as unknown as { stack: HistoryEntry[] }).stack.map(entry => [entry.actor, entry.description])))
+      .toEqual([[['external', 'Edited outside Glide: App.tsx']]]);
   });
 
   test('each save by anyone reaches the other editors once, in order, with where the elements went', async () => {
@@ -677,6 +690,34 @@ describe('what a running server tells the open editors', () => {
     for (let index = 2; index < 202; index++) log.observe(name(index), PAGE);
     expect(log.knows(name(1))).toBe(false);
     expect([log.commit(name(1), PAGE, { actor: 'you', moves: new Map(), rewritten: new Set(), back: first }), log.observe(name(1), PAGE)]).toEqual([first, first]);
+  });
+
+  test('a file with a change that Undo can ask about stays in the log while another one can go', () => {
+    const kept = new Set<string>(), log = new RevisionLog(undefined, undefined, undefined, undefined, () => kept);
+    const name = (index: number) => path.join(os.tmpdir(), `kept-${index}.tsx`);
+    const edit = (index: number) => {
+      kept.add(log.observe(name(index), `${index}`));
+      log.commit(name(index), `${index} new`, { actor: 'you', moves: new Map(), rewritten: new Set() });
+    };
+    const known = (...files: number[]) => files.map(index => log.knows(name(index)));
+    edit(0);
+    for (let index = 1; index <= 200; index++) log.observe(name(index), `${index}`);
+    expect(known(0, 1, 2, 200)).toEqual([true, false, true, true]);
+    // When all of them have one, the one that was read first goes, and never the one that is read now.
+    for (let index = 2; index <= 200; index++) edit(index);
+    log.observe(name(201), '201');
+    expect(known(0, 2, 200, 201)).toEqual([false, true, true, true]);
+  });
+
+  test('a version from more than 100 saves ago is too old for an edit, also when Undo can still ask about it', () => {
+    const kept = new Set<string>(), log = new RevisionLog(undefined, undefined, undefined, undefined, () => kept);
+    const file = path.join(os.tmpdir(), 'old.tsx'), first = log.observe(file, PAGE), { line, column } = at(PAGE, '<p>');
+    kept.add(first);
+    for (let index = 0; index < 100; index++) log.observe(file, `// ${index}\n${PAGE}`);
+    expect(log.follow(file, first, 'you', 'style', { line, column })).toMatchObject({ line: line + 1, column });
+    log.observe(file, `// Last\n${PAGE}`);
+    expect(() => log.follow(file, first, 'you', 'style', { line, column })).toThrow('STALE_DIGEST');
+    expect([...log.saversSince(file, PAGE, first)]).toEqual(['external']);
   });
 
   test('the log keeps the names of 10,000 files that left it, and takes any other file for one of those after that', () => {
@@ -935,7 +976,7 @@ describe('what a running server tells the open editors', () => {
     expect(redone.selectionRemaps).toContainEqual(expect.objectContaining({ oldSourceId: id('<p>', PAGE), newCoordinates: at('<p>', SHORT) }));
   });
 
-  test('a jump that leaves a file as it is says nothing about the elements in it', async () => {
+  test('a jump that leaves the text of a file as it is tells which elements are in it now', async () => {
     const f = await startTestProject(PAGE), client = await f.connect(), { file, line, column } = target('<p>');
     const tree = async () => (await request(client, { type: 'get-tree', file }, 'tree')).digest as string;
     const edit = async (at: number, change: SourceChange) =>
@@ -948,8 +989,12 @@ describe('what a running server tells the open editors', () => {
     await edit(column, { type: 'delete' });
     expect(f.read()).toBe(PAGE);
     const version = await tree(), jumped = await request(client, { type: 'JUMP_TO_HISTORY', transactionId: randomUUID(), index: -1 });
-    expect(jumped).toMatchObject({ success: true, changedFiles: [], selectionRemaps: [], deletedSourceIds: [], createdSourceIds: [], rewrittenSourceIds: [] });
-    expect([f.read(), await tree()]).toEqual([PAGE, version]);
+    // The copy is gone, and the element that was deleted is in its place.
+    const place = `${line}:${column}`, [change] = jumped.changedFiles;
+    expect(jumped).toMatchObject({ success: true, changedFiles: [{ oldDigest: version, revived: [{ from: place, to: place }] }] });
+    expect(jumped.selectionRemaps.map(({ oldSourceId }: { oldSourceId: string }) => oldSourceId)).not.toContain(`App.tsx:${place}`);
+    expect(change.newDigest).not.toBe(version);
+    expect([f.read(), await tree()]).toEqual([PAGE, change.newDigest]);
   });
 
   test('a jump that fails does not write a file of which only the version would change', async () => {
@@ -1348,6 +1393,7 @@ describe('what a running server tells the open editors', () => {
       ownerReadonly: Map<string, string>; watcher: { emit(event: string, file: string): void }; mutations: MutationService;
     };
     const tree = async () => (await request(client, { type: 'get-tree', file: 'App.tsx' }, 'tree')).digest as string;
+    letAnyLeave(revisions);
     const leave = () => {
       for (let index = 0; index < 200; index++) revisions.observe(path.join(f.root, `other-${index}.tsx`), 'a');
       expect(revisions.knows(file)).toBe(false);
@@ -1426,8 +1472,12 @@ describe('what a running server tells the open editors', () => {
     for (const letters of ['N', 'Ne', 'New']) {
       expect((await request(client, { type: 'edit', transactionId: randomUUID(), ...target('<p>'), expectedDigest: await tree(), change: text(letters) })).success).toBe(true);
     }
+    const readOthers = () => { for (let index = 0; index < 200; index++) revisions.observe(path.join(f.root, `other-${index}.tsx`), 'a'); };
+    readOthers();
+    expect(revisions.knows(file)).toBe(true);
     // The log of the file is gone, so only the step in History still names that version.
-    for (let index = 0; index < 200; index++) revisions.observe(path.join(f.root, `other-${index}.tsx`), 'a');
+    letAnyLeave(revisions);
+    readOthers();
     expect(revisions.knows(file)).toBe(false);
     expect((await request(client, { type: 'undo', transactionId: randomUUID() })).success).toBe(true);
     expect([f.read(), await tree()]).toEqual([PAGE, first]);
@@ -1439,6 +1489,7 @@ describe('what a running server tells the open editors', () => {
     const { left } = revisions as unknown as { left: Map<string, string> };
     const { line, column } = target('<p>'), copy = column + '<p>Body</p>'.length, unknown = 'UNMAPPED_SOURCE: the source map does not match the file';
     let others = 0;
+    letAnyLeave(revisions);
     const read = (count: number) => { while (count--) revisions.observe(path.join(f.root, `other-${others++}.tsx`), 'a'); };
     const leave = () => {
       read(200);
@@ -1494,6 +1545,64 @@ describe('what a running server tells the open editors', () => {
       expect(await tree()).not.toBe(between);
     }
     expect(await tree()).toBe(again);
+  });
+
+  test('an element that Undo took out of a file with a later change by another program is refused again after Redo', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), { ownerReadonly } = f.server as unknown as { ownerReadonly: Map<string, string> };
+    const unknown = 'UNMAPPED_SOURCE: the source map does not match the file', { file, line, column } = target('<p>'), copy = column + '<p>Body</p>'.length;
+    const edit = async (at: object, change: SourceChange) => {
+      const { digest } = await request(client, { type: 'get-tree', file }, 'tree');
+      return (await request(client, { type: 'edit', transactionId: randomUUID(), file, ...at, expectedDigest: digest, change })).error;
+    };
+    expect(await edit({ line, column }, { type: 'duplicate' })).toBeUndefined();
+    f.write('App.tsx', `// Added\n${f.read()}`);
+    await request(client, { type: 'get-tree', file }, 'tree');
+    ownerReadonly.set(`App.tsx:${line + 1}:${copy}`, unknown);
+    expect((await request(client, { type: 'undo', transactionId: randomUUID() })).success).toBe(true);
+    expect([f.read(), ownerReadonly.size]).toEqual([`// Added\n${PAGE}`, 0]);
+    expect((await request(client, { type: 'redo', transactionId: randomUUID() })).success).toBe(true);
+    expect(await edit({ line: line + 1, column: copy }, { type: 'delete' })).toBe(unknown);
+  });
+
+  test.each([
+    ['a line above it', [`// Added\n${PAGE}`]],
+    ['the same text again', [`${PAGE}// Added\n`, PAGE]],
+  ])('an element that Redo brings back is refused again when another program saved %s after the Undo', async (_name, saves) => {
+    const f = await startTestProject(PAGE), client = await f.connect(), { ownerReadonly } = f.server as unknown as { ownerReadonly: Map<string, string> };
+    const unknown = 'UNMAPPED_SOURCE: the source map does not match the file', { file, line, column } = target('<p>'), copy = column + '<p>Body</p>'.length;
+    const tree = async () => (await request(client, { type: 'get-tree', file }, 'tree')).digest as string;
+    const edit = async (at: object, change: SourceChange) =>
+      (await request(client, { type: 'edit', transactionId: randomUUID(), file, ...at, expectedDigest: await tree(), change })).error;
+    expect(await edit({ line, column }, { type: 'duplicate' })).toBeUndefined();
+    ownerReadonly.set(`App.tsx:${line}:${copy}`, unknown);
+    expect((await request(client, { type: 'undo', transactionId: randomUUID() })).success).toBe(true);
+    for (const text of saves) {
+      f.write('App.tsx', text);
+      await tree();
+    }
+    expect((await request(client, { type: 'redo', transactionId: randomUUID() })).success).toBe(true);
+    const now = line + (saves.length === 1 ? 1 : 0);
+    expect(await edit({ line: now, column: copy }, text('New'))).toBe(unknown);
+    // The one that was there all the time is not the one that it was found out for.
+    expect(await edit({ line: now, column }, text('New'))).toBeUndefined();
+  });
+
+  test('an element that Undo brings back into a file with a later change is refused again, and one that was there keeps what is known now', async () => {
+    const f = await startTestProject(PAGE), client = await f.connect(), { ownerReadonly } = f.server as unknown as { ownerReadonly: Map<string, string> };
+    const unknown = 'UNMAPPED_SOURCE: the source map does not match the file', file = 'App.tsx', item = target('<li>One'), title = target('<h1');
+    const tree = async () => (await request(client, { type: 'get-tree', file }, 'tree')).digest as string;
+    const edit = async (at: object, change: SourceChange) =>
+      (await request(client, { type: 'edit', transactionId: randomUUID(), file, ...at, expectedDigest: await tree(), change })).error;
+    for (const { line, column } of [item, title]) ownerReadonly.set(`App.tsx:${line}:${column}`, unknown);
+    expect(await edit(target('<ul>'), { type: 'delete' })).toBeUndefined();
+    // A lookup finds out that the title can be edited.
+    ownerReadonly.delete(`App.tsx:${title.line}:${title.column}`);
+    f.write('App.tsx', `// Added\n${f.read()}`);
+    await tree();
+    expect((await request(client, { type: 'undo', transactionId: randomUUID() })).success).toBe(true);
+    expect(f.read()).toBe(`// Added\n${PAGE}`);
+    expect(await edit({ line: item.line + 1, column: item.column }, text('New'))).toBe(unknown);
+    expect(await edit({ line: title.line + 1, column: title.column }, text('New'))).toBeUndefined();
   });
 
   test('a component stays read-only when it is looked up before Glide has seen the save of another program', async () => {
@@ -1685,10 +1794,20 @@ describe('what a running server tells the open editors', () => {
     const now = source('<ul>', f.read());
     expect((await callTool(f, 'insert_markup', { source: now, markup: '<li>New</li>', expectedDigest: digest })).isError).toBeFalsy();
     expect(f.read().match(/<li>New/g)).toHaveLength(2);
-    for (let step = 0; step < 4; step++) expect((await request(client, { type: 'undo', transactionId: randomUUID() })).success).toBe(true);
+    // Undo only takes back the user's own changes, so these are named.
+    const { stack } = await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+    for (const { id, timestamp } of stack.reverse()) expect((await request(client, { type: 'undo', transactionId: randomUUID(), entry: { id, timestamp } })).success).toBe(true);
     expect(f.read()).toBe(PAGE);
     expect((await insert('<li>New</li>')).isError).toBeFalsy();
-    for (const type of ['undo', 'redo'] as const) expect((await request(client, { type, transactionId: randomUUID() })).success).toBe(true);
+    const { id } = (await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE')).stack.at(-1);
+    const again = async (type: 'undo' | 'redo') => {
+      const { timestamp } = (await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE')).stack.find((entry: Heard) => entry.id === id);
+      expect((await request(client, { type, transactionId: randomUUID(), entry: { id, timestamp } })).success).toBe(true);
+    };
+    await again('undo');
+    // Something else is saved before the insertion comes back.
+    f.write('App.tsx', f.read().replace('Foot', 'Feet'));
+    await again('redo');
     expect((await insert('<li>New</li>')).text).toMatch(/STALE_DIGEST: .*already/);
     expect(f.read().match(/<li>New/g)).toHaveLength(1);
   });
@@ -1697,16 +1816,22 @@ describe('what a running server tells the open editors', () => {
     const f = await startTestProject(PAGE), client = await f.connect(), expectedDigest = contentDigest(PAGE);
     const insert = (version = expectedDigest) => callTool(f, 'insert_markup', { source: `App.tsx:${target('<ul>').line}:${target('<ul>').column}`, markup: '<li>New</li>', expectedDigest: version });
     const send = async (type: string, more = {}) => expect((await request(client, { type, transactionId: randomUUID(), ...more })).error ?? '').toBe('');
+    // Undo only takes back the user's own changes, so the newest change is named.
+    const last = async (type: 'undo' | 'redo') => {
+      const { stack } = await request(client, { type: 'GET_HISTORY' }, 'HISTORY_UPDATE');
+      const { id, timestamp } = stack.filter((entry: Heard) => type === 'redo' || !entry.undone).at(-1);
+      await send(type, { entry: { id, timestamp } });
+    };
     const color = () => send('edit', { ...target('<p>'), expectedDigest: contentDigest(f.read()), change: style({ color: 'red' }) });
     expect((await insert()).isError).toBeFalsy();
-    await send('undo');
+    await last('undo');
     await color();
     expect((await insert()).isError).toBeFalsy();
-    await send('undo');
-    await send('undo');
+    await last('undo');
+    await last('undo');
     expect(f.read()).toBe(PAGE);
     await color();
-    await send('undo');
+    await last('undo');
     expect((await insert()).isError).toBeFalsy();
     const inserted = contentDigest(f.read());
     await color();
@@ -1716,11 +1841,11 @@ describe('what a running server tells the open editors', () => {
     await send('JUMP_TO_HISTORY', { index: -1 });
     // The agent asks for another one after the first, which was undone while it read the file.
     expect((await insert(inserted)).isError).toBeFalsy();
-    await send('undo');
+    await last('undo');
     await send('JUMP_TO_HISTORY', { index: -1 });
     expect((await insert()).isError).toBeFalsy();
-    await send('undo');
-    await send('redo');
+    await last('undo');
+    await last('redo');
     const { revisions } = (f.server as unknown as { mutations: MutationService }).mutations, saved = f.read();
     for (let count = 1; count <= 102; count++) {
       const code = `${saved}// ${count}\n`;
@@ -2165,4 +2290,21 @@ test('no order of outside saves makes an edit land on another element', () => {
   // The check means something only if both happen often.
   expect(followed).toBeGreaterThan(500);
   expect(refused).toBeGreaterThan(200);
+});
+
+test.each<[string, string, (code: string) => string, string[]]>([
+  ['the text of an element in it', 'App.tsx', code => code.replace('Body', 'Mine'), ['p']],
+  ['an attribute beside an element', 'App.tsx', code => code.replace('Old', 'Mine'), ['b', 'section']],
+  ['its own text', 'App.vue', code => code.replace('Hello', 'Mine'), ['section']],
+  ['nothing but the space in its text', 'App.html', code => code.replace('one\n  two', 'one\n two'), ['pre']],
+  ['an element less', 'App.vue', code => code.replace('    <p>Body</p>\n', ''), ['p']],
+  ['an element more', 'App.tsx', code => code.replace('    <p>', '    <em>New</em>\n    <p>'), ['section']],
+  ['an element more and no space around it', 'App.tsx', code => code.replace('Hello', '<em>New</em>Hello'), ['section']],
+])('a change is about the element with %s', (_, file, change, tags) => {
+  const page = '<main>\n  <section\n    title="Old" content={<b>x</b>}\n  >\n    Hello\n    <p>Body</p>\n  </section>\n</main>';
+  let code = `const App = () => (\n${page}\n);\n`;
+  if (file.endsWith('.html')) code = '<main>\n  <pre>one\n  two</pre>\n</main>\n';
+  else if (file.endsWith('.vue')) code = `<template>\n${page.replace(' content={<b>x</b>}', '')}\n</template>\n`;
+  const lines = code.split('\n'), places = changedPlaces(file, code, change(code));
+  expect(places.map(place => { const [line, column] = place.split(':').map(Number); return /^<(\w+)/.exec(lines[line - 1].slice(column - 1))![1]; }).sort()).toEqual(tags);
 });

@@ -477,6 +477,7 @@ describe('editor-assets, HTTP update routes, and Carbon Obsidian overlay invaria
       'glide-mcp-panel': mkEl('glide-mcp-panel'),
       'glide-history': mkEl('glide-history'),
       'glide-assets': mkEl('glide-assets'),
+      'git-dirty-count': mkEl('git-dirty-count'),
     };
     const prevDoc = (globalThis as any).document;
     (globalThis as any).document = {
@@ -503,6 +504,14 @@ describe('editor-assets, HTTP update routes, and Carbon Obsidian overlay invaria
         onOpenPublishModal: noop,
         onReloadTarget: noop,
       });
+
+      const change = { description: 'Edit', actor: 'you', diffs: [{ file: 'App.tsx', before: 'a', after: 'b' }] };
+      const outside = { description: 'Edited outside Glide: App.tsx', actor: 'external', diffs: [] };
+      // Saves by other programs are listed in History, but they are not changes that Glide made.
+      for (const [stack, current] of [[[change, outside], 0], [[outside, { ...change, undone: 1 }], -1]] as const) {
+        shell.syncHistoryDiff([...stack], current, 0);
+        expect(elements['git-dirty-count'].textContent).toBe('1 modified');
+      }
 
       shell.setRailMode('history');
       expect(elements['glide-history'].style.display).toBe('flex');

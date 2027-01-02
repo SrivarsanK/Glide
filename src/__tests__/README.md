@@ -85,6 +85,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `assets.test.ts`: Asset board scanning, image dimensions, Used-In references, sandboxed previews, and uploads.
 - `editor-git.test.ts`: Branch mode isolation, scoped commits, push, and PR publish.
 - `history.test.ts`: Single-file `HistoryStore` push/undo/redo, redo clearing, and typing-squash contiguity.
+- `selective-undo.test.ts`: Undo, redo and jumps in files that an agent or another program also saved, two changes to one element, and the merge under them.
 - `hmr-proxy.test.ts`: Standalone HTTP/WebSocket proxy forwarding and HMR upgrades.
 - `hosted-editor.test.ts`: Hosted `/__glide/` loopback isolation, redirects, and origin guards.
 - `mcp.test.ts`: HTTP `/__glide/mcp` endpoint auth, all 18 MCP tool handlers, and React owner-stack proof checks.
@@ -108,7 +109,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 - `canvas-viewport.test.ts`: Canvas zoom, pan, fit-to-screen, and coordinate conversions.
 - `comments.test.ts`: Canvas comments, element-pinned agent requests, and detached-pin tracking.
 - `editor-artboards.test.ts`: `createArtboards`: moving the editing stage, breakpoint and page artboards, settings, dragging, the saved layout, and which artboards a message reaches.
-- `editor-history.test.ts`: `createHistory`: the panel, its steps and the current one, jumps, and which step is new.
+- `editor-history.test.ts`: `createHistory`: the panel, its steps and the current one, jumps, the button that undoes one step, and which step is new.
 - `editor-layers.test.ts`: `createLayers`: the element tree of each artboard, search, selecting and following the selection, text edits in a row, reordering, lock and hide, and which trees are asked for.
 - `editor-navigation.test.ts`: Editor keyboard shortcuts (`Ctrl+G`, `Ctrl/Cmd+Shift+Z`, `Shift+G`, `Shift+1`/`Shift+2`, `?` help dialog), input/popover shortcut suppression, and `Space` panning.
 - `editor-preview.test.ts`: `createLivePreview`: opening, following the page, reload after a save, animation replay, pop-out, and resizing.

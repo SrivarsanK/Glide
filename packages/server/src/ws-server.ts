@@ -8,7 +8,7 @@ import { buildComponentTree, parseSourceRef, sameContent, GlideConfig, DEFAULT_C
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import { parseJSXElements, inspectJSXAnimation, listWorkspaceObjects, readV3Animation } from '@srivarsank/ast-writer';
-import { HistoryStore } from './history-manager.js';
+import { HistoryStore, type RestoreOrigin } from './history-manager.js';
 import { MutationService, isThemeChange, type MutationOperation } from './mutation-service.js';
 import type { OutsideSave, Place } from './revisions.js';
 import { summarizeMutationForLog } from './mutation-log.js';
@@ -178,11 +178,12 @@ export class GlideServer {
       },
       onOutsideSave: save => this.announceOutsideSave(save),
       onUnseenSave: file => this.moveReadonly(file),
+      keptVersions: () => this.history.versions(),
       needsVersion: file => {
         const prefix = this.ownerPrefix(file);
         return !!prefix && [...this.ownerReadonly.keys(), ...this.pastReadonly.keys()].some(key => key.startsWith(prefix));
       },
-      onSaved: (file, moves, from, to) => this.moveReadonly(file, moves, from, to),
+      onSaved: (file, moves, from, to, origin) => this.moveReadonly(file, moves, from, to, false, origin),
       readOnlyReason: (file, line, column) => this.ownerReadonly.get(this.ownerKey(file, line, column) ?? ''),
     });
     this.port = port;
@@ -363,6 +364,8 @@ export class GlideServer {
   private announceOutsideSave({ file, content, oldDigest, newDigest, moves, rewritten, gone, created }: OutsideSave): void {
     const relativePath = this.projectPaths.relative(file), names = [file.replace(/\\/g, '/'), relativePath];
     const ids = (places: string[]) => names.flatMap(name => places.map(place => `${name}:${place}`));
+    this.history.noteOutsideSave(relativePath);
+    this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
     this.broadcast({
       type: 'source-saved', actor: 'external', transactionId: randomUUID(), success: true, operationResults: [],
       changedFiles: [{ path: file, relativePath, oldDigest, newDigest, revisionId: randomUUID() }],
@@ -388,7 +391,7 @@ export class GlideServer {
    * Takes the read-only verdicts of a saved file along with their elements, or drops them so that they cannot reach other ones.
    * When the file is back at an older version, such as after Redo, the verdicts of that version hold again.
    */
-  private moveReadonly(filePath: string, moves?: ReadonlyMap<string, Place>, from?: string, to?: string, outside = false): void {
+  private moveReadonly(filePath: string, moves?: ReadonlyMap<string, Place>, from?: string, to?: string, outside = false, origin?: RestoreOrigin): void {
     const prefix = this.ownerPrefix(filePath);
     if (!prefix) return;
     const held = [...this.ownerReadonly].filter(([key]) => key.startsWith(prefix));
@@ -397,6 +400,11 @@ export class GlideServer {
     for (const [key, reason] of this.pastReadonly.get(prefix + to) ?? []) {
       // A lookup can have found out since then what an element is that was there all the time.
       if (reason !== UNKNOWN_OWNER || !reached.has(key)) this.ownerReadonly.set(key, reason);
+    }
+    // A merged text is no older version, so only the elements that come back take theirs from the version they come from.
+    for (const [key, reason] of (origin && this.pastReadonly.get(prefix + origin.version)) ?? []) {
+      const now = origin!.moves.get(key.slice(prefix.length));
+      if (now && !reached.has(at(now))) this.ownerReadonly.set(at(now), reason);
     }
     this.pastReadonly.delete(prefix + from);
     if (from && held.length) this.pastReadonly.set(prefix + from, held);
@@ -418,12 +426,8 @@ export class GlideServer {
       console.log(formatGlideLog('debug', `File drift detected on ${filePath}, bumping generation counter to ${generation}`));
     }
 
-    // Bidirectional sync: update stale history flags and parse JSX elements on drift
     try {
       const diskContent = content ?? (fs.existsSync(filePath) && this.projectPaths.contains(filePath) ? fs.readFileSync(filePath, 'utf-8') : undefined);
-      if (this.history.markFileDrifted(filePath, diskContent)) {
-        this.broadcast({ type: 'HISTORY_UPDATE', ...this.history.getState() });
-      }
       if (diskContent !== undefined) {
         const ext = path.extname(filePath).toLowerCase();
         if (ext === '.css' || /tailwind\.config\./i.test(filePath)) {
