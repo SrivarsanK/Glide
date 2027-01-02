@@ -100,6 +100,12 @@ const layoutKeys = ['display', 'flexDirection', 'flexWrap', 'flexFlow', 'gap', '
 const styleKey = (item: t.Node) => !t.isObjectProperty(item) || item.computed ? null
   : t.isIdentifier(item.key) ? item.key.name : t.isStringLiteral(item.key) ? item.key.value : null;
 /** A layout declaration with a written value, which a group's wrapper can copy. */
+/** A copy of a node whose comments stay where they are. */
+function withoutComments<T extends t.Node>(node: T): T {
+  const copy = t.cloneNode(node);
+  t.traverseFast(copy, item => { t.removeComments(item); });
+  return copy;
+}
 function layoutProperty(item: t.Node): item is t.ObjectProperty {
   const key = styleKey(item);
   if (!key || !layoutKeys.includes(key)) return false;
@@ -121,7 +127,7 @@ function groupLayout(parent: t.JSXElement | t.JSXFragment): t.JSXAttribute[] {
   }));
   if (classText === null || !styleRead) return [];
   const classes = classText.split(/\s+/).filter(layoutClass);
-  const properties = object ? object.properties.filter(layoutProperty).map(item => t.cloneNode(item)) : [];
+  const properties = object ? object.properties.filter(layoutProperty).map(withoutComments) : [];
   return [
     ...(classes.length ? [t.jsxAttribute(t.jsxIdentifier('className'), t.stringLiteral(classes.join(' ')))] : []),
     ...(properties.length ? [t.jsxAttribute(t.jsxIdentifier('style'), t.jsxExpressionContainer(t.objectExpression(properties)))] : []),
@@ -224,7 +230,7 @@ export function mutateStructure(ast: t.File, target: t.JSXElement, change: Struc
       throw new Error('UNSUPPORTED_OPERATION: Destination children are controlled by props or a spread.');
     }
     parent.openingElement.selfClosing = false;
-    parent.closingElement ||= t.jsxClosingElement(t.cloneNode(tag));
+    parent.closingElement ||= t.jsxClosingElement(withoutComments(tag));
   }
   function cloneStatic(node: t.JSXElement, acrossScope = false): t.JSXElement {
     function staticExpression(expression: t.Node): boolean {

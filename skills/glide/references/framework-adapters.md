@@ -8,7 +8,7 @@ A writer **refuses** an edit that it cannot make exactly (`UNSUPPORTED_OPERATION
 
 ## 1. React / JSX / TSX (`packages/ast-writer`)
 
-- **Engine**: `recast` with `@babel/parser` (TypeScript and JSX). Changed text is spliced into the original source, so formatting, comments and quotes stay as written.
+- **Engine**: `@babel/parser` (TypeScript and JSX). Changed text is spliced into the original source, so formatting, comments and quotes stay as written. A change that cannot be written that way is refused.
 - **Entry point**: `transformJSXBatch(source, operations, { theme })`.
 - **Supported**:
   - Class edits on a static `className`, on `cn` / `clsx` / `cx` / `classnames` / `classNames` / `twMerge` / `twJoin` / `cva` / arrays / `clsx` objects / template-literal class expressions, and on individual `cva` variant options.

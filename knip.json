@@ -10,7 +10,6 @@
         "@fontsource/inter",
         "@vue/compiler-sfc",
         "html-dom-parser",
-        "recast",
         "svelte",
         "@srivarsank/core",
         "@srivarsank/ast-writer",

@@ -1,12 +1,11 @@
 import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
-import { parse as recastParse, print as recastPrint } from 'recast';
 import { mutateStructure, structuralKinds } from './structure.js';
 import { mutateProp, setAttribute } from './props.js';
 import { layoutStyles } from './layout.js';
 import { readClassExpression, type BindingScope } from './class-expression.js';
 import { attributeNamed, mutateClass, mutateStyle, releaseTransition, staticClassValue } from './element-mutate.js';
-import { createTsParser, printEditedResult } from './jsx-print.js';
+import { originalOf, parseEditable, printEdited } from './splice.js';
 import { DEFAULT_THEME, getNewClass, updateClassString } from './tailwind-class-plan.js';
 import {
   assertTransitionResult,
@@ -124,7 +123,6 @@ interface PrimaryFileState {
   isPrimary: true;
   batch: JSXFileBatch;
   ast: t.File;
-  untouchedAst: t.File;
   nodes: t.JSXElement[];
   originalNodes: t.JSXElement[];
   scopes: Map<t.JSXElement, BindingScope>;
@@ -145,7 +143,6 @@ interface ExternalFileState {
   file: string;
   source: string;
   ast: t.File;
-  untouchedAst: t.File;
   nodes: t.JSXElement[];
   originalNodes: t.JSXElement[];
   dirty: boolean;
@@ -158,22 +155,19 @@ function mapJsxNodes(
   ast: t.File,
   nodes: t.JSXElement[],
   originalNodes: t.JSXElement[],
-  printedCode: string,
-  printedAst: t.File | null,
-  parseOpts: { jsx?: boolean; filePath?: string },
+  printed: { code: string; ast: t.File },
   expectedStaticClasses?: Map<t.JSXElement, string>,
 ) {
   const survivingNodes = jsxNodes(ast);
-  const checked = printedAst ?? parseTSX(printedCode, parseOpts);
   const checkedNodes: t.JSXElement[] = [];
   const locations: { line: number; column: number; hash: string }[] = [];
-  t.traverseFast(checked, item => {
+  t.traverseFast(printed.ast, item => {
     if (!t.isJSXElement(item)) return;
     checkedNodes.push(item);
     locations.push({
       line: item.loc!.start.line,
       column: item.loc!.start.column + 1,
-      hash: computeNodeHash(printedCode.slice(item.start!, item.end!)),
+      hash: computeNodeHash(printed.code.slice(item.start!, item.end!)),
     });
   });
   if (locations.length !== survivingNodes.length) throw new Error('INVALID_OUTPUT: The printed JSX structure changed unexpectedly.');
@@ -367,16 +361,9 @@ function runJSXTransaction(
       throw new Error('UNSUPPORTED_OPERATION: A structural action must have its own transaction.');
     }
     const parseOpts = { jsx: batch.jsx, filePath: batch.filePath };
-    const ast = recastParse(batch.source, { parser: createTsParser(parseOpts) }) as t.File;
+    const ast = parseEditable(batch.source, parseOpts);
     const nodes = jsxNodes(ast);
-    // Recast expands leading tabs and normalizes line endings before parsing.
-    // Resolve public coordinates and hashes against Babel's untouched input,
-    // then pair the structure-identical trees by traversal order.
-    const untouchedAst = parseTSX(batch.source, parseOpts);
-    const originalNodes = jsxNodes(untouchedAst);
-    if (nodes.length !== originalNodes.length) {
-      throw new Error('INVALID_OUTPUT: Source JSX tree did not match recast AST.');
-    }
+    const originalNodes = nodes.map(node => originalOf(node)!);
     const resolve = (id: string): t.JSXElement => {
       const parsed = parseSourceRef(id, { allowHash: true, allowLocal: true, minCoord: 0 });
       if (!parsed) throw new Error('INVALID_TARGET: An exact source reference is required.');
@@ -412,7 +399,6 @@ function runJSXTransaction(
       isPrimary: true,
       batch,
       ast,
-      untouchedAst,
       nodes,
       originalNodes,
       scopes,
@@ -428,21 +414,15 @@ function runJSXTransaction(
             loadExternalAst: (file, extSource) => {
               let entry = astByFile.get(file);
               if (!entry) {
-                const extAst = recastParse(extSource, { parser: createTsParser({ filePath: file }) }) as t.File;
-                const extUntouched = parseTSX(extSource, { filePath: file });
+                const extAst = parseEditable(extSource, { filePath: file });
                 const extNodes = jsxNodes(extAst);
-                const extOriginalNodes = jsxNodes(extUntouched);
-                if (extNodes.length !== extOriginalNodes.length) {
-                  throw new Error('INVALID_OUTPUT: Source JSX tree did not match recast AST.');
-                }
                 entry = {
                   isPrimary: false,
                   file,
                   source: extSource,
                   ast: extAst,
-                  untouchedAst: extUntouched,
                   nodes: extNodes,
-                  originalNodes: extOriginalNodes,
+                  originalNodes: extNodes.map(node => originalOf(node)!),
                   dirty: false,
                 };
                 astByFile.set(file, entry);
@@ -484,15 +464,15 @@ function runJSXTransaction(
       const finalClass = staticClassValue(attributeNamed(node, 'className'));
       if (finalClass !== undefined) expectedStaticClasses.set(node, finalClass);
     }
-    const parseOpts = { jsx: state.batch.jsx, filePath: state.batch.filePath };
-    const printed = printEditedResult(state.batch.source, state.ast, { untouchedAst: state.untouchedAst, ...parseOpts });
-    const code = printed.code;
-    assertTransitionResult(code, state.named.values(),
-      [...state.named].filter(([, name]) => name === '').map(([node]) => recastPrint(node.openingElement).code));
-    const mapped = mapJsxNodes(state.batch.source, state.ast, state.nodes, state.originalNodes, code, printed.ast, parseOpts, expectedStaticClasses);
+    const printed = printEdited(state.batch.source, state.ast, { jsx: state.batch.jsx, filePath: state.batch.filePath });
+    const cleared = [...state.named].filter(([, name]) => name === '').map(([node]) => node);
+    const before = cleared.length ? jsxNodes(state.ast) : [], after = cleared.length ? jsxNodes(printed.ast) : [];
+    assertTransitionResult(printed.code, state.named.values(), cleared.filter(node => before.includes(node))
+      .map(node => { const { start, end } = after[before.indexOf(node)].openingElement; return printed.code.slice(start!, end!); }));
+    const mapped = mapJsxNodes(state.batch.source, state.ast, state.nodes, state.originalNodes, printed, expectedStaticClasses);
     return {
       filePath: state.batch.filePath,
-      code,
+      code: printed.code,
       ...mapped,
     };
   });
@@ -504,10 +484,9 @@ function runJSXTransaction(
   }> = [];
   for (const entry of astByFile.values()) {
     if (entry.isPrimary || !entry.dirty) continue;
-    const extOpts = { filePath: entry.file };
-    const extPrinted = printEditedResult(entry.source, entry.ast, { untouchedAst: entry.untouchedAst, ...extOpts });
+    const extPrinted = printEdited(entry.source, entry.ast, { filePath: entry.file });
     const extMapping = entry.originalNodes.length
-      ? mapJsxNodes(entry.source, entry.ast, entry.nodes, entry.originalNodes, extPrinted.code, extPrinted.ast, extOpts)
+      ? mapJsxNodes(entry.source, entry.ast, entry.nodes, entry.originalNodes, extPrinted)
       : { removed: [], created: [], remaps: [] };
     externalEdits.push({
       file: entry.file,
