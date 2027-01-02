@@ -238,3 +238,13 @@ test('Vue compiler validates stale hashes, forwards color tokens, allows spaced/
   expect(inserted.code).toContain('New text');
   expect(inserted.remaps[0]?.newHash).toMatch(/^[a-f0-9]{8}$/);
 });
+
+test('a local reference counts its columns from 0, as in JSX', async () => {
+  const { transformTemplateBatch } = await import('../../packages/server/src/template-mutations.js');
+  const { defaultTailwindTheme } = await import('../../packages/core/src/tailwind-tokens.js');
+  const sfc = '<template><div><a>A</a><b>B</b></div></template>\n', column = sfc.indexOf('<b>') + 1;
+  const moved = transformTemplateBatch('App.vue', sfc, [{
+    line: 1, column, change: { type: 'reorder', parentId: `line:1:col:${sfc.indexOf('<div>')}`, siblingId: `line:1:col:${sfc.indexOf('<a>')}`, position: 'before' },
+  }], defaultTailwindTheme());
+  expect(moved.code).toMatch(/<div>\s*<b>B<\/b>\s*<a>A<\/a>\s*<\/div>/);
+});
