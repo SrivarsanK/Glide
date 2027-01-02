@@ -45,7 +45,7 @@ import { checkOwnerEditError, ownerProofFor, UNKNOWN_OWNER } from './next-owner.
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { formatRelativeProjectPath } from './mutation-log.js';
 import { listProjectAssets, pastedGraphic } from './assets.js';
-import { openDocument } from './source-document.js';
+import { NO_PROPS, openDocument } from './source-document.js';
 import { sendMessage, type parseRequest } from './ws-messages.js';
 
 const execFileAsync = promisify(execFile);
@@ -534,6 +534,8 @@ async function handleApplyAnimation(ws: WebSocket, message: ClientMessage<'apply
 function handleInspectProps(ws: WebSocket, message: ClientMessage<'inspect-props'>, ctx: GlideWsContext): void {
   try {
     const file = ctx.projectPaths.sourceFile(message.file);
+    // The revision log keeps a limited number of files, so a file that has no props must not get into it.
+    if (sourceKind(file) !== 'jsx') throw new Error(NO_PROPS);
     const code = fs.readFileSync(file, 'utf8');
     const digest = ctx.mutations.revisions.observe(file, code);
     if (digest !== message.expectedDigest) {
