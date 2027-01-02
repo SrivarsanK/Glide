@@ -7,7 +7,7 @@ import { createFileSymbolResolver } from './external-symbols.js';
 import type { HistoryAction, HistoryStore, RestoreOrigin, RestoreStep } from './history-manager.js';
 import { mergeChange } from './merge.js';
 import { ProjectPaths } from './project-paths.js';
-import { RevisionLog, contentDigest, listElements, markDigest, type Move, type OutsideSave, type Place, type Revision, type Revived } from './revisions.js';
+import { RevisionLog, changedPlaces, compareVersions, contentDigest, listElements, markDigest, type Move, type OutsideSave, type Place, type Revision, type Revived } from './revisions.js';
 import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
 
 export { contentDigest };
@@ -771,7 +771,12 @@ export class MutationService {
           const now = fs.readFileSync(buffer.file, 'utf8');
           // An undo is also taken out of a text that another program saved in between, if that can be done exactly.
           const back = now === buffer.after ? buffer.before : restoration ? mergeChange(buffer.file, buffer.after, buffer.before, now, this.theme) : null;
-          if (back === null || (back !== buffer.before && !listElements(buffer.file, back))) throw conflict;
+          // An element that the other program put in the place of the one that changed is not for Glide to change.
+          const replaced = () => {
+            const { gone } = compareVersions(buffer.file, buffer.after, now);
+            return changedPlaces(buffer.file, buffer.after, buffer.before).some(place => gone.includes(place));
+          };
+          if (back === null || (now !== buffer.after && replaced()) || (back !== buffer.before && !listElements(buffer.file, back))) throw conflict;
           recovery = path.join(path.dirname(buffer.file), `.glide-${randomUUID()}.tmp`);
           fs.writeFileSync(recovery, back, { encoding: 'utf8', flag: 'wx', mode: buffer.mode });
           retryBusy((from, to) => {

@@ -191,7 +191,7 @@ describe('undo takes back your own change', () => {
     expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([PAGE, PAGE]);
   }, 30000);
 
-  test.each([['saves the same place', 'Head', 'Theirs'], ['breaks the file', 'App = (', 'App ((']])(
+  test.each([['saves the same place', 'Head', 'Theirs'], ['replaces the element', '<h1>Head</h1>', '<h2>Head</h2>'], ['breaks the file', 'App = (', 'App ((']])(
     'that fails while another program %s leaves that file as it is, and nothing is saved to Git before it is committed by hand', async (_, from, to) => {
     const { page, git, changed, failed, finalize } = await failedUndo(text('Mine'), code => code.replace(from, to));
     expect(failed.error).toMatch(/Disk full.*RECOVERY_CONFLICT: Could not put A\.tsx back/);

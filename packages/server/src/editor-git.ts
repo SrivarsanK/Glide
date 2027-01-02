@@ -51,13 +51,15 @@ function withIndexLock<T>(git: Git, root: string, act: (lock: string, swap: () =
   }
 }
 
+/** The commit that Glide made, and what to do when git's index does not have it. */
+interface Finalized { commit: string; warning?: string }
+
 /**
  * Commits these texts on top of `base`. Git does not read the files again, because another program can save one at any
  * moment. The commit has an index of its own, so what else is staged stays out of it. Hooks can still change what goes in.
  */
-function commitTexts(git: Git, lock: string, swap: () => void, base: string, files: { name: string; mode: string; text: string }[], message: string): string {
+function commitTexts(git: Git, lock: string, swap: () => void, base: string, staged: Set<string>, files: { name: string; mode: string; text: string }[], message: string): Finalized {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-commit-')), own = { GIT_INDEX_FILE: path.join(folder, 'index') };
-  const locked = { GIT_INDEX_FILE: lock };
   const stage = (entries: string[], env: Record<string, string>) => git(['update-index', '-z', '--index-info'], entries.join(''), env);
   try {
     git(['read-tree', base], undefined, own);
@@ -65,24 +67,29 @@ function commitTexts(git: Git, lock: string, swap: () => void, base: string, fil
     // Its first line is like "[main 1cdbf07] message". A hook can have made another commit after it.
     const made = /^\[.*? ([0-9a-f]+)\]/.exec(git(['commit', '-m', message], undefined, own))![1];
     const [commit, parent] = git(['rev-parse', made, `${made}^`]).trim().split('\n');
+    const withdraw = () => git(['update-ref', 'HEAD', parent, commit]);
+    if (parent !== base) {
+      // A program that does not use git's lock was faster, and this commit would take its work back.
+      withdraw();
+      throw new Error('GIT_CONFLICT: Someone else made a commit at the same moment. Try again.');
+    }
     let names = files.map(({ name }) => name);
     try {
       // Git's index gets what was committed, also by a hook, except where something else is staged.
-      const staged = new Set(git(['diff-index', '--cached', '--name-only', '-z', base], undefined, locked).split('\0'));
       const changes = [...git(['diff-tree', '-r', '-z', base, 'HEAD']).matchAll(/:\d+ (\d+) \w+ (\w+) \w\0([^\0]+)\0/g)].filter(([, , , name]) => !staged.has(name));
       names = changes.map(([, , , name]) => name);
-      // A program that does not use git's lock was faster, and this commit would take its work back.
-      if (parent !== base) throw new Error('GIT_CONFLICT: Someone else made a commit at the same moment. Try again.');
-      stage(changes.map(([, mode, id, name]) => `${mode} ${id}\t${name}\0`), locked);
+      stage(changes.map(([, mode, id, name]) => `${mode} ${id}\t${name}\0`), { GIT_INDEX_FILE: lock });
       swap();
     } catch (error) {
-      // The index does not have this commit, so the next one by anyone would take it back. Git only removes it while it is the newest.
-      try { git(['update-ref', 'HEAD', parent, commit]); } catch {
-        throw new Error(`GIT_CONFLICT: Glide made the commit ${commit}, but could not update git's index. Run "git reset -- ${names.map(name => `':(top,literal)${name}'`).join(' ')}" before you commit again. It also unstages what you stage in these files until then.`);
+      // The next commit by anyone would take back what the index does not have. Git only removes this one while it is the newest.
+      try { withdraw(); } catch {
+        // PowerShell writes a quote in a quoted text in another way than other shells.
+        const quote = process.platform === 'win32' ? "''" : "'\\''", paths = names.map(name => `':(top,literal)${name.replaceAll("'", quote)}'`);
+        return { commit, warning: `Git's index does not have this commit yet. Run "git reset -- ${paths.join(' ')}" before you commit again. It also unstages what you stage in these files until then.` };
       }
       throw error;
     }
-    return commit;
+    return { commit };
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 }
 
@@ -90,7 +97,7 @@ function commitTexts(git: Git, lock: string, swap: () => void, base: string, fil
  * Commits what Glide changed since the last commit, and only files in which nobody else did. A file without changes since is
  * left out, whoever committed them.
  */
-export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], message: string): string {
+export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], message: string): Finalized {
   const paths = new ProjectPaths(projectRoot);
   const gitAt = (cwd: string, args: string[], input?: string, env?: Record<string, string>) =>
     execFileSync('git', args, { cwd, input, env: { ...process.env, ...env }, encoding: 'utf8', windowsHide: true, maxBuffer: Infinity });
@@ -100,7 +107,8 @@ export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], me
   return withIndexLock(git, root, (lock, swap) => {
     const folderOfGit = git(['rev-parse', '--absolute-git-dir']).trim();
     if (['MERGE_HEAD', 'CHERRY_PICK_HEAD'].some(name => fs.existsSync(path.join(folderOfGit, name)))) throw new Error('GIT_CONFLICT: Finish the merge or cherry-pick in this project first.');
-    const base = idOf('HEAD'), files: Parameters<typeof commitTexts>[4] = [];
+    const base = idOf('HEAD'), files: Parameters<typeof commitTexts>[5] = [];
+    const stagedNames = new Set(base ? git(['diff-index', '--cached', '--name-only', '-z', base]).split('\0') : []);
     for (const own of saves) {
       const file = paths.resolve(own.file, false), content = fs.existsSync(file) ? fs.readFileSync(paths.sourceFile(own.file), 'utf8') : undefined;
       const relative = path.relative(root, file).replace(/\\/g, '/');
@@ -122,7 +130,7 @@ export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], me
       const inHead = first || forms.some(form => texts.has(contentDigest(form)));
       if (before === after && !inHead && !interrupted
         && (!earlier || (forms.map(form => earlier.commits.get(lineDigest(form))).find(known => known !== undefined) ?? earlier.other))) continue;
-      if (content === after && head === staged && inHead) {
+      if (content === after && !stagedNames.has(relative) && inHead) {
         files.push({ name: relative, mode, text: content });
         continue;
       }
@@ -130,7 +138,7 @@ export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], me
         : after === undefined || content === after ? 'Preserve existing work in this file by committing manually.' : 'An editor-owned file has newer external changes.'}`);
     }
     if (!files.length) throw new Error('GIT_CONFLICT: No editor-owned changes to commit.');
-    return commitTexts(git, lock, swap, base!, files, message);
+    return commitTexts(git, lock, swap, base!, stagedNames, files, message);
   });
 }
 

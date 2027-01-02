@@ -5,6 +5,8 @@ import * as path from 'node:path';
 import childProcess, { execFileSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
+import { ProjectPaths } from '../../packages/core/src/project-paths.js';
+import { dispatchGlideWsMessage } from '../../packages/server/src/ws-protocol.js';
 import { checkBranchName, finalizeEditorChanges, githubCompareUrl, publishBranch } from '../../packages/server/src/editor-git.js';
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
@@ -55,7 +57,7 @@ function project() {
   const finalize = () => finalizeEditorChanges(f.root, history.savedDiffs(), 'editor change');
   const committed = () => f.git('show', '--format=', '--name-only', 'HEAD').trim();
   const hook = (script: string, name = 'pre-commit') => fs.writeFileSync(path.join(f.root, '.git/hooks', name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-  return { f, head, save, byHand, finalize, committed, hook };
+  return { f, history, head, save, byHand, finalize, committed, hook };
 }
 
 test('work that was committed by hand does not stand in the way of later changes', () => {
@@ -182,6 +184,15 @@ test('nobody can stage while Glide commits, and a commit that did not ask for th
   expect(f.git('log', '--format=%s')).toBe('editor change\ntheirs\ninitial\n');
 }, 30000);
 
+test('a file whose mode is staged is refused, as its new text could not go into the index', () => {
+  const { f, finalize, head, save } = project(), before = head();
+  f.git('update-index', '--chmod=+x', 'App.tsx');
+  const staged = f.git('ls-files', '-s');
+  save('App.tsx', 'after');
+  expect(finalize).toThrow('GIT_CONFLICT: Preserve existing work in this file by committing manually.');
+  expect([head(), f.git('ls-files', '-s')]).toEqual([before, staged]);
+});
+
 /** Runs `act` with another version of this function of `fs`. */
 function withFs<K extends 'renameSync' | 'copyFileSync'>(name: K, other: (original: typeof fs[K]) => typeof fs[K], act: () => void) {
   const mocked = other(nodeFs[name]), spy = vi.spyOn(nodeFs, name).mockImplementation(mocked as never);
@@ -210,17 +221,21 @@ test('a commit that cannot get into the index is taken back', () => {
   expect(f.git('status', '--porcelain')).toBe('');
 }, 15000);
 
-test('a commit that cannot get into the index stays when a hook made one after it, and the error says how to repair the index', () => {
-  const { f, finalize, save, hook } = project();
+test('a commit that cannot get into the index counts when a hook made one after it, and a warning says how to repair the index', async () => {
+  const { f, history, save, hook } = project(), sent: any[] = [];
   f.write('a.tsx', 'mine'); f.git('add', 'a.tsx');
   hook('echo hook > "[a].tsx"; echo hook > a.tsx; git add .');
   hook('[ -f .git/once ] && exit; touch .git/once; git commit -q --allow-empty --no-verify -m hook', 'post-commit');
   save('App.tsx', 'after');
-  let error = '';
-  withFs('renameSync', () => () => { throw new Error('Disk full'); }, () => { try { finalize(); } catch (thrown) { error = String(thrown); } });
+  const ctx = { projectPaths: new ProjectPaths(f.root), history, broadcast() {} } as never, ws = { readyState: 1, send: (data: string) => sent.push(JSON.parse(data)) } as never;
+  let answered: Promise<void> | undefined;
+  withFs('renameSync', () => () => { throw new Error('Disk full'); }, () => { answered = dispatchGlideWsMessage(ws, { type: 'git-branch-finalize', commitMessage: 'editor change' }, ctx); });
+  await answered;
+  expect(sent).toMatchObject([{ type: 'git-status', action: 'finalize', success: true }]);
+  expect(history.getState().stack).toEqual([]);
+  const { warning } = sent[0];
   expect(f.git('log', '--format=%s')).toBe('hook\neditor change\ninitial\n');
-  expect(error).toContain(`Glide made the commit ${f.git('rev-parse', 'HEAD^').trim()}, but could not update git's index.`);
-  f.git('reset', '-q', '--', ...[.../git reset -- (.*?)" before/.exec(error)![1].matchAll(/'(.*?)'/g)].map(([, name]) => name));
+  f.git('reset', '-q', '--', ...[.../git reset -- (.*?)" before/.exec(warning)![1].matchAll(/'(.*?)'/g)].map(([, name]) => name));
   expect(f.git('diff', '--cached', '--name-only')).toBe('a.tsx\n');
   expect(f.git('show', ':a.tsx')).toBe('mine');
 }, 15000);
@@ -232,7 +247,7 @@ test('a commit that a hook makes after the one by Glide stays, and so does what 
   f.write('Other.tsx', 'mine'); f.git('add', 'Other.tsx');
   hook('printf formatted > Other.tsx; git add Other.tsx');
   hook('[ -f .git/once ] && exit; touch .git/once; git rm -q New.tsx; git commit -q -m hook', 'post-commit');
-  expect(finalize()).toBe(f.git('rev-parse', 'HEAD^').trim());
+  expect(finalize()).toEqual({ commit: f.git('rev-parse', 'HEAD^').trim() });
   expect(f.git('log', '--format=%s')).toBe('hook\neditor change\nnew\ninitial\n');
   expect(f.git('show', 'HEAD:Other.tsx')).toBe('formatted');
   expect([f.git('show', ':Other.tsx'), f.git('diff', '--cached', '--name-only')]).toEqual(['mine', 'Other.tsx\n']);

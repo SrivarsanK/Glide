@@ -2302,7 +2302,9 @@ test.each<[string, string, (code: string) => string, string[]]>([
   ['an element more and no space around it', 'App.tsx', code => code.replace('Hello', '<em>New</em>Hello'), ['section']],
 ])('a change is about the element with %s', (_, file, change, tags) => {
   const page = '<main>\n  <section\n    title="Old" content={<b>x</b>}\n  >\n    Hello\n    <p>Body</p>\n  </section>\n</main>';
-  const code = file.endsWith('.html') ? '<main>\n  <pre>one\n  two</pre>\n</main>\n' : file.endsWith('.vue') ? `<template>\n${page.replace(' content={<b>x</b>}', '')}\n</template>\n` : `const App = () => (\n${page}\n);\n`;
+  let code = `const App = () => (\n${page}\n);\n`;
+  if (file.endsWith('.html')) code = '<main>\n  <pre>one\n  two</pre>\n</main>\n';
+  else if (file.endsWith('.vue')) code = `<template>\n${page.replace(' content={<b>x</b>}', '')}\n</template>\n`;
   const lines = code.split('\n'), places = changedPlaces(file, code, change(code));
   expect(places.map(place => { const [line, column] = place.split(':').map(Number); return /^<(\w+)/.exec(lines[line - 1].slice(column - 1))![1]; }).sort()).toEqual(tags);
 });

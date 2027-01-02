@@ -7,7 +7,7 @@ import { createToolDock } from '../../packages/overlay/src/tool-dock.js';
 import { parsePixels, formatComputedLineHeight, formatCssLength } from '../../packages/overlay/src/css-length.js';
 import { createWorkspaceCanvas } from '../../packages/overlay/src/workspace-canvas.js';
 import postcss from 'postcss';
-import { declarations, listener, run } from './editor-script.js';
+import { declarations, fakeElement, listener, run } from './editor-script.js';
 
 describe('Editor page', () => {
   let mockWindow: any;
@@ -113,6 +113,18 @@ describe('Editor page', () => {
     receive({ type: 'status', action: 'batch-edit', transactionId: 'three', success: true });
     expect(calls).toEqual(['moves', 'rest']);
   });
+});
+
+test('a commit with a warning shows as saved, and the publish window says what to run', () => {
+  const elements = new Map<string, any>(), showToast = vi.fn();
+  const document = { getElementById: (id: string) => elements.get(id) ?? elements.set(id, fakeElement()).get(id) };
+  const receive = run(`let activeBranch; (${declarations('handleServerMessage')})`, { document, showToast, sourceProps: { accept() {} }, acceptEditScopes() {} });
+  const link = document.getElementById('publish-link');
+  for (const warning of ['Run "git reset"', undefined]) {
+    receive({ type: 'git-status', success: true, action: 'finalize', branch: 'main', warning });
+    expect(showToast).toHaveBeenLastCalledWith('success', expect.stringContaining('committed'));
+    expect([document.getElementById('publish-modal').style.display, link.style.display, link.textContent]).toEqual(['flex', warning ? 'block' : 'none', warning ?? '']);
+  }
 });
 
 test('the editor stylesheet has no rule left open around later rules', () => {
