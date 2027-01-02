@@ -152,7 +152,7 @@ The first message must be `hello` with the session token from the editor page. O
 | `inspect-animation` / `element-animation` & `apply-animation` | Both | Inspect or write enter/in-view/loop CSS keyframe animations (atomic multi-file) |
 | `clipboard-paste` | Client → Server | Paste `svg`, `html`, `text`, or `image-url` (after `/__glide/upload-asset`) into JSX source; internal JSX copy/paste uses `edit` with `change.type = 'paste'` |
 | `inspect-props` / `source-props` | Both | Literal props of a JSX element |
-| `inspect-scopes` / `edit-scopes` | Both | Whether `className` is forwarded; active `cva` variants |
+| `inspect-scopes` / `edit-scopes` | Both | Whether `className` is forwarded; active `cva` variants; the element's CSS Modules class, its stylesheet and how many elements have it (`cssClass`) |
 | `resolve_component` / `resolved_component` | Both | Find a component definition |
 | `open_component` / `open_component_status` | Both | Open a file in the code editor |
 | `agent-query` / `agent-query-result` | Both | Server → Client live MCP canvas queries (`get_selection`, `capture_screenshot`, `inspect_element`, `get_requests`, `resolve_request`) and Client → Server replies |

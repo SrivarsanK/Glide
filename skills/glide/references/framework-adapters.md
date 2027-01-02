@@ -12,6 +12,7 @@ A writer **refuses** an edit that it cannot make exactly (`UNSUPPORTED_OPERATION
 - **Entry point**: `transformJSXBatch(source, operations, { theme })`.
 - **Supported**:
   - Class edits on a static `className`, on `cn` / `clsx` / `cx` / `classnames` / `classNames` / `twMerge` / `twJoin` / `cva` / arrays / `clsx` objects / template-literal class expressions, and on individual `cva` variant options.
+  - Style edits in the rule of the element's CSS Modules class (`classTarget: { kind: 'css-class', className }`), when its `.module.css` file is a default or namespace import and the element always has exactly one class from it. `writeClassRule` in `packages/core/src/css-rules.ts` changes the one value. The stylesheet is a side file of the edit, so its digest goes into `sideEffectDigests`.
   - Inline `style={{ ... }}` and layout/position edits.
   - Text edits that keep child elements and expressions.
   - Allowlisted HTML attribute edits (`href`, `target`, `rel`, `id`, `type`, `title`, `alt`, `src`, `name`, `placeholder`, `disabled`, `popover`, `popoverTarget`, `popoverTargetAction`, `role`, `data-transition`, `data-sides`, `data-inner`, `d`, `aria-*`) and literal component prop edits.

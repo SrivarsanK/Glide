@@ -388,6 +388,7 @@ Glide changes the text of the edit and nothing else. Formatting, comments and qu
 - Class, inline style, text and layout edits across five file types
 - Surgical Tailwind rewriting per property, with breakpoint (`sm`–`2xl`) and state (`hover`, `focus`, etc.) targets
 - Style format: Auto, Tailwind or Inline
+- CSS Modules in JSX: a style edit changes the rule of `styles.card` in its `.module.css` file, and the picker says how many elements have the class
 - `cn`, `clsx`, `cva` and template-literal classes
 - Edit scopes for components, local or imported `cva` variants, and explicit opt-in shared `cva` bases (updating all project users)
 - Insert, delete, move, group and reparent in JSX
