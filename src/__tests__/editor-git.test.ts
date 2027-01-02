@@ -292,14 +292,25 @@ test.each(['\n', '\r\n'])('nothing more is committed while the index has an olde
   expect([committed(), f.git('show', ':App.tsx')]).toEqual(['Other.tsx', 'mine']);
 }, 30000);
 
-test.each(['before\r\n', 'after\r\n'])('a staged change of line endings does not hold up other files when git keeps them as they are (%j)', staged => {
+test.each([['before\r\n', 'after\n'], ['after\r\n', 'after\n'], ['before\r\n', 'after']])('a staged change of line endings does not hold up other files when git keeps them as they are (%j, %j)', (staged, after) => {
   const { f, finalize, committed, save } = project();
   f.write('App.tsx', 'before\n'); f.git('commit', '-qam', 'line endings');
-  save('App.tsx', 'after\n'); f.git('commit', '-qam', 'by hand');
+  save('App.tsx', after); f.git('commit', '-qam', 'by hand');
   f.write('App.tsx', staged); f.git('add', 'App.tsx');
   save('Other.tsx', 'glide');
   finalize();
   expect([committed(), f.git('show', ':App.tsx')]).toEqual(['Other.tsx', staged]);
+}, 15000);
+
+test('a filter of the project only gets text that a source file had', () => {
+  const { f, finalize, committed, save } = project();
+  f.write('.git/info/attributes', '*.tsx filter=strict\n');
+  f.git('config', 'filter.strict.clean', "perl -0777 -ne 'exit 1 unless /\\S/; print'"); f.git('config', 'filter.strict.smudge', 'cat'); f.git('config', 'filter.strict.required', 'true');
+  save('App.tsx', 'after'); f.git('commit', '-qam', 'by hand');
+  f.write('App.tsx', 'mine'); f.git('add', 'App.tsx');
+  save('Other.tsx', 'glide');
+  finalize();
+  expect([committed(), f.git('show', ':App.tsx')]).toEqual(['Other.tsx', 'mine']);
 }, 15000);
 
 test('the error says that there is a commit when git fails after it made one', () => {
