@@ -1,0 +1,151 @@
+import postcss, { type AtRule, type ChildNode, type Container, type Declaration, type Root, type Rule } from 'postcss';
+import { camelToKebab } from './style-utils.js';
+
+/** Which rule of a class to change: the one for a state, and the one from a screen width up. */
+export interface ClassRuleScope {
+  pseudoState?: string;
+  /** In px or rem. */
+  minWidth?: string;
+}
+
+const refuse = (reason: string): never => { throw new Error(`UNSUPPORTED_OPERATION: ${reason}`); };
+
+/**
+ * Writes style values into the rule that is just for this class, and leaves the rest of the stylesheet as it is.
+ * With several rules for it, a property is changed where it is set.
+ * Styles have the names that the Design panel uses. An empty value removes the property.
+ */
+export function writeClassRule(css: string, className: string, styles: Record<string, string>, scope: ClassRuleScope = {}): string {
+  if (!/^-?[A-Za-z_][\w-]*$/.test(className)) refuse(`The class "${className}" has characters that CSS has to escape. Edit it in source.`);
+  const entries = Object.entries(styles).map(([name, value]) => [checkedProperty(name), checkedValue(name, value)] as const);
+  const root = parse(css), selector = `.${className}${scope.pseudoState ? `:${scope.pseudoState}` : ''}`;
+  const where = `${selector}${scope.minWidth ? ` from ${scope.minWidth} up` : ''}`;
+  const matches = containers(root).filter(one => one.selectors.includes(selector) && sameWidth(one.widths, scope.minWidth));
+  const own = matches.filter(one => one.selectors.length === 1).map(one => one.node);
+  if (!own.length) refuse(`The stylesheet has no rule that is just for ${where}. Add one in source first.`);
+  for (const [property, value] of entries) {
+    const setters = matches.filter(one => declarations(one.node).some(decl => overlap(decl.prop, property)));
+    if (setters.some(one => one.selectors.length > 1)) refuse(`A rule that ${where} shares with other selectors sets ${property}. Edit it in source.`);
+    if (setters.length > 1 || (!setters.length && own.length > 1)) refuse(`The stylesheet has more than one rule for ${where}. Edit ${property} in source.`);
+    write(setters[0]?.node ?? own[0], property, value, where);
+  }
+  return root.toString();
+}
+
+function parse(css: string): Root {
+  let root: Root | undefined;
+  try { root = postcss.parse(css); } catch { /* Refused below. */ }
+  // PostCSS keeps the text of what nobody changes. Whatever it cannot give back exactly is refused.
+  return root?.toString() === css ? root : refuse('The stylesheet does not parse. Fix it in source first.');
+}
+
+function write(rule: Rule | AtRule, property: string, value: string, where: string): void {
+  const all = declarations(rule), same = all.filter(decl => decl.prop === property), old = same[0];
+  if (same.length > 1) refuse(`The rule for ${where} sets ${property} more than once. Edit it in source.`);
+  const others = all.filter(decl => decl !== old && overlap(decl.prop, property)), other = others.find(decl => !old || all.indexOf(decl) > all.indexOf(old));
+  if (!old && !value && !others.length) return;
+  if (other) refuse(`The rule for ${where} also sets ${other.prop}, which decides ${property} too. Edit it in source.`);
+  if (old?.important || others.some(decl => decl.important)) refuse(`The rule for ${where} sets ${property} with !important. Edit it in source.`);
+  if (old?.raws.value) refuse(`The value of ${property} for ${where} has a comment in it. Edit it in source.`);
+  if (old && value) old.value = value;
+  else if (old) old.remove();
+  else append(rule, property, value, all.at(-1));
+}
+
+/** A new declaration goes after the last one and looks like it. */
+function append(rule: Rule | AtRule, prop: string, value: string, last: Declaration | undefined): void {
+  const nodes = rule.nodes as ChildNode[], beside = last ?? nodes[0];
+  // Only the white space: the raw text can hold a comment or a `*` for old browsers too.
+  const raws = { before: beside?.raws.before?.match(/^\s*/)![0], between: last?.raws.between?.match(/^\s*:\s*/)?.[0] };
+  const decl = postcss.decl({ prop, value, raws });
+  if (last) last.after(decl);
+  else rule.prepend(decl);
+  if (!beside) Object.assign(rule.raws, { semicolon: true, after: undefined });
+}
+
+const declarations = (rule: Container) => (rule.nodes ?? []).filter((node): node is Declaration => node.type === 'decl');
+
+/** Every block with declarations, with its whole selectors and the widths it is for. One under another condition is left out. */
+function containers(root: Root): { node: Rule | AtRule; selectors: string[]; widths: string[] }[] {
+  const found: { node: Rule | AtRule; selectors: string[]; widths: string[] }[] = [];
+  const visit = (parent: Container, outer: string[], widths: string[]) => parent.each(node => {
+    if (node.type === 'rule') {
+      const selectors = node.selectors.flatMap(text => nested(text.replace(/:local\(([^()]*)\)/g, '$1').trim(), outer));
+      found.push({ node, selectors, widths });
+      visit(node, selectors, widths);
+    } else if (node.type === 'atrule' && node.nodes) {
+      const width = /^\(\s*(?:min-width\s*:|width\s*>=)\s*([\d.]+(?:px|rem|em))\s*\)$/.exec(node.params)?.[1];
+      if (node.name !== 'layer' && !(node.name === 'media' && width)) return;
+      const inside = width ? [...widths, width] : widths;
+      if (outer.length) found.push({ node, selectors: outer, widths: inside });
+      visit(node, outer, inside);
+    }
+  });
+  visit(root, [], []);
+  return found;
+}
+
+/** `&` is the selector around it. Without one, the selector is for what is inside. */
+function nested(text: string, outer: string[]): string[] {
+  if (!outer.length) return [text];
+  return outer.map(around => text.includes('&') ? text.replaceAll('&', around) : `${around} ${text}`);
+}
+
+const pixels = (width: string) => parseFloat(width) * (/em$/.test(width) ? 16 : 1);
+const sameWidth = (widths: string[], wanted: string | undefined) => wanted ? widths.length === 1 && pixels(widths[0]) === pixels(wanted) : !widths.length;
+
+function checkedProperty(name: string): string {
+  const property = camelToKebab(name);
+  return /^(?:--[\w-]+|-?[a-z][a-z-]*)$/.test(property) ? property : invalid(`"${name}" is not a CSS property.`);
+}
+
+/** A value must stay one value: it cannot end the declaration, load something, or open what it does not close. */
+function checkedValue(name: string, value: string): string {
+  if (value === '') return value;
+  const one = value.trim();
+  if (!one || /[;{}<\\\n\r]|\/\*|\*\/|!|@import|\burl\s*\(|\bexpression\s*\(/i.test(one)) invalid(`"${value}" cannot be written as the value of ${name}.`);
+  let back: Root | undefined;
+  try { back = postcss.parse(`a{b:${one}}`); } catch { /* Refused below. */ }
+  const closed = (one.match(/\(/g)?.length ?? 0) === (one.match(/\)/g)?.length ?? 0);
+  return closed && back?.toString() === `a{b:${one}}` ? one : invalid(`"${value}" cannot be written as the value of ${name}.`);
+}
+
+const invalid = (reason: string): never => { throw new Error(`INVALID_PROP: ${reason}`); };
+
+const SIDES = ['top', 'right', 'bottom', 'left'];
+// shortcut: inline is left to right and block is top to bottom, so other writing modes need the direction of the element here.
+const LOGICAL: Record<string, string[]> = {
+  inline: ['left', 'right'], 'inline-start': ['left'], 'inline-end': ['right'], block: ['top', 'bottom'], 'block-start': ['top'], 'block-end': ['bottom'],
+};
+const parts = (name: string, ...ends: string[]) => ends.map(end => `${name}-${end}`);
+const SHORTHANDS = new Map<string, string[]>([
+  ['border-radius', ['border-top-left-radius', 'border-top-right-radius', 'border-bottom-right-radius', 'border-bottom-left-radius']],
+  ['background', parts('background', 'color', 'image', 'position', 'size', 'repeat', 'origin', 'clip', 'attachment')],
+  ['font', [...parts('font', 'style', 'variant', 'weight', 'stretch', 'size', 'family'), 'line-height']],
+  ['flex', parts('flex', 'grow', 'shrink', 'basis')], ['flex-flow', parts('flex', 'direction', 'wrap')],
+  ['gap', ['row-gap', 'column-gap']], ['grid-gap', ['row-gap', 'column-gap']],
+  ['overflow', parts('overflow', 'x', 'y')], ['outline', parts('outline', 'width', 'style', 'color')],
+  ['text-decoration', parts('text-decoration', 'line', 'style', 'color', 'thickness')],
+  ['list-style', parts('list-style', 'type', 'position', 'image')], ['columns', ['column-width', 'column-count']],
+  ['grid-row', parts('grid-row', 'start', 'end')], ['grid-column', parts('grid-column', 'start', 'end')],
+  ['grid-area', [...parts('grid-row', 'start', 'end'), ...parts('grid-column', 'start', 'end')]],
+  ['grid-template', parts('grid-template', 'rows', 'columns', 'areas')],
+  ['place-items', ['align-items', 'justify-items']], ['place-content', ['align-content', 'justify-content']], ['place-self', ['align-self', 'justify-self']],
+  ['transition', parts('transition', 'property', 'duration', 'timing-function', 'delay', 'behavior')],
+  ['animation', parts('animation', 'name', 'duration', 'timing-function', 'delay', 'iteration-count', 'direction', 'fill-mode', 'play-state', 'timeline')],
+]);
+
+/** The single properties that this one sets. */
+function singles(property: string): string[] {
+  const box = /^(margin|padding|border|inset)(?:-(top|right|bottom|left|(?:inline|block)(?:-start|-end)?))?(?:-(width|style|color))?$/.exec(property);
+  if (!box) return SHORTHANDS.get(property) ?? [property];
+  const [, name, side, kind] = box, sides = side ? LOGICAL[side] ?? [side] : SIDES;
+  if (name === 'inset') return sides;
+  return sides.flatMap(one => name === 'border' ? (kind ? [kind] : ['width', 'style', 'color']).map(end => `border-${one}-${end}`) : `${name}-${one}`);
+}
+
+function overlap(a: string, b: string): boolean {
+  if (a === 'all' || b === 'all') return !a.startsWith('--') && !b.startsWith('--');
+  const set = singles(a);
+  return singles(b).some(one => set.includes(one));
+}

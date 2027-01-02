@@ -1,0 +1,126 @@
+import { describe, expect, test } from 'vitest';
+import { writeClassRule } from '../../packages/core/src/css-rules.js';
+
+const CARD = `/* Cards */
+.card {
+  color: red; /* brand */
+  padding: 8px 12px;
+}
+
+.card:hover { color: blue }
+
+@media (min-width: 768px) {
+  .card { padding: 24px; }
+}
+
+.card .title { color: green; }
+`;
+const write = (css: string, styles: Record<string, string>, scope?: Parameters<typeof writeClassRule>[3]) => writeClassRule(css, 'card', styles, scope);
+
+describe('writing into the rule of a class', () => {
+  test('changes only the value', () => {
+    expect(write(CARD, { color: '#2563eb' })).toBe(CARD.replace('color: red;', 'color: #2563eb;'));
+  });
+
+  test('adds a property after the last one, written like it', () => {
+    expect(write(CARD, { borderRadius: '8px' })).toBe(CARD.replace('8px 12px;\n', '8px 12px;\n  border-radius: 8px;\n'));
+    expect(write('.card{color:red}', { padding: '4px' })).toBe('.card{color:red;padding:4px}');
+    expect(write('.card { color: red; }', { padding: '4px' })).toBe('.card { color: red; padding: 4px; }');
+    expect(write('.card {\n\tcolor: red;\n\n\t&:hover { color: blue; }\n}\n', { padding: '4px' })).toBe('.card {\n\tcolor: red;\n\tpadding: 4px;\n\n\t&:hover { color: blue; }\n}\n');
+  });
+
+  test('fills an empty rule', () => {
+    expect(write('.a {\n  color: red;\n}\n.card {}\n', { padding: '4px' })).toBe('.a {\n  color: red;\n}\n.card {\n  padding: 4px;\n}\n');
+  });
+
+  test('an empty value removes the property, and one that is not there is left alone', () => {
+    expect(write(CARD, { padding: '', margin: '' })).toBe(CARD.replace('  padding: 8px 12px;\n', ''));
+  });
+
+  test('keeps CRLF and comments', () => {
+    const crlf = CARD.replace(/\n/g, '\r\n');
+    expect(write(crlf, { color: 'navy', margin: '0' })).toBe(crlf.replace('color: red;', 'color: navy;').replace('8px 12px;\r\n', '8px 12px;\r\n  margin: 0;\r\n'));
+  });
+
+  test('of two rules for the class, the one that sets the property is changed', () => {
+    expect(write('.card { color: red; } .card { margin: 0; }', { color: 'navy', margin: '1px' })).toBe('.card { color: navy; } .card { margin: 1px; }');
+  });
+
+  test('a comment before a value stays, and a new property gets neither it nor an old browser hack', () => {
+    expect(write('.card { color: /* brand */ red; }', { color: 'navy', margin: '0' })).toBe('.card { color: /* brand */ navy; margin: 0; }');
+    expect(write('.card { *zoom: 1; }', { margin: '0' })).toBe('.card { *zoom: 1; margin: 0; }');
+  });
+
+  test('a rule in a layer, a :local() rule and a custom property work too', () => {
+    expect(write('@layer components { .card { color: red; } }', { color: 'navy' })).toBe('@layer components { .card { color: navy; } }');
+    expect(write(':local(.card) { --Pad: 1px; }', { '--Pad': '2px' })).toBe(':local(.card) { --Pad: 2px; }');
+  });
+});
+
+describe('hover and breakpoints', () => {
+  test('change the rule that is there for them', () => {
+    expect(write(CARD, { color: 'navy' }, { pseudoState: 'hover' })).toBe(CARD.replace('color: blue', 'color: navy'));
+    expect(write(CARD, { padding: '32px' }, { minWidth: '48rem' })).toBe(CARD.replace('padding: 24px', 'padding: 32px'));
+    expect(write('@media (width >= 48rem) { .card { color: red } }', { color: 'navy' }, { minWidth: '768px' })).toContain('color: navy');
+  });
+
+  test('find nested rules', () => {
+    const nested = '.card { color: red; &:hover { color: blue; } @media (min-width: 768px) { color: green; } }';
+    expect(write(nested, { color: 'navy' }, { pseudoState: 'hover' })).toBe(nested.replace('blue', 'navy'));
+    expect(write(nested, { color: 'navy' }, { minWidth: '768px' })).toBe(nested.replace('green', 'navy'));
+    expect(write(nested, { color: 'navy' })).toBe(nested.replace('red', 'navy'));
+  });
+
+  test('are refused without one', () => {
+    expect(() => write(CARD, { color: 'navy' }, { pseudoState: 'focus' })).toThrow(/^UNSUPPORTED_OPERATION: .*\.card:focus/);
+    expect(() => write(CARD, { color: 'navy' }, { minWidth: '1024px' })).toThrow(/^UNSUPPORTED_OPERATION: .*1024px/);
+  });
+});
+
+describe('what is not clear is refused', () => {
+  test.each([
+    ['no rule', '.box { color: red; }'],
+    ['only a part of other selectors', '.wrap .card { color: red; } .card.on { color: red; } .cards { color: red; } .card-x { color: red; }'],
+    ['only a global class of that name', ':global(.card) { color: red; } :global .card { color: red; }'],
+    ['only under a condition', '@supports (display: grid) { .card { color: red; } }'],
+    ['two rules that set the property', '.card { color: red; } .card { color: blue; }'],
+    ['two rules that do not', '.card { padding: 0; } .card { margin: 0; }'],
+    ['a rule shared with another class', '.card { margin: 0; } .card, .box { color: red; }'],
+    ['!important', '.card { color: red !important; }'],
+    ['the property twice', '.card { color: red; color: oklch(0.6 0.2 20); }'],
+    ['a comment in the value', '.card { color: red /* brand */; }'],
+    ['a file that does not parse', '.card { color: red;'],
+  ])('%s', (_name, css) => {
+    expect(() => write(css, { color: 'navy' })).toThrow(/^UNSUPPORTED_OPERATION: /);
+  });
+
+  test.each([
+    ['padding: 8px', 'paddingTop'], ['padding-top: 8px', 'padding'], ['padding: 8px; padding-top: 4px', 'padding'], ['padding-inline: 8px', 'paddingLeft'],
+    ['border: 1px solid red', 'borderColor'], ['border-top: 1px solid red', 'borderColor'], ['border-color: red', 'borderTopColor'], ['inset: 0', 'top'],
+    ['border-radius: 4px', 'borderTopLeftRadius'], ['background: red', 'backgroundColor'], ['font: 12px/1 Inter', 'lineHeight'], ['flex: 1', 'flexGrow'],
+    ['gap: 4px', 'rowGap'], ['overflow: auto', 'overflowX'], ['place-items: center', 'alignItems'], ['all: unset', 'color'],
+  ])('"%s" when %s changes', (authored, property) => {
+    expect(() => write(`.card { ${authored}; }`, { [property]: 'inherit' })).toThrow(/^UNSUPPORTED_OPERATION: /);
+  });
+
+  test.each([
+    ['padding: 8px; padding-top: 4px', 'paddingTop', 'padding: 8px; padding-top: 1px'], ['border: 0', 'borderRadius', 'border: 0; border-radius: 1px'],
+    ['flex: 1', 'flexDirection', 'flex: 1; flex-direction: 1px'], ['padding-left: 2px', 'paddingRight', 'padding-left: 2px; padding-right: 1px'],
+    ['border-width: 2px', 'borderColor', 'border-width: 2px; border-color: 1px'],
+  ])('but "%s" and %s do not get in each other\'s way', (authored, property, result) => {
+    expect(write(`.card { ${authored}; }`, { [property]: '1px' })).toBe(`.card { ${result}; }`);
+  });
+
+  test.each(['red; margin: 0', 'red } .x { color: blue', 'red {', 'red /* x', 'x */ red', 'red\nblue', 'url(https://x.test/a.png)', 'URL (a)', 'expression(alert(1))', '@import "a"',
+    'red !important', 'calc(1px', '"open', 'red\\', '</style>', ' '])('the value %j', value => {
+    expect(() => write(CARD, { color: value })).toThrow(/^INVALID_PROP: /);
+  });
+
+  test.each(['color: red; margin', 'co lor', '', 'constructor()', '--a b'])('the property %j', property => {
+    expect(() => write(CARD, { [property]: 'red' })).toThrow(/^INVALID_PROP: /);
+  });
+
+  test('a class name that CSS would have to escape', () => {
+    expect(() => writeClassRule('.a\\:b { color: red; }', 'a:b', { color: 'navy' })).toThrow(/^UNSUPPORTED_OPERATION: /);
+  });
+});
