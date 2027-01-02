@@ -229,7 +229,7 @@ class SplicePrinter {
     if (kept.some((index, i) => i > 0 && index <= kept[i - 1])) return children ? this.replaceChildren(old, next) : fail();
     const mark = this.splices.length;
     next.forEach((item, index) => { if (origins[index] >= 0) this.diff(item, prev[origins[index]], old); });
-    const removed = prev.map((_, index) => index).filter(index => !kept.includes(index));
+    const removed = prev.flatMap((item, index) => item && !kept.includes(index) ? [index] : []);
     const added = next.flatMap((item, index) => item && origins[index] < 0 ? [index] : []);
     if (!removed.length && !added.length) return;
 
@@ -282,9 +282,11 @@ class SplicePrinter {
   private replaceChildren(old: any, children: any[]): void {
     const { end } = old.openingElement ?? old.openingFragment, { start } = old.closingElement ?? old.closingFragment;
     let indent = this.indentAt(end);
-    this.splice(end, start, children.map(child => {
-      const text = this.print(child, old, undefined, indent);
+    this.splice(end, start, children.map((child, index) => {
+      let text = this.print(child, old, undefined, indent);
       if (!t.isJSXText(child)) return text;
+      // The line break before the closing tag has one level less than the children, and now a child follows it.
+      if (originalOf(child) === old.children.at(-1) && index < children.length - 1 && /[\r\n][ \t]*$/.test(text)) text += this.unit;
       indent = /[\r\n]([ \t]*)$/.exec(text)?.[1] ?? indent;
       return this.breaks(text);
     }).join(''));
@@ -397,7 +399,11 @@ class SplicePrinter {
 
   private insertItems(container: any, prev: any[], items: any[], at: 'start' | 'end'): void {
     const texts = items.map(item => this.print(item, container));
-    if (!prev.length) {
+    const comment = container.innerComments?.at(-1);
+    if (!prev.length && comment) {
+      const gap = spaceBefore(this.source, comment.start), separator = gap.includes('\n') ? gap : ' ';
+      this.splice(comment.end, comment.end, separator + texts.join(',' + separator));
+    } else if (!prev.length) {
       const { start, end } = container;
       const [opener, closer] = BRACKETS[container.type] ?? ['(', ')'];
       const match = new RegExp(`\\${opener}\\s*\\${closer}$`).exec(this.source.slice(start, end)) ?? fail();
@@ -433,6 +439,26 @@ class SplicePrinter {
   }
 
   /**
+   * New nodes that follow each other, with the comments around them. Babel gives a comment between two nodes to one
+   * or both of them, so each is written once: with the node whose line it ends, else with the next one.
+   */
+  private list(nodes: any[], parent: any, indent?: string): string[] {
+    const around = (node: any, key: 'leadingComments' | 'trailingComments'): any[] => (node && !originalOf(node) && node[key]) || [];
+    const endsLine = (comment: any, node: any) => comment.type === 'CommentLine' && comment.loc?.start.line === node?.loc?.end.line;
+    // As a block, a comment fits on any line.
+    const text = ({ type, value }: any): string => {
+      if (value.includes('*/')) fail();
+      return this.breaks(`/*${value}${type === 'CommentLine' ? ' ' : ''}*/`);
+    };
+    return nodes.map((node, index) => {
+      const next = around(nodes[index + 1], 'leadingComments');
+      const before = around(node, 'leadingComments').filter(comment => !endsLine(comment, nodes[index - 1]));
+      const after = [...next.filter(comment => endsLine(comment, node)), ...around(node, 'trailingComments').filter(comment => !next.includes(comment))];
+      return [...before.map(text), this.print(node, parent, undefined, indent), ...after.map(text)].join(' ');
+    });
+  }
+
+  /**
    * Source for a node. `parent` is the node it goes into; `replaced` is the node it takes the place of, whose
    * quotes it keeps. With `indent`, the indentation of its line, an element is laid out over several lines when it
    * is long. Without, it goes into an existing tag and stays on one line.
@@ -449,29 +475,29 @@ class SplicePrinter {
         return quoteString(node.value, indent === undefined && counts["'"] > counts['"'] ? "'" : '"', inJSX);
       }
       case 'JSXText': return asWritten(node) ?? node.value;
-      case 'JSXAttribute': return this.print(node.name, node) + (node.value ? '=' + this.print(node.value, node, undefined, indent) : '');
-      case 'JSXExpressionContainer': return '{' + this.print(node.expression, node, undefined, indent) + '}';
+      case 'JSXAttribute': return [node.name, node.value].flatMap(part => part ? this.list([part], node, indent) : []).join('=');
+      case 'JSXExpressionContainer': return `{${this.list([node.expression], node, indent)}}`;
       case 'LogicalExpression':
         // A detached object: `false && <div />`.
         if (!t.isBooleanLiteral(node.left)) break;
-        return `${this.print(node.left, node)} ${node.operator} ${this.print(node.right, node, undefined, indent)}`;
+        return `${this.list([node.left], node)} ${node.operator} ${this.list([node.right], node, indent)}`;
       case 'ObjectExpression': {
-        if (!node.properties.length) return '{}';
-        const items = node.properties.map((property: any) => this.print(property, node, undefined, inner));
+        if (!node.properties.length) break;
+        const items = this.list(node.properties, node, inner);
         return inner === undefined ? `{ ${items.join(', ')} }`
           : `{${this.eol}${items.map((item: string) => inner + item).join(',' + this.eol)}${this.eol}${indent}}`;
       }
       case 'ObjectProperty':
         if (node.computed || node.shorthand) break;
-        return `${this.print(node.key, node)}: ${this.print(node.value, node, undefined, indent)}`;
+        return `${this.list([node.key], node)}: ${this.list([node.value], node, indent)}`;
       case 'JSXFragment': return `<>${this.printChildren(node.children, indent ?? '')}</>`;
       case 'JSXElement': {
-        const { name, attributes, selfClosing, ...rest } = node.openingElement, tag = this.print(name, node);
+        const { name, attributes, selfClosing, ...rest } = node.openingElement;
+        const [tag, ...items] = this.list([name, ...attributes], node, inner ?? this.unit);
         const types = (rest.typeArguments ?? rest.typeParameters)?.params.map((type: any) => this.print(type, node)).join(', ');
-        const items = attributes.map((attribute: any) => this.print(attribute, node, undefined, inner ?? this.unit));
         const broken = items.some((item: string) => item.includes('\n')) || items.join(' ').length >= LINE_WIDTH;
         const opening = '<' + tag + (types ? `<${types}>` : '') + items.map((item: string) => (broken ? this.eol + (inner ?? this.unit) : ' ') + item).join('');
-        return selfClosing ? `${opening} />` : `${opening}>${this.printChildren(node.children, indent ?? '')}</${tag}>`;
+        return selfClosing ? `${opening} />` : `${opening}>${this.printChildren(node.children, indent ?? '')}</${this.list([node.closingElement.name], node)}>`;
       }
       case 'FunctionDeclaration': {
         // An extracted component: its body is the one `return`.
@@ -482,7 +508,8 @@ class SplicePrinter {
         return `function ${node.id.name}() {${this.eol}${this.unit}return ${result};${this.eol}}`;
       }
     }
-    return this.breaks(generate(node, { jsescOption: { minimal: true } }).code);
+    // The comments around the node are not part of it.
+    return this.breaks(generate({ ...node, leadingComments: null, trailingComments: null }, { jsescOption: { minimal: true } }).code);
   }
 
   /** Children of a new element whose line is indented by `indent`. Line breaks in their text get the indentation of their new place. */

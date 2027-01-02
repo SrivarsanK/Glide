@@ -247,8 +247,8 @@ describe('code that an edit adds or moves', () => {
   });
 
   test('a pasted comment gets the line endings of the file, and a pasted value keeps its own', () => {
-    const { code } = edit('const App = () => <main />\r\n', '<main', { type: 'insert-markup', placement: 'inside', markup: '<p title="a\nb">{/* c\nd */}</p>' });
-    expect(code).toBe('const App = () => <main><p\r\n    title="a\nb">{/* c\r\nd */}</p></main>\r\n');
+    const { code } = edit('const App = () => <main />\r\n', '<main', { type: 'insert-markup', placement: 'inside', markup: '<p title="a\nb">{/* c\nd */}<i /* e\nf */ /></p>' });
+    expect(code).toBe('const App = () => <main><p\r\n    title="a\nb">{/* c\r\nd */}<i /* e\r\nf */ /></p></main>\r\n');
   });
 
   test('a new element is indented the way the file is', () => {
@@ -293,6 +293,46 @@ describe('code that an edit adds or moves', () => {
   });
 });
 
+describe('comments in code that an edit adds', () => {
+  const page = (content: string) => `const App = () => (\n  <main>\n${content}  </main>\n)\n`;
+  test.each([
+    ['before, between and after attributes', '<b /* 1 */ id="x" /* 2 */ title="y" /* 3 */>X</b /* 4 */>', '<b /* 1 */ id="x" /* 2 */ title="y" /* 3 */>X</b /* 4 */>'],
+    ['in a tag without attributes', '<b /* 1 */><hr /* 2 */ /></b>', '<b /* 1 */><hr /* 2 */ /></b>'],
+    ['around the value of an attribute', '<b id /* 1 */ = /* 2 */ "x">X</b>', '<b id /* 1 */=/* 2 */ "x">X</b>'],
+    ['to the end of a line', '<b // 1\n  id="x" // 2\n>X</b>', '<b /* 1 */ id="x" /* 2 */>X</b>'],
+  ])('%s are pasted once', (_name, markup, written) => {
+    expect(edit(page(''), '<main', { type: 'insert-markup', placement: 'inside', markup }).code).toBe(page(`    ${written}\n`));
+  });
+
+  test.each([
+    ['before a property', "{ /* 1 */ color: 'red', /* 2 */ top: 1 }", ['/* 1 */ color: "red",', '/* 2 */ top: 1']],
+    ['after the last property', "{ color: 'red', /* 1 */ }", ['color: "red" /* 1 */']],
+    ['around a value', "{ color /* 1 */: /* 2 */ 'red' /* 3 */ }", ['color /* 1 */: /* 2 */ "red" /* 3 */']],
+    ['on their own line, or at the end of one', "{\n      // 1\n      color: 'red', // 2\n      // 3\n      top: 1, // 4\n    }",
+      ['/* 1 */ color: "red" /* 2 */,', '/* 3 */ top: 1 /* 4 */']],
+  ])('%s in a style are copied once', (_name, style, lines) => {
+    const element = `<p style={${style}}>A</p>`;
+    expect(edit(page(`    ${element}\n`), '<p', { type: 'duplicate' }).code)
+      .toBe(page(`    ${element}<p\n      style={{\n${lines.map(line => `        ${line}\n`).join('')}      }}>A</p>\n`));
+  });
+
+  test('a style with nothing but a comment keeps it in the copy', () => {
+    expect(edit(page('    <p style={{ /* 1 */ }}>A</p>\n'), '<p', { type: 'duplicate' }).code.match(/\/\* 1 \*\//g)).toHaveLength(2);
+  });
+
+  test('a group gets the layout of its parent without the comments on it', () => {
+    const source = "const App = () => <main style={{ /* 1 */ display: 'flex', color: 'red' }}><i>1</i><b>2</b></main>";
+    const sources = ['<i', '<b'].map(tag => `App.tsx:1:${source.indexOf(tag) + 1}`);
+    const { code } = edit(source, '<i', { type: 'group', sources });
+    expect(code.match(/display/g)).toHaveLength(2);
+    expect(code.match(/\/\* 1 \*\//g)).toHaveLength(1);
+  });
+
+  test('a comment that cannot be written as a block is refused', () => {
+    expect(() => edit(page(''), '<main', { type: 'insert-markup', placement: 'inside', markup: '<b // a */ b\n>X</b>' })).toThrow('UNSUPPORTED_OPERATION');
+  });
+});
+
 describe('writing a changed tree', () => {
   /** Change what the constant in `source` is set to, and write the tree back. */
   function rewrite(source: string, change: (value: any) => void): string {
@@ -319,11 +359,20 @@ describe('writing a changed tree', () => {
     ['a replaced string keeps its quotes', 'const a = <p id=\'a\' title="b" lang="c" />',
       p => { p.openingElement.attributes[0].value = t.stringLiteral('z'); }, 'const a = <p id=\'z\' title="b" lang="c" />'],
     ['an item is removed and another one added', "const a = ['x', 'y']", a => { a.elements = [a.elements[1], t.stringLiteral('z')]; }, "const a = ['y', 'z']"],
+    ['a comment before a value stays there when something new goes around the value', 'const a = <p>{/* 1 */ b}</p>',
+      p => { p.children[0].expression = t.logicalExpression('&&', t.booleanLiteral(false), p.children[0].expression); }, 'const a = <p>{/* 1 */ false && b}</p>'],
+    ['the first item goes after a comment', "const a = [/* 1 */ /* 2 */]", a => { a.elements = [t.stringLiteral('z')]; }, 'const a = [/* 1 */ /* 2 */ "z"]'],
+    ['the first item goes on a line after a comment', 'const a = {\n  // 1\n}', a => { a.properties = [property('b', 'z')]; }, 'const a = {\n  // 1\n  b: "z"\n}'],
+    ['a skipped slot in a pattern stays when something else changes', 'const a = () => { const [, set] = b(0), [x, , y] = c; return <p id="a" /> }',
+      f => { f.body.body[1].argument.openingElement.attributes[0].value.value = 'z'; }, 'const a = () => { const [, set] = b(0), [x, , y] = c; return <p id="z" /> }'],
+    ['a skipped slot in an array stays when an item after it changes', "const a = [, 'x', , 'y']", a => { a.elements[3].value = 'z'; }, "const a = [, 'x', , 'z']"],
     ['all items are replaced', "const a = ['x', 'y']", a => { a.elements = [t.stringLiteral('z')]; }, "const a = ['z']"],
     ['children change while others come and go', 'const a = <p><i>1</i><b>2</b><u>3</u></p>',
       p => { const [i, b] = p.children; b.children[0].value = '5'; p.children = [element(), i, element(), b]; }, 'const a = <p><b /><i>1</i><b /><b>5</b></p>'],
     ['children change places and change, and so does their parent', 'const a = <p id="a"><i>1</i><b>2</b></p>',
       p => { p.openingElement.attributes[0].value.value = 'z'; p.children.reverse(); p.children[0].children[0].value = '5'; }, 'const a = <p id="z"><b>5</b><i>1</i></p>'],
+    ['a child that goes to the end is indented like the others', 'const a = (\n  <p>\n    <i\n      id="a"\n    />\n    <b />\n  </p>\n)',
+      p => { p.children.push(...p.children.splice(1, 1)); }, 'const a = (\n  <p>\n    \n    <b />\n    <i\n      id="a"\n    /></p>\n)'],
     ['children change places around a new blank text', 'const a = <p><i>1</i><b>2</b></p>\r\n',
       p => { p.children = [p.children[1], t.jsxText('\n  '), p.children[0]]; }, 'const a = <p><b>2</b>\r\n  <i>1</i></p>\r\n'],
     ['a new line in a text is written as the file has them', 'const a = <p>x</p>\r\n', p => { p.children[0].value = 'x\n y'; }, 'const a = <p>x\r\n y</p>\r\n'],

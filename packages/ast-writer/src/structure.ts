@@ -121,7 +121,7 @@ function groupLayout(parent: t.JSXElement | t.JSXFragment): t.JSXAttribute[] {
   }));
   if (classText === null || !styleRead) return [];
   const classes = classText.split(/\s+/).filter(layoutClass);
-  const properties = object ? object.properties.filter(layoutProperty).map(item => t.cloneNode(item)) : [];
+  const properties = object ? object.properties.filter(layoutProperty).map(item => t.removeComments(t.cloneNode(item))) : [];
   return [
     ...(classes.length ? [t.jsxAttribute(t.jsxIdentifier('className'), t.stringLiteral(classes.join(' ')))] : []),
     ...(properties.length ? [t.jsxAttribute(t.jsxIdentifier('style'), t.jsxExpressionContainer(t.objectExpression(properties)))] : []),
