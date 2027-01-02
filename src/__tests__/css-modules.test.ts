@@ -33,7 +33,7 @@ describe('the CSS Modules class of an element', () => {
     ['two classes', 'className={cn(styles.card, styles.big)}', /more than one/], ['a class that is not always there', 'className={cn(on && styles.card)}', /code/i],
     ['one of two', 'className={on ? styles.card : "p-2"}', /code/i], ['a name that code makes', 'className={styles[size]}', /code/i],
     ['a helper that Glide does not know', 'className={pick(styles.card)}', /code/i], ['a spread that can replace it', 'className={styles.card} {...props}', /spread/],
-    ...["clsx(styles.card) + '-big'", "'x-' + cn('p-2', styles.card)", '`${cn([styles.card])}-big`', "styles.card + '-big'", "'x-' + styles.card", 'styles.card + size', 'size + styles.card', '`${styles.card}-big`', '`x-${styles.card}`', '`${size}${styles.card}`', '`${styles.card}${size}`',
+    ...["styles.card + '\\u00a0big'", "'big\\u00a0' + styles.card", '`big\u00a0${styles.card}`', "clsx(styles.card) + '-big'", "'x-' + cn('p-2', styles.card)", '`${cn([styles.card])}-big`', "styles.card + '-big'", "'x-' + styles.card", 'styles.card + size', 'size + styles.card', '`${styles.card}-big`', '`x-${styles.card}`', '`${size}${styles.card}`', '`${styles.card}${size}`',
       "`${styles.card}` + '-big'", "cn(styles.card + '-big')", "['p-2', styles.card]"].map((value): [string, string, RegExp] => [`a part of another word, ${value}`, `className={${value}}`, /code/i]),
   ])('%s has a reason instead', (_name, attributes, reason) => {
     expect(classOf(attributes)).toEqual({ reason: expect.stringMatching(reason) });

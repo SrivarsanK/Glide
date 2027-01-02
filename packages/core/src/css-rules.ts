@@ -19,8 +19,8 @@ export function writeClassRule(css: string, className: string, styles: Record<st
   if (!/^-?[A-Za-z_][\w-]*$/.test(className)) refuse(`The class "${className}" has characters that CSS has to escape. Edit it in source.`);
   const entries = Object.entries(styles).map(([name, value]) => [checkedProperty(name), checkedValue(name, value)] as const);
   const root = parse(css), selector = `.${className}${scope.pseudoState ? `:${scope.pseudoState}` : ''}`;
-  // shortcut: an element can get vertical text from another stylesheet too. The editor then tells after the save that the value does not show.
-  const vertical = /writing-mode\s*:\s*(?!horizontal|\s)/i.test(css);
+  // Another stylesheet can make the text vertical too. The editor then tells after the save that the value does not show, but it checks the normal look only.
+  const vertical = !!(scope.pseudoState || scope.minWidth) || /writing-mode\s*:\s*(?!horizontal|\s)/i.test(css);
   const where = `${selector}${scope.minWidth ? ` from ${scope.minWidth} up` : ''}`;
   const matches = containers(root).filter(one => one.selectors.includes(selector) && sameWidth(one.widths, scope.minWidth));
   const own = matches.filter(one => one.selectors.length === 1).map(one => one.node);
@@ -46,7 +46,7 @@ function write(rule: Rule | AtRule, property: string, value: string, where: stri
   // A later one wins over the value, and an earlier one comes back when the value is removed.
   const other = others.find(decl => !old || !value || all.indexOf(decl) > all.indexOf(old));
   if (!old && !value && !others.length) return;
-  if (other) refuse(`The rule for ${where} also sets ${other.prop}, which decides ${property} too. Edit it in source.`);
+  if (other) refuse(`The rule for ${where} also sets ${other.prop}, which can decide ${property} too. Edit it in source.`);
   if (old?.important || others.some(decl => decl.important)) refuse(`The rule for ${where} sets ${property} with !important. Edit it in source.`);
   if (/\S/.test(old?.raws.before ?? '')) refuse(`The rule for ${where} sets ${property} for old browsers only. Edit it in source.`);
   if (old?.raws.value) refuse(`The value of ${property} for ${where} has a comment in it. Edit it in source.`);

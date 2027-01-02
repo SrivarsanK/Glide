@@ -44,8 +44,9 @@ function readUse(reference: NodePath): Omit<ModuleClassUse, 'specifier'> {
   for (let path = member; path.parentPath && !path.isFunction() && !path.isStatement(); path = path.parentPath) {
     const parent = path.parentPath;
     if (t.isJSXAttribute(parent.node)) {
+      // Only these separate classes in HTML. A no-break space does not.
       const element = t.isJSXIdentifier(parent.node.name, { name: 'className' }) ? parent.parentPath!.parent as t.JSXElement : undefined;
-      return { className, element, always: always && /^(?:.*\s)?$/s.test(before) && /^(?:\s|$)/.test(after), path: reference };
+      return { className, element, always: always && /^(?:.*[ \t\n\f\r])?$/s.test(before) && /^(?:[ \t\n\f\r]|$)/.test(after), path: reference };
     }
     const text = textAround(parent.node, path.node, parent.parentPath?.node);
     always &&= !!text;

@@ -129,6 +129,13 @@ describe('what is not clear is refused', () => {
     for (const text of [css, `.page { writing-mode: horizontal-tb; } ${css}`]) expect(write(text, { [property]: 'inherit' })).toContain(': inherit');
   });
 
+  // The editor checks the normal look after a save, and no other.
+  test.each([['a state', { pseudoState: 'hover' }, '.card:hover { margin-top: 4px; margin-inline-start: 8px; }'], ['a breakpoint', { minWidth: '48rem' }, '@media (min-width: 48rem) { .card { margin-top: 4px; margin-inline-start: 8px; } }']])('sides that can be the same one in vertical text when %s changes', (_name, scope, css) => {
+    expect(() => write(css, { marginTop: '2px' }, scope)).toThrow(/^UNSUPPORTED_OPERATION: .*can decide/);
+    expect(write(css, { marginInlineStart: '2px' }, scope)).toBe(css.replace('8px', '2px'));
+    expect(write('.card { margin-top: 4px; margin-inline-start: 8px; }', { marginTop: '2px' })).toBe('.card { margin-top: 2px; margin-inline-start: 8px; }');
+  });
+
   test.each([
     ['padding: 8px; padding-top: 4px', 'paddingTop', 'padding: 8px; padding-top: 1px'], ['border: 0', 'borderRadius', 'border: 0; border-radius: 1px'],
     ['flex: 1', 'flexDirection', 'flex: 1; flex-direction: 1px'], ['padding-left: 2px', 'paddingRight', 'padding-left: 2px; padding-right: 1px'],
