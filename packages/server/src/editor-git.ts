@@ -65,18 +65,20 @@ function commitTexts(git: Git, lock: string, swap: () => void, base: string, fil
     // Its first line is like "[main 1cdbf07] message". A hook can have made another commit after it.
     const made = /^\[.*? ([0-9a-f]+)\]/.exec(git(['commit', '-m', message], undefined, own))![1];
     const [commit, parent] = git(['rev-parse', made, `${made}^`]).trim().split('\n');
+    let names = files.map(({ name }) => name);
     try {
+      // Git's index gets what was committed, also by a hook, except where something else is staged.
+      const staged = new Set(git(['diff-index', '--cached', '--name-only', '-z', base], undefined, locked).split('\0'));
+      const changes = [...git(['diff-tree', '-r', '-z', base, 'HEAD']).matchAll(/:\d+ (\d+) \w+ (\w+) \w\0([^\0]+)\0/g)].filter(([, , , name]) => !staged.has(name));
+      names = changes.map(([, , , name]) => name);
       // A program that does not use git's lock was faster, and this commit would take its work back.
       if (parent !== base) throw new Error('GIT_CONFLICT: Someone else made a commit at the same moment. Try again.');
-      // Git's index gets what was committed, except where something else is staged.
-      const staged = new Set(git(['diff-index', '--cached', '--name-only', '-z', base], undefined, locked).split('\0'));
-      const changes = git(['diff-tree', '-r', '-z', base, 'HEAD']).matchAll(/:\d+ (\d+) \w+ (\w+) \w\0([^\0]+)\0/g);
-      stage([...changes].filter(([, , , name]) => !staged.has(name)).map(([, mode, id, name]) => `${mode} ${id}\t${name}\0`), locked);
+      stage(changes.map(([, mode, id, name]) => `${mode} ${id}\t${name}\0`), locked);
       swap();
     } catch (error) {
       // The index does not have this commit, so the next one by anyone would take it back. Git only removes it while it is the newest.
       try { git(['update-ref', 'HEAD', parent, commit]); } catch {
-        throw new Error(`GIT_CONFLICT: Glide made the commit ${commit}, but could not update git's index. Run "git reset -- ${files.map(({ name }) => `':/${name}'`).join(' ')}" before you commit again. It also unstages what you staged in these files.`);
+        throw new Error(`GIT_CONFLICT: Glide made the commit ${commit}, but could not update git's index. Run "git reset -- ${names.map(name => `':(top,literal)${name}'`).join(' ')}" before you commit again. It also unstages what you stage in these files until then.`);
       }
       throw error;
     }

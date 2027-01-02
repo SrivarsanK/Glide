@@ -201,21 +201,29 @@ test('the lock is there before Glide reads the index, and one that someone else 
   expect(f.git('show', ':Other.tsx')).toBe('mine');
 }, 15000);
 
-test.each([[false], [true]])('a commit that cannot get into the index is taken back, or named when a hook made one after it (%s)', hooked => {
-  const { f, finalize, head, save, hook } = project(), before = head(), full = () => () => { throw new Error('Disk full'); };
+test('a commit that cannot get into the index is taken back', () => {
+  const { f, finalize, head, save } = project(), before = head();
   save('App.tsx', 'after');
-  if (hooked) hook('[ -f .git/once ] && exit; touch .git/once; git commit -q --allow-empty -m hook', 'post-commit');
-  withFs('renameSync', full, () => expect(finalize).toThrow(hooked ? 'could not update git\'s index. Run "git reset -- \':/App.tsx\'"' : 'Disk full'));
-  if (hooked) {
-    expect(f.git('log', '--format=%s')).toBe('hook\neditor change\ninitial\n');
-    f.git('reset', '-q', '--', ':/App.tsx');
-    expect(f.git('status', '--porcelain')).toBe('');
-    return;
-  }
+  withFs('renameSync', () => () => { throw new Error('Disk full'); }, () => expect(finalize).toThrow('Disk full'));
   expect([head(), f.git('status', '--porcelain')]).toEqual([before, ' M App.tsx\n']);
   finalize();
   expect(f.git('status', '--porcelain')).toBe('');
-}, 30000);
+}, 15000);
+
+test('a commit that cannot get into the index stays when a hook made one after it, and the error says how to repair the index', () => {
+  const { f, finalize, save, hook } = project();
+  f.write('a.tsx', 'mine'); f.git('add', 'a.tsx');
+  hook('echo hook > "[a].tsx"; echo hook > a.tsx; git add .');
+  hook('[ -f .git/once ] && exit; touch .git/once; git commit -q --allow-empty --no-verify -m hook', 'post-commit');
+  save('App.tsx', 'after');
+  let error = '';
+  withFs('renameSync', () => () => { throw new Error('Disk full'); }, () => { try { finalize(); } catch (thrown) { error = String(thrown); } });
+  expect(f.git('log', '--format=%s')).toBe('hook\neditor change\ninitial\n');
+  expect(error).toContain(`Glide made the commit ${f.git('rev-parse', 'HEAD^').trim()}, but could not update git's index.`);
+  f.git('reset', '-q', '--', ...[.../git reset -- (.*?)" before/.exec(error)![1].matchAll(/'(.*?)'/g)].map(([, name]) => name));
+  expect(f.git('diff', '--cached', '--name-only')).toBe('a.tsx\n');
+  expect(f.git('show', ':a.tsx')).toBe('mine');
+}, 15000);
 
 test('a commit that a hook makes after the one by Glide stays, and so does what someone staged in a file that a hook changed', () => {
   const { f, finalize, save, hook } = project();
