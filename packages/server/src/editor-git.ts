@@ -67,9 +67,11 @@ function commitTexts(git: Git, lock: string, swap: () => void, base: string, sta
     try {
       // A program that does not use git's lock was faster, and this commit would take its work back.
       if (parent !== base) throw new Error('GIT_CONFLICT: Someone else made a commit at the same moment. Try again.');
-      // Git's index gets what was committed, and what a hook staged or committed since, except where something else is staged.
+      // Git's index gets what was committed, and what a hook staged or committed since, except where something else is staged. A file
+      // and a folder with the same name cannot both be there.
+      const taken = (name: string) => [...staged].some(other => `${name}/`.startsWith(`${other}/`) || `${other}/`.startsWith(`${name}/`));
       const changes = git(['diff-index', '--cached', '-z', base], undefined, own).matchAll(/:\d+ (\d+) \w+ (\w+) \w\0([^\0]+)\0/g);
-      stage([...changes].filter(([, , , name]) => !staged.has(name)).map(([, mode, id, name]) => `${mode} ${id}\t${name}\0`), { GIT_INDEX_FILE: lock });
+      stage([...changes].filter(([, , , name]) => !taken(name)).map(([, mode, id, name]) => `${mode} ${id}\t${name}\0`), { GIT_INDEX_FILE: lock });
       swap();
     } catch (error) {
       // The next commit by anyone would take back what the index does not have. Git only removes this one while it is the newest.

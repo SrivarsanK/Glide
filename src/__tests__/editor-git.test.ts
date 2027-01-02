@@ -260,6 +260,21 @@ test('what a hook stages after the commit waits for the next one, as it does wit
   expect(f.git('show', ':Next.tsx')).toBe('next');
 }, 15000);
 
+test.each([
+  ['a file into a folder', 'Part.tsx', 'Part.tsx/Child.tsx'],
+  ['a folder into a file', 'Part.tsx/Child.tsx', 'Part.tsx'],
+])('what someone staged stays when a hook turns %s', (_, staged, made) => {
+  const { f, finalize, save, hook } = project();
+  fs.mkdirSync(path.dirname(path.join(f.root, staged)), { recursive: true });
+  f.write(staged, 'old'); f.git('add', '.'); f.git('commit', '-m', 'part');
+  save('App.tsx', 'after');
+  f.write(staged, 'mine'); f.git('add', staged);
+  hook(`rm -r Part.tsx; mkdir -p "$(dirname ${made})"; printf hook > ${made}; git add -A .`, 'post-commit');
+  finalize();
+  expect(f.git('diff', '--cached', '--name-status')).toBe(`M\t${staged}\n`);
+  expect(f.git('show', `:${staged}`)).toBe('mine');
+}, 30000);
+
 test.each(['MERGE_HEAD', 'CHERRY_PICK_HEAD'])('nothing is committed while git waits for the end of another commit (%s)', name => {
   const { f, finalize, head, save } = project(), before = head();
   save('App.tsx', 'after');
