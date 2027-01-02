@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { collectSourceFiles, composesClass, type createModuleResolver } from '@srivarsank/core';
+import { collectSourceFiles, composesClass, unescaped, type createModuleResolver } from '@srivarsank/core';
 import { countModuleClass } from '@srivarsank/ast-writer';
 
 type Uses = ReturnType<typeof countModuleClass>;
@@ -42,7 +42,7 @@ export function projectModuleUses(root: string, sheet: string, className: string
 
 /** Not `*.module.css`, which a type declaration says about all of them. */
 function moduleSpecifiers(code: string): string[] {
-  return code.includes('.module.css') ? [...new Set(code.split(/['"`]/).filter(text => /^(?!\*).*[^/]\.module\.css$/.test(text)))] : [];
+  return /\.module\.css|\\[ux\d]/.test(code) ? [...new Set(code.split(/['"`]/).map(unescaped).filter(text => /^(?!\*).*[^/]\.module\.css$/.test(text)))] : [];
 }
 
 function usesIn(file: string, className: string, own: string[], isItself: boolean): Uses {

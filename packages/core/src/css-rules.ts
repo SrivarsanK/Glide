@@ -19,19 +19,34 @@ export function writeClassRule(css: string, className: string, styles: Record<st
   if (!/^-?[A-Za-z_][\w-]*$/.test(className)) refuse(`The class "${className}" has characters that CSS has to escape. Edit it in source.`);
   const entries = Object.entries(styles).map(([name, value]) => [checkedProperty(name), checkedValue(name, value)] as const);
   const root = parse(css), selector = `.${className}${scope.pseudoState ? `:${scope.pseudoState}` : ''}`;
-  // Another stylesheet can make the text vertical too. The editor then tells after the save that the value does not show, but it checks the normal look only.
-  const vertical = !!(scope.pseudoState || scope.minWidth) || /writing-mode\s*:\s*(?!horizontal|\s)/i.test(css);
+  // After a save the editor tells when a value does not show, but it looks at the normal look only. What can go wrong in another one is refused here.
+  const unchecked = !!(scope.pseudoState || scope.minWidth);
+  // Another stylesheet can make the text vertical too.
+  const vertical = unchecked || /writing-mode\s*:\s*(?!horizontal|\s)/i.test(css);
   const where = `${selector}${scope.minWidth ? ` from ${scope.minWidth} up` : ''}`;
-  const matches = containers(root).filter(one => one.selectors.includes(selector) && sameWidth(one.widths, scope.minWidth));
-  const own = matches.filter(one => one.selectors.length === 1).map(one => one.node);
+  const all = containers(root), matches = all.filter(one => !one.condition && one.selectors.includes(selector) && sameWidth(one.widths, scope.minWidth));
+  const own = matches.filter(one => one.selectors.length === 1);
+  const rivals = all.filter(one => unchecked && !matches.includes(one) && [selector, `.${className}`].some(name => one.selectors.includes(name)) && one.widths.every(width => pixels(width) <= pixels(scope.minWidth ?? '0')));
   if (!own.length) refuse(`The stylesheet has no rule that is just for ${where}. Add one in source first.`);
   for (const [property, value] of entries) {
     const setters = matches.filter(one => declarations(one.node).some(decl => overlap(nameOf(decl), property, vertical)));
     if (setters.some(one => one.selectors.length > 1)) refuse(`A rule that ${where} shares with other selectors sets ${property}. Edit it in source.`);
     if (setters.length > 1 || (!setters.length && own.length > 1)) refuse(`The stylesheet has more than one rule for ${where}. Edit ${property} in source.`);
-    write(setters[0]?.node ?? own[0], property, value, where, vertical);
+    const target = setters[0] ?? own[0];
+    const rival = rivals.find(one => declarations(one.node).some(decl => overlap(nameOf(decl), property, vertical) && canWin(one, decl, target, selector)));
+    if (rival) refuse(`Another rule for .${className}${rival.condition && ` in ${rival.condition}`} sets ${property} and can win over the one for ${where}. Edit it in source.`);
+    write(target.node, property, value, where, vertical);
   }
   return root.toString();
+}
+
+/** Whether this declaration can win over the ones of the target, in a look that both are for. */
+// shortcut: the order of two layers is not read, so either can win. Read `@layer a, b;` if that refuses too much.
+function canWin(one: Block, decl: Declaration, target: Block, selector: string): boolean {
+  if (decl.important) return true;
+  if (one.layer !== target.layer) return target.layer !== '';
+  // Of two equal rules the later one wins. Without the state a rule counts less.
+  return one.selectors.includes(selector) && decl.source!.start!.offset > target.node.source!.start!.offset;
 }
 
 function parse(css: string): Root {
@@ -75,30 +90,45 @@ const declarations = (rule: Container) => (rule.nodes ?? []).filter((node): node
 export function composesClass(css: string, className: string, isSheet: (from?: string) => boolean): boolean {
   let found = false;
   parse(css).walkDecls(/^compose(?:s|-with)$/i, ({ value }) => {
-    for (const [names, from] of value.split(',').map(part => part.trim().split(/\s+from\s+/))) {
+    for (const [names, from] of cssSpaces(unescaped(value)).split(',').map(part => part.trim().split(/\s+from\s+/))) {
       found ||= names.split(/\s+/).includes(className) && isSheet(from?.slice(1, -1));
     }
   });
   return found;
 }
 
-/** Every block with declarations, with its whole selectors and the widths it is for. One under another condition is left out. */
-function containers(root: Root): { node: Rule | AtRule; selectors: string[]; widths: string[] }[] {
-  const found: { node: Rule | AtRule; selectors: string[]; widths: string[] }[] = [];
-  const visit = (parent: Container, outer: string[], widths: string[]) => parent.each(node => {
+/** Text with each `\u002e` and `\x2e` of JavaScript and each `\2e` of CSS as the letter that it is. */
+export function unescaped(text: string): string {
+  return text.replace(/\\(?:u\{([\da-f]{1,6})\}|u([\da-f]{4})|x([\da-f]{2})|([\da-f]{1,6})[ \t\n\f]?)/gi, (all, ...codes: string[]) => {
+    const code = parseInt(codes.find(Boolean)!, 16);
+    return code > 0x10ffff ? all : String.fromCodePoint(code);
+  });
+}
+
+/** JavaScript takes a no-break space for white space. In CSS it is a letter, so here it gets to be one that no name has. */
+const cssSpaces = (text: string) => text.replace(/[^\S \t\n\f\r]/g, '\uFFFD');
+
+/** A block with declarations, with its whole selectors, the widths it is for, its layer, and any other condition around it. */
+interface Block { node: Rule | AtRule; selectors: string[]; widths: string[]; layer: string; condition: string }
+
+function containers(root: Root): Block[] {
+  const found: Block[] = [];
+  const visit = (parent: Container, outer: Omit<Block, 'node'>) => parent.each(node => {
     if (node.type === 'rule') {
-      const selectors = node.selectors.flatMap(text => nested(text.replace(/:local\(([^()]*)\)/g, '$1').trim(), outer));
-      found.push({ node, selectors, widths });
-      visit(node, selectors, widths);
+      const selectors = postcss.list.comma(cssSpaces(node.selector)).flatMap(text => nested(text.replace(/:local\(([^()]*)\)/g, '$1').trim(), outer.selectors));
+      found.push({ ...outer, node, selectors });
+      visit(node, { ...outer, selectors });
     } else if (node.type === 'atrule' && node.nodes) {
-      const width = /^\(\s*(?:min-width\s*:|width\s*>=)\s*([\d.]+(?:px|rem|em))\s*\)$/.exec(node.params)?.[1];
-      if (node.name !== 'layer' && !(node.name === 'media' && width)) return;
-      const inside = width ? [...widths, width] : widths;
-      if (outer.length) found.push({ node, selectors: outer, widths: inside });
-      visit(node, outer, inside);
+      const width = node.name === 'media' && /^\(\s*(?:min-width\s*:|width\s*>=)\s*([\d.]+(?:px|rem|em))\s*\)$/.exec(node.params)?.[1];
+      const inside = { ...outer };
+      if (width) inside.widths = [...outer.widths, width];
+      else if (node.name === 'layer') inside.layer += `${node.params}.`;
+      else inside.condition = `@${node.name} ${node.params}`.trim();
+      if (outer.selectors.length) found.push({ ...inside, node });
+      visit(node, inside);
     }
   });
-  visit(root, [], []);
+  visit(root, { selectors: [], widths: [], layer: '', condition: '' });
   return found;
 }
 

@@ -45,7 +45,8 @@ function readUse(reference: NodePath): Omit<ModuleClassUse, 'specifier'> {
     const parent = path.parentPath;
     if (t.isJSXAttribute(parent.node)) {
       // Only these separate classes in HTML. A no-break space does not.
-      const element = t.isJSXIdentifier(parent.node.name, { name: 'className' }) ? parent.parentPath!.parent as t.JSXElement : undefined;
+      const isLast = (parent.parent as t.JSXOpeningElement).attributes.filter(one => t.isJSXAttribute(one) && t.isJSXIdentifier(one.name, { name: 'className' })).at(-1) === parent.node;
+      const element = isLast ? parent.parentPath!.parent as t.JSXElement : undefined;
       return { className, element, always: always && /^(?:.*[ \t\n\f\r])?$/s.test(before) && /^(?:[ \t\n\f\r]|$)/.test(after), path: reference };
     }
     const text = textAround(parent.node, path.node, parent.parentPath?.node);
@@ -111,7 +112,7 @@ export function countModuleClass(source: string, isSheet: (specifier: string) =>
   // `export … from`, `require()` and `import()` name the stylesheet too, and what happens with it then cannot be read.
   let named = 0;
   t.traverseFast(ast, node => {
-    if ((t.isStringLiteral(node) && isSheet(node.value)) || (t.isTemplateElement(node) && isSheet(node.value.raw))) named++;
+    if ((t.isStringLiteral(node) && isSheet(node.value)) || (t.isTemplateElement(node) && isSheet(node.value.cooked ?? ''))) named++;
     if (t.isImportDeclaration(node) && isSheet(node.source.value)) named--;
   });
   return {

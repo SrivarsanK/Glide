@@ -46,6 +46,11 @@ describe('the CSS Modules class of an element', () => {
     expect(moduleClassAt(`${IMPORT}const A = ({ styles }: any) => <div className={styles.card} />;\n`, 2, 'const A = ({ styles }: any) => '.length + 1, 'A.tsx')).toBeNull();
   });
 
+  test('comes from the last className, as React reads it', () => {
+    expect(classOf('className="other" className={styles.card}')).toEqual({ specifier: './Card.module.css', className: 'card' });
+    expect(classOf('className={styles.card} className="other"')).toBeNull();
+  });
+
   test('is the one of the element at that place', () => {
     const source = `${IMPORT}export const A = () => <>\n  <i className={styles.card} />\n  <b className={styles.big} />\n</>;\n`;
     expect([3, 4].map(line => moduleClassAt(source, line, 3, 'A.tsx'))).toEqual([{ specifier: './Card.module.css', className: 'card' }, { specifier: './Card.module.css', className: 'big' }]);
@@ -276,15 +281,24 @@ describe('more elements can have a class', () => {
     ['a file requires it', { 'src/old.js': 'const s = require("./Card.module.css"); exports.name = s.card;' }, true],
     ['a file imports it when it runs', { 'src/late.ts': 'export const load = () => import(`./Card.module.css`);' }, true],
     ['a page in MDX has it', { 'src/Page.mdx': 'import s from "./Card.module.css"\n\n# It is\n\n<i className={s.card} />\n' }, true],
+    ['a stylesheet composes it with escapes', { 'src/Other.module.css': '.other { composes: c\\61rd from "./Card\\2e module.css"; }' }, true],
+    ['a file requires it with an escape', { 'src/old.js': 'const s = require("./Card\\u002emodule.css"); exports.name = s.card;' }, true],
+    ['a file imports it with an escape when it runs', { 'src/late.ts': 'export const load = () => import(`./Card\\x2emodule.css`);' }, true],
     ['only the bundler knows an import', { 'src/Other.tsx': 'import s from "$card/Card.module.css"; export const Other = () => <i className={s.card} />;' }, true],
     ['a file loads all stylesheets', { 'src/all.ts': 'export const all = import.meta.glob("./*.module.css");' }, true],
     ['a file has the type of all stylesheets', { 'src/env.d.ts': 'declare module "*.module.css" { const names: Record<string, string>; export default names; }' }, false],
     ['a file has the ending only', { 'vite.config.ts': 'export const isModule = (file: string) => file.endsWith(".module.css");' }, false],
     ['it is only loaded', { 'src/main.ts': 'import "./Card.module.css";' }, false],
+    ['a class that ends with a no-break space is composed', { 'src/Card.module.css': '.card { color: red }\n.other { composes: card\u00a0; }' }, false],
+    ['a text has an escape that is no letter', { 'src/Other.css': '.a::after { content: "\\999999"; }' }, false],
     ['another class is composed', { 'src/Card.module.css': '.card { color: red }\n.other { composes: card-big; }' }, false],
     ['a class of the page or of another file with this name is composed', { 'src/Other.module.css': '.card { color: red }\n.a { composes: card }\n.b { composes: card from global }\n.c { composes: card from "./x/Card.module.css"; }\n.d { composes: big from "./Card.module.css"; }', 'src/x/Card.module.css': '.card { color: red }' }, false],
   ])('when %s', (_name, files, more) => {
     expect(count(files as Record<string, string>).count()).toEqual({ uses: 1, more });
+  });
+
+  test.each(['\\u002e', '\\u{2e}', '\\x2e'])('an import that is written with %s', dot => {
+    expect(count({ 'src/Other.tsx': `import s from "./Card${dot}module.css"; export const Other = () => <i className={s.card} />;` }).count()).toEqual({ uses: 2, more: false });
   });
 
   test('when a file cannot be read, until it can', () => {

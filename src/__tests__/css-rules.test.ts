@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import { writeClassRule } from '../../packages/core/src/css-rules.js';
 
+const HOVER = { pseudoState: 'hover' }, WIDE = { minWidth: '768px' };
+
 const CARD = `/* Cards */
 .card {
   color: red; /* brand */
@@ -130,6 +132,41 @@ describe('what is not clear is refused', () => {
   });
 
   // The editor checks the normal look after a save, and no other.
+  test.each([
+    ['later under a condition', HOVER, '.card:hover { color: red; } @supports (display: grid) { .card:hover { color: green; } }'],
+    ['before it with !important', HOVER, '@supports (display: grid) { .card:hover { color: green !important; } } .card:hover { color: red; }'],
+    ['later in a nested condition', HOVER, '.card { &:hover { color: red; @container (width > 20rem) { color: green; } } }'],
+    ['for every state with !important', HOVER, '.card { color: green !important; } .card:hover { color: red; }'],
+    ['outside of its layer', HOVER, '.card { color: green; } @layer ui { .card:hover { color: red; } }'],
+    ['later for every width', WIDE, '@media (min-width: 48rem) { .card { color: red; } } .card { color: green; }'],
+    ['later after nested CSS', WIDE, '.card { @media (min-width: 48rem) { color: red; } color: green; }'],
+    ['later from a smaller width', WIDE, '@media (min-width: 48rem) { .card { color: red; } } @media (min-width: 640px) { .card, .other { color: green; } }'],
+  ])('a rule that wins where the editor does not look, %s', (_name, scope, css) => {
+    expect(() => write(css, { color: 'navy' }, scope)).toThrow(/^UNSUPPORTED_OPERATION: Another rule for \.card.* sets color and can win/);
+    expect(write(css, { padding: '2px' }, scope)).toBe(css.replace('color: red;', 'color: red; padding: 2px;'));
+  });
+
+  test.each([
+    ['before it under a condition', HOVER, '@supports (display: grid) { .card:hover { color: green; } } .card:hover { color: red; }'],
+    ['later for every state', HOVER, '.card:hover { color: red; } .card { color: green; }'],
+    ['later for another state', HOVER, '.card:hover { color: red; } .card:focus { color: green; }'],
+    ['from another width up', HOVER, '.card:hover { color: red; } @media (min-width: 48rem) { .card:hover { color: green; } }'],
+    ['from a larger width up', WIDE, '.card { color: green; } @media (min-width: 48rem) { .card { color: red; } } @media (min-width: 64rem) { .card { color: green; } }'],
+    ['before it in the same layer', WIDE, '@layer ui { .card { color: green; } @media (min-width: 48rem) { .card { color: red; } } }'],
+    ['later in a layer', WIDE, '@media (min-width: 48rem) { .card { color: red; } } @layer ui { .card { color: green; } }'],
+    ['later under a condition, and the editor looks there', {}, '.card { color: red; } @supports (display: grid) { .card { color: green; } }'],
+  ])('but not one that cannot win, %s', (_name, scope, css) => {
+    expect(write(css, { color: 'navy' }, scope)).toBe(css.replace('red', 'navy'));
+  });
+
+  test('the reason names the condition', () => {
+    expect(() => write('.card:hover { color: red; } @supports (display: grid) { .card:hover { color: green; } }', { color: 'navy' }, HOVER)).toThrow('Another rule for .card in @supports (display: grid) sets color and can win over the one for .card:hover.');
+  });
+
+  test('a class whose name ends with a no-break space', () => {
+    expect(write('.card { padding: 0; } .card\u00a0 { color: red; }', { color: 'navy' })).toBe('.card { padding: 0; color: navy; } .card\u00a0 { color: red; }');
+  });
+
   test.each([['a state', { pseudoState: 'hover' }, '.card:hover { margin-top: 4px; margin-inline-start: 8px; }'], ['a breakpoint', { minWidth: '48rem' }, '@media (min-width: 48rem) { .card { margin-top: 4px; margin-inline-start: 8px; } }']])('sides that can be the same one in vertical text when %s changes', (_name, scope, css) => {
     expect(() => write(css, { marginTop: '2px' }, scope)).toThrow(/^UNSUPPORTED_OPERATION: .*can decide/);
     expect(write(css, { marginInlineStart: '2px' }, scope)).toBe(css.replace('8px', '2px'));
