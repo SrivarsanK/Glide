@@ -52,7 +52,7 @@ export interface DocumentBatch {
   resolveExternalSymbol?: ExternalSymbolResolver;
 }
 
-const NO_PROPS = 'UNSUPPORTED_ADAPTER: Property editing currently requires JSX or TSX.';
+export const NO_PROPS = 'UNSUPPORTED_ADAPTER: Property editing currently requires JSX or TSX.';
 const KEPT_DOCUMENTS = 32;
 const documents = new Map<string, SourceDocument>();
 
