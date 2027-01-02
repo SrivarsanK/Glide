@@ -691,7 +691,7 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                     <div style="display: flex; align-items: center; gap: 8px;">
                       <div class="color-swatch" id="color-swatch-page" style="width: 24px; height: 24px; border-radius: 4px; background: #1e1e1e; cursor: pointer; border: 1px solid rgba(255,255,255,0.15);"></div>
                       <div style="display: flex; flex-direction: column; line-height: 1.2;">
-                        <input type="text" id="prop-page-bg-hex" value="#1E1E1E" style="background: transparent; border: none; color: #ffffff; font-family: inherit; font-size: 11px; font-weight: 500; outline: none; width: 60px; text-transform: uppercase;">
+                        <input type="text" id="prop-page-bg-hex" aria-label="Page background color" value="#1E1E1E" style="background: transparent; border: none; color: #ffffff; font-family: inherit; font-size: 11px; font-weight: 500; outline: none; width: 60px; text-transform: uppercase;">
                         <span style="font-size: 9px; color: #888;">100% · Solid</span>
                       </div>
                     </div>
@@ -777,11 +777,11 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                 <div class="props-grid" style="margin-bottom: 6px;">
                   <div class="props-field">
                     <span class="props-label">X</span>
-                    <input class="props-input" id="prop-x" type="number" placeholder="0">
+                    <input class="props-input" id="prop-x" type="number" placeholder="0" aria-label="X position">
                   </div>
                   <div class="props-field">
                     <span class="props-label">Y</span>
-                    <input class="props-input" id="prop-y" type="number" placeholder="0">
+                    <input class="props-input" id="prop-y" type="number" placeholder="0" aria-label="Y position">
                   </div>
                 </div>
 
@@ -789,7 +789,7 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                 <div class="page-only" style="display: flex; gap: 6px; margin-bottom: 6px;">
                   <div class="props-field" style="flex: 1;">
                     <span class="props-label" style="font-size: 11px; font-weight: 400;">∡</span>
-                    <input class="props-input" id="prop-rotation" type="number" placeholder="0" value="0">
+                    <input class="props-input" id="prop-rotation" type="number" placeholder="0" value="0" aria-label="Rotation">
                   </div>
                   <button class="icon-btn" id="btn-flip-h" title="Flip Horizontal" style="max-width: 32px;"><i data-lucide="flip-horizontal" style="width: 12px; height: 12px;"></i></button>
                   <button class="icon-btn" id="btn-flip-v" title="Flip Vertical" style="max-width: 32px;"><i data-lucide="flip-vertical" style="width: 12px; height: 12px;"></i></button>
@@ -799,11 +799,11 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                 <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
                   <div class="props-field" style="flex: 1;">
                     <span class="props-label">W</span>
-                    <input class="props-input" id="prop-w" type="number" placeholder="auto">
+                    <input class="props-input" id="prop-w" type="number" placeholder="auto" aria-label="Width">
                   </div>
                   <div class="props-field" style="flex: 1;">
                     <span class="props-label">H</span>
-                    <input class="props-input" id="prop-h" type="number" placeholder="auto">
+                    <input class="props-input" id="prop-h" type="number" placeholder="auto" aria-label="Height">
                   </div>
                   <button class="icon-btn" id="btn-lock-aspect" title="Constrain Proportions" style="max-width: 32px; background: transparent; border: none; color: #b3b3b3;"><i data-lucide="link" style="width: 12px; height: 12px;"></i></button>
                 </div>
@@ -813,11 +813,11 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                   <div class="props-grid" style="margin-bottom: 6px;">
                     <div class="props-field">
                       <span class="props-label">Sides</span>
-                      <input class="props-input" id="prop-sides" type="number" min="3" max="12" step="1">
+                      <input class="props-input" id="prop-sides" type="number" min="3" max="12" step="1" aria-label="Shape sides">
                     </div>
                     <div class="props-field" id="shape-inner-row" style="display: none;">
                       <span class="props-label">Inner</span>
-                      <input class="props-input" id="prop-inner" type="number" min="0.2" max="0.8" step="0.05">
+                      <input class="props-input" id="prop-inner" type="number" min="0.2" max="0.8" step="0.05" aria-label="Shape inner radius">
                     </div>
                   </div>
                 </div>
@@ -825,7 +825,7 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                 <div class="props-grid page-only" style="margin-bottom: 4px;">
                   <div class="props-field">
                     <span class="props-label" style="font-size: 9px; width: auto; padding-right: 2px;">W Mode</span>
-                    <select class="props-select" id="prop-w-mode">
+                    <select class="props-select" id="prop-w-mode" aria-label="Width mode">
                       <option value="fixed">Fixed</option>
                       <option value="hug">Hug</option>
                       <option value="fill">Fill</option>
@@ -833,7 +833,7 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                   </div>
                   <div class="props-field">
                     <span class="props-label" style="font-size: 9px; width: auto; padding-right: 2px;">H Mode</span>
-                    <select class="props-select" id="prop-h-mode">
+                    <select class="props-select" id="prop-h-mode" aria-label="Height mode">
                       <option value="fixed">Fixed</option>
                       <option value="hug">Hug</option>
                       <option value="fill">Fill</option>
@@ -1020,11 +1020,11 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                 <div class="props-grid">
                   <div class="props-field">
                     <span class="props-label">Gap</span>
-                    <input class="props-input" id="prop-gap" type="number" placeholder="0">
+                    <input class="props-input" id="prop-gap" type="number" placeholder="0" aria-label="Gap">
                   </div>
                   <div class="props-field">
                     <span class="props-label">Row Gap</span>
-                    <input class="props-input" id="prop-row-gap" type="number" placeholder="0">
+                    <input class="props-input" id="prop-row-gap" type="number" placeholder="0" aria-label="Row gap">
                   </div>
                 </div>
               </div>
@@ -1034,9 +1034,9 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                 <div class="props-section-title">Appearance</div>
                 <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
                   <i data-lucide="opacity" style="width: 12px; height: 12px; color: #b3b3b3; flex-shrink: 0;"></i>
-                  <input type="range" class="opacity-slider" id="prop-opacity-slider" min="0" max="100" value="100" style="flex: 1; height: 4px; accent-color: var(--accent-color);">
+                  <input type="range" class="opacity-slider" id="prop-opacity-slider" aria-label="Opacity slider" min="0" max="100" value="100" style="flex: 1; height: 4px; accent-color: var(--accent-color);">
                   <div class="props-field" style="width: 52px; flex-shrink: 0; padding: 0 4px;">
-                    <input class="props-input" id="prop-opacity" type="number" min="0" max="100" value="100" style="text-align: center;">
+                    <input class="props-input" id="prop-opacity" type="number" min="0" max="100" value="100" aria-label="Opacity" style="text-align: center;">
                     <span style="font-size: 10px; color: #b3b3b3;">%</span>
                   </div>
                   <button id="btn-visibility-toggle" style="background: none; border: none; color: #b3b3b3; cursor: pointer; display: flex; align-items: center;" title="Toggle Visibility">
@@ -1045,7 +1045,7 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                 </div>
                 <div class="props-field">
                   <span class="props-label" style="font-size: 9px; width: auto; padding-right: 4px;">Blend</span>
-                  <select class="props-select" id="prop-blend-mode">
+                  <select class="props-select" id="prop-blend-mode" aria-label="Blend mode">
                     <option value="normal">Pass through</option>
                     <option value="multiply">Multiply</option>
                     <option value="screen">Screen</option>
@@ -1081,7 +1081,7 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
               <div class="props-section" id="section-content" style="display:none;">
                 <div class="props-section-title">Content</div>
                 <div style="position:relative; margin-bottom: 6px;">
-                  <textarea class="props-input" id="prop-text-content" rows="3" style="width: 100%; box-sizing: border-box; background: #1e1e1e; border: 1px solid #444; border-radius: 4px; padding: 6px; color: #fff; font-size: 11px; outline: none; resize: vertical;" placeholder="Text content..."></textarea>
+                  <textarea class="props-input" id="prop-text-content" rows="3" aria-label="Text content" style="width: 100%; box-sizing: border-box; background: #1e1e1e; border: 1px solid #444; border-radius: 4px; padding: 6px; color: #fff; font-size: 11px; outline: none; resize: vertical;" placeholder="Text content..."></textarea>
                 </div>
                 <div style="display: flex; justify-content: space-between; align-items: center; font-size: 9px; color: #888;">
                   <span id="prop-text-preview-label">12px Inter</span>
@@ -1095,12 +1095,12 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                 <!-- Font Family select -->
                 <div class="props-field" style="margin-bottom: 6px;">
                   <span class="props-label" style="width: auto; padding-right: 4px;"><i data-lucide="type" style="width: 12px; height: 12px; color: #b3b3b3;"></i></span>
-                  <input class="props-input" id="prop-font-family" type="text" placeholder="Inter, sans-serif">
+                  <input class="props-input" id="prop-font-family" type="text" placeholder="Inter, sans-serif" aria-label="Font family">
                 </div>
                 <!-- Font Weight & Size side-by-side -->
                 <div class="props-grid" style="margin-bottom: 6px;">
                   <div class="props-field">
-                    <select class="props-select" id="prop-font-weight">
+                    <select class="props-select" id="prop-font-weight" aria-label="Font weight">
                       <option value="100">Thin</option>
                       <option value="200">Extra Light</option>
                       <option value="300">Light</option>
@@ -1114,18 +1114,18 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                   </div>
                   <div class="props-field">
                     <span class="props-label" style="width: auto; padding-right: 2px;"><i data-lucide="text-cursor-input" style="width: 10px; height: 10px; color: #b3b3b3;"></i></span>
-                    <input class="props-input" id="prop-font-size" type="number" placeholder="12">
+                    <input class="props-input" id="prop-font-size" type="number" placeholder="12" aria-label="Font size">
                   </div>
                 </div>
                 <!-- Line Height & Letter Spacing side-by-side -->
                 <div class="props-grid" style="margin-bottom: 6px;">
                   <div class="props-field">
                     <span class="props-label" style="width: auto; padding-right: 4px;"><i data-lucide="chevrons-up-down" style="width: 10px; height: 10px; color: #b3b3b3;"></i></span>
-                    <input class="props-input" id="prop-line-height" type="text" placeholder="Auto">
+                    <input class="props-input" id="prop-line-height" type="text" placeholder="Auto" aria-label="Line height">
                   </div>
                   <div class="props-field">
                     <span class="props-label" style="width: auto; padding-right: 4px;"><i data-lucide="indent" style="width: 10px; height: 10px; color: #b3b3b3;"></i></span>
-                    <input class="props-input" id="prop-letter-spacing" type="text" placeholder="0%">
+                    <input class="props-input" id="prop-letter-spacing" type="text" placeholder="0%" aria-label="Letter spacing">
                   </div>
                 </div>
                 <!-- Alignment -->
@@ -1142,7 +1142,7 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                 <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
                   <div class="color-swatch" id="color-swatch-text" style="width: 20px; height: 20px; border-radius: 4px; border: 1px solid #444; cursor: pointer; flex-shrink: 0; background: #fff;"></div>
                   <div class="props-field" style="flex: 1;">
-                    <input class="props-input" id="prop-color-hex" type="text" placeholder="#ffffff" style="font-family: monospace;">
+                    <input class="props-input" id="prop-color-hex" type="text" placeholder="#ffffff" aria-label="Text color" style="font-family: monospace;">
                   </div>
                 </div>
               </div>
@@ -1152,7 +1152,7 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                 <div class="props-section-title" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
                   <span>Fill</span>
                   <div style="display: flex; align-items: center; gap: 8px; color: var(--text-secondary);">
-                    <select class="props-select" id="fill-mode-select" style="max-width: 72px; font-size: 10px; color: #b3b3b3; border: none; background: transparent; cursor: pointer;">
+                    <select class="props-select" id="fill-mode-select" aria-label="Fill type" style="max-width: 72px; font-size: 10px; color: #b3b3b3; border: none; background: transparent; cursor: pointer;">
                       <option value="solid">Solid</option>
                       <option value="gradient">Gradient</option>
                       <option value="none">None</option>
@@ -1165,10 +1165,10 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                   <div style="display: flex; align-items: center; gap: 8px;">
                     <div class="color-swatch" id="color-swatch-bg" style="width: 20px; height: 20px; border-radius: 4px; border: 1px solid #444; cursor: pointer; flex-shrink: 0; background: #000;"></div>
                     <div class="props-field" style="flex: 1;">
-                      <input class="props-input" id="prop-bg-hex" type="text" placeholder="#000000" style="font-family: monospace;">
+                      <input class="props-input" id="prop-bg-hex" type="text" placeholder="#000000" aria-label="Fill color" style="font-family: monospace;">
                     </div>
                     <div class="props-field" style="width: 52px; flex-shrink: 0;">
-                      <input class="props-input" id="prop-bg-opacity" type="number" min="0" max="100" placeholder="100" style="text-align: center;">
+                      <input class="props-input" id="prop-bg-opacity" type="number" min="0" max="100" placeholder="100" aria-label="Fill opacity" style="text-align: center;">
                       <span style="font-size: 10px; color: #b3b3b3;">%</span>
                     </div>
                   </div>
@@ -1183,18 +1183,18 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                   </div>
                   <div class="props-field" style="margin-bottom: 6px;">
                     <span class="props-label">∡</span>
-                    <input class="props-input" id="prop-grad-angle" type="number" value="90">
+                    <input class="props-input" id="prop-grad-angle" type="number" value="90" aria-label="Gradient angle">
                   </div>
                   <div style="display: flex; align-items: center; gap: 4px; margin-bottom: 6px;">
                     <div class="color-swatch" id="color-swatch-grad-start" style="width: 16px; height: 16px; border-radius: 2px; cursor: pointer;"></div>
                     <div class="props-field" style="flex: 1;">
-                      <input class="props-input" id="prop-grad-start-hex" type="text" value="#000000" style="font-family: monospace;">
+                      <input class="props-input" id="prop-grad-start-hex" type="text" value="#000000" aria-label="Gradient start color" style="font-family: monospace;">
                     </div>
                   </div>
                   <div style="display: flex; align-items: center; gap: 4px; margin-bottom: 6px;">
                     <div class="color-swatch" id="color-swatch-grad-end" style="width: 16px; height: 16px; border-radius: 2px; cursor: pointer;"></div>
                     <div class="props-field" style="flex: 1;">
-                      <input class="props-input" id="prop-grad-end-hex" type="text" value="#ffffff" style="font-family: monospace;">
+                      <input class="props-input" id="prop-grad-end-hex" type="text" value="#ffffff" aria-label="Gradient end color" style="font-family: monospace;">
                     </div>
                   </div>
                   <div style="height: 12px; border-radius: 2px; background: linear-gradient(90deg, #000, #fff); border: 1px solid #444; margin-top: 4px;" id="grad-preview"></div>
@@ -1213,23 +1213,23 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                 <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
                   <div class="color-swatch" id="color-swatch-border" style="width: 20px; height: 20px; border-radius: 4px; border: 1px solid #444; cursor: pointer; flex-shrink: 0; background: #000;"></div>
                   <div class="props-field" style="flex: 1;">
-                    <input class="props-input" id="prop-border-color" type="text" placeholder="#000000" style="font-family: monospace;">
+                    <input class="props-input" id="prop-border-color" type="text" placeholder="#000000" aria-label="Border color" style="font-family: monospace;">
                   </div>
                   <div class="props-field" style="width: 52px; flex-shrink: 0;">
-                    <input class="props-input" id="prop-border-width" type="number" placeholder="1" style="text-align: center;">
+                    <input class="props-input" id="prop-border-width" type="number" placeholder="1" aria-label="Border width" style="text-align: center;">
                     <span style="font-size: 10px; color: #b3b3b3;">px</span>
                   </div>
                 </div>
                 <div class="props-grid" style="margin-bottom: 8px;">
                   <div class="props-field">
-                    <select class="props-select" id="prop-stroke-position" style="font-size: 10px;">
+                    <select class="props-select" id="prop-stroke-position" aria-label="Stroke position" style="font-size: 10px;">
                       <option value="inside">Inside</option>
                       <option value="center">Center</option>
                       <option value="outside">Outside</option>
                     </select>
                   </div>
                   <div class="props-field">
-                    <select class="props-select" id="prop-border-style" style="font-size: 10px;">
+                    <select class="props-select" id="prop-border-style" aria-label="Border style" style="font-size: 10px;">
                       <option value="solid">Solid</option>
                       <option value="dashed">Dashed</option>
                       <option value="dotted">Dotted</option>
@@ -1241,19 +1241,19 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                 <div class="props-grid-4">
                   <div class="props-field" style="padding: 0 4px;">
                     <span class="props-label" style="font-size: 8px; width: auto;">TL</span>
-                    <input class="props-input" id="prop-br-tl" type="number" placeholder="0">
+                    <input class="props-input" id="prop-br-tl" type="number" placeholder="0" aria-label="Top left corner radius">
                   </div>
                   <div class="props-field" style="padding: 0 4px;">
                     <span class="props-label" style="font-size: 8px; width: auto;">TR</span>
-                    <input class="props-input" id="prop-br-tr" type="number" placeholder="0">
+                    <input class="props-input" id="prop-br-tr" type="number" placeholder="0" aria-label="Top right corner radius">
                   </div>
                   <div class="props-field" style="padding: 0 4px;">
                     <span class="props-label" style="font-size: 8px; width: auto;">BR</span>
-                    <input class="props-input" id="prop-br-br" type="number" placeholder="0">
+                    <input class="props-input" id="prop-br-br" type="number" placeholder="0" aria-label="Bottom right corner radius">
                   </div>
                   <div class="props-field" style="padding: 0 4px;">
                     <span class="props-label" style="font-size: 8px; width: auto;">BL</span>
-                    <input class="props-input" id="prop-br-bl" type="number" placeholder="0">
+                    <input class="props-input" id="prop-br-bl" type="number" placeholder="0" aria-label="Bottom left corner radius">
                   </div>
                 </div>
               </div>
@@ -1278,14 +1278,14 @@ export function getEditorBodyMarkup(config: GlideConfig): string {
                 </div>
                 <div style="display: flex; align-items: center; gap: 8px;">
                   <div class="props-field" style="width: 52px; flex-shrink: 0;">
-                    <select class="props-select" id="export-scale" style="font-size: 10px; text-align: center;">
+                    <select class="props-select" id="export-scale" aria-label="Export scale" style="font-size: 10px; text-align: center;">
                       <option value="1x">1x</option>
                       <option value="2x">2x</option>
                       <option value="3x">3x</option>
                     </select>
                   </div>
                   <div class="props-field" style="flex: 1;">
-                    <select class="props-select" id="export-format" style="font-size: 10px;">
+                    <select class="props-select" id="export-format" aria-label="Export format" style="font-size: 10px;">
                       <option value="PNG">PNG</option>
                       <option value="JPG">JPG</option>
                       <option value="SVG">SVG</option>
