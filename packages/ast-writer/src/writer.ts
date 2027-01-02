@@ -5,6 +5,7 @@ import { mutateProp, setAttribute } from './props.js';
 import { layoutStyles } from './layout.js';
 import { readClassExpression, type BindingScope } from './class-expression.js';
 import { attributeNamed, mutateClass, mutateStyle, releaseTransition, staticClassValue } from './element-mutate.js';
+import { moduleClassOf } from './module-class.js';
 import { originalOf, parseEditable, printEdited } from './splice.js';
 import { DEFAULT_THEME, getNewClass, updateClassString } from './tailwind-class-plan.js';
 import {
@@ -17,6 +18,7 @@ import {
   parseSourceRef,
   parseTSX,
   transitionNameOf,
+  writeClassRule,
   type ExternalSymbolResolver,
   type JsAnimationDetection,
   type MutationScope,
@@ -136,6 +138,7 @@ interface PrimaryFileState {
     loadExternalAst: (file: string, source: string) => { ast: t.File; onMutate?: () => void };
     filePath?: string;
   };
+  editStylesheet: (file: string, source: string, edit: (css: string) => string) => void;
 }
 
 interface ExternalFileState {
@@ -211,6 +214,10 @@ function applyJSXOperation(
     pseudoState: op.pseudoState ?? op.change.pseudoState,
     authoringRepresentation: op.authoringRepresentation ?? op.change.authoringRepresentation,
   };
+  if (change.classTarget?.kind === 'css-class') {
+    writeModuleClass(state, node, change.classTarget.className, change, theme);
+    return false;
+  }
   const classTargetOrVariant = change.classTarget ?? change.variant;
   const hasCvaTarget = (change.classTarget && change.classTarget.kind !== 'element') || !!change.variant;
   if (hasCvaTarget) {
@@ -306,6 +313,24 @@ function applyJSXOperation(
   return wroteStaticClass;
 }
 
+/** Write styles into the rule of the element's CSS Modules class. The component stays as it is. */
+function writeModuleClass(state: PrimaryFileState, node: t.JSXElement, className: string, change: SourceChange, theme: TailwindTheme): void {
+  const styles = change.type === 'class' && change.property ? { [change.property]: change.value } : change.value;
+  if (!['class', 'multi-class', 'style'].includes(change.type) || !styles || typeof styles !== 'object' || 'className' in styles) {
+    throw new Error('UNSUPPORTED_OPERATION: Only styles can be written into a CSS class.');
+  }
+  const found = moduleClassOf(state.ast, node);
+  if (!found || 'reason' in found || found.className !== className) throw new Error(`INVALID_TARGET: This element does not have the CSS Modules class "${className}".`);
+  if (!found.specifier.endsWith('.css')) throw new Error('UNSUPPORTED_OPERATION: Sass, Less and Stylus files are edited in source.');
+  const sheet = state.batch.resolveExternalSymbol?.(found.specifier, '*');
+  if (sheet?.kind !== 'resolved') throw new Error(`UNSUPPORTED_OPERATION: Glide cannot edit "${found.specifier}"${sheet ? `: ${sheet.reason}` : ''}.`);
+  const [breakpoint, pseudoState] = [change.breakpoint, change.pseudoState].map(name => name?.replace(/:$/, '') || undefined);
+  mutationVariants({ breakpoint, pseudoState }, [...theme.breakpoints.keys()]);
+  const values = Object.fromEntries(Object.entries(styles).map(([property, value]) => [property, String(value)]));
+  state.editStylesheet(sheet.file, sheet.source, css =>
+    writeClassRule(css, className, values, { pseudoState, minWidth: breakpoint && theme.breakpoints.get(breakpoint) }));
+}
+
 /** Resolve all anchors before mutating, share ASTs across primary and external files, and print each file once. */
 export function transformJSXTransaction(
   files: JSXFileBatch[],
@@ -347,6 +372,7 @@ function runJSXTransaction(
   const primaryStates: PrimaryFileState[] = [];
   const sideEffects: Array<{ sourceFile?: string; targetFile: string }> = [];
   const sideEffectKeys = new Set<string>();
+  const stylesheets = new Map<string, { source: string; code: string }>();
 
   const recordSideEffect = (sourceFile: string | undefined, targetFile: string) => {
     const key = `${sourceFile ?? ''}\0${targetFile}`;
@@ -437,6 +463,11 @@ function runJSXTransaction(
             },
           }
         : undefined,
+      editStylesheet: (file, source, edit) => {
+        const code = stylesheets.get(file)?.code ?? source;
+        stylesheets.set(file, { source, code: edit(code) });
+        recordSideEffect(batch.filePath, file);
+      },
     };
     if (batch.filePath) {
       if (astByFile.has(batch.filePath)) {
@@ -494,6 +525,8 @@ function runJSXTransaction(
       ...(extMapping.remaps.length ? { remaps: extMapping.remaps } : {}),
     });
   }
+
+  for (const [file, { source, code }] of stylesheets) if (code !== source) externalEdits.push({ file, code });
 
   return { files: fileResults, externalEdits, sideEffects };
 }

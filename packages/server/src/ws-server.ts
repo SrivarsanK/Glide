@@ -434,7 +434,7 @@ export class GlideServer {
           this.broadcast({ type: 'theme', ...themePanel(loadTailwindTheme(this.projectPaths.root)) });
         }
         const kind = sourceKind(filePath);
-        if (kind === 'ts') {
+        if (kind === 'ts' || kind === 'css') {
           this.broadcast({
             type: 'file-digest',
             file: filePath,

@@ -1,0 +1,163 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, test } from 'vitest';
+import { defaultTailwindTheme } from '@srivarsank/core';
+import { countModuleClass, moduleClassAt } from '@srivarsank/ast-writer';
+import { HistoryStore } from '../../packages/server/src/history-manager.js';
+import { contentDigest, MutationService } from '../../packages/server/src/mutation-service.js';
+
+const IMPORT = "import styles from './Card.module.css';\n";
+const CARD_START = 'export const Card = ({ on, size, ...props }: any) => ';
+const classOf = (attributes: string, head = IMPORT) => moduleClassAt(`${head}${CARD_START}<div ${attributes} />;\n`, 2, CARD_START.length + 1, 'Card.tsx');
+
+describe('the CSS Modules class of an element', () => {
+  test.each([
+    'className={styles.card}', "className={styles['card']}", "className={cn(styles.card, 'p-2')}", "className={clsx('p-2', on && 'flex', styles.card)}",
+    'className={`p-2 ${styles.card}`}', "className={styles.card + ' p-2'}", "className={cn(['p-2', styles.card])}", '{...props} className={styles.card}',
+  ])('%s', attributes => {
+    expect(classOf(attributes)).toEqual({ specifier: './Card.module.css', className: 'card' });
+  });
+
+  test('under another name, and from a namespace import', () => {
+    expect(classOf('className={s.card}', "import s from '@/Card.module.css';\n")).toEqual({ specifier: '@/Card.module.css', className: 'card' });
+    expect(classOf('className={s.card}', "import * as s from './Card.module.css';\n")).toEqual({ specifier: './Card.module.css', className: 'card' });
+  });
+
+  test.each([
+    ['two classes', 'className={cn(styles.card, styles.big)}', /more than one/], ['a class that is not always there', 'className={cn(on && styles.card)}', /code/i],
+    ['one of two', 'className={on ? styles.card : "p-2"}', /code/i], ['a name that code makes', 'className={styles[size]}', /code/i],
+    ['a helper that Glide does not know', 'className={pick(styles.card)}', /code/i], ['a spread that can replace it', 'className={styles.card} {...props}', /spread/],
+  ])('%s has a reason instead', (_name, attributes, reason) => {
+    expect(classOf(attributes)).toEqual({ reason: expect.stringMatching(reason) });
+  });
+
+  test('is not there without a CSS Modules import', () => {
+    expect(classOf('className="card"')).toBeNull();
+    expect(classOf('className={styles.card}', "import styles from './styles';\n")).toBeNull();
+    expect(classOf('className="p-2" style={{ width: styles.card }}')).toBeNull();
+    expect(moduleClassAt(`${IMPORT}const A = ({ styles }: any) => <div className={styles.card} />;\n`, 2, 'const A = ({ styles }: any) => '.length + 1, 'A.tsx')).toBeNull();
+  });
+
+  test('is counted by element, and uses that cannot be read are told', () => {
+    const count = (body: string) => countModuleClass(IMPORT + body, specifier => specifier.startsWith('./Card'), 'card', 'Card.tsx');
+    expect(count('export const A = () => <><i className={styles.card} /><b className={cn(styles.card, styles.big)} /><u className={styles.big} /></>;')).toEqual({ uses: 2, more: false });
+    expect(count('const name = styles.card; export const A = ({ x }: any) => <><i className={styles[x]} /><b className={styles.card} /></>;')).toEqual({ uses: 1, more: true });
+  });
+});
+
+const CARD = `${IMPORT}export const Card = ({ on }: any) => (
+  <section className={styles.card}>
+    <h2 className={cn(styles.title, 'mt-2')}>Hi</h2>
+    <p className={cn(on && styles.title)}>Text</p>
+  </section>
+);
+`;
+const SHEET = `.card {
+  color: red;
+  padding: 8px;
+}
+.card:hover { color: blue; }
+@media (min-width: 48rem) { .card { padding: 24px; } }
+.title { color: green; }
+`;
+const roots: string[] = [];
+afterEach(() => roots.splice(0).forEach(root => fs.rmSync(root, { recursive: true, force: true })));
+
+function project(files: Record<string, string> = {}) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-css-modules-')));
+  roots.push(root);
+  const write = (file: string, text: string) => { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); };
+  for (const [file, text] of Object.entries({ 'src/Card.tsx': CARD, 'src/Card.module.css': SHEET, ...files })) write(file, text);
+  const read = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
+  const history = new HistoryStore();
+  const service = new MutationService(root, { onPersist: (diffs, _ops, meta) => history.push({ description: 'Edit', diffs, ...meta }) });
+  let id = 0;
+  const edit = (marker: string, change: object, extra: object = {}) => {
+    const code = read('src/Card.tsx'), before = code.slice(0, code.indexOf(marker)).split('\n');
+    return { operationId: `op-${id++}`, filePath: 'src/Card.tsx', expectedDigest: contentDigest(code), line: before.length, column: before.at(-1)!.length + 1,
+      sideEffectDigests: { 'src/Card.module.css': contentDigest(read('src/Card.module.css')) }, change: change as any, ...extra };
+  };
+  const save = (...edits: ReturnType<typeof edit>[]) => service.execute(`tx-${id++}`, edits);
+  return { root, read, write, service, history, edit, save };
+}
+const card = { classTarget: { kind: 'css-class', className: 'card' } };
+
+describe('saving into the class', () => {
+  test('changes the rule and nothing in the component, and undo brings it back', async () => {
+    const p = project();
+    const saved = await p.save(p.edit('<section', { type: 'style', value: { color: 'navy', borderRadius: '8px' }, ...card }));
+    expect(saved.success, saved.error).toBe(true);
+    expect(p.read('src/Card.module.css')).toBe(SHEET.replace('color: red;', 'color: navy;').replace('padding: 8px;\n', 'padding: 8px;\n  border-radius: 8px;\n'));
+    expect(p.read('src/Card.tsx')).toBe(CARD);
+    const undone = await p.service.restoreHistory('undo', p.history, 'undo');
+    expect(undone.success, undone.error).toBe(true);
+    expect(p.read('src/Card.module.css')).toBe(SHEET);
+    await p.service.restoreHistory('redo', p.history, 'redo');
+    expect(p.read('src/Card.module.css')).toContain('color: navy;');
+  });
+
+  test('hover and a breakpoint change the rule that is for them', async () => {
+    const p = project();
+    const saved = await p.save(p.edit('<section', { type: 'class', property: 'color', value: 'navy', pseudoState: 'hover', ...card }),
+      p.edit('<section', { type: 'multi-class', value: { padding: '32px' }, breakpoint: 'md', ...card }));
+    expect(saved.success, saved.error).toBe(true);
+    expect(p.read('src/Card.module.css')).toBe(SHEET.replace('blue', 'navy').replace('24px', '32px'));
+    const missing = await p.save(p.edit('<section', { type: 'class', property: 'color', value: 'navy', pseudoState: 'focus', ...card }));
+    expect(missing).toMatchObject({ success: false, error: expect.stringContaining('.card:focus') });
+  });
+
+  test('goes together with an edit of the component in one save', async () => {
+    const p = project();
+    const saved = await p.save(p.edit('<section', { type: 'class', property: 'color', value: 'navy', ...card }),
+      p.edit('<h2', { type: 'class', property: 'color', value: 'teal', classTarget: { kind: 'css-class', className: 'title' } }), p.edit('<h2', { type: 'text', value: 'Bye' }));
+    expect(saved.success, saved.error).toBe(true);
+    expect(p.read('src/Card.module.css')).toBe(SHEET.replace('red', 'navy').replace('green', 'teal'));
+    expect(p.read('src/Card.tsx')).toBe(CARD.replace('>Hi<', '>Bye<'));
+  });
+
+  test('finds the stylesheet through an alias', async () => {
+    const p = project({ 'tsconfig.json': '{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*"] } } }', 'src/Card.tsx': CARD.replace('./Card.module', '@/Card.module') });
+    const saved = await p.save(p.edit('<section', { type: 'class', property: 'color', value: 'navy', ...card }));
+    expect(saved.success, saved.error).toBe(true);
+    expect(p.read('src/Card.module.css')).toBe(SHEET.replace('red', 'navy'));
+  });
+
+  test('writes nothing for a version of the stylesheet that is not the newest, or that is not named', async () => {
+    const p = project(), edit = p.edit('<section', { type: 'class', property: 'color', value: 'navy', ...card });
+    expect(await p.save({ ...edit, sideEffectDigests: undefined as any })).toMatchObject({ success: false, error: expect.stringContaining('STALE_DIGEST') });
+    const mine = SHEET.replace('8px', '9px');
+    p.write('src/Card.module.css', mine);
+    expect((await p.save(edit)).success).toBe(false);
+    expect(p.read('src/Card.module.css')).toBe(mine);
+  });
+
+  test.each([
+    ['another class than the element has', '<section', { type: 'class', property: 'color', value: 'navy', classTarget: { kind: 'css-class', className: 'title' } }, /^INVALID_TARGET: /],
+    ['a class that code decides', '<p', { type: 'class', property: 'color', value: 'navy', classTarget: { kind: 'css-class', className: 'title' } }, /^INVALID_TARGET: /],
+    ['a change that is not a style', '<section', { type: 'text', value: 'x', ...card }, /^UNSUPPORTED_OPERATION: /],
+    ['the class attribute', '<section', { type: 'class', property: 'className', value: 'p-4', ...card }, /^UNSUPPORTED_OPERATION: /],
+    ['a step from a value', '<section', { type: 'class', property: 'marginTop', value: '+=1px', ...card }, /^INVALID_PROP: /],
+    ['a value that ends the rule', '<section', { type: 'class', property: 'color', value: 'red } body { color: red', ...card }, /^INVALID_PROP: /],
+    ['an old position of the element', '<section', { type: 'class', property: 'color', value: 'navy', ...card, hash: 'x' }, /^STALE_NODE: /],
+  ])('refuses %s', async (_name, marker, { hash, ...change }: any, error) => {
+    const p = project();
+    const saved = await p.save(p.edit(marker, change, hash ? { hash: 'ffff' } : {}));
+    expect(saved).toMatchObject({ success: false, error: expect.stringMatching(error) });
+    expect([p.read('src/Card.tsx'), p.read('src/Card.module.css')]).toEqual([CARD, SHEET]);
+  });
+
+  test('refuses a stylesheet that it does not write', async () => {
+    const sass = project({ 'src/Card.tsx': CARD.replace('.css', '.scss'), 'src/Card.module.scss': SHEET });
+    expect(await sass.save(sass.edit('<section', { type: 'class', property: 'color', value: 'navy', ...card }))).toMatchObject({ success: false, error: expect.stringMatching(/Sass/) });
+    const gone = project({ 'src/Card.tsx': CARD.replace('./Card', './Gone') });
+    expect(await gone.save(gone.edit('<section', { type: 'class', property: 'color', value: 'navy', ...card }))).toMatchObject({ success: false, error: expect.stringMatching(/Gone\.module\.css/) });
+    const installed = project({ 'src/Card.tsx': CARD.replace('./Card', '../node_modules/kit/Card'), 'node_modules/kit/Card.module.css': SHEET });
+    expect((await installed.save(installed.edit('<section', { type: 'class', property: 'color', value: 'navy', ...card }))).success).toBe(false);
+    expect(installed.read('node_modules/kit/Card.module.css')).toBe(SHEET);
+  });
+});
+
+test('the theme of a project gives the width of its breakpoints', () => {
+  expect(defaultTailwindTheme().breakpoints.get('md')).toBe('48rem');
+});

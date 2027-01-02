@@ -1,6 +1,6 @@
 import vm from 'node:vm';
 import { parse } from '@babel/parser';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -12,6 +12,7 @@ import { createMutationScope } from '../../packages/overlay/src/mutation-scope.j
 import { DEFAULT_CONFIG } from '../../packages/core/src/index.js';
 import { servedHistory, servedStaging, servedTransport, stagingAlone } from './editor-script.js';
 import { closeTestProjects, request, startTestProject } from './server-fixture.js';
+import { contentDigest } from '../../packages/server/src/source-document.js';
 
 afterEach(closeTestProjects);
 
@@ -158,7 +159,7 @@ test('the page gets the external bridge script tag and the served endpoint deliv
   expect(html.split('<title>').length).toBe(2);
 });
 
-function createScopeHarness(owners: any[]) {
+function createScopeHarness(owners: any[], { tailwind = true } = {}) {
   const sourceMapping = createSourceMapping();
   const fileDigests = new Map<string, string>();
   const aliases: Array<{ canonical: string; alias: string }> = [];
@@ -195,6 +196,7 @@ function createScopeHarness(owners: any[]) {
     setDigest: (file, digest) => fileDigests.set(file.replace(/\\/g, '/'), digest),
     registerAlias: (canonical, alias) => aliases.push({ canonical, alias }),
     captureStyleFormat: () => createMutationScope(() => ({ authoringRepresentation: representation || undefined })).capture({ type: 'style' }).authoringRepresentation,
+    hasTailwind: () => tailwind,
     showToast: (_kind, message) => toasts.push(message),
   });
   return {
@@ -396,6 +398,7 @@ test('quick style changes carry the format, so Inline is refused for a usage sco
       setDigest: (file, digest) => fileDigests.set(normalizePathSlash(file), digest),
       registerAlias: () => {},
       captureStyleFormat: () => mutationScope.capture({ type: 'style' }).authoringRepresentation,
+      hasTailwind: () => true,
       showToast: (kind, message) => showToast(kind, message),
     });
     ${functions(script, ['requestEditScopes', 'resetEditScope', 'acceptEditScopes', 'scopedEdit', 'sendStyleChange'])}
@@ -420,6 +423,73 @@ test('with Inline styles the picker defaults to every instance, and it replaces 
     .toEqual({ source: 'src/Button.tsx:3:10', change: { type: 'class', property: 'padding', value: 16, authoringRepresentation: 'inline' } });
   expect(h.toasts.length).toBe(0);
   expect(h.elements['source-mapping-error'].hidden).toBe(true);
+});
+
+describe('an element with a CSS Modules class', () => {
+  const ELEMENT = 'src/Button.tsx:3:10', FILE = 'src/Button.module.css';
+  const target = { classTarget: { kind: 'css-class', className: 'button' } };
+  function withClass({ owners = [] as any[], representation = '', tailwind = true, cssClass = { className: 'button', file: FILE, uses: 3 } as any } = {}) {
+    const h = createScopeHarness(owners, { tailwind });
+    h.setRepresentation(representation);
+    h.controller.request();
+    h.controller.accept({ type: 'edit-scopes', requestId: 1, success: true, forwards: owners.map(() => true), variants: [], cvaScopes: [], cssClass,
+      files: [{ file: FILE, canonicalFile: '/repo/' + FILE, relativeFile: FILE, digest: 'c1' }] });
+    return { ...h, labels: () => h.elements['edit-scope'].options.map((option: any) => option.textContent), chosen: () => h.elements['edit-scope'].value };
+  }
+
+  test('style edits go into its rule, and the picker says who shares it', () => {
+    const h = withClass({ owners: OWNERS });
+    expect(h.labels().at(-1)).toBe('.button · Button.module.css · 3 elements');
+    expect(h.chosen()).toBe('3');
+    expect(h.fileDigests.get(FILE)).toBe('c1');
+    expect(h.controller.route(ELEMENT, { type: 'style', value: { color: 'red' } })).toEqual({ source: ELEMENT, change: { type: 'style', value: { color: 'red' }, ...target }, sideEffectFiles: [FILE] });
+    expect(h.controller.route(ELEMENT, { type: 'text', value: 'Go' })).toEqual({ source: ELEMENT, change: { type: 'text', value: 'Go' } });
+    expect(withClass({ cssClass: { className: 'button', file: FILE, uses: 1 } }).labels()).toEqual(['This element · Button.tsx:3', '.button · Button.module.css · 1 element']);
+    expect(withClass({ cssClass: { className: 'button', file: FILE, uses: 2, more: true } }).labels()[1]).toBe('.button · Button.module.css · 2+ elements');
+  });
+
+  test.each([{ type: 'class', property: 'className', value: 'p-4' }, { type: 'class', property: 'marginTop', value: '+=1px' }, { type: 'style', value: { viewTransitionName: 'hero' } },
+    { type: 'multi-class', value: { transitionDuration: '200ms', transitionProperty: 'all' } }])('what belongs to one element stays on it: %j', change => {
+    expect(withClass().controller.route(ELEMENT, change)).toEqual({ source: ELEMENT, change });
+  });
+
+  test('a format that the user chose wins, and without Tailwind Inline is not a choice', () => {
+    expect(withClass({ representation: 'tailwind' }).chosen()).toBe('0');
+    expect(withClass({ representation: 'inline' }).chosen()).toBe('0');
+    const plain = withClass({ representation: 'inline', tailwind: false });
+    expect(plain.chosen()).toBe('1');
+    expect(plain.controller.route(ELEMENT, { type: 'class', property: 'color', value: 'red', authoringRepresentation: 'inline' })!.change).toEqual({ type: 'class', property: 'color', value: 'red', ...target });
+    expect(plain.toasts).toEqual([]);
+    const h = withClass();
+    h.setRepresentation('tailwind');
+    h.controller.formatChanged();
+    expect([h.chosen(), h.controller.current()!.classTarget]).toEqual(['0', undefined]);
+    h.setRepresentation('');
+    h.controller.formatChanged();
+    expect(h.chosen()).toBe('1');
+  });
+
+  test('changing the format keeps a scope that was chosen without such a class', () => {
+    const h = createScopeHarness(OWNERS);
+    h.controller.request();
+    h.controller.accept({ type: 'edit-scopes', requestId: 1, success: true, forwards: [true, true], variants: [], files: [] });
+    h.elements['edit-scope'].value = '1';
+    h.elements['edit-scope'].onchange();
+    h.controller.formatChanged();
+    expect(h.elements['edit-scope'].value).toBe('1');
+  });
+
+  test('a class that cannot be edited says why', () => {
+    const h = withClass({ cssClass: { disabledReason: 'This element has more than one CSS Modules class' } });
+    expect(h.labels()[1]).toBe('CSS class (This element has more than one CSS Modules class)');
+    expect([h.chosen(), h.elements['edit-scope'].options[1].disabled]).toEqual(['0', true]);
+  });
+
+  test('staged edits for the class and for the element are kept apart', () => {
+    const scope = createMutationScope(() => ({}));
+    expect(scope.key({ type: 'class', ...target } as any, 'color')).not.toBe(scope.key({ type: 'class' }, 'color'));
+    expect(scope.key({ type: 'class', ...target } as any, 'color')).not.toBe(scope.key({ type: 'class', classTarget: { kind: 'css-class', className: 'x' } } as any, 'color'));
+  });
 });
 
 test('JSX is stamped with the configured source attribute, which the served bridge reads', async () => {
@@ -487,6 +557,26 @@ export function Hero() {
   const outside = await request(client, { type: 'inspect-scopes', requestId: 9, levels: [
     { file: '../outside.tsx', line: 1, column: 1 }, level('App.tsx', '<Hero', { name: 'Hero' })] }, 'edit-scopes');
   expect(outside.success).toBe(false);
+});
+
+test('the server names the CSS Modules class of the element, its file and how many elements have it', async () => {
+  const project = await startTestProject(`import styles from "./App.module.css";
+import { Row } from "./Row";
+export const App = () => <main className={styles.card}><Row /><b className={styles.gone} /><i className="p-2" /></main>;
+`);
+  project.write('App.module.css', '.card { color: red; }\n');
+  project.write('Row.tsx', 'import s from "./App.module.css";\nexport const Row = ({ kind }: any) => <><p className={s.card} /><p className={s[kind]} /></>;\n');
+  const client = await project.connect();
+  const ask = (requestId: number, file: string, marker: string) => {
+    const code = project.read(file), before = code.slice(0, code.indexOf(marker)).split('\n');
+    return request(client, { type: 'inspect-scopes', requestId, levels: [{ file, line: before.length, column: before[before.length - 1].length + 1 }] }, 'edit-scopes');
+  };
+  const reply = await ask(1, 'App.tsx', '<main');
+  expect(reply).toMatchObject({ success: true, cssClass: { className: 'card', file: 'App.module.css', uses: 2, more: true } });
+  expect(reply.files).toContainEqual(expect.objectContaining({ file: 'App.module.css', digest: contentDigest(project.read('App.module.css')) }));
+  expect((await ask(2, 'App.tsx', '<b')).cssClass).toEqual({ disabledReason: expect.stringContaining('.gone') });
+  expect((await ask(3, 'Row.tsx', '<p className={s[')).cssClass).toEqual({ disabledReason: expect.stringContaining('Code decides') });
+  expect(await ask(4, 'App.tsx', '<i')).not.toHaveProperty('cssClass');
 });
 
 test('the server passes owner and root component names for nested definitions', async () => {
@@ -613,6 +703,7 @@ test('applyTransactionMappings updates editScopeController and overlay guards pr
       setDigest: (file, digest) => setFileDigest(file, digest),
       registerAlias: (canonical, alias) => registerSourceAlias(canonical, alias),
       captureStyleFormat: () => undefined,
+      hasTailwind: () => true,
       showToast: () => {},
     });
     ${functions(script, ['requestEditScopes', 'acceptEditScopes', 'scopedEdit', 'applyTransactionMappings'])}
@@ -1031,6 +1122,7 @@ test('createMutationScope separates colliding delimiters and createEditScope lab
     setDigest: () => {},
     registerAlias: () => {},
     captureStyleFormat: () => 'tailwind',
+    hasTailwind: () => true,
     showToast: () => {},
   });
 

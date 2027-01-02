@@ -1,6 +1,6 @@
 import _generate from '@babel/generator';
 import * as t from '@babel/types';
-import type { ClassTarget, ExternalSymbolResolver, TailwindTheme, VariantOption } from '@srivarsank/core';
+import type { ClassTarget, CvaTarget, ExternalSymbolResolver, TailwindTheme, VariantOption } from '@srivarsank/core';
 import { readClassExpression, type BindingScope, type ClassPiece } from './class-expression.js';
 import { spreadOmitsProp } from './prop-flow.js';
 import { DEFAULT_THEME, getNewClass, isImportantClass, planClassEdit, refuseCenterStroke, updateClassString, type ClassEditPlan } from './tailwind-class-plan.js';
@@ -39,9 +39,10 @@ function classLiteral(attr?: t.JSXAttribute): t.StringLiteral | undefined {
   throw new Error('UNSUPPORTED_OPERATION: className must be a static string literal.');
 }
 
-type CvaMutationTarget = Exclude<ClassTarget, { kind: 'element' }>;
+/** A target in the className. The rule of a CSS Modules class is in its stylesheet. */
+type ClassListTarget = Exclude<ClassTarget, { kind: 'css-class' }>;
 
-function normalizeClassTarget(targetOrVariant?: ClassTarget | VariantOption): ClassTarget | undefined {
+function normalizeClassTarget(targetOrVariant?: ClassListTarget | VariantOption): ClassListTarget | undefined {
   if (!targetOrVariant) return undefined;
   return 'kind' in targetOrVariant
     ? targetOrVariant
@@ -53,7 +54,7 @@ function normalizeClassTarget(targetOrVariant?: ClassTarget | VariantOption): Cl
  * apply are changed; an edit a condition or variant would override is refused.
  */
 function mutateClassExpression(expression: t.Expression, property: string, value: any, breakpoint: string | undefined,
-  pseudoState: string | undefined, theme: TailwindTheme, scope: BindingScope, targetOrVariant?: ClassTarget | VariantOption, preferred?: string,
+  pseudoState: string | undefined, theme: TailwindTheme, scope: BindingScope, targetOrVariant?: ClassListTarget | VariantOption, preferred?: string,
   external?: {
     resolveExternalSymbol?: ExternalSymbolResolver;
     loadExternalAst?: (file: string, source: string) => { ast: t.File; onMutate?: () => void };
@@ -132,7 +133,7 @@ function mutateClassExpression(expression: t.Expression, property: string, value
  * may win: a condition, another variant group/compound variant, an element class, or (for variants) an important base rule.
  */
 function mutateCvaTarget(pieces: ClassPiece[], property: string, value: any, breakpoint: string | undefined,
-  pseudoState: string | undefined, theme: TailwindTheme, target: CvaMutationTarget, preferred?: string,
+  pseudoState: string | undefined, theme: TailwindTheme, target: CvaTarget, preferred?: string,
   blockedExternalCva?: Array<{ definition: string; reason: string }>): void {
   const matchesDef = (piece: ClassPiece) => !target.definition || piece.cvaDefinition === target.definition;
   const own = target.kind === 'cva-base'
@@ -203,7 +204,7 @@ export function attributeNamed(node: t.JSXElement, name: string): t.JSXAttribute
 
 /** With `scope`, className may be a cn/clsx/template/cva expression; without it, only a string. */
 export function mutateClass(node: t.JSXElement, property: string, value: any, breakpoint?: string, pseudoState?: string,
-  theme: TailwindTheme = DEFAULT_THEME, scope?: BindingScope, targetOrVariant?: ClassTarget | VariantOption, preferred?: string,
+  theme: TailwindTheme = DEFAULT_THEME, scope?: BindingScope, targetOrVariant?: ClassListTarget | VariantOption, preferred?: string,
   external?: {
     resolveExternalSymbol?: ExternalSymbolResolver;
     loadExternalAst?: (file: string, source: string) => { ast: t.File; onMutate?: () => void };

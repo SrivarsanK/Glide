@@ -71,8 +71,9 @@ const structuralFields = {
 };
 
 const classTarget: Parser<NonNullable<SourceChange['classTarget']>> = (value, at) => {
-  const kind = oneOf('element', 'cva-base', 'cva-variant')(entries(value, at).kind, `${at}.kind`);
+  const kind = oneOf('element', 'cva-base', 'cva-variant', 'css-class')(entries(value, at).kind, `${at}.kind`);
   if (kind === 'element') return { kind };
+  if (kind === 'css-class') return { kind, className: text(entries(value, at).className, `${at}.className`) };
   const definition = text(entries(value, at).definition, `${at}.definition`);
   return kind === 'cva-base' ? { kind, definition } : { kind, definition, ...variant(value, at) };
 };

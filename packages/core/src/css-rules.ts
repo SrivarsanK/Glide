@@ -103,7 +103,7 @@ function checkedProperty(name: string): string {
 function checkedValue(name: string, value: string): string {
   if (value === '') return value;
   const one = value.trim();
-  if (!one || /[;{}<\\\n\r]|\/\*|\*\/|!|@import|\burl\s*\(|\bexpression\s*\(/i.test(one)) invalid(`"${value}" cannot be written as the value of ${name}.`);
+  if (!one || /^[-+]=|[;{}<\\\n\r]|\/\*|\*\/|!|@import|\burl\s*\(|\bexpression\s*\(/i.test(one)) invalid(`"${value}" cannot be written as the value of ${name}.`);
   let back: Root | undefined;
   try { back = postcss.parse(`a{b:${one}}`); } catch { /* Refused below. */ }
   const closed = (one.match(/\(/g)?.length ?? 0) === (one.match(/\)/g)?.length ?? 0);

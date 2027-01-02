@@ -1,7 +1,10 @@
 import type { WebSocket } from 'ws';
 import * as fs from 'fs';
-import { createModuleResolver, sourceKind, type ClassTarget, type ClientMessage, type CvaScope, type ScopeFile } from '@srivarsank/core';
-import { activeCvaScopes, forwardsClassName, type ActiveCvaScope } from '@srivarsank/ast-writer';
+import * as path from 'path';
+import {
+  collectSourceFiles, createModuleResolver, sourceKind, writeClassRule, type ClassTarget, type ClientMessage, type CssClassScope, type CvaScope, type ScopeFile,
+} from '@srivarsank/core';
+import { activeCvaScopes, countModuleClass, forwardsClassName, moduleClassAt, type ActiveCvaScope } from '@srivarsank/ast-writer';
 import { createFileSymbolResolver } from './external-symbols.js';
 import type { GlideWsContext } from './ws-protocol.js';
 import { sendMessage } from './ws-messages.js';
@@ -110,6 +113,33 @@ export function handleInspectScopes(ws: WebSocket, message: ClientMessage<'inspe
         ...(scope.disabledReason ? { disabledReason: scope.disabledReason } : {}),
       };
     });
+    const readCssClass = (): CssClassScope | undefined => {
+      const found = moduleClassAt(first.code, levels[0].line, levels[0].column, first.canonical);
+      if (!found) return undefined;
+      if ('reason' in found) return { disabledReason: found.reason };
+      const { specifier, className } = found;
+      if (!specifier.endsWith('.css')) return { disabledReason: 'Sass, Less and Stylus files are edited in source' };
+      const sheet = symbolResolverFor(first.canonical)(specifier, '*');
+      if (sheet?.kind !== 'resolved') return { disabledReason: sheet?.reason ?? `Glide cannot find ${specifier}` };
+      try { writeClassRule(sheet.source, className, {}); } catch (error: any) { return { disabledReason: error.message.replace(/^[A-Z_]+: /, '') }; }
+      let uses = 0, more = false;
+      for (const file of collectSourceFiles(ctx.projectPaths.root)) {
+        const code = readCached(file);
+        if (!code?.includes(path.basename(sheet.file))) continue;
+        if (sourceKind(file) === 'template') { more = true; continue; }
+        const isSheet = (name: string) => {
+          const target = moduleResolver.resolveImport(name, file);
+          return target.kind === 'resolved' && path.relative(target.file, sheet.file) === '';
+        };
+        try {
+          const found = countModuleClass(code, isSheet, className, file);
+          uses += found.uses;
+          more ||= found.more;
+        } catch { more = true; }
+      }
+      return { className, file: registerSideEffectFile(sheet.file), uses, ...(more ? { more } : {}) };
+    };
+    const cssClass = readCssClass();
     const variants = rawCvaScopes
       .filter((entry): entry is ActiveCvaScope & { target: Extract<ClassTarget, { kind: 'cva-variant' }> } =>
         entry.target.kind === 'cva-variant' && !entry.disabledReason)
@@ -127,6 +157,7 @@ export function handleInspectScopes(ws: WebSocket, message: ClientMessage<'inspe
       forwards,
       variants,
       cvaScopes,
+      ...(cssClass ? { cssClass } : {}),
       files: [...byCanonical.values()],
     });
   } catch (error: any) {
