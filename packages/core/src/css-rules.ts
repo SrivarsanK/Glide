@@ -66,6 +66,8 @@ const PART = new RegExp(String.raw`${QUOTED}|\[(?:${QUOTED}|[^\]"'])*\]|(?:::?|[
 /** Name, sign before the `=`, value with or without quotes, and flag. */
 const ATTRIBUTE = new RegExp(String.raw`^\[\s*([\w-]+)\s*(?:([~|^$*]?)=\s*(?:(${QUOTED})|([^\s"'\]]+))\s*([is])?\s*)?\]$`, 'is');
 
+const withoutEscapes = (text: string) => text.replace(/\\(?:[\da-f]{1,6}\s?|.)/gis, one => /^\\[\da-f]/i.test(one) ? unescaped(one) : one.slice(1));
+
 function partsOf(selector: string): Part[] {
   const found: Part[] = [];
   let depth = 0;
@@ -74,7 +76,7 @@ function partsOf(selector: string): Part[] {
     if (text === ')') depth--;
     if (depth > 0 && last) last.inside += text;
     else if (text === '(' && last) last.inside = '';
-    else if (text !== ')') found.push({ text });
+    else if (text !== ')') found.push({ text: text[0] === ':' ? text.toLowerCase() : text[0] === '.' ? withoutEscapes(text) : text });
     if (text === '(') depth++;
   }
   return found;
@@ -102,13 +104,15 @@ function alwaysMatches(text: string, attributes: Record<string, string>): boolea
   // HTML itself reads some values without regard to capitals, such as the one of `type`.
   const anyCase = flag ? /i/i.test(flag) : !/^(?:data|aria)-/i.test(key);
   const read = (one: string) => anyCase ? cssSpaces(one).toLowerCase() : cssSpaces(one);
-  return MATCHES[sign](read(has), read(value.replace(/\\(?:[\da-f]{1,6}\s?|.)/gis, one => /^\\[\da-f]/i.test(one) ? unescaped(one) : one.slice(1))));
+  return MATCHES[sign](read(has), read(withoutEscapes(value)));
 }
 
 /** How much a selector counts for an element with the class in this state, or 0 when it is for something else. */
 function weightOf(selector: string, className: string, { pseudoState: state = '', attributes = {} }: ClassRuleScope): number {
   const parts = partsOf(selector), last = parts.slice(parts.map(({ text }) => /^[\s>+~]/.test(text)).lastIndexOf(true) + 1);
-  const isFor = (some: Part[]): boolean => some.some(part => part.text === `.${className}` || (/^:(?:is|where|local)$/i.test(part.text) && listIn(part).some(isFor)));
+  // `:not()` turns around what is in it. What is in `:has()` is another element.
+  const isFor = (some: Part[], wanted = true): boolean => some.some(part => part.text === `.${className}` ? wanted
+    : part.text !== ':has' && listIn(part).some(one => isFor(one, part.text === ':not' ? !wanted : wanted)));
   // Every name after `:global` has another name on the page.
   if (!isFor(last) || parts.some(({ text, inside }) => text === ':global' && inside === undefined)) return 0;
   if (last.some(({ text }) => /^::|^:(?:before|after|first-line|first-letter)$/.test(text))) return 0;
@@ -213,10 +217,15 @@ function containers(root: Root): Block[] {
   return found;
 }
 
+/** An `&` that is not in quotes and not escaped. */
+const AROUND = new RegExp(String.raw`${QUOTED}|\\.|(&)`, 'gs');
 /** `&` is the selector around it. Without one, the selector is for what is inside. */
 function nested(text: string, outer: string[]): string[] {
   if (!outer.length) return [text];
-  return outer.map(around => text.includes('&') ? text.replaceAll('&', around) : `${around} ${text}`);
+  return outer.map(around => {
+    const inside = text.replace(AROUND, (all, own) => own ? around : all);
+    return inside === text ? `${around} ${text}` : inside;
+  });
 }
 
 const pixels = (width: string) => parseFloat(width) * (/em$/.test(width) ? 16 : 1);

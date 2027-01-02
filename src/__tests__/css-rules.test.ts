@@ -3,7 +3,7 @@ import { writeClassRule } from '../../packages/core/src/css-rules.js';
 
 const HOVER = { pseudoState: 'hover' }, WIDE = { minWidth: '768px' };
 /** Hover, on an element that always has these attributes. */
-const HAS = { ...HOVER, attributes: { 'aria-current': 'page', type: 'checkbox', 'data-size': 'sm md-1', 'data-label': 'a (b)::c', 'data-quote': 'a "]b', 'data-space': 'a\u00a0b c', 'data-path': 'a\\61 x41' } };
+const HAS = { ...HOVER, attributes: { 'aria-current': 'page', type: 'checkbox', 'data-size': 'sm md-1', 'data-label': 'a (b)::c', 'data-quote': 'a "]b', 'data-space': 'a\u00a0b c', 'data-path': 'a\\61 x41', 'data-and': 'a & b' } };
 
 const CARD = `/* Cards */
 .card {
@@ -157,6 +157,13 @@ describe('what is not clear is refused', () => {
     ['with an attribute that is not read', HAS, '.card[*|type="checkbox"]:hover { color: green; } .card:hover { color: red; }'],
     ['with the class in a list with capitals', HOVER, '.wrap :IS(.x, .card):hover { color: green; } .card:hover { color: red; }'],
     ['with the class in a local list', HOVER, ':local(.card:not(.x)):hover { color: green; } .card:hover { color: red; }'],
+    ['with the class among the children', HOVER, ':nth-child(1 of .card):hover { color: green; } .card:hover { color: red; }'],
+    ['with the class in :not() twice', HOVER, ':not(:not(.card)):hover { color: green; } .card:hover { color: red; }'],
+    ['with :not() in capitals', HOVER, '.card:NOT(:focus) { color: green; } .card:hover { color: red; }'],
+    ['in a nested rule with & in quotes', HAS, '.card { &[data-and="a & b"]:hover { color: green; } } .card:hover { color: red; }'],
+    ['in a nested rule with & only in quotes', HAS, '.wrap { .card[data-and="a & b"]:hover { color: green; } } .card:hover { color: red; }'],
+    ['in a nested rule below an id, with an escaped &', HOVER, '#app { .x\\&y .card { color: green; } } .card:hover { color: red; }'],
+    ['with the class written with an escape', HOVER, '.card-box .\\63 ard:hover { color: green; } .card:hover { color: red; }'],
     ['only without an id', HOVER, '.card:not(#x) { color: green; } .card:hover { color: red; }'],
     ['with a list in a list', HOVER, '.card:hover { color: red; } .card:is(:not(:focus, :active):hover, :focus) { color: green; }'],
     ['with a list in a list in a list', HOVER, '.card:hover { color: red; } .card:is(:focus, :not(:has(:focus, .x)):hover) { color: green; }'],
@@ -209,7 +216,7 @@ describe('what is not clear is refused', () => {
     ['with another value of an attribute that the element always has', HAS, '.card:hover { color: red; } .card[type=radio]:hover, .card[data-size="lg"]:hover, .card[data-quote="]b"]:hover { color: green; }'],
     ['with the flag that makes capitals count', HAS, '.card:hover { color: red; } .card[type="CHECKBOX" s]:hover { color: green; }'],
     ['with other capitals in a value', HAS, '.card:hover { color: red; } .card[data-size="SM md-1"]:hover { color: green; }'],
-    ['for elements without the class', HOVER, '.card:hover { color: red; } :not(.card):hover, :is(.x, .card-big):hover { color: green !important; }'],
+    ['for elements without the class', HOVER, '.card:hover { color: red; } :not(.card):hover, :is(.x, .card-big):hover, :has(.card):hover, :is(:not(.card)):hover { color: green !important; }'],
     ['for two other states', HOVER, '.card:hover { color: red; } .card:is(:focus:not(.x, .y), :active) { color: green; }'],
     ['in a page with a global class', HOVER, ':global(.dark) .card { color: green; } .card:hover { color: red; }'],
     ['with an attribute besides the ones that it always has', HAS, '.card:hover { color: red; } .card[type=checkbox][aria-checked="true"]:hover { color: green; }'],
