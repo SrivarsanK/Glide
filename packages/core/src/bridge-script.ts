@@ -626,7 +626,7 @@ export function glideBridge(
     if (!parent) return [];
     var rects: BridgeRect[] = [];
     if (parent && parent.getBoundingClientRect && parent.tagName.toLowerCase() !== 'body' && parent.tagName.toLowerCase() !== 'html') {
-      rects.push(parent.getBoundingClientRect());
+      rects.push(Object.assign(parent.getBoundingClientRect(), { isParent: true }));
     }
     var children = parent.querySelectorAll('[__GLIDE_SOURCE_ATTR__]');
     for (var i = 0; i < children.length; i++) {

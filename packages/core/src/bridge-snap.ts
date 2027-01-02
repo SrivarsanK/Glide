@@ -5,6 +5,7 @@ interface SnapRect {
   bottom: number;
   width: number;
   height: number;
+  isParent?: boolean;
 }
 
 // Project both directions onto the same axis. For x, low/high are the top and bottom.
@@ -119,8 +120,7 @@ export function createBridgeSnap(
         for (const c of blockers) {
           if (c.start >= b.start) break;
           if (c.low >= high || c.high <= low) continue;
-          // The bridge includes the parent for alignment. It surrounds the
-          // pair rather than occupying the space between the two children.
+          // A group around the pair does not occupy the space between the two.
           if (contains(c, a) && contains(c, b)) continue;
           visible = false;
           break;
@@ -149,6 +149,7 @@ export function createBridgeSnap(
 
   function prepareAxis(axis: 'x' | 'y', origin: number, size: number, siblings: SnapRect[]) {
     const starts: Span[] = [];
+    let parent: Span | null = null;
     const lines = new Map<number, SnapLine>();
     function addLine(pos: number, center: boolean, span: Span) {
       const line = lines.get(pos);
@@ -169,16 +170,19 @@ export function createBridgeSnap(
         ? { start: r.left, end: r.right, low: r.top, high: r.bottom }
         : { start: r.top, end: r.bottom, low: r.left, high: r.right };
       starts.push(span);
+      if (r.isParent) parent = span;
       addLine(span.start, false, span);
       addLine(span.end, false, span);
       addLine((span.start + span.end) / 2, true, span);
     }
     starts.sort((a, b) => a.start - b.start);
     const ends = starts.slice().sort((a, b) => a.end - b.end);
+    // The parent only aligns. Its children can overflow it, so its box says nothing about the gaps between them.
+    const inGaps = (span: Span) => span !== parent;
     return {
       axis, origin, size, starts, ends,
       lines: Array.from(lines.values()).sort((a, b) => a.pos - b.pos),
-      gaps: gapTargets(starts, ends, size),
+      gaps: gapTargets(starts.filter(inGaps), ends.filter(inGaps), size),
       // Reuse only the search state. Returned guide arrays belong to the caller.
       start: origin,
       line: null as SnapLine | null,
