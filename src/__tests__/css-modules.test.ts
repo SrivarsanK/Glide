@@ -19,7 +19,7 @@ describe('the CSS Modules class of an element', () => {
     'className={styles.card}', "className={styles['card']}", "className={cn(styles.card, 'p-2')}", "className={clsx('p-2', on && 'flex', styles.card)}",
     'className={`p-2 ${styles.card}`}', "className={styles.card + ' p-2'}", "className={cn(['p-2', styles.card])}", '{...props} className={styles.card}',
     'className={`${on} ${styles.card} ${size}`}', "className={size + ' ' + styles.card}", "className={`${size} ` + styles.card + ` ${on}`}",
-    'className={cn(styles.card, styles.card)}', 'className={cn(on && styles.card, styles.card)}',
+    'className={cn(styles.card, styles.card)}', "className={clsx(styles.card) + ' p-2'}", "className={clsx(styles.card + ' p-2', size) + '-big'}", 'className={cn(on && styles.card, styles.card)}',
   ])('%s', attributes => {
     expect(classOf(attributes)).toEqual({ specifier: './Card.module.css', className: 'card' });
   });
@@ -33,7 +33,7 @@ describe('the CSS Modules class of an element', () => {
     ['two classes', 'className={cn(styles.card, styles.big)}', /more than one/], ['a class that is not always there', 'className={cn(on && styles.card)}', /code/i],
     ['one of two', 'className={on ? styles.card : "p-2"}', /code/i], ['a name that code makes', 'className={styles[size]}', /code/i],
     ['a helper that Glide does not know', 'className={pick(styles.card)}', /code/i], ['a spread that can replace it', 'className={styles.card} {...props}', /spread/],
-    ...["styles.card + '-big'", "'x-' + styles.card", 'styles.card + size', 'size + styles.card', '`${styles.card}-big`', '`x-${styles.card}`', '`${size}${styles.card}`', '`${styles.card}${size}`',
+    ...["clsx(styles.card) + '-big'", "'x-' + cn('p-2', styles.card)", '`${cn([styles.card])}-big`', "styles.card + '-big'", "'x-' + styles.card", 'styles.card + size', 'size + styles.card', '`${styles.card}-big`', '`x-${styles.card}`', '`${size}${styles.card}`', '`${styles.card}${size}`',
       "`${styles.card}` + '-big'", "cn(styles.card + '-big')", "['p-2', styles.card]"].map((value): [string, string, RegExp] => [`a part of another word, ${value}`, `className={${value}}`, /code/i]),
   ])('%s has a reason instead', (_name, attributes, reason) => {
     expect(classOf(attributes)).toEqual({ reason: expect.stringMatching(reason) });

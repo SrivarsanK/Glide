@@ -121,6 +121,15 @@ describe('what is not clear is refused', () => {
   });
 
   test.each([
+    ['margin-top: 4px; margin-inline-start: 8px', 'marginTop'], ['margin-inline: 4px', 'marginBottom'], ['padding-block-start: 4px', 'paddingLeft'], ['inline-size: 4px', 'height'],
+    ['max-block-size: 4px', 'maxWidth'], ['overflow-inline: auto', 'overflowY'], ['border-start-start-radius: 4px', 'borderBottomRightRadius'], ['border-inline: 1px solid', 'borderTopColor'],
+  ])('"%s" when %s changes in a stylesheet with vertical text', (authored, property) => {
+    const css = `.card { ${authored}; }`;
+    for (const mode of ['vertical-rl', 'var(--mode)']) expect(() => write(`.page { writing-mode: ${mode}; } ${css}`, { [property]: 'inherit' })).toThrow(/^UNSUPPORTED_OPERATION: /);
+    for (const text of [css, `.page { writing-mode: horizontal-tb; } ${css}`]) expect(write(text, { [property]: 'inherit' })).toContain(': inherit');
+  });
+
+  test.each([
     ['padding: 8px; padding-top: 4px', 'paddingTop', 'padding: 8px; padding-top: 1px'], ['border: 0', 'borderRadius', 'border: 0; border-radius: 1px'],
     ['flex: 1', 'flexDirection', 'flex: 1; flex-direction: 1px'], ['padding-left: 2px', 'paddingRight', 'padding-left: 2px; padding-right: 1px'],
     ['border-width: 2px', 'borderColor', 'border-width: 2px; border-color: 1px'], ['margin-inline: auto', 'marginTop', 'margin-inline: auto; margin-top: 1px'],

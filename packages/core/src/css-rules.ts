@@ -19,15 +19,17 @@ export function writeClassRule(css: string, className: string, styles: Record<st
   if (!/^-?[A-Za-z_][\w-]*$/.test(className)) refuse(`The class "${className}" has characters that CSS has to escape. Edit it in source.`);
   const entries = Object.entries(styles).map(([name, value]) => [checkedProperty(name), checkedValue(name, value)] as const);
   const root = parse(css), selector = `.${className}${scope.pseudoState ? `:${scope.pseudoState}` : ''}`;
+  // shortcut: an element can get vertical text from another stylesheet too. The editor then tells after the save that the value does not show.
+  const vertical = /writing-mode\s*:\s*(?!horizontal|\s)/i.test(css);
   const where = `${selector}${scope.minWidth ? ` from ${scope.minWidth} up` : ''}`;
   const matches = containers(root).filter(one => one.selectors.includes(selector) && sameWidth(one.widths, scope.minWidth));
   const own = matches.filter(one => one.selectors.length === 1).map(one => one.node);
   if (!own.length) refuse(`The stylesheet has no rule that is just for ${where}. Add one in source first.`);
   for (const [property, value] of entries) {
-    const setters = matches.filter(one => declarations(one.node).some(decl => overlap(nameOf(decl), property)));
+    const setters = matches.filter(one => declarations(one.node).some(decl => overlap(nameOf(decl), property, vertical)));
     if (setters.some(one => one.selectors.length > 1)) refuse(`A rule that ${where} shares with other selectors sets ${property}. Edit it in source.`);
     if (setters.length > 1 || (!setters.length && own.length > 1)) refuse(`The stylesheet has more than one rule for ${where}. Edit ${property} in source.`);
-    write(setters[0]?.node ?? own[0], property, value, where);
+    write(setters[0]?.node ?? own[0], property, value, where, vertical);
   }
   return root.toString();
 }
@@ -37,10 +39,10 @@ function parse(css: string): Root {
   try { return postcss.parse(css); } catch { return refuse('The stylesheet does not parse. Fix it in source first.'); }
 }
 
-function write(rule: Rule | AtRule, property: string, value: string, where: string): void {
+function write(rule: Rule | AtRule, property: string, value: string, where: string, vertical: boolean): void {
   const all = declarations(rule), same = all.filter(decl => nameOf(decl) === property), old = same[0];
   if (same.length > 1) refuse(`The rule for ${where} sets ${property} more than once. Edit it in source.`);
-  const others = all.filter(decl => decl !== old && overlap(nameOf(decl), property));
+  const others = all.filter(decl => decl !== old && overlap(nameOf(decl), property, vertical));
   // A later one wins over the value, and an earlier one comes back when the value is removed.
   const other = others.find(decl => !old || !value || all.indexOf(decl) > all.indexOf(old));
   if (!old && !value && !others.length) return;
@@ -129,7 +131,7 @@ const invalid = (reason: string): never => { throw new Error(`INVALID_PROP: ${re
 
 const SIDES = ['top', 'right', 'bottom', 'left'];
 // The direction of the page decides on which side the inline start is, so it counts as both.
-// shortcut: block is top to bottom, so vertical text needs the writing mode of the element here.
+// Block is top to bottom here, and `singles` adds the rest for vertical text.
 const LOGICAL: Record<string, string[]> = {
   ...Object.fromEntries(['inline', 'inline-start', 'inline-end'].map(side => [side, ['left', 'right']])), block: ['top', 'bottom'], 'block-start': ['top'], 'block-end': ['bottom'],
 };
@@ -157,16 +159,21 @@ const SHORTHANDS = new Map<string, string[]>([
 ]);
 
 /** The single properties that this one sets. */
-function singles(property: string): string[] {
+function singles(property: string, vertical = false): string[] {
+  if (vertical) {
+    // Inline and block change places, and every corner can be the first one.
+    const turned = property.replace(/(inline|block)(?:-start|-end)?/, (_all, one) => one === 'block' ? 'inline' : 'block').replace(/^border-(?:start|end)-(?:start|end)-/, 'border-');
+    return [...singles(property), ...singles(turned)];
+  }
   const box = /^(margin|padding|border|inset|scroll-margin|scroll-padding)(?:-(top|right|bottom|left|(?:inline|block)(?:-start|-end)?))?(?:-(width|style|color))?$/.exec(property);
-  if (!box) return SHORTHANDS.get(property)?.flatMap(singles) ?? [property];
+  if (!box) return SHORTHANDS.get(property)?.flatMap(one => singles(one)) ?? [property];
   const [, name, side, kind] = box, sides = side ? LOGICAL[side] ?? [side] : SIDES;
   if (name === 'inset') return sides;
   return sides.flatMap(one => name === 'border' ? (kind ? [kind] : ['width', 'style', 'color']).map(end => `border-${one}-${end}`) : `${name}-${one}`);
 }
 
-function overlap(a: string, b: string): boolean {
+function overlap(a: string, b: string, vertical: boolean): boolean {
   if (a === 'all' || b === 'all') return !a.startsWith('--') && !b.startsWith('--');
-  const set = singles(a);
-  return singles(b).some(one => set.includes(one));
+  const set = singles(a, vertical);
+  return singles(b, vertical).some(one => set.includes(one));
 }

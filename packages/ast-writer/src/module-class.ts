@@ -63,9 +63,10 @@ function memberName({ computed, property }: t.MemberExpression): string | undefi
 /** The text right before and after this part of a className, '' where the className starts or ends. Undefined when code decides whether the part is there, or what is next to it. */
 function textAround(node: t.Node, part: t.Node, parent?: t.Node): [string, string] | undefined {
   if (t.isJSXExpressionContainer(node) || t.isTSNonNullExpression(node) || t.isTSAsExpression(node)) return ['', ''];
-  if (t.isCallExpression(node) && t.isIdentifier(node.callee) && CLASS_HELPERS.has(node.callee.name)) return [' ', ' '];
+  // A helper puts a space between its classes, and none around them.
+  if (t.isCallExpression(node) && t.isIdentifier(node.callee) && CLASS_HELPERS.has(node.callee.name)) return ['', ''];
   // Without a helper, an array is joined with commas.
-  if (t.isArrayExpression(node) && (t.isArrayExpression(parent) || t.isCallExpression(parent))) return [' ', ' '];
+  if (t.isArrayExpression(node) && (t.isArrayExpression(parent) || t.isCallExpression(parent))) return ['', ''];
   if (t.isTemplateLiteral(node)) {
     const at = node.expressions.indexOf(part as t.Expression), [before, after] = [at, at + 1].map(index => node.quasis[index].value.cooked ?? '');
     return (before || !at) && (after || node.quasis[at + 1].tail) ? [before, after] : undefined;
