@@ -46,6 +46,11 @@ describe('writing into the rule of a class', () => {
     expect(write('.card { color: red; } .card { margin: 0; }', { color: 'navy', margin: '1px' })).toBe('.card { color: navy; } .card { margin: 1px; }');
   });
 
+  test('a new property stays on one line after a value that starts on the next line', () => {
+    const css = '.card {\n  box-shadow:\n    0 0 1px red,\n    0 0 2px blue;\n}\n';
+    expect(writeClassRule(css, 'card', { width: '4px' })).toBe(css.replace('blue;', 'blue;\n  width: 4px;'));
+  });
+
   test('a comment before a value stays, and a new property gets neither it nor an old browser hack', () => {
     expect(write('.card { color: /* brand */ red; }', { color: 'navy', margin: '0' })).toBe('.card { color: /* brand */ navy; margin: 0; }');
     expect(write('.card { *zoom: 1; }', { margin: '0' })).toBe('.card { *zoom: 1; margin: 0; }');

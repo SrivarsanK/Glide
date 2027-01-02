@@ -53,8 +53,9 @@ function write(rule: Rule | AtRule, property: string, value: string, where: stri
 /** A new declaration goes after the last one and looks like it. */
 function append(rule: Rule | AtRule, prop: string, value: string, last: Declaration | undefined): void {
   const nodes = rule.nodes as ChildNode[], beside = last ?? nodes[0];
-  // Only the white space: the raw text can hold a comment or a `*` for old browsers too.
-  const raws = { before: beside?.raws.before?.match(/^\s*/)![0], between: last?.raws.between?.match(/^\s*:\s*/)?.[0] };
+  // Only the white space: the raw text can hold a comment or a `*` for old browsers too. A long value can start on the next line.
+  const between = last?.raws.between?.match(/^\s*:\s*/)?.[0];
+  const raws = { before: beside?.raws.before?.match(/^\s*/)![0], between: between?.includes('\n') ? ': ' : between };
   const decl = postcss.decl({ prop, value, raws });
   if (last) last.after(decl);
   else rule.prepend(decl);
