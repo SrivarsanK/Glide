@@ -1,13 +1,11 @@
-import { checkAttributeValue, checkRetag, layoutStyles, RETAG_TARGETS, templateAttributeName, updateClassString, type JSXMutation, type RetagSurroundings } from '@srivarsank/ast-writer';
+import { checkAttributeValue, checkRetag, layoutStyles, RETAG_TARGETS, templateAttributeName, updateClassString, type RetagSurroundings } from '@srivarsank/ast-writer';
 import { assertTransitionResult, checkTransitionName, clampShapeCount, clampShapeInner, clearNullTransitionName, computeNodeHash, detectTemplateJsAnimation, isOptionalCompilerError, mutationVariants, nameSetters, polygonPoints, skipBraceExpr, transitionNameOf, type JsAnimationDetection, type TailwindTheme } from '@srivarsank/core';
 import { acceptVue, listVueSpans, readVueAttribute, readVueClass, readVueTag, renameVueTag, updateVueSFCAttribute, updateVueSFCClass, updateVueSFCStyle, updateVueSFCText } from '@srivarsank/adapter-vue';
 import { assertAstroTemplate, listAstroSpans, readAstroAttributeAt, readAstroClassAt, readAstroTagAt, renameAstroTagAt, setAstroAttributeAt, setAstroClassAt, setAstroStyleAt, setAstroTextAt } from '@srivarsank/adapter-astro';
 import { acceptSvelte, listSvelteSpans, readSvelteAttributeAt, readSvelteClassAt, readSvelteTagAt, renameSvelteTagAt, setSvelteAttributeAt, setSvelteClassAt, setSvelteStyleAt, setSvelteTextAt } from '@srivarsank/adapter-svelte';
+import type { DocumentEdit, EditResult } from './source-document.js';
 import { alignSpans, applyTemplateStructure, type TemplateSpan } from './template-structure.js';
 
-type Edit = Pick<JSXMutation, 'line' | 'column' | 'hash' | 'breakpoint' | 'pseudoState' | 'authoringRepresentation' | 'change'>;
-type Remap = { oldLine: number; oldColumn: number; oldHash: string; newHash: string; newCoordinates: { line: number; column: number } };
-type Point = { line: number; column: number };
 
 /** How one template language finds an element by the position of its opening tag and rewrites it. */
 interface TemplateWriter {
@@ -68,11 +66,6 @@ const writerFactories: Record<string, (file: string) => TemplateWriter> = {
 function writerFor(file: string): TemplateWriter | undefined {
   const extension = Object.keys(writerFactories).find(item => file.toLowerCase().endsWith(item));
   return extension ? writerFactories[extension](file) : undefined;
-}
-
-/** Whether edits to this file go through a template writer instead of the JSX writer. */
-export function isTemplateFile(file: string): boolean {
-  return !!writerFor(file);
 }
 
 /** Every element of a template. */
@@ -275,7 +268,7 @@ function writeAttribute(writer: TemplateWriter, code: string, line: number, colu
 }
 
 /** Apply class, style, layout, text, attribute, retag, insert, delete and move edits to a Vue, Svelte, Astro or HTML template. */
-export function transformTemplateBatch(file: string, source: string, edits: Edit[], theme: TailwindTheme): { code: string; removed: Point[]; created: Point[]; remaps: Remap[] } {
+export function transformTemplateBatch(file: string, source: string, edits: DocumentEdit[], theme: TailwindTheme): EditResult {
   const writer = writerFor(file);
   if (!writer) throw new Error('UNSUPPORTED_OPERATION: Glide cannot save edits to this file type yet. Edit it in source.');
   for (const edit of edits) {
@@ -298,7 +291,7 @@ export function transformTemplateBatch(file: string, source: string, edits: Edit
     const applied = applyTemplateStructure(source, before, edit.line, edit.column, edit.change, theme);
     writer.accept(applied.code);
     const aligned = alignSpans(before, writer.spans(applied.code), applied);
-    const point = (span: Point) => ({ line: span.line, column: span.column });
+    const point = (span: TemplateSpan) => ({ line: span.line, column: span.column });
     return {
       code: applied.code,
       removed: aligned.removed.map(point),

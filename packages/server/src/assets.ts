@@ -3,7 +3,7 @@ import * as path from 'path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isIgnoredWatchPath, type AssetCategory, type ProjectAsset } from '@srivarsank/core';
 import { ProjectPaths } from './project-paths.js';
-import { contentDigest } from './revisions.js';
+import { contentDigest } from './source-document.js';
 
 const ALLOWED_ASSET_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp',

@@ -3,7 +3,8 @@ import * as path from 'path';
 import { type Actor, type HistoryEntry, type HistoryRemap, type HistoryStepName, type FileDiff, type TailwindTheme, parseSourceRef } from '@srivarsank/core';
 import { lineDigest, type OwnSaves } from './editor-git.js';
 import { mergeChange } from './merge.js';
-import { changedPlaces, compareVersions, contentDigest, listElements } from './revisions.js';
+import { changedPlaces, compareVersions, listElements } from './revisions.js';
+import { contentDigest } from './source-document.js';
 
 /** What one step of Undo, Redo or a jump does to one file. */
 export interface RestoreStep {

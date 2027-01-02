@@ -11,7 +11,7 @@ import { computeNodeHash } from '../../packages/core/src/utils.js';
 import { sameContent } from '../../packages/core/src/version-name.js';
 import { MutationService, contentDigest, type MutationOperation } from '../../packages/server/src/mutation-service.js';
 import { pastedGraphic } from '../../packages/server/src/assets.js';
-import { changedPlaces, RevisionLog, lineHunks } from '../../packages/server/src/revisions.js';
+import { changedPlaces, listElements, RevisionLog, lineHunks } from '../../packages/server/src/revisions.js';
 import { closeTestProjects, request, startTestProject } from './server-fixture.js';
 
 const roots: string[] = [];
@@ -2307,4 +2307,8 @@ test.each<[string, string, (code: string) => string, string[]]>([
   else if (file.endsWith('.vue')) code = `<template>\n${page.replace(' content={<b>x</b>}', '')}\n</template>\n`;
   const lines = code.split('\n'), places = changedPlaces(file, code, change(code));
   expect(places.map(place => { const [line, column] = place.split(':').map(Number); return /^<(\w+)/.exec(lines[line - 1].slice(column - 1))![1]; }).sort()).toEqual(tags);
+});
+
+test('a fragment is not one of the elements that are compared', () => {
+  expect(listElements('App.tsx', 'const a = <><p /></>;\n')?.map(({ line, column }) => [line, column])).toEqual([[1, 13]]);
 });

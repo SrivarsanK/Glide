@@ -1,12 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as t from '@babel/types';
-import { buildComponentTree, detectProjectMeta, listRoutes, loadTailwindTheme, MCP_TOOLS, MCP_INSTRUCTIONS, MCP_PROTOCOLS, MCP_GUIDE, parseSourceRef, parseTSX, sourceKind } from '@srivarsank/core';
+import { buildComponentTree, detectProjectMeta, listRoutes, loadTailwindTheme, MCP_TOOLS, MCP_INSTRUCTIONS, MCP_PROTOCOLS, MCP_GUIDE, parseSourceRef, sourceKind } from '@srivarsank/core';
 import type { ComponentTreeNode, MutationResult } from '@srivarsank/core';
 import type { MutationService } from './mutation-service.js';
 import { readInstalledGlideVersion } from './package-updates.js';
 import type { ProjectPaths } from './project-paths.js';
-import { findTemplateElementRange, isTemplateFile } from './template-mutations.js';
+import { openDocument } from './source-document.js';
 
 /** What the MCP tools need from the running Glide server. */
 export interface McpContext {
@@ -142,17 +141,9 @@ async function callTool(name: string, args: any, ctx: McpContext): Promise<unkno
     case 'get_source': {
       const ref = parseReference(args.source);
       const { full, code } = read(ref.file);
-      if (sourceKind(full) === 'jsx') {
-        let element: t.JSXElement | undefined;
-        t.traverseFast(parseTSX(code, { filePath: full }), node => {
-          if (!element && t.isJSXElement(node) && node.loc?.start.line === ref.line && node.loc.start.column + 1 === ref.column) element = node;
-        });
-        if (!element) throw new Error(`INVALID_TARGET: No element starts at ${ref.line}:${ref.column} in ${relative(full)}.`);
-        return { source: `${relative(full)}:${ref.line}:${ref.column}`, digest: readDigest(full, code), code: code.slice(element.start!, element.end!) };
-      }
       let readOnlyReason: string | undefined;
-      if (isTemplateFile(full)) {
-        const range = findTemplateElementRange(full, code, ref.line, ref.column);
+      if (['jsx', 'template'].includes(sourceKind(full))) {
+        const range = openDocument(full, code).element(ref.line, ref.column);
         if (!range) throw new Error(`INVALID_TARGET: No element starts at ${ref.line}:${ref.column} in ${relative(full)}.`);
         readOnlyReason = range.readOnlyReason;
         if (range.whole) {
