@@ -57,9 +57,12 @@ test.each(['nope', 'toString', 'hello'])('answers the unknown type %s', async ty
   expect((await request(client, { type })).error).toBe(`Unsupported message type: ${type}`);
 });
 
-test('a file that has no props to edit is refused before its version is looked at', async () => {
-  const f = await startTestProject(), client = await f.connect();
-  fs.writeFileSync(path.join(f.root, 'App.vue'), '<template><p>Hi</p></template>\n');
+test('a file that has no props to edit is refused before its version is recorded', async () => {
+  const f = await startTestProject(), client = await f.connect(), file = path.join(f.root, 'App.vue');
+  const { revisions } = (f.server as unknown as { mutations: { revisions: { knows(file: string): boolean } } }).mutations;
+  fs.writeFileSync(file, '<template><p>Hi</p></template>\n');
   const reply = await request(client, { type: 'inspect-props', requestId: 8, file: 'App.vue', line: 1, column: 11, expectedDigest: 'old' }, 'source-props');
   expect(reply.error).toMatch(/^UNSUPPORTED_ADAPTER: /);
+  await request(client, { type: 'inspect-props', requestId: 9, file: 'App.tsx', line: 1, column: 1 }, 'source-props');
+  expect([revisions.knows(file), revisions.knows(path.join(f.root, 'App.tsx'))]).toEqual([false, true]);
 });
