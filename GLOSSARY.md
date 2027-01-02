@@ -33,7 +33,7 @@ One meaning per term. The code name is in parentheses when people say something 
 | **node hash** | A short content hash attached to JSX component-tree IDs, remapped source references, and server owner proofs. When the target element no longer matches, the edit is refused with `STALE_NODE`. |
 | **digest** | The SHA-256 of a whole file, from `contentDigest`. An edit names the version of the file it was planned on. When the file changed since, the **revision log** tells where the element is now, or the edit is refused. |
 | **revision log** | The last 100 saves of each file, kept in the server's memory: which version followed which, who made it (`you`, `agent`, or `external`), and where each element went. An edit made on an older version is moved to the newest one with it. |
-| **transaction** | One apply of one or more edits, `MutationService.execute(transactionId, operations)`. It writes every file or none of them. The same id returns the same result. |
+| **transaction** | One apply of one or more edits, `MutationService.execute(transactionId, operations)`. It writes every file or none of them, unless the server is stopped in between. The same id returns the same result. |
 | **structural change** | An edit whose `change.type` is in `structuralKinds`: `delete`, `duplicate`, `paste`, `insert`, `group`, `ungroup`, `reorder`, `reparent`, `arrange`, `detach`, `attach`, `workspace-position`, `retag`, `extract`, or `insert-markup`. It is the only operation in its transaction. |
 | **Instant** | Each edit is written to disk as you make it. |
 | **Staged** | Edits stay buffered until Apply, then go out as one transaction. |

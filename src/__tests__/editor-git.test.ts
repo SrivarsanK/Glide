@@ -275,6 +275,20 @@ test.each([
   expect(f.git('show', `:${staged}`)).toBe('mine');
 }, 30000);
 
+test('nothing more is committed while the index has an older text by Glide than the last commit', () => {
+  const { f, finalize, committed, save, hook } = project();
+  hook('[ -f .git/once ] && exit; touch .git/once; git commit -q --allow-empty -m hook', 'post-commit');
+  save('App.tsx', 'after');
+  withFs('renameSync', () => () => { throw new Error('Disk full'); }, () => expect(finalize).toThrow('and there is a newer one'));
+  save('Other.tsx', 'glide');
+  expect(finalize).toThrow('GIT_CONFLICT: Git\'s index has an older version of App.tsx than the last commit.');
+  f.git('restore', '--staged', 'App.tsx');
+  // What someone staged there is not by Glide, and waits for their own commit.
+  f.write('App.tsx', 'mine'); f.git('add', 'App.tsx');
+  finalize();
+  expect([committed(), f.git('show', ':App.tsx')]).toEqual(['Other.tsx', 'mine']);
+}, 30000);
+
 test('the error says that there is a commit when git fails after it made one', () => {
   const { f, finalize, head, save, hook } = project(), before = head().trim();
   save('App.tsx', 'after');

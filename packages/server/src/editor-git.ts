@@ -117,12 +117,18 @@ export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], me
       // Who deleted a file does not show in git, so that is not for Glide to leave out or to commit.
       if (content === undefined) throw new Error(`GIT_CONFLICT: ${relative} was deleted after Glide changed it. Commit that yourself, or put the file back.`);
       const { before, after, texts, interrupted, earlier } = own, isHead = (text?: string) => !!head && text !== undefined && oidOf(text) === head;
+      // The commit and the index can hold any text that the file had between these saves, as it is in git or as git writes it to disk.
+      const formsIn = (tree: string) => ['blob', '--filters'].map(form => git(['cat-file', form, `${tree}:${relative}`]));
+      const byGlide = (form: string) => texts.has(contentDigest(form));
       // Nothing by Glide is left when its newest text is committed, or when its changes cancel each other out and nothing is left from before.
-      if (isHead(after)) continue;
-      // The commit can hold any text that the file had between these saves, as it is in git or as git writes it to disk.
+      if (isHead(after)) {
+        // Glide could not update the index after an earlier commit, and the next commit by anyone would take that one back.
+        if (staged && staged !== head && formsIn('').some(byGlide)) throw new Error(`GIT_CONFLICT: Git's index has an older version of ${relative} than the last commit. Look at "git status" before you commit again. "git restore --staged" on this file repairs that.`);
+        continue;
+      }
       const first = isHead(before);
-      const forms = head && !first ? ['blob', '--filters'].map(form => git(['cat-file', form, `${base}:${relative}`])) : [];
-      const inHead = first || forms.some(form => texts.has(contentDigest(form)));
+      const forms = head && !first ? formsIn(base!) : [];
+      const inHead = first || forms.some(byGlide);
       if (before === after && !inHead && !interrupted
         && (!earlier || (forms.map(form => earlier.commits.get(lineDigest(form))).find(known => known !== undefined) ?? earlier.other))) continue;
       if (content === after && !stagedNames.has(relative) && inHead) {
