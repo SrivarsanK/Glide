@@ -363,6 +363,24 @@ describe('Color parsing', () => {
     expect(colorToken('hwb(120 0% 0%)', theme)).toBe('brand');
   });
 
+  test('accepts CSS named colors in any case, keeps transparent, rejects currentcolor and unknown words', () => {
+    expect(parseColor('teal')).toEqual({ r: 0, g: 128, b: 128, a: 1 });
+    expect(parseColor('TOMATO')).toEqual({ r: 255, g: 99, b: 71, a: 1 });
+    expect(parseColor('RebeccaPurple')).toEqual({ r: 102, g: 51, b: 153, a: 1 });
+    expect(parseColor('LightSlateGrey')).toEqual({ r: 119, g: 136, b: 153, a: 1 });
+    expect(parseColor('transparent')).toEqual({ r: 0, g: 0, b: 0, a: 0 });
+    expect(parseColor('currentcolor')).toBeNull();
+    expect(parseColor('notacolor')).toBeNull();
+  });
+
+  test('treats none as 0 in each rgb() channel', () => {
+    expect(parseColor('rgb(none 0 0)')).toEqual({ r: 0, g: 0, b: 0, a: 1 });
+    expect(parseColor('rgb(none 128 255)')).toEqual({ r: 0, g: 128, b: 255, a: 1 });
+    expect(parseColor('rgb(10 none 255)')).toEqual({ r: 10, g: 0, b: 255, a: 1 });
+    expect(parseColor('rgb(10 20 none)')).toEqual({ r: 10, g: 20, b: 0, a: 1 });
+    expect(parseColor('rgb(none none none)')).toEqual({ r: 0, g: 0, b: 0, a: 1 });
+  });
+
   test('oklch converts to sRGB', () => {
     const red = parseColor('oklch(62.8% 0.2577 29.23)')!;
     expect(Math.abs(red.r - 255)).toBeLessThanOrEqual(1);
