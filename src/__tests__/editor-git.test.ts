@@ -221,23 +221,20 @@ test('a commit that cannot get into the index is taken back', () => {
   expect(f.git('status', '--porcelain')).toBe('');
 }, 15000);
 
-test('a commit that cannot get into the index counts when a hook made one after it, and a warning says how to repair the index', async () => {
+test('a commit that cannot get into the index is named when a hook made one after it, and History stays', async () => {
   const { f, history, save, hook } = project(), sent: any[] = [];
-  f.write('a.tsx', 'mine'); f.git('add', 'a.tsx');
-  hook('echo hook > "[a].tsx"; echo hook > a.tsx; git add .');
-  hook('[ -f .git/once ] && exit; touch .git/once; git commit -q --allow-empty --no-verify -m hook', 'post-commit');
+  f.write('Other.tsx', 'mine'); f.git('add', 'Other.tsx');
+  hook('[ -f .git/once ] && exit; touch .git/once; git commit -q --allow-empty -m hook', 'post-commit');
   save('App.tsx', 'after');
   const ctx = { projectPaths: new ProjectPaths(f.root), history, broadcast() {} } as never, ws = { readyState: 1, send: (data: string) => sent.push(JSON.parse(data)) } as never;
   let answered: Promise<void> | undefined;
   withFs('renameSync', () => () => { throw new Error('Disk full'); }, () => { answered = dispatchGlideWsMessage(ws, { type: 'git-branch-finalize', commitMessage: 'editor change' }, ctx); });
   await answered;
-  expect(sent).toMatchObject([{ type: 'git-status', action: 'finalize', success: true }]);
-  expect(history.getState().stack).toEqual([]);
-  const { warning } = sent[0];
   expect(f.git('log', '--format=%s')).toBe('hook\neditor change\ninitial\n');
-  f.git('reset', '-q', '--', ...[.../git reset -- (.*?)" before/.exec(warning)![1].matchAll(/'(.*?)'/g)].map(([, name]) => name));
-  expect(f.git('diff', '--cached', '--name-only')).toBe('a.tsx\n');
-  expect(f.git('show', ':a.tsx')).toBe('mine');
+  expect(sent).toMatchObject([{ type: 'git-status', action: 'finalize', success: false, error: expect.stringContaining(`GIT_CONFLICT: Glide made the commit ${f.git('rev-parse', 'HEAD^').trim()}, but`) }]);
+  expect(sent[0].error).toContain('"git status"');
+  expect(history.getState().stack).toHaveLength(1);
+  expect(f.git('show', ':Other.tsx')).toBe('mine');
 }, 15000);
 
 test('a commit that a hook makes after the one by Glide stays, and so does what someone staged in a file that a hook changed', () => {
@@ -247,7 +244,7 @@ test('a commit that a hook makes after the one by Glide stays, and so does what 
   f.write('Other.tsx', 'mine'); f.git('add', 'Other.tsx');
   hook('printf formatted > Other.tsx; git add Other.tsx');
   hook('[ -f .git/once ] && exit; touch .git/once; git rm -q New.tsx; git commit -q -m hook', 'post-commit');
-  expect(finalize()).toEqual({ commit: f.git('rev-parse', 'HEAD^').trim() });
+  expect(finalize()).toBe(f.git('rev-parse', 'HEAD^').trim());
   expect(f.git('log', '--format=%s')).toBe('hook\neditor change\nnew\ninitial\n');
   expect(f.git('show', 'HEAD:Other.tsx')).toBe('formatted');
   expect([f.git('show', ':Other.tsx'), f.git('diff', '--cached', '--name-only')]).toEqual(['mine', 'Other.tsx\n']);

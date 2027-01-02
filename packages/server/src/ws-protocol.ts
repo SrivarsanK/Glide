@@ -757,7 +757,7 @@ async function handleGitBranchMessage(ws: WebSocket, message: ClientMessage<'git
     }
     console.log(formatGlideLog('git', `commit "${commitMessage}"`, { detail: ctx.projectPaths.root }));
     try {
-      const { warning } = finalizeEditorChanges(ctx.projectPaths.root, ctx.history.savedDiffs(), commitMessage);
+      finalizeEditorChanges(ctx.projectPaths.root, ctx.history.savedDiffs(), commitMessage);
       ctx.history.clear();
       ctx.broadcast({ type: 'HISTORY_UPDATE', ...ctx.history.getState() });
       let branch: string | undefined;
@@ -772,7 +772,6 @@ async function handleGitBranchMessage(ws: WebSocket, message: ClientMessage<'git
         success: true,
         action: 'finalize',
         ...(branch ? { branch } : {}),
-        ...(warning ? { warning } : {}),
       });
     } catch (err: any) {
       console.error(formatGlideLog('error', `Failed to finalize git branch: ${formatErrorMessage(err)}`));

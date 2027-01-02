@@ -51,14 +51,11 @@ function withIndexLock<T>(git: Git, root: string, act: (lock: string, swap: () =
   }
 }
 
-/** The commit that Glide made, and what to do when git's index does not have it. */
-interface Finalized { commit: string; warning?: string }
-
 /**
  * Commits these texts on top of `base`. Git does not read the files again, because another program can save one at any
  * moment. The commit has an index of its own, so what else is staged stays out of it. Hooks can still change what goes in.
  */
-function commitTexts(git: Git, lock: string, swap: () => void, base: string, staged: Set<string>, files: { name: string; mode: string; text: string }[], message: string): Finalized {
+function commitTexts(git: Git, lock: string, swap: () => void, base: string, staged: Set<string>, files: { name: string; mode: string; text: string }[], message: string): string {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-commit-')), own = { GIT_INDEX_FILE: path.join(folder, 'index') };
   const stage = (entries: string[], env: Record<string, string>) => git(['update-index', '-z', '--index-info'], entries.join(''), env);
   try {
@@ -67,29 +64,21 @@ function commitTexts(git: Git, lock: string, swap: () => void, base: string, sta
     // Its first line is like "[main 1cdbf07] message". A hook can have made another commit after it.
     const made = /^\[.*? ([0-9a-f]+)\]/.exec(git(['commit', '-m', message], undefined, own))![1];
     const [commit, parent] = git(['rev-parse', made, `${made}^`]).trim().split('\n');
-    const withdraw = () => git(['update-ref', 'HEAD', parent, commit]);
-    if (parent !== base) {
-      // A program that does not use git's lock was faster, and this commit would take its work back.
-      withdraw();
-      throw new Error('GIT_CONFLICT: Someone else made a commit at the same moment. Try again.');
-    }
-    let names = files.map(({ name }) => name);
     try {
+      // A program that does not use git's lock was faster, and this commit would take its work back.
+      if (parent !== base) throw new Error('GIT_CONFLICT: Someone else made a commit at the same moment. Try again.');
       // Git's index gets what was committed, also by a hook, except where something else is staged.
-      const changes = [...git(['diff-tree', '-r', '-z', base, 'HEAD']).matchAll(/:\d+ (\d+) \w+ (\w+) \w\0([^\0]+)\0/g)].filter(([, , , name]) => !staged.has(name));
-      names = changes.map(([, , , name]) => name);
-      stage(changes.map(([, mode, id, name]) => `${mode} ${id}\t${name}\0`), { GIT_INDEX_FILE: lock });
+      const changes = git(['diff-tree', '-r', '-z', base, 'HEAD']).matchAll(/:\d+ (\d+) \w+ (\w+) \w\0([^\0]+)\0/g);
+      stage([...changes].filter(([, , , name]) => !staged.has(name)).map(([, mode, id, name]) => `${mode} ${id}\t${name}\0`), { GIT_INDEX_FILE: lock });
       swap();
     } catch (error) {
       // The next commit by anyone would take back what the index does not have. Git only removes this one while it is the newest.
-      try { withdraw(); } catch {
-        // PowerShell writes a quote in a quoted text in another way than other shells.
-        const quote = process.platform === 'win32' ? "''" : "'\\''", paths = names.map(name => `':(top,literal)${name.replaceAll("'", quote)}'`);
-        return { commit, warning: `Git's index does not have this commit yet. Run "git reset -- ${paths.join(' ')}" before you commit again. It also unstages what you stage in these files until then.` };
+      try { git(['update-ref', 'HEAD', parent, commit]); } catch {
+        throw new Error(`GIT_CONFLICT: Glide made the commit ${commit}, but could not update git's index, and there is a newer commit. Look at "git status" before you commit again. What is staged there and not by you would take the commit back. "git restore --staged" on those files repairs that.`);
       }
       throw error;
     }
-    return { commit };
+    return commit;
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 }
 
@@ -97,7 +86,7 @@ function commitTexts(git: Git, lock: string, swap: () => void, base: string, sta
  * Commits what Glide changed since the last commit, and only files in which nobody else did. A file without changes since is
  * left out, whoever committed them.
  */
-export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], message: string): Finalized {
+export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], message: string): string {
   const paths = new ProjectPaths(projectRoot);
   const gitAt = (cwd: string, args: string[], input?: string, env?: Record<string, string>) =>
     execFileSync('git', args, { cwd, input, env: { ...process.env, ...env }, encoding: 'utf8', windowsHide: true, maxBuffer: Infinity });

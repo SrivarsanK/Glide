@@ -783,7 +783,7 @@ function handleServerMessage(message) {
         if (publishLabel) publishLabel.textContent = activeBranch || 'this branch';
         if (publishBtn) { publishBtn.disabled = false; publishBtn.textContent = 'Push and open pull request'; }
         if (publishModal) publishModal.style.display = 'flex';
-        if (publishLink) { publishLink.style.display = message.warning ? 'block' : 'none'; publishLink.style.color = message.warning ? '#fbbf24' : ''; publishLink.textContent = message.warning || ''; }
+        if (publishLink) { publishLink.style.display = 'none'; publishLink.style.color = ''; publishLink.textContent = ''; }
       } else if (message.action === 'publish') {
         const publishBtn = document.getElementById('btn-publish');
         if (publishBtn) { publishBtn.disabled = false; publishBtn.textContent = 'Push and open pull request'; }
