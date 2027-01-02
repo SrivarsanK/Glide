@@ -5,7 +5,7 @@ import { countModuleClass } from '@srivarsank/ast-writer';
 
 type Uses = ReturnType<typeof countModuleClass>;
 
-const FILES = new Set('jsx tsx js ts mjs cjs mts cts vue svelte astro html css scss sass less styl'.split(' ').map(name => `.${name}`));
+const FILES = new Set('jsx tsx js ts mjs cjs mts cts mdx vue svelte astro html css scss sass less styl'.split(' ').map(name => `.${name}`));
 
 /** What each file says about CSS Modules. Reading a whole project takes too long to do it for every selection. */
 // shortcut: the first selection reads every file at once, 1.3 s for 1,000 components with a stylesheet each. Do it when the server starts if that gets in the way.
@@ -16,20 +16,21 @@ export function forgetModuleUses(file: string): void { known.delete(path.resolve
 
 /** How many elements of the project have the class. With `more`, other uses cannot be read, so there can be more elements. */
 export function projectModuleUses(root: string, sheet: string, className: string, resolver: ReturnType<typeof createModuleResolver>): Uses {
-  const all: Uses = { uses: 0, more: false }, files = collectSourceFiles(path.resolve(root), FILES), names = new Set(files.map(file => path.basename(file)));
-  const leadsToSheet = (specifier: string, file: string): boolean => {
-    if (specifier.startsWith('.')) return path.relative(path.resolve(path.dirname(file), specifier), sheet) === '';
-    // shortcut: an alias that gives the file another name is found only when no file has that name. A lookup takes 1 ms, so cache them before looking up all.
-    const name = path.posix.basename(specifier);
-    if (name !== path.basename(sheet) && names.has(name)) return false;
-    const target = resolver.resolveImport(specifier, file);
-    return target.kind === 'resolved' && path.relative(target.file, sheet) === '';
-  };
+  const all: Uses = { uses: 0, more: false }, files = new Set(collectSourceFiles(path.resolve(root), FILES));
   for (const file of files) {
     let seen = known.get(file);
-    if (!seen) known.set(file, seen = { specifiers: moduleSpecifiers(file), uses: new Map() });
+    try { if (!seen) known.set(file, seen = { specifiers: moduleSpecifiers(fs.readFileSync(file, 'utf8')), uses: new Map() }); }
+    catch (error) {
+      all.more ||= (error as NodeJS.ErrnoException).code !== 'ENOENT';
+      continue;
+    }
     // The config of the project decides what a specifier means, and it can change while this file stays the same.
-    const own = seen.specifiers.filter(specifier => leadsToSheet(specifier, file)), isItself = path.relative(file, sheet) === '';
+    const own = seen.specifiers.filter(specifier => {
+      const target = resolver.resolveImport(specifier, file, files);
+      // Only the bundler knows this one, so it can be the stylesheet.
+      all.more ||= target.kind === 'not-found' || target.kind === 'external-package';
+      return target.kind === 'resolved' && path.relative(target.file, sheet) === '';
+    }), isItself = path.relative(file, sheet) === '';
     if (!own.length && !isItself) continue;
     const key = [className, ...own].join('\n'), uses = seen.uses.get(key) ?? usesIn(file, className, own, isItself);
     seen.uses.set(key, uses);
@@ -39,10 +40,9 @@ export function projectModuleUses(root: string, sheet: string, className: string
   return all;
 }
 
-function moduleSpecifiers(file: string): string[] {
-  let code = '';
-  try { code = fs.readFileSync(file, 'utf8'); } catch { /* It is gone, so it uses nothing. */ }
-  return code.includes('.module.css') ? [...new Set(code.split(/['"`]/).filter(text => text.endsWith('.module.css')))] : [];
+/** Not `*.module.css`, which a type declaration says about all of them. */
+function moduleSpecifiers(code: string): string[] {
+  return code.includes('.module.css') ? [...new Set(code.split(/['"`]/).filter(text => /^(?!\*).*[^/]\.module\.css$/.test(text)))] : [];
 }
 
 function usesIn(file: string, className: string, own: string[], isItself: boolean): Uses {

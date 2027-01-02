@@ -95,6 +95,7 @@ describe('what is not clear is refused', () => {
     ['!important', '.card { color: red !important; }'],
     ['the property twice', '.card { color: red; color: oklch(0.6 0.2 20); }'],
     ['a comment in the value', '.card { color: red /* brand */; }'],
+    ['a value for old browsers only', '.card { *color: red; }'], ['a value for old browsers only, with a _', '.card { _color: red }'],
     ['a file that does not parse', '.card { color: red;'],
   ])('%s', (_name, css) => {
     expect(() => write(css, { color: 'navy' })).toThrow(/^UNSUPPORTED_OPERATION: /);

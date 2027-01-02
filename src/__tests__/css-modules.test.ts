@@ -272,15 +272,44 @@ describe('more elements can have a class', () => {
     ['another stylesheet composes it', { 'src/Other.module.css': '.other { composes: big card from "./Card.module.css"; }' }, true],
     ['a Sass file composes it', { 'src/Other.module.scss': '// It is\n.other { composes: card from "./Card.module.css"; }' }, true],
     ['a module exports it', { 'src/names.mts': 'import s from "./Card.module.css"; export const name = s.card;' }, true],
+    ['a module passes it on', { 'src/index.ts': 'export { default } from "./Card.module.css";' }, true],
+    ['a file requires it', { 'src/old.js': 'const s = require("./Card.module.css"); exports.name = s.card;' }, true],
+    ['a file imports it when it runs', { 'src/late.ts': 'export const load = () => import(`./Card.module.css`);' }, true],
+    ['a page in MDX has it', { 'src/Page.mdx': 'import s from "./Card.module.css"\n\n# It is\n\n<i className={s.card} />\n' }, true],
+    ['only the bundler knows an import', { 'src/Other.tsx': 'import s from "$card/Card.module.css"; export const Other = () => <i className={s.card} />;' }, true],
+    ['a file loads all stylesheets', { 'src/all.ts': 'export const all = import.meta.glob("./*.module.css");' }, true],
+    ['a file has the type of all stylesheets', { 'src/env.d.ts': 'declare module "*.module.css" { const names: Record<string, string>; export default names; }' }, false],
+    ['a file has the ending only', { 'vite.config.ts': 'export const isModule = (file: string) => file.endsWith(".module.css");' }, false],
+    ['it is only loaded', { 'src/main.ts': 'import "./Card.module.css";' }, false],
     ['another class is composed', { 'src/Card.module.css': '.card { color: red }\n.other { composes: card-big; }' }, false],
     ['a class of the page or of another file with this name is composed', { 'src/Other.module.css': '.card { color: red }\n.a { composes: card }\n.b { composes: card from global }\n.c { composes: card from "./x/Card.module.css"; }\n.d { composes: big from "./Card.module.css"; }', 'src/x/Card.module.css': '.card { color: red }' }, false],
   ])('when %s', (_name, files, more) => {
     expect(count(files as Record<string, string>).count()).toEqual({ uses: 1, more });
   });
 
+  test('when a file cannot be read, until it can', () => {
+    const p = count({ 'src/Big.tsx': 'import s from "./Card.module.css"; export const Big = () => <i className={s.card} />;' });
+    const real = fs.readFileSync, read = vi.spyOn(fs, 'readFileSync').mockImplementation(((file: string, options: 'utf8') => {
+      if (String(file).endsWith('Big.tsx')) throw Object.assign(new Error('no'), { code: 'EACCES' });
+      return real(file, options);
+    }) as typeof fs.readFileSync);
+    try { expect(p.count()).toEqual({ uses: 1, more: true }); } finally { read.mockRestore(); }
+    expect(p.count()).toEqual({ uses: 2, more: false });
+  });
+
+  test.each([['src/Theme.module.css', './Theme.module.css'], ['src/looks', './looks/Card.module.css']])('a link to the stylesheet, %s', (link, specifier) => {
+    const p = count({ 'src/Theme.tsx': `import s from "${specifier}"; export const Theme = () => <i className={s.card} />;` }), isFolder = link === 'src/looks';
+    try { fs.symlinkSync(path.join(p.root, isFolder ? 'src' : 'src/Card.module.css'), path.join(p.root, link), isFolder ? 'junction' : 'file'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'EPERM') return; throw error; }
+    expect(p.count()).toEqual({ uses: 2, more: false });
+  });
+
   test('and an alias can have another name, and change', () => {
     const config = (file: string) => JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { 'theme.module.css': [file] } } });
     const p = count({ 'tsconfig.json': config('src/Card.module.css'), 'src/Theme.tsx': 'import s from "theme.module.css"; export const Theme = () => <i className={s.card} />;' });
+    expect(p.count()).toEqual({ uses: 2, more: false });
+    // Another file can have the name of the alias.
+    p.write('src/theme.module.css', '.card { color: red }');
     expect(p.count()).toEqual({ uses: 2, more: false });
     p.write('tsconfig.json', config('src/Other.module.css')); p.write('src/Other.module.css', '.card { color: red }');
     expect(p.count()).toEqual({ uses: 1, more: false });

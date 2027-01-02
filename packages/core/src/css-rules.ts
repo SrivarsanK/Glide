@@ -46,6 +46,7 @@ function write(rule: Rule | AtRule, property: string, value: string, where: stri
   if (!old && !value && !others.length) return;
   if (other) refuse(`The rule for ${where} also sets ${other.prop}, which decides ${property} too. Edit it in source.`);
   if (old?.important || others.some(decl => decl.important)) refuse(`The rule for ${where} sets ${property} with !important. Edit it in source.`);
+  if (/\S/.test(old?.raws.before ?? '')) refuse(`The rule for ${where} sets ${property} for old browsers only. Edit it in source.`);
   if (old?.raws.value) refuse(`The value of ${property} for ${where} has a comment in it. Edit it in source.`);
   if (old && value) old.value = value;
   else if (old) old.remove();

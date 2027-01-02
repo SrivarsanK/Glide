@@ -105,9 +105,15 @@ export function moduleClassAt(source: string, line: number, column: number, file
 
 /** How many elements of the file have the class. With `more`, other uses cannot be read, so there can be more elements. */
 export function countModuleClass(source: string, isSheet: (specifier: string) => boolean, className: string, filePath?: string): { uses: number; more: boolean } {
-  const all = moduleClassUses(parseTSX(source, { filePath })).filter(use => isSheet(use.specifier));
+  const ast = parseTSX(source, { filePath }), all = moduleClassUses(ast).filter(use => isSheet(use.specifier));
+  // `export … from`, `require()` and `import()` name the stylesheet too, and what happens with it then cannot be read.
+  let named = 0;
+  t.traverseFast(ast, node => {
+    if ((t.isStringLiteral(node) && isSheet(node.value)) || (t.isTemplateElement(node) && isSheet(node.value.raw))) named++;
+    if (t.isImportDeclaration(node) && isSheet(node.source.value)) named--;
+  });
   return {
     uses: new Set(all.filter(use => use.element && use.className === className).map(use => use.element)).size,
-    more: all.some(use => !use.className || (use.className === className && !use.element)),
+    more: named > 0 || all.some(use => !use.className || (use.className === className && !use.element)),
   };
 }
