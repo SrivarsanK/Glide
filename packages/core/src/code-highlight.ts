@@ -93,6 +93,18 @@ export function createCodeHighlighter() {
     'readonly', 'void', 'in', 'of', 'instanceof', 'satisfies', 'enum', 'namespace',
     'yield', 'delete',
   ]);
+  const STRING_START_KEYWORDS = new Set([
+    'return', 'case', 'typeof', 'from', 'import', 'in', 'of', 'as', 'default',
+    'throw', 'await', 'else', 'yield', 'delete',
+  ]);
+  const WORD_CHAR = /[\p{L}\p{M}\p{N}_$]/u;
+  const prevChar = (text: string, index: number) => {
+    if (index <= 0) return { start: 0, char: '' };
+    const low = text.charCodeAt(index - 1);
+    const high = index >= 2 ? text.charCodeAt(index - 2) : 0;
+    const start = low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? index - 2 : index - 1;
+    return { start, char: text.slice(start, index) };
+  };
   const BACKTICK = String.fromCharCode(96);
   const JSON_VALUE = /true\b|false\b|null\b|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?/y;
   const YAML_BLOCK_SCALAR = /[|>](?:[+-][1-9]?|[1-9][+-]?)?/y;
@@ -757,15 +769,18 @@ export function createCodeHighlighter() {
         }
 
         // In markup, an apostrophe in text such as Don't is not a string start.
-        // It starts a string only when the word before it is a keyword, as in return'x'.
+        // It starts a string only when a word that can precede a string comes before it, as in return'x'.
         let textApostrophe = false;
-        if (isMarkup && ch === "'" && i > 0 && /[\p{L}\p{M}\p{N}]/u.test(line[i - 1])) {
+        if (isMarkup && ch === "'" && WORD_CHAR.test(prevChar(line, i).char)) {
           let w = i;
-          while (w > 0 && /[\p{L}\p{M}\p{N}_$]/u.test(line[w - 1])) w--;
-          textApostrophe = !KEYWORDS.has(line.slice(w, i));
+          let wordChar = prevChar(line, w);
+          while (w > 0 && WORD_CHAR.test(wordChar.char)) {
+            w = wordChar.start;
+            wordChar = prevChar(line, w);
+          }
+          textApostrophe = !STRING_START_KEYWORDS.has(line.slice(w, i));
         }
 
-        // Quoted strings and single/multi-line template strings
         if (!mdxProse && !textApostrophe && (ch === '"' || (!isJson && (ch === "'" || (hasJs && ch === BACKTICK))))) {
           const quote = ch;
           let j = i + 1;

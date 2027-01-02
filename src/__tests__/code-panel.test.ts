@@ -287,6 +287,24 @@ describe('E6 code panel core helpers', () => {
     expect(accentedTokens.some(t => t.type === 'string')).toBe(false);
     expect(accentedTokens.find(t => t.text === "José's café")).toEqual({ type: 'plain', text: "José's café" });
 
+    const contraction = "<p>Now let's begin</p>";
+    const contractionTokens = highlighter.tokenizeLines(contraction, 'tsx')[0];
+    expect(contractionTokens.map(t => t.text).join('')).toBe(contraction);
+    expect(contractionTokens.some(t => t.type === 'string')).toBe(false);
+    const contractionCloseIndex = contractionTokens.findIndex(t => t.text === '</');
+    expect(contractionTokens.slice(contractionCloseIndex).some(t => t.type === 'tag' && t.text === 'p')).toBe(true);
+
+    const astral = "<p>𐐀's café</p>";
+    const astralTokens = highlighter.tokenizeLines(astral, 'tsx')[0];
+    expect(astralTokens.map(t => t.text).join('')).toBe(astral);
+    expect(astralTokens.some(t => t.type === 'string')).toBe(false);
+    expect(astralTokens.find(t => t.text === "𐐀's café")).toEqual({ type: 'plain', text: "𐐀's café" });
+
+    const astralKeyword = "<p>𐐀in's</p>";
+    const astralKeywordTokens = highlighter.tokenizeLines(astralKeyword, 'tsx')[0];
+    expect(astralKeywordTokens.map(t => t.text).join('')).toBe(astralKeyword);
+    expect(astralKeywordTokens.some(t => t.type === 'string')).toBe(false);
+
     const stringsAfterKeywords = "yield'x' delete've'";
     const keywordTokens = highlighter.tokenizeLines(stringsAfterKeywords, 'tsx')[0];
     expect(keywordTokens.map(t => t.text).join('')).toBe(stringsAfterKeywords);
