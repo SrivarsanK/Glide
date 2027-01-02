@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, test, vi } from 'vitest';
-import * as fs from 'node:fs';
+import nodeFs, * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import childProcess, { execFileSync } from 'node:child_process';
@@ -40,6 +40,8 @@ test.each(['staged', 'external', 'preexisting'])('refuses %s changes in an owned
   const head = f.git('rev-parse', 'HEAD'), index = f.git('show', ':App.tsx');
   expect(() => finalizeEditorChanges(f.root, f.diffs, 'bad')).toThrow('GIT_CONFLICT');
   expect(f.git('rev-parse', 'HEAD')).toBe(head); expect(f.git('show', ':App.tsx')).toBe(index);
+  // What is refused does not get into git in any way.
+  if (kind === 'external') expect(() => f.git('cat-file', '-e', f.git('hash-object', 'App.tsx').trim())).toThrow();
 }, 15000);
 
 /** A history with its project, where `save` is a change by Glide and `f.write` one by another program. */
@@ -52,7 +54,7 @@ function project() {
   const byHand = (file: string) => { f.git('commit', '-m', 'by hand', '--', file); };
   const finalize = () => finalizeEditorChanges(f.root, history.savedDiffs(), 'editor change');
   const committed = () => f.git('show', '--format=', '--name-only', 'HEAD').trim();
-  const hook = (script: string) => fs.writeFileSync(path.join(f.root, '.git/hooks/pre-commit'), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  const hook = (script: string, name = 'pre-commit') => fs.writeFileSync(path.join(f.root, '.git/hooks', name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
   return { f, head, save, byHand, finalize, committed, hook };
 }
 
@@ -148,16 +150,59 @@ test('what another program saves while Glide commits stays out of the commit, an
   expect(f.git('diff', '--cached', '--name-only', '--', 'App.tsx')).toBe('');
 }, 15000);
 
-test('a commit that someone else makes at the same moment stays, and Glide makes none', () => {
+test('a change that git only sees by reading the file is not lost from its sight', () => {
+  const { f, finalize, save } = project(), other = path.join(f.root, 'Other.tsx'), at = 1_700_000_000;
+  f.git('config', 'core.trustctime', 'false');
+  fs.utimesSync(other, at, at); f.git('update-index', '--refresh');
+  f.write('Other.tsx', 'OTHER');
+  for (const file of [other, path.join(f.root, '.git/index')]) fs.utimesSync(file, at, at);
+  save('App.tsx', 'after');
+  finalize();
+  expect(f.git('diff', '--name-only')).toBe('Other.tsx\n');
+}, 15000);
+
+test('nobody can stage while Glide commits, and a commit that did not ask for the lock stays', () => {
   const { f, finalize, save } = project();
   save('App.tsx', 'after');
-  atCommit(() => { f.write('Other.tsx', 'theirs'); f.git('commit', '-m', 'theirs', '--', 'Other.tsx'); });
+  atCommit(() => {
+    f.write('App.tsx', 'newer');
+    expect(() => f.git('add', 'App.tsx')).toThrow('index.lock');
+    expect(f.git('diff', '--cached', '--name-only')).toBe('');
+    f.write('App.tsx', 'after');
+    f.git('update-ref', 'HEAD', f.git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'theirs').trim());
+  });
   expect(finalize).toThrow('GIT_CONFLICT: Someone else made a commit at the same moment. Try again.');
   expect(f.git('log', '--format=%s')).toBe('theirs\ninitial\n');
   expect(f.git('status', '--porcelain')).toBe(' M App.tsx\n');
+  f.write('.git/index.lock', '');
+  expect(finalize).toThrow('GIT_CONFLICT: Another git command is running in this project. Try again.');
+  expect(fs.existsSync(path.join(f.root, '.git/index.lock'))).toBe(true);
+  fs.rmSync(path.join(f.root, '.git/index.lock'));
   finalize();
-  expect([f.git('show', 'HEAD:App.tsx'), f.git('show', 'HEAD:Other.tsx')]).toEqual(['after', 'theirs']);
+  expect(f.git('log', '--format=%s')).toBe('editor change\ntheirs\ninitial\n');
+}, 30000);
+
+test('a lock that someone else takes right after the commit stays', () => {
+  const { f, finalize, save } = project(), lock = path.join(f.root, '.git/index.lock'), rename = nodeFs.renameSync;
+  save('App.tsx', 'after');
+  const spy = vi.spyOn(nodeFs, 'renameSync').mockImplementation((from, to) => { rename(from, to); fs.writeFileSync(lock, 'theirs'); });
+  syncBuiltinESMExports();
+  try { finalize(); } finally { spy.mockRestore(); syncBuiltinESMExports(); }
+  expect(fs.readFileSync(lock, 'utf8')).toBe('theirs');
 }, 15000);
+
+test('a commit that a hook makes after the one by Glide stays, and so does what someone staged in a file that a hook changed', () => {
+  const { f, finalize, save, hook } = project();
+  f.write('New.tsx', 'new'); f.git('add', '.'); f.git('commit', '-m', 'new');
+  save('App.tsx', 'after');
+  f.write('Other.tsx', 'mine'); f.git('add', 'Other.tsx');
+  hook('printf formatted > Other.tsx; git add Other.tsx');
+  hook('[ -f .git/once ] && exit; touch .git/once; git rm -q New.tsx; git commit -q -m hook', 'post-commit');
+  expect(finalize()).toBe(f.git('rev-parse', 'HEAD^').trim());
+  expect(f.git('log', '--format=%s')).toBe('hook\neditor change\nnew\ninitial\n');
+  expect(f.git('show', 'HEAD:Other.tsx')).toBe('formatted');
+  expect([f.git('show', ':Other.tsx'), f.git('diff', '--cached', '--name-only')]).toEqual(['mine', 'Other.tsx\n']);
+}, 30000);
 
 test.each(['MERGE_HEAD', 'CHERRY_PICK_HEAD'])('nothing is committed while git waits for the end of another commit (%s)', name => {
   const { f, finalize, head, save } = project(), before = head();

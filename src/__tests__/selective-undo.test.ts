@@ -136,6 +136,29 @@ describe('undo takes back your own change', () => {
     return { page, git, changed, failed, finalize: () => finalizeEditorChanges(root, page.history.savedDiffs(), 'editor change') };
   }
 
+  test.each([['outside', 'INVALID_PATH'], ['inside', 'RECOVERY_CONFLICT']])('that fails does not write into another folder that took the place of the one before (%s the project)', async (where, error) => {
+    const page = bench({ 'A.tsx': PAGE, 'B.tsx': PAGE }), root = page.service.projectRoot, outside = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'glide-undo-')));
+    roots.push(outside);
+    const src = path.join(root, 'src'), other = where === 'inside' ? path.join(root, 'other') : outside;
+    fs.mkdirSync(src); fs.mkdirSync(other, { recursive: true });
+    for (const file of ['A.tsx', 'B.tsx']) fs.renameSync(path.join(root, file), path.join(src, file));
+    const result = await page.service.execute('both', ['src/A.tsx', 'src/B.tsx'].map((file, index) => ({
+      operationId: String(index), filePath: file, expectedDigest: page.service.revisions.observe(path.join(root, file), PAGE), line: 3, column: 5, change: text('Mine'),
+    })), 'you');
+    expect(result.success, result.error).toBe(true);
+    const theirs = PAGE.replace('Foot', 'Theirs');
+    fs.writeFileSync(path.join(other, 'A.tsx'), theirs);
+    const { options } = page.service as unknown as { options: { rename?: typeof fs.renameSync } };
+    options.rename = (from, to) => {
+      if (!String(to).endsWith('B.tsx')) return fs.renameSync(from, to);
+      fs.renameSync(src, path.join(root, 'moved'));
+      fs.symlinkSync(other, src, 'junction');
+      throw new Error('Disk full');
+    };
+    expect((await page.step('undo')).error).toMatch(new RegExp(`Disk full.*${error}`));
+    expect(fs.readFileSync(path.join(other, 'A.tsx'), 'utf8')).toBe(theirs);
+  });
+
   test.each<[string, SourceChange]>([['a text', text('Mine')], ['an added element', { type: 'duplicate' }], ['a deletion', { type: 'delete' }]])(
     'of %s that fails while another program saves a file leaves both changes there, and works the second time', async (_, change) => {
       const theirs = (code: string) => code.replace('Foot', 'Theirs'), { page, git, changed, failed, finalize } = await failedUndo(change, theirs);
@@ -654,6 +677,16 @@ describe('a jump in the history', () => {
     page.look();
     page.outside(code => `// Added\n${code.replace('    <footer>', `${block}    <footer>`)}`);
     await expect(page.step(redo ? 'undo' : 'redo')).rejects.toThrow('UNDO_CONFLICT');
+  });
+
+  test('is refused when the element was replaced, also when one in its tag stayed', async () => {
+    const page = bench({ 'App.tsx': PAGE.replace('    <p>Body</p>\n', '    <section\n      title="Old" content={<b>Body</b>}\n    >\n      Other\n    </section>\n') });
+    await page.edit('you', 'section', { type: 'attribute', property: 'title', value: 'Mine' });
+    const block = page.read().match(/    <section[^]*<\/section>\n/)![0];
+    page.outside(code => code.replace(block, '      <b>Body</b>\n'));
+    page.look();
+    page.outside(code => `// Added\n${code.replace('      <b>Body</b>\n', block)}`);
+    await expect(page.step('undo')).rejects.toThrow('UNDO_CONFLICT');
   });
 
   test('of an added block is refused when an agent replaced an element in it', async () => {

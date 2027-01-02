@@ -16,7 +16,7 @@ export { contentDigest };
  * Windows refuses to replace a file that another process (the dev server's watcher, antivirus)
  * has open for a moment. Retry briefly, as graceful-fs does, instead of failing the edit.
  */
-function retryBusy(rename: typeof fs.renameSync): typeof fs.renameSync {
+export function retryBusy(rename: typeof fs.renameSync): typeof fs.renameSync {
   return (from, to) => {
     for (let attempt = 0; ; attempt++) {
       try { return rename(from, to); } catch (error: any) {
@@ -313,6 +313,11 @@ export class MutationService {
     const buffers = new Map<string, BufferState>();
     const written: BufferState[] = [];
     const rename = retryBusy(this.options.rename ?? fs.renameSync);
+    /** Whether the file's path still leads to that file. A folder above it can be a link to another one by now. */
+    const inPlace = ({ file }: BufferState) => {
+      const themeFile = path.extname(file).toLowerCase() === '.css' || isThemeConfig(file);
+      return (themeFile ? this.paths.sourceFile(file) : this.resolveFile(file)) === file;
+    };
     try {
       if (!transactionId || !operations.length) throw new Error('INVALID_TRANSACTION: A transaction needs an ID and operations.');
       const signature = restoration?.signature || contentDigest(JSON.stringify(operations));
@@ -636,9 +641,7 @@ export class MutationService {
         }
       }
       const check = (buffer: BufferState) => {
-        const themeFile = path.extname(buffer.file).toLowerCase() === '.css' || isThemeConfig(buffer.file);
-        const resolved = themeFile ? this.paths.sourceFile(buffer.file) : this.resolveFile(buffer.file);
-        if (resolved !== buffer.file || fs.readFileSync(buffer.file, 'utf8') !== buffer.before) {
+        if (!inPlace(buffer) || fs.readFileSync(buffer.file, 'utf8') !== buffer.before) {
           throw new Error('STALE_DIGEST: File changed before persistence.');
         }
       };
@@ -759,10 +762,11 @@ export class MutationService {
         if (buffer.after === buffer.before) continue;
         let recovery: string | undefined;
         try {
+          const conflict = new Error(`RECOVERY_CONFLICT: Could not put ${this.paths.relative(buffer.file)} back, because another program changed it at the same moment.`);
+          if (!inPlace(buffer)) throw conflict;
           const now = fs.readFileSync(buffer.file, 'utf8');
           // An undo is also taken out of a text that another program saved in between, if that can be done exactly.
           const back = now === buffer.after ? buffer.before : restoration ? mergeChange(buffer.file, buffer.after, buffer.before, now, this.theme) : null;
-          const conflict = new Error(`RECOVERY_CONFLICT: Could not put ${this.paths.relative(buffer.file)} back, because another program saved it at the same moment.`);
           if (back === null || (back !== buffer.before && !listElements(buffer.file, back))) throw conflict;
           recovery = path.join(path.dirname(buffer.file), `.glide-${randomUUID()}.tmp`);
           fs.writeFileSync(recovery, back, { encoding: 'utf8', flag: 'wx', mode: buffer.mode });

@@ -11,7 +11,7 @@ import { computeNodeHash } from '../../packages/core/src/utils.js';
 import { sameContent } from '../../packages/core/src/version-name.js';
 import { MutationService, contentDigest, type MutationOperation } from '../../packages/server/src/mutation-service.js';
 import { pastedGraphic } from '../../packages/server/src/assets.js';
-import { RevisionLog, lineHunks } from '../../packages/server/src/revisions.js';
+import { changedPlaces, RevisionLog, lineHunks } from '../../packages/server/src/revisions.js';
 import { closeTestProjects, request, startTestProject } from './server-fixture.js';
 
 const roots: string[] = [];
@@ -2290,4 +2290,17 @@ test('no order of outside saves makes an edit land on another element', () => {
   // The check means something only if both happen often.
   expect(followed).toBeGreaterThan(500);
   expect(refused).toBeGreaterThan(200);
+});
+
+test.each<[string, string, (code: string) => string, string[]]>([
+  ['the text of an element in it', 'App.tsx', code => code.replace('Body', 'Mine'), ['p']],
+  ['an attribute beside an element', 'App.tsx', code => code.replace('Old', 'Mine'), ['b', 'section']],
+  ['its own text', 'App.vue', code => code.replace('Hello', 'Mine'), ['section']],
+  ['an element less', 'App.vue', code => code.replace('    <p>Body</p>\n', ''), ['p']],
+  ['an element more', 'App.tsx', code => code.replace('    <p>', '    <em>New</em>\n    <p>'), ['section']],
+])('a change is about the element with %s', (_, file, change, tags) => {
+  const page = '<main>\n  <section\n    title="Old" content={<b>x</b>}\n  >\n    Hello\n    <p>Body</p>\n  </section>\n</main>';
+  const code = file.endsWith('.vue') ? `<template>\n${page.replace(' content={<b>x</b>}', '')}\n</template>\n` : `const App = () => (\n${page}\n);\n`;
+  const lines = code.split('\n'), places = changedPlaces(file, code, change(code));
+  expect(places.map(place => { const [line, column] = place.split(':').map(Number); return /^<(\w+)/.exec(lines[line - 1].slice(column - 1))![1]; }).sort()).toEqual(tags);
 });

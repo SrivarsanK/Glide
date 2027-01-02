@@ -53,7 +53,7 @@ type Save = Omit<Revision, 'before' | 'beforeDigest'> & {
   back?: string;
 };
 
-interface Element { line: number; column: number; endLine: number; tag: string; hash: string }
+interface Element { line: number; column: number; endLine: number; start: number; end: number; tag: string; hash: string }
 
 interface FileLog {
   file: string;
@@ -176,7 +176,7 @@ export function listElements(file: string, code: string, unclosed = false): Elem
     }
     return spans.map(({ line, column, start, end }) => {
       const source = code.slice(start, end);
-      return { line, column, endLine: line + source.split('\n').length - 1, tag: /^<[^\s/>]*/.exec(source)?.[0] ?? '', hash: computeNodeHash(source) };
+      return { line, column, start, end, endLine: line + source.split('\n').length - 1, tag: /^<[^\s/>]*/.exec(source)?.[0] ?? '', hash: computeNodeHash(source) };
     });
   } catch { return null; }
 }
@@ -250,19 +250,32 @@ export function compareVersions(file: string, older: string, newer: string, know
   };
 }
 
+/** What of an element is its own, without the elements in it, and how many of those there are. How its lines are laid out does not count. */
+function ownParts({ start, end }: Element, elements: Element[], code: string) {
+  let text = '', from = start, inside = 0;
+  for (const inner of elements) {
+    if (inner.start <= start || inner.start < from || inner.end > end) continue;
+    text += code.slice(from, inner.start);
+    from = inner.end;
+    inside++;
+  }
+  return { text: (text + code.slice(from, end)).replace(/\s*\n\s*/g, '\n'), inside };
+}
+
 /**
- * The elements that a change is about: of those around the same lines only the innermost one. When something around that is
- * replaced, it is too, and another tag around it does not matter to it.
+ * The elements that a change is about. It is also about an element around those when that one's own tag or text changed, or
+ * when there is one element more in it. Another one can have been renamed or replaced since.
  */
 export function changedPlaces(file: string, older: string, newer: string): string[] {
-  const { rewritten, gone } = compareVersions(file, older, newer), places = new Set([...rewritten, ...gone]), about = new Set<string>();
-  const changed = (listElements(file, older) ?? []).filter(element => places.has(keyOf(element)));
-  for (const hunk of lineHunks(older, newer)) {
-    const near = changed.filter(({ line, endLine }) => !besideHunk(hunk, line, endLine).apart);
-    const inner = near.filter(({ line, endLine }) => line <= hunk.first + 1 && hunk.last + hunk.removed <= endLine).at(-1);
-    for (const element of near) if (!inner || !(element.line < inner.line && inner.endLine < element.endLine)) about.add(keyOf(element));
-  }
-  return [...about];
+  const { rewritten, gone } = compareVersions(file, older, newer), places = new Set([...rewritten, ...gone]);
+  const before = listElements(file, older) ?? [], after = listElements(file, newer) ?? [], hunks = lineHunks(older, newer);
+  return before.filter(element => {
+    if (!places.has(keyOf(element))) return false;
+    const place = followLine(hunks, element), now = place && after.find(other => keyOf(other) === keyOf(place));
+    if (!now) return true;
+    const was = ownParts(element, before, older), is = ownParts(now, after, newer);
+    return was.text !== is.text || is.inside > was.inside;
+  }).map(keyOf);
 }
 
 /**

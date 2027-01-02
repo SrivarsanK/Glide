@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { ProjectPaths } from './project-paths.js';
+import { retryBusy } from './mutation-service.js';
 import { contentDigest } from './revisions.js';
 
 const execFileAsync = promisify(execFile);
@@ -28,29 +29,53 @@ export const lineDigest = (text: string): string => contentDigest(text.replace(/
 type Git = (args: string[], input?: string, env?: Record<string, string>) => string;
 
 /**
- * Commits these files on top of `base`. `entries` are their lines for git's index, with the texts that were checked: git does
- * not read the files again, because another program can save one at any moment.
+ * Runs `act` while git's index is locked, as `git commit --only` does: nobody can stage, commit or merge meanwhile. The new
+ * index, which `act` writes to `lock`, counts only when all went well.
+ * shortcut: a process that is killed leaves the lock there, and git then says how to remove it. Upgrade if that happens.
  */
-function commitEntries(git: Git, base: string, files: string[], entries: string, message: string): string {
-  const folderOfGit = git(['rev-parse', '--absolute-git-dir']).trim();
-  if (['MERGE_HEAD', 'CHERRY_PICK_HEAD'].some(name => fs.existsSync(path.join(folderOfGit, name)))) throw new Error('GIT_CONFLICT: Finish the merge or cherry-pick in this project first.');
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-commit-'));
-  // What else is staged stays out of the commit, so that one has an index of its own. A hook can still change what goes in.
-  const own = { GIT_INDEX_FILE: path.join(folder, 'index') };
-  const stage = (env?: typeof own) => git(['update-index', '-z', '--index-info'], entries, env);
-  // A name like [slug].tsx is not a pattern.
-  const unstage = () => git(['--literal-pathspecs', 'reset', '-q', '--', ...files]);
+function withIndexLock<T>(git: Git, root: string, act: (lock: string) => T): T {
+  const index = path.resolve(root, git(['rev-parse', '--git-path', 'index']).trim()), lock = `${index}.lock`;
+  try { fs.copyFileSync(index, lock, fs.constants.COPYFILE_EXCL); } catch (error) {
+    throw (error as NodeJS.ErrnoException).code === 'EEXIST' ? new Error('GIT_CONFLICT: Another git command is running in this project. Try again.') : error;
+  }
+  try {
+    // Git compares the times of files with the one of its index, and not every system copies that.
+    const time = Math.floor(fs.statSync(index).mtimeMs / 1000);
+    fs.utimesSync(lock, time, time);
+    const result = act(lock);
+    retryBusy(fs.renameSync)(lock, index);
+    return result;
+  } catch (error) {
+    // Only then: after the swap, the lock can be someone else's.
+    fs.rmSync(lock, { force: true });
+    throw error;
+  }
+}
+
+/**
+ * Commits these texts on top of `base`. Git does not read the files again, because another program can save one at any
+ * moment. The commit has an index of its own, so what else is staged stays out of it. Hooks can still change what goes in.
+ */
+function commitTexts(git: Git, lock: string, base: string, files: { name: string; mode: string; text: string }[], message: string): string {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'glide-commit-')), own = { GIT_INDEX_FILE: path.join(folder, 'index') };
+  const locked = { GIT_INDEX_FILE: lock };
+  const stage = (entries: string[], env: Record<string, string>) => git(['update-index', '-z', '--index-info'], entries.join(''), env);
   try {
     git(['read-tree', base], undefined, own);
-    stage(own);
-    stage();
-    try { git(['commit', '-m', message], undefined, own); } catch (error) { unstage(); throw error; }
-    const [commit, parent] = git(['rev-parse', 'HEAD', 'HEAD^']).trim().split('\n');
-    if (parent === base) return commit;
-    // This commit would take the other one back.
-    git(['update-ref', 'HEAD', parent, commit]);
-    unstage();
-    throw new Error('GIT_CONFLICT: Someone else made a commit at the same moment. Try again.');
+    stage(files.map(({ name, mode, text }) => `${mode} ${git(['hash-object', '-w', '--stdin', '--path', name], text).trim()}\t${name}\0`), own);
+    // Its first line is like "[main 1cdbf07] message". A hook can have made another commit after it.
+    const made = /^\[.*? ([0-9a-f]+)\]/.exec(git(['commit', '-m', message], undefined, own))![1];
+    const [commit, parent] = git(['rev-parse', made, `${made}^`]).trim().split('\n');
+    if (parent !== base) {
+      // A program that does not use git's lock was faster, and this commit would take its work back.
+      git(['update-ref', 'HEAD', parent, commit]);
+      throw new Error('GIT_CONFLICT: Someone else made a commit at the same moment. Try again.');
+    }
+    // Git's index gets what was committed, except where something else is staged.
+    const staged = new Set(git(['diff-index', '--cached', '--name-only', '-z', base], undefined, locked).split('\0'));
+    const changes = git(['diff-tree', '-r', '-z', base, 'HEAD']).matchAll(/:\d+ (\d+) \w+ (\w+) \w\0([^\0]+)\0/g);
+    stage([...changes].filter(([, , , name]) => !staged.has(name)).map(([, mode, id, name]) => `${mode} ${id}\t${name}\0`), locked);
+    return commit;
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 }
 
@@ -65,39 +90,41 @@ export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], me
   const root = fs.realpathSync.native(gitAt(paths.root, ['rev-parse', '--show-toplevel']).trim());
   const git: Git = (args, input, env) => gitAt(root, args, input, env);
   const idOf = (name: string) => { try { return git(['rev-parse', '--verify', '--quiet', name]).trim(); } catch { return undefined; } };
-  const base = idOf('HEAD'), files: string[] = [];
-  let entries = '';
-  for (const own of saves) {
-    const file = paths.resolve(own.file, false), content = fs.existsSync(file) ? fs.readFileSync(paths.sourceFile(own.file), 'utf8') : undefined;
-    const relative = path.relative(root, file).replace(/\\/g, '/');
-    if (relative.startsWith('../') || path.isAbsolute(relative)) throw new Error('GIT_CONFLICT: Source is outside the repository.');
-    // Use git's own clean/CRLF filters via `hash-object --path` so Windows CRLF checkouts match LF git blobs.
-    const oidOf = (text: string) => git(['hash-object', '-w', '--stdin', '--path', relative], text).trim();
-    const [mode, , head] = (base ? git(['ls-tree', base, '--', relative]) : '').split(/\s/);
-    const staged = idOf(`:${relative}`), now = content === undefined ? undefined : oidOf(content);
-    // Nothing is left to commit when the file, the index and the commit are the same. A deleted file is in none of them.
-    if (head === staged && head === now) continue;
-    // Who deleted a file does not show in git, so that is not for Glide to leave out or to commit.
-    if (content === undefined) throw new Error(`GIT_CONFLICT: ${relative} was deleted after Glide changed it. Commit that yourself, or put the file back.`);
-    const { before, after, texts, interrupted, earlier } = own, isHead = (text?: string) => !!head && text !== undefined && oidOf(text) === head;
-    // Nothing by Glide is left when its newest text is committed, or when its changes cancel each other out and nothing is left from before.
-    if (isHead(after)) continue;
-    // The commit can hold any text that the file had between these saves, as it is in git or as git writes it to disk.
-    const first = isHead(before);
-    const forms = head && !first ? ['blob', '--filters'].map(form => git(['cat-file', form, `${base}:${relative}`])) : [];
-    const inHead = first || forms.some(form => texts.has(contentDigest(form)));
-    if (before === after && !inHead && !interrupted
-      && (!earlier || (forms.map(form => earlier.commits.get(lineDigest(form))).find(known => known !== undefined) ?? earlier.other))) continue;
-    if (content === after && head === staged && inHead) {
-      files.push(relative);
-      entries += `${mode} ${now}\t${relative}\0`;
-      continue;
+  return withIndexLock(git, root, lock => {
+    const folderOfGit = git(['rev-parse', '--absolute-git-dir']).trim();
+    if (['MERGE_HEAD', 'CHERRY_PICK_HEAD'].some(name => fs.existsSync(path.join(folderOfGit, name)))) throw new Error('GIT_CONFLICT: Finish the merge or cherry-pick in this project first.');
+    const base = idOf('HEAD'), files: Parameters<typeof commitTexts>[3] = [];
+    for (const own of saves) {
+      const file = paths.resolve(own.file, false), content = fs.existsSync(file) ? fs.readFileSync(paths.sourceFile(own.file), 'utf8') : undefined;
+      const relative = path.relative(root, file).replace(/\\/g, '/');
+      if (relative.startsWith('../') || path.isAbsolute(relative)) throw new Error('GIT_CONFLICT: Source is outside the repository.');
+      // Use git's own clean/CRLF filters via `hash-object --path` so Windows CRLF checkouts match LF git blobs.
+      const oidOf = (text: string) => git(['hash-object', '--stdin', '--path', relative], text).trim();
+      const [mode, , head] = (base ? git(['ls-tree', base, '--', relative]) : '').split(/\s/);
+      const staged = idOf(`:${relative}`), now = content === undefined ? undefined : oidOf(content);
+      // Nothing is left to commit when the file, the index and the commit are the same. A deleted file is in none of them.
+      if (head === staged && head === now) continue;
+      // Who deleted a file does not show in git, so that is not for Glide to leave out or to commit.
+      if (content === undefined) throw new Error(`GIT_CONFLICT: ${relative} was deleted after Glide changed it. Commit that yourself, or put the file back.`);
+      const { before, after, texts, interrupted, earlier } = own, isHead = (text?: string) => !!head && text !== undefined && oidOf(text) === head;
+      // Nothing by Glide is left when its newest text is committed, or when its changes cancel each other out and nothing is left from before.
+      if (isHead(after)) continue;
+      // The commit can hold any text that the file had between these saves, as it is in git or as git writes it to disk.
+      const first = isHead(before);
+      const forms = head && !first ? ['blob', '--filters'].map(form => git(['cat-file', form, `${base}:${relative}`])) : [];
+      const inHead = first || forms.some(form => texts.has(contentDigest(form)));
+      if (before === after && !inHead && !interrupted
+        && (!earlier || (forms.map(form => earlier.commits.get(lineDigest(form))).find(known => known !== undefined) ?? earlier.other))) continue;
+      if (content === after && head === staged && inHead) {
+        files.push({ name: relative, mode, text: content });
+        continue;
+      }
+      throw new Error(`GIT_CONFLICT: ${!head || !staged ? 'Only previously tracked, clean files can be finalized automatically.'
+        : after === undefined || content === after ? 'Preserve existing work in this file by committing manually.' : 'An editor-owned file has newer external changes.'}`);
     }
-    throw new Error(`GIT_CONFLICT: ${!head || !staged ? 'Only previously tracked, clean files can be finalized automatically.'
-      : after === undefined || content === after ? 'Preserve existing work in this file by committing manually.' : 'An editor-owned file has newer external changes.'}`);
-  }
-  if (!files.length) throw new Error('GIT_CONFLICT: No editor-owned changes to commit.');
-  return commitEntries(git, base!, files, entries, message);
+    if (!files.length) throw new Error('GIT_CONFLICT: No editor-owned changes to commit.');
+    return commitTexts(git, lock, base!, files, message);
+  });
 }
 
 /** A branch name Glide will create. Git flag and path tricks are refused here. */
