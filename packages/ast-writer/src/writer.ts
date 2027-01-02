@@ -1,7 +1,7 @@
 import traverseModule, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import { mutateStructure, structuralKinds } from './structure.js';
-import { mutateProp, setAttribute } from './props.js';
+import { fixedAttributes, mutateProp, setAttribute } from './props.js';
 import { layoutStyles } from './layout.js';
 import { readClassExpression, type BindingScope } from './class-expression.js';
 import { attributeNamed, mutateClass, mutateStyle, releaseTransition, staticClassValue } from './element-mutate.js';
@@ -328,7 +328,7 @@ function writeModuleClass(state: PrimaryFileState, node: t.JSXElement, className
   mutationVariants({ breakpoint, pseudoState }, [...theme.breakpoints.keys()]);
   const values = Object.fromEntries(Object.entries(styles).map(([property, value]) => [property, String(value)]));
   state.editStylesheet(sheet.file, sheet.source, css =>
-    writeClassRule(css, className, values, { pseudoState, minWidth: breakpoint && theme.breakpoints.get(breakpoint) }));
+    writeClassRule(css, className, values, { pseudoState, minWidth: breakpoint && theme.breakpoints.get(breakpoint), attributes: fixedAttributes(node) }));
 }
 
 /** Resolve all anchors before mutating, share ASTs across primary and external files, and print each file once. */

@@ -2,6 +2,8 @@ import { describe, expect, test } from 'vitest';
 import { writeClassRule } from '../../packages/core/src/css-rules.js';
 
 const HOVER = { pseudoState: 'hover' }, WIDE = { minWidth: '768px' };
+/** Hover, on an element that always has these attributes. */
+const HAS = { ...HOVER, attributes: { 'aria-current': 'page', type: 'checkbox', 'data-size': 'sm' } };
 
 const CARD = `/* Cards */
 .card {
@@ -143,6 +145,9 @@ describe('what is not clear is refused', () => {
     ['later from a smaller width', WIDE, '@media (min-width: 48rem) { .card { color: red; } } @media (min-width: 640px) { .card, .other { color: green; } }'],
     ['with a longer selector', HOVER, '.wrap .card:hover { color: green; } .card:hover { color: red; }'],
     ['later with a longer selector for every state', HOVER, '.card:hover { color: red; } .wrap .card { color: green; }'],
+    ['with an attribute that the element always has', HAS, '.card[aria-current]:hover { color: green; } .card:hover { color: red; }'],
+    ['with the value that an attribute always has', HAS, `.card[ type = 'CheckBox' i ]:hover { color: green; } .card:hover { color: red; }`],
+    ['with a part of the value that an attribute always has', HAS, '.card[data-size^="s"][TYPE]:hover { color: green; } .card:hover { color: red; }'],
     ['in a list', HOVER, '.other, .wrap .card:hover { color: green; } .card:hover { color: red; }'],
     ['with an id', HOVER, '#app .card { color: green; } .card:hover { color: red; }'],
     ['for an element type too', WIDE, 'div.card { color: green; } @media (min-width: 48rem) { .card { color: red; } }'],
@@ -187,6 +192,8 @@ describe('what is not clear is refused', () => {
     ['for a global class with this name', HOVER, '.card:hover { color: red; } :global(.card):hover, :global .card:hover { color: green !important; }'],
     ['later in a scope, for every state', HOVER, '.card:hover { color: red; } @scope (.wrap) { .card { color: green; } }'],
     ['later under a condition, and the editor looks there', {}, '.card { color: red; } @supports (display: grid) { .card { color: green; } }'],
+    ['with another value of an attribute that the element always has', HAS, '.card:hover { color: red; } .card[type=radio]:hover, .card[data-size="lg"]:hover { color: green; }'],
+    ['with an attribute besides the ones that it always has', HAS, '.card:hover { color: red; } .card[type=checkbox][aria-checked="true"]:hover { color: green; }'],
   ])('but not one that cannot win, %s', (_name, scope, css) => {
     expect(write(css, { color: 'navy' }, scope)).toBe(css.replace('red', 'navy'));
   });

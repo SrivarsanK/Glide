@@ -126,6 +126,18 @@ describe('saving into the class', () => {
     expect(missing).toMatchObject({ success: false, error: expect.stringContaining('.card:focus') });
   });
 
+  test.each([
+    ['always has', 'aria-current="page"', '[aria-current="page"]', false],
+    ['always has as an expression', 'tabIndex={0}', '[tabindex="0"]', false],
+    ['has on and off', "aria-current={on ? 'page' : undefined}", '[aria-current]', true],
+  ])('hover, when a rule with an attribute wins that the element %s', async (_name, attribute, selector, saves) => {
+    const css = `${SHEET}.card${selector}:hover { color: green; }\n`, p = project({ 'src/Card.module.css': css });
+    fs.writeFileSync(path.join(p.root, 'src/Card.tsx'), p.read('src/Card.tsx').replace('<section', `<section ${attribute}`));
+    const saved = await p.save(p.edit('<section', { type: 'class', property: 'color', value: 'navy', pseudoState: 'hover', ...card }));
+    expect(saved.success, saved.error).toBe(saves);
+    expect(p.read('src/Card.module.css')).toBe(saves ? css.replace('blue', 'navy') : css);
+  });
+
   test('goes together with an edit of the component in one save', async () => {
     const p = project();
     const saved = await p.save(p.edit('<section', { type: 'class', property: 'color', value: 'navy', ...card }),

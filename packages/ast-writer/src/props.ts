@@ -13,6 +13,17 @@ function literal(value: t.Node | null | undefined): PropValue | undefined {
   return undefined;
 }
 
+/** The attributes that an element always has, by their names in HTML. */
+export function fixedAttributes({ openingElement }: t.JSXElement): Record<string, string> {
+  const found: Record<string, string> = {};
+  for (const attr of openingElement.attributes) {
+    if (!t.isJSXAttribute(attr) || !t.isJSXIdentifier(attr.name)) continue;
+    const value = literal(attr.value);
+    if (value !== undefined) found[attr.name.name.toLowerCase()] = String(value);
+  }
+  return found;
+}
+
 function describe(ast: t.File, node: t.JSXElement): SourceProps {
   const name = node.openingElement.name;
   const component = t.isJSXIdentifier(name) && /^[A-Z]/.test(name.name);

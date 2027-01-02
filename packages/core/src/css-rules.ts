@@ -6,6 +6,8 @@ export interface ClassRuleScope {
   pseudoState?: string;
   /** In px or rem. */
   minWidth?: string;
+  /** What the element always has, by the names in HTML. */
+  attributes?: Record<string, string>;
 }
 
 const refuse = (reason: string): never => { throw new Error(`UNSUPPORTED_OPERATION: ${reason}`); };
@@ -35,7 +37,7 @@ export function writeClassRule(css: string, className: string, styles: Record<st
     if (setters.some(one => one.selectors.length > 1)) refuse(`A rule that ${where} shares with other selectors sets ${property}. Edit it in source.`);
     if (setters.length > 1 || (!setters.length && own.length > 1)) refuse(`The stylesheet has more than one rule for ${where}. Edit ${property} in source.`);
     const target = setters[0] ?? own[0];
-    const rival = rivals.find(one => declarations(one.node).some(decl => overlap(nameOf(decl), property, vertical) && canWin(one, decl, target, className, scope.pseudoState)));
+    const rival = rivals.find(one => declarations(one.node).some(decl => overlap(nameOf(decl), property, vertical) && canWin(one, decl, target, className, scope)));
     if (rival) refuse(`Another rule for ${rival.selectors.join(', ')}${rival.condition && ` in ${rival.condition}`} sets ${property} and can win over the one for ${where}. Edit it in source.`);
     write(target.node, property, value, where, vertical);
   }
@@ -44,8 +46,8 @@ export function writeClassRule(css: string, className: string, styles: Record<st
 
 /** Whether this declaration can win over the ones of the target, on an element with the class in this state. */
 // shortcut: only rules that name the class are compared, and the order of two layers is not read. Ask the page instead once it can show a state.
-function canWin(one: Block, decl: Declaration, target: Block, className: string, state?: string): boolean {
-  const [weight, least] = [one, target].map(({ selectors }) => Math.max(0, ...selectors.map(text => weightOf(text, className, state))));
+function canWin(one: Block, decl: Declaration, target: Block, className: string, scope: ClassRuleScope): boolean {
+  const [weight, least] = [one, target].map(({ selectors }) => Math.max(0, ...selectors.map(text => weightOf(text, className, scope))));
   if (!weight) return false;
   if (decl.important) return true;
   if (one.layer !== target.layer) return target.layer !== '';
@@ -56,14 +58,21 @@ function canWin(one: Block, decl: Declaration, target: Block, className: string,
 /** The states that an element also has in this one. A rule for any other state is for another look. */
 const WITH_STATE: Record<string, string[]> = { active: ['hover', 'focus', 'focus-within'], focus: ['focus-within'], 'focus-visible': ['focus', 'focus-within'] };
 
+/** A part like `[type="radio" i]`: name, operator and value. */
+const ATTRIBUTE = /\[\s*([\w-]+)\s*(?:([~|^$*]?=)\s*["']?([^\]]*?)["']?\s*(?:\s[is]\s*)?)?\]/gi;
+
 /** How much a selector counts for an element with the class in this state, or 0 when it is for something else. */
-function weightOf(selector: string, className: string, state = ''): number {
+function weightOf(selector: string, className: string, { pseudoState: state = '', attributes = {} }: ClassRuleScope): number {
   // What is in `:global` has another name on the page.
   const own = selector.replace(/:global(?:\([^()]*\)|\s.*)/g, '.\uFFFD'), name = new RegExp(`\\.${className}(?![\\w\\\\-]|[^\\x00-\\x7f])`, 'g');
   const last = /(?:[^\s>+~()[\]]|\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])*$/.exec(own)![0];
   if (!last.match(name) || /::|:(?:before|after|first-line|first-letter)(?![\w-])/.test(last)) return 0;
-  // With another class or an attribute it is for another look, as `.tab.active` and `.tab[aria-selected]` are.
-  if (last.replace(/\((?:[^()]|\([^()]*\))*\)/g, '').replace(name, '').match(/[.[]/)) return 0;
+  // With another class or an attribute it is for another look, as `.tab.active` and `.tab[aria-selected]` are. An attribute that the element always has makes no difference.
+  const more = last.replace(/\((?:[^()]|\([^()]*\))*\)/g, '').replace(name, '').replace(ATTRIBUTE, (text, key: string, operator?: string, value = '') => {
+    const has = attributes[key.toLowerCase()];
+    return has === undefined || (operator === '=' && has.toLowerCase() !== value.toLowerCase()) ? text : '';
+  });
+  if (/[.[]/.test(more)) return 0;
   const states = own.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, '').matchAll(/:(hover|focus(?:-visible|-within)?|active|disabled)(?![\w-])/g);
   if ([...states].some(([, name]) => name !== state && !WITH_STATE[state]?.includes(name))) return 0;
   // `:not()`, `:is()` and attributes are not counted, so such a selector can win.
