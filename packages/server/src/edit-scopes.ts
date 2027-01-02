@@ -1,11 +1,11 @@
 import type { WebSocket } from 'ws';
 import * as fs from 'fs';
-import * as path from 'path';
 import {
-  collectSourceFiles, createModuleResolver, sourceKind, writeClassRule, type ClassTarget, type ClientMessage, type CssClassScope, type CvaScope, type ScopeFile,
+  createModuleResolver, sourceKind, writeClassRule, type ClassTarget, type ClientMessage, type CssClassScope, type CvaScope, type ScopeFile,
 } from '@srivarsank/core';
-import { activeCvaScopes, countModuleClass, forwardsClassName, moduleClassAt, type ActiveCvaScope } from '@srivarsank/ast-writer';
+import { activeCvaScopes, forwardsClassName, moduleClassAt, type ActiveCvaScope } from '@srivarsank/ast-writer';
 import { createFileSymbolResolver } from './external-symbols.js';
+import { projectModuleUses } from './module-class-uses.js';
 import type { GlideWsContext } from './ws-protocol.js';
 import { sendMessage } from './ws-messages.js';
 
@@ -122,21 +122,7 @@ export function handleInspectScopes(ws: WebSocket, message: ClientMessage<'inspe
       const sheet = symbolResolverFor(first.canonical)(specifier, '*');
       if (sheet?.kind !== 'resolved') return { disabledReason: sheet?.reason ?? `Glide cannot find ${specifier}` };
       try { writeClassRule(sheet.source, className, {}); } catch (error: any) { return { disabledReason: error.message.replace(/^[A-Z_]+: /, '') }; }
-      let uses = 0, more = false;
-      for (const file of collectSourceFiles(ctx.projectPaths.root)) {
-        const code = readCached(file);
-        if (!code?.includes(path.basename(sheet.file))) continue;
-        if (sourceKind(file) === 'template') { more = true; continue; }
-        const isSheet = (name: string) => {
-          const target = moduleResolver.resolveImport(name, file);
-          return target.kind === 'resolved' && path.relative(target.file, sheet.file) === '';
-        };
-        try {
-          const found = countModuleClass(code, isSheet, className, file);
-          uses += found.uses;
-          more ||= found.more;
-        } catch { more = true; }
-      }
+      const { uses, more } = projectModuleUses(ctx.projectPaths.root, sheet.file, className, moduleResolver);
       return { className, file: registerSideEffectFile(sheet.file), uses, ...(more ? { more } : {}) };
     };
     const cssClass = readCssClass();

@@ -1,6 +1,6 @@
 import vm from 'node:vm';
 import { parse } from '@babel/parser';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -577,6 +577,9 @@ export const App = () => <main className={styles.card}><Row /><b className={styl
   expect((await ask(2, 'App.tsx', '<b')).cssClass).toEqual({ disabledReason: expect.stringContaining('.gone') });
   expect((await ask(3, 'Row.tsx', '<p className={s[')).cssClass).toEqual({ disabledReason: expect.stringContaining('Code decides') });
   expect(await ask(4, 'App.tsx', '<i')).not.toHaveProperty('cssClass');
+  project.write('Row.tsx', 'import s from "./App.module.css";\nexport const Row = () => <><p className={s.card} /><u className={s.card} /></>;\n');
+  let id = 5;
+  await vi.waitFor(async () => expect((await ask(id++, 'App.tsx', '<main')).cssClass).toEqual({ className: 'card', file: 'App.module.css', uses: 3 }), 4000);
 });
 
 test('the server passes owner and root component names for nested definitions', async () => {

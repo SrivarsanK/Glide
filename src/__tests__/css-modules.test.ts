@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, test } from 'vitest';
-import { defaultTailwindTheme } from '@srivarsank/core';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { createModuleResolver, defaultTailwindTheme } from '@srivarsank/core';
 import { countModuleClass, moduleClassAt } from '@srivarsank/ast-writer';
+import { ProjectPaths } from '../../packages/core/src/project-paths.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { contentDigest, MutationService } from '../../packages/server/src/mutation-service.js';
+import { forgetModuleUses, projectModuleUses } from '../../packages/server/src/module-class-uses.js';
 
 const IMPORT = "import styles from './Card.module.css';\n";
 const CARD_START = 'export const Card = ({ on, size, ...props }: any) => ';
@@ -156,6 +158,29 @@ describe('saving into the class', () => {
     expect((await installed.save(installed.edit('<section', { type: 'class', property: 'color', value: 'navy', ...card }))).success).toBe(false);
     expect(installed.read('node_modules/kit/Card.module.css')).toBe(SHEET);
   });
+});
+
+test('the uses of a class are counted in the whole project, and a file is read again only when it changed', () => {
+  const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'glide-uses-')), sheet = path.join(root, 'a.module.css');
+  try {
+    const write = (name: string, text: string) => fs.writeFileSync(path.join(root, name), text);
+    const count = (className = 'card') => projectModuleUses(root, sheet, className, createModuleResolver(root, new ProjectPaths(root)));
+    fs.mkdirSync(path.join(root, 'b'));
+    write('a.module.css', '.card { color: red }'); write('b/a.module.css', '.card { color: red }');
+    write('A.tsx', 'import s from "./a.module.css"; export const A = () => <><i className={s.card} /><b className={s.card} /><u className={s.big} /></>;');
+    write('b/B.tsx', 'import s from "./a.module.css"; export const B = () => <i className={s.card} />;');
+    write('C.tsx', 'export const C = () => <i className="card" />;');
+    expect([count(), count('big')]).toEqual([{ uses: 2, more: false }, { uses: 1, more: false }]);
+    const read = vi.spyOn(fs, 'readFileSync');
+    expect([count(), read.mock.calls.filter(([file]) => String(file).endsWith('.tsx'))]).toEqual([{ uses: 2, more: false }, []]);
+    read.mockRestore();
+    write('C.tsx', 'import s from "./a.module.css"; export const C = ({ x }: any) => <i className={s[x]} />;');
+    forgetModuleUses(path.join(root, 'C.tsx'));
+    expect(count()).toEqual({ uses: 2, more: true });
+    write('D.vue', '<script setup>import s from "./a.module.css"</script><template><i :class="s.card" /></template>');
+    fs.rmSync(path.join(root, 'A.tsx')); fs.rmSync(path.join(root, 'C.tsx'));
+    expect(count()).toEqual({ uses: 0, more: true });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('the theme of a project gives the width of its breakpoints', () => {
