@@ -329,7 +329,7 @@ test('a staged drag-out to the canvas persists on Apply, both alone and alongsid
         },
       };
       ${fn('normalizePathSlash')} ${fn('registerSourceAlias')} ${fn('sameSourceFile')} ${fn('isSourceMatch')} ${fn('setFileDigest')} ${fn('getFileDigest')} ${fn('parseSource')}
-      const heldPageMessages = [];
+      const heldPageMessages = [], classCheck = { saved() {} };
       ${fn('acceptOwnSave')} ${fn('applyTransactionMappings')} ${fn('refreshSelectionPanels')} ${servedStaging()} ${servedHistory()}
       setFileDigest('App.tsx', ${JSON.stringify(contentDigest(initial))});
     `, context);

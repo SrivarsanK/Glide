@@ -121,7 +121,7 @@ export function handleInspectScopes(ws: WebSocket, message: ClientMessage<'inspe
       if (!specifier.endsWith('.css')) return { disabledReason: 'Sass, Less and Stylus files are edited in source' };
       const sheet = symbolResolverFor(first.canonical)(specifier, '*');
       if (sheet?.kind !== 'resolved') return { disabledReason: sheet?.reason ?? `Glide cannot find ${specifier}` };
-      try { writeClassRule(sheet.source, className, {}); } catch (error: any) { return { disabledReason: error.message.replace(/^[A-Z_]+: /, '') }; }
+      try { writeClassRule(sheet.source, className, {}); } catch (error) { return { disabledReason: (error as Error).message.replace(/^[A-Z_]+: /, '') }; }
       const { uses, more } = projectModuleUses(ctx.projectPaths.root, sheet.file, className, moduleResolver);
       return { className, file: registerSideEffectFile(sheet.file), uses, ...(more ? { more } : {}) };
     };
