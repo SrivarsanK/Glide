@@ -298,6 +298,9 @@ describe('comments in code that an edit adds', () => {
   test.each([
     ['before, between and after attributes', '<b /* 1 */ id="x" /* 2 */ title="y" /* 3 */>X</b /* 4 */>', '<b /* 1 */ id="x" /* 2 */ title="y" /* 3 */>X</b /* 4 */>'],
     ['in a tag without attributes', '<b /* 1 */><hr /* 2 */ /></b>', '<b /* 1 */><hr /* 2 */ /></b>'],
+    ['before and after the slash of a tag', '<b><hr / /* 1 */>< /* 2 */ / /* 3 */ b>', '<b><hr /* 1 */ /></b /* 3 */ /* 2 */>'],
+    ['in the tags of a fragment', '<b>< /* 1 */>x</ /* 2 */></b>', '<b>< /* 1 */>x</ /* 2 */></b>'],
+    ['before the name of a tag', '< /* 1 */ b>X</b>', '< /* 1 */ b>X</b>'],
     ['around the value of an attribute', '<b id /* 1 */ = /* 2 */ "x">X</b>', '<b id /* 1 */=/* 2 */ "x">X</b>'],
     ['to the end of a line', '<b // 1\n  id="x" // 2\n>X</b>', '<b /* 1 */ id="x" /* 2 */>X</b>'],
   ])('%s are pasted once', (_name, markup, written) => {
@@ -316,16 +319,31 @@ describe('comments in code that an edit adds', () => {
       .toBe(page(`    ${element}<p\n      style={{\n${lines.map(line => `        ${line}\n`).join('')}      }}>A</p>\n`));
   });
 
+  test('comments on type arguments are copied once', () => {
+    const element = '<Box /* 1 */ < /* 2 */ string /* 3 */, number> /* 4 */ a="x" />';
+    expect(edit(page(`    ${element}\n`), '<Box', { type: 'duplicate' }).code)
+      .toBe(page(`    ${element}<Box/* 1 */ < /* 2 */ string /* 3 */, number> /* 4 */ a="x" />\n`));
+  });
+
+  test.each([
+    ['<p /* 1 */ />', '<p /* 1 */><b>N</b></p>'],
+    ['<p / /* 1 */>', '<p/* 1 */><b>N</b></p>'],
+    ['<p // 1\n/>', '<p // 1\n>\n  <b>N</b>\n</p>'],
+    ['<p title="//" / >', '<p title="//"><b>N</b></p>'],
+  ])('%j gets a child and keeps its comment once', (element, written) => {
+    expect(edit(`const App = () => ${element}`, '<p', { type: 'insert-markup', placement: 'inside', markup: '<b>N</b>' }).code).toBe(`const App = () => ${written}`);
+  });
+
   test('a style with nothing but a comment keeps it in the copy', () => {
     expect(edit(page('    <p style={{ /* 1 */ }}>A</p>\n'), '<p', { type: 'duplicate' }).code.match(/\/\* 1 \*\//g)).toHaveLength(2);
   });
 
   test('a group gets the layout of its parent without the comments on it', () => {
-    const source = "const App = () => <main style={{ /* 1 */ display: 'flex', color: 'red' }}><i>1</i><b>2</b></main>";
+    const source = "const App = () => <main style={{ /* 1 */ display: /* 1 */ 'flex', color: 'red' }}><i>1</i><b>2</b></main>";
     const sources = ['<i', '<b'].map(tag => `App.tsx:1:${source.indexOf(tag) + 1}`);
     const { code } = edit(source, '<i', { type: 'group', sources });
     expect(code.match(/display/g)).toHaveLength(2);
-    expect(code.match(/\/\* 1 \*\//g)).toHaveLength(1);
+    expect(code.match(/\/\* 1 \*\//g)).toHaveLength(2);
   });
 
   test('a comment that cannot be written as a block is refused', () => {
@@ -343,6 +361,10 @@ describe('writing a changed tree', () => {
   const attribute = (name: string, value: string) => t.jsxAttribute(t.jsxIdentifier(name), t.stringLiteral(value));
   const property = (name: string, value: string) => t.objectProperty(t.identifier(name), t.stringLiteral(value));
   const element = (...attributes: t.JSXAttribute[]) => t.jsxElement(t.jsxOpeningElement(t.jsxIdentifier('b'), attributes, true), null, []);
+
+  test.each([["const a = [, 'x']", 1], ["const a = ['x', , ]", 0]])('a new item next to the skipped slot in %j is refused', (source, index) => {
+    expect(() => rewrite(source, a => { a.elements[index] = t.stringLiteral('z'); })).toThrow('UNSUPPORTED_OPERATION');
+  });
 
   test('a change to the copy does not reach the tree it was made from', () => {
     const ast = parseEditable('const a = <p title={`x`} id="p">A</p>'), before = JSON.stringify(originalOf(ast));
@@ -363,6 +385,16 @@ describe('writing a changed tree', () => {
       p => { p.children[0].expression = t.logicalExpression('&&', t.booleanLiteral(false), p.children[0].expression); }, 'const a = <p>{/* 1 */ false && b}</p>'],
     ['the first item goes after a comment', "const a = [/* 1 */ /* 2 */]", a => { a.elements = [t.stringLiteral('z')]; }, 'const a = [/* 1 */ /* 2 */ "z"]'],
     ['the first item goes on a line after a comment', 'const a = {\n  // 1\n}', a => { a.properties = [property('b', 'z')]; }, 'const a = {\n  // 1\n  b: "z"\n}'],
+    ['the first item goes below a comment that ends its line', 'const a = <p>\n  <i style={{ // 1\n  }} />\n</p>',
+      p => { p.children[1].openingElement.attributes[0].value.expression.properties = [property('b', 'z')]; }, 'const a = <p>\n  <i style={{ // 1\n    b: "z"\n  }} />\n</p>'],
+    ['an item goes and the comment after it stays', "const a = ['x' /* 1, 2 */, 'y']", a => { a.elements.shift(); }, "const a = [/* 1, 2 */ 'y']"],
+    ['an item goes and the comment after its comma stays', "const a = ['x', // 1\n  'y']", a => { a.elements.shift(); }, "const a = [// 1\n  'y']"],
+    ['the last item goes and the comment before it stays', "const a = ['x', /* 1 */ 'y' /* 2 */, ]", a => { a.elements.pop(); }, "const a = ['x', /* 1 */ /* 2 */ ]"],
+    ['all items are replaced and the comment between them stays', "const a = ['x', /* 1 */ 'y']", a => { a.elements = [t.stringLiteral('z')]; }, "const a = [/* 1 */ 'z']"],
+    ['new items take the place of the last one', "const a = [\n  'x', // 1\n  'y', // 2\n]", a => { a.elements.splice(1, 1, t.stringLiteral('z'), t.numericLiteral(5)); }, "const a = [\n  'x', // 1\n  'z',\n  5, // 2\n]"],
+    ['the last item goes with its line', "const a = [\n  'x',\n  // 1\n  'y',\n]", a => { a.elements.pop(); }, "const a = [\n  'x',\n  // 1\n]"],
+    ['an attribute after another comment goes with the space before it', 'const a = <p /* 1 */ id="a" title="b" />', p => { p.openingElement.attributes.shift(); }, 'const a = <p /* 1 */ title="b" />'],
+    ['an attribute after a comment to the end of the line goes', 'const a = <p // 1\n  id="a" title="b" />', p => { p.openingElement.attributes.shift(); }, 'const a = <p // 1\n   title="b" />'],
     ['a skipped slot in a pattern stays when something else changes', 'const a = () => { const [, set] = b(0), [x, , y] = c; return <p id="a" /> }',
       f => { f.body.body[1].argument.openingElement.attributes[0].value.value = 'z'; }, 'const a = () => { const [, set] = b(0), [x, , y] = c; return <p id="z" /> }'],
     ['a skipped slot in an array stays when an item after it changes', "const a = [, 'x', , 'y']", a => { a.elements[3].value = 'z'; }, "const a = [, 'x', , 'z']"],
@@ -387,7 +419,6 @@ describe('writing a changed tree', () => {
   ])('%s', (_name, source, change, expected) => expect(rewrite(source, change)).toBe(expected));
 
   test.each<[string, string, (value: any) => void, string]>([
-    ['a comment between replaced items', "const a = ['x', /* y */ 'z']", a => { a.elements = [t.stringLiteral('b')]; }, 'UNSUPPORTED_OPERATION'],
     ['two changes at one place', 'const a = { b }', a => { a.properties[0].key = t.identifier('c'); a.properties[0].value = t.identifier('d'); }, 'UNSUPPORTED_OPERATION'],
     ['a template literal that reads back as another value', 'const a = `x`', a => { a.quasis[0].value = { raw: 'y', cooked: 'z' }; }, 'INVALID_OUTPUT'],
   ])('%s is refused', (_name, source, change, code) => expect(() => rewrite(source, change)).toThrow(code));

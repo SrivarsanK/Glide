@@ -94,6 +94,9 @@ function spaceBefore(text: string, at: number): string {
   return text.slice(start, at);
 }
 
+/** The start of a tag or a list of types. `<` and a comment right after it can read as the start of a closing tag. */
+const open = (text: string): string => text.startsWith('/') ? '< ' + text : '<' + text;
+
 /** One level of indentation, as the file has it. */
 function indentUnit(source: string): string {
   let tabLines = 0;
@@ -130,9 +133,11 @@ class SplicePrinter {
   private splices: Splice[] = [];
   private quotes = { js: { '"': 0, "'": 0 }, jsx: { '"': 0, "'": 0 } };
   private eol: string;
+  private comments: t.Comment[];
 
   constructor(private source: string, original: t.File, private unit: string) {
     this.eol = source.includes('\r\n') ? '\r\n' : '\n';
+    this.comments = original.comments ?? [];
     const count = (node: t.Node, kind: 'js' | 'jsx', by: number) => { this.quotes[kind][source[node.start!] as '"' | "'"] += by; };
     t.traverseFast(original, node => {
       if (t.isStringLiteral(node)) count(node, 'js', 1);
@@ -200,7 +205,9 @@ class SplicePrinter {
         // A valued attribute switched to a boolean shorthand attribute.
         this.splice(old.name.end, prev.end, '');
       } else if (old.type === 'JSXOpeningElement' && key === 'selfClosing' && !next) {
-        this.splice(old.end - /\s*\/\s*>$/.exec(this.text(old))![0].length, old.end, '>');
+        let slash = old.end - 1;
+        while (this.source[slash] !== '/' || this.comments.some(comment => comment.start! <= slash && slash < comment.end!)) slash--;
+        this.splice(this.gapBefore(slash), slash + 1 + /^\s*/.exec(this.source.slice(slash + 1))![0].length, '');
       } else if (old.type === 'JSXIdentifier' && key === 'name' && typeof next === 'string') {
         const { start, end } = old;
         this.splice(start, end, next);
@@ -232,6 +239,7 @@ class SplicePrinter {
     const removed = prev.flatMap((item, index) => item && !kept.includes(index) ? [index] : []);
     const added = next.flatMap((item, index) => item && origins[index] < 0 ? [index] : []);
     if (!removed.length && !added.length) return;
+    if (prev.includes(null)) fail();
 
     if (list === 'JSXOpeningElement.attributes'
       && (!added.length || added.every((index, i) => index === kept.length + i))) {
@@ -239,11 +247,11 @@ class SplicePrinter {
       if (added.length) this.insertAttributes(old, kept.length ? prev : [], added.map(index => next[index]));
     } else if (COMMA_LISTS.has(list) && !removed.length && added.every((index, i) => index === i)) {
       this.insertItems(old, prev, added.map(index => next[index]), 'start');
-    } else if (COMMA_LISTS.has(list) && removed.length && added.length && !kept.length) {
-      this.replaceItems(old, next, prev);
     } else if (COMMA_LISTS.has(list) && (!added.length || added[0] === kept.length)) {
-      if (removed.length) this.removeItems(prev, removed);
-      if (added.length) this.insertItems(old, prev, added.map(index => next[index]), 'end');
+      const items = added.map(index => next[index]), last = prev.length - 1, replaced = items.length > 0 && removed.includes(last);
+      if (replaced) this.replaceItem(old, prev[last], items);
+      else if (items.length) this.insertItems(old, prev, items, 'end');
+      this.removeItems(old, prev, replaced ? removed.slice(0, -1) : removed);
     } else if (children && removed.length === 1
       && t.isJSXText(prev[removed[0]]) && added.every((index, i) => index === added[0] + i)
       && origins.slice(0, added[0]).every(index => index < removed[0])
@@ -307,9 +315,7 @@ class SplicePrinter {
   private removeAttributes(prev: any[], removed: number[]): void {
     for (const index of removed) {
       const { start, end } = prev[index];
-      let wsStart = start;
-      while (wsStart > 0 && /[ \t\r\n]/.test(this.source[wsStart - 1])) wsStart--;
-      this.splice(wsStart, end, '');
+      this.splice(this.gapBefore(start), end, '');
     }
   }
 
@@ -373,35 +379,44 @@ class SplicePrinter {
     }
   }
 
-  private removeItems(prev: any[], removed: number[]): void {
-    const gapIsComma = (index: number) => /^\s*,\s*$/.test(this.source.slice(prev[index].end, prev[index + 1].start));
+  private removeItems(container: any, prev: any[], removed: number[]): void {
+    /** Whether only commas are between the items from `from` to `to`. */
+    const clean = (from: number, to: number) => prev.slice(from, to).every((item, i) => /^\s*,\s*$/.test(this.source.slice(item.end, prev[from + i + 1].start)));
     for (let first = 0; first < removed.length;) {
       let last = first;
       while (removed[last + 1] === removed[last] + 1) last++;
-      const i = removed[first], j = removed[last];
-      for (let index = Math.max(i - 1, 0); index < Math.min(j + 1, prev.length - 1); index++) if (!gapIsComma(index)) fail();
-      if (j + 1 < prev.length) this.splice(prev[i].start, prev[j + 1].start, '');
-      else if (i > 0) this.splice(prev[i - 1].end, prev[j].end, '');
-      else {
-        const end = prev[j].end;
-        this.splice(prev[i].start, end + (/^\s*,/.exec(this.source.slice(end))?.[0].length ?? 0), '');
-      }
+      const i = removed[first], j = removed[last], next = prev[j + 1];
+      if (next && clean(i, j + 1)) this.splice(prev[i].start, next.start, '');
+      else if (!next && i > 0 && clean(i - 1, j)) this.splice(prev[i - 1].end, prev[j].end, '');
+      else for (let index = i; index <= j; index++) this.removeItem(prev[index], prev[index + 1]?.start ?? container.end);
       first = last + 1;
     }
   }
 
-  /** Other items in the place of all. A comment between two of them would be lost, so that is refused. */
-  private replaceItems(container: any, next: any[], prev: any[]): void {
-    const first = prev[0], last = prev[prev.length - 1], gap = spaceBefore(this.source, last.start);
-    if (prev.slice(1).some((item, i) => !/^\s*,\s*$/.test(this.source.slice(prev[i].end, item.start)))) fail();
-    this.splice(first.start, last.end, next.map(item => this.print(item, container)).join(',' + (gap.includes('\n') ? gap : ' ')));
+  /** Take out one item and its comma, which is before `until`. The comments around it stay. */
+  private removeItem({ start, end }: any, until: number): void {
+    const after = this.source.slice(end, until), [space, comma] = /^[ \t]*(,?)[ \t]*/.exec(after)!;
+    const line = /(?:^|\n)([ \t]*)$/.exec(this.source.slice(0, start)), lineEnd = /^\r?\n/.exec(after.slice(space.length));
+    if (line && lineEnd) this.splice(start - line[1].length, end + space.length + lineEnd[0].length, '');
+    else this.splice(start, end + space.length, '');
+    const later = after.replace(/\/\*[^]*?\*\/|\/\/.*/g, comment => ' '.repeat(comment.length)).indexOf(',');
+    if (!comma && later >= 0) this.splice(end + later, end + later + 1, '');
+  }
+
+  /** Other items in the place of one. */
+  private replaceItem(container: any, { start, end }: any, items: any[]): void {
+    const gap = spaceBefore(this.source, start);
+    this.splice(start, end, items.map(item => this.print(item, container)).join(',' + (gap.includes('\n') ? gap : ' ')));
   }
 
   private insertItems(container: any, prev: any[], items: any[], at: 'start' | 'end'): void {
     const texts = items.map(item => this.print(item, container));
     const comment = container.innerComments?.at(-1);
     if (!prev.length && comment) {
-      const gap = spaceBefore(this.source, comment.start), separator = gap.includes('\n') ? gap : ' ';
+      const gap = spaceBefore(this.source, comment.start);
+      let separator = ' ';
+      if (gap.includes('\n')) separator = gap;
+      else if (comment.type === 'CommentLine') separator = this.eol + this.indentAt(comment.start) + this.unit;
       this.splice(comment.end, comment.end, separator + texts.join(',' + separator));
     } else if (!prev.length) {
       const { start, end } = container;
@@ -438,6 +453,23 @@ class SplicePrinter {
     return text.split('\n').map((line, i) => i && line.trim() && line.startsWith(from) ? indent + line.slice(from.length) : line).join('\n');
   }
 
+  /** Where the white space before `at` starts, or `at` itself when a comment before it needs the line break. */
+  private gapBefore(at: number): number {
+    const start = at - spaceBefore(this.source, at).length;
+    return this.comments.some(comment => comment.type === 'CommentLine' && comment.end === start) ? at : start;
+  }
+
+  /** A comment in new code. As a block, it fits on any line. */
+  private comment({ type, value }: any): string {
+    if (value.includes('*/')) fail();
+    return this.breaks(`/*${value}${type === 'CommentLine' ? ' ' : ''}*/`);
+  }
+
+  /** All comments of these nodes, for the end of a new tag. */
+  private commentsOf(...nodes: any[]): string {
+    return nodes.flatMap(node => t.COMMENT_KEYS.flatMap(key => node[key] ?? [])).map(comment => ' ' + this.comment(comment)).join('');
+  }
+
   /**
    * New nodes that follow each other, with the comments around them. Babel gives a comment between two nodes to one
    * or both of them, so each is written once: with the node whose line it ends, else with the next one.
@@ -445,11 +477,7 @@ class SplicePrinter {
   private list(nodes: any[], parent: any, indent?: string): string[] {
     const around = (node: any, key: 'leadingComments' | 'trailingComments'): any[] => (node && !originalOf(node) && node[key]) || [];
     const endsLine = (comment: any, node: any) => comment.type === 'CommentLine' && comment.loc?.start.line === node?.loc?.end.line;
-    // As a block, a comment fits on any line.
-    const text = ({ type, value }: any): string => {
-      if (value.includes('*/')) fail();
-      return this.breaks(`/*${value}${type === 'CommentLine' ? ' ' : ''}*/`);
-    };
+    const text = (comment: any) => this.comment(comment);
     return nodes.map((node, index) => {
       const next = around(nodes[index + 1], 'leadingComments');
       const before = around(node, 'leadingComments').filter(comment => !endsLine(comment, nodes[index - 1]));
@@ -490,15 +518,19 @@ class SplicePrinter {
       case 'ObjectProperty':
         if (node.computed || node.shorthand) break;
         return `${this.list([node.key], node)}: ${this.list([node.value], node, indent)}`;
-      case 'JSXFragment': return `<>${this.printChildren(node.children, indent ?? '')}</>`;
+      case 'JSXFragment':
+        return `<${this.commentsOf(node.openingFragment)}>${this.printChildren(node.children, indent ?? '')}</${this.commentsOf(node.closingFragment)}>`;
       case 'JSXElement': {
-        const { name, attributes, selfClosing, ...rest } = node.openingElement;
-        const [tag, ...items] = this.list([name, ...attributes], node, inner ?? this.unit);
-        const types = (rest.typeArguments ?? rest.typeParameters)?.params.map((type: any) => this.print(type, node)).join(', ');
+        const { name, attributes, selfClosing, typeArguments, typeParameters } = node.openingElement, types = typeArguments ?? typeParameters;
+        const items = this.list([name, ...(types ? [types] : []), ...attributes], node, inner ?? this.unit);
+        const tag = items.splice(0, types ? 2 : 1).join('');
         const broken = items.some((item: string) => item.includes('\n')) || items.join(' ').length >= LINE_WIDTH;
-        const opening = '<' + tag + (types ? `<${types}>` : '') + items.map((item: string) => (broken ? this.eol + (inner ?? this.unit) : ' ') + item).join('');
-        return selfClosing ? `${opening} />` : `${opening}>${this.printChildren(node.children, indent ?? '')}</${this.list([node.closingElement.name], node)}>`;
+        const opening = open(tag) + items.map((item: string) => (broken ? this.eol + (inner ?? this.unit) : ' ') + item).join('') + this.commentsOf(node.openingElement);
+        if (selfClosing) return `${opening} />`;
+        const { closingElement } = node;
+        return `${opening}>${this.printChildren(node.children, indent ?? '')}</${this.print(closingElement.name, node)}${this.commentsOf(closingElement.name, closingElement)}>`;
       }
+      case 'TSTypeParameterInstantiation': return `${open(this.list(node.params, node).join(', '))}>`;
       case 'FunctionDeclaration': {
         // An extracted component: its body is the one `return`.
         const [statement] = node.body.body;
