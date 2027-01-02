@@ -3,7 +3,7 @@ import { writeClassRule } from '../../packages/core/src/css-rules.js';
 
 const HOVER = { pseudoState: 'hover' }, WIDE = { minWidth: '768px' };
 /** Hover, on an element that always has these attributes. */
-const HAS = { ...HOVER, attributes: { 'aria-current': 'page', type: 'checkbox', 'data-size': 'sm md-1', 'data-label': 'a (b)::c', 'data-quote': 'a "]b' } };
+const HAS = { ...HOVER, attributes: { 'aria-current': 'page', type: 'checkbox', 'data-size': 'sm md-1', 'data-label': 'a (b)::c', 'data-quote': 'a "]b', 'data-space': 'a\u00a0b c' } };
 
 const CARD = `/* Cards */
 .card {
@@ -150,6 +150,7 @@ describe('what is not clear is refused', () => {
     ['with two attributes, one in capitals', HAS, '.card[aria-current][TYPE]:hover { color: green; } .card:hover { color: red; }'],
     ['with text in quotes that looks like a selector', HAS, '.card[data-label="a (b)::c"]:hover { color: green; } .card:hover { color: red; }'],
     ['with escapes and a bracket in quotes', HAS, '.card[data-quote="\\61  \\"]b"]:hover { color: green; } .card:hover { color: red; }'],
+    ['with a no-break space in quotes', HAS, '.card[data-space~="a\u00a0b"]:hover { color: green; } .card:hover { color: red; }'],
     ['only without an id', HOVER, '.card:not(#x) { color: green; } .card:hover { color: red; }'],
     ['with a list in a list', HOVER, '.card:hover { color: red; } .card:is(:not(:focus, :active):hover, :focus) { color: green; }'],
     ['with a list in a list in a list', HOVER, '.card:hover { color: red; } .card:is(:focus, :not(:has(:focus, .x)):hover) { color: green; }'],
@@ -200,6 +201,7 @@ describe('what is not clear is refused', () => {
     ['later in a scope, for every state', HOVER, '.card:hover { color: red; } @scope (.wrap) { .card { color: green; } }'],
     ['later under a condition, and the editor looks there', {}, '.card { color: red; } @supports (display: grid) { .card { color: green; } }'],
     ['with another value of an attribute that the element always has', HAS, '.card:hover { color: red; } .card[type=radio]:hover, .card[data-size="lg"]:hover { color: green; }'],
+    ['with the flag that makes capitals count', HAS, '.card:hover { color: red; } .card[type="CHECKBOX" s]:hover { color: green; }'],
     ['with other capitals in a value', HAS, '.card:hover { color: red; } .card[data-size="SM md-1"]:hover { color: green; }'],
     ['for elements without the class', HOVER, '.card:hover { color: red; } :not(.card):hover, :is(.x, .card-big):hover { color: green !important; }'],
     ['for two other states', HOVER, '.card:hover { color: red; } .card:is(:focus:not(.x, .y), :active) { color: green; }'],
@@ -209,7 +211,7 @@ describe('what is not clear is refused', () => {
     expect(write(css, { color: 'navy' }, scope)).toBe(css.replace('red', 'navy'));
   });
 
-  test.each([['^="sm"', '^="md"'], ['$="-1"', '$="sm"'], ['*="m m"', '*="x"'], ['~="sm"', '~="s"'], ['|="sm md"', '|="sm"'], ['="SM MD-1" i', '="SM MD-1" s']])('compares an attribute with [data-size%s], and not with [data-size%s]', (match, other) => {
+  test.each([['^="sm"', '^="md"'], ['$="-1"', '$="sm"'], ['*="m m"', '*="x"'], ['~="sm"', '~="s"'], ['|="sm md"', '|="sm"'], ['="SM MD-1" i', '="SM MD-1" s'], ['="SM MD-1" I', '="SM MD-1" S']])('compares an attribute with [data-size%s], and not with [data-size%s]', (match, other) => {
     const css = (test: string) => `.card:hover { color: red; } .card[data-size${test}]:hover { color: green; }`;
     expect(() => write(css(match), { color: 'navy' }, HAS)).toThrow('can win over');
     expect(write(css(other), { color: 'navy' }, HAS)).toBe(css(other).replace('red', 'navy'));

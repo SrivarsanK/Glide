@@ -97,7 +97,8 @@ function alwaysMatches(text: string, attributes: Record<string, string>): boolea
   if (has === undefined) return false;
   if (value === undefined) return true;
   // HTML itself reads some values without regard to capitals, such as the one of `type`.
-  const read = flag === 'i' || !/^(?:data|aria)-/i.test(key) ? (one: string) => one.toLowerCase() : (one: string) => one;
+  const anyCase = flag ? /i/i.test(flag) : !/^(?:data|aria)-/i.test(key);
+  const read = (one: string) => anyCase ? cssSpaces(one).toLowerCase() : cssSpaces(one);
   return MATCHES[sign](read(has), read(unescaped(value).replace(/\\(.)/gs, '$1')));
 }
 

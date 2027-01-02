@@ -132,6 +132,7 @@ describe('saving into the class', () => {
     ['always has by another name', 'htmlFor="name"', '[for="name"]', false],
     ['always has without a value', 'disabled', '[disabled=""]', false],
     ['always has as the text "true"', 'aria-pressed draggable={true}', '[aria-pressed="true"][draggable="true"]', false],
+    ['always has as the text "false"', 'focusable={false}', '[focusable="false"]', false],
     ['always has after a spread', '{...props} aria-current="page"', '[aria-current]', false],
     ['can lose to a spread', 'aria-current="page" {...props}', '[aria-current]', true],
     ['has twice, the last time from code', 'title="a" title={name}', '[title]', true],

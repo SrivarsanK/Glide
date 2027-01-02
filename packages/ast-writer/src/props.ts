@@ -14,7 +14,7 @@ function literal(value: t.Node | null | undefined): PropValue | undefined {
 }
 
 /** React writes true and false into these as text. Any other attribute is there or it is not. */
-const TEXT_BOOLEAN = /^(?:(?:aria|data)-|(?:contenteditable|draggable|spellcheck)$)/;
+const TEXT_BOOLEAN = /^(?:(?:aria|data)-|(?:contenteditable|draggable|spellcheck|autoreverse|externalresourcesrequired|focusable|preservealpha)$)/;
 
 /** The attributes that an element always has, by their names in HTML. */
 export function fixedAttributes({ openingElement }: t.JSXElement): Record<string, string> {
