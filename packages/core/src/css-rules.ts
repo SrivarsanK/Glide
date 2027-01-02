@@ -73,7 +73,7 @@ export function composesClass(css: string, className: string, isSheet: (from?: s
   let found = false;
   parse(css).walkDecls(/^compose(?:s|-with)$/i, ({ value }) => {
     for (const [names, from] of value.split(',').map(part => part.trim().split(/\s+from\s+/))) {
-      found ||= names.split(/\s+/).includes(className) && from !== 'global' && isSheet(from?.slice(1, -1));
+      found ||= names.split(/\s+/).includes(className) && isSheet(from?.slice(1, -1));
     }
   });
   return found;
