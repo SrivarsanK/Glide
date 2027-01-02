@@ -275,10 +275,13 @@ test.each([
   expect(f.git('show', `:${staged}`)).toBe('mine');
 }, 30000);
 
-test('nothing more is committed while the index has an older text by Glide than the last commit', () => {
+test.each(['\n', '\r\n'])('nothing more is committed while the index has an older text by Glide than the last commit (%j)', eol => {
   const { f, finalize, committed, save, hook } = project();
+  // Git keeps a file with Windows line endings with Unix ones then, and gives it back with those.
+  f.git('config', 'core.autocrlf', 'input');
+  f.write('App.tsx', `before${eol}`); f.git('commit', '-qam', 'line endings');
   hook('[ -f .git/once ] && exit; touch .git/once; git commit -q --allow-empty -m hook', 'post-commit');
-  save('App.tsx', 'after');
+  save('App.tsx', `after${eol}`);
   withFs('renameSync', () => () => { throw new Error('Disk full'); }, () => expect(finalize).toThrow('and there is a newer one'));
   save('Other.tsx', 'glide');
   expect(finalize).toThrow('GIT_CONFLICT: Git\'s index has an older version of App.tsx than the last commit.');
