@@ -90,7 +90,7 @@ A hand check uses a local app that is not part of this repository. Rebuild Glide
 
 `npm run knip` is the check. The root workspace ignores these dependencies, and a new unused export still fails the run.
 
-- `@babel/generator`, `@babel/traverse`, `html-dom-parser`, and `recast` are dependencies of the published package. The private workspace that imports each one declares it too, and `scripts/build-single-package.js` leaves them external.
+- `@babel/generator`, `@babel/traverse`, and `html-dom-parser` are dependencies of the published package. The private workspace that imports each one declares it too, and `scripts/build-single-package.js` leaves them external.
 - `@vue/compiler-sfc` and `svelte` are devDependencies in this repository (for tests and local development) and are lazily resolved from the user's own project `node_modules` at runtime only when editing `.vue` or `.svelte` files.
 - `lucide` and `@fontsource/inter` are devDependencies whose 6 static browser assets (`lucide.min.js` and 5 Inter `.woff2` files) are copied into `dist/assets/` at build time by `scripts/build-single-package.js` and served by `packages/server/src/editor-assets.ts` (with a dev-mode `node_modules` fallback).
 - The `@srivarsank/*` imports in `src/index.ts` are private workspaces. The build bundles them into `dist/`, so they are not dependencies of the published package.
@@ -101,5 +101,5 @@ A hand check uses a local app that is not part of this repository. Rebuild Glide
 - `packages/core/src/bridge-script.ts`, `packages/core/src/bridge-snap.ts`, `packages/core/src/bridge-dom.ts`, `packages/core/src/bridge-preview.ts`, `packages/core/src/frame-queries.ts`, `packages/core/src/static-freeze.ts`, and `packages/core/src/window-messages.ts` are injected as source text by `buildBridgeScript` (`packages/core/src/bridge.ts`). Each function serialized this way must stay self-contained: no imports and no references to outer module declarations.
 - Write files with LF line endings.
 - `defaultTailwindTheme()` has `version: null`, and its palette shade values are empty strings. Auto then writes inline styles. A test that expects Tailwind passes a versioned theme (see the "project format" test in `src/__tests__/transaction-structures.test.ts`).
-- Recast wraps new style objects across lines. Assert with a regex or by element order, not an exact string.
+- A new element gets its style object across several lines, and its attributes too when they are long. Assert with a regex or by element order, not an exact string.
 - `test:consumer`, `test:hosted`, and `test:freeze` fail at browser launch until `npx playwright install chromium` fetches the build the pinned Playwright expects. Run it after every Playwright bump; CI does it on each run.

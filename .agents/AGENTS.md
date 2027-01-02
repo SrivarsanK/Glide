@@ -78,7 +78,7 @@ Never output all changes in one block and leave sequencing to the user.
 
 ### 1. Never assume — always verify against the actual codebase
 - Before writing or modifying any function, open and read the actual file first. Do not recall or guess its contents from earlier in the conversation if it's been more than a few turns — re-read it.
-- Before claiming a library function, method, or API exists (Babel, recast, @vue/compiler-sfc, svelte/compiler, etc.), state which package and version you're assuming, and flag if you haven't confirmed it against that package's actual docs/types in this session.
+- Before claiming a library function, method, or API exists (Babel, @vue/compiler-sfc, svelte/compiler, etc.), state which package and version you're assuming, and flag if you haven't confirmed it against that package's actual docs/types in this session.
 - If you did not read a file or doc in this conversation, say "I haven't verified this against the source" rather than presenting it as fact.
 - Never invent a node type, AST/CST field name, or parser method name. If unsure whether e.g. a JSXOpeningElement has an `attributes` array vs `attrs`, say so explicitly and ask to check the actual parser's type definitions.
 

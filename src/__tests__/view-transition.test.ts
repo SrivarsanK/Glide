@@ -72,6 +72,10 @@ test('a shared name is unique on the page, and data-transition is only "none"', 
   const spanColumn = jsx.indexOf('<span') + 1;
   expect(() => transformJSXBatch(jsx, [{ line: spanLine, column: spanColumn, change: { type: 'style', value: { viewTransitionName: 'hero' } } }])).toThrow(/already used/);
 
+  const two = 'export const App = () => <main style={{ viewTransitionName: "page" }}><span style={{ viewTransitionName: "other", color: "red" }} /></main>;';
+  expect(transformJSXBatch(two, [{ line: 1, column: two.indexOf('<span') + 1, change: { type: 'style', value: { viewTransitionName: '' } } }]).code)
+    .toBe(two.replace('viewTransitionName: "other", ', ''));
+
   const parent = '<div><b style="view-transition-name: hero"></b></div>\n';
   expect(() => transformTemplateBatch('index.html', parent, [{ ...({ line: 1, column: 1 }), change: { type: 'style', value: { viewTransitionName: 'hero' } } }], defaultTailwindTheme())).toThrow(/already used/);
   const named = '<div class="[view-transition-name:hero]"></div>\n';

@@ -17,7 +17,7 @@ updates:
           - "@babel/*"
         update-types: [minor, patch]
     ignore:
-      # Hold Babel on 7.29.x until recast/ast-types support Babel 8 TypeScript AST and tokens (Babel 7 security support runs until 2027-06-30).
+      # Hold Babel on 7.29.x until Glide itself is moved to the Babel 8 TypeScript AST (Babel 7 security support runs until 2027-06-30).
       - dependency-name: "@babel/*"
         versions: [">=8.0.0"]
       # Keep @types/node aligned with engines.node (>=22.22.0) and CI Node 22 so TypeScript catches APIs unavailable on Node 22.

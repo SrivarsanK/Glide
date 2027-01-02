@@ -1,6 +1,7 @@
+import * as t from '@babel/types';
 import { describe, expect, test } from 'vitest';
 import { transformJSXBatch, updateClassName, updateJSXText } from '../../packages/ast-writer/src/writer.js';
-import { spliceChanges } from '../../packages/ast-writer/src/splice.js';
+import { originalOf, parseEditable, printEdited } from '../../packages/ast-writer/src/splice.js';
 
 /** Apply one change to the element starting at `marker`. */
 function edit(source: string, marker: string, change: Record<string, unknown>) {
@@ -183,9 +184,162 @@ test('inserting the first child into a tab-indented empty multi-line element pre
   expect(inserted).toBe('export function Box() {\n\treturn (\n\t\t<div>\n\t\t\t<div className="w-10 h-5 bg-[#38bdf8]"></div>\n\t\t</div>\n\t)\n}\n');
 });
 
-test('spliceChanges falls back on SyntaxError and rethrows unexpected bugs', () => {
-  const original = { type: 'Program', start: 0, end: 1 };
-  const ast: any = { type: 'Program', start: 0, end: 1, original };
-  expect(spliceChanges('x', ast, () => { throw new SyntaxError('bad syntax'); })).toBeNull();
-  expect(() => spliceChanges('x', ast, () => { throw new TypeError('unexpected bug'); })).toThrow(TypeError);
+test('a change that cannot be written on its own, or that reads back as something else, is refused', () => {
+  const source = 'first()\nconst second = <b />\n';
+  const refused = (change: (body: any[]) => void) => {
+    const ast = parseEditable(source);
+    change(ast.program.body);
+    return () => printEdited(source, ast);
+  };
+  expect(refused(body => body.reverse())).toThrow('UNSUPPORTED_OPERATION: Glide cannot write this change');
+  const renamed = (name: string) => refused(body => { body[1].declarations[0].init.openingElement.name.name = name; });
+  expect(renamed('b c')).toThrow('INVALID_OUTPUT: The edited source does not match');
+  expect(renamed('b <')).toThrow('INVALID_OUTPUT: The edited source could not be parsed.');
+  expect(renamed('i')().code).toBe('first()\nconst second = <i />\n');
+});
+
+describe('code that an edit adds or moves', () => {
+  const inside = (markup: string) => edit('const App = () => <main />\n', '<main', { type: 'insert-markup', placement: 'inside', markup }).code;
+
+  test('pasted markup keeps its entities, quotes and comments as written', () => {
+    const markup = '<p title="A &quot;b&quot;">5 &lt; 6 &amp; &nbsp;{/* note */}</p>';
+    expect(inside(markup)).toBe(`const App = () => <main>${markup}</main>\n`);
+  });
+
+  test('pasted markup over several lines gets the indentation of its new place', () => {
+    const source = 'const App = () => (\n\t<main>\n\t\t<i>1</i>\n\t</main>\n)\n';
+    expect(edit(source, '<main', { type: 'insert-markup', placement: 'inside', markup: '<ul>\n  <li>\n    One\n  </li>\n\n  <li>Two</li>\n</ul>' }).code)
+      .toBe('const App = () => (\n\t<main>\n\t\t<i>1</i>\n\t\t<ul>\n\t\t\t<li>\n\t\t\t\tOne\n\t\t\t</li>\n\n\t\t\t<li>Two</li>\n\t\t</ul>\n\t</main>\n)\n');
+  });
+
+  test('an extracted element keeps its text, and the component it came from is not printed again', () => {
+    expect(edit('const App = () => { return <main><b>A &nbsp; B</b></main> }', '<b>', { type: 'extract', name: 'Bold' }).code)
+      .toBe('function Bold() {\n  return <b>A &nbsp; B</b>;\n}\n\nconst App = () => { return <main><Bold /></main> }');
+  });
+
+  test('a moved element and the lines around it keep their tabs and line endings', () => {
+    const lines = ['const App = () => (', '\t<main>', '\t\t<i>1</i>', '\t\t<b', '\t\t\tid="b"', '\t\t>2 &nbsp;</b>', '\t</main>', ')', ''];
+    expect(edit(lines.join('\r\n'), '<b', { type: 'arrange', action: 'back' }).code)
+      .toBe(['const App = () => (', '\t<main>', '\t\t<b', '\t\t\tid="b"', '\t\t>2 &nbsp;</b><i>1</i>', '\t\t', '\t</main>', ')', ''].join('\r\n'));
+  });
+
+  test('an element that starts after another one on its line moves with the indentation of its closing tag', () => {
+    const lines = ['const App = () => (', '  <main>', '    <pre>', 'x', '</pre><p>', '      One', '    </p>', '    <i>2</i>', '  </main>', ')', ''];
+    expect(edit(lines.join('\n'), '<p>', { type: 'arrange', action: 'front' }).code)
+      .toBe(['const App = () => (', '  <main>', '    <pre>', 'x', '</pre>', '    <i>2</i><p>', '      One', '    </p>', '  </main>', ')', ''].join('\n'));
+  });
+
+  test('an element that moves into another one gets the indentation of its new place, and its blank lines stay empty', () => {
+    const lines = ['const App = () => (', '  <main>', '    <p>', '      One', '', '      Two', '    </p>', '    <div>', '      <section>', '        <i>1</i>', '      </section>', '    </div>', '  </main>', ')', ''];
+    expect(edit(lines.join('\n'), '<p>', { type: 'reparent', parentId: 'App.tsx:9:7' }).code)
+      .toBe(['const App = () => (', '  <main>', '    <div>', '      <section>', '        <i>1</i>', '      <p>', '        One', '', '        Two', '      </p></section>', '    </div>', '  </main>', ')', ''].join('\n'));
+  });
+
+  test('an element without indentation gets that of its new place, and its blank lines stay empty', () => {
+    expect(edit('const App = () => <main><p>\n  One\n\n  Two\n</p></main>\n', '<p>', { type: 'extract', name: 'Part' }).code)
+      .toBe('function Part() {\n  return (\n    <p>\n      One\n\n      Two\n    </p>\n  );\n}\n\nconst App = () => <main><Part /></main>\n');
+  });
+
+  test('preformatted text does not decide the indentation of what comes after it', () => {
+    const lines = ['const App = () => (', '  <main>', '    <ul>', '      <li>1</li>', '    </ul>', '    <pre>', 'x', '</pre>', '  </main>', ')', ''];
+    expect(edit(lines.join('\n'), '<pre>', { type: 'arrange', action: 'back' }).code)
+      .toBe(['const App = () => (', '  <main>', '    <pre>', 'x', '</pre><ul>', '      <li>1</li>', '    </ul>', '    ', '  </main>', ')', ''].join('\n'));
+  });
+
+  test('a pasted comment gets the line endings of the file, and a pasted value keeps its own', () => {
+    const { code } = edit('const App = () => <main />\r\n', '<main', { type: 'insert-markup', placement: 'inside', markup: '<p title="a\nb">{/* c\nd */}</p>' });
+    expect(code).toBe('const App = () => <main><p\r\n    title="a\nb">{/* c\r\nd */}</p></main>\r\n');
+  });
+
+  test('a new element is indented the way the file is', () => {
+    const source = 'const App = () => (\r\n\t<main>\r\n\t\t<div />\r\n\t</main>\r\n)\r\n';
+    expect(edit(source, '<div', { type: 'insert', elementType: 'rectangle', width: 40, height: 20, authoringRepresentation: 'inline' }).code).toBe(source
+      .replace('<div />', '<div><div\r\n\t\t\t\tstyle={{\r\n\t\t\t\t\twidth: "40px",\r\n\t\t\t\t\theight: "20px",\r\n\t\t\t\t\tbackgroundColor: "#38bdf8"\r\n\t\t\t\t}}></div></div>'));
+  });
+
+  test('a copy keeps its type arguments', () => {
+    expect(edit('const App = () => <main><Box<string> a="x" /></main>', '<Box', { type: 'duplicate' }).code)
+      .toBe('const App = () => <main><Box<string> a="x" /><Box<string> a="x" /></main>');
+  });
+
+  test('a text edit that leaves a part of the text leaves its entities too', () => {
+    const source = 'const App = () => <p>A &nbsp; B</p>';
+    const ast = parseEditable(source);
+    (ast.program.body[0] as any).declarations[0].init.body.children[0].value = 'A \u00a0 C';
+    expect(printEdited(source, ast).code).toBe('const App = () => <p>A &nbsp; C</p>');
+  });
+
+  // Every line outside the edit has to be there again, as written: comments, tabs, line endings, and text that spans lines.
+  const LINES = ['// top', 'const App = () => {', '\tconst note = `one', '  two`; // after', '\treturn (', '\t\t<main>', '\t\t\t{/* first */}', '\t\t\t<section id="a" /* tag */>',
+    '\t\t\t\t{/* inside */}', '\t\t\t\t<b title={`x', ' y`}>A</b>', '\t\t\t</section>', '\t\t\t<div /* tail */>', '\t\t\t\t<i>B</i>', '\t\t\t\t<u>C</u>', '\t\t\t</div>',
+    '\t\t\t<pre>', '  keep', '    this', '</pre>', '\t\t</main>', '\t) // end', '}', ''];
+  test.each<[string, string, Record<string, unknown>]>([
+    ['attribute', '<section', { type: 'attribute', property: 'title', value: 'T' }],
+    ['retag', '<section', { type: 'retag', tagName: 'article' }],
+    ['group', '<i>', { type: 'group', sources: ['App.tsx:14:5', 'App.tsx:15:5'] }],
+    ['ungroup', '<div', { type: 'ungroup' }],
+    ['arrange', '<section', { type: 'arrange', action: 'front' }],
+    ['reorder', '<section', { type: 'reorder', parentId: 'App.tsx:6:3', siblingId: 'App.tsx:13:4', position: 'after' }],
+    ['reparent', '<section', { type: 'reparent', parentId: 'App.tsx:13:4' }],
+    ['duplicate', '<div', { type: 'duplicate' }],
+    ['delete', '<i>', { type: 'delete' }],
+    ['extract', '<div', { type: 'extract', name: 'Part' }],
+  ])('%s keeps comments, tabs, line endings and texts over several lines', (_name, marker, change) => {
+    const source = LINES.join('\r\n'), { code } = edit(source, marker, change);
+    expect(code).not.toBe(source);
+    expect(code.replaceAll('\r\n', '')).not.toMatch(/[\r\n]/);
+    for (const kept of ['// top', '`one\r\n  two`; // after', '{/* first */}', '{/* inside */}', 'title={`x\r\n y`}', '/* tag */', '<pre>\r\n  keep\r\n    this\r\n</pre>', ') // end']) expect(code).toContain(kept);
+    if (change.type !== 'ungroup') expect(code).toContain('/* tail */');
+  });
+});
+
+describe('writing a changed tree', () => {
+  /** Change what the constant in `source` is set to, and write the tree back. */
+  function rewrite(source: string, change: (value: any) => void): string {
+    const ast = parseEditable(source);
+    change((ast.program.body[0] as any).declarations[0].init);
+    return printEdited(source, ast).code;
+  }
+  const attribute = (name: string, value: string) => t.jsxAttribute(t.jsxIdentifier(name), t.stringLiteral(value));
+  const property = (name: string, value: string) => t.objectProperty(t.identifier(name), t.stringLiteral(value));
+  const element = (...attributes: t.JSXAttribute[]) => t.jsxElement(t.jsxOpeningElement(t.jsxIdentifier('b'), attributes, true), null, []);
+
+  test('a change to the copy does not reach the tree it was made from', () => {
+    const ast = parseEditable('const a = <p title={`x`} id="p">A</p>'), before = JSON.stringify(originalOf(ast));
+    t.traverseFast(ast, (node: any) => {
+      if (node.extra) node.extra.raw = 'changed';
+      if (node.type === 'TemplateElement') node.value.raw = 'changed';
+    });
+    expect(JSON.stringify(originalOf(ast))).toBe(before);
+  });
+
+  test.each<[string, string, (value: any) => void, string]>([
+    ['a new string gets the quotes of the code, not those of the attributes', 'const a = <p id="a" title="b" style={{ color: \'red\' }} />',
+      p => p.openingElement.attributes[2].value.expression.properties.push(property('margin', '0')), 'const a = <p id="a" title="b" style={{ color: \'red\', margin: \'0\' }} />'],
+    ['a replaced string keeps its quotes', 'const a = <p id=\'a\' title="b" lang="c" />',
+      p => { p.openingElement.attributes[0].value = t.stringLiteral('z'); }, 'const a = <p id=\'z\' title="b" lang="c" />'],
+    ['an item is removed and another one added', "const a = ['x', 'y']", a => { a.elements = [a.elements[1], t.stringLiteral('z')]; }, "const a = ['y', 'z']"],
+    ['all items are replaced', "const a = ['x', 'y']", a => { a.elements = [t.stringLiteral('z')]; }, "const a = ['z']"],
+    ['children change while others come and go', 'const a = <p><i>1</i><b>2</b><u>3</u></p>',
+      p => { const [i, b] = p.children; b.children[0].value = '5'; p.children = [element(), i, element(), b]; }, 'const a = <p><b /><i>1</i><b /><b>5</b></p>'],
+    ['children change places and change, and so does their parent', 'const a = <p id="a"><i>1</i><b>2</b></p>',
+      p => { p.openingElement.attributes[0].value.value = 'z'; p.children.reverse(); p.children[0].children[0].value = '5'; }, 'const a = <p id="z"><b>5</b><i>1</i></p>'],
+    ['children change places around a new blank text', 'const a = <p><i>1</i><b>2</b></p>\r\n',
+      p => { p.children = [p.children[1], t.jsxText('\n  '), p.children[0]]; }, 'const a = <p><b>2</b>\r\n  <i>1</i></p>\r\n'],
+    ['a new line in a text is written as the file has them', 'const a = <p>x</p>\r\n', p => { p.children[0].value = 'x\n y'; }, 'const a = <p>x\r\n y</p>\r\n'],
+    ['a text with an unknown entity is written as a whole', 'const a = <p>&foo; x</p>\r\n', p => { p.children[0].value = '&foo;\n y'; }, 'const a = <p>&foo;\r\n y</p>\r\n'],
+    ['a copied text that changed is written with its new value', 'const a = <p><i>x</i></p>',
+      p => { const copy = t.cloneNode(p.children[0]); copy.children[0].value = 'y'; p.children.push(copy); }, 'const a = <p><i>x</i><i>y</i></p>'],
+    ['a new element with a long tag', 'const a = (\n    <p>\n    </p>\n)', p => p.children.push(element(attribute('className', 'x'.repeat(40)), attribute('title', 'y'.repeat(40)))),
+      `const a = (\n    <p>\n    <b\n        className="${'x'.repeat(40)}"\n        title="${'y'.repeat(40)}" /></p>\n)`],
+    ['a new element with a short style, in double quotes', "const a = (\n    <p id={'a'}>\n    </p>\n)",
+      p => p.children.push(element(t.jsxAttribute(t.jsxIdentifier('style'), t.jsxExpressionContainer(t.objectExpression([property('color', 'red')]))))),
+      "const a = (\n    <p id={'a'}>\n    <b\n        style={{\n            color: \"red\"\n        }} /></p>\n)"],
+  ])('%s', (_name, source, change, expected) => expect(rewrite(source, change)).toBe(expected));
+
+  test.each<[string, string, (value: any) => void, string]>([
+    ['a comment between replaced items', "const a = ['x', /* y */ 'z']", a => { a.elements = [t.stringLiteral('b')]; }, 'UNSUPPORTED_OPERATION'],
+    ['two changes at one place', 'const a = { b }', a => { a.properties[0].key = t.identifier('c'); a.properties[0].value = t.identifier('d'); }, 'UNSUPPORTED_OPERATION'],
+    ['a template literal that reads back as another value', 'const a = `x`', a => { a.quasis[0].value = { raw: 'y', cooked: 'z' }; }, 'INVALID_OUTPUT'],
+  ])('%s is refused', (_name, source, change, code) => expect(() => rewrite(source, change)).toThrow(code));
 });

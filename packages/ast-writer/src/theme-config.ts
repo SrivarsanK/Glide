@@ -5,15 +5,8 @@
  */
 
 import * as t from '@babel/types';
-import { parse as recastParse } from 'recast';
 import { animationTokens, checkedThemeToken, colorVariableRef, parseAnimationShorthand, parseTSX, type AnimationSpec, type ThemeTokenWrite } from '@srivarsank/core';
-import { printEdited } from './jsx-print.js';
-
-const configParser = {
-  parse(source: string) {
-    return parseTSX(source, { tokens: true, jsx: false });
-  },
-};
+import { parseEditable, printEdited } from './splice.js';
 
 const REFUSED = 'UNSUPPORTED_OPERATION: Only a static Tailwind config object can be edited.';
 
@@ -142,7 +135,7 @@ function readToken(group: t.ObjectExpression, name: string): string | null {
 /** The CSS variable a v3 color token points at, or null when the token is a plain value. */
 export function v3ColorVariable(source: string, name: string): { variable: string; channels: boolean; hasAlphaSlot: boolean } | null {
   try {
-    const ast = recastParse(source, { parser: configParser }) as t.File;
+    const ast = parseTSX(source, { jsx: false });
     const theme = plainChild(configObject(ast.program), 'theme');
     if (!theme) return null;
     const extend = plainChild(theme, 'extend');
@@ -205,16 +198,12 @@ function configObject(program: t.Program): t.ObjectExpression {
 export function writeV3Theme(source: string, edit: ThemeTokenWrite): string {
   const value = checkedThemeToken(edit);
   let ast: t.File;
-  try { ast = recastParse(source, { parser: configParser }) as t.File; } catch {
+  try { ast = parseEditable(source, { jsx: false }); } catch {
     throw new Error('UNSUPPORTED_OPERATION: This Tailwind config could not be parsed.');
   }
   const group = ensureObject(ensureObject(ensureObject(configObject(ast.program), 'theme'), 'extend'), edit.kind === 'color' ? 'colors' : 'fontFamily');
   writeToken(group, edit.name, value, edit.kind);
-  const printed = printEdited(source, ast, { jsx: false });
-  try { parseTSX(printed, { jsx: false }); } catch {
-    throw new Error('UNSUPPORTED_OPERATION: The edited Tailwind config could not be parsed.');
-  }
-  return printed;
+  return printEdited(source, ast, { jsx: false }).code;
 }
 
 function buildKeyframeObject(steps: Record<string, Record<string, string>>): t.ObjectExpression {
@@ -236,7 +225,7 @@ function buildKeyframeObject(steps: Record<string, Record<string, string>>): t.O
 export function writeV3Animation(source: string, spec: AnimationSpec): string {
   const tokens = animationTokens(spec);
   let ast: t.File;
-  try { ast = recastParse(source, { parser: configParser }) as t.File; } catch {
+  try { ast = parseEditable(source, { jsx: false }); } catch {
     throw new Error('UNSUPPORTED_OPERATION: This Tailwind config could not be parsed.');
   }
   const extend = ensureObject(ensureObject(configObject(ast.program), 'theme'), 'extend');
@@ -247,17 +236,13 @@ export function writeV3Animation(source: string, spec: AnimationSpec): string {
   if (!findProp(keyframes, tokens.keyframeName)) {
     keyframes.properties.push(t.objectProperty(keyNode(tokens.keyframeName), buildKeyframeObject(tokens.keyframeSteps)));
   }
-  const printed = printEdited(source, ast, { jsx: false });
-  try { parseTSX(printed, { jsx: false }); } catch {
-    throw new Error('UNSUPPORTED_OPERATION: The edited Tailwind config could not be parsed.');
-  }
-  return printed;
+  return printEdited(source, ast, { jsx: false }).code;
 }
 
 /** Read a Tailwind v3 `theme.extend.animation` (or `theme.animation`) entry back into an AnimationSpec. */
 export function readV3Animation(source: string, tokenName: string, hasViewTimeline = false): AnimationSpec | null {
   try {
-    const ast = recastParse(source, { parser: configParser }) as t.File;
+    const ast = parseTSX(source, { jsx: false });
     const theme = plainChild(configObject(ast.program), 'theme');
     if (!theme) return null;
     const extend = plainChild(theme, 'extend');
