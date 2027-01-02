@@ -17,7 +17,6 @@ const allowed: Record<string, number> = {
   'code-panel.test.ts': 7,
   'edit-scope-flow.test.ts': 6,
   'editor-navigation.test.ts': 2,
-  'frame-queries.test.ts': 2,
   'live-preview.test.ts': 6,
   'overlay.test.ts': 56,
   'package-updates.test.ts': 5,
