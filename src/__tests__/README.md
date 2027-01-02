@@ -84,7 +84,7 @@ Run `npm test` for current file and test counts; Vitest includes `src/__tests__/
 ### 3. Server & Storage (`packages/server`)
 - `assets.test.ts`: Asset board scanning, image dimensions, Used-In references, sandboxed previews, and uploads.
 - `editor-git.test.ts`: Branch mode isolation, scoped commits, push, and PR publish.
-- `history.test.ts`: Single-file `HistoryStore` push/undo/redo, redo clearing, and typing-squash contiguity.
+- `history.test.ts`: Single-file `HistoryStore` push/undo/redo, redo clearing, typing-squash contiguity, and how two steps join on generated changes and on a long page.
 - `selective-undo.test.ts`: Undo, redo and jumps in files that an agent or another program also saved, two changes to one element, and the merge under them.
 - `hmr-proxy.test.ts`: Standalone HTTP/WebSocket proxy forwarding and HMR upgrades.
 - `hosted-editor.test.ts`: Hosted `/__glide/` loopback isolation, redirects, and origin guards.

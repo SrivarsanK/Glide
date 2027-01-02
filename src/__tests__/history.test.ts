@@ -1,6 +1,7 @@
 import * as crypto from 'node:crypto';
+import * as path from 'node:path';
 import { describe, expect, test, beforeEach, vi } from 'vitest';
-import { defaultTailwindTheme } from '../../packages/core/src/index.js';
+import { defaultTailwindTheme, type HistoryRemap } from '../../packages/core/src/index.js';
 import { HistoryStore, type HistoryAction } from '../../packages/server/src/history-manager.js';
 
 const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
@@ -295,5 +296,110 @@ describe('HistoryStore Undo/Redo System', () => {
     expect(plan(rooted, -1).selectionRemaps).toEqual([
       { oldSourceId: '/repo/Alias.tsx:1:10', oldHash: 'h2', newHash: 'h1', newDigest: sha256('a0'), newCoordinates: { line: 1, column: 10 } },
     ]);
+  });
+});
+
+type Transition = { selectionRemaps: HistoryRemap[]; deletedSourceIds: string[]; createdSourceIds: string[] };
+
+/** Where two steps in a row lead, worked out by comparing every element of one with every element of the other. */
+function joinByScan(first: Transition, second: Transition, root?: string): Transition {
+  const parse = (id: string) => {
+    const [, file, line, column] = /^(.*):(\d+):(\d+)$/.exec(id) ?? [];
+    return file === undefined || !Number(line) || !Number(column) ? null : { file, place: `${Number(line)}:${Number(column)}` };
+  };
+  const samePath = (a: string, b: string) => {
+    const [x, y] = [a, b].map(file => {
+      const slashed = file.replace(/\\/g, '/');
+      if (!root) return slashed.replace(/^\.\//, '').toLowerCase();
+      return path.posix.normalize(/^(\/|[a-z]:\/)/i.test(slashed) ? slashed : `${root}/${slashed}`).toLowerCase();
+    });
+    return x === y || (!root && !!x && !!y && (x.endsWith(`/${y}`) || y.endsWith(`/${x}`)));
+  };
+  const same = (a: string, b: string) => {
+    const [x, y] = [parse(a), parse(b)];
+    return a === b || (!!x && !!y && x.place === y.place && samePath(x.file, y.file));
+  };
+  const fits = (a: string, b: string) => !a || !b || a === b || a === '00000000' || b === '00000000';
+  const middle = ({ oldSourceId, newCoordinates: { line, column } }: HistoryRemap) => `${parse(oldSourceId)!.file}:${line}:${column}`;
+
+  const known = first.selectionRemaps.filter(remap => parse(remap.oldSourceId)), middles = new Set(known.map(middle));
+  const usedRemaps = new Set<HistoryRemap>(), usedDeletes = new Set<string>();
+  const selectionRemaps: HistoryRemap[] = [], deleted = new Set(first.deletedSourceIds), created: string[] = [];
+  for (const one of known) {
+    const id = middle(one), ends = second.deletedSourceIds.filter(end => same(end, id));
+    if (ends.length) {
+      for (const end of ends) if (end === id || !middles.has(end)) usedDeletes.add(end);
+      deleted.add(one.oldSourceId);
+      continue;
+    }
+    const near = second.selectionRemaps.filter(({ oldSourceId, oldHash }) => same(oldSourceId, id) && fits(one.newHash, oldHash));
+    const next = near.find(remap => remap.oldSourceId === id && !usedRemaps.has(remap)) ?? near.find(remap => remap.oldSourceId === id)
+      ?? near.find(remap => !usedRemaps.has(remap)) ?? near[0];
+    if (!next) { selectionRemaps.push(one); continue; }
+    usedRemaps.add(next);
+    for (const remap of second.selectionRemaps) if (same(remap.oldSourceId, id) && !middles.has(remap.oldSourceId)) usedRemaps.add(remap);
+    const { oldSourceId, oldHash } = one, { newHash, newDigest, newCoordinates } = next;
+    selectionRemaps.push({ oldSourceId, oldHash, newHash, newDigest, newCoordinates, ...(one.rewritten || next.rewritten ? { rewritten: true } : {}) });
+  }
+  for (const id of first.createdSourceIds) {
+    const ends = second.deletedSourceIds.filter(end => same(end, id));
+    for (const end of ends) usedDeletes.add(end);
+    if (ends.length) continue;
+    const near = second.selectionRemaps.filter(({ oldSourceId }) => same(oldSourceId, id)), next = near.find(({ oldSourceId }) => oldSourceId === id) ?? near[0];
+    for (const remap of near) usedRemaps.add(remap);
+    const file = parse(id)?.file;
+    created.push(next && file !== undefined ? `${file}:${next.newCoordinates.line}:${next.newCoordinates.column}` : id);
+  }
+  return {
+    selectionRemaps: [...selectionRemaps, ...second.selectionRemaps.filter(remap => !usedRemaps.has(remap))],
+    deletedSourceIds: [...new Set([...deleted, ...second.deletedSourceIds.filter(id => !usedDeletes.has(id))])],
+    createdSourceIds: [...new Set([...created, ...second.createdSourceIds])],
+  };
+}
+
+describe('Two steps in a row', () => {
+  test.each([undefined, '/repo', 'C:/repo'])('lead where a comparison of every element says, in the project %s', root => {
+    let seed = 1;
+    const below = (limit: number) => (seed = seed * 48271 % 2147483647) % limit;
+    const pick = <T>(values: T[]) => values[below(values.length)];
+    const some = <T>(make: () => T) => Array.from({ length: below(7) }, make);
+    const place = () => ({ line: 1 + below(3), column: 1 + below(2) });
+    const spellings = ['src/App.tsx', './src/App.tsx', 'src\\App.tsx', 'SRC/app.tsx', 'App.tsx', 'lib/App.tsx', 'lib/../src/App.tsx', '/repo/src/App.tsx', 'C:/repo/src/App.tsx', ''];
+    let files = spellings;
+    const id = () => { const { line, column } = place(); return below(20) ? `${pick(files)}:${line}:${column}` : pick(['no place', 'App.tsx:0:1']); };
+    const hash = () => pick(['', '00000000', 'aaaaaaaa', 'bbbbbbbb', 'cccccccc']);
+    let digests = 0;
+    const change = (): Transition => ({
+      selectionRemaps: some(() => ({
+        oldSourceId: id(), oldHash: hash(), newHash: hash(), newDigest: String(digests++), newCoordinates: place(), ...(below(4) ? {} : { rewritten: true }),
+      })),
+      deletedSourceIds: some(id).slice(0, below(3)), createdSourceIds: some(id),
+    });
+    for (let i = 0; i < 4000; i++) {
+      files = [pick(spellings), pick(spellings), pick(spellings)];
+      const store = new HistoryStore(root), [first, second] = [change(), change()];
+      // Typing that goes on makes one step of both.
+      for (const step of [first, second]) store.push({ description: 'Type', diffs: [], squashKey: 'typing', squashWindowMs: Infinity, ...step });
+      const [{ selectionRemaps = [], deletedSourceIds = [], createdSourceIds = [] }] = store.getState().stack;
+      expect({ selectionRemaps, deletedSourceIds, createdSourceIds }, JSON.stringify([first, second])).toEqual(joinByScan(first, second, root));
+    }
+  });
+
+  test('are joined without a scan of the whole page for every element', () => {
+    const save = (store: HistoryStore, step: number, squashKey?: string) => store.push({
+      description: 'Type', diffs: [{ file: 'App.tsx', before: String(step), after: String(step + 1) }], squashKey,
+      selectionRemaps: Array.from({ length: 2000 }, (_, i) => ({
+        oldSourceId: `App.tsx:${i + 1}:5`, oldHash: 'aaaaaaaa', newHash: 'aaaaaaaa', newDigest: String(step), newCoordinates: { line: i + 1, column: 5 },
+      })),
+    });
+    const typed = new HistoryStore('/repo'), edited = new HistoryStore('/repo');
+    for (let step = 0; step < 10; step++) save(edited, step);
+    // Comparing every element with every other one took more than ten seconds.
+    for (const run of [() => plan(edited, -1), () => { for (let step = 0; step < 10; step++) save(typed, step, 'typing'); }]) {
+      const start = performance.now();
+      run();
+      expect(performance.now() - start).toBeLessThan(2000);
+    }
+    expect([edited, typed].map(store => store.getState().stack.length)).toEqual([10, 1]);
   });
 });

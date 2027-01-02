@@ -75,12 +75,13 @@ function parseSourceId(sourceId: string): { file: string; line: number; column: 
   return parsed ? { file: parsed.file, line: parsed.line, column: parsed.column } : null;
 }
 
-function sameSourceId(a: string, b: string, projectRoot?: string): boolean {
+/** For a store without a project root. */
+function sameSourceId(a: string, b: string): boolean {
   if (a === b) return true;
   const pa = parseSourceId(a);
   const pb = parseSourceId(b);
   if (!pa || !pb || pa.line !== pb.line || pa.column !== pb.column) return false;
-  return matchesPath(pa.file, pb.file, projectRoot);
+  return pathsMatch(pa.file, pb.file);
 }
 
 function hashesCompatible(a: string, b: string): boolean {
@@ -177,12 +178,41 @@ function invertEntry(entry: HistoryEntry, projectRoot?: string): HistoryTransiti
   };
 }
 
+/** Finds the entries for the same element as an ID, in their order, without comparing it with every one. */
+function bySourceId<T>(entries: T[], idOf: (entry: T) => string, projectRoot?: string): (id: string) => T[] {
+  const files = new Map<string, string>();
+  // IDs of the same element always share a key. Without a project root the paths can differ in length, so the key has only the
+  // file name, and other files with that name are left out after the lookup.
+  const keyOf = (id: string) => {
+    const parsed = parseSourceId(id);
+    if (!parsed) return id;
+    let file = files.get(parsed.file);
+    if (file === undefined) {
+      file = projectRoot ? resolvePathKey(parsed.file, projectRoot) : cleanPathKey(parsed.file).split('/').pop()!;
+      files.set(parsed.file, file);
+    }
+    return `${file}:${parsed.line}:${parsed.column}`;
+  };
+  const byKey = new Map<string, T[]>();
+  for (const entry of entries) {
+    const key = keyOf(idOf(entry)), others = byKey.get(key);
+    if (others) others.push(entry);
+    else byKey.set(key, [entry]);
+  }
+  return id => {
+    const found = byKey.get(keyOf(id)) ?? [];
+    return projectRoot ? found : found.filter(entry => sameSourceId(idOf(entry), id));
+  };
+}
+
 function composeTransitions(first: HistoryTransition, second: HistoryTransition, projectRoot?: string): HistoryTransition {
   const consumedSecondRemaps = new Set<HistoryRemap>();
   const consumedSecondDeletes = new Set<string>();
   const deleted = new Set<string>(first.deletedSourceIds);
   const created: string[] = [];
   const remaps: HistoryRemap[] = [];
+  const secondDeletesOf = bySourceId(second.deletedSourceIds, id => id, projectRoot);
+  const secondRemapsOf = bySourceId(second.selectionRemaps, remap => remap.oldSourceId, projectRoot);
 
   const firstMidIds = new Set<string>();
   for (const r1 of first.selectionRemaps) {
@@ -194,31 +224,26 @@ function composeTransitions(first: HistoryTransition, second: HistoryTransition,
     const p1 = parseSourceId(r1.oldSourceId);
     if (!p1) continue;
     const midId = `${p1.file}:${r1.newCoordinates.line}:${r1.newCoordinates.column}`;
-    const exactDeletes = second.deletedSourceIds.filter(d2 => d2 === midId);
-    const matchingDeletes = exactDeletes.length
-      ? exactDeletes
-      : second.deletedSourceIds.filter(d2 => sameSourceId(d2, midId, projectRoot));
+    const matchingDeletes = secondDeletesOf(midId);
     if (matchingDeletes.length) {
-      for (const d2 of second.deletedSourceIds) {
-        if (d2 === midId || (sameSourceId(d2, midId, projectRoot) && !firstMidIds.has(d2))) {
-          consumedSecondDeletes.add(d2);
-        }
+      for (const d2 of matchingDeletes) {
+        if (d2 === midId || !firstMidIds.has(d2)) consumedSecondDeletes.add(d2);
       }
       deleted.add(r1.oldSourceId);
       continue;
     }
 
+    const aliases = secondRemapsOf(midId);
+    const compatible = aliases.filter(r => hashesCompatible(r1.newHash, r.oldHash));
     const r2 =
-      second.selectionRemaps.find(r => !consumedSecondRemaps.has(r) && r.oldSourceId === midId && hashesCompatible(r1.newHash, r.oldHash))
-      ?? second.selectionRemaps.find(r => r.oldSourceId === midId && hashesCompatible(r1.newHash, r.oldHash))
-      ?? second.selectionRemaps.find(r => !consumedSecondRemaps.has(r) && sameSourceId(r.oldSourceId, midId, projectRoot) && hashesCompatible(r1.newHash, r.oldHash))
-      ?? second.selectionRemaps.find(r => sameSourceId(r.oldSourceId, midId, projectRoot) && hashesCompatible(r1.newHash, r.oldHash));
+      compatible.find(r => !consumedSecondRemaps.has(r) && r.oldSourceId === midId)
+      ?? compatible.find(r => r.oldSourceId === midId)
+      ?? compatible.find(r => !consumedSecondRemaps.has(r))
+      ?? compatible[0];
     if (r2) {
       consumedSecondRemaps.add(r2);
-      for (const r2Alias of second.selectionRemaps) {
-        if (sameSourceId(r2Alias.oldSourceId, midId, projectRoot) && !firstMidIds.has(r2Alias.oldSourceId)) {
-          consumedSecondRemaps.add(r2Alias);
-        }
+      for (const r2Alias of aliases) {
+        if (!firstMidIds.has(r2Alias.oldSourceId)) consumedSecondRemaps.add(r2Alias);
       }
       remaps.push({
         oldSourceId: r1.oldSourceId,
@@ -234,18 +259,15 @@ function composeTransitions(first: HistoryTransition, second: HistoryTransition,
   }
 
   for (const c1 of first.createdSourceIds) {
-    const matchedDeletes = second.deletedSourceIds.filter(d2 => sameSourceId(d2, c1, projectRoot));
+    const matchedDeletes = secondDeletesOf(c1);
     if (matchedDeletes.length) {
       for (const d2 of matchedDeletes) consumedSecondDeletes.add(d2);
       continue;
     }
-    const r2 =
-      second.selectionRemaps.find(r => r.oldSourceId === c1)
-      ?? second.selectionRemaps.find(r => sameSourceId(r.oldSourceId, c1, projectRoot));
+    const aliases = secondRemapsOf(c1);
+    const r2 = aliases.find(r => r.oldSourceId === c1) ?? aliases[0];
     if (r2) {
-      for (const r2Alias of second.selectionRemaps) {
-        if (sameSourceId(r2Alias.oldSourceId, c1, projectRoot)) consumedSecondRemaps.add(r2Alias);
-      }
+      for (const r2Alias of aliases) consumedSecondRemaps.add(r2Alias);
       const pc = parseSourceId(c1);
       created.push(pc ? `${pc.file}:${r2.newCoordinates.line}:${r2.newCoordinates.column}` : c1);
     } else {
