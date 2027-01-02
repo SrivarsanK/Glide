@@ -92,6 +92,20 @@ export function createCodeHighlighter() {
     'implements', 'class', 'true', 'false', 'null', 'undefined', 'as', 'typeof', 'keyof',
     'readonly', 'void', 'in', 'of', 'instanceof', 'satisfies', 'enum', 'namespace',
   ]);
+  const STRING_START_KEYWORDS = new Set([
+    'return', 'case', 'typeof', 'from', 'import', 'in', 'of', 'as', 'default',
+    'throw', 'await', 'else', 'yield', 'delete', 'void', 'instanceof', 'keyof',
+    'extends', 'satisfies',
+  ]);
+  const WORD_CHAR = /[\p{L}\p{M}\p{N}_$]/u;
+  const CONTRACTION_SUFFIX = /^(?:re|ve|ll|s|t|d|m)(?![\p{L}\p{M}\p{N}_$'])/u;
+  const prevChar = (text: string, index: number) => {
+    if (index <= 0) return { start: 0, char: '' };
+    const low = text.charCodeAt(index - 1);
+    const high = index >= 2 ? text.charCodeAt(index - 2) : 0;
+    const start = low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? index - 2 : index - 1;
+    return { start, char: text.slice(start, index) };
+  };
   const BACKTICK = String.fromCharCode(96);
   const JSON_VALUE = /true\b|false\b|null\b|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?/y;
   const YAML_BLOCK_SCALAR = /[|>](?:[+-][1-9]?|[1-9][+-]?)?/y;
@@ -755,8 +769,41 @@ export function createCodeHighlighter() {
           continue;
         }
 
-        // Quoted strings and single/multi-line template strings
-        if (!mdxProse && (ch === '"' || (!isJson && (ch === "'" || (hasJs && ch === BACKTICK))))) {
+        // In markup, an apostrophe in text such as Don't is not a string start.
+        // It starts a string only when a word that can precede a string comes before it, as in return'x'.
+        let textApostrophe = false;
+        if (isMarkup && ch === "'" && WORD_CHAR.test(prevChar(line, i).char)) {
+          let w = i;
+          let wordChar = prevChar(line, w);
+          while (w > 0 && WORD_CHAR.test(wordChar.char)) {
+            w = wordChar.start;
+            wordChar = prevChar(line, w);
+          }
+          let suffixIsText = CONTRACTION_SUFFIX.test(line.slice(i + 1));
+          if (suffixIsText) {
+            // A closed string that ends before a code delimiter or the line end is not prose.
+            let closing = i + 1;
+            while (closing < n) {
+              if (line[closing] === '\\' && closing + 1 < n) {
+                closing += 2;
+                continue;
+              }
+              if (line[closing] === "'") {
+                break;
+              }
+              closing += 1;
+            }
+            if (closing < n) {
+              const after = line[closing + 1];
+              if (after === undefined || /[;),\]}:]/.test(after)) {
+                suffixIsText = false;
+              }
+            }
+          }
+          textApostrophe = !STRING_START_KEYWORDS.has(line.slice(w, i)) || suffixIsText;
+        }
+
+        if (!mdxProse && !textApostrophe && (ch === '"' || (!isJson && (ch === "'" || (hasJs && ch === BACKTICK))))) {
           const quote = ch;
           let j = i + 1;
           let closed = false;

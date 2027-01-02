@@ -254,6 +254,97 @@ describe('E6 code panel core helpers', () => {
     expect(tplLines[2].some(t => t.type === 'keyword' && t.text === 'const')).toBe(true);
   });
 
+  test('createCodeHighlighter keeps an apostrophe in markup text out of strings', () => {
+    const highlighter = createCodeHighlighter();
+    const samples = [
+      { line: "const a = <p>Don't stop</p>;", text: "Don't stop" },
+      { line: "<p>It's here</p>", text: "It's here" },
+    ];
+    for (const lang of ['tsx', 'jsx', 'vue', 'svelte', 'astro', 'html'] as const) {
+      for (const { line, text } of samples) {
+        const tokens = highlighter.tokenizeLines(line, lang)[0];
+        expect(tokens.map(t => t.text).join('')).toBe(line);
+        expect(tokens.some(t => t.type === 'string')).toBe(false);
+        expect(tokens.find(t => t.text === text)).toEqual({ type: 'plain', text });
+        const closeIndex = tokens.findIndex(t => t.text === '</');
+        expect(tokens.slice(closeIndex).some(t => t.type === 'tag' && t.text === 'p')).toBe(true);
+      }
+    }
+
+    const code = "'a' className='box' return'x'";
+    const codeTokens = highlighter.tokenizeLines(code, 'tsx')[0];
+    expect(codeTokens.map(t => t.text).join('')).toBe(code);
+    expect(codeTokens.filter(t => t.type === 'string').map(t => t.text)).toEqual(["'a'", "'box'", "'x'"]);
+
+    const tag = "<p className='box'>Don't</p>";
+    const tagTokens = highlighter.tokenizeLines(tag, 'tsx')[0];
+    expect(tagTokens.map(t => t.text).join('')).toBe(tag);
+    expect(tagTokens.filter(t => t.type === 'string').map(t => t.text)).toEqual(["'box'"]);
+
+    const accented = "<p>José's café</p>";
+    const accentedTokens = highlighter.tokenizeLines(accented, 'tsx')[0];
+    expect(accentedTokens.map(t => t.text).join('')).toBe(accented);
+    expect(accentedTokens.some(t => t.type === 'string')).toBe(false);
+    expect(accentedTokens.find(t => t.text === "José's café")).toEqual({ type: 'plain', text: "José's café" });
+
+    const contractions = [
+      "<p>Now let's begin</p>",
+      "<p>Check each case's result</p>",
+      "<p>do's and don'ts</p>",
+    ];
+    for (const contraction of contractions) {
+      const contractionTokens = highlighter.tokenizeLines(contraction, 'tsx')[0];
+      expect(contractionTokens.map(t => t.text).join('')).toBe(contraction);
+      expect(contractionTokens.some(t => t.type === 'string')).toBe(false);
+      const contractionCloseIndex = contractionTokens.findIndex(t => t.text === '</');
+      expect(contractionTokens.slice(contractionCloseIndex).some(t => t.type === 'tag' && t.text === 'p')).toBe(true);
+    }
+
+    const keywordStrings = [
+      "void'x'", "instanceof'x'", "keyof'x'", "extends'x'", "satisfies'x'", "return's'", "delete've'",
+    ];
+    for (const sample of keywordStrings) {
+      const line = `<p>${sample}</p>`;
+      const tokens = highlighter.tokenizeLines(line, 'tsx')[0];
+      expect(tokens.map(t => t.text).join('')).toBe(line);
+      expect(tokens.some(t => t.type === 'string' && t.text.startsWith("'"))).toBe(true);
+      expect(tokens.some(t => t.type === 'tag' && t.text === 'p')).toBe(true);
+    }
+
+    const keywordContractionStrings = [
+      { line: "return's value';", literal: "'s value'" },
+      { line: "import's.css';", literal: "'s.css'" },
+      { line: "return's value'", literal: "'s value'" },
+    ];
+    for (const { line, literal } of keywordContractionStrings) {
+      const tokens = highlighter.tokenizeLines(line, 'tsx')[0];
+      expect(tokens.map(t => t.text).join('')).toBe(line);
+      expect(tokens.filter(t => t.type === 'string').map(t => t.text)).toEqual([literal]);
+    }
+
+    const astral = "<p>𐐀's café</p>";
+    const astralTokens = highlighter.tokenizeLines(astral, 'tsx')[0];
+    expect(astralTokens.map(t => t.text).join('')).toBe(astral);
+    expect(astralTokens.some(t => t.type === 'string')).toBe(false);
+    expect(astralTokens.find(t => t.text === "𐐀's café")).toEqual({ type: 'plain', text: "𐐀's café" });
+
+    const astralKeyword = "<p>𐐀in's</p>";
+    const astralKeywordTokens = highlighter.tokenizeLines(astralKeyword, 'tsx')[0];
+    expect(astralKeywordTokens.map(t => t.text).join('')).toBe(astralKeyword);
+    expect(astralKeywordTokens.some(t => t.type === 'string')).toBe(false);
+
+    const astralKeywordSuffix = "<p>𐐀in'side</p>";
+    const astralKeywordSuffixTokens = highlighter.tokenizeLines(astralKeywordSuffix, 'tsx')[0];
+    expect(astralKeywordSuffixTokens.map(t => t.text).join('')).toBe(astralKeywordSuffix);
+    expect(astralKeywordSuffixTokens.some(t => t.type === 'string')).toBe(false);
+    expect(astralKeywordSuffixTokens.find(t => t.text === "'side")).toEqual({ type: 'plain', text: "'side" });
+
+    const stringsAfterKeywords = "yield'x' delete've'";
+    const keywordTokens = highlighter.tokenizeLines(stringsAfterKeywords, 'tsx')[0];
+    expect(keywordTokens.map(t => t.text).join('')).toBe(stringsAfterKeywords);
+    expect(keywordTokens.filter(t => t.type === 'string').map(t => t.text)).toEqual(["'x'", "'ve'"]);
+  });
+
   test('detects YAML extensions and highlights mappings, scalars, comments, and markers losslessly', () => {
     expect(detectCodeLanguage('.github/workflows/ci.yml')).toBe('yaml');
     expect(detectCodeLanguage('PNPM-WORKSPACE.YAML')).toBe('yaml');
