@@ -101,7 +101,12 @@ export function resolveCliPorts(
     }
     if (portArgument === undefined && /^-?\d+$/.test(arg)) {
       portArgument = arg;
+      continue;
     }
+    if (arg === '--debug' || arg === '--no-skills' || arg === '--skip-skills') {
+      continue;
+    }
+    throw new Error(`Unknown argument "${arg}". Run "npx @srivarsank/glide --help" for usage.`);
   }
 
   let port: number;
