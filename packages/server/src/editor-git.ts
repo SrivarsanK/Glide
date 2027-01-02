@@ -125,7 +125,7 @@ export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], me
         // When git changes line endings on its way in, the text in its index can have others than Glide's.
         if (staged && staged !== head) {
           // The project's own filter also reads this, so it is the source and not only a line ending.
-          const lines = `${after!.replace(/\r\n/g, '\n')}\n`, changesLines = oidOf(lines) === oidOf(lines.replace(/\n/g, '\r\n'));
+          const text = after!.replace(/\r\n/g, '\n'), lines = text.includes('\n') ? text : `${text}\n`, changesLines = oidOf(lines) === oidOf(lines.replace(/\n/g, '\r\n'));
           const byGlide = new Set(changesLines ? texts.values() : texts.keys());
           if (formsIn('').some(form => byGlide.has((changesLines ? lineDigest : contentDigest)(form)))) throw new Error(`GIT_CONFLICT: Git's index has an older version of ${relative} than the last commit. Look at "git status" before you commit again. "git restore --staged" on this file repairs that.`);
         }

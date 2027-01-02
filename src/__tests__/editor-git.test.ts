@@ -302,11 +302,11 @@ test.each([['before\r\n', 'after\n'], ['after\r\n', 'after\n'], ['before\r\n', '
   expect([committed(), f.git('show', ':App.tsx')]).toEqual(['Other.tsx', staged]);
 }, 15000);
 
-test('a filter of the project only gets text that a source file had', () => {
+test.each(['after', 'after\n'])('a filter of the project only gets text that a source file had (%j)', after => {
   const { f, finalize, committed, save } = project();
   f.write('.git/info/attributes', '*.tsx filter=strict\n');
-  f.git('config', 'filter.strict.clean', "perl -0777 -ne 'exit 1 unless /\\S/; print'"); f.git('config', 'filter.strict.smudge', 'cat'); f.git('config', 'filter.strict.required', 'true');
-  save('App.tsx', 'after'); f.git('commit', '-qam', 'by hand');
+  f.git('config', 'filter.strict.clean', "perl -0777 -ne 'exit 1 if !/\\S/ || /\\n\\r?\\n\\z/; print'"); f.git('config', 'filter.strict.smudge', 'cat'); f.git('config', 'filter.strict.required', 'true');
+  save('App.tsx', after); f.git('commit', '-qam', 'by hand');
   f.write('App.tsx', 'mine'); f.git('add', 'App.tsx');
   save('Other.tsx', 'glide');
   finalize();
