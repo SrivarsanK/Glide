@@ -7,7 +7,7 @@ import { createFileSymbolResolver } from './external-symbols.js';
 import type { HistoryAction, HistoryStore, RestoreOrigin, RestoreStep } from './history-manager.js';
 import { mergeChange } from './merge.js';
 import { ProjectPaths } from './project-paths.js';
-import { RevisionLog, contentDigest, listElements, markDigest, type Move, type OutsideSave, type Place, type Revived } from './revisions.js';
+import { RevisionLog, contentDigest, listElements, markDigest, type Move, type OutsideSave, type Place, type Revision, type Revived } from './revisions.js';
 import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
 
 export { contentDigest };
@@ -90,13 +90,18 @@ interface BufferState {
 
 const placeKey = ({ line, column }: Place) => `${line}:${column}`;
 
-/** The elements of one file that a restoration brings back from another version than the one it leads to. `moves` and `created` are what each step does. */
-function findRevived(digest: string, steps: RestoreStep[], moves: ReadonlyMap<string, Place>[], created: string[][]): Revived {
+/** The elements that one step of a restoration brings back from another version than the one it leads to. */
+function broughtBack(origin: RestoreOrigin | undefined, moves: ReadonlyMap<string, Place>): Revived {
+  const stayed = new Set([...moves.values()].map(placeKey));
+  return [...origin?.moves ?? []].map(([from, now]) => ({ version: origin!.version, from, to: placeKey(now) })).filter(({ to }) => !stayed.has(to));
+}
+
+/** The same for all steps of a restoration of one file. `moves`, `brought` and `created` are what each step does. */
+function findRevived(digest: string, steps: RestoreStep[], moves: ReadonlyMap<string, Place>[], brought: Revived[], created: string[][]): Revived {
   let revived: Revived = [], version: string | undefined = digest;
-  steps.forEach(({ origin, versions }, i) => {
+  steps.forEach(({ versions }, i) => {
     revived = revived.flatMap(item => { const now = moves[i].get(item.to); return now ? [{ ...item, to: placeKey(now) }] : []; });
-    const stayed = new Set([...moves[i].values()].map(placeKey));
-    for (const [from, now] of origin?.moves ?? []) if (!stayed.has(placeKey(now))) revived.push({ version: origin!.version, from, to: placeKey(now) });
+    revived.push(...brought[i]);
     // Up to the first step with changes by others in it, each leads to a version that the file had. For the last step that says enough.
     version = version && versions?.[0] === version ? versions[1] : undefined;
     if (version && i < steps.length - 1) for (const at of created[i]) revived.push({ version, from: at, to: at });
@@ -221,8 +226,7 @@ export class MutationService {
       const plan = history.prepareRestore(action, {
         read: name => {
           const file = this.paths.sourceFile(name), content = fs.readFileSync(file, 'utf8');
-          this.revisions.observe(file, content);
-          return content;
+          return { content, version: this.revisions.observe(file, content) };
         },
         savers: (name, content, version) => this.revisions.saversSince(this.paths.sourceFile(name), content, version),
         isReplaced: (name, version, places, isBack) => this.revisions.isReplaced(this.paths.sourceFile(name), version, places, isBack),
@@ -448,9 +452,9 @@ export class MutationService {
       for (const buffer of primaryBuffers) {
         if (restoration) {
           const { file: name, after, versions, steps, added = [] } = restoration.writes[targets.indexOf(buffer)];
-          // From another version with the same content, it does not bring back the same elements. It does the same to the text at
-          // every place, so its moves hold for the elements that are there now.
-          Object.assign(buffer, { name, after, added, steps, back: versions?.[0] === buffer.digest ? versions[1] : undefined });
+          // Without `versions`, the file is not at the version that this starts from, so it does not go back to an older one either.
+          // With the same text it still does the same at every place, so its moves hold for the elements that are there now.
+          Object.assign(buffer, { name, after, added, steps, back: versions?.[1] });
           if (!isTemplateFile(buffer.file) && sourceKind(buffer.file) !== 'css') {
             parseTSX(buffer.after, { filePath: buffer.file, ...(isThemeConfig(buffer.file) ? { jsx: false } : {}) });
           }
@@ -643,7 +647,7 @@ export class MutationService {
       for (const buffer of buffers.values()) {
         if (!buffer.temporary) {
           // The text can be the same with other elements in it. Then only the version changes.
-          if (buffer.back && buffer.back !== buffer.digest) written.push(buffer);
+          if (buffer.steps && buffer.back !== buffer.digest) written.push(buffer);
           continue;
         }
         check(buffer);
@@ -703,35 +707,33 @@ export class MutationService {
         );
       }
       const revived = new Map<string, Revived>();
-      for (const { file, moves, digest, version, back, steps = [] } of written) {
+      for (const { file, before, moves, digest, version, steps = [] } of written) {
         if (!steps.length) this.options.onSaved?.(file, moves, digest, version!);
         // A file can be there under more than one name.
         const placesOf = (ids: string[]) => [...new Set(ids.flatMap(id => {
           const place = parseSourceRef(id, { allowHash: false });
           return place && bufferNamed(place.file)?.file === file ? [placeKey(place)] : [];
         }))];
-        const moved: Map<string, Place>[] = [], names: string[] = [];
-        let from = digest;
+        const moved: Map<string, Place>[] = [], saves: Revision[] = [];
+        let from = digest, old = before;
         for (const step of steps) {
           // Another program can have put the same text back since. Then History gets the names that the versions have now.
-          const to = step === steps.at(-1) ? version! : back ? step.versions![1] : markDigest(contentDigest(step.after));
+          const to = step === steps.at(-1) ? version! : step.versions?.[0] === from ? step.versions![1] : markDigest(contentDigest(step.after));
           const stepMoves = new Map<string, Place>();
           for (const { oldSourceId, newCoordinates } of step.selectionRemaps) {
             const place = parseSourceRef(oldSourceId, { allowHash: false });
             if (place && bufferNamed(place.file)?.file === file) stepMoves.set(placeKey(place), newCoordinates);
           }
+          const origin = step.origin?.version === to ? undefined : step.origin;
           step.rename(from, to);
-          this.options.onSaved?.(file, stepMoves, from, to, step.origin);
+          this.options.onSaved?.(file, stepMoves, from, to, origin);
           moved.push(stepMoves);
-          names.push(to);
-          from = to;
+          saves.push({ actor, before: old, beforeDigest: from, moves: stepMoves as Map<string, Move>, rewritten: new Set(), revived: broughtBack(origin, stepMoves) });
+          [from, old] = [to, step.after];
         }
-        const found = findRevived(digest, steps, moved, steps.map(step => placesOf(step.createdSourceIds)));
-        revived.set(file, found);
+        revived.set(file, findRevived(digest, steps, moved, saves.map(save => save.revived!), steps.map(step => placesOf(step.createdSourceIds))));
         // A jump is one save, but a change in History can name the version after any of its steps.
-        this.revisions.noteSteps(file, found, back ? [] : steps.slice(0, -1).map(({ after }, index) => ({
-          actor, before: after, beforeDigest: names[index], moves: moved[index + 1] as Map<string, Move>, rewritten: new Set(),
-        })));
+        if (saves.length) this.revisions.noteSteps(file, saves);
       }
       const result: MutationResult = {
         transactionId, success: true,
@@ -760,12 +762,15 @@ export class MutationService {
           const now = fs.readFileSync(buffer.file, 'utf8');
           // An undo is also taken out of a text that another program saved in between, if that can be done exactly.
           const back = now === buffer.after ? buffer.before : restoration ? mergeChange(buffer.file, buffer.after, buffer.before, now, this.theme) : null;
-          if (back === null || !listElements(buffer.file, back)) {
-            throw new Error(`RECOVERY_CONFLICT: Could not put ${this.paths.relative(buffer.file)} back, because another program saved it at the same moment.`);
-          }
+          const conflict = new Error(`RECOVERY_CONFLICT: Could not put ${this.paths.relative(buffer.file)} back, because another program saved it at the same moment.`);
+          if (back === null || (back !== buffer.before && !listElements(buffer.file, back))) throw conflict;
           recovery = path.join(path.dirname(buffer.file), `.glide-${randomUUID()}.tmp`);
           fs.writeFileSync(recovery, back, { encoding: 'utf8', flag: 'wx', mode: buffer.mode });
-          retryBusy(this.options.rename ?? fs.renameSync)(recovery, buffer.file);
+          retryBusy((from, to) => {
+            // What another program saved since must not be lost, also while the file is busy.
+            if (fs.readFileSync(to, 'utf8') !== now) throw conflict;
+            (this.options.rename ?? fs.renameSync)(from, to);
+          })(recovery, buffer.file);
           recovery = undefined;
         } catch (rollbackError) {
           reason += ` ${String(rollbackError)}`;

@@ -111,21 +111,25 @@ describe('undo takes back your own change', () => {
   });
 
   /** One change to two files, committed for the first one, whose undo fails at the second while another program saves the first. */
-  async function failedUndo(change: SourceChange, outside: (code: string) => string) {
+  async function failedUndo(change: SourceChange, outside: (code: string) => string, { at = [3, 5], before, later }: {
+    at?: number[]; before?: (code: string) => string; later?: (code: string) => string;
+  } = {}) {
     const page = bench({ 'A.tsx': PAGE, 'B.tsx': PAGE }), root = page.service.projectRoot;
     const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
     git('init'); git('config', 'user.email', 'test@example.invalid'); git('config', 'user.name', 'Test'); git('config', 'core.autocrlf', 'false');
     git('add', '.'); git('commit', '-m', 'initial');
     await page.service.execute('both', ['A.tsx', 'B.tsx'].map((file, index) => ({
-      operationId: String(index), filePath: file, expectedDigest: page.service.revisions.observe(path.join(root, file), PAGE), line: 3, column: 5, change,
+      operationId: String(index), filePath: file, expectedDigest: page.service.revisions.observe(path.join(root, file), PAGE), line: at[0], column: at[1], change,
     })), 'you');
     const changed = page.read('A.tsx');
     git('commit', '-m', 'by hand', '--', 'A.tsx');
+    if (before) page.outside(before, 'A.tsx');
     const { options } = page.service as unknown as { options: { rename?: typeof fs.renameSync } };
+    let full = false;
     options.rename = (from, to) => {
-      if (!String(to).endsWith('B.tsx')) return fs.renameSync(from, to);
-      page.outside(outside, 'A.tsx');
-      throw new Error('Disk full');
+      if (String(to).endsWith('B.tsx')) { page.outside(outside, 'A.tsx'); full = true; throw new Error('Disk full'); }
+      if (full && later) { page.outside(later, 'A.tsx'); later = undefined; throw Object.assign(new Error('Busy'), { code: 'EBUSY' }); }
+      return fs.renameSync(from, to);
     };
     const failed = await page.step('undo');
     options.rename = undefined;
@@ -148,6 +152,21 @@ describe('undo takes back your own change', () => {
       expect((await page.step('undo')).success).toBe(true);
       expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([theirs(PAGE), PAGE]);
     }, 30000);
+
+  test('that fails while another program saves a file twice keeps the last of those saves', async () => {
+    const { page, changed, failed } = await failedUndo(text('Mine'), code => code.replace('Foot', 'Theirs'), { later: code => code.replace('Theirs', 'Later') });
+    expect(failed.error).toMatch(/Disk full.*RECOVERY_CONFLICT: Could not put A\.tsx back/);
+    expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([PAGE.replace('Foot', 'Later'), changed]);
+  }, 30000);
+
+  test('that fails puts a file back as it was, also when it could not be read before', async () => {
+    const broken = (code: string) => code.replace('</section>', '</main>');
+    const { page, changed, failed } = await failedUndo({ type: 'retag', tagName: 'section' }, code => code, { at: [2, 3], before: broken });
+    expect(failed.error).toBe('Disk full');
+    expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([broken(changed), changed]);
+    expect((await page.step('undo')).success).toBe(true);
+    expect([page.read('A.tsx'), page.read('B.tsx')]).toEqual([PAGE, PAGE]);
+  }, 30000);
 
   test.each([['saves the same place', 'Head', 'Theirs'], ['breaks the file', 'App = (', 'App ((']])(
     'that fails while another program %s leaves that file as it is, and nothing is saved to Git before it is committed by hand', async (_, from, to) => {
@@ -493,7 +512,7 @@ describe('the change of an agent', () => {
       history.push({ actor: 'agent', description: 'Text', diffs: [{ file: 'App.tsx', before, after }], squashKey: 'text:App.tsx:3:5' });
     type('a', 'b');
     const [{ id, timestamp }] = history.getState().stack;
-    history.prepareRestore({ undo: { id, timestamp } }, { read: () => 'b', savers: () => new Set(), isReplaced: () => false, theme: defaultTailwindTheme }).confirm();
+    history.prepareRestore({ undo: { id, timestamp } }, { read: () => ({ content: 'b' }), savers: () => new Set(), isReplaced: () => false, theme: defaultTailwindTheme }).confirm();
     type('b', 'c');
     expect(history.getState().stack.map(({ undone, diffs }) => [Boolean(undone), diffs[0].before, diffs[0].after])).toEqual([[true, 'a', 'b'], [false, 'b', 'c']]);
   });
@@ -571,6 +590,115 @@ describe('a jump in the history', () => {
     if (replaced) await expect(redo).rejects.toThrow('UNDO_CONFLICT: App.tsx was changed in the same place');
     else await redo;
     expect(page.read()).toBe(replaced ? before : before.replace('Body', 'Mine'));
+  });
+
+  test('of a change to an element works however often its deletion was undone and redone since', async () => {
+    const page = bench();
+    await page.edit('you', 'p', text('Mine'));
+    await page.edit('you', 'p', { type: 'delete' });
+    page.outside(code => code.replace('Foot', 'Theirs'));
+    for (const action of ['undo', 'redo', 'undo', 'undo'] as const) await page.step(action);
+    expect(page.read()).toBe(PAGE.replace('Foot', 'Theirs'));
+  });
+
+  test('of a change to an element works after a jump that brought it back on the way', async () => {
+    const page = bench(), at = (index: number) => page.history.getState().stack.findIndex(({ id }) => id === own[index].id);
+    await page.edit('you', 'p', text('Mine'));
+    await page.edit('you', 'h1', text('Mine too'));
+    await page.edit('you', 'p', { type: 'delete' });
+    const own = page.history.getState().stack;
+    page.outside(code => code.replace('Foot', 'Theirs'));
+    await page.step('undo');
+    await page.step('redo');
+    await page.step(at(0));
+    await page.step('undo');
+    expect(page.read()).toBe(PAGE.replace('Foot', 'Theirs'));
+  });
+
+  test('of a change to an element works after an agent replaced the one beside it and the deletion was undone', async () => {
+    const page = bench();
+    await page.edit('you', 'p', text('Mine'));
+    await page.edit('you', 'p', { type: 'delete' });
+    await page.edit('agent', 'h1', { type: 'delete' });
+    await page.edit('agent', 'main', { type: 'insert-markup', markup: '<h1>Head</h1>', siblingId: 'App.tsx:3:5', position: 'before' });
+    await page.step('undo');
+    await page.step('undo');
+    expect(page.read()).toBe(PAGE);
+  });
+
+  test('is refused for an element that was replaced after a jump that changed which element it is and not the text', async () => {
+    const page = bench(), replace = async () => {
+      const line = page.read().split('\n').findIndex(code => code.includes('<h1>')) + 1;
+      await page.edit('agent', 'p', { type: 'delete' });
+      await page.edit('agent', 'main', { type: 'insert-markup', markup: '<p>Body</p>', siblingId: `App.tsx:${line}:5`, position: 'after' });
+    };
+    await replace();
+    const [{ id }] = page.history.getState().stack;
+    page.outside(code => `// Added\n${code}`);
+    await page.step(-1);
+    await replace();
+    await expect(page.step({ redo: id })).rejects.toThrow('UNDO_CONFLICT: App.tsx was changed in the same place');
+    expect(page.read()).toBe(`// Added\n${PAGE}`);
+  });
+
+  test('in a jump works for the change that was undone last, after a step that takes back another one', async () => {
+    const page = bench();
+    await page.edit('you', 'h1', text('Mine'));
+    await page.edit('you', 'p', text('Mine'));
+    await page.step({ undo: page.history.getState().stack[0].id });
+    await page.step(0);
+    expect(page.read()).toBe(PAGE.replace('Head', 'Mine'));
+  });
+
+  test('in a jump works for an element that one step brings back and the next one changes', async () => {
+    const page = bench();
+    await page.edit('you', 'main', { type: 'insert-markup', markup: '<h2>New</h2>', siblingId: 'App.tsx:3:5', position: 'after' });
+    await page.edit('you', 'h2', text('Mine'));
+    await page.edit('you', 'h2', { type: 'delete' });
+    await page.step(-1);
+    page.outside(code => `// Added\n${code}`);
+    await page.step(2);
+    expect([page.read(), page.active()]).toEqual([`// Added\n${PAGE}`, [true, true, true]]);
+  });
+
+  test('in a jump works for an element that an earlier step brings back, whatever is in its place in another file', async () => {
+    const page = bench({ 'App.tsx': PAGE, 'Card.tsx': PAGE }), root = page.service.projectRoot;
+    await page.edit('you', 'p', text('Mine'));
+    const both = await page.service.execute(randomUUID(), ['App.tsx', 'Card.tsx'].map((file, i) => ({
+      operationId: file, filePath: file, expectedDigest: page.service.revisions.observe(path.join(root, file), page.read(file)), line: 4, column: 5,
+      change: i ? text('Other') : { type: 'delete' } as SourceChange,
+    })), 'you');
+    expect(both.success, both.error).toBe(true);
+    page.outside(code => `${code}// Added\n`);
+    await page.step(-1);
+    expect([page.read(), page.read('Card.tsx')]).toEqual([`${PAGE}// Added\n`, PAGE]);
+  });
+
+  test.each([[false], [true]])('in a jump is refused for an element that was replaced, also after a step that brings back the one beside it (saved outside since: %s)', async outside => {
+    const page = bench();
+    await page.edit('you', 'main', { type: 'insert-markup', markup: '<h2>New</h2>', siblingId: 'App.tsx:3:5', position: 'after' });
+    await page.edit('you', 'h1', text('Mine'));
+    await page.step('undo');
+    await page.step('undo');
+    await page.edit('agent', 'h1', { type: 'delete' });
+    await page.edit('agent', 'main', { type: 'insert-markup', markup: '<h1>Head</h1>', siblingId: 'App.tsx:3:5', position: 'before' });
+    if (outside) page.outside(code => `// Added\n${code}`);
+    const now = page.read();
+    await expect(page.step(3)).rejects.toThrow('UNDO_CONFLICT: App.tsx was changed in the same place by');
+    expect(page.read()).toBe(now);
+  });
+
+  test.each([[0], [1]])('can go on after a jump and a redo that bring back a version from the middle of that jump (%i saves since)', async saves => {
+    const page = bench();
+    await page.edit('you', 'main', { type: 'insert-markup', markup: '<h2>New</h2>', siblingId: 'App.tsx:3:5', position: 'after' });
+    await page.edit('you', 'h2', text('Mine'));
+    page.outside(code => code.replace('Foot', 'Theirs'));
+    const all = page.read();
+    await page.step(-1);
+    await page.step('redo');
+    for (let i = 0; i < saves; i++) { page.look(); page.outside(code => `// Added\n${code}`); }
+    await page.step('redo');
+    expect(page.read()).toBe('// Added\n'.repeat(saves) + all);
   });
 
   test('keeps what another program saved in between, or does nothing at all', async () => {

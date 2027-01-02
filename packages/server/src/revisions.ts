@@ -28,7 +28,7 @@ export interface Move extends Place { hash: string; oldHash: string }
 
 export type Revived = NonNullable<MutationResult['changedFiles'][number]['revived']>;
 
-interface Revision {
+export interface Revision {
   actor: Actor;
   /** Which editor page the user saved from. Each tab is one. */
   page?: string;
@@ -40,11 +40,11 @@ interface Revision {
   rewritten: Set<string>;
   /** What an agent added, to know the same request when it comes again. */
   added?: string[];
-  /** The elements that an undo, redo or jump brought back: each place, in the version it is from and after this save. */
+  /** The elements that a step of an undo, redo or jump brought back: each place, in the version it is from and after this step. */
   revived?: Revived;
   /** Another program left the file empty or broken, which says nothing about its elements. */
   unreadable?: boolean;
-  /** For a jump through History, the saves from after its first step to the end, as if each step had been saved. */
+  /** For an undo, redo or jump, each of its steps, as if it had been a save of its own. */
   steps?: Revision[];
 }
 
@@ -416,10 +416,10 @@ export class RevisionLog {
     return opened.digest;
   }
 
-  /** Adds what an undo, redo or jump brought back to the save it just made, and the steps of the jump after the first one. */
-  noteSteps(file: string, revived: Revived, steps: Revision[]): void {
+  /** Adds the steps of an undo, redo or jump to the save it just made. */
+  noteSteps(file: string, steps: Revision[]): void {
     const save = this.find(file)?.revisions.at(-1);
-    if (save) Object.assign(save, { revived, steps });
+    if (save) save.steps = steps;
   }
 
   private append(log: FileLog, { back, ...save }: Save, content: string, elements: Element[]): string {
@@ -451,8 +451,7 @@ export class RevisionLog {
     }
     const from = log.revisions.map(({ beforeDigest }) => sameContent(beforeDigest, digest)).lastIndexOf(true);
     const saves = [...log.revisions.slice(from).map(revision => revision.moves), moves];
-    // An empty file has no elements to tell it by.
-    const same = from >= 0 && content.trim() && listElements(log.file, content, true)?.every(element => {
+    const same = from >= 0 && listElements(log.file, content, true)?.every(element => {
       const end = saves.reduce<Place | undefined>((at, save) => at && save.get(keyOf(at)), element);
       return end && keyOf(end) === keyOf(element);
     });
@@ -476,12 +475,13 @@ export class RevisionLog {
     return saves;
   }
 
-  /** The same for a version in History, as far back as Glide has the saves. A jump can have given it a name between two steps. */
+  /** Every save since a version in History, also between two steps of a jump, as far back as Glide has the saves. */
   private allSince(file: string, version: string): Revision[] {
-    const log = this.find(file), at = log?.revisions.findIndex(({ steps }) => steps?.some(step => step.beforeDigest === version)) ?? -1;
-    if (at < 0) return this.since(file, version, Infinity);
-    const steps = log!.revisions[at].steps!;
-    return [...steps.slice(steps.findIndex(step => step.beforeDigest === version)), ...this.since(file, log!.revisions[at + 1]?.beforeDigest ?? log!.digest, Infinity)];
+    const log = this.find(file), saves = (log?.revisions ?? []).flatMap(save => save.steps ?? [save]);
+    if (version === log?.digest) return [];
+    const at = saves.map(({ beforeDigest }) => beforeDigest).lastIndexOf(version);
+    if (at < 0) throw new Error('STALE_DIGEST: Glide does not have that version any more.');
+    return saves.slice(at);
   }
 
   /** Who saved the file after it held this text. Empty when Glide does not know that version any more. */
@@ -506,7 +506,9 @@ export class RevisionLog {
     const own = places.map(place => new Set([place])), seen = new Map<string, Set<string>[]>();
     let now = own, readable: string | undefined;
     for (const [index, save] of saves.entries()) {
-      if (readable === undefined) seen.set(save.beforeDigest, now);
+      // A version that came back has the same elements in the same places.
+      const known = seen.get(save.beforeDigest);
+      if (known) [now, readable] = [known, undefined]; else if (readable === undefined) seen.set(save.beforeDigest, now);
       if (save.unreadable) { readable ??= save.before; continue; }
       const older = readable ?? save.before, newer = saves[index + 1]?.before ?? this.find(file)!.content, skipped = readable !== undefined;
       readable = undefined;
@@ -533,6 +535,7 @@ export class RevisionLog {
         return back.length ? new Set([...next, ...back.map(({ to }) => to)]) : next;
       });
     }
+    now = seen.get(this.find(file)!.digest) ?? now;
     // The same text can have the element in another place, where an equal one was.
     const same = saves[0]?.before === this.find(file)!.content;
     return now.some((set, i) => !(same ? set.has(places[i]) : set.size) && ![...seen].some(([version, then]) => [...then[i]].some(place => isBack(version, place))));

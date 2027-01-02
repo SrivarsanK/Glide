@@ -1,7 +1,7 @@
 import * as crypto from 'crypto';
 import * as path from 'path';
 import { type Actor, type HistoryEntry, type HistoryRemap, type HistoryStepName, type FileDiff, type TailwindTheme, parseSourceRef } from '@srivarsank/core';
-import type { OwnSaves } from './editor-git.js';
+import { lineDigest, type OwnSaves } from './editor-git.js';
 import { mergeChange } from './merge.js';
 import { compareVersions, contentDigest, listElements } from './revisions.js';
 
@@ -338,10 +338,10 @@ export class HistoryStore {
     this.version++;
     for (const { file, before, after } of diffs) {
       const last = this.saved.get(file);
-      const own: OwnSaves = last?.after === before ? last : { file, before, texts: new Set([contentDigest(before)]), earlier: last && this.past(last) };
+      const own: OwnSaves = last?.after === before ? last : { file, before, texts: new Map([[contentDigest(before), lineDigest(before)]]), earlier: last && this.past(last) };
       if (this.touched.delete(resolvePathKey(file, this.projectRoot)) && own === last) own.interrupted = true;
       own.after = after;
-      own.texts.add(contentDigest(after));
+      own.texts.set(contentDigest(after), lineDigest(after));
       // The file that was saved last is the last one.
       this.saved.delete(file);
       this.saved.set(file, own);
@@ -354,16 +354,16 @@ export class HistoryStore {
   /** What to remember of these saves when someone else saved the file after them. */
   private past({ before, after, texts, interrupted, earlier }: OwnSaves): OwnSaves['earlier'] {
     // Changes that do not cancel each other out are only in a commit that has the last text.
-    if (before !== after) return { commits: new Map([[contentDigest(after!), true]]), other: false };
+    if (before !== after) return { commits: new Map([[lineDigest(after!), true]]), other: false };
     const { commits, other } = earlier ?? { commits: new Map<string, boolean>(), other: true };
-    for (const text of texts) commits.set(text, false);
-    if (after !== undefined) commits.set(contentDigest(after), true);
+    for (const text of texts.values()) commits.set(text, false);
+    if (after !== undefined) commits.set(lineDigest(after), true);
     return { commits, other: other && !interrupted };
   }
 
   /** Keeps only that Glide changed this file, so it has to be committed by hand unless the commit has this text. */
   private forget(file: string, after?: string): void {
-    this.saved.set(file, { file, texts: new Set(), earlier: { commits: new Map(after === undefined ? [] : [[contentDigest(after), true]]), other: false } });
+    this.saved.set(file, { file, texts: new Map(), earlier: { commits: new Map(after === undefined ? [] : [[lineDigest(after), true]]), other: false } });
   }
 
   public push(change: Omit<HistoryEntry, 'id' | 'timestamp' | 'undone' | 'actor'> & { actor?: Actor }): void {
@@ -489,11 +489,11 @@ export class HistoryStore {
 
   /**
    * Works out an undo, a redo or a jump against what the files hold now. Nothing changes before `confirm`.
-   * `read` gives a file's text, and `savers` who saved it after it held a text, at this version if that is known. `isReplaced` tells
+   * `read` gives a file's text and its version, and `savers` who saved it after it held a text, at this version if that is known. `isReplaced` tells
    * whether an element of a version was deleted since. `isBack` tells whether an earlier step of this action brings it back.
    */
   public prepareRestore(action: HistoryAction, { read, savers, isReplaced, theme }: {
-    read(file: string): string; savers(file: string, content: string, version?: string): Set<Actor>; theme(): TailwindTheme;
+    read(file: string): { content: string; version?: string }; savers(file: string, content: string, version?: string): Set<Actor>; theme(): TailwindTheme;
     isReplaced(file: string, version: string, places: string[], isBack: (version: string, place: string) => boolean): boolean;
   }) {
     const { version } = this, writes = new Map<string, FileDiff & { steps: RestoreStep[] }>(), next = new Map<HistoryEntry, HistoryEntry>();
@@ -505,21 +505,30 @@ export class HistoryStore {
       const origins = new Map<string, RestoreOrigin>();
       const diffs = entry.diffs.map(diff => {
         const [base, ours] = undo ? [diff.after, diff.before] : [diff.before, diff.after], previous = writes.get(diff.file);
-        const before = previous?.after ?? read(diff.file), after = mergeChange(diff.file, base, ours, before, theme);
-        const held = diff.versions?.[undo ? 1 : 0];
+        const { content: before, version: at } = previous ? { content: previous.after, version: previous.versions?.[1] } : read(diff.file);
+        const after = mergeChange(diff.file, base, ours, before, theme), held = diff.versions?.[undo ? 1 : 0];
         const replaced = () => {
-          if (!held || previous?.versions?.[1] === held) return false;
+          if (!held || at === held) return false;
           const { rewritten, gone } = compareVersions(diff.file, base, ours);
-          return isReplaced(diff.file, held, [...rewritten, ...gone], (version, place) => !!previous?.steps.some(({ origin, versions }) =>
-            origin ? origin.version === version && origin.moves.has(place) : versions?.[1] === version));
+          return isReplaced(diff.file, held, [...rewritten, ...gone], (version, place) => !!previous?.steps.some(({ origin }, i) => {
+            let now = origin?.version === version ? origin.moves.get(place) : undefined;
+            // Followed back through the steps, an element that was there before the first one is not one that they bring back.
+            for (; now && i >= 0; i--) {
+              const { line, column } = now, stayed = previous.steps[i].selectionRemaps.find(({ oldSourceId, newCoordinates: to }) =>
+                to.line === line && to.column === column && diffMatchesPath(diff, parseSourceId(oldSourceId)?.file ?? '', this.projectRoot));
+              if (!stayed) return true;
+              now = parseSourceId(stayed.oldSourceId)!;
+            }
+            return false;
+          }));
         };
         if (after === null || (before !== base && !listElements(diff.file, after)) || replaced()) {
           const by = [...savers(diff.file, base, held)].map(actor => BY[actor]).join(' or ') || 'a later change';
           throw new Error(`UNDO_CONFLICT: ${path.basename(diff.file)} was changed in the same place by ${by}. Nothing was ${undo ? 'undone' : 'redone'}.`);
         }
-        // With changes by others in it, the file is at a version that it was not at before.
-        const saved = before === base ? diff.versions : undefined, version = diff.versions?.[undo ? 0 : 1];
-        if ((!saved || (previous && !previous.versions)) && version) origins.set(diff.file, { version, moves: compareVersions(diff.file, ours, after).moves });
+        // With changes by others in it, the file gets a version that it was not at before. The same text can have other elements too.
+        const saved = at === held ? diff.versions : undefined, version = diff.versions?.[undo ? 0 : 1];
+        if (version) origins.set(diff.file, { version, moves: compareVersions(diff.file, ours, after).moves });
         const versions: FileDiff['versions'] = saved && undo ? [saved[1], saved[0]] : saved;
         writes.set(diff.file, {
           file: diff.file, before: previous?.before ?? before, after,

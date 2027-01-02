@@ -8,7 +8,7 @@ const sha256 = (value: string) => crypto.createHash('sha256').update(value).dige
 /** Plans an undo, redo or jump on files that still hold what Glide saved last. */
 const plan = (store: HistoryStore, action: HistoryAction) =>
   store.prepareRestore(action, {
-    read: file => store.savedDiffs().filter(diff => diff.file === file).pop()!.after, savers: () => new Set(), isReplaced: () => false, theme: defaultTailwindTheme,
+    read: file => ({ content: store.savedDiffs().filter(diff => diff.file === file).pop()!.after }), savers: () => new Set(), isReplaced: () => false, theme: defaultTailwindTheme,
   });
 
 function step(store: HistoryStore, action: HistoryAction) {
@@ -45,13 +45,13 @@ describe('HistoryStore Undo/Redo System', () => {
   test('a step names its versions until it is undone in a file that others changed since', () => {
     const file = 'notes.css', a = 'a {}\n', ab = 'a {}\nb {}\n', names = () => store.getState().stack[0].diffs[0].versions;
     store.push({ description: 'Add b', diffs: [{ file, before: a, after: ab, versions: ['one', 'two'] }] });
-    const restore = (action: HistoryAction, content: string) => {
-      const { writes, confirm } = store.prepareRestore(action, { read: () => content, savers: () => new Set(), isReplaced: () => false, theme: defaultTailwindTheme });
+    const restore = (action: HistoryAction, content: string, version?: string) => {
+      const { writes, confirm } = store.prepareRestore(action, { read: () => ({ content, version }), savers: () => new Set(), isReplaced: () => false, theme: defaultTailwindTheme });
       confirm();
       return writes[0].versions;
     };
-    expect([restore('undo', ab), names()]).toEqual([['two', 'one'], ['one', 'two']]);
-    expect([restore('redo', a), names()]).toEqual([['one', 'two'], ['one', 'two']]);
+    expect([restore('undo', ab, 'two'), names()]).toEqual([['two', 'one'], ['one', 'two']]);
+    expect([restore('redo', a, 'one'), names()]).toEqual([['one', 'two'], ['one', 'two']]);
     expect([restore('undo', `c {}\n${ab}`), names()]).toEqual([undefined, undefined]);
   });
 

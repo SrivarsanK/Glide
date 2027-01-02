@@ -13,13 +13,16 @@ export interface OwnSaves {
   /** The text before the first of these saves and after the last one. Missing when Glide no longer knows all of them. */
   before?: string;
   after?: string;
-  /** The digests of each text the file had. */
-  texts: Set<string>;
+  /** Each text the file had, by its digest, with its `lineDigest`. */
+  texts: Map<string, string>;
   /** Whether someone else saved the file in between and put the same text back. Then a commit can have a text that is not in here. */
   interrupted?: boolean;
-  /** What Glide saved before that: whether a commit with one of these texts has all of it, and whether one with any other text has. */
+  /** What Glide saved before that: whether a commit with one of these texts, by `lineDigest`, has all of it, and whether one with any other text has. */
   earlier?: { commits: Map<string, boolean>; other: boolean };
 }
+
+/** The same for a text with other line endings, because git can write them to disk in another way than it keeps them. */
+export const lineDigest = (text: string): string => contentDigest(text.replace(/\r\n/g, '\n'));
 
 /**
  * Commits what Glide changed since the last commit, and only files in which nobody else did. A file without changes since is
@@ -42,23 +45,24 @@ export function finalizeEditorChanges(projectRoot: string, saves: OwnSaves[], me
     const head = oidIn('HEAD'), staged = oidIn('');
     // Nothing is left to commit when the file, the index and the commit are the same. A deleted file is in none of them.
     if (head === staged && head === (content === undefined ? undefined : oidOf(content))) continue;
+    // Who deleted a file does not show in git, so that is not for Glide to leave out or to commit.
+    if (content === undefined) throw new Error(`GIT_CONFLICT: ${relative} was deleted after Glide changed it. Commit that yourself, or put the file back.`);
     const { before, after, texts, interrupted, earlier } = own, isHead = (text?: string) => !!head && text !== undefined && oidOf(text) === head;
     // Nothing by Glide is left when its newest text is committed, or when its changes cancel each other out and nothing is left from before.
     if (isHead(after)) continue;
     // The commit can hold any text that the file had between these saves, as it is in git or as git writes it to disk.
     const first = isHead(before);
-    const forms = head && !first ? ['blob', '--filters'].map(form => contentDigest(git(['cat-file', form, `HEAD:${relative}`]))) : [];
-    const inHead = first || forms.some(form => texts.has(form));
+    const forms = head && !first ? ['blob', '--filters'].map(form => git(['cat-file', form, `HEAD:${relative}`])) : [];
+    const inHead = first || forms.some(form => texts.has(contentDigest(form)));
     if (before === after && !inHead && !interrupted
-      && (!earlier || (forms.map(form => earlier.commits.get(form)).find(known => known !== undefined) ?? earlier.other))) continue;
+      && (!earlier || (forms.map(form => earlier.commits.get(lineDigest(form))).find(known => known !== undefined) ?? earlier.other))) continue;
     if (content === after && head === staged && inHead) { files.push(relative); continue; }
-    throw new Error(`GIT_CONFLICT: ${content === undefined ? `${relative} was deleted after Glide changed it. Commit that yourself, or put the file back.`
-      : !head || !staged ? 'Only previously tracked, clean files can be finalized automatically.'
+    throw new Error(`GIT_CONFLICT: ${!head || !staged ? 'Only previously tracked, clean files can be finalized automatically.'
       : after === undefined || content === after ? 'Preserve existing work in this file by committing manually.' : 'An editor-owned file has newer external changes.'}`);
   }
   if (!files.length) throw new Error('GIT_CONFLICT: No editor-owned changes to commit.');
-  // --only commits these working-tree paths and preserves unrelated index entries.
-  git(['commit', '--only', '-m', message, '--', ...files]);
+  // --only commits these working-tree paths and preserves unrelated index entries. A name like [slug].tsx is not a pattern.
+  git(['--literal-pathspecs', 'commit', '--only', '-m', message, '--', ...files]);
   return git(['rev-parse', 'HEAD']).trim();
 }
 

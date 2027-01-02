@@ -976,7 +976,7 @@ describe('what a running server tells the open editors', () => {
     expect(redone.selectionRemaps).toContainEqual(expect.objectContaining({ oldSourceId: id('<p>', PAGE), newCoordinates: at('<p>', SHORT) }));
   });
 
-  test('a jump that leaves a file as it is says nothing about the elements in it', async () => {
+  test('a jump that leaves the text of a file as it is tells which elements are in it now', async () => {
     const f = await startTestProject(PAGE), client = await f.connect(), { file, line, column } = target('<p>');
     const tree = async () => (await request(client, { type: 'get-tree', file }, 'tree')).digest as string;
     const edit = async (at: number, change: SourceChange) =>
@@ -989,8 +989,12 @@ describe('what a running server tells the open editors', () => {
     await edit(column, { type: 'delete' });
     expect(f.read()).toBe(PAGE);
     const version = await tree(), jumped = await request(client, { type: 'JUMP_TO_HISTORY', transactionId: randomUUID(), index: -1 });
-    expect(jumped).toMatchObject({ success: true, changedFiles: [], selectionRemaps: [], deletedSourceIds: [], createdSourceIds: [], rewrittenSourceIds: [] });
-    expect([f.read(), await tree()]).toEqual([PAGE, version]);
+    // The copy is gone, and the element that was deleted is in its place.
+    const place = `${line}:${column}`, [change] = jumped.changedFiles;
+    expect(jumped).toMatchObject({ success: true, changedFiles: [{ oldDigest: version, revived: [{ from: place, to: place }] }] });
+    expect(jumped.selectionRemaps.map(({ oldSourceId }: { oldSourceId: string }) => oldSourceId)).not.toContain(`App.tsx:${place}`);
+    expect(change.newDigest).not.toBe(version);
+    expect([f.read(), await tree()]).toEqual([PAGE, change.newDigest]);
   });
 
   test('a jump that fails does not write a file of which only the version would change', async () => {

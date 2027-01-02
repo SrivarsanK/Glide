@@ -108,6 +108,43 @@ test('nothing goes out while a file has work by Glide that is not committed, als
   expect(f.git('show', 'HEAD:Other.tsx')).toBe('next');
 }, 30000);
 
+test.each([['its work is committed', false], ['Glide changed it back', true]])(
+  'nothing goes out while the deletion of a file is not committed, also when %s', (_, back) => {
+    const { f, head, save, byHand, finalize } = project();
+    if (back) f.write('App.tsx', 'work');
+    save('App.tsx', 'glide');
+    if (back) save('App.tsx', 'work'); else byHand('App.tsx');
+    fs.rmSync(path.join(f.root, 'App.tsx'));
+    save('Other.tsx', 'next');
+    const start = head();
+    expect(finalize).toThrow('GIT_CONFLICT: App.tsx was deleted');
+    expect(head()).toBe(start);
+  }, 30000);
+
+test('a file name that git can read as a pattern commits only that file', () => {
+  const { f, save, finalize, committed } = project();
+  fs.mkdirSync(path.join(f.root, 'app')); f.write('app/[slug].tsx', 'page'); f.write('app/s.tsx', 'other page');
+  f.git('add', '.'); f.git('commit', '-m', 'pages');
+  f.write('app/s.tsx', 'work by others'); save('app/[slug].tsx', 'glide');
+  finalize();
+  expect(committed()).toBe('app/[slug].tsx');
+}, 30000);
+
+test('a commit is known by its text with any line endings, and the last time that the file had that text counts', () => {
+  const { f, save, byHand, finalize } = project(), file = 'App.tsx';
+  f.git('config', 'core.autocrlf', 'true');
+  // Glide took "one" back, and then someone else wrote it with other line endings.
+  save(file, 'one\n'); save(file, 'before');
+  f.write(file, 'one\r\n'); save(file, 'two\r\n'); save(file, 'one\r\n'); byHand(file);
+  f.write(file, 'others\r\n'); save(file, 'more\r\n'); save(file, 'others\r\n');
+  expect(finalize).toThrow('GIT_CONFLICT: No editor-owned changes to commit.');
+
+  // Here the commit has "one" by Glide, which took it back since.
+  byHand(file); save(file, 'one\n'); byHand(file); save(file, 'others\r\n');
+  f.write(file, 'work\n'); save(file, 'more\n'); save(file, 'work\n');
+  expect(finalize).toThrow('GIT_CONFLICT: Preserve existing work');
+}, 30000);
+
 test('the last changes to a file can cancel each other out while one from before is still in it', () => {
   const { f, save, byHand, finalize, committed } = project();
   save('App.tsx', 'glide'); f.write('App.tsx', 'both'); save('App.tsx', 'more'); save('App.tsx', 'both');
