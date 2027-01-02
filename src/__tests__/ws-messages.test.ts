@@ -1,3 +1,5 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { closeTestProjects, request, startTestProject } from './server-fixture.js';
 
@@ -53,4 +55,11 @@ test('a request the editor sends before any file is open keeps its own reply', a
 test.each(['nope', 'toString', 'hello'])('answers the unknown type %s', async type => {
   const f = await startTestProject(), client = await f.connect();
   expect((await request(client, { type })).error).toBe(`Unsupported message type: ${type}`);
+});
+
+test('a file that has no props to edit is refused before its version is looked at', async () => {
+  const f = await startTestProject(), client = await f.connect();
+  fs.writeFileSync(path.join(f.root, 'App.vue'), '<template><p>Hi</p></template>\n');
+  const reply = await request(client, { type: 'inspect-props', requestId: 8, file: 'App.vue', line: 1, column: 11, expectedDigest: 'old' }, 'source-props');
+  expect(reply.error).toMatch(/^UNSUPPORTED_ADAPTER: /);
 });
