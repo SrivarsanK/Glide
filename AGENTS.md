@@ -77,7 +77,7 @@ A hand check uses a local app that is not part of this repository. Rebuild Glide
 ## Ground rules
 
 - The source file is the only record. Store no design or interaction data anywhere else. A feature reads itself back from the source. Workspace-only editor UI state stays strictly in editor `localStorage` and never writes to source (artboard positions/settings and Layers lock/hide flags are keyed per project; Live Preview width, writeback mode, and canvas comment prefs are global per editor origin).
-- One writer. JSX goes through `transformJSXBatch` in `packages/ast-writer` (`mutateClass`, `mutateStyle`, or `mutateStructure`). Vue, Svelte, Astro, and HTML go through `transformTemplateBatch`. Inserts and edits of one kind produce the same code.
+- One writer. JSX goes through `transformJSXBatch` in `packages/ast-writer` (`mutateClass`, `mutateStyle`, or `mutateStructure`). Vue, Svelte, Astro, and HTML go through `transformTemplateBatch`. The server calls both through `openDocument` and `applyDocuments` in `packages/server/src/source-document.ts`, so a new file format goes there, with a page in `source-document.test.ts`. Inserts and edits of one kind produce the same code.
 - Refuse what cannot be done exactly. Throw `CODE: message` (`UNSUPPORTED_OPERATION`, `INVALID_OPERATION`, `STALE_NODE`, and the rest) and leave the file unchanged.
 - Static source only. Dynamic expressions and spreads are refused.
 - A structural change runs in its own transaction.

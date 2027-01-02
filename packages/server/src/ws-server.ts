@@ -7,7 +7,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { buildComponentTree, parseSourceRef, sameContent, GlideConfig, DEFAULT_CONFIG, loadTailwindTheme, isIgnoredWatchPath, themeConfigFile, themePanel, sanitizeClipboardMarkup, projectStylesheets, animationTokens, extractAnimationClasses, readPlainCssAnimation, readV4Animation, formatErrorMessage, formatGlideLog, isGlideDebug, sourceKind, type InspectedAnimation } from '@srivarsank/core';
 import * as path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
-import { parseJSXElements, inspectJSXAnimation, listWorkspaceObjects, readV3Animation } from '@srivarsank/ast-writer';
+import { parseJSXElements, listWorkspaceObjects, readV3Animation } from '@srivarsank/ast-writer';
 import { HistoryStore, type RestoreOrigin } from './history-manager.js';
 import { MutationService, isThemeChange, type MutationOperation } from './mutation-service.js';
 import type { OutsideSave, Place } from './revisions.js';
@@ -17,7 +17,7 @@ import { ProjectPaths } from './project-paths.js';
 import { trustedRequest } from './session-security.js';
 import type { ResolvedSource } from './source-map-resolve.js';
 import { saveUploadedAssetBuffer } from './assets.js';
-import { isTemplateFile, inspectTemplateAnimation } from './template-mutations.js';
+import { openDocument } from './source-document.js';
 import { maintainRegistryFile } from './registry-file.js';
 import { buildGlideBridgeInlineScript, isDevServerUpgrade, parsePathname, proxyUpgradeToDevServer, rewriteProxiedHtml, stripProxyPrefix } from './standalone-proxy.js';
 import {
@@ -838,9 +838,7 @@ export class GlideServer {
   /** Inspect an element's authored animation from disk (source file + project CSS/Tailwind config). */
   private inspectAnimationAt(file: string, line: number, column: number): InspectedAnimation {
     const code = fs.readFileSync(file, 'utf8');
-    const info = isTemplateFile(file)
-      ? inspectTemplateAnimation(file, code, line, column)
-      : inspectJSXAnimation(code, line, column, file);
+    const info = openDocument(file, code).inspectAnimation(line, column);
     if (info.jsAnimation) {
       return {
         animation: null,

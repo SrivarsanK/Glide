@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { ProjectPaths } from './project-paths.js';
 import { retryBusy } from './mutation-service.js';
-import { contentDigest } from './revisions.js';
+import { contentDigest } from './source-document.js';
 
 const execFileAsync = promisify(execFile);
 

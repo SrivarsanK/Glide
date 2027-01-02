@@ -34,7 +34,7 @@ import {
   type SourceEdit,
   type WorkspaceObject,
 } from '@srivarsank/core';
-import { inspectJSXProps, jsxElementRange, listWorkspaceObjects } from '@srivarsank/ast-writer';
+import { listWorkspaceObjects } from '@srivarsank/ast-writer';
 import type { HistoryAction, HistoryStore } from './history-manager.js';
 import { type MutationOperation, type MutationService } from './mutation-service.js';
 import { handleInspectScopes } from './edit-scopes.js';
@@ -45,7 +45,7 @@ import { checkOwnerEditError, ownerProofFor, UNKNOWN_OWNER } from './next-owner.
 import { checkBranchName, finalizeEditorChanges, publishBranch } from './editor-git.js';
 import { formatRelativeProjectPath } from './mutation-log.js';
 import { listProjectAssets, pastedGraphic } from './assets.js';
-import { findTemplateElementRange, isTemplateFile } from './template-mutations.js';
+import { openDocument } from './source-document.js';
 import { sendMessage, type parseRequest } from './ws-messages.js';
 
 const execFileAsync = promisify(execFile);
@@ -262,45 +262,26 @@ function handleElementSource(ws: WebSocket, message: ClientMessage<'get-element-
     const totalLines = lines.length;
     let snippet = '';
     let span: { start: number; end: number; startLine: number; startColumn: number; endLine: number; endColumn: number };
-    if (sourceKind(file) === 'jsx') {
-      const range = jsxElementRange(code, line, column, file);
-      if (!range) throw new Error('INVALID_TARGET: No JSX element starts at that position.');
-      snippet = code.slice(range.start, range.end);
-      span = {
-        start: range.start,
-        end: range.end,
-        startLine: range.startLine,
-        startColumn: range.startColumn,
-        endLine: range.endLine,
-        endColumn: range.endColumn,
-      };
+    const element = openDocument(file, code).element(line, column);
+    if (!element && sourceKind(file) === 'jsx') throw new Error('INVALID_TARGET: No JSX element starts at that position.');
+    if (element) {
+      const { start, end } = element;
+      const startPos = offsetToLineColumn(code, start);
+      const endPos = offsetToLineColumn(code, end);
+      snippet = code.slice(start, end);
+      span = { start, end, startLine: startPos.line, startColumn: startPos.column, endLine: endPos.line, endColumn: endPos.column };
     } else {
-      const tplRange = findTemplateElementRange(file, code, line, column);
-      if (tplRange) {
-        snippet = code.slice(tplRange.start, tplRange.end);
-        const startPos = offsetToLineColumn(code, tplRange.start);
-        const endPos = offsetToLineColumn(code, tplRange.end);
-        span = {
-          start: tplRange.start,
-          end: tplRange.end,
-          startLine: startPos.line,
-          startColumn: startPos.column,
-          endLine: endPos.line,
-          endColumn: endPos.column,
-        };
-      } else {
-        const startLine = Math.max(1, Math.min(totalLines, Number.isFinite(line) && line >= 1 ? Math.floor(line) : 1));
-        const endLine = Math.min(totalLines, startLine + 19);
-        snippet = lines.slice(startLine - 1, endLine).join('\n');
-        span = {
-          start: 0,
-          end: 0,
-          startLine,
-          startColumn: Math.max(1, Number.isFinite(column) && column >= 1 ? Math.floor(column) : 1),
-          endLine,
-          endColumn: (lines[endLine - 1]?.length ?? 0) + 1,
-        };
-      }
+      const startLine = Math.max(1, Math.min(totalLines, Number.isFinite(line) && line >= 1 ? Math.floor(line) : 1));
+      const endLine = Math.min(totalLines, startLine + 19);
+      snippet = lines.slice(startLine - 1, endLine).join('\n');
+      span = {
+        start: 0,
+        end: 0,
+        startLine,
+        startColumn: Math.max(1, Number.isFinite(column) && column >= 1 ? Math.floor(column) : 1),
+        endLine,
+        endColumn: (lines[endLine - 1]?.length ?? 0) + 1,
+      };
     }
     const includeFile = message.includeFile === true;
     let fullCode: string | undefined;
@@ -368,7 +349,7 @@ function requireEditTarget(
 async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipboard-paste'>, ctx: GlideWsContext): Promise<void> {
   try {
     const file = ctx.projectPaths.sourceFile(message.file);
-    if (isTemplateFile(file)) {
+    if (sourceKind(file) === 'template') {
       throw new Error('UNSUPPORTED_OPERATION: Pasting into Vue, Svelte, Astro, and HTML templates is not supported yet. Edit in source.');
     }
     const { line, column, expectedDigest, hash } = requireEditTarget(file, message, ctx);
@@ -424,7 +405,7 @@ async function handleClipboardPaste(ws: WebSocket, message: ClientMessage<'clipb
 async function handleInsertAsset(ws: WebSocket, message: ClientMessage<'insert-asset'>, ctx: GlideWsContext): Promise<void> {
   try {
     const file = ctx.projectPaths.sourceFile(message.file);
-    if (isTemplateFile(file)) {
+    if (sourceKind(file) === 'template') {
       throw new Error('UNSUPPORTED_OPERATION: Inserting new images into Vue, Svelte, Astro, and HTML templates is not supported yet; drop onto an existing <img> to replace its src, or add the tag in source.');
     }
     const { line, column, expectedDigest, hash } = requireEditTarget(file, message, ctx);
@@ -553,7 +534,6 @@ async function handleApplyAnimation(ws: WebSocket, message: ClientMessage<'apply
 function handleInspectProps(ws: WebSocket, message: ClientMessage<'inspect-props'>, ctx: GlideWsContext): void {
   try {
     const file = ctx.projectPaths.sourceFile(message.file);
-    if (sourceKind(file) !== 'jsx') throw new Error('UNSUPPORTED_ADAPTER: Property editing currently requires JSX or TSX.');
     const code = fs.readFileSync(file, 'utf8');
     const digest = ctx.mutations.revisions.observe(file, code);
     if (digest !== message.expectedDigest) {
@@ -567,7 +547,7 @@ function handleInspectProps(ws: WebSocket, message: ClientMessage<'inspect-props
       column: message.column,
       digest,
       success: true,
-      ...inspectJSXProps(code, message.line, message.column, file),
+      ...openDocument(file, code).inspectProps(message.line, message.column),
     });
   } catch (error: any) {
     sendMessage(ws, { type: 'source-props', requestId: message.requestId, success: false, error: error.message });

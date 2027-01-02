@@ -1,14 +1,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { transformJSXTransaction, v3ColorVariable, writeV3Animation, writeV3Theme, type JSXMutation } from '@srivarsank/ast-writer';
-import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseSourceRef, parseTSX, sameContent, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type Actor, type ExternalSymbolResolver, type FileDiff, type HistoryRemap, type ModuleResolver, type MutationResult, type MutationScope, type SourceChange, type TailwindTheme, type ThemeTokenWrite } from '@srivarsank/core';
+import { v3ColorVariable, writeV3Animation, writeV3Theme } from '@srivarsank/ast-writer';
+import { checkedAnimationSpec, checkedThemeToken, createModuleResolver, ensureViewTimelineRule, ensureViewTransition, findMainStylesheet, findThemeStylesheet, findVariableStylesheet, loadTailwindTheme, parseSourceRef, parseTSX, sameContent, sourceKind, themeConfigFile, v4ColorVariable, writeColorVariable, writePlainCssAnimation, writeV4Animation, writeV4Theme, type Actor, type FileDiff, type HistoryRemap, type ModuleResolver, type MutationResult, type MutationScope, type SourceChange, type TailwindTheme, type ThemeTokenWrite } from '@srivarsank/core';
 import { createFileSymbolResolver } from './external-symbols.js';
 import type { HistoryAction, HistoryStore, RestoreOrigin, RestoreStep } from './history-manager.js';
 import { mergeChange } from './merge.js';
 import { ProjectPaths } from './project-paths.js';
-import { RevisionLog, changedPlaces, compareVersions, contentDigest, listElements, markDigest, type Move, type OutsideSave, type Place, type Revision, type Revived } from './revisions.js';
-import { isTemplateFile, transformTemplateBatch } from './template-mutations.js';
+import { RevisionLog, changedPlaces, compareVersions, listElements, markDigest, type Move, type OutsideSave, type Place, type Revision, type Revived } from './revisions.js';
+import { applyDocuments, contentDigest, openDocument, type DocumentBatch, type EditResult } from './source-document.js';
 
 export { contentDigest };
 
@@ -403,8 +403,8 @@ export class MutationService {
       };
       const recordRemaps = (
         buffer: BufferState,
-        remaps: Array<{ oldLine: number; oldColumn: number; oldHash: string; newHash: string; newCoordinates: { line: number; column: number } }>,
-        removed: Array<{ line: number; column: number }> = [],
+        remaps: EditResult['remaps'],
+        removed: EditResult['removed'] = [],
       ) => {
         const newDigest = contentDigest(buffer.after);
         const canonical = buffer.file.replace(/\\/g, '/');
@@ -427,12 +427,7 @@ export class MutationService {
       const recordFileResult = (
         buffer: BufferState,
         edits: MutationOperation[],
-        transformed: {
-          code: string;
-          created: Array<{ line: number; column: number }>;
-          removed: Array<{ line: number; column: number }>;
-          remaps: Array<{ oldLine: number; oldColumn: number; oldHash: string; newHash: string; newCoordinates: { line: number; column: number } }>;
-        },
+        transformed: EditResult,
       ) => {
         createdSourceIds.push(...transformed.created.map(node => `${edits[0].filePath.replace(/\\/g, '/')}:${node.line}:${node.column}`));
         const canonical = buffer.file.replace(/\\/g, '/');
@@ -449,12 +444,7 @@ export class MutationService {
       const getModuleResolver = () => (moduleResolver ??= createModuleResolver(this.projectRoot, this.paths));
       let cachedTheme: TailwindTheme | undefined;
       const getTheme = () => (cachedTheme ??= this.theme());
-      const jsxBatches: Array<{
-        buffer: BufferState;
-        edits: MutationOperation[];
-        resolvedChains: Map<string, Set<string>>;
-        resolveExternalSymbol: ExternalSymbolResolver;
-      }> = [];
+      const batches: (DocumentBatch & { buffer: BufferState; edits: MutationOperation[]; resolvedChains: Map<string, Set<string>> })[] = [];
       const primaryBuffers = [...buffers.values()];
       for (const buffer of primaryBuffers) {
         if (restoration) {
@@ -462,7 +452,7 @@ export class MutationService {
           // Without `versions`, the file is not at the version that this starts from, so it does not go back to an older one either.
           // With the same text it still does the same at every place, so its moves hold for the elements that are there now.
           Object.assign(buffer, { name, after, added, steps, back: versions?.[1] });
-          if (!isTemplateFile(buffer.file) && sourceKind(buffer.file) !== 'css') {
+          if (!['css', 'template'].includes(sourceKind(buffer.file))) {
             parseTSX(buffer.after, { filePath: buffer.file, ...(isThemeConfig(buffer.file) ? { jsx: false } : {}) });
           }
           continue;
@@ -522,12 +512,6 @@ export class MutationService {
           applied[operations.indexOf(edit)] = followed;
           return followed;
         });
-        if (isTemplateFile(buffer.file)) {
-          const transformed = transformTemplateBatch(buffer.file, buffer.before, edits, getTheme());
-          buffer.after = transformed.code;
-          recordFileResult(buffer, edits, transformed);
-          continue;
-        }
         const resolvedChains = new Map<string, Set<string>>();
         const recordChain = (target: string, files: Iterable<string>) => {
           let set = resolvedChains.get(target);
@@ -546,19 +530,11 @@ export class MutationService {
             }
           },
         });
-        jsxBatches.push({ buffer, edits, resolvedChains, resolveExternalSymbol });
+        batches.push({ document: openDocument(buffer.file, buffer.before), buffer, edits, resolvedChains, resolveExternalSymbol });
       }
-      if (jsxBatches.length > 0) {
-        const tx = transformJSXTransaction(
-          jsxBatches.map(item => ({
-            filePath: item.buffer.file,
-            source: item.buffer.before,
-            operations: item.edits as JSXMutation[],
-            resolveExternalSymbol: item.resolveExternalSymbol,
-          })),
-          { theme: getTheme() },
-        );
-        const batchByFile = new Map(jsxBatches.map(item => [item.buffer.file, item]));
+      if (batches.length > 0) {
+        const tx = applyDocuments(batches, { theme: getTheme() });
+        const batchByFile = new Map(batches.map(item => [item.buffer.file, item]));
         for (const sideEffect of tx.sideEffects) {
           const extKind = sourceKind(sideEffect.targetFile);
           if (extKind !== 'jsx' && extKind !== 'ts') {
@@ -592,7 +568,7 @@ export class MutationService {
           }
         }
         tx.files.forEach((transformed, index) => {
-          const { buffer, edits } = jsxBatches[index];
+          const { buffer, edits } = batches[index];
           buffer.after = transformed.code;
           recordFileResult(buffer, edits, transformed);
         });

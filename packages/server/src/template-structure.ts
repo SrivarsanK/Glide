@@ -60,7 +60,8 @@ function point(ref: unknown): { line: number; column: number; hash?: string } | 
   if (typeof ref !== 'string' || !ref) return null;
   const parsed = parseSourceRef(ref, { allowHash: true, allowLocal: true, minCoord: 0 });
   if (!parsed) throw new Error('INVALID_TARGET: Select an authored source element. A canvas selector is not a source reference.');
-  return { line: parsed.line, column: parsed.column, ...(parsed.hash ? { hash: parsed.hash } : {}) };
+  // A local reference counts its columns from 0.
+  return { line: parsed.line, column: parsed.column + (parsed.local ? 1 : 0), ...(parsed.hash ? { hash: parsed.hash } : {}) };
 }
 
 function lineStart(code: string, offset: number): number {

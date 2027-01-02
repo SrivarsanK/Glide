@@ -10,7 +10,7 @@ import { finalizeEditorChanges } from '../../packages/server/src/editor-git.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
 import { MutationService } from '../../packages/server/src/mutation-service.js';
 import { mergeChange } from '../../packages/server/src/merge.js';
-import { contentDigest } from '../../packages/server/src/revisions.js';
+import { contentDigest } from '../../packages/server/src/source-document.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });

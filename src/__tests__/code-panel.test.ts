@@ -782,6 +782,8 @@ describe('E6 server get-element-source full file and exact spans', () => {
       expect(brief.success).toBe(true);
       expect(brief.fullCode).toBeUndefined();
 
+      expect((await ask({ file: 'src/App.tsx', line: 4, column: 8 })).error).toMatch(/^INVALID_TARGET: /);
+
       // Vue, Svelte, Astro, HTML exact template spans
       const vue = await ask({ file: 'src/Card.vue', line: 3, column: 5, includeFile: true });
       expect(vue.success).toBe(true);

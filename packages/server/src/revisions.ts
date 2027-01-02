@@ -1,9 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
-import * as t from '@babel/types';
-import { computeNodeHash, parseTSX, sameContent, sourceKind, type Actor, type MutationResult } from '@srivarsank/core';
-import { isTemplateFile, listTemplateSpans } from './template-mutations.js';
+import { randomUUID } from 'node:crypto';
+import { computeNodeHash, sameContent, type Actor, type MutationResult } from '@srivarsank/core';
+import { contentDigest, openDocument, type ElementRecord } from './source-document.js';
 
 /** How many saves of one file an edit can be behind and still be followed. */
 const KEPT_REVISIONS = 100;
@@ -12,10 +11,6 @@ const KEPT_FOR_HISTORY = 1_000;
 const KEPT_DIGESTS = 10_000;
 /** Each of them is read again whenever a page renders, which takes about half a millisecond on Windows. */
 const KEPT_FILES = 200;
-
-export function contentDigest(content: string): string {
-  return createHash('sha256').update(content).digest('hex');
-}
 
 /** Another name for a version with this digest, for when other elements can be in it than in one that had the name before. */
 export const markDigest = (digest: string) => `${digest}~${randomUUID().slice(0, 8)}`;
@@ -167,14 +162,8 @@ function followLine(hunks: LineHunk[], { line, column }: Place): Place | undefin
 /** Every element that has a known end, with the lines it spans, or null when the file does not parse. */
 export function listElements(file: string, code: string, unclosed = false): Element[] | null {
   try {
-    const spans: { line: number; column: number; start: number; end: number }[] = [];
-    if (isTemplateFile(file)) spans.push(...listTemplateSpans(file, code).filter(span => unclosed || span.whole !== false));
-    else if (sourceKind(file) === 'jsx') {
-      t.traverseFast(parseTSX(code, { filePath: file }), node => {
-        if (t.isJSXElement(node)) spans.push({ line: node.loc!.start.line, column: node.loc!.start.column + 1, start: node.start!, end: node.end! });
-      });
-    }
-    return spans.map(({ line, column, start, end }) => {
+    const elements = openDocument(file, code).elements().filter(({ fragment, whole }) => !fragment && (whole || unclosed));
+    return elements.map(({ line, column, start, end }) => {
       const source = code.slice(start, end);
       return { line, column, start, end, endLine: line + source.split('\n').length - 1, tag: /^<[^\s/>]*/.exec(source)?.[0] ?? '', hash: computeNodeHash(source) };
     });
@@ -187,23 +176,14 @@ const keyOf = ({ line, column }: Place) => `${line}:${column}`;
  * What the element at `place` is in, from the outside in: the nearest element around it, and the fragments between the two.
  * With `beside`, also the element that is so many places after it.
  */
-function containersOf(file: string, code: string, place: Place, beside = 0): (Place & { fragment: boolean })[] | undefined {
-  const nodes: (Place & { start: number; end: number; fragment: boolean; children?: t.Node[] })[] = [];
-  try {
-    if (isTemplateFile(file)) nodes.push(...listTemplateSpans(file, code).map(span => ({ ...span, fragment: false })));
-    else {
-      t.traverseFast(parseTSX(code, { filePath: file }), node => {
-        if (!t.isJSXElement(node) && !t.isJSXFragment(node)) return;
-        const { loc, children } = node;
-        nodes.push({ line: loc!.start.line, column: loc!.start.column + 1, start: node.start!, end: node.end!, fragment: t.isJSXFragment(node), children });
-      });
-    }
-  } catch { return undefined; }
+function containersOf(file: string, code: string, place: Place, beside = 0): readonly ElementRecord[] | undefined {
+  let nodes: readonly ElementRecord[];
+  try { nodes = openDocument(file, code).elements(); } catch { return undefined; }
   const inner = nodes.find(node => keyOf(node) === keyOf(place));
   const around = nodes.filter(({ start, end }) => inner && start < inner.start && inner.end <= end);
-  const siblings = around.at(-1)?.children?.filter(child => t.isJSXElement(child)) ?? [];
-  const next = beside ? siblings[siblings.findIndex(child => child.start === inner?.start) + beside] : undefined;
-  return [...around.slice(Math.max(around.map(node => !node.fragment).lastIndexOf(true), 0)), ...nodes.filter(({ start }) => start === next?.start)];
+  const siblings = around.at(-1)?.children ?? [];
+  const next = beside && inner ? siblings[siblings.indexOf(inner.start) + beside] : undefined;
+  return [...around.slice(Math.max(around.map(node => !node.fragment).lastIndexOf(true), 0)), ...nodes.filter(({ start }) => start === next)];
 }
 
 /** Whether the tab that sends an edit made this save too. */

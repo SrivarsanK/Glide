@@ -90,11 +90,13 @@ test('an edit without a version uses the one the agent last read, never the one 
 });
 
 test('edit refusals come back as readable tool errors', async () => {
-  const { ctx } = project();
+  const { ctx, root } = project();
   const stale = await call(ctx, 'update_styles', { source: 'App.tsx:3:5', styles: { color: 'red' }, expectedDigest: 'old' });
   expect(stale).toMatchObject({ error: true });
   expect(stale.text).toMatch(/STALE_DIGEST.*get_tree/s);
   expect((await call(ctx, 'get_source', { source: 'App.tsx:99:1' })).text).toMatch(/INVALID_TARGET/);
+  fs.writeFileSync(path.join(root, 'Broken.tsx'), 'const a = <p>');
+  expect((await call(ctx, 'get_source', { source: 'Broken.tsx:1:11' })).text).toMatch(/Unexpected token/);
   expect((await call(ctx, 'get_source', { source: '../outside.tsx:1:1' })).error).toBe(true);
   expect((await call(ctx, 'get_selection')).text).toMatch(/NO_EDITOR/);
   expect(() => parseReference('App.tsx')).toThrow(/INVALID_TARGET/);
