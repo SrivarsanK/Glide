@@ -254,6 +254,34 @@ describe('E6 code panel core helpers', () => {
     expect(tplLines[2].some(t => t.type === 'keyword' && t.text === 'const')).toBe(true);
   });
 
+  test('createCodeHighlighter keeps an apostrophe in markup text out of strings', () => {
+    const highlighter = createCodeHighlighter();
+    const samples = [
+      { line: "const a = <p>Don't stop</p>;", text: "Don't stop" },
+      { line: "<p>It's here</p>", text: "It's here" },
+    ];
+    for (const lang of ['tsx', 'jsx', 'vue', 'svelte', 'astro', 'html'] as const) {
+      for (const { line, text } of samples) {
+        const tokens = highlighter.tokenizeLines(line, lang)[0];
+        expect(tokens.map(t => t.text).join('')).toBe(line);
+        expect(tokens.some(t => t.type === 'string')).toBe(false);
+        expect(tokens.find(t => t.text === text)).toEqual({ type: 'plain', text });
+        const closeIndex = tokens.findIndex(t => t.text === '</');
+        expect(tokens.slice(closeIndex).some(t => t.type === 'tag' && t.text === 'p')).toBe(true);
+      }
+    }
+
+    const code = "'a' className='box' return'x'";
+    const codeTokens = highlighter.tokenizeLines(code, 'tsx')[0];
+    expect(codeTokens.map(t => t.text).join('')).toBe(code);
+    expect(codeTokens.filter(t => t.type === 'string').map(t => t.text)).toEqual(["'a'", "'box'", "'x'"]);
+
+    const tag = "<p className='box'>Don't</p>";
+    const tagTokens = highlighter.tokenizeLines(tag, 'tsx')[0];
+    expect(tagTokens.map(t => t.text).join('')).toBe(tag);
+    expect(tagTokens.filter(t => t.type === 'string').map(t => t.text)).toEqual(["'box'"]);
+  });
+
   test('detects YAML extensions and highlights mappings, scalars, comments, and markers losslessly', () => {
     expect(detectCodeLanguage('.github/workflows/ci.yml')).toBe('yaml');
     expect(detectCodeLanguage('PNPM-WORKSPACE.YAML')).toBe('yaml');

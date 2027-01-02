@@ -755,8 +755,17 @@ export function createCodeHighlighter() {
           continue;
         }
 
+        // In markup, an apostrophe in text such as Don't is not a string start.
+        // It starts a string only when the word before it is a keyword, as in return'x'.
+        let textApostrophe = false;
+        if (isMarkup && ch === "'" && i > 0 && /[A-Za-z0-9]/.test(line[i - 1])) {
+          let w = i;
+          while (w > 0 && /[A-Za-z0-9_$]/.test(line[w - 1])) w--;
+          textApostrophe = !KEYWORDS.has(line.slice(w, i));
+        }
+
         // Quoted strings and single/multi-line template strings
-        if (!mdxProse && (ch === '"' || (!isJson && (ch === "'" || (hasJs && ch === BACKTICK))))) {
+        if (!mdxProse && !textApostrophe && (ch === '"' || (!isJson && (ch === "'" || (hasJs && ch === BACKTICK))))) {
           const quote = ch;
           let j = i + 1;
           let closed = false;
