@@ -110,6 +110,11 @@ describe('what is not clear is refused', () => {
     ['border: 1px solid red', 'borderColor'], ['border-top: 1px solid red', 'borderColor'], ['border-color: red', 'borderTopColor'], ['inset: 0', 'top'],
     ['border-radius: 4px', 'borderTopLeftRadius'], ['background: red', 'backgroundColor'], ['font: 12px/1 Inter', 'lineHeight'], ['flex: 1', 'flexGrow'],
     ['gap: 4px', 'rowGap'], ['overflow: auto', 'overflowX'], ['place-items: center', 'alignItems'], ['all: unset', 'color'],
+    ['COLOR: red !important', 'color'], ['Padding: 8px', 'paddingTop'], ['grid: auto / 2fr', 'gridTemplateColumns'], ['grid-row-gap: 4px', 'rowGap'], ['grid-column-gap: 4px', 'columnGap'],
+    ['inline-size: 4px', 'width'], ['max-block-size: 4px', 'maxHeight'], ['scroll-margin: 4px', 'scrollMarginTop'], ['background-position-x: 4px', 'background'],
+    ['white-space: pre', 'textWrapMode'], ['column-rule: 1px solid', 'columnRuleWidth'], ['word-wrap: normal', 'overflowWrap'],
+    // In a right-to-left page the inline start is on the right.
+    ['margin-right: 4px; margin-inline-start: 8px', 'marginRight'], ['border-start-start-radius: 4px', 'borderTopRightRadius'],
   ])('"%s" when %s changes', (authored, property) => {
     expect(() => write(`.card { ${authored}; }`, { [property]: 'inherit' })).toThrow(/^UNSUPPORTED_OPERATION: /);
   });
@@ -117,9 +122,16 @@ describe('what is not clear is refused', () => {
   test.each([
     ['padding: 8px; padding-top: 4px', 'paddingTop', 'padding: 8px; padding-top: 1px'], ['border: 0', 'borderRadius', 'border: 0; border-radius: 1px'],
     ['flex: 1', 'flexDirection', 'flex: 1; flex-direction: 1px'], ['padding-left: 2px', 'paddingRight', 'padding-left: 2px; padding-right: 1px'],
-    ['border-width: 2px', 'borderColor', 'border-width: 2px; border-color: 1px'],
+    ['border-width: 2px', 'borderColor', 'border-width: 2px; border-color: 1px'], ['margin-inline: auto', 'marginTop', 'margin-inline: auto; margin-top: 1px'],
+    ['--Color: red', 'color', '--Color: red; color: 1px'], ['COLOR: red', 'color', 'COLOR: 1px'],
   ])('but "%s" and %s do not get in each other\'s way', (authored, property, result) => {
     expect(write(`.card { ${authored}; }`, { [property]: '1px' })).toBe(`.card { ${result}; }`);
+  });
+
+  test.each([
+    ['border: 1px solid red; border-width: 2px', 'borderWidth'], ['padding: 8px; padding-top: 4px', 'paddingTop'], ['padding-top: 4px; padding: 8px', 'padding'],
+  ])('"%s" when %s is removed, because the other one decides it then', (authored, property) => {
+    expect(() => write(`.card { ${authored}; }`, { [property]: '' })).toThrow(/^UNSUPPORTED_OPERATION: .*also sets/);
   });
 
   test.each(['red; margin: 0', 'red } .x { color: blue', 'red {', 'red /* x', 'x */ red', 'red\nblue', 'url(https://x.test/a.png)', 'URL (a)', 'image-set("https://x.test/a.png" 1x)', '-webkit-image-set("a.png" 1x)', 'src("a.png")', 'calc(1px', '1px)', 'expression(alert(1))', '@import "a"',

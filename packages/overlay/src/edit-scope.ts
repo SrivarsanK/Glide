@@ -259,7 +259,7 @@ export function createEditScope(options: EditScopeOptions) {
    */
   function chooseDefault(): void {
     const format = options.captureStyleFormat();
-    let chosen = !format || !options.hasTailwind() ? scopesList.findIndex(isCssClass) : -1;
+    let chosen = !format || (format === 'inline' && !options.hasTailwind()) ? scopesList.findIndex(isCssClass) : -1;
     if (chosen < 0) {
       chosen = 0;
       if (format !== 'inline') {

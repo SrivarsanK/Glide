@@ -24,7 +24,7 @@ export function writeClassRule(css: string, className: string, styles: Record<st
   const own = matches.filter(one => one.selectors.length === 1).map(one => one.node);
   if (!own.length) refuse(`The stylesheet has no rule that is just for ${where}. Add one in source first.`);
   for (const [property, value] of entries) {
-    const setters = matches.filter(one => declarations(one.node).some(decl => overlap(decl.prop, property)));
+    const setters = matches.filter(one => declarations(one.node).some(decl => overlap(nameOf(decl), property)));
     if (setters.some(one => one.selectors.length > 1)) refuse(`A rule that ${where} shares with other selectors sets ${property}. Edit it in source.`);
     if (setters.length > 1 || (!setters.length && own.length > 1)) refuse(`The stylesheet has more than one rule for ${where}. Edit ${property} in source.`);
     write(setters[0]?.node ?? own[0], property, value, where);
@@ -38,9 +38,11 @@ function parse(css: string): Root {
 }
 
 function write(rule: Rule | AtRule, property: string, value: string, where: string): void {
-  const all = declarations(rule), same = all.filter(decl => decl.prop === property), old = same[0];
+  const all = declarations(rule), same = all.filter(decl => nameOf(decl) === property), old = same[0];
   if (same.length > 1) refuse(`The rule for ${where} sets ${property} more than once. Edit it in source.`);
-  const others = all.filter(decl => decl !== old && overlap(decl.prop, property)), other = others.find(decl => !old || all.indexOf(decl) > all.indexOf(old));
+  const others = all.filter(decl => decl !== old && overlap(nameOf(decl), property));
+  // A later one wins over the value, and an earlier one comes back when the value is removed.
+  const other = others.find(decl => !old || !value || all.indexOf(decl) > all.indexOf(old));
   if (!old && !value && !others.length) return;
   if (other) refuse(`The rule for ${where} also sets ${other.prop}, which decides ${property} too. Edit it in source.`);
   if (old?.important || others.some(decl => decl.important)) refuse(`The rule for ${where} sets ${property} with !important. Edit it in source.`);
@@ -62,7 +64,20 @@ function append(rule: Rule | AtRule, prop: string, value: string, last: Declarat
   if (!beside) Object.assign(rule.raws, { semicolon: true, after: undefined });
 }
 
+const nameOf = ({ prop }: Declaration) => prop.startsWith('--') ? prop : prop.toLowerCase();
+
 const declarations = (rule: Container) => (rule.nodes ?? []).filter((node): node is Declaration => node.type === 'decl');
+
+/** Whether a rule gives this class to its own elements too. `isSheet` gets the file that the class comes from, or nothing for a class of this stylesheet. */
+export function composesClass(css: string, className: string, isSheet: (from?: string) => boolean): boolean {
+  let found = false;
+  parse(css).walkDecls(/^compose(?:s|-with)$/i, ({ value }) => {
+    for (const [names, from] of value.split(',').map(part => part.trim().split(/\s+from\s+/))) {
+      found ||= names.split(/\s+/).includes(className) && from !== 'global' && isSheet(from?.slice(1, -1));
+    }
+  });
+  return found;
+}
 
 /** Every block with declarations, with its whole selectors and the widths it is for. One under another condition is left out. */
 function containers(root: Root): { node: Rule | AtRule; selectors: string[]; widths: string[] }[] {
@@ -112,32 +127,38 @@ function checkedValue(name: string, value: string): string {
 const invalid = (reason: string): never => { throw new Error(`INVALID_PROP: ${reason}`); };
 
 const SIDES = ['top', 'right', 'bottom', 'left'];
-// shortcut: inline is left to right and block is top to bottom, so other writing modes need the direction of the element here.
+// The direction of the page decides on which side the inline start is, so it counts as both.
+// shortcut: block is top to bottom, so vertical text needs the writing mode of the element here.
 const LOGICAL: Record<string, string[]> = {
-  inline: ['left', 'right'], 'inline-start': ['left'], 'inline-end': ['right'], block: ['top', 'bottom'], 'block-start': ['top'], 'block-end': ['bottom'],
+  ...Object.fromEntries(['inline', 'inline-start', 'inline-end'].map(side => [side, ['left', 'right']])), block: ['top', 'bottom'], 'block-start': ['top'], 'block-end': ['bottom'],
 };
 const parts = (name: string, ...ends: string[]) => ends.map(end => `${name}-${end}`);
+const radii = (...rows: string[]) => rows.flatMap(row => [`border-${row}-left-radius`, `border-${row}-right-radius`]);
 const SHORTHANDS = new Map<string, string[]>([
-  ['border-radius', ['border-top-left-radius', 'border-top-right-radius', 'border-bottom-right-radius', 'border-bottom-left-radius']],
-  ['background', parts('background', 'color', 'image', 'position', 'size', 'repeat', 'origin', 'clip', 'attachment')],
+  ['border-radius', radii('top', 'bottom')],
+  ...['start', 'end'].flatMap((one): [string, string[]][] => [[`border-start-${one}-radius`, radii('top')], [`border-end-${one}-radius`, radii('bottom')]]),
+  ...['', 'min-', 'max-'].flatMap((one): [string, string[]][] => [[`${one}inline-size`, [`${one}width`]], [`${one}block-size`, [`${one}height`]]]),
+  ['background', parts('background', 'color', 'image', 'position', 'size', 'repeat', 'origin', 'clip', 'attachment')], ['background-position', parts('background-position', 'x', 'y')],
   ['font', [...parts('font', 'style', 'variant', 'weight', 'stretch', 'size', 'family'), 'line-height']],
   ['flex', parts('flex', 'grow', 'shrink', 'basis')], ['flex-flow', parts('flex', 'direction', 'wrap')],
-  ['gap', ['row-gap', 'column-gap']], ['grid-gap', ['row-gap', 'column-gap']],
-  ['overflow', parts('overflow', 'x', 'y')], ['outline', parts('outline', 'width', 'style', 'color')],
-  ['text-decoration', parts('text-decoration', 'line', 'style', 'color', 'thickness')],
+  ['gap', ['row-gap', 'column-gap']], ['grid-gap', ['row-gap', 'column-gap']], ['grid-row-gap', ['row-gap']], ['grid-column-gap', ['column-gap']],
+  ['overflow', parts('overflow', 'x', 'y')], ['overflow-inline', ['overflow-x']], ['overflow-block', ['overflow-y']], ['overscroll-behavior', parts('overscroll-behavior', 'x', 'y')],
+  ['outline', parts('outline', 'width', 'style', 'color')], ['column-rule', parts('column-rule', 'width', 'style', 'color')],
+  ['text-decoration', parts('text-decoration', 'line', 'style', 'color', 'thickness')], ['text-emphasis', parts('text-emphasis', 'style', 'color')],
+  ['white-space', ['white-space-collapse', 'text-wrap-mode']], ['text-wrap', parts('text-wrap', 'mode', 'style')], ['word-wrap', ['overflow-wrap']],
   ['list-style', parts('list-style', 'type', 'position', 'image')], ['columns', ['column-width', 'column-count']],
-  ['grid-row', parts('grid-row', 'start', 'end')], ['grid-column', parts('grid-column', 'start', 'end')],
-  ['grid-area', [...parts('grid-row', 'start', 'end'), ...parts('grid-column', 'start', 'end')]],
-  ['grid-template', parts('grid-template', 'rows', 'columns', 'areas')],
+  ['grid-row', parts('grid-row', 'start', 'end')], ['grid-column', parts('grid-column', 'start', 'end')], ['grid-area', ['grid-row', 'grid-column']],
+  ['grid-template', parts('grid-template', 'rows', 'columns', 'areas')], ['grid', ['grid-template', ...parts('grid-auto', 'rows', 'columns', 'flow')]],
   ['place-items', ['align-items', 'justify-items']], ['place-content', ['align-content', 'justify-content']], ['place-self', ['align-self', 'justify-self']],
   ['transition', parts('transition', 'property', 'duration', 'timing-function', 'delay', 'behavior')],
   ['animation', parts('animation', 'name', 'duration', 'timing-function', 'delay', 'iteration-count', 'direction', 'fill-mode', 'play-state', 'timeline')],
+  ['mask', parts('mask', 'image', 'position', 'size', 'repeat', 'origin', 'clip', 'composite', 'mode')], ['container', parts('container', 'name', 'type')],
 ]);
 
 /** The single properties that this one sets. */
 function singles(property: string): string[] {
-  const box = /^(margin|padding|border|inset)(?:-(top|right|bottom|left|(?:inline|block)(?:-start|-end)?))?(?:-(width|style|color))?$/.exec(property);
-  if (!box) return SHORTHANDS.get(property) ?? [property];
+  const box = /^(margin|padding|border|inset|scroll-margin|scroll-padding)(?:-(top|right|bottom|left|(?:inline|block)(?:-start|-end)?))?(?:-(width|style|color))?$/.exec(property);
+  if (!box) return SHORTHANDS.get(property)?.flatMap(singles) ?? [property];
   const [, name, side, kind] = box, sides = side ? LOGICAL[side] ?? [side] : SIDES;
   if (name === 'inset') return sides;
   return sides.flatMap(one => name === 'border' ? (kind ? [kind] : ['width', 'style', 'color']).map(end => `border-${one}-${end}`) : `${name}-${one}`);

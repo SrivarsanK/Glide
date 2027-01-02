@@ -2,11 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { createModuleResolver, defaultTailwindTheme } from '@srivarsank/core';
+import { createModuleResolver, defaultTailwindTheme, type SourceChange, type SourceEdit } from '@srivarsank/core';
 import { countModuleClass, moduleClassAt } from '@srivarsank/ast-writer';
 import { ProjectPaths } from '../../packages/core/src/project-paths.js';
 import { HistoryStore } from '../../packages/server/src/history-manager.js';
-import { contentDigest, MutationService } from '../../packages/server/src/mutation-service.js';
+import { contentDigest, MutationService, type MutationOperation } from '../../packages/server/src/mutation-service.js';
 import { forgetModuleUses, projectModuleUses } from '../../packages/server/src/module-class-uses.js';
 import { createClassCheck } from '../../packages/overlay/src/editor/class-check.js';
 
@@ -18,6 +18,8 @@ describe('the CSS Modules class of an element', () => {
   test.each([
     'className={styles.card}', "className={styles['card']}", "className={cn(styles.card, 'p-2')}", "className={clsx('p-2', on && 'flex', styles.card)}",
     'className={`p-2 ${styles.card}`}', "className={styles.card + ' p-2'}", "className={cn(['p-2', styles.card])}", '{...props} className={styles.card}',
+    'className={`${on} ${styles.card} ${size}`}', "className={size + ' ' + styles.card}", "className={`${size} ` + styles.card + ` ${on}`}",
+    'className={cn(styles.card, styles.card)}', 'className={cn(on && styles.card, styles.card)}',
   ])('%s', attributes => {
     expect(classOf(attributes)).toEqual({ specifier: './Card.module.css', className: 'card' });
   });
@@ -31,6 +33,8 @@ describe('the CSS Modules class of an element', () => {
     ['two classes', 'className={cn(styles.card, styles.big)}', /more than one/], ['a class that is not always there', 'className={cn(on && styles.card)}', /code/i],
     ['one of two', 'className={on ? styles.card : "p-2"}', /code/i], ['a name that code makes', 'className={styles[size]}', /code/i],
     ['a helper that Glide does not know', 'className={pick(styles.card)}', /code/i], ['a spread that can replace it', 'className={styles.card} {...props}', /spread/],
+    ...["styles.card + '-big'", "'x-' + styles.card", 'styles.card + size', 'size + styles.card', '`${styles.card}-big`', '`x-${styles.card}`', '`${size}${styles.card}`', '`${styles.card}${size}`',
+      "`${styles.card}` + '-big'", "cn(styles.card + '-big')", "['p-2', styles.card]"].map((value): [string, string, RegExp] => [`a part of another word, ${value}`, `className={${value}}`, /code/i]),
   ])('%s has a reason instead', (_name, attributes, reason) => {
     expect(classOf(attributes)).toEqual({ reason: expect.stringMatching(reason) });
   });
@@ -50,6 +54,7 @@ describe('the CSS Modules class of an element', () => {
   test('is counted by element, and uses that cannot be read are told', () => {
     const count = (body: string) => countModuleClass(IMPORT + body, specifier => specifier.startsWith('./Card'), 'card', 'Card.tsx');
     expect(count('export const A = () => <><i className={styles.card} /><b className={cn(styles.card, styles.big)} /><u className={styles.big} /></>;')).toEqual({ uses: 2, more: false });
+    expect(count('export const A = () => <i className={cn(styles.card, on && styles.card)} />;')).toEqual({ uses: 1, more: false });
     expect(countModuleClass('import { card } from "./Card.module.css"; export const A = () => <i className={card} />;', () => true, 'card', 'A.tsx')).toEqual({ uses: 0, more: true });
     expect(count('const name = styles.card; export const A = ({ x }: any) => <><i className={styles[x]} /><b className={styles.card} /></>;')).toEqual({ uses: 1, more: true });
   });
@@ -85,9 +90,9 @@ function project(files: Record<string, string> = {}) {
   const edit = (marker: string, change: object, extra: object = {}) => {
     const code = read('src/Card.tsx'), before = code.slice(0, code.indexOf(marker)).split('\n');
     return { operationId: `op-${id++}`, filePath: 'src/Card.tsx', expectedDigest: contentDigest(code), line: before.length, column: before.at(-1)!.length + 1,
-      sideEffectDigests: { 'src/Card.module.css': contentDigest(read('src/Card.module.css')) }, change: change as any, ...extra };
+      sideEffectDigests: { 'src/Card.module.css': contentDigest(read('src/Card.module.css')) }, change: change as SourceChange, ...extra };
   };
-  const save = (...edits: ReturnType<typeof edit>[]) => service.execute(`tx-${id++}`, edits);
+  const save = (...edits: MutationOperation[]) => service.execute(`tx-${id++}`, edits);
   return { root, read, write, service, history, edit, save };
 }
 const card = { classTarget: { kind: 'css-class', className: 'card' } };
@@ -134,7 +139,7 @@ describe('saving into the class', () => {
 
   test('writes nothing for a version of the stylesheet that is not the newest, or that is not named', async () => {
     const p = project(), edit = p.edit('<section', { type: 'class', property: 'color', value: 'navy', ...card });
-    expect(await p.save({ ...edit, sideEffectDigests: undefined as any })).toMatchObject({ success: false, error: expect.stringContaining('STALE_DIGEST') });
+    expect(await p.save({ ...edit, sideEffectDigests: undefined })).toMatchObject({ success: false, error: expect.stringContaining('STALE_DIGEST') });
     const mine = SHEET.replace('8px', '9px');
     p.write('src/Card.module.css', mine);
     expect((await p.save(edit)).success).toBe(false);
@@ -150,7 +155,8 @@ describe('saving into the class', () => {
     ['a step from a value', '<section', { type: 'class', property: 'marginTop', value: '+=1px', ...card }, /^INVALID_PROP: /],
     ['a value that ends the rule', '<section', { type: 'class', property: 'color', value: 'red } body { color: red', ...card }, /^INVALID_PROP: /],
     ['an old position of the element', '<section', { type: 'class', property: 'color', value: 'navy', ...card, hash: 'x' }, /^STALE_NODE: /],
-  ])('refuses %s', async (_name, marker, { hash, ...change }: any, error) => {
+  ])('refuses %s', async (_name, marker, given, error) => {
+    const { hash, ...change } = given as { hash?: string };
     const p = project();
     const saved = await p.save(p.edit(marker, change, hash ? { hash: 'ffff' } : {}));
     expect(saved).toMatchObject({ success: false, error: expect.stringMatching(error) });
@@ -169,21 +175,23 @@ describe('saving into the class', () => {
 });
 
 describe('after a save into the class', () => {
-  const CARD_AT = { source: 'src/Card.tsx:3:3', className: 'card' };
-  const color = (value: string, more: object = {}) => ({ file: 'src/Card.tsx', change: { type: 'class', property: 'color', value, ...card, ...more } }) as any;
+  const SHEET_FILE = 'src/Card.module.css', CARD_AT = { source: 'src/Card.tsx:3:3', className: 'card', stylesheet: SHEET_FILE };
+  const color = (value: string, more: object = {}) => ({ file: 'src/Card.tsx', line: 3, column: 3, sideEffectDigests: { [SHEET_FILE]: 'd' }, change: { type: 'class', property: 'color', value, ...card, ...more } }) as SourceEdit;
   /** `answers` are what the page says each time: which of the styles something else decides. */
-  function check(...answers: (string[] | null)[]) {
+  function check(...answers: (string[] | null | (() => string[]))[]) {
     vi.useFakeTimers();
     const asked: unknown[] = [], warnings: string[] = [], page = { selected: CARD_AT as typeof CARD_AT | null };
     const made = createClassCheck({ selected: () => page.selected, warn: text => { warnings.push(text); },
-      ask: async (source, styles) => { asked.push([source, styles]); return answers.length > 1 ? answers.shift()! : answers[0]; } });
+      ask: async (source, styles) => { asked.push([source, styles]); const answer = answers.length > 1 ? answers.shift()! : answers[0]; return typeof answer === 'function' ? answer() : answer; } });
     return { ...made, asked, warnings, page, later: () => vi.advanceTimersByTimeAsync(10000) };
   }
+  type Check = ReturnType<typeof check>;
   afterEach(() => { vi.useRealTimers(); });
 
   test('tells when something else wins on the selected element', async () => {
     const h = check(['color']);
-    h.saved([color('red'), color('navy'), { file: 'src/Card.tsx', change: { type: 'style', value: { width: '4px', margin: '' }, ...card } } as any]);
+    h.saved([color('red'), color('navy'), { ...color(''), change: { type: 'style', value: { width: '4px', margin: '' }, ...card } } as SourceEdit,
+      { ...color('green'), sideEffectDigests: { 'src/Other.module.css': 'd' } }]);
     await h.later();
     expect(h.asked[0]).toEqual([CARD_AT.source, { color: 'navy', width: '4px' }]);
     expect(h.warnings).toEqual([expect.stringMatching(/\.card.*color/)]);
@@ -198,21 +206,29 @@ describe('after a save into the class', () => {
     }
   });
 
-  test('two quick saves are checked together', async () => {
+  test('the last of two quick saves is checked, because the message offers to undo that one', async () => {
     const h = check(['color']);
     h.saved([color('red')]);
     await vi.advanceTimersByTimeAsync(500);
-    h.saved([{ file: 'src/Card.tsx', change: { type: 'class', property: 'width', value: '4px', ...card } } as any]);
+    h.saved([{ ...color(''), change: { type: 'style', value: { color: '', width: '4px' }, ...card } } as SourceEdit]);
     await h.later();
-    expect(h.asked).toEqual(Array(3).fill([CARD_AT.source, { color: 'red', width: '4px' }]));
+    expect(h.asked).toEqual(Array(3).fill([CARD_AT.source, { width: '4px' }]));
     expect(h.warnings).toHaveLength(1);
   });
 
+  test('another selection while the page answers ends the check', async () => {
+    const h = check(['color'], ['color'], () => { h.page.selected = { ...CARD_AT, source: 'src/Card.tsx:9:3' }; return ['color']; });
+    h.saved([color('red')]);
+    await h.later();
+    expect([h.asked.length, h.warnings]).toEqual([3, []]);
+  });
+
   test.each([
-    ['an undo', (h: any) => { h.saved([color('red')]); h.saved([]); }], ['another edit after it', (h: any) => { h.saved([color('red')]); h.saved([{ file: 'src/Card.tsx', change: { type: 'text', value: 'a' } }]); }], ['another selection', (h: any) => { h.saved([color('red')]); h.page.selected = { ...CARD_AT, source: 'src/Card.tsx:9:3' }; }],
-    ['hover', (h: any) => h.saved([color('red', { pseudoState: 'hover' })])], ['a breakpoint', (h: any) => h.saved([{ ...color('red'), breakpoint: 'md' }])],
-    ['an edit of another class', (h: any) => h.saved([color('red', { classTarget: { kind: 'css-class', className: 'title' } })])],
-    ['an edit that is not for a class', (h: any) => h.saved([color('red', { classTarget: undefined })])],
+    ['an undo', (h: Check) => { h.saved([color('red')]); h.saved([]); }], ['another edit after it', (h: Check) => { h.saved([color('red')]); h.saved([{ ...color(''), change: { type: 'text', value: 'a' } }]); }], ['another selection', (h: Check) => { h.saved([color('red')]); h.page.selected = { ...CARD_AT, source: 'src/Card.tsx:9:3' }; }],
+    ['hover', (h: Check) => h.saved([color('red', { pseudoState: 'hover' })])], ['a breakpoint', (h: Check) => h.saved([{ ...color('red'), breakpoint: 'md' }])],
+    ['an edit of another class', (h: Check) => h.saved([color('red', { classTarget: { kind: 'css-class', className: 'title' } })])],
+    ['an edit of a class with this name in another file', (h: Check) => h.saved([{ ...color('red'), sideEffectDigests: { 'src/Other.module.css': 'd' } }])],
+    ['an edit that is not for a class', (h: Check) => h.saved([color('red', { classTarget: undefined })])],
   ])('asks nothing for %s', async (_name, act) => {
     const h = check(['color']);
     act(h);
@@ -242,6 +258,33 @@ test('the uses of a class are counted in the whole project, and a file is read a
     fs.rmSync(path.join(root, 'A.tsx')); fs.rmSync(path.join(root, 'C.tsx'));
     expect(count()).toEqual({ uses: 0, more: true });
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+describe('more elements can have a class', () => {
+  const count = (files: Record<string, string>) => {
+    const p = project(files);
+    return { ...p, count: () => projectModuleUses(p.root, path.join(p.root, 'src/Card.module.css'), 'card', createModuleResolver(p.root, new ProjectPaths(p.root))) };
+  };
+
+  test.each([
+    ['another rule composes it', { 'src/Card.module.css': '.card { color: red }\n.other { composes: card; }' }, true],
+    ['a rule composes it with others', { 'src/Card.module.css': '.card { color: red }\n.other { composes: big card, small }' }, true],
+    ['another stylesheet composes it', { 'src/Other.module.css': '.other { composes: big card from "./Card.module.css"; }' }, true],
+    ['a Sass file composes it', { 'src/Other.module.scss': '// It is\n.other { composes: card from "./Card.module.css"; }' }, true],
+    ['a module exports it', { 'src/names.mts': 'import s from "./Card.module.css"; export const name = s.card;' }, true],
+    ['another class is composed', { 'src/Card.module.css': '.card { color: red }\n.other { composes: card-big; }' }, false],
+    ['a class of the page or of another file with this name is composed', { 'src/Other.module.css': '.card { color: red }\n.a { composes: card }\n.b { composes: card from global }\n.c { composes: card from "./x/Card.module.css"; }', 'src/x/Card.module.css': '.card { color: red }' }, false],
+  ])('when %s', (_name, files, more) => {
+    expect(count(files as Record<string, string>).count()).toEqual({ uses: 1, more });
+  });
+
+  test('and an alias can have another name, and change', () => {
+    const config = (file: string) => JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { 'theme.module.css': [file] } } });
+    const p = count({ 'tsconfig.json': config('src/Card.module.css'), 'src/Theme.tsx': 'import s from "theme.module.css"; export const Theme = () => <i className={s.card} />;' });
+    expect(p.count()).toEqual({ uses: 2, more: false });
+    p.write('tsconfig.json', config('src/Other.module.css')); p.write('src/Other.module.css', '.card { color: red }');
+    expect(p.count()).toEqual({ uses: 1, more: false });
+  });
 });
 
 test('the theme of a project gives the width of its breakpoints', () => {

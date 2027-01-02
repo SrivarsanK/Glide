@@ -41,6 +41,18 @@ test('overruled names the styles that something else decides, and leaves the ele
   }
 });
 
+test('overruled reads the selected one of the elements with the same source', () => {
+  const card = (marked: boolean) => ({ getAttribute: (name: string) => name === attributes.source ? 'Card.tsx:3:5' : null, hasAttribute: (name: string) => marked && name === attributes.selected, removeAttribute() {},
+    style: { getPropertyValue: () => '', getPropertyPriority: () => '', setProperty() {} } });
+  const ask = (...marked: boolean[]) => {
+    const cards = marked.map(card), read: number[] = [];
+    const win = { getComputedStyle: (el: ReturnType<typeof card>) => ({ getPropertyValue: () => { read.push(cards.indexOf(el)); return ''; } }), document: { querySelectorAll: () => cards } };
+    createFrameQueries(win, attributes)('overruled', { source: 'Card.tsx:3:5', styles: { color: 'red' } });
+    return [...new Set(read)];
+  };
+  expect([ask(false, true), ask(false, false)]).toEqual([[1], [0]]);
+});
+
 test('inspect reads any stamped element, and a strict export misses quietly', () => {
   const main = { ...element('main', 'App.tsx:3:5'), children: [{}, {}, {}] };
   const win = { scrollX: 5, scrollY: 7,

@@ -246,8 +246,8 @@ const editScopeController = createEditScope({
 });
 const classCheck = createClassCheck({
   selected: () => {
-    const target = editScopeController.current()?.classTarget;
-    return selectedElement && target?.kind === 'css-class' ? { source: selectedElement.source, className: target.className } : null;
+    const scope = editScopeController.current(), target = scope?.classTarget;
+    return selectedElement && target?.kind === 'css-class' ? { source: selectedElement.source, className: target.className, stylesheet: scope.sideEffectFiles?.[0] } : null;
   },
   ask: (source, styles) => frameAsk('overruled', { source, styles }),
   warn: message => showToast('info', message, true),

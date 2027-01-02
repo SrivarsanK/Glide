@@ -78,7 +78,7 @@ export function createFrameQueries(win: any, attributes: { source: string; selec
 
   /** Which of these styles something else decides, such as the element's own style or a stronger rule. */
   function overruled(source: string, styles: Record<string, string>): string[] | null {
-    const el = stampedElements().find(item => matchSource(item, source));
+    const same = stampedElements().filter(item => matchSource(item, source)), el = same.length > 1 ? same.find(item => item.hasAttribute(attributes.selected)) || same[0] : same[0];
     if (!el) return null;
     const own = el.getAttribute('style');
     // Design mode holds transitions, so a new value shows at once.

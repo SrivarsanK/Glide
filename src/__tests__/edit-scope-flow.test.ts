@@ -10,6 +10,7 @@ import { createEditScope } from '../../packages/overlay/src/edit-scope.js';
 import { createSourceMapping } from '../../packages/overlay/src/source-mapping.js';
 import { createMutationScope } from '../../packages/overlay/src/mutation-scope.js';
 import { DEFAULT_CONFIG } from '../../packages/core/src/index.js';
+import type { CssClassScope, SourceChange } from '../../packages/core/src/protocol.js';
 import { servedHistory, servedStaging, servedTransport, stagingAlone } from './editor-script.js';
 import { closeTestProjects, request, startTestProject } from './server-fixture.js';
 import { contentDigest } from '../../packages/server/src/source-document.js';
@@ -428,13 +429,13 @@ test('with Inline styles the picker defaults to every instance, and it replaces 
 describe('an element with a CSS Modules class', () => {
   const ELEMENT = 'src/Button.tsx:3:10', FILE = 'src/Button.module.css';
   const target = { classTarget: { kind: 'css-class', className: 'button' } };
-  function withClass({ owners = [] as any[], representation = '', tailwind = true, cssClass = { className: 'button', file: FILE, uses: 3 } as any } = {}) {
+  function withClass({ owners = [] as typeof OWNERS, representation = '', tailwind = true, cssClass = { className: 'button', file: FILE, uses: 3 } as CssClassScope } = {}) {
     const h = createScopeHarness(owners, { tailwind });
     h.setRepresentation(representation);
     h.controller.request();
     h.controller.accept({ type: 'edit-scopes', requestId: 1, success: true, forwards: owners.map(() => true), variants: [], cvaScopes: [], cssClass,
       files: [{ file: FILE, canonicalFile: '/repo/' + FILE, relativeFile: FILE, digest: 'c1' }] });
-    return { ...h, labels: () => h.elements['edit-scope'].options.map((option: any) => option.textContent), chosen: () => h.elements['edit-scope'].value };
+    return { ...h, labels: () => h.elements['edit-scope'].options.map((option: { textContent: string }) => option.textContent), chosen: () => h.elements['edit-scope'].value };
   }
 
   test('style edits go into its rule, and the picker says who shares it', () => {
@@ -460,6 +461,8 @@ describe('an element with a CSS Modules class', () => {
     expect(plain.chosen()).toBe('1');
     expect(plain.controller.route(ELEMENT, { type: 'class', property: 'color', value: 'red', authoringRepresentation: 'inline' })!.change).toEqual({ type: 'class', property: 'color', value: 'red', ...target });
     expect(plain.toasts).toEqual([]);
+    // Glide does not find Tailwind from a CDN script, so the user says so.
+    expect(withClass({ representation: 'tailwind', tailwind: false }).chosen()).toBe('0');
     const h = withClass();
     h.setRepresentation('tailwind');
     h.controller.formatChanged();
@@ -487,8 +490,8 @@ describe('an element with a CSS Modules class', () => {
 
   test('staged edits for the class and for the element are kept apart', () => {
     const scope = createMutationScope(() => ({}));
-    expect(scope.key({ type: 'class', ...target } as any, 'color')).not.toBe(scope.key({ type: 'class' }, 'color'));
-    expect(scope.key({ type: 'class', ...target } as any, 'color')).not.toBe(scope.key({ type: 'class', classTarget: { kind: 'css-class', className: 'x' } } as any, 'color'));
+    expect(scope.key({ type: 'class', ...target } as SourceChange, 'color')).not.toBe(scope.key({ type: 'class' }, 'color'));
+    expect(scope.key({ type: 'class', ...target } as SourceChange, 'color')).not.toBe(scope.key({ type: 'class', classTarget: { kind: 'css-class', className: 'x' } } as SourceChange, 'color'));
   });
 });
 

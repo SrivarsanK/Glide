@@ -40,14 +40,17 @@ function moduleClassUses(ast: t.File): ModuleClassUse[] {
 function readUse(reference: NodePath): Omit<ModuleClassUse, 'specifier'> {
   const member = reference.parentPath!;
   const className = t.isMemberExpression(member.node) && member.node.object === reference.node ? memberName(member.node) : undefined;
-  let always = true;
+  let always = true, before = '', after = '';
   for (let path = member; path.parentPath && !path.isFunction() && !path.isStatement(); path = path.parentPath) {
     const parent = path.parentPath;
     if (t.isJSXAttribute(parent.node)) {
       const element = t.isJSXIdentifier(parent.node.name, { name: 'className' }) ? parent.parentPath!.parent as t.JSXElement : undefined;
-      return { className, element, always, path: reference };
+      return { className, element, always: always && /^(?:.*\s)?$/s.test(before) && /^(?:\s|$)/.test(after), path: reference };
     }
-    always &&= joins(parent.node);
+    const text = textAround(parent.node, path.node, parent.parentPath?.node);
+    always &&= !!text;
+    before ||= text?.[0] ?? '';
+    after ||= text?.[1] ?? '';
   }
   return { className, always: false, path: reference };
 }
@@ -57,17 +60,34 @@ function memberName({ computed, property }: t.MemberExpression): string | undefi
   return !computed && t.isIdentifier(property) ? property.name : undefined;
 }
 
-/** Whether every class in here is on the element, whatever the props are. */
-function joins(node: t.Node): boolean {
-  return t.isJSXExpressionContainer(node) || t.isTemplateLiteral(node) || t.isArrayExpression(node) || t.isBinaryExpression(node, { operator: '+' })
-    || t.isTSNonNullExpression(node) || t.isTSAsExpression(node) || (t.isCallExpression(node) && t.isIdentifier(node.callee) && CLASS_HELPERS.has(node.callee.name));
+/** The text right before and after this part of a className, '' where the className starts or ends. Undefined when code decides whether the part is there, or what is next to it. */
+function textAround(node: t.Node, part: t.Node, parent?: t.Node): [string, string] | undefined {
+  if (t.isJSXExpressionContainer(node) || t.isTSNonNullExpression(node) || t.isTSAsExpression(node)) return ['', ''];
+  if (t.isCallExpression(node) && t.isIdentifier(node.callee) && CLASS_HELPERS.has(node.callee.name)) return [' ', ' '];
+  // Without a helper, an array is joined with commas.
+  if (t.isArrayExpression(node) && (t.isArrayExpression(parent) || t.isCallExpression(parent))) return [' ', ' '];
+  if (t.isTemplateLiteral(node)) {
+    const at = node.expressions.indexOf(part as t.Expression), [before, after] = [at, at + 1].map(index => node.quasis[index].value.cooked ?? '');
+    return (before || !at) && (after || node.quasis[at + 1].tail) ? [before, after] : undefined;
+  }
+  if (!t.isBinaryExpression(node, { operator: '+' })) return undefined;
+  const first = node.left === part, text = edge(first ? node.right : node.left, first ? 0 : -1);
+  if (!text) return undefined;
+  return first ? ['', text] : [text, ''];
+}
+
+/** The text that an operand of + starts (0) or ends (-1) with, or '' when code decides it. */
+function edge(node: t.Node, side: 0 | -1): string {
+  if (t.isBinaryExpression(node, { operator: '+' })) return edge(side ? node.right : node.left, side);
+  if (t.isTemplateLiteral(node)) return node.quasis.at(side)!.value.cooked ?? '';
+  return t.isStringLiteral(node) ? node.value : '';
 }
 
 /** The one CSS Modules class that the element always has, why there is no such class, or null for an element without any. */
 export function moduleClassOf(ast: t.File, element: t.JSXElement): ModuleClass | { reason: string } | null {
-  const own = moduleClassUses(ast).filter(use => use.element === element), [use] = own;
+  const own = moduleClassUses(ast).filter(use => use.element === element), use = own.find(one => one.always) ?? own[0];
   if (!use) return null;
-  if (own.length > 1) return { reason: 'This element has more than one CSS Modules class' };
+  if (own.some(one => one.specifier !== use.specifier || one.className !== use.className)) return { reason: 'This element has more than one CSS Modules class' };
   if (!use.always || !use.className) return { reason: 'Code decides which CSS Modules class this element has' };
   if (hasOverridingSpread(element.openingElement, 'className', use.path.scope)) return { reason: 'A spread can replace the className of this element' };
   return { specifier: use.specifier, className: use.className };
@@ -87,7 +107,7 @@ export function moduleClassAt(source: string, line: number, column: number, file
 export function countModuleClass(source: string, isSheet: (specifier: string) => boolean, className: string, filePath?: string): { uses: number; more: boolean } {
   const all = moduleClassUses(parseTSX(source, { filePath })).filter(use => isSheet(use.specifier));
   return {
-    uses: all.filter(use => use.element && use.className === className).length,
+    uses: new Set(all.filter(use => use.element && use.className === className).map(use => use.element)).size,
     more: all.some(use => !use.className || (use.className === className && !use.element)),
   };
 }
