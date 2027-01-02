@@ -623,6 +623,50 @@ describe('CLI entry, ESM installer, MCP bridge, and startup validation', () => {
     expect(() => resolveCliPorts(['node', 'glide', '-p', '70000'], {}, defaults)).toThrow(/between 1 and 65535/);
     expect(() => resolveCliPorts(['node', 'glide', '--port=abc'], {}, defaults)).toThrow(/integer/);
     expect(() => resolveCliPorts(['node', 'glide', '-p', '-5'], {}, defaults)).toThrow(/integer/);
+    expect(() => resolveCliPorts(['node', 'glide', '-5'], {}, defaults)).toThrow(/integer/);
+
+    // Allows --debug, --no-skills, and --skip-skills with ports in any order
+    expect(resolveCliPorts(['node', 'glide', '--debug', '-p', '7778', '--no-skills', '3000'], {}, defaults)).toEqual({
+      port: 7778,
+      targetPort: 3000,
+      explicitTargetPort: true,
+    });
+    expect(resolveCliPorts(['node', 'glide', '3000', '--skip-skills', '--port=7778', '--debug'], {}, defaults)).toEqual({
+      port: 7778,
+      targetPort: 3000,
+      explicitTargetPort: true,
+    });
+
+    // Rejects unknown arguments and extra positional ports
+    expect(() => resolveCliPorts(['node', 'glide', '--prot', '5000'], {}, defaults)).toThrow(/--prot.*--help/);
+    expect(() => resolveCliPorts(['node', 'glide', 'stup'], {}, defaults)).toThrow(/stup.*--help/);
+    expect(() => resolveCliPorts(['node', 'glide', '--foo'], {}, defaults)).toThrow(/--foo.*--help/);
+    expect(() => resolveCliPorts(['node', 'glide', '3000', '4000'], {}, defaults)).toThrow(/4000.*--help/);
+  });
+
+  test('startCli exits with code 1 and prints help hint for unknown arguments', async () => {
+    const root = tempProject();
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const [args, bad] of [
+        [['--prot', '5000'], '--prot'],
+        [['stup'], 'stup'],
+        [['--foo'], '--foo'],
+        [['3000', '4000'], '4000'],
+      ] as Array<[string[], string]>) {
+        exit.mockClear();
+        err.mockClear();
+        await startCli(['node', 'glide', ...args], {}, root);
+        expect(exit).toHaveBeenCalledWith(1);
+        const msg = stripAnsi(String(err.mock.calls[0]?.[0] ?? ''));
+        expect(msg).toContain(bad);
+        expect(msg).toContain('--help');
+      }
+    } finally {
+      exit.mockRestore();
+      err.mockRestore();
+    }
   });
 
   test('CLI --version stays bare, --help shows formatted header & --debug, and --json stays pure under FORCE_COLOR', async () => {
