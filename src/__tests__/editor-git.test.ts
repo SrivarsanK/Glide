@@ -250,6 +250,16 @@ test('a commit that a hook makes after the one by Glide stays, and so does what 
   expect([f.git('show', ':Other.tsx'), f.git('diff', '--cached', '--name-only')]).toEqual(['mine', 'Other.tsx\n']);
 }, 30000);
 
+test('what a hook stages after the commit waits for the next one, as it does with git itself', () => {
+  const { f, finalize, committed, save, hook } = project();
+  save('App.tsx', 'after');
+  hook('printf next > Next.tsx; git add Next.tsx; git rm -q --cached Other.tsx', 'post-commit');
+  finalize();
+  expect(committed()).toBe('App.tsx');
+  expect(f.git('diff', '--cached', '--name-status')).toBe('A\tNext.tsx\nD\tOther.tsx\n');
+  expect(f.git('show', ':Next.tsx')).toBe('next');
+}, 15000);
+
 test.each(['MERGE_HEAD', 'CHERRY_PICK_HEAD'])('nothing is committed while git waits for the end of another commit (%s)', name => {
   const { f, finalize, head, save } = project(), before = head();
   save('App.tsx', 'after');
