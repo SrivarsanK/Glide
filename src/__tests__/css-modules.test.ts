@@ -273,7 +273,7 @@ describe('more elements can have a class', () => {
     ['a Sass file composes it', { 'src/Other.module.scss': '// It is\n.other { composes: card from "./Card.module.css"; }' }, true],
     ['a module exports it', { 'src/names.mts': 'import s from "./Card.module.css"; export const name = s.card;' }, true],
     ['another class is composed', { 'src/Card.module.css': '.card { color: red }\n.other { composes: card-big; }' }, false],
-    ['a class of the page or of another file with this name is composed', { 'src/Other.module.css': '.card { color: red }\n.a { composes: card }\n.b { composes: card from global }\n.c { composes: card from "./x/Card.module.css"; }', 'src/x/Card.module.css': '.card { color: red }' }, false],
+    ['a class of the page or of another file with this name is composed', { 'src/Other.module.css': '.card { color: red }\n.a { composes: card }\n.b { composes: card from global }\n.c { composes: card from "./x/Card.module.css"; }\n.d { composes: big from "./Card.module.css"; }', 'src/x/Card.module.css': '.card { color: red }' }, false],
   ])('when %s', (_name, files, more) => {
     expect(count(files as Record<string, string>).count()).toEqual({ uses: 1, more });
   });
